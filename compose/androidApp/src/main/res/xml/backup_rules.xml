@@ -48,6 +48,13 @@
     <exclude domain="database" path="slock_cache_v4.db-journal" />
     <exclude domain="database" path="slock_cache_v4.db-wal" />
     <exclude domain="database" path="slock_cache_v4.db-shm" />
+    <!-- Account-bound pending-send outbox (SQLDelight RaftOutboxSqlDatabase.DatabaseName). -->
+    <exclude domain="database" path="raft_outbox.db" />
+    <exclude domain="database" path="raft_outbox.db-journal" />
+    <exclude domain="database" path="raft_outbox.db-wal" />
+    <exclude domain="database" path="raft_outbox.db-shm" />
+    <!-- Per-device cache DB auto-reset recovery latch. -->
+    <exclude domain="sharedpref" path="raft_cache_db_recovery.xml" />
     <!-- QA session bootstrap inbox (QaSessionBootstrapInbox). -->
     <exclude domain="file" path="qa-bootstrap/" />
     <!-- Per-account feedback drafts and attachments. -->

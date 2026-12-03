@@ -247,7 +247,7 @@ private data class DriverOutboxRow(
 )
 
 /**
- * Runs the exact v1->v11 N=1..35 and v2->v11 N=1..29 rollback/retry matrices against a real file-backed
+ * Runs the exact v1->v12 N=1..38 and v2->v12 N=1..32 rollback/retry matrices against a real file-backed
  * driver's automatic open path.
  * The caller supplies AndroidSqliteDriver or NativeSqliteDriver construction.
  */
@@ -256,7 +256,7 @@ internal fun assertFileBackedDurablePartitionMigrationRollbackRetry(
     openDriver: (schema: SqlSchema<QueryResult.Value<Unit>>, databaseName: String) -> SqlDriver,
     cleanupDatabase: (databaseName: String) -> Unit,
 ) {
-    for (failAt in 1..35) {
+    for (failAt in 1..38) {
         val name = "slock-durable-$platformName-$failAt-${Random.nextLong().toString().replace('-', 'n')}.db"
         cleanupDatabase(name)
         try {
@@ -288,7 +288,7 @@ internal fun assertFileBackedDurablePartitionMigrationRollbackRetry(
             }
 
             openDriver(RaftDatabase.Schema, name).useDriver { driver ->
-                assertEquals(11L, driver.scalarLong("PRAGMA user_version"), "$platformName retry version")
+                assertEquals(12L, driver.scalarLong("PRAGMA user_version"), "$platformName retry version")
                 assertMigratedFixtureIntact(driver, "$platformName fail-at-$failAt retry")
                 assertEquals(expectedNonCoreMaster, driver.nonCoreMasterDefinitions())
                 assertEquals(expectedOutbox, driver.outboxRow())
@@ -296,7 +296,7 @@ internal fun assertFileBackedDurablePartitionMigrationRollbackRetry(
             }
 
             openDriver(RaftDatabase.Schema, name).useDriver { driver ->
-                assertEquals(11L, driver.scalarLong("PRAGMA user_version"), "$platformName second reopen version")
+                assertEquals(12L, driver.scalarLong("PRAGMA user_version"), "$platformName second reopen version")
                 assertEquals(1L, driver.scalarLong("SELECT COUNT(*) FROM messageEntity WHERE id='partition-message'"))
                 assertEquals(
                     11L,
@@ -335,15 +335,15 @@ private fun assertFileBackedV2ToV11RollbackRetry(
             expectedOutbox = driver.outboxRow()
         }
 
-        for (failAt in 1..29) {
-            val failure = assertFails("$platformName v2->v11 fail-at-$failAt must abort driver open") {
+        for (failAt in 1..32) {
+            val failure = assertFails("$platformName v2->v12 fail-at-$failAt must abort driver open") {
                 openDriver(FailAtMigrationStatementSchema(RaftDatabase.Schema, failAt), name).useDriver { driver ->
                     driver.scalarLong("SELECT 1")
                 }
             }
             assertTrue(
                 failure.hasCause<InjectedMigrationFailure>(),
-                "$platformName v2->v11 must expose fail-at-$failAt, got $failure",
+                "$platformName v2->v12 must expose fail-at-$failAt, got $failure",
             )
 
             openDriver(DurablePartitionV2Schema, name).useDriver { driver ->
@@ -353,7 +353,7 @@ private fun assertFileBackedV2ToV11RollbackRetry(
                 assertEquals(expectedOutbox, driver.outboxRow())
             }
 
-            if (failAt < 29) {
+            if (failAt < 32) {
                 cleanupDatabase(name)
                 openDriver(DurablePartitionV2Schema, name).useDriver { driver ->
                     seedV2MigrationRows(driver)
@@ -362,7 +362,7 @@ private fun assertFileBackedV2ToV11RollbackRetry(
         }
 
         openDriver(RaftDatabase.Schema, name).useDriver { driver ->
-            assertEquals(11L, driver.scalarLong("PRAGMA user_version"), "$platformName v2 retry version")
+            assertEquals(12L, driver.scalarLong("PRAGMA user_version"), "$platformName v2 retry version")
             assertMigratedFixtureIntact(driver, "$platformName v2 retry")
             assertEquals(expectedNonCoreMaster, driver.nonCoreMasterDefinitions())
             assertEquals(expectedOutbox, driver.outboxRow())
@@ -370,7 +370,7 @@ private fun assertFileBackedV2ToV11RollbackRetry(
         }
 
         openDriver(RaftDatabase.Schema, name).useDriver { driver ->
-            assertEquals(11L, driver.scalarLong("PRAGMA user_version"), "$platformName v2 second reopen version")
+            assertEquals(12L, driver.scalarLong("PRAGMA user_version"), "$platformName v2 second reopen version")
             assertEquals(1L, driver.scalarLong("SELECT COUNT(*) FROM messageViewerOverlayEntity"))
             assertEquals(
                 Long.MAX_VALUE,
@@ -451,7 +451,13 @@ private fun assertMigratedFixtureIntact(
         driver.tableColumns("messageEntity"),
         "$label: partitioned message schema missing",
     )
-    assertEquals("lastUserAccessAtMs", driver.tableColumns("syncCursorEntity").last(), "$label: v10 cursor column missing")
+    assertEquals("knownReplyCount", driver.tableColumns("syncCursorEntity").last(), "$label: v12 cursor column missing")
+    assertTrue("lastUserAccessAtMs" in driver.tableColumns("syncCursorEntity"), "$label: v10 cursor column missing")
+    assertTrue(driver.hasMasterObject("table", "messagePreviewEntity"), "$label: preview table missing")
+    assertTrue(
+        driver.hasMasterObject("index", "messagePreviewEntity_partitionScopeWrittenAt"),
+        "$label: preview index missing",
+    )
     assertTrue(driver.hasMasterObject("table", "messageSegmentEntity"), "$label: segment table missing")
     assertTrue(driver.hasMasterObject("table", "messageLocalRevEntity"), "$label: write revision table missing")
     assertEquals(0L, driver.scalarLong("SELECT COUNT(*) FROM messageSegmentEntity"), "$label: segment rows")
@@ -615,6 +621,8 @@ private fun SqlDriver.nonCoreMasterDefinitions(): List<DriverMasterDefinition> =
         definition.name in setOf(
             "messageEntity",
             "syncCursorEntity",
+            "messagePreviewEntity",
+            "messagePreviewEntity_partitionScopeWrittenAt",
             "messageSegmentEntity",
             "messageLocalRevEntity",
             "messageViewerOverlayEntity",

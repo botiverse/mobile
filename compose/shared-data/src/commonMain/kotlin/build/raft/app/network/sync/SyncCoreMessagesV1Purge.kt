@@ -17,5 +17,6 @@ import build.raft.app.data.RaftSqlDatabase
         queries.purgeMessageViewerOverlaysForConsumer(SYNC_CORE_MESSAGES_DURABLE_CONSUMER_ID)
         queries.purgeSegmentsForConsumer(SYNC_CORE_MESSAGES_DURABLE_CONSUMER_ID)
         queries.purgeLocalRevForConsumer(SYNC_CORE_MESSAGES_DURABLE_CONSUMER_ID)
+        queries.purgeMessagePreviewsForConsumer(SYNC_CORE_MESSAGES_DURABLE_CONSUMER_ID)
     }
 }

@@ -109,6 +109,10 @@ sqldelight {
             schemaOutputDirectory.set(file("src/commonMain/sqldelight/databases"))
             verifyMigrations.set(true)
         }
+        create("RaftOutboxDatabase") {
+            packageName.set("build.raft.app.shared.data.outbox")
+            srcDirs.setFrom("src/commonMain/sqldelight-outbox")
+        }
     }
 }
 
@@ -116,6 +120,7 @@ tasks.matching { task ->
     task.name.startsWith("compile") && task.name.contains("Kotlin") && !task.name.contains("Test")
 }.configureEach {
     dependsOn("generateCommonMainRaftDatabaseInterface")
+    dependsOn("generateCommonMainRaftOutboxDatabaseInterface")
 }
 
 android {

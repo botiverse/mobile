@@ -150,4 +150,16 @@ data class CanonicalMessageRow(
      * reads and live updates so system record rows survive reload and durable restore.
      */
     val systemSubtype: String? = null,
+    /**
+     * Authoritative body mutation revision (canonical positive decimal bigint string, e.g. `"2"`).
+     */
+    val bodyRevision: String? = null,
+    /**
+     * Canonical ISO timestamp when the message body was last edited (null if never edited).
+     */
+    val editedAt: String? = null,
+    /**
+     * Canonical ISO timestamp of the latest server row update (includes non-body updates).
+     */
+    val updatedAt: String? = null,
 )

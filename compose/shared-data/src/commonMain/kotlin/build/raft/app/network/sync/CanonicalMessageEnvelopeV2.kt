@@ -9,7 +9,9 @@ import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonClassDiscriminator
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 /** Full normalized-message V2 discriminator. Schema v5 remains the reaction-only tripwire. */
 const val CANONICAL_MESSAGE_FULL_V2_SCHEMA_VERSION: Int = 6
@@ -35,6 +37,40 @@ fun normalizeCanonicalRetraction(deletedAt: String?): String? =
  */
 fun normalizeCanonicalSystemSubtype(systemSubtype: String?): String? =
     systemSubtype?.takeIf { it.isNotBlank() && it == it.trim() }
+
+private val CANONICAL_BODY_REVISION_REGEX = Regex("^[1-9][0-9]*$")
+
+/**
+ * Canonical `bodyRevision`: an additive OPTIONAL key carrying the server's positive decimal bigint
+ * mutation revision (`"1"`, `"2"`, ..., arbitrarily wide). Strictly canonical digits with no leading
+ * zeros, sign, or whitespace; null otherwise (the V2 fact omits the key).
+ */
+fun normalizeCanonicalBodyRevision(bodyRevision: String?): String? =
+    bodyRevision?.takeIf { it.isNotEmpty() && it == it.trim() && CANONICAL_BODY_REVISION_REGEX.matches(it) }
+
+/**
+ * Lenient wire parser for `bodyRevision` (accepts a JSON decimal string or positive integer JSON
+ * number, matching `botiverse/slock#18192` and `MessageMutationApi.parseMessageBodyRevision`, while
+ * preserving full bigint precision as a canonical decimal string). Returns null on zero, negative,
+ * non-integer, blank, boolean, null, or container values.
+ */
+fun parseCanonicalBodyRevisionString(element: JsonElement?): String? {
+    val primitive = element as? JsonPrimitive ?: return null
+    val raw = primitive.content.trim()
+    if (raw.isEmpty()) return null
+    // Reject booleans and JSON null even if encoded as unquoted primitives.
+    if (!primitive.isString && (raw == "null" || raw == "true" || raw == "false")) return null
+    return normalizeCanonicalBodyRevision(raw)
+}
+
+/**
+ * Canonical ISO timestamp (`editedAt`, `updatedAt`): an additive OPTIONAL key — non-empty, trimmed,
+ * parseable timestamp, else null (the V2 fact omits the key).
+ */
+fun normalizeCanonicalTimestamp(timestamp: String?): String? =
+    timestamp?.takeIf {
+        it.isNotEmpty() && it == it.trim() && parseRaftTimestampEpochMillisOrNull(it) != null
+    }
 
 /** Durable generation identity. V2 never seeds from or writes the V1 consumer partition. */
 const val SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID: String = "sync-core.messages.v2"
@@ -381,6 +417,24 @@ data class CanonicalMessageNodeV2(
      */
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     val systemSubtype: String? = null,
+    /**
+     * Authoritative server body mutation revision (canonical positive decimal bigint string, e.g. `"2"`):
+     * additive OPTIONAL key — present only when known, omitted otherwise, never `null`.
+     */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val bodyRevision: String? = null,
+    /**
+     * Canonical ISO timestamp when the message body was last edited (non-body updates do not set it):
+     * additive OPTIONAL key — present only when edited, omitted otherwise, never `null`.
+     */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val editedAt: String? = null,
+    /**
+     * Canonical ISO timestamp of the latest server row update (includes non-body updates such as action cards):
+     * additive OPTIONAL key — present only when known, omitted otherwise, never `null`.
+     */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val updatedAt: String? = null,
 )
 
 /** Full schema-v6 authoritative message envelope. */

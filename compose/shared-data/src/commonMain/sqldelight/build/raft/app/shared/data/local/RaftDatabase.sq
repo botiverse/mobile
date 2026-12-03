@@ -230,6 +230,8 @@ CREATE TABLE syncCursorEntity (
   rootMessageId TEXT,
   -- Schema v10: when the user last read or loaded the scope (retention rank); NULL = never opened.
   lastUserAccessAtMs INTEGER,
+  -- Schema v12: soft reply count hint from Activity / ThreadSummary; NEVER written to messageSegmentEntity.reachesOldest.
+  knownReplyCount INTEGER,
   -- Full durable partition + scope key: a channel and a thread (etc.) that happen to share a partition and
   -- scopeId must not collide on the cursor. scopeKind is part of the identity, so it is in the PK.
   PRIMARY KEY (environmentId, serverId, principalId, consumerId, scopeKind, scopeId)
@@ -237,6 +239,36 @@ CREATE TABLE syncCursorEntity (
 
 CREATE INDEX syncCursorEntity_partitionUpdatedScope
 ON syncCursorEntity(environmentId, serverId, principalId, consumerId, updatedAtMs DESC, scopeKind, scopeId);
+
+-- Schema v12 (Unified Message Sync Engine Phase 1a, #proj-mobile:#538): isolated preview stubs from
+-- Activity (`activity_reply`, `activity_parent`) and channel thread summaries (`channel_reply_summary`).
+-- Physically isolated from canonical-only `messageEntity` so turning OFF `mobile_unified_message_store_v0`
+-- guarantees legacy paths never read any preview row.
+CREATE TABLE messagePreviewEntity (
+  environmentId TEXT NOT NULL,
+  serverId TEXT NOT NULL,
+  principalId TEXT NOT NULL,
+  consumerId TEXT NOT NULL,
+  scopeKind TEXT NOT NULL,
+  scopeId TEXT NOT NULL,
+  id TEXT NOT NULL,
+  content TEXT NOT NULL,
+  senderId TEXT,
+  senderName TEXT,
+  senderType TEXT,
+  createdAt TEXT,
+  updatedAt TEXT,
+  bodyRevision TEXT,
+  truncated INTEGER NOT NULL DEFAULT 0,
+  attachmentCount INTEGER NOT NULL DEFAULT 0,
+  needsFullHydration INTEGER NOT NULL DEFAULT 0,
+  source TEXT NOT NULL,
+  writtenAtMs INTEGER NOT NULL,
+  PRIMARY KEY (environmentId, serverId, principalId, consumerId, scopeKind, scopeId, id)
+);
+
+CREATE INDEX messagePreviewEntity_partitionScopeWrittenAt
+ON messagePreviewEntity(environmentId, serverId, principalId, consumerId, scopeKind, scopeId, writtenAtMs DESC, id);
 
 -- Schema v10 (message storage design 2026-10-27): one row = one proven-complete seq range [lowSeq, highSeq]
 -- of a V2 scope — every message of the scope with a seq in the range is stored. A scope's segments never
@@ -1053,8 +1085,19 @@ INSERT OR REPLACE INTO syncCursorEntity(
   parentScopeKind,
   parentScopeId,
   rootMessageId,
-  lastUserAccessAtMs
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+  lastUserAccessAtMs,
+  knownReplyCount
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+updateSyncCursorKnownReplyCount:
+UPDATE syncCursorEntity
+SET knownReplyCount = :knownReplyCount
+WHERE environmentId = :environmentId
+  AND serverId = :serverId
+  AND principalId = :principalId
+  AND consumerId = :consumerId
+  AND scopeKind = :scopeKind
+  AND scopeId = :scopeId;
 
 selectSyncCursor:
 SELECT *
@@ -1236,7 +1279,165 @@ WHERE consumerId = ?
 UNION
 SELECT environmentId, serverId, principalId, consumerId FROM messageSegmentEntity
 WHERE consumerId = ?
+UNION
+SELECT environmentId, serverId, principalId, consumerId FROM messagePreviewEntity
+WHERE consumerId = ?
 ORDER BY environmentId, principalId, serverId, consumerId;
+
+upsertMessagePreview:
+INSERT OR REPLACE INTO messagePreviewEntity(
+  environmentId,
+  serverId,
+  principalId,
+  consumerId,
+  scopeKind,
+  scopeId,
+  id,
+  content,
+  senderId,
+  senderName,
+  senderType,
+  createdAt,
+  updatedAt,
+  bodyRevision,
+  truncated,
+  attachmentCount,
+  needsFullHydration,
+  source,
+  writtenAtMs
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+selectMessagePreviewsForScope:
+SELECT *
+FROM messagePreviewEntity
+WHERE environmentId = ?
+  AND serverId = ?
+  AND principalId = ?
+  AND consumerId = ?
+  AND scopeKind = ?
+  AND scopeId = ?
+ORDER BY writtenAtMs DESC, id;
+
+selectMessagePreviewInScope:
+SELECT *
+FROM messagePreviewEntity
+WHERE environmentId = ?
+  AND serverId = ?
+  AND principalId = ?
+  AND consumerId = ?
+  AND scopeKind = ?
+  AND scopeId = ?
+  AND id = ?
+LIMIT 1;
+
+selectMessagePreviewByIdInPartition:
+SELECT *
+FROM messagePreviewEntity
+WHERE environmentId = ?
+  AND serverId = ?
+  AND principalId = ?
+  AND consumerId = ?
+  AND id = ?
+ORDER BY writtenAtMs DESC, scopeKind, scopeId;
+
+deleteMessagePreviewInScope:
+DELETE FROM messagePreviewEntity
+WHERE environmentId = ?
+  AND serverId = ?
+  AND principalId = ?
+  AND consumerId = ?
+  AND scopeKind = ?
+  AND scopeId = ?
+  AND id = ?;
+
+clearMessagePreviewsForScope:
+DELETE FROM messagePreviewEntity
+WHERE environmentId = ?
+  AND serverId = ?
+  AND principalId = ?
+  AND consumerId = ?
+  AND scopeKind = ?
+  AND scopeId = ?;
+
+clearMessagePreviewsForPartition:
+DELETE FROM messagePreviewEntity
+WHERE environmentId = ?
+  AND serverId = ?
+  AND principalId = ?
+  AND consumerId = ?;
+
+purgeMessagePreviewsForConsumer:
+DELETE FROM messagePreviewEntity
+WHERE consumerId = ?;
+
+selectMessagePreviewIdsBeyondLimit:
+SELECT id
+FROM messagePreviewEntity
+WHERE environmentId = ?
+  AND serverId = ?
+  AND principalId = ?
+  AND consumerId = ?
+  AND scopeKind = ?
+  AND scopeId = ?
+ORDER BY writtenAtMs DESC, id DESC
+LIMIT -1 OFFSET ?;
+
+selectPreviewRetentionStatsForPartition:
+SELECT
+  scopeKind,
+  scopeId,
+  COUNT(id) AS previewCount,
+  COALESCE(SUM(LENGTH(content)), 0) AS byteCount
+FROM messagePreviewEntity
+WHERE environmentId = ?
+  AND serverId = ?
+  AND principalId = ?
+  AND consumerId = ?
+GROUP BY scopeKind, scopeId;
+
+selectTopLevelScopesForPartition:
+SELECT DISTINCT scopeKind, scopeId
+FROM syncCursorEntity
+WHERE environmentId = ?
+  AND serverId = ?
+  AND principalId = ?
+  AND consumerId = ?
+  AND scopeKind IN ('channel', 'private', 'dm', 'joint')
+UNION
+SELECT DISTINCT scopeKind, scopeId
+FROM messagePreviewEntity
+WHERE environmentId = ?
+  AND serverId = ?
+  AND principalId = ?
+  AND consumerId = ?
+  AND scopeKind IN ('channel', 'private', 'dm', 'joint')
+ORDER BY scopeKind, scopeId;
+
+selectThreadScopesWithParentForPartition:
+SELECT scopeKind, scopeId, parentScopeKind, parentScopeId
+FROM syncCursorEntity
+WHERE environmentId = ?
+  AND serverId = ?
+  AND principalId = ?
+  AND consumerId = ?
+  AND scopeKind = 'thread'
+  AND parentScopeId IS NOT NULL;
+
+selectAllLegacyOutboxMessages:
+SELECT *
+FROM outboxMessageEntity
+ORDER BY createdAtMs, localId;
+
+deleteAllLegacyOutboxMessages:
+DELETE FROM outboxMessageEntity;
+
+selectAllLegacyThreadPendingSends:
+SELECT *
+FROM threadPendingSendEntity
+ORDER BY createdAtMs, localId;
+
+deleteAllLegacyThreadPendingSends:
+DELETE FROM threadPendingSendEntity;
 
 insertOutboxMessage:
 INSERT INTO outboxMessageEntity(

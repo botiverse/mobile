@@ -29,6 +29,11 @@ data class InboxItem(
     val firstUnreadMessageId: MessageId? = null,
     val lastMessageId: MessageId? = null,
     val lastMessagePreview: String? = null,
+    /**
+     * Authoritative body revision for [lastMessageId] (botiverse/slock #18192 `lastMessageBodyRevision`),
+     * canonical positive decimal bigint string; null on older servers or empty placeholders.
+     */
+    val lastMessageBodyRevision: String? = null,
     val lastMessageAt: String? = null,
     val lastMessageSenderName: String? = null,
     val lastMessageSenderId: String? = null,
@@ -42,6 +47,13 @@ data class InboxItem(
     val parentChannelType: String? = null,
     val parentMessageId: MessageId? = null,
     val parentMessagePreview: String? = null,
+    /**
+     * Authoritative body revision for [parentMessageId] ONLY (botiverse/slock #18192
+     * `parentMessageBodyRevision`), canonical positive decimal bigint string; null on older
+     * servers, empty placeholders, or task titles. Never compare [latestActivityBodyRevision]
+     * against [parentMessageId].
+     */
+    val parentMessageBodyRevision: String? = null,
     val parentMessageSenderId: String? = null,
     val parentMessageSenderKind: MemberKind? = null,
     /** Followed-thread rows: when the parent message was posted (its place in the parent channel). */
@@ -54,6 +66,14 @@ data class InboxItem(
     val repliesInHistory: Boolean? = null,
     val latestActivityMessageId: MessageId? = null,
     val latestActivityPreview: String? = null,
+    /**
+     * Authoritative body revision for [latestActivityMessageId] ONLY (botiverse/slock #18192
+     * `latestActivityBodyRevision`), canonical positive decimal bigint string; null on older
+     * servers or empty placeholders. Note: on thread rows with an attachment-only latest reply,
+     * [latestActivityPreview] falls back to the parent text while this revision still belongs to
+     * [latestActivityMessageId], never [parentMessageId].
+     */
+    val latestActivityBodyRevision: String? = null,
     val latestActivityAt: String? = null,
     val latestActivitySenderName: String? = null,
     val latestActivitySenderId: String? = null,
@@ -847,6 +867,24 @@ data class HomeSnapshot(
     @Transient
     val dmListNamesLounges: Boolean = false,
 )
+
+/**
+ * Authoritative visible top-level conversation scope IDs carried by a full Home snapshot
+ * (channels, DMs, nested agent lounges, and standalone lounges). Used by long-offline full-resync
+ * access reconciliation (RFC v2 §1.2) to evict removed private channels and their dependent replies.
+ */
+@RaftCoreInternalApi fun HomeSnapshot.authoritativeVisibleScopeIds(): Set<String> = buildSet {
+    channels.forEach { row ->
+        row.channelId.value.trim().takeIf { it.isNotEmpty() }?.let(::add)
+    }
+    directMessages.forEach { row ->
+        row.channelId.value.trim().takeIf { it.isNotEmpty() }?.let(::add)
+        row.lounge?.channelId?.value?.trim()?.takeIf { it.isNotEmpty() }?.let(::add)
+    }
+    standaloneLounges.forEach { row ->
+        row.lounge.channelId.value.trim().takeIf { it.isNotEmpty() }?.let(::add)
+    }
+}
 
 @Serializable
 data class ThreadSnapshot(

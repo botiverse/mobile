@@ -40,6 +40,9 @@ class RaftBackupRulesTest {
             }
             val database = RaftAndroidSqlDatabaseContext.DatabaseFileName
             listOf("", "-journal", "-wal", "-shm").forEach { suffix -> add(Rule("database", "$database$suffix")) }
+            val outboxDatabase = RaftAndroidSqlDatabaseContext.OutboxDatabaseFileName
+            listOf("", "-journal", "-wal", "-shm").forEach { suffix -> add(Rule("database", "$outboxDatabase$suffix")) }
+            add(Rule("sharedpref", RaftAndroidSqlDatabaseContext.RecoveryPrefsFileName))
             add(Rule("file", "qa-bootstrap/"))
             add(Rule("file", "raft_diagnostics_logs/"))
         }

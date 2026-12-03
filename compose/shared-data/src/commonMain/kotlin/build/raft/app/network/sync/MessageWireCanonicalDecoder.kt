@@ -140,6 +140,9 @@ fun decodeCanonicalMessageWire(
         // absent fields are stored blank and the projection fills the display fallback.
         externalAuthor = (rawJson["externalAuthor"] as? JsonObject)?.toCanonicalExternalAuthor(),
         systemSubtype = normalizeCanonicalSystemSubtype(rawJson.nullableString("systemSubtype")),
+        bodyRevision = parseCanonicalBodyRevisionString(rawJson["bodyRevision"]),
+        editedAt = normalizeCanonicalTimestamp(rawJson.nullableString("editedAt")),
+        updatedAt = normalizeCanonicalTimestamp(rawJson.nullableString("updatedAt")),
     )
 
     return CanonicalMessageCarry(

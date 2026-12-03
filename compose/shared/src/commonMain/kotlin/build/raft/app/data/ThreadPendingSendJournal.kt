@@ -12,28 +12,760 @@ import build.raft.app.isValidPendingSendRoute
 import build.raft.app.thread.isTransientLocalSendingMessage
 import build.raft.app.threadPendingSendOwnerScopeId
 import build.raft.app.model.ConversationKind
-import build.raft.app.shared.data.local.ThreadPendingSendEntity
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
+internal data class ThreadPendingSendRow(
+    val environmentId: String,
+    val principalId: String,
+    val serverId: String,
+    val ownerScopeId: String,
+    val authGeneration: Long,
+    val selectionGeneration: Long,
+    val routeInstanceKey: String,
+    val routeSurfaceKind: String,
+    val routeChannelKind: String?,
+    val routeParentConversationKind: String?,
+    val routeTimelineKey: String?,
+    val routeParentKey: String?,
+    val localId: String,
+    val randomId: String,
+    val messageJson: String,
+    val pendingContextJson: String,
+    val status: String,
+    val createdAtMs: Long,
+    val lastErrorCode: String?,
+    val lastErrorMessage: String?,
+)
+
+internal interface ThreadPendingSendBackend {
+    fun transactionBlocking(block: () -> Unit)
+    fun insertThreadPendingSend(row: ThreadPendingSendRow)
+    fun updateThreadPendingSendSending(
+        messageJson: String,
+        pendingContextJson: String,
+        createdAtMs: Long,
+        environmentId: String,
+        principalId: String,
+        serverId: String,
+        ownerScopeId: String,
+        authGeneration: Long,
+        selectionGeneration: Long,
+        routeInstanceKey: String,
+        localId: String,
+        randomId: String,
+    ): Long
+    fun selectThreadPendingSendCandidates(
+        environmentId: String,
+        principalId: String,
+        serverId: String,
+        ownerScopeId: String,
+        authGeneration: Long,
+        selectionGeneration: Long,
+    ): List<ThreadPendingSendRow>
+    fun selectThreadPendingSendForStableIdentity(
+        environmentId: String,
+        principalId: String,
+        serverId: String,
+    ): List<ThreadPendingSendRow>
+    fun updateThreadPendingSendFailure(
+        lastErrorCode: String?,
+        lastErrorMessage: String?,
+        environmentId: String,
+        principalId: String,
+        serverId: String,
+        ownerScopeId: String,
+        authGeneration: Long,
+        selectionGeneration: Long,
+        routeInstanceKey: String,
+        localId: String,
+    ): Long
+    fun updateThreadPendingSendFailureForStableIdentity(
+        lastErrorCode: String?,
+        lastErrorMessage: String?,
+        environmentId: String,
+        principalId: String,
+        serverId: String,
+        routeInstanceKey: String,
+        localId: String,
+    ): Long
+    fun updateThreadPendingSendFailureForSendOwner(
+        lastErrorCode: String?,
+        lastErrorMessage: String?,
+        environmentId: String,
+        principalId: String,
+        serverId: String,
+        routeInstanceKey: String,
+        localId: String,
+        randomId: String,
+    ): Long
+    fun deleteThreadPendingSend(
+        environmentId: String,
+        principalId: String,
+        serverId: String,
+        ownerScopeId: String,
+        authGeneration: Long,
+        selectionGeneration: Long,
+        routeInstanceKey: String,
+        localId: String,
+    ): Long
+    fun deleteThreadPendingSendByRandomIdForStableIdentity(
+        environmentId: String,
+        principalId: String,
+        serverId: String,
+        routeInstanceKey: String,
+        randomId: String,
+    ): Long
+    fun deleteThreadPendingSendsForAuthRevision(
+        environmentId: String,
+        principalId: String,
+        authGeneration: Long,
+    )
+    fun selectThreadPendingSendsForAuthRevision(
+        environmentId: String,
+        principalId: String,
+        authGeneration: Long,
+    ): List<ThreadPendingSendRow>
+    fun rehomeThreadPendingSendAuthRevision(
+        newAuthGeneration: Long,
+        newOwnerScopeId: String,
+        environmentId: String,
+        principalId: String,
+        serverId: String,
+        oldOwnerScopeId: String,
+        oldAuthGeneration: Long,
+        selectionGeneration: Long,
+        routeInstanceKey: String,
+        localId: String,
+    )
+    fun deleteThreadPendingSendsForPrincipalBeforeAuthRevision(
+        environmentId: String,
+        principalId: String,
+        authGeneration: Long,
+    )
+    fun selectThreadPendingSendsForPrincipalBeforeAuthRevision(
+        environmentId: String,
+        principalId: String,
+        authGeneration: Long,
+    ): List<ThreadPendingSendRow>
+    fun deleteThreadPendingSendsForOtherPrincipals(
+        environmentId: String,
+        principalId: String,
+    )
+}
+
+private class OutboxDatabasePendingSendBackend(
+    private val database: RaftOutboxSqlDatabase,
+) : ThreadPendingSendBackend {
+    override fun transactionBlocking(block: () -> Unit) = database.transactionBlocking { block() }
+
+    override fun insertThreadPendingSend(row: ThreadPendingSendRow) {
+        database.queries.insertThreadPendingSend(
+            environmentId = row.environmentId,
+            principalId = row.principalId,
+            serverId = row.serverId,
+            ownerScopeId = row.ownerScopeId,
+            authGeneration = row.authGeneration,
+            selectionGeneration = row.selectionGeneration,
+            routeInstanceKey = row.routeInstanceKey,
+            routeSurfaceKind = row.routeSurfaceKind,
+            routeChannelKind = row.routeChannelKind,
+            routeParentConversationKind = row.routeParentConversationKind,
+            routeTimelineKey = row.routeTimelineKey,
+            routeParentKey = row.routeParentKey,
+            localId = row.localId,
+            randomId = row.randomId,
+            messageJson = row.messageJson,
+            pendingContextJson = row.pendingContextJson,
+            status = row.status,
+            createdAtMs = row.createdAtMs,
+            lastErrorCode = row.lastErrorCode,
+            lastErrorMessage = row.lastErrorMessage,
+        )
+    }
+
+    override fun updateThreadPendingSendSending(
+        messageJson: String,
+        pendingContextJson: String,
+        createdAtMs: Long,
+        environmentId: String,
+        principalId: String,
+        serverId: String,
+        ownerScopeId: String,
+        authGeneration: Long,
+        selectionGeneration: Long,
+        routeInstanceKey: String,
+        localId: String,
+        randomId: String,
+    ): Long = database.queries.updateThreadPendingSendSending(
+        messageJson = messageJson,
+        pendingContextJson = pendingContextJson,
+        createdAtMs = createdAtMs,
+        environmentId = environmentId,
+        principalId = principalId,
+        serverId = serverId,
+        ownerScopeId = ownerScopeId,
+        authGeneration = authGeneration,
+        selectionGeneration = selectionGeneration,
+        routeInstanceKey = routeInstanceKey,
+        localId = localId,
+        randomId = randomId,
+    ).value
+
+    override fun selectThreadPendingSendCandidates(
+        environmentId: String,
+        principalId: String,
+        serverId: String,
+        ownerScopeId: String,
+        authGeneration: Long,
+        selectionGeneration: Long,
+    ): List<ThreadPendingSendRow> = database.queries.selectThreadPendingSendCandidates(
+        environmentId = environmentId,
+        principalId = principalId,
+        serverId = serverId,
+        ownerScopeId = ownerScopeId,
+        authGeneration = authGeneration,
+        selectionGeneration = selectionGeneration,
+    ).executeAsList().map { it.toRow() }
+
+    override fun selectThreadPendingSendForStableIdentity(
+        environmentId: String,
+        principalId: String,
+        serverId: String,
+    ): List<ThreadPendingSendRow> = database.queries.selectThreadPendingSendForStableIdentity(
+        environmentId = environmentId,
+        principalId = principalId,
+        serverId = serverId,
+    ).executeAsList().map { it.toRow() }
+
+    override fun updateThreadPendingSendFailure(
+        lastErrorCode: String?,
+        lastErrorMessage: String?,
+        environmentId: String,
+        principalId: String,
+        serverId: String,
+        ownerScopeId: String,
+        authGeneration: Long,
+        selectionGeneration: Long,
+        routeInstanceKey: String,
+        localId: String,
+    ): Long = database.queries.updateThreadPendingSendFailure(
+        lastErrorCode = lastErrorCode,
+        lastErrorMessage = lastErrorMessage,
+        environmentId = environmentId,
+        principalId = principalId,
+        serverId = serverId,
+        ownerScopeId = ownerScopeId,
+        authGeneration = authGeneration,
+        selectionGeneration = selectionGeneration,
+        routeInstanceKey = routeInstanceKey,
+        localId = localId,
+    ).value
+
+    override fun updateThreadPendingSendFailureForStableIdentity(
+        lastErrorCode: String?,
+        lastErrorMessage: String?,
+        environmentId: String,
+        principalId: String,
+        serverId: String,
+        routeInstanceKey: String,
+        localId: String,
+    ): Long = database.queries.updateThreadPendingSendFailureForStableIdentity(
+        lastErrorCode = lastErrorCode,
+        lastErrorMessage = lastErrorMessage,
+        environmentId = environmentId,
+        principalId = principalId,
+        serverId = serverId,
+        routeInstanceKey = routeInstanceKey,
+        localId = localId,
+    ).value
+
+    override fun updateThreadPendingSendFailureForSendOwner(
+        lastErrorCode: String?,
+        lastErrorMessage: String?,
+        environmentId: String,
+        principalId: String,
+        serverId: String,
+        routeInstanceKey: String,
+        localId: String,
+        randomId: String,
+    ): Long = database.queries.updateThreadPendingSendFailureForSendOwner(
+        lastErrorCode = lastErrorCode,
+        lastErrorMessage = lastErrorMessage,
+        environmentId = environmentId,
+        principalId = principalId,
+        serverId = serverId,
+        routeInstanceKey = routeInstanceKey,
+        localId = localId,
+        randomId = randomId,
+    ).value
+
+    override fun deleteThreadPendingSend(
+        environmentId: String,
+        principalId: String,
+        serverId: String,
+        ownerScopeId: String,
+        authGeneration: Long,
+        selectionGeneration: Long,
+        routeInstanceKey: String,
+        localId: String,
+    ): Long = database.queries.deleteThreadPendingSend(
+        environmentId = environmentId,
+        principalId = principalId,
+        serverId = serverId,
+        ownerScopeId = ownerScopeId,
+        authGeneration = authGeneration,
+        selectionGeneration = selectionGeneration,
+        routeInstanceKey = routeInstanceKey,
+        localId = localId,
+    ).value
+
+    override fun deleteThreadPendingSendByRandomIdForStableIdentity(
+        environmentId: String,
+        principalId: String,
+        serverId: String,
+        routeInstanceKey: String,
+        randomId: String,
+    ): Long = database.queries.deleteThreadPendingSendByRandomIdForStableIdentity(
+        environmentId = environmentId,
+        principalId = principalId,
+        serverId = serverId,
+        routeInstanceKey = routeInstanceKey,
+        randomId = randomId,
+    ).value
+
+    override fun deleteThreadPendingSendsForAuthRevision(
+        environmentId: String,
+        principalId: String,
+        authGeneration: Long,
+    ) {
+        database.queries.deleteThreadPendingSendsForAuthRevision(
+            environmentId = environmentId,
+            principalId = principalId,
+            authGeneration = authGeneration,
+        )
+    }
+
+    override fun selectThreadPendingSendsForAuthRevision(
+        environmentId: String,
+        principalId: String,
+        authGeneration: Long,
+    ): List<ThreadPendingSendRow> = database.queries.selectThreadPendingSendsForAuthRevision(
+        environmentId = environmentId,
+        principalId = principalId,
+        authGeneration = authGeneration,
+    ).executeAsList().map { it.toRow() }
+
+    override fun rehomeThreadPendingSendAuthRevision(
+        newAuthGeneration: Long,
+        newOwnerScopeId: String,
+        environmentId: String,
+        principalId: String,
+        serverId: String,
+        oldOwnerScopeId: String,
+        oldAuthGeneration: Long,
+        selectionGeneration: Long,
+        routeInstanceKey: String,
+        localId: String,
+    ) {
+        database.queries.rehomeThreadPendingSendAuthRevision(
+            newAuthGeneration = newAuthGeneration,
+            newOwnerScopeId = newOwnerScopeId,
+            environmentId = environmentId,
+            principalId = principalId,
+            serverId = serverId,
+            oldOwnerScopeId = oldOwnerScopeId,
+            oldAuthGeneration = oldAuthGeneration,
+            selectionGeneration = selectionGeneration,
+            routeInstanceKey = routeInstanceKey,
+            localId = localId,
+        )
+    }
+
+    override fun deleteThreadPendingSendsForPrincipalBeforeAuthRevision(
+        environmentId: String,
+        principalId: String,
+        authGeneration: Long,
+    ) {
+        database.queries.deleteThreadPendingSendsForPrincipalBeforeAuthRevision(
+            environmentId = environmentId,
+            principalId = principalId,
+            authGeneration = authGeneration,
+        )
+    }
+
+    override fun selectThreadPendingSendsForPrincipalBeforeAuthRevision(
+        environmentId: String,
+        principalId: String,
+        authGeneration: Long,
+    ): List<ThreadPendingSendRow> = database.queries.selectThreadPendingSendsForPrincipalBeforeAuthRevision(
+        environmentId = environmentId,
+        principalId = principalId,
+        authGeneration = authGeneration,
+    ).executeAsList().map { it.toRow() }
+
+    override fun deleteThreadPendingSendsForOtherPrincipals(
+        environmentId: String,
+        principalId: String,
+    ) {
+        database.queries.deleteThreadPendingSendsForOtherPrincipals(
+            environmentId = environmentId,
+            principalId = principalId,
+        )
+    }
+
+    private fun build.raft.app.shared.data.outbox.ThreadPendingSendEntity.toRow(): ThreadPendingSendRow =
+        ThreadPendingSendRow(
+            environmentId = environmentId,
+            principalId = principalId,
+            serverId = serverId,
+            ownerScopeId = ownerScopeId,
+            authGeneration = authGeneration,
+            selectionGeneration = selectionGeneration,
+            routeInstanceKey = routeInstanceKey,
+            routeSurfaceKind = routeSurfaceKind,
+            routeChannelKind = routeChannelKind,
+            routeParentConversationKind = routeParentConversationKind,
+            routeTimelineKey = routeTimelineKey,
+            routeParentKey = routeParentKey,
+            localId = localId,
+            randomId = randomId,
+            messageJson = messageJson,
+            pendingContextJson = pendingContextJson,
+            status = status,
+            createdAtMs = createdAtMs,
+            lastErrorCode = lastErrorCode,
+            lastErrorMessage = lastErrorMessage,
+        )
+}
+
+private class LegacyCacheDatabasePendingSendBackend(
+    private val database: RaftSqlDatabase,
+) : ThreadPendingSendBackend {
+    override fun transactionBlocking(block: () -> Unit) = database.transactionBlocking { block() }
+
+    override fun insertThreadPendingSend(row: ThreadPendingSendRow) {
+        database.queries.insertThreadPendingSend(
+            environmentId = row.environmentId,
+            principalId = row.principalId,
+            serverId = row.serverId,
+            ownerScopeId = row.ownerScopeId,
+            authGeneration = row.authGeneration,
+            selectionGeneration = row.selectionGeneration,
+            routeInstanceKey = row.routeInstanceKey,
+            routeSurfaceKind = row.routeSurfaceKind,
+            routeChannelKind = row.routeChannelKind,
+            routeParentConversationKind = row.routeParentConversationKind,
+            routeTimelineKey = row.routeTimelineKey,
+            routeParentKey = row.routeParentKey,
+            localId = row.localId,
+            randomId = row.randomId,
+            messageJson = row.messageJson,
+            pendingContextJson = row.pendingContextJson,
+            status = row.status,
+            createdAtMs = row.createdAtMs,
+            lastErrorCode = row.lastErrorCode,
+            lastErrorMessage = row.lastErrorMessage,
+        )
+    }
+
+    override fun updateThreadPendingSendSending(
+        messageJson: String,
+        pendingContextJson: String,
+        createdAtMs: Long,
+        environmentId: String,
+        principalId: String,
+        serverId: String,
+        ownerScopeId: String,
+        authGeneration: Long,
+        selectionGeneration: Long,
+        routeInstanceKey: String,
+        localId: String,
+        randomId: String,
+    ): Long = database.queries.updateThreadPendingSendSending(
+        messageJson = messageJson,
+        pendingContextJson = pendingContextJson,
+        createdAtMs = createdAtMs,
+        environmentId = environmentId,
+        principalId = principalId,
+        serverId = serverId,
+        ownerScopeId = ownerScopeId,
+        authGeneration = authGeneration,
+        selectionGeneration = selectionGeneration,
+        routeInstanceKey = routeInstanceKey,
+        localId = localId,
+        randomId = randomId,
+    ).value
+
+    override fun selectThreadPendingSendCandidates(
+        environmentId: String,
+        principalId: String,
+        serverId: String,
+        ownerScopeId: String,
+        authGeneration: Long,
+        selectionGeneration: Long,
+    ): List<ThreadPendingSendRow> = database.queries.selectThreadPendingSendCandidates(
+        environmentId = environmentId,
+        principalId = principalId,
+        serverId = serverId,
+        ownerScopeId = ownerScopeId,
+        authGeneration = authGeneration,
+        selectionGeneration = selectionGeneration,
+    ).executeAsList().map { it.toRow() }
+
+    override fun selectThreadPendingSendForStableIdentity(
+        environmentId: String,
+        principalId: String,
+        serverId: String,
+    ): List<ThreadPendingSendRow> = database.queries.selectThreadPendingSendForStableIdentity(
+        environmentId = environmentId,
+        principalId = principalId,
+        serverId = serverId,
+    ).executeAsList().map { it.toRow() }
+
+    override fun updateThreadPendingSendFailure(
+        lastErrorCode: String?,
+        lastErrorMessage: String?,
+        environmentId: String,
+        principalId: String,
+        serverId: String,
+        ownerScopeId: String,
+        authGeneration: Long,
+        selectionGeneration: Long,
+        routeInstanceKey: String,
+        localId: String,
+    ): Long = database.queries.updateThreadPendingSendFailure(
+        lastErrorCode = lastErrorCode,
+        lastErrorMessage = lastErrorMessage,
+        environmentId = environmentId,
+        principalId = principalId,
+        serverId = serverId,
+        ownerScopeId = ownerScopeId,
+        authGeneration = authGeneration,
+        selectionGeneration = selectionGeneration,
+        routeInstanceKey = routeInstanceKey,
+        localId = localId,
+    ).value
+
+    override fun updateThreadPendingSendFailureForStableIdentity(
+        lastErrorCode: String?,
+        lastErrorMessage: String?,
+        environmentId: String,
+        principalId: String,
+        serverId: String,
+        routeInstanceKey: String,
+        localId: String,
+    ): Long = database.queries.updateThreadPendingSendFailureForStableIdentity(
+        lastErrorCode = lastErrorCode,
+        lastErrorMessage = lastErrorMessage,
+        environmentId = environmentId,
+        principalId = principalId,
+        serverId = serverId,
+        routeInstanceKey = routeInstanceKey,
+        localId = localId,
+    ).value
+
+    override fun updateThreadPendingSendFailureForSendOwner(
+        lastErrorCode: String?,
+        lastErrorMessage: String?,
+        environmentId: String,
+        principalId: String,
+        serverId: String,
+        routeInstanceKey: String,
+        localId: String,
+        randomId: String,
+    ): Long = database.queries.updateThreadPendingSendFailureForSendOwner(
+        lastErrorCode = lastErrorCode,
+        lastErrorMessage = lastErrorMessage,
+        environmentId = environmentId,
+        principalId = principalId,
+        serverId = serverId,
+        routeInstanceKey = routeInstanceKey,
+        localId = localId,
+        randomId = randomId,
+    ).value
+
+    override fun deleteThreadPendingSend(
+        environmentId: String,
+        principalId: String,
+        serverId: String,
+        ownerScopeId: String,
+        authGeneration: Long,
+        selectionGeneration: Long,
+        routeInstanceKey: String,
+        localId: String,
+    ): Long = database.queries.deleteThreadPendingSend(
+        environmentId = environmentId,
+        principalId = principalId,
+        serverId = serverId,
+        ownerScopeId = ownerScopeId,
+        authGeneration = authGeneration,
+        selectionGeneration = selectionGeneration,
+        routeInstanceKey = routeInstanceKey,
+        localId = localId,
+    ).value
+
+    override fun deleteThreadPendingSendByRandomIdForStableIdentity(
+        environmentId: String,
+        principalId: String,
+        serverId: String,
+        routeInstanceKey: String,
+        randomId: String,
+    ): Long = database.queries.deleteThreadPendingSendByRandomIdForStableIdentity(
+        environmentId = environmentId,
+        principalId = principalId,
+        serverId = serverId,
+        routeInstanceKey = routeInstanceKey,
+        randomId = randomId,
+    ).value
+
+    override fun deleteThreadPendingSendsForAuthRevision(
+        environmentId: String,
+        principalId: String,
+        authGeneration: Long,
+    ) {
+        database.queries.deleteThreadPendingSendsForAuthRevision(
+            environmentId = environmentId,
+            principalId = principalId,
+            authGeneration = authGeneration,
+        )
+    }
+
+    override fun selectThreadPendingSendsForAuthRevision(
+        environmentId: String,
+        principalId: String,
+        authGeneration: Long,
+    ): List<ThreadPendingSendRow> = database.queries.selectThreadPendingSendsForAuthRevision(
+        environmentId = environmentId,
+        principalId = principalId,
+        authGeneration = authGeneration,
+    ).executeAsList().map { it.toRow() }
+
+    override fun rehomeThreadPendingSendAuthRevision(
+        newAuthGeneration: Long,
+        newOwnerScopeId: String,
+        environmentId: String,
+        principalId: String,
+        serverId: String,
+        oldOwnerScopeId: String,
+        oldAuthGeneration: Long,
+        selectionGeneration: Long,
+        routeInstanceKey: String,
+        localId: String,
+    ) {
+        database.queries.rehomeThreadPendingSendAuthRevision(
+            newAuthGeneration = newAuthGeneration,
+            newOwnerScopeId = newOwnerScopeId,
+            environmentId = environmentId,
+            principalId = principalId,
+            serverId = serverId,
+            oldOwnerScopeId = oldOwnerScopeId,
+            oldAuthGeneration = oldAuthGeneration,
+            selectionGeneration = selectionGeneration,
+            routeInstanceKey = routeInstanceKey,
+            localId = localId,
+        )
+    }
+
+    override fun deleteThreadPendingSendsForPrincipalBeforeAuthRevision(
+        environmentId: String,
+        principalId: String,
+        authGeneration: Long,
+    ) {
+        database.queries.deleteThreadPendingSendsForPrincipalBeforeAuthRevision(
+            environmentId = environmentId,
+            principalId = principalId,
+            authGeneration = authGeneration,
+        )
+    }
+
+    override fun selectThreadPendingSendsForPrincipalBeforeAuthRevision(
+        environmentId: String,
+        principalId: String,
+        authGeneration: Long,
+    ): List<ThreadPendingSendRow> = database.queries.selectThreadPendingSendsForPrincipalBeforeAuthRevision(
+        environmentId = environmentId,
+        principalId = principalId,
+        authGeneration = authGeneration,
+    ).executeAsList().map { it.toRow() }
+
+    override fun deleteThreadPendingSendsForOtherPrincipals(
+        environmentId: String,
+        principalId: String,
+    ) {
+        database.queries.deleteThreadPendingSendsForOtherPrincipals(
+            environmentId = environmentId,
+            principalId = principalId,
+        )
+    }
+
+    private fun build.raft.app.shared.data.local.ThreadPendingSendEntity.toRow(): ThreadPendingSendRow =
+        ThreadPendingSendRow(
+            environmentId = environmentId,
+            principalId = principalId,
+            serverId = serverId,
+            ownerScopeId = ownerScopeId,
+            authGeneration = authGeneration,
+            selectionGeneration = selectionGeneration,
+            routeInstanceKey = routeInstanceKey,
+            routeSurfaceKind = routeSurfaceKind,
+            routeChannelKind = routeChannelKind,
+            routeParentConversationKind = routeParentConversationKind,
+            routeTimelineKey = routeTimelineKey,
+            routeParentKey = routeParentKey,
+            localId = localId,
+            randomId = randomId,
+            messageJson = messageJson,
+            pendingContextJson = pendingContextJson,
+            status = status,
+            createdAtMs = createdAtMs,
+            lastErrorCode = lastErrorCode,
+            lastErrorMessage = lastErrorMessage,
+        )
+}
+
 /**
  * The durable client-owned send journal.  This is intentionally separate from
  * canonical message facts and from route/pageData: a pending send is a local
  * intent projection until the server confirms it.
+ *
+ * Production callers construct this with [RaftOutboxSqlDatabase] (`raft_outbox.db`), physically
+ * isolated from `slock_cache_v4.db`. The secondary [RaftSqlDatabase] constructor remains only for
+ * legacy unit tests that build an in-memory cache database directly.
  */
-internal class ThreadPendingSendJournal(
-    private val database: RaftSqlDatabase,
-    private val nowMillis: () -> Long = ::defaultNowMillis,
-    private val json: Json = Json { ignoreUnknownKeys = true; encodeDefaults = true },
-    /**
-     * Deterministic storage-failure seam for JVM integration tests.  Production callers leave
-     * this null; the journal still treats every real serialization/SQL failure as fail-closed.
-     */
-    private val failureInjector: ThreadPendingSendJournalFailureInjector? = null,
+internal class ThreadPendingSendJournal private constructor(
+    private val backend: ThreadPendingSendBackend,
+    private val nowMillis: () -> Long,
+    private val json: Json,
+    private val failureInjector: ThreadPendingSendJournalFailureInjector?,
 ) {
+    constructor(
+        database: RaftOutboxSqlDatabase,
+        nowMillis: () -> Long = ::defaultNowMillis,
+        json: Json = Json { ignoreUnknownKeys = true; encodeDefaults = true },
+        failureInjector: ThreadPendingSendJournalFailureInjector? = null,
+    ) : this(
+        backend = OutboxDatabasePendingSendBackend(database),
+        nowMillis = nowMillis,
+        json = json,
+        failureInjector = failureInjector,
+    )
+
+    constructor(
+        database: RaftSqlDatabase,
+        nowMillis: () -> Long = ::defaultNowMillis,
+        json: Json = Json { ignoreUnknownKeys = true; encodeDefaults = true },
+        failureInjector: ThreadPendingSendJournalFailureInjector? = null,
+    ) : this(
+        backend = LegacyCacheDatabasePendingSendBackend(database),
+        nowMillis = nowMillis,
+        json = json,
+        failureInjector = failureInjector,
+    )
+
     internal enum class ConsumeResult {
         /** Exactly one durable row was deleted. */
         Deleted,
@@ -51,9 +783,6 @@ internal class ThreadPendingSendJournal(
         message: RaftThreadMessageItem,
     ): Boolean = synchronized(lock) {
         val ownerScopeId = provenance.threadPendingSendOwnerScopeId ?: return@synchronized false
-        // A route is part of the durable identity, not presentation metadata.
-        // In particular, a reply send without a typed parent must fail closed
-        // instead of becoming recoverable under a later Channel/DM guess.
         if (!route.hasCompleteReplyIdentity || !route.isValidPendingSendRoute()) return@synchronized false
         val localId = message.id.trim().takeIf { it.isNotBlank() } ?: return@synchronized false
         val context = message.pendingSendContext ?: return@synchronized false
@@ -67,16 +796,10 @@ internal class ThreadPendingSendJournal(
         if (failureInjector?.rejectAdmissionSafely() == true) return@synchronized false
         var admitted = false
         runCatching {
-            // Serialization is part of durable admission.  Keep it inside the same fail-closed
-            // boundary as the SQL transaction: a malformed/unsupported optimistic projection must
-            // not reach the UI or network as if it had been journaled.
             val messageJson = json.encodeToString(message)
             val contextJson = json.encodeToString(context)
             val createdAtMs = message.createdAtEpochMillis ?: nowMillis()
-            // Candidate inspection and the write must share one SQLite transaction.  The
-            // per-instance monitor protects callers in one process; the DB transaction is the
-            // fence for a second journal instance (or a second process) racing this admission.
-            database.transactionBlocking {
+            backend.transactionBlocking {
                 val existing =
                     candidateRows(provenance, ownerScopeId)
                         .filter { row -> row.localId == localId || row.randomId == randomId }
@@ -91,7 +814,7 @@ internal class ThreadPendingSendJournal(
                     }
                 }
                 if (retainedRoute != null) {
-                    val updated = database.queries.updateThreadPendingSendSending(
+                    val updated = backend.updateThreadPendingSendSending(
                         messageJson = messageJson,
                         pendingContextJson = contextJson,
                         createdAtMs = createdAtMs,
@@ -104,30 +827,32 @@ internal class ThreadPendingSendJournal(
                         routeInstanceKey = retainedRoute.routeInstanceKey,
                         localId = localId,
                         randomId = randomId,
-                    ).value
+                    )
                     check(updated == 1L) { "pending-send retry update affected $updated rows" }
                 } else {
-                    database.queries.insertThreadPendingSend(
-                        environmentId = provenance.environmentId,
-                        principalId = provenance.principalId,
-                        serverId = provenance.serverId,
-                        ownerScopeId = ownerScopeId,
-                        authGeneration = provenance.authGeneration,
-                        selectionGeneration = provenance.selectionGeneration,
-                        routeInstanceKey = route.instanceKey,
-                        routeSurfaceKind = route.surfaceKind,
-                        routeChannelKind = route.channelKind,
-                        routeParentConversationKind = route.parentConversationKind?.name,
-                        routeTimelineKey = route.timelineKey,
-                        routeParentKey = route.parentKey,
-                        localId = localId,
-                        randomId = randomId,
-                        messageJson = messageJson,
-                        pendingContextJson = contextJson,
-                        status = "sending",
-                        createdAtMs = createdAtMs,
-                        lastErrorCode = null,
-                        lastErrorMessage = null,
+                    backend.insertThreadPendingSend(
+                        ThreadPendingSendRow(
+                            environmentId = provenance.environmentId,
+                            principalId = provenance.principalId,
+                            serverId = provenance.serverId,
+                            ownerScopeId = ownerScopeId,
+                            authGeneration = provenance.authGeneration,
+                            selectionGeneration = provenance.selectionGeneration,
+                            routeInstanceKey = route.instanceKey,
+                            routeSurfaceKind = route.surfaceKind,
+                            routeChannelKind = route.channelKind,
+                            routeParentConversationKind = route.parentConversationKind?.name,
+                            routeTimelineKey = route.timelineKey,
+                            routeParentKey = route.parentKey,
+                            localId = localId,
+                            randomId = randomId,
+                            messageJson = messageJson,
+                            pendingContextJson = contextJson,
+                            status = "sending",
+                            createdAtMs = createdAtMs,
+                            lastErrorCode = null,
+                            lastErrorMessage = null,
+                        ),
                     )
                 }
                 admitted = true
@@ -136,13 +861,6 @@ internal class ThreadPendingSendJournal(
         admitted
     }
 
-    /**
-     * Restore is the drain/render visibility path: durable rows belong to the stable
-     * identity (environment, account, server). Generation and owner-scope columns only
-     * fence in-process concurrent writes — a journaled orphan must stay visible after a
-     * process restart, a server re-selection (selection epoch bump), or an auth
-     * rotation, otherwise it becomes an unadoptable zombie.
-     */
     fun restore(
         provenance: ReplyCacheProvenance,
         route: ThreadRouteIdentity,
@@ -153,12 +871,6 @@ internal class ThreadPendingSendJournal(
         }.getOrElse { emptyList() }
     }
 
-    /**
-     * Drain-path failure marking with stable-identity visibility (same reasoning as
-     * [restore]): the drainer only calls this once no live attempt owns the row, so the
-     * in-process write fence must not hide cross-generation orphans. Live send-failure
-     * marking keeps using the generation-fenced [markFailed].
-     */
     fun markFailedForDrain(
         provenance: ReplyCacheProvenance,
         route: ThreadRouteIdentity,
@@ -172,7 +884,7 @@ internal class ThreadPendingSendJournal(
                     .filter { candidate -> candidate.localId == localId && candidate.matchesRoute(route) }
                     .singleOrNull()
                     ?: return@runCatching false
-            database.queries.updateThreadPendingSendFailureForStableIdentity(
+            backend.updateThreadPendingSendFailureForStableIdentity(
                 lastErrorCode = errorCode,
                 lastErrorMessage = errorMessage,
                 environmentId = provenance.environmentId,
@@ -180,22 +892,10 @@ internal class ThreadPendingSendJournal(
                 serverId = provenance.serverId,
                 routeInstanceKey = row.routeInstanceKey,
                 localId = localId,
-            ).value == 1L
+            ) == 1L
         }.getOrDefault(false)
     }
 
-    /**
-     * Live-send failure marking, bound to the send that owns the row (proj-mobile#66).
-     *
-     * [provenance] is the identity the send was admitted under, not the currently selected
-     * server. The row is found by its stable identity (environment, account, server), route,
-     * local id and randomId, at whatever generation it now has: a server switch while the
-     * request was in flight advances the account's auth revision and rehomes the row
-     * ([rehomeAuthRevision]), which the generation-fenced [markFailed] cannot see. The randomId
-     * keeps the update to this one send even when an older launch left a row with the same
-     * local id. Only an existing row is updated; a row already consumed or retired with its
-     * account stays gone.
-     */
     fun markFailedForSendOwner(
         provenance: ReplyCacheProvenance,
         route: ThreadRouteIdentity,
@@ -216,7 +916,7 @@ internal class ThreadPendingSendJournal(
                     }
                     .singleOrNull()
                     ?: return@runCatching false
-            database.queries.updateThreadPendingSendFailureForSendOwner(
+            backend.updateThreadPendingSendFailureForSendOwner(
                 lastErrorCode = errorCode,
                 lastErrorMessage = errorMessage,
                 environmentId = provenance.environmentId,
@@ -225,7 +925,7 @@ internal class ThreadPendingSendJournal(
                 routeInstanceKey = row.routeInstanceKey,
                 localId = cleanLocalId,
                 randomId = cleanRandomId,
-            ).value == 1L
+            ) == 1L
         }.getOrDefault(false)
     }
 
@@ -243,7 +943,7 @@ internal class ThreadPendingSendJournal(
                     .filter { candidate -> candidate.localId == localId && candidate.matchesRoute(route) }
                     .singleOrNull()
                     ?: return@runCatching false
-            database.queries.updateThreadPendingSendFailure(
+            backend.updateThreadPendingSendFailure(
                 lastErrorCode = errorCode,
                 lastErrorMessage = errorMessage,
                 environmentId = provenance.environmentId,
@@ -254,7 +954,7 @@ internal class ThreadPendingSendJournal(
                 selectionGeneration = provenance.selectionGeneration,
                 routeInstanceKey = row.routeInstanceKey,
                 localId = localId,
-            ).value == 1L
+            ) == 1L
         }.getOrDefault(false)
     }
 
@@ -267,13 +967,13 @@ internal class ThreadPendingSendJournal(
         if (failureInjector?.rejectDeleteSafely() == true) return@synchronized ConsumeResult.Failed
         var result = ConsumeResult.NotFound
         runCatching {
-            database.transactionBlocking {
+            backend.transactionBlocking {
                 val row =
                     candidateRows(provenance, ownerScopeId)
                         .filter { candidate -> candidate.localId == localId && candidate.matchesRoute(route) }
                         .singleOrNull()
                         ?: return@transactionBlocking
-                val deleted = database.queries.deleteThreadPendingSend(
+                val deleted = backend.deleteThreadPendingSend(
                     environmentId = provenance.environmentId,
                     principalId = provenance.principalId,
                     serverId = provenance.serverId,
@@ -282,7 +982,7 @@ internal class ThreadPendingSendJournal(
                     selectionGeneration = provenance.selectionGeneration,
                     routeInstanceKey = row.routeInstanceKey,
                     localId = localId,
-                ).value
+                )
                 check(deleted == 1L) { "pending-send delete affected $deleted rows" }
                 result = ConsumeResult.Deleted
             }
@@ -290,7 +990,6 @@ internal class ThreadPendingSendJournal(
         result
     }
 
-    /** Consume a canonical echo exactly once, regardless of which merge path saw it first. */
     fun consumeCanonicalRandomId(
         provenance: ReplyCacheProvenance,
         route: ThreadRouteIdentity,
@@ -299,15 +998,11 @@ internal class ThreadPendingSendJournal(
         val cleanRandomId =
             randomId.trim().takeIf { it.isNotBlank() }
                 ?: return@synchronized ConsumeResult.NotFound
-        // Canonical echoes are authoritative for the stable identity: a journaled row
-        // written under an older generation/scope must still be consumed, otherwise the
-        // echo leaves a zombie that later sends would duplicate (server dedupes by
-        // randomId, so a stable-identity delete is safe).
         if (!provenance.hasCompleteStableIdentity()) return@synchronized ConsumeResult.Failed
         if (failureInjector?.rejectDeleteSafely() == true) return@synchronized ConsumeResult.Failed
         var result = ConsumeResult.NotFound
         runCatching {
-            database.transactionBlocking {
+            backend.transactionBlocking {
                 val row =
                     stableIdentityRows(provenance)
                         .filter { candidate ->
@@ -315,13 +1010,13 @@ internal class ThreadPendingSendJournal(
                         }
                         .singleOrNull()
                         ?: return@transactionBlocking
-                val deleted = database.queries.deleteThreadPendingSendByRandomIdForStableIdentity(
+                val deleted = backend.deleteThreadPendingSendByRandomIdForStableIdentity(
                     environmentId = provenance.environmentId,
                     principalId = provenance.principalId,
                     serverId = provenance.serverId,
                     routeInstanceKey = row.routeInstanceKey,
                     randomId = cleanRandomId,
-                ).value
+                )
                 check(deleted == 1L) { "pending-send randomId delete affected $deleted rows" }
                 result = ConsumeResult.Deleted
             }
@@ -338,7 +1033,7 @@ internal class ThreadPendingSendJournal(
             return@synchronized false
         }
         runCatching {
-            database.queries.deleteThreadPendingSendsForAuthRevision(
+            backend.deleteThreadPendingSendsForAuthRevision(
                 environmentId = environmentId,
                 principalId = principalId,
                 authGeneration = authGeneration,
@@ -346,18 +1041,6 @@ internal class ThreadPendingSendJournal(
         }.isSuccess
     }
 
-    /**
-     * Same-binding token rotation (401 -> silent refresh, authGeneration+1 with the binding
-     * unchanged): move the principal's rows from the retired auth revision into the successor
-     * revision instead of deleting them, so a journaled pending send stays reachable for
-     * restore, drain, and terminal cleanup. This mirrors
-     * [ReplyCacheProvenance.isCurrentOrSuccessorForLocalSend]: environment/principal are the
-     * binding identity here, each row keeps its own serverId/selectionGeneration fence, and a
-     * principal/server switch still goes through [clearForAuthRevision] (delete semantics).
-     *
-     * ownerScopeId embeds authGeneration, so every rehomed row gets a freshly joined scope id
-     * from its own columns. Returns the number of rehomed rows (0 on any failure).
-     */
     fun rehomeAuthRevision(
         environmentId: String,
         principalId: String,
@@ -373,13 +1056,13 @@ internal class ThreadPendingSendJournal(
         var rehomed = 0
         val succeeded =
             runCatching {
-                database.transactionBlocking {
+                backend.transactionBlocking {
                     val rows =
-                        database.queries.selectThreadPendingSendsForAuthRevision(
+                        backend.selectThreadPendingSendsForAuthRevision(
                             environmentId = environmentId,
                             principalId = principalId,
                             authGeneration = fromAuthGeneration,
-                        ).executeAsList()
+                        )
                     rows.forEach { row ->
                         val newOwnerScopeId =
                             listOf(
@@ -389,7 +1072,7 @@ internal class ThreadPendingSendJournal(
                                 toAuthGeneration.toString(),
                                 row.selectionGeneration.toString()
                             ).joinToString("\u001f")
-                        database.queries.rehomeThreadPendingSendAuthRevision(
+                        backend.rehomeThreadPendingSendAuthRevision(
                             newAuthGeneration = toAuthGeneration,
                             newOwnerScopeId = newOwnerScopeId,
                             environmentId = row.environmentId,
@@ -405,19 +1088,9 @@ internal class ThreadPendingSendJournal(
                     }
                 }
             }.isSuccess
-        // The count is only meaningful when the transaction committed; a rolled-back
-        // transaction rehomed nothing.
         if (succeeded) rehomed else 0
     }
 
-    /**
-     * Retire every persisted generation for a principal strictly older than
-     * the exact generation currently observed by the authority binding.  This is used
-     * on process recreation, where there is no in-memory predecessor to feed
-     * [clearForAuthRevision].  Keeping the current and any future generation
-     * is essential: a cold-start restore must not erase sends admitted by a
-     * successor session while cleaning stale rows left by an older process.
-     */
     fun clearForPrincipalBeforeAuthRevision(
         environmentId: String,
         principalId: String,
@@ -427,7 +1100,7 @@ internal class ThreadPendingSendJournal(
             return@synchronized false
         }
         runCatching {
-            database.queries.deleteThreadPendingSendsForPrincipalBeforeAuthRevision(
+            backend.deleteThreadPendingSendsForPrincipalBeforeAuthRevision(
                 environmentId = environmentId,
                 principalId = principalId,
                 authGeneration = authGeneration,
@@ -435,15 +1108,6 @@ internal class ThreadPendingSendJournal(
         }.isSuccess
     }
 
-    /**
-     * The first sign-in after a cold start whose stored session could not be decoded (architecture
-     * review B): nobody was bound, so nothing was retired, and the account that left rows is not
-     * known. The account signing in keeps its rows: those from older generations move into
-     * [authGeneration] (as on a token rotation, [rehomeAuthRevision]) instead of being retired by
-     * [clearForPrincipalBeforeAuthRevision]. Rows of any other account or environment are deleted,
-     * as an account switch would. One transaction; on failure nothing changes and -1 is returned,
-     * otherwise the number of rehomed rows.
-     */
     fun recoverAfterUnreadableSession(
         environmentId: String,
         principalId: String,
@@ -455,12 +1119,12 @@ internal class ThreadPendingSendJournal(
         var rehomed = 0
         val succeeded =
             runCatching {
-                database.transactionBlocking {
-                    database.queries.selectThreadPendingSendsForPrincipalBeforeAuthRevision(
+                backend.transactionBlocking {
+                    backend.selectThreadPendingSendsForPrincipalBeforeAuthRevision(
                         environmentId = environmentId,
                         principalId = principalId,
                         authGeneration = authGeneration,
-                    ).executeAsList().forEach { row ->
+                    ).forEach { row ->
                         val newOwnerScopeId =
                             listOf(
                                 row.environmentId,
@@ -469,7 +1133,7 @@ internal class ThreadPendingSendJournal(
                                 authGeneration.toString(),
                                 row.selectionGeneration.toString()
                             ).joinToString("\u001f")
-                        database.queries.rehomeThreadPendingSendAuthRevision(
+                        backend.rehomeThreadPendingSendAuthRevision(
                             newAuthGeneration = authGeneration,
                             newOwnerScopeId = newOwnerScopeId,
                             environmentId = row.environmentId,
@@ -483,7 +1147,7 @@ internal class ThreadPendingSendJournal(
                         )
                         rehomed += 1
                     }
-                    database.queries.deleteThreadPendingSendsForOtherPrincipals(
+                    backend.deleteThreadPendingSendsForOtherPrincipals(
                         environmentId = environmentId,
                         principalId = principalId,
                     )
@@ -495,39 +1159,34 @@ internal class ThreadPendingSendJournal(
     private fun candidateRows(
         provenance: ReplyCacheProvenance,
         ownerScopeId: String,
-    ): List<ThreadPendingSendEntity> =
-        database.queries
-            .selectThreadPendingSendCandidates(
-                environmentId = provenance.environmentId,
-                principalId = provenance.principalId,
-                serverId = provenance.serverId,
-                ownerScopeId = ownerScopeId,
-                authGeneration = provenance.authGeneration,
-                selectionGeneration = provenance.selectionGeneration,
-            )
-            .executeAsList()
+    ): List<ThreadPendingSendRow> =
+        backend.selectThreadPendingSendCandidates(
+            environmentId = provenance.environmentId,
+            principalId = provenance.principalId,
+            serverId = provenance.serverId,
+            ownerScopeId = ownerScopeId,
+            authGeneration = provenance.authGeneration,
+            selectionGeneration = provenance.selectionGeneration,
+        )
 
-    /** Blank stable-identity keys fail closed, exactly like the fenced paths. */
     private fun ReplyCacheProvenance.hasCompleteStableIdentity(): Boolean =
         environmentId.isNotBlank() && principalId.isNotBlank() && serverId.isNotBlank()
 
-    private fun stableIdentityRows(provenance: ReplyCacheProvenance): List<ThreadPendingSendEntity> =
+    private fun stableIdentityRows(provenance: ReplyCacheProvenance): List<ThreadPendingSendRow> =
         if (!provenance.hasCompleteStableIdentity()) {
             emptyList()
         } else {
-            database.queries
-            .selectThreadPendingSendForStableIdentity(
+            backend.selectThreadPendingSendForStableIdentity(
                 environmentId = provenance.environmentId,
                 principalId = provenance.principalId,
                 serverId = provenance.serverId,
             )
-            .executeAsList()
         }
 
-    private fun ThreadPendingSendEntity.matchesRoute(route: ThreadRouteIdentity): Boolean =
+    private fun ThreadPendingSendRow.matchesRoute(route: ThreadRouteIdentity): Boolean =
         persistedRouteOrNull()?.isPendingSendEquivalentTo(route) == true
 
-    private fun ThreadPendingSendEntity.persistedRouteOrNull(): ThreadRouteIdentity? {
+    private fun ThreadPendingSendRow.persistedRouteOrNull(): ThreadRouteIdentity? {
         if (routeInstanceKey.isBlank() || routeSurfaceKind.isBlank()) return null
         val parentKind =
             routeParentConversationKind?.let { encoded ->
@@ -546,7 +1205,7 @@ internal class ThreadPendingSendJournal(
     }
 
     private fun decodeAndValidate(
-        row: ThreadPendingSendEntity,
+        row: ThreadPendingSendRow,
         route: ThreadRouteIdentity,
     ): RaftThreadMessageItem? {
         if (row.status != "sending" && row.status != "failed") return null
@@ -558,14 +1217,14 @@ internal class ThreadPendingSendJournal(
             if (
                 message.id != row.localId ||
                 messageContext?.randomId?.trim() != context.randomId?.trim() ||
-                row.randomId?.trim() != context.randomId?.trim() ||
+                row.randomId.trim() != context.randomId?.trim() ||
                 context.randomId.isNullOrBlank() ||
                 messageContext == null ||
                 messageContext.randomId.isNullOrBlank()
             ) return@runCatching null
             message.copy(
                 pendingSendContext = context,
-                randomId = row.randomId ?: context.randomId,
+                randomId = row.randomId.ifBlank { context.randomId },
                 deliveryState = if (row.status == "failed") ThreadMessageDeliveryFailed else ThreadMessageDeliverySending,
                 pendingSendErrorCode = row.lastErrorCode,
                 pendingSendErrorMessage = row.lastErrorMessage,
@@ -576,10 +1235,6 @@ internal class ThreadPendingSendJournal(
 
 /**
  * Test-only failure injection for the durable pending-send boundary.
- *
- * These callbacks intentionally model the operation failing before SQL is attempted, which is
- * more deterministic than closing a JDBC driver underneath an already-created SQLDelight
- * database.  No production construction supplies this seam.
  */
 internal data class ThreadPendingSendJournalFailureInjector(
     val rejectAdmission: () -> Boolean = { false },

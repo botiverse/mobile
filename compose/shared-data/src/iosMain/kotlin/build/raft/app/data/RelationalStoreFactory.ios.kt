@@ -15,6 +15,7 @@ import kotlinx.cinterop.usePinned
 import platform.Foundation.NSApplicationSupportDirectory
 import platform.Foundation.NSFileManager
 import platform.Foundation.NSSearchPathForDirectoriesInDomains
+import platform.Foundation.NSUserDefaults
 import platform.Foundation.NSUserDomainMask
 import platform.posix.F_OK
 import platform.posix.O_RDONLY
@@ -38,6 +39,43 @@ import platform.posix.stat
             )
         }
     )
+
+@RaftCoreInternalApi actual fun openPlatformRaftOutboxSqlDriver(): SqlDriver =
+    NativeSqliteDriver(
+        schema = RaftOutboxSqlDatabase.Schema,
+        name = RaftOutboxSqlDatabase.DatabaseName,
+        onConfiguration = { configuration ->
+            configuration.copy(
+                extendedConfig =
+                    configuration.extendedConfig.copy(
+                        basePath = requireIosDatabaseBasePath()
+                    )
+            )
+        }
+    )
+
+@RaftCoreInternalApi actual fun deletePlatformRaftCacheDatabaseFiles(databaseName: String) {
+    val directory = existingIosDatabaseBasePathOrNull() ?: return
+    val fileManager = NSFileManager.defaultManager()
+    listOf("", "-wal", "-shm", "-journal").forEach { suffix ->
+        val path = "$directory/$databaseName$suffix"
+        if (fileManager.fileExistsAtPath(path)) {
+            runCatching { fileManager.removeItemAtPath(path, null) }
+        }
+    }
+}
+
+private const val IOS_KEY_LAST_CACHE_DB_AUTO_RESET: String = "raft.lastCacheDbAutoResetKey"
+
+@RaftCoreInternalApi actual fun platformCacheDbAutoResetKeyStore(): CacheDbAutoResetKeyStore =
+    object : CacheDbAutoResetKeyStore {
+        override fun readLastResetKey(): String? =
+            NSUserDefaults.standardUserDefaults.stringForKey(IOS_KEY_LAST_CACHE_DB_AUTO_RESET)
+
+        override fun writeLastResetKey(key: String) {
+            NSUserDefaults.standardUserDefaults.setObject(key, forKey = IOS_KEY_LAST_CACHE_DB_AUTO_RESET)
+        }
+    }
 
 @RaftCoreInternalApi actual fun readSqliteUserVersionReadOnly(
     databaseName: String,

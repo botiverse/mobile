@@ -18,6 +18,16 @@ import build.raft.app.RaftCoreInternalApi
     suspend fun evictConversation(partition: DurablePartitionKey, channelId: SyncScopeId): Int
 
     suspend fun evictServerPartition(partition: DurablePartitionKey)
+
+    /**
+     * Long-offline full-resync access reconciliation (RFC v2 §1.2): diffs stored channel/DM scopes
+     * in [partition] against the authoritative server-visible channel/DM/lounge scope IDs and
+     * cascade-evicts every removed scope + its dependent reply threads before rendering cached content.
+     */
+    suspend fun reconcileServerVisibleScopes(
+        partition: DurablePartitionKey,
+        authoritativeVisibleScopeIds: Set<SyncScopeId>,
+    ): Set<SyncScopeKey> = emptySet()
 }
 
 @RaftCoreInternalApi class CanonicalMessageV2DurableAccessEvictor(
@@ -42,5 +52,25 @@ import build.raft.app.RaftCoreInternalApi
         if (partition.consumerId != SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID) return
         engine.clearPartition(partition)
         logger("durable_access_evict scope=server server=${partition.serverId}")
+    }
+
+    override suspend fun reconcileServerVisibleScopes(
+        partition: DurablePartitionKey,
+        authoritativeVisibleScopeIds: Set<SyncScopeId>,
+    ): Set<SyncScopeKey> {
+        if (partition.consumerId != SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID) return emptySet()
+        val expectedGen = engine.partitionGeneration(partition)
+        val evicted = engine.reconcileServerVisibleScopes(
+            partition = partition,
+            authoritativeVisibleScopeIds = authoritativeVisibleScopeIds,
+            expectedPartitionGeneration = expectedGen,
+        )
+        if (evicted.isNotEmpty()) {
+            logger(
+                "durable_access_evict scope=full_resync_reconcile server=${partition.serverId} " +
+                    "evictedCount=${evicted.size} scopes=${evicted.joinToString(",") { "${it.scopeKind}:${it.scopeId}" }}",
+            )
+        }
+        return evicted
     }
 }

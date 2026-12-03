@@ -318,6 +318,7 @@ internal object CanonicalMessageV2GreenTestPort : CanonicalMessageV2GreenPort {
             parentScopeId = null,
             rootMessageId = null,
             lastUserAccessAtMs = null,
+            knownReplyCount = null,
         )
         val store = SqlDelightCanonicalMessageV2Store(database, now = { 1L })
         val poisoned = runCatching { runBlocking { store.restore(scope) } }.exceptionOrNull() is CanonicalMessageV2ScopePoisoned
