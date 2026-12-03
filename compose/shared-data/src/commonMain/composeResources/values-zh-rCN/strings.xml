@@ -5507,6 +5507,7 @@
     <string name="action_card_question_hours_left_one">还剩 %1$d 小时</string>
     <string name="action_card_question_hours_left_other">还剩 %1$d 小时</string>
     <string name="action_card_question_under_an_hour">不到 1 小时</string>
+    <string name="action_card_question_past_deadline_line">%1$s 内没有回答。仍可回答，%2$s 会收到回答。</string>
     <string name="action_card_question_asking_you">%1$s 在问你</string>
     <string name="action_card_question_waiting_for">等待 %1$s</string>
     <string name="action_card_question_waiting_for_your_answer">%1$s 在等你回答</string>

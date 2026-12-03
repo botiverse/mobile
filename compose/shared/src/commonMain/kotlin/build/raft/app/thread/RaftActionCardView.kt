@@ -133,6 +133,12 @@ internal data class RaftActionCardFrameState(
     val hideFoldedResult: Boolean = false,
     /** Keeps an executed card unfolded by default (e.g. a running `agent:migrate_batch` card). */
     val keepUnfolded: Boolean = false,
+    /**
+     * A `prepared` `question:ask` card past its `expiresAt` (soft expiry, slock #18039): header
+     * shows the muted Expired status while keeping the card open, answerable, closeable, and (for
+     * non-addressees) showing its waiting-on row.
+     */
+    val questionPastDeadline: Boolean = false,
 )
 
 /** Overrides the header description slot of [RaftActionCardView] (`None` hides it completely). */
@@ -158,6 +164,7 @@ internal sealed interface RaftActionCardDescriptionOverride {
 internal data class RaftActionCardSlim(
     val title: String?,
     val description: String?,
+    val pastDeadlineLine: String? = null,
     val statusLine: AnnotatedString? = null,
     val statusCheck: Boolean = false,
     val reason: ActionCardSpecContent? = null,
@@ -293,6 +300,7 @@ internal fun RaftActionCardView(
                     state.status == RaftActionCardStatus.Ended -> stringResource(Res.string.thread_action_card_view_only)
                     state.status == RaftActionCardStatus.Frozen -> stringResource(Res.string.thread_action_card_frozen)
                     state.status == RaftActionCardStatus.ReconfirmRequired -> stringResource(Res.string.thread_action_card_status_reconfirm)
+                    state.questionPastDeadline -> stringResource(Res.string.thread_action_card_status_expired)
                     waitingOnName != null -> waitingStatus
                     viewOnly && (slim == null || state.blockedReason != null) -> stringResource(Res.string.thread_action_card_view_only)
                     else -> null
@@ -315,10 +323,39 @@ internal fun RaftActionCardView(
                         } else {
                             { QuestionCardRecordLine(record = questionRecord, timeLabel = slim?.executedTimeLabel, context = context) }
                         }
-                    slim != null ->
-                        (if (waitingOnName != null) slimDescription else (state.blockedReason ?: slimDescription))
-                            ?.takeIf { it.isNotBlank() }
-                            ?.let { line -> { RaftMessageActionCardHeaderDescription(line) } }
+                    slim != null -> {
+                        val primaryLine =
+                            (if (waitingOnName != null) slimDescription else (state.blockedReason ?: slimDescription))
+                                ?.takeIf { it.isNotBlank() }
+                        val pastDeadlineLine =
+                            slim.pastDeadlineLine
+                                ?.takeIf { !executed && !ended && (waitingOnName != null || state.blockedReason == null) && it.isNotBlank() }
+                        when {
+                            primaryLine != null && pastDeadlineLine != null -> {
+                                {
+                                    Column {
+                                        RaftMessageActionCardHeaderDescription(primaryLine)
+                                        RaftMessageActionCardHeaderDescription(
+                                            pastDeadlineLine,
+                                            modifier = Modifier.testTag(ACTION_CARD_QUESTION_PAST_DEADLINE_TAG),
+                                        )
+                                    }
+                                }
+                            }
+                            primaryLine != null -> {
+                                { RaftMessageActionCardHeaderDescription(primaryLine) }
+                            }
+                            pastDeadlineLine != null -> {
+                                {
+                                    RaftMessageActionCardHeaderDescription(
+                                        pastDeadlineLine,
+                                        modifier = Modifier.testTag(ACTION_CARD_QUESTION_PAST_DEADLINE_TAG),
+                                    )
+                                }
+                            }
+                            else -> null
+                        }
+                    }
                     executed -> {
                         val committedByLine = state.committedByLine
                         val plainRecord = state.record?.takeIf { it.isNotBlank() }
@@ -379,8 +416,8 @@ internal fun RaftActionCardView(
             onExpandedChange = if (statusText != null) ({ expanded = it }) else null,
             toggleLabel = stringResource(Res.string.thread_action_card_toggle_details),
             headerTrailing = headerTrailing,
-            // Design B (#proj-raft-ui:#337): the header says "Waiting"; whom, in full, where the buttons were.
-            waitingOn = waitingOnName?.takeIf { statusText == waitingStatus }?.let { actionCardWaitingOnLine(it, state.onOpenWaitingOn) },
+            // Design B (#proj-raft-ui:#337): the header says "Waiting" (or "Expired" on soft expiry, slock #18039); whom, in full, where the buttons were.
+            waitingOn = waitingOnName?.takeIf { statusText == waitingStatus || state.questionPastDeadline }?.let { actionCardWaitingOnLine(it, state.onOpenWaitingOn) },
         ) {
             slim?.reason?.let { reason -> QuestionCardReason(reason = reason, context = context) }
             // Done or ended (web ActionCardSpecCard `withResultRows`): the result's rows join the body's

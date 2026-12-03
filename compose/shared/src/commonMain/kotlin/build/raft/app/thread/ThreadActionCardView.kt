@@ -5,12 +5,15 @@ import build.raft.app.thread.actionCardIconName
 import build.raft.designsystem.theme.RaftTheme
 import build.raft.designsystem.components.RaftButton
 import build.raft.app.components.RaftSlotIcon
+import build.raft.app.currentRaftTimeContextProvider
 import build.raft.app.data.map
 import build.raft.app.data.QuestionAskActionCardType
 import build.raft.app.data.ThreadActionCard
 import build.raft.app.data.ThreadActionCardBlockedReason
+import build.raft.app.data.defaultNowMillis
 import build.raft.app.data.isMcpAccountRequestAction
 import build.raft.app.data.isPreparedRequestAction
+import build.raft.app.data.isQuestionCardPastDeadline
 import build.raft.app.data.mcpAccountRequestAsksViewer
 import build.raft.app.data.AGENT_CREATE_NAME_CONFUSABLE
 import build.raft.app.data.AGENT_CREATE_NAME_TAKEN
@@ -168,6 +171,8 @@ internal fun ThreadActionCardView(
             (blockedReason != null && !card.isFrozen && !card.needsReconfirmation)
     var expanded by remember(foldsByDefault) { mutableStateOf(!foldsByDefault) }
     val feedbackEntryEnabled = LocalThreadFeedbackCardEntryEnabled.current
+    val nowMillis = currentRaftTimeContextProvider?.current?.nowEpochMillis ?: defaultNowMillis()
+    val questionPastDeadline = card.isQuestionCardPastDeadline(nowMillis)
     val waitingStatus = stringResource(Res.string.thread_action_card_status_waiting)
     val status =
         when {
@@ -180,6 +185,7 @@ internal fun ThreadActionCardView(
             card.isUnknownState -> stringResource(Res.string.thread_action_card_view_only)
             card.isFrozen -> stringResource(Res.string.thread_action_card_frozen)
             card.needsReconfirmation -> stringResource(Res.string.thread_action_card_status_reconfirm)
+            questionPastDeadline -> stringResource(Res.string.thread_action_card_status_expired)
             waitingOnName != null -> waitingStatus
             viewOnly -> stringResource(Res.string.thread_action_card_view_only)
             else -> null
@@ -211,11 +217,11 @@ internal fun ThreadActionCardView(
                 },
             expanded = expanded,
             onExpandedChange =
-                if (effectiveDone || ended || card.isFrozen || card.needsReconfirmation || waitingOnName != null || viewOnly) ({ expanded = it }) else null,
+                if (effectiveDone || ended || card.isFrozen || card.needsReconfirmation || questionPastDeadline || waitingOnName != null || viewOnly) ({ expanded = it }) else null,
             toggleLabel = stringResource(Res.string.thread_action_card_toggle_details),
-            // Design B (#proj-raft-ui:#337): the header says "Waiting"; whom, in full, where the buttons were.
+            // Design B (#proj-raft-ui:#337): the header says "Waiting" (or "Expired" on soft expiry); whom, in full, where the buttons were.
             waitingOn =
-                waitingOnName?.takeIf { status == waitingStatus }?.let { name ->
+                waitingOnName?.takeIf { status == waitingStatus || questionPastDeadline }?.let { name ->
                     // The name opens the person (web ActionCardEntityChip), on this server only.
                     val personId = card.questionAddresseeUserId?.takeIf { onOpenMember != null && !isCrossServer }
                     actionCardWaitingOnLine(

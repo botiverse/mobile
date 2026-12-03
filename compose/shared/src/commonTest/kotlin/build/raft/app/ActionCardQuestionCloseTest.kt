@@ -97,7 +97,8 @@ class ActionCardQuestionCloseTest {
         assertTrue(questionCard().questionAnswererCanClose(canAnswer = true, nowMillis = before))
         assertFalse(questionCard(answererCanClose = false).questionAnswererCanClose(canAnswer = true, nowMillis = before))
         assertFalse(questionCard().questionAnswererCanClose(canAnswer = false, nowMillis = before))
-        assertFalse(questionCard().questionAnswererCanClose(canAnswer = true, nowMillis = after))
+        // Soft expiry (slock #18039): a prepared question:ask card past expiresAt remains closable.
+        assertTrue(questionCard().questionAnswererCanClose(canAnswer = true, nowMillis = after))
         assertFalse(questionCard(type = "channel:create").questionAnswererCanClose(canAnswer = true, nowMillis = before))
         for (state in listOf("executed", "closed", "withdrawn", "expired", "frozen", "reconfirm_required", "someday")) {
             assertFalse(questionCard(state = state).questionAnswererCanClose(canAnswer = true, nowMillis = before), state)
@@ -273,19 +274,31 @@ class ActionCardQuestionCloseTest {
         runCurrent()
         assertEquals(listOf("m-1"), calls)
 
-        // Past deadline on client clock sends nothing and marks the card expired locally.
+        // Soft expiry (slock #18039): a prepared question:ask card past its deadline still posts close.
+        val lateCalls = mutableListOf<String>()
         val lateApplied = mutableListOf<ThreadActionCard>()
+        val lateClosed =
+            questionCard(state = "expired").copy(closedAt = "2026-12-06T10:00:00.000Z", closedBy = ThreadActionCardClosedBy("u-mei", "mei"))
         val lateStore =
             ThreadActionCardSpecStore(
                 scope = backgroundScope,
                 execute = { _, _, _ -> error("not used") },
-                closeQuestion = { _, _ -> error("expired card must not post close") },
+                closeQuestion = { messageId, _ ->
+                    lateCalls += messageId
+                    DataResult.Content(ActionCardCloseOutcome.Closed(lateClosed))
+                },
                 applyCard = { _, card -> lateApplied += card },
                 nowMillis = { after },
             )
         lateStore.dispatch(ThreadActionCardSpecIntent.CloseQuestion("m-late", questionCard()))
         runCurrent()
-        assertEquals("expired", lateApplied.single().state)
+        assertEquals(listOf("m-late"), lateCalls)
+        assertTrue(lateApplied.single().isClosed)
+
+        // Stored expired question card sends nothing.
+        lateStore.dispatch(ThreadActionCardSpecIntent.CloseQuestion("m-stored-expired", questionCard(state = "expired")))
+        runCurrent()
+        assertEquals(listOf("m-late"), lateCalls)
     }
 
     @Test

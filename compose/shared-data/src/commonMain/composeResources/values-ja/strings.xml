@@ -5507,6 +5507,7 @@
     <string name="action_card_question_hours_left_one">残り %1$d 時間</string>
     <string name="action_card_question_hours_left_other">残り %1$d 時間</string>
     <string name="action_card_question_under_an_hour">残り 1 時間未満</string>
+    <string name="action_card_question_past_deadline_line">%1$s 以内に回答がありませんでした。まだ回答でき、回答は %2$s に届きます。</string>
     <string name="action_card_question_asking_you">%1$s があなたに質問しています</string>
     <string name="action_card_question_waiting_for">%1$s の回答待ち</string>
     <string name="action_card_question_waiting_for_your_answer">%1$s があなたの回答を待っています</string>
