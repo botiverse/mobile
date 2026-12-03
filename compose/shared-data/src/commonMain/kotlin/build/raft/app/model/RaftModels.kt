@@ -952,9 +952,10 @@ data class Message(
     /** Wire `mentions` of `message:*` emits; empty when the payload carried none. */
     val mentions: List<MessageMention> = emptyList(),
     /**
-     * Slack-bridge external mention spans (`externalMentionSpans`, slock #17299): exact UTF-16
-     * `[start, end)` spans in [body] for picked external members on `external_projection` rows.
-     * Absent on non-external rows and older servers; kept separate from [mentions].
+     * IM-bridge external mention spans (`externalMentionSpans`, slock #17299 / #17989 / #17991):
+     * exact UTF-16 `[start, end)` spans in [body] for Slack/Feishu members picked in the IM
+     * (`external_projection` rows) or `@`-mentioned by a Raft human or agent in a bridged channel.
+     * Absent on system rows and older servers; kept separate from [mentions].
      */
     val externalMentionSpans: List<ExternalMentionSpan> = emptyList(),
     /**

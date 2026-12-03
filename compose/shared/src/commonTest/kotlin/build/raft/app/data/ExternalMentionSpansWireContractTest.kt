@@ -16,10 +16,13 @@ import build.raft.app.thread.RaftThreadMessageItem
 import build.raft.app.thread.RaftThreadScreenPayload
 import build.raft.app.thread.mergeRealtimeUpdate
 import build.raft.app.thread.threadMarkdownRenderSignature
+import build.raft.app.thread.threadVisibleMarkdownPreparsePlan
 import build.raft.app.thread.toMessage
 import build.raft.app.thread.toRaftThreadMessageItem
+import build.raft.app.thread.toThreadTimelineSlice
 import build.raft.app.thread.withIncomingExternalMentionSpans
 import build.raft.app.thread.withKnownExternalMentionSpansFrom
+import build.raft.app.thread.withLocalEdit
 import build.raft.app.thread.withoutRetractedContent
 import build.raft.app.withKnownExternalMentionSpansFrom
 import kotlinx.serialization.decodeFromString
@@ -84,33 +87,92 @@ class ExternalMentionSpansWireContractTest {
     }
 
     @Test
-    fun restMessagesIgnoreExternalMentionSpansOnNonExternalSenders() {
+    fun restMessagesDecodeExternalMentionSpansOnHumanAndAgentSendersAndIgnoreSystem() {
+        val humanBody = "@bob.smith（Slack） and @bob"
+        val humanEnd = "@bob.smith（Slack）".length
+        val agentBody = "请 @张三 和 @Li Si（飞书） 确认"
+        val zhangStart = agentBody.indexOf("@张三")
+        val zhangEnd = zhangStart + "@张三".length
+        val lisiStart = agentBody.indexOf("@Li Si（飞书）")
+        val lisiEnd = lisiStart + "@Li Si（飞书）".length
         val payload =
             parseSharedChannelMessages(
                 """
                 {
-                  "messages": [{
-                    "id": "m-user-1",
-                    "seq": 11,
-                    "channelId": "c1",
-                    "senderType": "user",
-                    "senderId": "u-1",
-                    "senderName": "Alice",
-                    "messageType": "chat",
-                    "content": "hi +slack:tygg",
-                    "createdAt": "2026-11-27T10:01:00.000Z",
-                    "externalMentionSpans": [
-                      { "id": "proj-tygg", "label": "+slack:tygg", "start": 3, "end": 14 }
-                    ]
-                  }]
+                  "messages": [
+                    {
+                      "id": "m-user-1",
+                      "seq": 11,
+                      "channelId": "c1",
+                      "senderType": "user",
+                      "senderId": "u-1",
+                      "senderName": "Alice",
+                      "messageType": "chat",
+                      "content": "$humanBody",
+                      "createdAt": "2026-11-27T10:01:00.000Z",
+                      "mentions": [
+                        { "type": "user", "id": "u-bob", "name": "bob" }
+                      ],
+                      "externalMentionSpans": [
+                        { "id": "proj-bob", "label": "@bob.smith（Slack）", "start": 0, "end": $humanEnd }
+                      ]
+                    },
+                    {
+                      "id": "m-agent-1",
+                      "seq": 12,
+                      "channelId": "c1",
+                      "senderType": "agent",
+                      "senderId": "a-1",
+                      "senderName": "Helper",
+                      "messageType": "chat",
+                      "content": "$agentBody",
+                      "createdAt": "2026-11-27T10:01:30.000Z",
+                      "externalMentionSpans": [
+                        { "id": "proj-zhang", "label": "@张三", "start": $zhangStart, "end": $zhangEnd },
+                        { "id": "proj-lisi", "label": "@Li Si（飞书）", "start": $lisiStart, "end": $lisiEnd }
+                      ]
+                    },
+                    {
+                      "id": "m-system-1",
+                      "seq": 13,
+                      "channelId": "c1",
+                      "senderType": "user",
+                      "senderId": "u-1",
+                      "senderName": "Alice",
+                      "messageType": "system",
+                      "content": "notice @张三",
+                      "createdAt": "2026-11-27T10:01:45.000Z",
+                      "externalMentionSpans": [
+                        { "id": "proj-zhang", "label": "@张三", "start": 7, "end": 10 }
+                      ]
+                    }
+                  ]
                 }
                 """.trimIndent(),
                 fallbackThreadId = ThreadId("c1"),
             )
 
-        val message = payload.messages.single()
-        assertEquals(MemberKind.Human, message.author.kind)
-        assertTrue(message.externalMentionSpans.isEmpty())
+        val human = payload.messages[0]
+        assertEquals(MemberKind.Human, human.author.kind)
+        assertEquals(
+            listOf(ExternalMentionSpan(id = "proj-bob", label = "@bob.smith（Slack）", start = 0, end = humanEnd)),
+            human.externalMentionSpans,
+        )
+        assertEquals(listOf(MessageMention(type = "user", id = "u-bob", name = "bob")), human.mentions)
+
+        val agent = payload.messages[1]
+        assertEquals(MemberKind.Agent, agent.author.kind)
+        assertEquals(
+            listOf(
+                ExternalMentionSpan(id = "proj-zhang", label = "@张三", start = zhangStart, end = zhangEnd),
+                ExternalMentionSpan(id = "proj-lisi", label = "@Li Si（飞书）", start = lisiStart, end = lisiEnd),
+            ),
+            agent.externalMentionSpans,
+        )
+
+        val system = payload.messages[2]
+        assertEquals(MemberKind.System, system.author.kind)
+        assertTrue(system.externalMentionSpans.isEmpty())
     }
 
     @Test
@@ -342,5 +404,164 @@ class ExternalMentionSpansWireContractTest {
 
         // Render signature distinguishes a cached row before vs after spans arrive for the same body.
         assertNotEquals(sparsePatch.threadMarkdownRenderSignature(), known.threadMarkdownRenderSignature())
+    }
+
+    @Test
+    fun realtimeHumanAndAgentMessagesDecodeExternalMentionSpansAcrossLiveAndResume() {
+        val mapper = RealtimeEventMapper()
+        val humanJson =
+            """
+            {
+              "id": "m-rt-human-1",
+              "seq": 31,
+              "channelId": "c1",
+              "senderType": "user",
+              "senderId": "u-alice",
+              "senderName": "Alice",
+              "messageType": "chat",
+              "content": "hi @张三",
+              "createdAt": "2026-11-27T10:05:00.000Z",
+              "mentions": [],
+              "externalMentionSpans": [
+                { "id": "proj-zhang", "label": "@张三", "start": 3, "end": 6 }
+              ]
+            }
+            """.trimIndent()
+        val agentJson =
+            """
+            {
+              "id": "m-rt-agent-1",
+              "seq": 32,
+              "channelId": "c1",
+              "senderType": "agent",
+              "senderId": "a-helper",
+              "senderName": "Helper",
+              "messageType": "chat",
+              "content": "cc @bob.smith（Slack）",
+              "createdAt": "2026-11-27T10:05:10.000Z",
+              "mentions": [],
+              "externalMentionSpans": [
+                { "id": "proj-bob", "label": "@bob.smith（Slack）", "start": 3, "end": 20 }
+              ]
+            }
+            """.trimIndent()
+        val expectedHuman = listOf(ExternalMentionSpan(id = "proj-zhang", label = "@张三", start = 3, end = 6))
+        val expectedAgent = listOf(ExternalMentionSpan(id = "proj-bob", label = "@bob.smith（Slack）", start = 3, end = 20))
+
+        val humanNew = assertIs<MessageNew>(mapper.map(RealtimeSocketEvents.MessageNew, humanJson))
+        assertEquals(MemberKind.Human, humanNew.message.author.kind)
+        assertEquals(expectedHuman, humanNew.message.externalMentionSpans)
+
+        val agentNew = assertIs<MessageNew>(mapper.map(RealtimeSocketEvents.MessageNew, agentJson))
+        assertEquals(MemberKind.Agent, agentNew.message.author.kind)
+        assertEquals(expectedAgent, agentNew.message.externalMentionSpans)
+
+        val agentUpdated = assertIs<MessageUpdated>(mapper.map(RealtimeSocketEvents.MessageUpdated, agentJson))
+        assertEquals(expectedAgent, agentUpdated.message.externalMentionSpans)
+
+        val resume =
+            assertIs<SyncResumeResponse>(
+                mapper.map(
+                    RealtimeSocketEvents.SyncResumeResponse,
+                    """{ "messages": [$humanJson, $agentJson], "currentSeq": 32, "hasMore": false }""",
+                )
+            )
+        assertEquals(expectedHuman, resume.messages[0].externalMentionSpans)
+        assertEquals(expectedAgent, resume.messages[1].externalMentionSpans)
+    }
+
+    @Test
+    fun humanAndAgentWireMessageCacheMappingLocalEditAndPreparsePlanPreserveSpans() {
+        val humanSpan = ExternalMentionSpan(id = "proj-zhang", label = "@张三", start = 3, end = 6)
+        val agentSpan = ExternalMentionSpan(id = "proj-bob", label = "@bob.smith（Slack）", start = 0, end = 17)
+        val humanWire =
+            WireMessage(
+                id = "m-wire-human",
+                seq = 40,
+                channelId = "c1",
+                senderType = "user",
+                senderId = "u-1",
+                senderName = "Alice",
+                messageType = "chat",
+                content = "hi @张三",
+                createdAt = "2026-11-27T10:06:00.000Z",
+                externalMentionSpans = roundTripJson.parseToJsonElement(
+                    """[{"id":"proj-zhang","label":"@张三","start":3,"end":6}]"""
+                ),
+            )
+        val agentWire =
+            WireMessage(
+                id = "m-wire-agent",
+                seq = 41,
+                channelId = "c1",
+                senderType = "agent",
+                senderId = "a-1",
+                senderName = "Helper",
+                messageType = "chat",
+                content = "@bob.smith（Slack） please review",
+                createdAt = "2026-11-27T10:06:10.000Z",
+                externalMentionSpans = roundTripJson.parseToJsonElement(
+                    """[{"id":"proj-bob","label":"@bob.smith（Slack）","start":0,"end":17}]"""
+                ),
+            )
+        val systemWire =
+            WireMessage(
+                id = "m-wire-system",
+                seq = 42,
+                channelId = "c1",
+                senderType = "user",
+                senderId = "u-1",
+                senderName = "Alice",
+                messageType = "system",
+                content = "notice @张三",
+                createdAt = "2026-11-27T10:06:20.000Z",
+                externalMentionSpans = roundTripJson.parseToJsonElement(
+                    """[{"id":"proj-zhang","label":"@张三","start":7,"end":10}]"""
+                ),
+            )
+
+        val payload =
+            buildSharedThreadPayloadFromMessagesPage(
+                basePayload = RaftThreadScreenPayload(instanceId = "t1", title = "general"),
+                page = ThreadMessagesPage(messages = listOf(humanWire, agentWire, systemWire), canLoadMoreBefore = false, canLoadMoreAfter = false),
+                session = null,
+            )
+
+        val humanItem = payload.messages[0]
+        val agentItem = payload.messages[1]
+        val systemItem = payload.messages[2]
+        assertEquals(listOf(humanSpan), humanItem.externalMentionSpans)
+        assertEquals(listOf(agentSpan), agentItem.externalMentionSpans)
+        assertTrue(systemItem.externalMentionSpans.isEmpty())
+
+        // Domain cache round-trip preserves spans for human and agent rows (and clears for system).
+        val humanDomain = assertNotNull(humanItem.toMessage(threadId = ThreadId("c1"), channelId = ChannelId("c1")))
+        val agentDomain = assertNotNull(agentItem.toMessage(threadId = ThreadId("c1"), channelId = ChannelId("c1")))
+        assertEquals(listOf(humanSpan), humanDomain.externalMentionSpans)
+        assertEquals(listOf(agentSpan), agentDomain.externalMentionSpans)
+        assertEquals(listOf(humanSpan), humanDomain.toRaftThreadMessageItem(currentUserId = "u-1").externalMentionSpans)
+        assertEquals(listOf(agentSpan), agentDomain.toRaftThreadMessageItem(currentUserId = "u-1").externalMentionSpans)
+
+        val spoofedSystem = systemItem.copy(externalMentionSpans = listOf(humanSpan))
+        val systemDomain = assertNotNull(spoofedSystem.toMessage(threadId = ThreadId("c1"), channelId = ChannelId("c1")))
+        assertTrue(systemDomain.externalMentionSpans.isEmpty())
+
+        // Local edits keep spans whose UTF-16 slice still matches and drop shifted/removed spans.
+        assertEquals(listOf(humanSpan), humanItem.withLocalEdit("hi @张三!", bodyRevision = 2L, editedAt = "2026-11-27T10:07:00.000Z").externalMentionSpans)
+        assertTrue(humanItem.withLocalEdit("hey @张三", bodyRevision = 2L, editedAt = "2026-11-27T10:07:00.000Z").externalMentionSpans.isEmpty())
+        assertTrue(humanItem.withLocalEdit("hi everyone", bodyRevision = 2L, editedAt = "2026-11-27T10:07:00.000Z").externalMentionSpans.isEmpty())
+
+        // Off-main visible preparse plan carries externalMentionSpans for human and agent rows, not system rows.
+        val slice = payload.copy(status = "content", messages = listOf(humanItem, agentItem, spoofedSystem)).toThreadTimelineSlice()
+        val preparse = slice.threadVisibleMarkdownPreparsePlan(
+            firstVisibleItemIndex = 0,
+            lastVisibleItemIndex = 2,
+            overscanItems = 0,
+            contentExtrasVisible = true,
+        )
+        val spansByMessageId = preparse.candidates.associate { it.messageId to it.externalMentionSpans }
+        assertEquals(listOf(humanSpan), spansByMessageId["m-wire-human"])
+        assertEquals(listOf(agentSpan), spansByMessageId["m-wire-agent"])
+        assertTrue(spansByMessageId["m-wire-system"].orEmpty().isEmpty())
     }
 }

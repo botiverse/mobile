@@ -731,7 +731,7 @@ internal fun ThreadTimelineSlice.threadVisibleMarkdownPreparsePlan(
                             body = message.body,
                             messageId = message.id,
                             inlineContentScope = message.threadMarkdownRenderSignature().inlineContentScope,
-                            externalMentionSpans = if (message.externalAuthor != null) message.externalMentionSpans else emptyList(),
+                            externalMentionSpans = if (message.isSystemMessage()) emptyList() else message.externalMentionSpans,
                         )
                     )
                 }
