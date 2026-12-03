@@ -9,6 +9,7 @@ import build.raft.app.thread.RaftThreadScreenPayload
 import build.raft.app.RaftThreadSurfaceKind
 import build.raft.app.agentLoungeDmAgentId
 import build.raft.app.data.AGENT_VOICE_FEATURE_FLAG_KEY
+import build.raft.app.data.AgentDetailSnapshot
 import build.raft.app.data.AgentVoiceCallee
 import build.raft.app.data.ComputerStatus
 import build.raft.app.data.ComputerSummary
@@ -23,6 +24,8 @@ import build.raft.app.data.loungeAgentDisplayName
 import build.raft.app.data.rememberServerFeatureLatched
 import build.raft.app.data.selectComputerServerSlice
 import build.raft.app.members.membersComputerId
+import build.raft.app.model.MemberKind
+import build.raft.app.model.MemberProfile
 import build.raft.app.model.ServerId
 import build.raft.app.members.rememberRaftMemberAvatarWireValue
 
@@ -37,6 +40,24 @@ internal fun isComputerOfflineForVoiceCall(
     val cleanId = machineId?.trim()?.takeIf { it.isNotEmpty() } ?: return false
     val machine = machines.firstOrNull { it.id == cleanId } ?: return false
     return machine.status != ComputerStatus.Online
+}
+
+/**
+ * Resolves the wire runtime id passed to [agentVoiceCallEntryEligibility] (`agentRuntimeTakesVoiceCalls`):
+ * - When an authoritative (non-seed) [AgentDetailSnapshot] summary is present, uses its `runtime` directly
+ *   (even if null, so a cleared/unknown runtime never falls back to a stale roster value).
+ * - Otherwise falls back to `detail?.summary?.runtime` and then the roster [MemberProfile.roleDescription]
+ *   (only when `member.kind == MemberKind.Agent`).
+ */
+internal fun resolveAgentRuntimeForVoiceCall(
+    detail: AgentDetailSnapshot?,
+    member: MemberProfile?,
+): String? {
+    val summary = detail?.summary
+    if (detail != null && !detail.fromSeed && summary != null) {
+        return summary.runtime
+    }
+    return summary?.runtime ?: member?.takeIf { it.kind == MemberKind.Agent }?.roleDescription
 }
 
 /**
@@ -57,6 +78,7 @@ internal fun rememberAgentVoiceCallAction(
     agentStatus: String?,
     machineId: String?,
     computerOffline: Boolean,
+    agentRuntime: String?,
 ): (() -> Unit)? {
     val cleanServerId = serverId?.trim()?.takeIf { it.isNotEmpty() }
     val featureEnabled =
@@ -78,6 +100,7 @@ internal fun rememberAgentVoiceCallAction(
                 agentStatus = agentStatus,
                 machineId = machineId,
                 computerOffline = computerOffline,
+                agentRuntime = agentRuntime,
             )
     if (!eligible || cleanServerId == null || cleanAgentId == null || callStore == null) return null
     val resolvedName = agentName?.trim()?.takeIf { it.isNotEmpty() } ?: cleanAgentId
@@ -155,6 +178,7 @@ internal fun rememberThreadDmAgentVoiceCallAction(
         agentStatus = memberProfile?.agentLifecycleStatus,
         machineId = machineId,
         computerOffline = computerOffline,
+        agentRuntime = resolveAgentRuntimeForVoiceCall(detail = null, member = memberProfile),
     )
 }
 

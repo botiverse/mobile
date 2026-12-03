@@ -18,6 +18,15 @@ import kotlinx.serialization.json.Json
 @RaftCoreInternalApi
 const val AGENT_VOICE_CALL_MAX_MINUTES: Int = 15
 
+/**
+ * Whether an agent on [runtime] can take voice calls: its Computer can answer the call's questions
+ * (`ask_agent`) with a read-only fork of its session, which only Claude has (mirrors web/shared
+ * `agentRuntimeTakesVoiceCalls` in `botiverse/slock#18021`). Exact wire-id match (`"claude"`),
+ * with no trimming or case folding; any other runtime or null returns `false`.
+ */
+@RaftCoreInternalApi
+fun agentRuntimeTakesVoiceCalls(runtime: String?): Boolean = runtime == "claude"
+
 private val AGENT_VOICE_CALL_ID_REGEX =
     Regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 
@@ -149,6 +158,7 @@ fun parseAgentVoiceCallStartResult(bodyText: String): AgentVoiceCallStartResult?
  * - server role is known and not `"guest"`
  * - agent is present, not deleted, not an App-managed bot, not stopped by a person
  * - agent has a Computer (`machineId != null`) and that Computer is not known to be offline
+ * - agent's runtime can answer the call's questions ([agentRuntimeTakesVoiceCalls]: Claude only)
  */
 @RaftCoreInternalApi
 fun agentVoiceCallEntryEligibility(
@@ -161,6 +171,7 @@ fun agentVoiceCallEntryEligibility(
     agentStatus: String?,
     machineId: String?,
     computerOffline: Boolean,
+    agentRuntime: String?,
     engineSupported: Boolean = RaftAgentVoiceCallEngineRegistry.isSupported(),
 ): Boolean {
     if (!featureEnabled) return false
@@ -174,6 +185,7 @@ fun agentVoiceCallEntryEligibility(
     if (agentStatus?.trim()?.equals("stopped", ignoreCase = true) == true) return false
     if (machineId.isNullOrBlank()) return false
     if (computerOffline) return false
+    if (!agentRuntimeTakesVoiceCalls(agentRuntime)) return false
     return true
 }
 

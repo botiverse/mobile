@@ -368,7 +368,7 @@ class SharedAgentVoiceCallStore(
         val target =
             synchronized(stateLock) {
                 val current = callState.value ?: return
-                if (current.isActive) return
+                if (current.isActive || current.problem?.recoverable == false) return
                 val pair = current.agent to current.serverId
                 activeSession = null
                 callState.value = null

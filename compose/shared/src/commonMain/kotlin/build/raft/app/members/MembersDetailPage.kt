@@ -2698,6 +2698,7 @@ private fun rememberMemberDetailAgentVoiceCallAction(
         agentStatus = detail?.summary?.status ?: member.agentLifecycleStatus,
         machineId = agentMachineId,
         computerOffline = build.raft.app.agents.isComputerOfflineForVoiceCall(agentMachineId, machines),
+        agentRuntime = build.raft.app.agents.resolveAgentRuntimeForVoiceCall(detail = detail, member = member),
     )
 }
 
