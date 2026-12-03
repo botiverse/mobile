@@ -69,9 +69,6 @@ class ThreadMessageActionSheetScreenshotTest {
     fun compactDark() = capture("thread.message-action-sheet.compact.dark", RaftAppAppearance.Dark, detent = ThreadMessageSheetDetent.Compact)
 
     @Test
-    fun expandedLight() = capture("thread.message-action-sheet.expanded", RaftAppAppearance.Light, detent = ThreadMessageSheetDetent.Expanded)
-
-    @Test
     fun fullLight() = capture("thread.message-action-sheet.full", RaftAppAppearance.Light, detent = ThreadMessageSheetDetent.Full)
 
     @Test
