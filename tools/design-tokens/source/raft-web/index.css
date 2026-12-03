@@ -1246,7 +1246,10 @@
    as a glow (raft-design spacing.md "Edges fade", responsive.md;
    #proj-raft-ui:#270; mobile #5016). A Markdown Artifact is a document, text:
    it fades. Media inside a list (a message's image) fades with the list.
-   The column itself does not clip: its resize handle stands over its edge. */
+   The column itself does not clip: its resize handle stands over its edge.
+   A hosted frame (FrameHostLayer: an Artifact's iframe and what it portals,
+   such as its loading splash) is not inside the column: the layer cuts it at
+   the column's edge (FrameSlot's measured cut), and these rules don't reach it. */
 [data-slot="thread-panel-root"] {
   --content-min: 360px;
 }
@@ -1406,16 +1409,6 @@
    content's minimum, the rest of which is cut (Kirby, #12813). */
 [data-clipped] [data-splash-stage] {
   padding-inline-end: calc(1rem + max(0px, var(--content-min, 0px) - var(--clip-width, 0px)));
-}
-
-@layer base {
-  /* Raft Design System: a text selection is painted with its own token
-     (raft-ui 0.23 `--selection`): brand-soft in light mode, brand at 22% in
-     dark, where brand-soft was too faint to see what was selected. brand-soft
-     stays the menu highlight. */
-  ::selection {
-    background-color: var(--selection);
-  }
 }
 
 /* Shiki retains both palettes so mode changes recolor existing token nodes. */

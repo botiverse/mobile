@@ -27,7 +27,7 @@ radius, text...) are skipped, and an unresolvable colour fails the run.
 
 Colour maths follows CSS Color 4: oklch -> OKLab -> LMS -> XYZ-D65 -> linear
 sRGB (unclamped); color-mix(in srgb-linear) interpolates premultiplied in
-linear light, color-mix(in oklch) premultiplied in OKLCH with the shorter
+linear light, color-mix(in oklab) premultiplied in OKLab, color-mix(in oklch) premultiplied in OKLCH with the shorter
 hue arc and a powerless hue (`transparent`, a grey) taking the other colour's. Chrome clips each channel to [0, 1] when painting (no CSS
 chroma-reduction gamut map), and so does this generator.
 `--oracle` compares every token against values painted by Chromium
@@ -470,7 +470,7 @@ class Resolver:
         if len(args) != 3:
             raise TokenError(f"color-mix arity: {inner}")
         space = args[0].strip()
-        if space not in ("in srgb-linear", "in srgb", "in oklch"):
+        if space not in ("in srgb-linear", "in srgb", "in oklch", "in oklab"):
             raise TokenError(f"color-mix space not supported: {space}")
         items = []
         for arg in args[1:]:
@@ -494,6 +494,8 @@ class Resolver:
         p1, p2 = p1 / total, p2 / total
         if space == "in oklch":
             return mix_oklch(c1, p1, c2, p2, alpha_mult)
+        if space == "in oklab":
+            return mix_oklab(c1, p1, c2, p2, alpha_mult)
         return mix(c1, p1, c2, p2, alpha_mult, linear=(space == "in srgb-linear"))
 
 
@@ -533,6 +535,29 @@ def mix_oklch(c1: Rgba, p1: float, c2: Rgba, p2: float, alpha_mult: float = 1.0)
             d -= 360
         h = (h1 + d * p2) % 360
     return Rgba(*oklch_to_linear(l, c, h), a * alpha_mult)
+
+
+def linear_to_oklab(r: float, g: float, b: float) -> tuple[float, float, float]:
+    lms = _mul(XYZ_TO_LMS, _mul(LIN_SRGB_TO_XYZ, (r, g, b)))
+    return _mul(LMS_TO_OKLAB, tuple(math.copysign(abs(v) ** (1 / 3), v) for v in lms))
+
+
+def oklab_to_linear(l: float, a: float, b: float) -> tuple[float, float, float]:
+    lms = _mul(OKLAB_TO_LMS, (l, a, b))
+    return _mul(XYZ_TO_LIN_SRGB, _mul(LMS_TO_XYZ, tuple(v**3 for v in lms)))
+
+
+def mix_oklab(c1: Rgba, p1: float, c2: Rgba, p2: float, alpha_mult: float = 1.0) -> Rgba:
+    """color-mix(in oklab, ...) as CSS Color 4 §12: every channel premultiplied by
+    alpha (no hue to carry). raft-ui 0.110 light `--selection` is
+    `color-mix(in oklab, var(--brand-400) 62%, var(--layer-canvas))`."""
+    a = c1.a * p1 + c2.a * p2
+    if a == 0:
+        return Rgba(0, 0, 0, 0)
+    k1 = linear_to_oklab(c1.r, c1.g, c1.b)
+    k2 = linear_to_oklab(c2.r, c2.g, c2.b)
+    lab = tuple((x1 * c1.a * p1 + x2 * c2.a * p2) / a for x1, x2 in zip(k1, k2))
+    return Rgba(*oklab_to_linear(*lab), a * alpha_mult)
 
 
 def _alpha(tok: str | None) -> float:
@@ -849,6 +874,10 @@ def self_test() -> None:
     assert abs(linear_to_oklch(mid.r, mid.g, mid.b)[2] % 360) < 1e-6 or abs(linear_to_oklch(mid.r, mid.g, mid.b)[2] - 360) < 1e-6
     grey = Resolver({}).color("color-mix(in oklch, oklch(0.7 0.1 120), oklch(0.5 0 0))")
     assert abs(linear_to_oklch(grey.r, grey.g, grey.b)[2] - 120) < 1e-6
+    # color-mix(in oklab): white and black meet at L 0.5, hueless (a = b = 0).
+    grey50 = Resolver({}).color("color-mix(in oklab, #ffffff, #000000)")
+    assert abs(linear_to_oklab(grey50.r, grey50.g, grey50.b)[0] - 0.5) < 1e-6
+    assert paint("color-mix(in oklab, #ff0000 100%, #0000ff)") == (255, 0, 0, 255)
     for bad in ("color-mix(in hsl, #fff, #000)", "red", "var(--nope)"):
         try:
             Resolver({}).color(bad)

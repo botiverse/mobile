@@ -2,10 +2,10 @@
 // Regenerate: python3 tools/design-tokens/gen_tokens.py
 // Sources (tools/design-tokens/manifest.json):
 //   npm:tailwindcss@4.3.3/theme.css sha256=443d7af364200f8e
-//   npm:@botiverse/raft-ui@0.109.6/dist/styles.css sha256=257c451c331f8e5c
-//   npm:@botiverse/raft-ui@0.109.6/dist/foundation.css sha256=83ce264d4797946f
-//   npm:@botiverse/raft-ui@0.109.6/dist/themes.css sha256=d676bb4b3ad783cf
-//   botiverse/slock@225d7597425850c9475161cf4691678b3a1942d3:packages/web/src/index.css sha256=7484ddc2839ca1e8
+//   npm:@botiverse/raft-ui@0.114.0/dist/styles.css sha256=c1f0a2e726babe2e
+//   npm:@botiverse/raft-ui@0.114.0/dist/foundation.css sha256=5d53492758a8b1ee
+//   npm:@botiverse/raft-ui@0.114.0/dist/themes.css sha256=bd163cfbd84096ea
+//   botiverse/slock@0aef84c1ad1044826997be719aecaadc70adca6a:packages/web/src/index.css sha256=96ba9bb10fc37170
 
 package build.raft.app.designtokens
 
@@ -1090,6 +1090,12 @@ import androidx.compose.ui.graphics.Color
     abstract val readMark: Color
     /** `--selection` */
     abstract val selection: Color
+    /** `--selection-brand` */
+    abstract val selectionBrand: Color
+    /** `--selection-dark` */
+    abstract val selectionDark: Color
+    /** `--selection-foreground` */
+    abstract val selectionForeground: Color
     /** `--sticker-edge` */
     abstract val stickerEdge: Color
     /** `--success-muted` */
@@ -1207,7 +1213,10 @@ import androidx.compose.ui.graphics.Color
         override val lineStrong = Color(0xFF141111)
         override val presenceBusySoft = Color(0xFFFFF0BD)
         override val readMark = Color(0xFF506836)
-        override val selection = Color(0xFFFFF0BD)
+        override val selection = Color(0xFFFFE698)
+        override val selectionBrand = Color(0xFFFFE698)
+        override val selectionDark = Color(0x38FFD440)
+        override val selectionForeground = Color(0xFF141111)
         override val stickerEdge = Color(0x00141111)
         override val successMuted = Color(0xFFC0F588)
         override val successSoft = Color(0xFFDCFAC1)
@@ -1305,6 +1314,9 @@ import androidx.compose.ui.graphics.Color
         override val presenceBusySoft = Color(0x33876F1F)
         override val readMark = Color(0xFFA9D877)
         override val selection = Color(0x38FFD440)
+        override val selectionBrand = Color(0x1A141111)
+        override val selectionDark = Color(0x38FFD440)
+        override val selectionForeground = Color(0xFFE5E5E2)
         override val stickerEdge = Color(0x59FAFAF7)
         override val successMuted = Color(0x470C7D43)
         override val successSoft = Color(0x2E167641)
@@ -1335,7 +1347,7 @@ import androidx.compose.ui.graphics.Color
     /** Raft (the default theme, no `data-theme`), dark mode. */
     data object RaftDark : Dark()
 
-    /** `[data-theme="boring"]`, light mode: 17 tokens differ from [RaftLight]. */
+    /** `[data-theme="boring"]`, light mode: 19 tokens differ from [RaftLight]. */
     data object BoringLight : Light() {
         override val brand400 = Color(0xFFE6E6E6)
         override val brandActive = Color(0xFFD1D1D1)
@@ -1353,10 +1365,12 @@ import androidx.compose.ui.graphics.Color
         override val layerFrameActive = Color(0xFFE4E4E4)
         override val layerSidebar = Color(0xFFF7F7F7)
         override val lineFrameActive = Color(0x00000000)
-        override val selection = Color(0xFFDEDEDE)
+        override val selection = Color(0xFFCACACA)
+        override val selectionBrand = Color(0xFFCACACA)
+        override val selectionDark = Color(0x38E6E6E6)
     }
 
-    /** `[data-theme="boring"]`, dark mode: 20 tokens differ from [RaftDark]. */
+    /** `[data-theme="boring"]`, dark mode: 21 tokens differ from [RaftDark]. */
     data object BoringDark : Dark() {
         override val brand400 = Color(0xFFD1D1D1)
         override val brandActive = Color(0xFFBEBEBE)
@@ -1378,6 +1392,7 @@ import androidx.compose.ui.graphics.Color
         override val layerSidebar = Color(0xFF141414)
         override val lineFrameActive = Color(0x00000000)
         override val selection = Color(0x33FFFFFF)
+        override val selectionDark = Color(0x38D1D1D1)
     }
 
     /** `[data-theme="bots"]`, light mode: 3 tokens differ from [RaftLight]. */

@@ -751,8 +751,9 @@ internal fun ThreadInPlaceSelectableBody(
         remember(controller) {
             RaftMarkdownLinkDragSelection(controller.selectionState) { controller.lastPointerDownFromTouch = false }
         }
-    // raft-ui MessageItem text `selection:bg-selection` (0.23 #730): brand-soft in light, brand at
-    // 22% in dark; the handles take the caret's ink, as in the designsystem RaftTheme.
+    // raft-ui MessageItem text `selection:bg-selection` (0.110.0 #1574: brand mixed into the page at
+    // 62% in light, brand at 22% in dark); the handles take the caret's ink, as in the designsystem
+    // RaftTheme.
     val themeColors = RaftAppThemeState.colors
     val selectionColors =
         remember(themeColors) {

@@ -178,8 +178,9 @@ RaftTheme(appearance = RaftAppearance.Light) { ... }
   stringResource(Res.string.common_optional_suffix), …)`); `closeLabel` / `loadingLabel`
   parameters default to it and still take a per-call value.
 - `RaftTheme` also provides `LocalTextSelectionColors`: a selection is `selection`
-  (raft-web `::selection`, raft-ui 0.23 #730: `brand-soft` in light, brand at 22% in dark),
-  the handles `foreground`. A message body's in-place selection takes the same colours.
+  (raft-ui `::selection`, 0.110.0 #1574: brand mixed into the page at 62% in OKLab in light,
+  `selection-dark`, brand at 22%, in dark), the handles `foreground`. A message body's in-place
+  selection takes the same colours.
 - `RaftTheme(localeList = ...)` puts the app's UI language on every `RaftTypography` style
   (`RaftTypography.from(fonts, localeList)`), so Android and iOS pick the CJK fallback
   glyphs of that language (`ja`, `ko`, `zh-Hant`) for Han characters. The default, null,
@@ -507,6 +508,15 @@ Checked with `git diff v0.7.1 v0.8.0` in raft-design:
 - **No CJK/Latin autospace.** raft-ui 0.108.0 sets `text-autospace: normal`, so the browser
   draws a 1/8em gap where Chinese, Japanese or Korean meets a Latin letter or a digit. Compose
   has no such property, so the app shows mixed text exactly as written (raft-design #1526).
+- **Selected text keeps its colour.** raft-ui 0.110.0 (#1568, #1571, #1574) paints selected
+  text in `selection-foreground` (ink in light, the light foreground in dark) and gives a dark
+  surface (`selection-on-dark`) and a yellow one (`selection-on-brand`) their own selection.
+  Compose's `TextSelectionColors` has only the fill and the handles, one pair per selection
+  container, so the app takes the fill (`selection`) and leaves the text its own colour. What it
+  costs is small: the app's selectable text is message bodies and Markdown on light or dark
+  pages; toasts, tooltips and the selection toolbar are not selectable here (raft-ui #1569 made
+  them `select-none` on the web too). A mention of you inside a selection in dark mode keeps the
+  page's yellow wash, which barely shows on its yellow.
 - **Activity: no hover Done check.** On a touch screen of any width the web and the app match:
   no Done check at rest, Done is the left swipe and the press-and-hold menu (slock #17587,
   raft-design #1528). The web still shows a ghost check when a mouse hovers a row; the app has no
