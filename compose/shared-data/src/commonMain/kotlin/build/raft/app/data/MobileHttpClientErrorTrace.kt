@@ -10,6 +10,8 @@ import build.raft.app.network.newRaftTraceIds
 import build.raft.app.network.raftIsTelemetrySelfApiRoute
 import build.raft.app.network.raftMobileApiRouteTemplate
 import build.raft.app.network.raftValidTraceIdOrNull
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
 import kotlin.random.Random
 import kotlin.time.TimeSource
 import kotlinx.atomicfu.locks.SynchronizedObject
@@ -380,6 +382,45 @@ private object MobileHttpTraceMonotonicClock {
                 lifecycleContext = lifecycleContext,
             )
         }
+    }
+}
+
+/**
+ * Coroutine-scoped deferral for HTTP 401 `mobile.http.client` failure telemetry (`#raft-feature-flag:#49`).
+ *
+ * Auth-refresh callers (`RaftNetworkAuthMiddleware`, `SharedAuthDataSource`) wrap ONLY their
+ * pre-refresh attempt with `withContext(deferral)`. When `KtorRaftHttpExecutor` receives HTTP 401
+ * under this element, it defers recording the failure span until the caller knows whether token
+ * refresh recovered the request:
+ * - Refresh succeeded and retry proceeds (outside this context): [discard] drops the intermediate
+ *   401 so refresh-recovered 200s emit zero 401 spans and terminal retry 401s emit the retry's span.
+ * - Refresh failed terminally (401 / unavailable) or was not attempted: [flush] emits the deferred
+ *   401 span so genuine auth failures remain visible.
+ */
+@RaftCoreInternalApi class MobileHttp401FailureDeferral :
+    AbstractCoroutineContextElement(Key) {
+    companion object Key : CoroutineContext.Key<MobileHttp401FailureDeferral>
+
+    private val lock = SynchronizedObject()
+    private val deferred = mutableListOf<() -> Unit>()
+
+    fun defer(emit: () -> Unit) {
+        synchronized(lock) { deferred += emit }
+    }
+
+    /** Emits any deferred 401 failure spans once and clears the queue. */
+    fun flush() {
+        val pending =
+            synchronized(lock) {
+                if (deferred.isEmpty()) return
+                deferred.toList().also { deferred.clear() }
+            }
+        pending.forEach { it() }
+    }
+
+    /** Discards any deferred 401 failure spans without emitting or touching throttle buckets. */
+    fun discard() {
+        synchronized(lock) { deferred.clear() }
     }
 }
 

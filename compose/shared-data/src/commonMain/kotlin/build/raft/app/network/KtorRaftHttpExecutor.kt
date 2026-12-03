@@ -2,6 +2,7 @@ package build.raft.app.network
 
 import build.raft.app.RaftCoreInternalApi
 
+import build.raft.app.data.MobileHttp401FailureDeferral
 import build.raft.app.data.MobileHttpClientErrorTrace
 import build.raft.app.data.MobileHttpRequestLifecycleContext
 import build.raft.app.data.raftRedactSensitivePath
@@ -371,18 +372,27 @@ import kotlin.time.TimeSource
             val lifecycleContext =
                 if (response.code == 0 || response.code >= 400) captureLifecycleContext() else null
             if (lifecycleContext != null) {
-                recordHttpFailureTrace(
-                    spec.method,
-                    spec.url,
-                    spec.headers,
-                    spec.headers.raftSentTraceIdOrNull(),
-                    response.code,
-                    response.errorBodyText,
-                    response.transportDiagnostics,
-                    durationMs,
-                    spec.redactSensitive,
-                    lifecycleContext,
-                )
+                val emitTrace = {
+                    recordHttpFailureTrace(
+                        spec.method,
+                        spec.url,
+                        spec.headers,
+                        spec.headers.raftSentTraceIdOrNull(),
+                        response.code,
+                        response.errorBodyText,
+                        response.transportDiagnostics,
+                        durationMs,
+                        spec.redactSensitive,
+                        lifecycleContext,
+                    )
+                }
+                val deferral =
+                    if (response.code == 401) currentCoroutineContext()[MobileHttp401FailureDeferral] else null
+                if (deferral != null) {
+                    deferral.defer(emitTrace)
+                } else {
+                    emitTrace()
+                }
             }
             warningLogger(
                 "${spec.logPrefix}_finish $common " +

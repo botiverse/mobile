@@ -3,6 +3,7 @@ package build.raft.app.data
 import build.raft.app.RaftCoreInternalApi
 
 import build.raft.app.model.ServerId
+import kotlinx.coroutines.withContext
 
 /**
  * task #788: declared ceiling for how many times [RaftNetworkAuthMiddleware]
@@ -19,6 +20,20 @@ import build.raft.app.model.ServerId
  */
 @RaftCoreInternalApi const val RAFT_AUTH_PROACTIVE_REFRESH_LEAD_MILLIS = 15_000L
 
+@RaftCoreInternalApi sealed interface RaftProactiveRefreshResult {
+    /** Proceed with [session]; [refreshed] is true when the access token rotated to a fresher one. */
+    data class Proceed(val session: StoredAuthSession, val refreshed: Boolean) : RaftProactiveRefreshResult
+
+    /** Another account signed in concurrently while refreshing. */
+    data object AuthorityChanged : RaftProactiveRefreshResult
+
+    /** Terminal auth loss (401 from refresh, unavailable refresh, or blank refreshed access token). */
+    data object Unauthorized : RaftProactiveRefreshResult
+
+    /** Non-401 refresh failure that should be surfaced (403 refusal, or failure when proven expired). */
+    data class Failure(val response: AuthApiResult.Failure) : RaftProactiveRefreshResult
+}
+
 @RaftCoreInternalApi class RaftNetworkAuthMiddleware(
     private val sessionStore: RaftAuthSessionStore,
     authApi: RaftAuthApi,
@@ -29,6 +44,7 @@ import build.raft.app.model.ServerId
     private val environmentIdProvider: () -> String = { "" },
     private val accessTokenClock: RaftAccessTokenClock = ProcessRaftAccessTokenClock,
     private val nowMillis: () -> Long = { ProcessRaftDatetimeFoundationOwner.nowEpochMillis() },
+    private val accessTokenClockProvider: () -> RaftAccessTokenClock = { accessTokenClock },
 ) {
     private val refreshCoordinator =
         SharedAuthRefreshCoordinator(
@@ -39,6 +55,75 @@ import build.raft.app.model.ServerId
             warningLogger = warningLogger,
             criticalLogger = criticalLogger
         )
+
+    /**
+     * Single-flight proactive JWT refresh shared by [request] and [SharedAuthDataSource]
+     * (`#proj-mobile:#269`, `#raft-feature-flag:#49`).
+     *
+     * Refreshes ahead of the first HTTP attempt when the stored JWT is proven expired, expiring
+     * within [RAFT_AUTH_PROACTIVE_REFRESH_LEAD_MILLIS], or cold-start expired on an uncalibrated
+     * clock (with single-shot fallback if an uncalibrated refresh fails transiently).
+     */
+    @RaftCoreInternalApi suspend fun refreshProactivelyIfNeeded(
+        session: StoredAuthSession,
+        clearOnUnauthorized: Boolean,
+        caller: String,
+    ): RaftProactiveRefreshResult {
+        if (session.refreshToken.isBlank()) {
+            return RaftProactiveRefreshResult.Proceed(session, refreshed = false)
+        }
+        val tokenClock = accessTokenClockProvider()
+        val now = nowMillis()
+        val tokenTimes = parseRaftAccessTokenTimes(session.accessToken)
+            ?: return RaftProactiveRefreshResult.Proceed(session, refreshed = false)
+        val remaining = tokenClock.remainingMillis(session.accessToken, now)
+        val provenExpired = remaining != null && remaining <= 0L
+        val expiringSoon = remaining != null && remaining <= RAFT_AUTH_PROACTIVE_REFRESH_LEAD_MILLIS
+        val uncalibratedColdExpired =
+            !tokenClock.offsetKnown &&
+                tokenTimes.issuedAtMs != null &&
+                now >= tokenTimes.expiresAtMs - RAFT_AUTH_PROACTIVE_REFRESH_LEAD_MILLIS &&
+                !tokenClock.hasUncalibratedProactiveFailure(session.accessToken)
+        if (!expiringSoon && !uncalibratedColdExpired) {
+            return RaftProactiveRefreshResult.Proceed(session, refreshed = false)
+        }
+        return when (
+            val result =
+                refreshAfterUnauthorized(
+                    failedSession = session,
+                    clearOnUnauthorized = clearOnUnauthorized,
+                    reason = "proactive_expired",
+                    caller = caller,
+                )
+        ) {
+            is SharedAuthRefreshResult.Success -> {
+                val refreshed = result.session
+                when {
+                    refreshed.user.id.trim() != session.user.id.trim() -> RaftProactiveRefreshResult.AuthorityChanged
+                    refreshed.accessToken.isBlank() -> RaftProactiveRefreshResult.Unauthorized
+                    else ->
+                        RaftProactiveRefreshResult.Proceed(
+                            session = refreshed,
+                            refreshed = refreshed.accessToken != session.accessToken,
+                        )
+                }
+            }
+            is SharedAuthRefreshResult.Failure -> {
+                when {
+                    result.response.code == 401 -> RaftProactiveRefreshResult.Unauthorized
+                    result.response.code == 403 -> RaftProactiveRefreshResult.Failure(result.response)
+                    provenExpired -> RaftProactiveRefreshResult.Failure(result.response)
+                    else -> {
+                        if (uncalibratedColdExpired) {
+                            tokenClock.recordUncalibratedProactiveFailure(session.accessToken)
+                        }
+                        RaftProactiveRefreshResult.Proceed(session, refreshed = false)
+                    }
+                }
+            }
+            SharedAuthRefreshResult.Unavailable -> RaftProactiveRefreshResult.Unauthorized
+        }
+    }
 
     suspend fun request(
         serverIdOverride: ServerId? = null,
@@ -81,70 +166,48 @@ import build.raft.app.model.ServerId
         // about to expire (#proj-mobile:#269). Skipped for bound mutations (`expectedAuthority != null`),
         // whose token witness must never rotate transparently ahead of the first attempt.
         var activeSession = session
-        if (expectedAuthority == null && session.refreshToken.isNotBlank()) {
-            val now = nowMillis()
-            val tokenTimes = parseRaftAccessTokenTimes(session.accessToken)
-            if (tokenTimes != null) {
-                val remaining = accessTokenClock.remainingMillis(session.accessToken, now)
-                val provenExpired = remaining != null && remaining <= 0L
-                val expiringSoon = remaining != null && remaining <= RAFT_AUTH_PROACTIVE_REFRESH_LEAD_MILLIS
-                val uncalibratedColdExpired =
-                    !accessTokenClock.offsetKnown &&
-                        tokenTimes.issuedAtMs != null &&
-                        now >= tokenTimes.expiresAtMs - RAFT_AUTH_PROACTIVE_REFRESH_LEAD_MILLIS &&
-                        !accessTokenClock.hasUncalibratedProactiveFailure(session.accessToken)
-                if (expiringSoon || uncalibratedColdExpired) {
-                    when (
-                        val result =
-                            refreshAfterUnauthorized(
-                                failedSession = session,
-                                clearOnUnauthorized = false,
-                                reason = "proactive_expired",
-                                caller = caller,
-                            )
-                    ) {
-                        is SharedAuthRefreshResult.Success -> {
-                            val refreshed = result.session
-                            if (refreshed.user.id.trim() != session.user.id.trim()) {
-                                return authorityChangedResponse()
-                            }
-                            if (refreshed.accessToken.isBlank() || (requireServerId && serverId.isBlank())) {
-                                return sessionExpiredResponse()
-                            }
-                            if (refreshed.accessToken != session.accessToken) {
-                                accessTokenClock.learnFromFreshToken(refreshed.accessToken, nowMillis())
-                            }
-                            activeSession = refreshed
-                        }
-                        is SharedAuthRefreshResult.Failure -> {
-                            if (result.response.code == 401) {
-                                terminalAuthLossReporter(session, caller)
-                                return sessionExpiredResponse()
-                            }
-                            if (result.response.code == 403) {
-                                return result.response.toNetworkResponse()
-                            }
-                            if (provenExpired) {
-                                return result.response.toNetworkResponse()
-                            }
-                            if (uncalibratedColdExpired) {
-                                accessTokenClock.recordUncalibratedProactiveFailure(session.accessToken)
-                            }
-                        }
-                        SharedAuthRefreshResult.Unavailable -> {
-                            terminalAuthLossReporter(session, caller)
-                            return sessionExpiredResponse()
-                        }
+        if (expectedAuthority == null) {
+            when (
+                val proactive =
+                    refreshProactivelyIfNeeded(
+                        session = session,
+                        clearOnUnauthorized = false,
+                        caller = caller,
+                    )
+            ) {
+                is RaftProactiveRefreshResult.Proceed -> {
+                    if (requireServerId && serverId.isBlank()) {
+                        return sessionExpiredResponse()
                     }
+                    activeSession = proactive.session
                 }
+                RaftProactiveRefreshResult.AuthorityChanged -> return authorityChangedResponse()
+                RaftProactiveRefreshResult.Unauthorized -> {
+                    terminalAuthLossReporter(session, caller)
+                    return sessionExpiredResponse()
+                }
+                is RaftProactiveRefreshResult.Failure -> return proactive.response.toNetworkResponse()
             }
         }
 
-        val first = block(activeSession.toRequestContext(serverId))
+        val firstAttempt401Deferral =
+            if (activeSession.refreshToken.isNotBlank()) MobileHttp401FailureDeferral() else null
+        val first =
+            if (firstAttempt401Deferral != null) {
+                withContext(firstAttempt401Deferral) {
+                    block(activeSession.toRequestContext(serverId))
+                }
+            } else {
+                block(activeSession.toRequestContext(serverId))
+            }
         if (expectedAuthority != null && !expectedAuthority.isCurrent(serverIdOverride)) {
+            firstAttempt401Deferral?.discard()
             return authorityChangedResponse()
         }
-        if (!first.requiresTokenRefresh()) return first
+        if (!first.requiresTokenRefresh()) {
+            firstAttempt401Deferral?.flush()
+            return first
+        }
 
         val refreshed =
             when (
@@ -156,23 +219,21 @@ import build.raft.app.model.ServerId
                         caller = caller
                     )
             ) {
-                is SharedAuthRefreshResult.Success -> {
-                    if (result.session.accessToken != activeSession.accessToken) {
-                        accessTokenClock.learnFromFreshToken(result.session.accessToken, nowMillis())
-                    }
-                    result.session
-                }
+                is SharedAuthRefreshResult.Success -> result.session
                 is SharedAuthRefreshResult.Failure -> {
                     // Refusal P3 B2 (slock #16902): only 401 is terminal session loss; a 403
                     // keeps the session and surfaces the refusal response to the caller.
                     if (result.response.code == 401) {
+                        firstAttempt401Deferral?.flush()
                         terminalAuthLossReporter(activeSession, caller)
                     } else {
+                        firstAttempt401Deferral?.discard()
                         return result.response.toNetworkResponse()
                     }
                     null
                 }
                 SharedAuthRefreshResult.Unavailable -> {
+                    firstAttempt401Deferral?.flush()
                     terminalAuthLossReporter(activeSession, caller)
                     null
                 }
@@ -191,15 +252,19 @@ import build.raft.app.model.ServerId
                     environmentIdProvider(),
                 )
         ) {
+            firstAttempt401Deferral?.discard()
             return authorityChangedResponse()
         }
         if (refreshed.user.id.trim() != activeSession.user.id.trim()) {
+            firstAttempt401Deferral?.discard()
             return authorityChangedResponse()
         }
         if (refreshed.accessToken.isBlank() || (requireServerId && retryServerId.isBlank())) {
+            firstAttempt401Deferral?.flush()
             return first.asSessionExpired()
         }
 
+        firstAttempt401Deferral?.discard()
         val retry = block(refreshed.toRequestContext(retryServerId))
         if (expectedAuthority != null && !expectedAuthority.isCurrent(serverIdOverride)) {
             return authorityChangedResponse()
@@ -224,7 +289,11 @@ import build.raft.app.model.ServerId
             clearSource = "network_auth_middleware:${caller.toSafeAuthRefreshDiagnosticsToken()}",
             reason = reason,
             caller = caller
-        )
+        ).also { result ->
+            if (result is SharedAuthRefreshResult.Success && result.session.accessToken != failedSession.accessToken) {
+                accessTokenClockProvider().learnFromFreshToken(result.session.accessToken, nowMillis())
+            }
+        }
 
     private fun StoredAuthSession.toRequestContext(serverId: String): RaftAuthenticatedRequestContext =
         RaftAuthenticatedRequestContext(

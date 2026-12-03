@@ -54,6 +54,9 @@ class SharedAuthDataSource(
      */
     @RaftCoreInternalApi var nowMillis: () -> Long = { ProcessRaftDatetimeFoundationOwner.nowEpochMillis() }
 
+    /** Shared access-token clock for proactive JWT refresh (`#raft-feature-flag:#49`); tests replace it. */
+    @RaftCoreInternalApi var accessTokenClock: RaftAccessTokenClock = ProcessRaftAccessTokenClock
+
     /**
      * When this account's server list last came from the server (#proj-mobile:#503): the restore that
      * confirmed `auth/me` fetched `servers` + `servers/order`, and a second restore (the session's own
@@ -79,7 +82,9 @@ class SharedAuthDataSource(
             authApi = api,
             logger = diagnosticsLogger,
             warningLogger = diagnosticsLogger,
-            criticalLogger = criticalDiagnosticsLogger
+            criticalLogger = criticalDiagnosticsLogger,
+            nowMillis = { nowMillis() },
+            accessTokenClockProvider = { accessTokenClock },
         )
 
     constructor(
@@ -671,8 +676,81 @@ class SharedAuthDataSource(
                     diagnosticsLogger("auth_restore_result result=unauthenticated reason=no_cached_session")
                     return SharedAuthResult.Unauthenticated
                 }
+        var activeSession = session
+        var proactivelyRefreshed = false
+        if (session.refreshToken.isNotBlank()) {
+            val proactive =
+                runCatchingPreservingCancellation {
+                    authMiddleware.refreshProactivelyIfNeeded(
+                        session = session,
+                        clearOnUnauthorized = true,
+                        caller = "auth_restore",
+                    )
+                }.getOrElse { throwable ->
+                    diagnosticsLogger(
+                        "auth_restore_proactive_refresh_exception errorType=${throwable.safeDiagnosticsType()} mapped=network"
+                    )
+                    val failure = authNetworkUnavailableFailure()
+                    return if (allowRecoverableCachedSession && failure.isRecoverableRestoreFailure()) {
+                        diagnosticsLogger(
+                            "auth_restore_result result=success source=cached_after_proactive_refresh_failure " +
+                                "recoverableCode=${failure.code} recoverableMessage=${failure.message.authDiagnosticsToken()}"
+                        )
+                        SharedAuthResult.Success(session)
+                    } else {
+                        diagnosticsLogger(
+                            "auth_restore_result result=failure source=proactive_refresh " +
+                                "code=${failure.code} message=${failure.message.authDiagnosticsToken()}"
+                        )
+                        failure
+                    }
+                }
+            when (proactive) {
+                is RaftProactiveRefreshResult.Proceed -> {
+                    activeSession = proactive.session
+                    proactivelyRefreshed = proactive.refreshed
+                    if (proactivelyRefreshed) {
+                        diagnosticsLogger("auth_restore_proactive_refresh_result result=success")
+                    }
+                }
+                RaftProactiveRefreshResult.AuthorityChanged -> {
+                    diagnosticsLogger("auth_restore_proactive_refresh_result result=authority_changed")
+                    return sessionStore.readSession()
+                        ?.let { SharedAuthResult.Success(it) }
+                        ?: SharedAuthResult.Unauthenticated
+                }
+                RaftProactiveRefreshResult.Unauthorized -> {
+                    diagnosticsLogger("auth_restore_result result=unauthenticated source=proactive_refresh")
+                    return SharedAuthResult.Unauthenticated
+                }
+                is RaftProactiveRefreshResult.Failure -> {
+                    val failure = proactive.response.toSharedAuthFailure()
+                    return if (allowRecoverableCachedSession && failure.isRecoverableRestoreFailure()) {
+                        diagnosticsLogger(
+                            "auth_restore_result result=success source=cached_after_proactive_refresh_failure " +
+                                "recoverableCode=${failure.code} recoverableMessage=${failure.message.authDiagnosticsToken()}"
+                        )
+                        SharedAuthResult.Success(session)
+                    } else {
+                        diagnosticsLogger(
+                            "auth_restore_result result=failure source=proactive_refresh " +
+                                "code=${failure.code} message=${failure.message.authDiagnosticsToken()}"
+                        )
+                        failure
+                    }
+                }
+            }
+        }
+        val firstAttempt401Deferral =
+            if (!proactivelyRefreshed && activeSession.refreshToken.isNotBlank()) MobileHttp401FailureDeferral() else null
         val current =
-            runCatchingPreservingCancellation { currentUserWithSession(session, clearOnUnauthorized = false) }
+            runCatchingPreservingCancellation {
+                currentUserWithSession(
+                    session = activeSession,
+                    clearOnUnauthorized = proactivelyRefreshed,
+                    unauthorizedDeferral = firstAttempt401Deferral,
+                )
+            }
                 .getOrElse { throwable ->
                     diagnosticsLogger(
                         "auth_restore_current_user_exception errorType=${throwable.safeDiagnosticsType()} mapped=network"
@@ -681,15 +759,23 @@ class SharedAuthDataSource(
                 }
         return when (current) {
             is SharedAuthResult.Success -> {
-                diagnosticsLogger("auth_restore_result result=success source=current_user selectedServer=${!current.data.selectedServerId.isNullOrBlank()}")
+                firstAttempt401Deferral?.flush()
+                val source = if (proactivelyRefreshed) "proactive_refresh_current_user" else "current_user"
+                diagnosticsLogger(
+                    "auth_restore_result result=success source=$source selectedServer=${!current.data.selectedServerId.isNullOrBlank()}"
+                )
                 current
             }
             SharedAuthResult.Unauthenticated -> {
+                if (proactivelyRefreshed) {
+                    diagnosticsLogger("auth_restore_result result=unauthenticated source=proactive_refresh_current_user")
+                    return SharedAuthResult.Unauthenticated
+                }
                 diagnosticsLogger("auth_restore_current_user_result result=unauthenticated action=refresh")
                 val refreshed =
                     runCatchingPreservingCancellation {
                         refreshAfterUnauthorized(
-                            failedSession = session,
+                            failedSession = activeSession,
                             clearOnUnauthorized = true,
                             reason = "auth_restore_401",
                             caller = "auth_restore"
@@ -703,6 +789,7 @@ class SharedAuthDataSource(
                         }
                 when (refreshed) {
                     is SharedAuthResult.Success -> {
+                        firstAttempt401Deferral?.discard()
                         diagnosticsLogger("auth_restore_refresh_result result=success")
                         val updated = sessionStore.readSession() ?: return SharedAuthResult.Unauthenticated
                         when (val refreshedCurrent =
@@ -741,13 +828,14 @@ class SharedAuthDataSource(
                                 }
                         }
                     }
-                    is SharedAuthResult.Failure ->
+                    is SharedAuthResult.Failure -> {
+                        firstAttempt401Deferral?.discard()
                         if (allowRecoverableCachedSession && refreshed.isRecoverableRestoreFailure()) {
                             diagnosticsLogger(
                                 "auth_restore_result result=success source=cached_after_refresh_failure " +
                                     "recoverableCode=${refreshed.code} recoverableMessage=${refreshed.message.authDiagnosticsToken()}"
                             )
-                            SharedAuthResult.Success(session)
+                            SharedAuthResult.Success(activeSession)
                         } else {
                             diagnosticsLogger(
                                 "auth_restore_result result=failure source=refresh " +
@@ -755,19 +843,22 @@ class SharedAuthDataSource(
                             )
                             refreshed
                         }
+                    }
                     SharedAuthResult.Unauthenticated -> {
+                        firstAttempt401Deferral?.flush()
                         diagnosticsLogger("auth_restore_result result=unauthenticated source=refresh")
                         SharedAuthResult.Unauthenticated
                     }
                 }
             }
-            is SharedAuthResult.Failure ->
+            is SharedAuthResult.Failure -> {
+                firstAttempt401Deferral?.flush()
                 if (allowRecoverableCachedSession && current.isRecoverableRestoreFailure()) {
                     diagnosticsLogger(
                         "auth_restore_result result=success source=cached_after_current_user_failure " +
                             "recoverableCode=${current.code} recoverableMessage=${current.message.authDiagnosticsToken()}"
                     )
-                    SharedAuthResult.Success(session)
+                    SharedAuthResult.Success(activeSession)
                 } else {
                     diagnosticsLogger(
                         "auth_restore_result result=failure source=current_user " +
@@ -775,6 +866,7 @@ class SharedAuthDataSource(
                     )
                     current
                 }
+            }
         }
     }
 
@@ -967,25 +1059,82 @@ class SharedAuthDataSource(
         diagnosticsLogger(
             "auth_servers_load_start selectedServer=${!session.selectedServerId.isNullOrBlank()} cachedServers=${session.servers.size}"
         )
+        var activeSession = session
+        var proactivelyRefreshed = false
+        if (session.refreshToken.isNotBlank()) {
+            when (
+                val proactive =
+                    authMiddleware.refreshProactivelyIfNeeded(
+                        session = session,
+                        clearOnUnauthorized = true,
+                        caller = "auth_data_source_load_servers",
+                    )
+            ) {
+                is RaftProactiveRefreshResult.Proceed -> {
+                    activeSession = proactive.session
+                    proactivelyRefreshed = proactive.refreshed
+                }
+                RaftProactiveRefreshResult.AuthorityChanged -> {
+                    diagnosticsLogger("auth_servers_load_result result=stale source=proactive_refresh action=drop")
+                    return SharedAuthResult.Unauthenticated
+                }
+                RaftProactiveRefreshResult.Unauthorized -> {
+                    diagnosticsLogger("auth_servers_load_result result=unauthenticated source=proactive_refresh")
+                    return SharedAuthResult.Unauthenticated
+                }
+                is RaftProactiveRefreshResult.Failure -> {
+                    val failure = proactive.response.toSharedAuthFailure()
+                    diagnosticsLogger("auth_servers_load_result result=failure source=proactive_refresh code=${failure.code}")
+                    return failure
+                }
+            }
+        }
+        val firstAttempt401Deferral =
+            if (!proactivelyRefreshed && activeSession.refreshToken.isNotBlank()) MobileHttp401FailureDeferral() else null
+        val serversResponse =
+            if (firstAttempt401Deferral != null) {
+                withContext(firstAttempt401Deferral) { api.servers(activeSession.bearer()) }
+            } else {
+                api.servers(activeSession.bearer())
+            }
         val servers =
-            when (val response = api.servers(session.bearer())) {
-                is AuthApiResult.Success -> response.data
+            when (serversResponse) {
+                is AuthApiResult.Success -> {
+                    firstAttempt401Deferral?.flush()
+                    serversResponse.data
+                }
                 is AuthApiResult.Failure -> {
-                    if (response.code == 401) {
+                    if (serversResponse.code == 401) {
+                        if (proactivelyRefreshed) {
+                            diagnosticsLogger("auth_servers_load_result result=unauthenticated source=proactive_refresh_retry")
+                            return terminalUnauthorizedForCapturedSession(
+                                session = activeSession,
+                                reason = "servers_proactive_refresh_retry_http_401",
+                                source = "auth_data_source_load_servers",
+                            )
+                        }
                         criticalDiagnosticsLogger(
                             "auth_servers_load_result result=unauthorized source=access_token action=refresh"
                         )
-                        return loadServersAfterRefresh(session)
+                        return loadServersAfterRefresh(activeSession, firstAttempt401Deferral)
                     }
-                    val failure = response.toSharedAuthFailure()
+                    firstAttempt401Deferral?.flush()
+                    val failure = serversResponse.toSharedAuthFailure()
                     diagnosticsLogger("auth_servers_load_result result=failure source=access_token code=${failure.code}")
                     return failure
                 }
             }
-        return persistLoadedServers(session, servers, source = "access_token")
+        return persistLoadedServers(
+            activeSession,
+            servers,
+            source = if (proactivelyRefreshed) "proactive_refresh" else "access_token",
+        )
     }
 
-    private suspend fun loadServersAfterRefresh(session: StoredAuthSession): SharedAuthResult<StoredAuthSession> {
+    private suspend fun loadServersAfterRefresh(
+        session: StoredAuthSession,
+        firstAttempt401Deferral: MobileHttp401FailureDeferral? = null,
+    ): SharedAuthResult<StoredAuthSession> {
         when (
             val refreshed =
                 refreshAfterUnauthorized(
@@ -996,6 +1145,7 @@ class SharedAuthDataSource(
                 )
         ) {
             is SharedAuthResult.Success -> {
+                firstAttempt401Deferral?.discard()
                 val updated = refreshed.data
                 val servers =
                     when (val retryResponse = api.servers(updated.bearer())) {
@@ -1017,10 +1167,12 @@ class SharedAuthDataSource(
                 return persistLoadedServers(updated, servers, source = "refresh_retry")
             }
             SharedAuthResult.Unauthenticated -> {
+                firstAttempt401Deferral?.flush()
                 diagnosticsLogger("auth_servers_load_result result=unauthenticated source=refresh")
                 return SharedAuthResult.Unauthenticated
             }
             is SharedAuthResult.Failure -> {
+                firstAttempt401Deferral?.discard()
                 diagnosticsLogger("auth_servers_load_result result=failure source=refresh code=${refreshed.code}")
                 return refreshed
             }
@@ -1141,7 +1293,14 @@ class SharedAuthDataSource(
                     region = region?.trim()?.takeIf { it.isNotBlank() }
                 )
             )
-        var createResponse = api.createServer(session.bearer(), body)
+        val firstAttempt401Deferral =
+            if (session.refreshToken.isNotBlank()) MobileHttp401FailureDeferral() else null
+        var createResponse =
+            if (firstAttempt401Deferral != null) {
+                withContext(firstAttempt401Deferral) { api.createServer(session.bearer(), body) }
+            } else {
+                api.createServer(session.bearer(), body)
+            }
         if (createResponse is AuthApiResult.Failure && createResponse.code == 401) {
             when (
                 val refreshed =
@@ -1153,6 +1312,7 @@ class SharedAuthDataSource(
                     )
             ) {
                 is SharedAuthResult.Success -> {
+                    firstAttempt401Deferral?.discard()
                     if (refreshed.data.user.id != session.user.id) {
                         return SharedAuthResult.Failure(
                             SharedAuthErrorCode.Unknown,
@@ -1163,9 +1323,17 @@ class SharedAuthDataSource(
                     session = refreshed.data
                     createResponse = api.createServer(session.bearer(), body)
                 }
-                is SharedAuthResult.Failure -> return refreshed
-                SharedAuthResult.Unauthenticated -> return SharedAuthResult.Unauthenticated
+                is SharedAuthResult.Failure -> {
+                    firstAttempt401Deferral?.discard()
+                    return refreshed
+                }
+                SharedAuthResult.Unauthenticated -> {
+                    firstAttempt401Deferral?.flush()
+                    return SharedAuthResult.Unauthenticated
+                }
             }
+        } else {
+            firstAttempt401Deferral?.flush()
         }
         val created =
             when (val response = createResponse) {
@@ -1665,13 +1833,20 @@ class SharedAuthDataSource(
 
     private suspend fun currentUserWithSession(
         session: StoredAuthSession,
-        clearOnUnauthorized: Boolean
+        clearOnUnauthorized: Boolean,
+        unauthorizedDeferral: MobileHttp401FailureDeferral? = null,
     ): SharedAuthResult<StoredAuthSession> {
+        val currentUserResponse =
+            if (unauthorizedDeferral != null) {
+                withContext(unauthorizedDeferral) { api.currentUser(session.bearer()) }
+            } else {
+                api.currentUser(session.bearer())
+            }
         val user =
-            when (val response = api.currentUser(session.bearer())) {
-                is AuthApiResult.Success -> response.data
+            when (currentUserResponse) {
+                is AuthApiResult.Success -> currentUserResponse.data
                 is AuthApiResult.Failure -> {
-                    if (response.code == 401) {
+                    if (currentUserResponse.code == 401) {
                         if (clearOnUnauthorized) {
                             val cleared =
                                 sessionStore.clearSessionIfMatches(
@@ -1689,7 +1864,7 @@ class SharedAuthDataSource(
                         }
                         return SharedAuthResult.Unauthenticated
                     }
-                    return response.toSharedAuthFailure()
+                    return currentUserResponse.toSharedAuthFailure()
                 }
             }
         // The server list is metadata on top of a user the server just confirmed. A slow /servers or
