@@ -127,6 +127,14 @@ class SharedTasksCompactListUiTest {
         // Narrow row anatomy: bare #N leading ref, #channel in meta, icon-only status chip with
         // accessible label, short relative time, and no bulky card dropdown controls.
         onNodeWithText("#101").assertIsDisplayed()
+        // Idle rows do not reserve an empty checkbox gutter (#proj-mobile:#535): #101 starts at the 12dp card inset.
+        val firstRowBounds = onAllNodesWithTag(SharedTasksCompactRowTags.Row)[0].getUnclippedBoundsInRoot()
+        val firstNumberBounds = onAllNodesWithTag(SharedTasksCompactRowTags.Number, useUnmergedTree = true)[0].getUnclippedBoundsInRoot()
+        val leadingInset = firstNumberBounds.left - firstRowBounds.left
+        assertTrue(
+            leadingInset in 10.dp..14.dp,
+            "Idle compact task row should align #N to the 12dp card inset without an empty checkbox gutter (saw $leadingInset)",
+        )
         onAllNodes(hasTestTag(SharedTasksCompactRowTags.Channel) and hasText("#proj-mobile"), useUnmergedTree = true).fetchSemanticsNodes().let {
             assertTrue(it.isNotEmpty(), "narrow phone row shows #channel in the meta line")
         }

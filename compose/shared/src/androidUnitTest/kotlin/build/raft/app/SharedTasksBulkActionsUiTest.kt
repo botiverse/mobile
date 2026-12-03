@@ -12,12 +12,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.unit.dp
 import build.raft.app.compat.json.JSONObject
 import build.raft.app.compat.pager.LocalActivity
 import build.raft.app.compat.pager.PageData
@@ -129,9 +131,13 @@ class SharedTasksBulkActionsUiTest {
         }
         waitForIdle()
 
-        // Not selecting yet: no floating bar or row checkboxes.
+        // Not selecting yet: no floating bar, no row checkboxes, and no idle checkbox gutter.
         assertTrue(onAllNodesWithTag(SharedTasksBulkTags.Bar).fetchSemanticsNodes().isEmpty())
         assertTrue(onAllNodesWithTag(SharedTasksBulkTags.RowCheckbox, useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
+        val idleInset =
+            onAllNodesWithTag(SharedTasksCompactRowTags.Number, useUnmergedTree = true)[0].getUnclippedBoundsInRoot().left -
+                onAllNodesWithTag(SharedTasksCompactRowTags.Row)[0].getUnclippedBoundsInRoot().left
+        assertTrue(idleInset in 10.dp..14.dp, "Idle row should align #N to 12dp inset without checkbox gutter (saw $idleInset)")
 
         // Long-press first row -> enters selection mode with 1 selected.
         onAllNodesWithTag(SharedTasksCompactRowTags.Row)[0].performTouchInput { longClick() }
@@ -140,6 +146,10 @@ class SharedTasksBulkActionsUiTest {
         onNodeWithTag(SharedTasksBulkTags.Bar).assertIsDisplayed()
         onNodeWithText("1 selected").assertIsDisplayed()
         assertEquals(3, onAllNodesWithTag(SharedTasksBulkTags.RowCheckbox, useUnmergedTree = true).fetchSemanticsNodes().size)
+        val selectingInset =
+            onAllNodesWithTag(SharedTasksCompactRowTags.Number, useUnmergedTree = true)[0].getUnclippedBoundsInRoot().left -
+                onAllNodesWithTag(SharedTasksCompactRowTags.Row)[0].getUnclippedBoundsInRoot().left
+        assertTrue(selectingInset in 38.dp..42.dp, "Selecting row should expand 20dp checkbox + 8dp gap beside 12dp inset (saw $selectingInset)")
         assertTrue(opened.isEmpty(), "Long-press must enter selection mode without opening task")
 
         // Tapping second row toggles selection instead of opening.
@@ -153,11 +163,15 @@ class SharedTasksBulkActionsUiTest {
         waitForIdle()
         onNodeWithText("All 3 selected").assertIsDisplayed()
 
-        // Tap Clear (x) -> exits selection mode.
+        // Tap Clear (x) -> exits selection mode and collapses the checkbox gutter again.
         onNodeWithTag(SharedTasksBulkTags.Clear).performClick()
         waitForIdle()
         assertTrue(onAllNodesWithTag(SharedTasksBulkTags.Bar).fetchSemanticsNodes().isEmpty())
         assertTrue(onAllNodesWithTag(SharedTasksBulkTags.RowCheckbox, useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
+        val restoredInset =
+            onAllNodesWithTag(SharedTasksCompactRowTags.Number, useUnmergedTree = true)[0].getUnclippedBoundsInRoot().left -
+                onAllNodesWithTag(SharedTasksCompactRowTags.Row)[0].getUnclippedBoundsInRoot().left
+        assertTrue(restoredInset in 10.dp..14.dp, "Exiting selection mode should collapse checkbox gutter (saw $restoredInset)")
     }
 
     @Test

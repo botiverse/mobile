@@ -305,18 +305,18 @@ internal fun SharedTasksCompactRow(
             modifier = rowModifier,
             narrow = narrow,
             wrapTitle = wrapTitle,
-            // Web Tasks page (`COMPACT_ROW_SELECT_GUTTER` + `COMPACT_ROW_SELECTABLE_BUTTON`): every
-            // row keeps its check box's 20dp slot and 8dp after it, the box shown only while
-            // selecting, so the rows don't move when selecting starts.
-            hasCheck = selecting || variant == SharedTasksCompactRowVariant.Page,
+            // Only reserve the leading checkbox gutter while bulk selection is active (#proj-mobile:#535):
+            // touch/mobile lists have no hover-revealed checkbox, so keeping a 20dp+8dp empty slot on
+            // idle rows leaves 28dp of unused blank space to the left of every task.
+            hasCheck = selecting,
             checkGapWidth = if (variant == SharedTasksCompactRowVariant.Page) SharedTasksCompactRowPageCheckGap else 10.dp,
             hasLeadingRef = leadingRef.isNotEmpty(),
             hasMeta = hasMeta,
             minHeightPx = minHeightPx,
             calloutLineHeightPx = calloutLineHeightPx,
             leadingCheck = {
-                Box(Modifier.size(SharedTasksCompactRowCheckSlot), contentAlignment = Alignment.Center) {
-                    if (selecting) {
+                if (selecting) {
+                    Box(Modifier.size(SharedTasksCompactRowCheckSlot), contentAlignment = Alignment.Center) {
                         RaftCheckboxIndicator(
                             checked = selected,
                             enabled = !task.isLegacy,
