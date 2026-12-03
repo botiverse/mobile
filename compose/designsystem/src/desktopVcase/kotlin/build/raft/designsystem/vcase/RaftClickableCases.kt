@@ -1,18 +1,24 @@
 package build.raft.designsystem.vcase
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import build.raft.designsystem.components.LocalRaftFocusedPreview
 import build.raft.designsystem.components.LocalRaftHoveredPreview
 import build.raft.designsystem.components.LocalRaftPressedPreview
 import build.raft.designsystem.components.RaftButton
@@ -21,6 +27,7 @@ import build.raft.designsystem.components.RaftGlyph
 import build.raft.designsystem.components.RaftGlyphIcon
 import build.raft.designsystem.components.RaftHoverTier
 import build.raft.designsystem.components.RaftIconButton
+import build.raft.designsystem.components.RaftPressSurface
 import build.raft.designsystem.components.raftClickable
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
@@ -122,5 +129,58 @@ private fun ClickableParts() {
         RaftButton("Default", {})
         RaftButton("Ghost", {}, variant = RaftButtonVariant.Ghost)
         RaftIconButton({}, tooltip = "Copy Link", variant = RaftButtonVariant.Ghost) { RaftGlyphIcon(RaftGlyph.Copy) }
+    }
+}
+
+/**
+ * [raftClickable]'s [Shape] driving press, clip and focus ring together: a round key, a rounded
+ * chip and a row (rest, pressed, focused), and the [RaftPressSurface.OnMedia] press, which
+ * lightens, on a dark media key over a dark frame.
+ */
+@VCase("ds.raft-clickable.shapes")
+@Composable
+fun RaftClickableShapes() {
+    val colors = RaftTheme.colors
+    val type = RaftTheme.typography
+    val states = listOf("Rest", "Pressed", "Focused")
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        states.forEach { state ->
+            CompositionLocalProvider(
+                LocalRaftPressedPreview provides (state == "Pressed"),
+                LocalRaftFocusedPreview provides (state == "Focused"),
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Caption(state, Modifier.width(64.dp))
+                    // Round: the press is a circle and the content is clipped to it.
+                    Box(
+                        Modifier.size(44.dp)
+                            .background(colors.fillMuted, CircleShape)
+                            .raftClickable(onClick = {}, shape = CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) { RaftGlyphIcon(RaftGlyph.Plus) }
+                    RaftText(
+                        "Chip",
+                        Modifier.border(RaftStroke.Hairline, colors.lineHairline, RoundedCornerShape(RaftRadius.Chip))
+                            .raftClickable(onClick = {}, shape = RoundedCornerShape(RaftRadius.Chip))
+                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                        style = type.footnote,
+                    )
+                    RaftText(
+                        "Row",
+                        Modifier.width(120.dp).raftClickable(onClick = {}, tier = RaftHoverTier.Subtle).padding(horizontal = 12.dp, vertical = 10.dp),
+                        style = type.body,
+                    )
+                    // On media: a translucent black key over a dark picture; the press lightens.
+                    Box(Modifier.background(Color(0xFF2A2A2A)).padding(8.dp)) { // raft-color: stand-in video frame
+                        Box(
+                            Modifier.size(48.dp)
+                                .background(Color.Black.copy(alpha = 0.56f), CircleShape) // raft-color: video centre key
+                                .raftClickable(onClick = {}, shape = CircleShape, surface = RaftPressSurface.OnMedia),
+                            contentAlignment = Alignment.Center,
+                        ) { RaftGlyphIcon(RaftGlyph.Plus, color = Color.White) }
+                    }
+                }
+            }
+        }
     }
 }
