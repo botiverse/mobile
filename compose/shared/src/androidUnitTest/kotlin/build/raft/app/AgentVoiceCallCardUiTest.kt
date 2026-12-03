@@ -3,8 +3,10 @@ package build.raft.app
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -23,6 +25,11 @@ import build.raft.app.agents.AgentVoiceCallCard
 import build.raft.app.agents.AgentVoiceCallDraggableOverlay
 import build.raft.app.agents.AgentVoiceCallFloatingPositionHolder
 import build.raft.app.agents.rememberAgentVoiceCallAction
+import build.raft.app.compat.json.JSONObject
+import build.raft.app.compat.pager.LocalActivity
+import build.raft.app.compat.pager.PageData
+import build.raft.app.compat.pager.Pager
+import build.raft.app.compat.pager.RaftPageActivity
 import build.raft.app.components.RaftDesignSystemTheme
 import build.raft.app.data.AGENT_VOICE_FEATURE_FLAG_KEY
 import build.raft.app.data.AgentVoiceCallApi
@@ -389,38 +396,51 @@ class AgentVoiceCallCardUiTest {
                 var runtime by mutableStateOf<String?>("claude")
 
                 setContent {
-                    RaftDesignSystemTheme {
-                        val onStartCall =
-                            rememberAgentVoiceCallAction(
-                                flags = flags,
-                                callStore = callStore,
-                                serverId = "srv-1",
-                                serverRole = "member",
-                                agentId = member.id.value,
-                                agentName = member.displayName,
-                                avatarWireValue = null,
-                                deletedAt = null,
-                                managedByAppInstallId = null,
-                                agentStatus = "active",
-                                machineId = "machine-1",
-                                computerOffline = false,
-                                agentRuntime = runtime,
+                    val pager =
+                        remember {
+                            object : Pager() {}.apply {
+                                pageData =
+                                    PageData(
+                                        JSONObject().apply {
+                                            put("slockWindowId", "test:voice-call-profile-header")
+                                        },
+                                    )
+                            }
+                        }
+                    CompositionLocalProvider(LocalActivity provides RaftPageActivity(pager)) {
+                        RaftDesignSystemTheme {
+                            val onStartCall =
+                                rememberAgentVoiceCallAction(
+                                    flags = flags,
+                                    callStore = callStore,
+                                    serverId = "srv-1",
+                                    serverRole = "member",
+                                    agentId = member.id.value,
+                                    agentName = member.displayName,
+                                    avatarWireValue = null,
+                                    deletedAt = null,
+                                    managedByAppInstallId = null,
+                                    agentStatus = "active",
+                                    machineId = "machine-1",
+                                    computerOffline = false,
+                                    agentRuntime = runtime,
+                                )
+                            MembersDetailHeader(
+                                member = member,
+                                currentUserId = "user-1",
+                                currentServerId = "srv-1",
+                                detail = null,
+                                deleted = false,
+                                canManage = false,
+                                agentStatusIndicatorState = null,
+                                onBack = {},
+                                onOpenDirectMessage = {},
+                                onStartCall = onStartCall,
+                                onCopyMemberId = {},
+                                onManagementMenuAnchorResolverReady = {},
+                                onRequestManagementMenu = {},
                             )
-                        MembersDetailHeader(
-                            member = member,
-                            currentUserId = "user-1",
-                            currentServerId = "srv-1",
-                            detail = null,
-                            deleted = false,
-                            canManage = false,
-                            agentStatusIndicatorState = null,
-                            onBack = {},
-                            onOpenDirectMessage = {},
-                            onStartCall = onStartCall,
-                            onCopyMemberId = {},
-                            onManagementMenuAnchorResolverReady = {},
-                            onRequestManagementMenu = {},
-                        )
+                        }
                     }
                 }
 
