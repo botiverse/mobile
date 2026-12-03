@@ -199,7 +199,7 @@ class ThreadActionCardQuestionSoftExpiryUiTest {
         waitForIdle()
         onNodeWithText("Expired", useUnmergedTree = true).assertExists()
         onNodeWithTag(ACTION_CARD_QUESTION_PAST_DEADLINE_TAG, useUnmergedTree = true).assertExists()
-        onNodeWithText("Waiting on Maya to answer", substring = true, useUnmergedTree = true).assertExists()
+        onNodeWithText("Waiting\u00A0on Maya to\u00A0answer", useUnmergedTree = true).assertExists()
         onNodeWithText("Fix all 4 on a branch").assertExists().assertIsNotEnabled()
         onNodeWithTag(ACTION_CARD_QUESTION_CLOSE_BUTTON_TAG).assertDoesNotExist()
 
