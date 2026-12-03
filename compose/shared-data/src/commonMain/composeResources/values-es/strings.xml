@@ -7500,8 +7500,9 @@
     <string name="thread_action_card_mcp_error_oauth_unsafe_url">El enlace de inicio de sesión de esta app no es seguro, por lo que Raft no lo abrió.</string>
     <string name="thread_voice_dictation_start">Dictado por voz</string>
     <string name="thread_voice_dictation_stop">Detener dictado</string>
-    <string name="thread_voice_dictation_connecting">Conectando…</string>
+    <string name="thread_voice_dictation_connecting">Activando el micrófono…</string>
     <string name="thread_voice_dictation_listening">Escuchando</string>
+    <string name="thread_voice_dictation_finishing">Finalizando…</string>
     <string name="thread_voice_dictation_release_to_stop">Suelta para detener</string>
     <string name="thread_voice_dictation_dismiss_notice">Descartar aviso de dictado</string>
     <string name="thread_voice_dictation_low_quota_one">Queda aproximadamente %1$d minuto de dictado por voz hoy. Vuelve a las %2$s.</string>

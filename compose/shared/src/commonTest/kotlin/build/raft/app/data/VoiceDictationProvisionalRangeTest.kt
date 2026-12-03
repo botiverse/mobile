@@ -1,9 +1,17 @@
 package build.raft.app.data
 
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.unit.dp
+import build.raft.app.thread.VoiceDictationActiveCircleSize
+import build.raft.app.thread.VoiceDictationButtonVisualState
 import build.raft.app.thread.VoiceDictationTextLayoutMetrics
 import build.raft.app.thread.VoiceDictationUnderlineSegment
 import build.raft.app.thread.computeVoiceDictationUnderlineSegments
 import build.raft.app.thread.resolveActiveVoiceDictationProvisionalRange
+import build.raft.app.thread.resolveVoiceDictationButtonVisualState
+import build.raft.app.thread.resolveVoiceDictationPressOverlaySpec
+import build.raft.designsystem.components.RaftHoverTier
+import build.raft.designsystem.components.RaftPressSurface
 import build.raft.realtime.socket.RaftWebSocketFrame
 import build.raft.realtime.socket.RaftWebSocketSession
 import kotlin.test.Test
@@ -218,30 +226,35 @@ class VoiceDictationProvisionalRangeTest {
         assertEquals(VoiceDictationTextRange(7, 18), controller.state.value.provisionalRange)
 
         // Non-blocking stop returns foreground to Idle immediately while RETAINING provisionalRange
-        // throughout background refinement until a settled/refined snapshot or drain completion.
+        // and entering `isFinishing` throughout background refinement until a settled/refined snapshot or drain completion.
         controller.stop()
         runCurrent()
         assertEquals(VoiceDictationV2Phase.Idle, controller.state.value.phase)
         assertEquals(0f, controller.state.value.audioLevel)
         assertTrue(controller.state.value.hasBackgroundDrain)
         assertEquals(VoiceDictationTextRange(7, 18), controller.state.value.provisionalRange)
+        assertTrue(controller.state.value.isFinishing)
 
         // Intermediate post-stop partial updates both draft text and retained provisionalRange.
         ws1.pushText("""{"deck":"text","text":"team ship today please","stable_len":4}""")
         runCurrent()
         assertEquals("Hi team ship today please", updates1.last().composerText)
         assertEquals(VoiceDictationTextRange(7, 25), controller.state.value.provisionalRange)
+        assertTrue(controller.state.value.isFinishing)
 
-        // Settled/refined post-stop snapshot (stable_len == text.length) clears provisionalRange immediately.
+        // Settled/refined post-stop snapshot (stable_len == text.length) clears provisionalRange AND
+        // exits `isFinishing` on the exact same frame, even before `done` arrives.
         ws1.pushText("""{"deck":"text","text":"team ship today please.","stable_len":23,"refined":true}""")
         runCurrent()
         assertEquals("Hi team ship today please.", updates1.last().composerText)
         assertNull(controller.state.value.provisionalRange)
+        assertFalse(controller.state.value.isFinishing)
 
         ws1.pushText("""{"deck":"done"}""")
         runCurrent()
         assertFalse(controller.state.value.hasBackgroundDrain)
         assertNull(controller.state.value.provisionalRange)
+        assertFalse(controller.state.value.isFinishing)
 
         // A2) Post-stop provisionalRange also clears cleanly on:
         //   - `done` while text is still provisional (e.g. unrefined)
@@ -695,6 +708,104 @@ class VoiceDictationProvisionalRangeTest {
                 imeComposing = false,
             ),
         )
+    }
+
+    @Test
+    fun visualStateAndIsFinishingStayInExactSyncWithComposingUnderline() {
+        val sampleUpdate =
+            VoiceDictationComposerUpdate(
+                composerText = "Ship it today",
+                spanStart = 4,
+                spanEnd = 13,
+                textStart = 5,
+                stableEnd = 7,
+                textEnd = 13,
+                caretOffset = 13,
+                stableLen = 2,
+                refined = false,
+                provisionalRange = VoiceDictationTextRange(7, 13),
+            )
+
+        val idle = VoiceDictationV2State(phase = VoiceDictationV2Phase.Idle)
+        assertFalse(idle.isFinishing)
+        assertEquals(VoiceDictationButtonVisualState.Idle, resolveVoiceDictationButtonVisualState(idle))
+
+        val starting = VoiceDictationV2State(phase = VoiceDictationV2Phase.Connecting)
+        assertFalse(starting.isFinishing)
+        assertEquals(VoiceDictationButtonVisualState.Starting, resolveVoiceDictationButtonVisualState(starting))
+
+        val listening =
+            VoiceDictationV2State(
+                phase = VoiceDictationV2Phase.Listening,
+                lastUpdate = sampleUpdate,
+                provisionalRange = VoiceDictationTextRange(7, 13),
+            )
+        assertFalse(listening.isFinishing)
+        assertEquals(VoiceDictationButtonVisualState.Listening, resolveVoiceDictationButtonVisualState(listening))
+
+        val finishing =
+            VoiceDictationV2State(
+                phase = VoiceDictationV2Phase.Idle,
+                hasBackgroundDrain = true,
+                lastUpdate = sampleUpdate,
+                provisionalRange = VoiceDictationTextRange(7, 13),
+            )
+        assertTrue(finishing.isFinishing)
+        assertNotNull(resolveActiveVoiceDictationProvisionalRange(finishing, "Ship it today"))
+        assertEquals(VoiceDictationButtonVisualState.Finishing, resolveVoiceDictationButtonVisualState(finishing))
+        assertEquals(VoiceDictationButtonVisualState.Idle, resolveVoiceDictationButtonVisualState(finishing, disabled = true))
+
+        // Clearing provisionalRange while background drain is still closing exits finishing immediately.
+        val finalizedBeforeDone = finishing.copy(provisionalRange = null)
+        assertFalse(finalizedBeforeDone.isFinishing)
+        assertNull(resolveActiveVoiceDictationProvisionalRange(finalizedBeforeDone, "Ship it today"))
+        assertEquals(VoiceDictationButtonVisualState.Idle, resolveVoiceDictationButtonVisualState(finalizedBeforeDone))
+
+        // Whitespace-only provisional range trims to null underline -> not finishing.
+        val whitespaceOnly =
+            finishing.copy(
+                lastUpdate = sampleUpdate.copy(composerText = "Ship   ", provisionalRange = VoiceDictationTextRange(4, 7)),
+                provisionalRange = VoiceDictationTextRange(4, 7),
+            )
+        assertFalse(whitespaceOnly.isFinishing)
+        assertNull(resolveActiveVoiceDictationProvisionalRange(whitespaceOnly, "Ship   "))
+        assertEquals(VoiceDictationButtonVisualState.Idle, resolveVoiceDictationButtonVisualState(whitespaceOnly))
+
+        // Weak-network fallback upload and error states never invent an extra finishing ring state.
+        val fallbackUploading =
+            VoiceDictationV2State(
+                phase = VoiceDictationV2Phase.Idle,
+                hasBackgroundDrain = false,
+                fallbackUploading = true,
+            )
+        assertFalse(fallbackUploading.isFinishing)
+        assertEquals(VoiceDictationButtonVisualState.Idle, resolveVoiceDictationButtonVisualState(fallbackUploading))
+    }
+
+    @Test
+    fun pressOverlaySpecIsAlwaysCircularAcrossAllDictationVisualStates() {
+        val box = 32.dp
+        val idle = resolveVoiceDictationPressOverlaySpec(VoiceDictationButtonVisualState.Idle, buttonBoxSize = box)
+        assertEquals(CircleShape, idle.shape)
+        assertEquals(box, idle.diameter)
+        assertEquals(RaftPressSurface.Paper, idle.surface)
+        assertEquals(RaftHoverTier.Medium, idle.hoverTier)
+
+        val starting = resolveVoiceDictationPressOverlaySpec(VoiceDictationButtonVisualState.Starting, buttonBoxSize = box)
+        assertEquals(CircleShape, starting.shape)
+        assertEquals(VoiceDictationActiveCircleSize, starting.diameter)
+        assertEquals(RaftPressSurface.Paper, starting.surface)
+
+        val finishing = resolveVoiceDictationPressOverlaySpec(VoiceDictationButtonVisualState.Finishing, buttonBoxSize = box)
+        assertEquals(CircleShape, finishing.shape)
+        assertEquals(VoiceDictationActiveCircleSize, finishing.diameter)
+        assertEquals(RaftPressSurface.Paper, finishing.surface)
+
+        val listening = resolveVoiceDictationPressOverlaySpec(VoiceDictationButtonVisualState.Listening, buttonBoxSize = box)
+        assertEquals(CircleShape, listening.shape)
+        assertEquals(VoiceDictationActiveCircleSize, listening.diameter)
+        assertEquals(RaftPressSurface.Sticker, listening.surface)
+        assertEquals(RaftHoverTier.None, listening.hoverTier)
     }
 
     // -------------------------------------------------------------------------

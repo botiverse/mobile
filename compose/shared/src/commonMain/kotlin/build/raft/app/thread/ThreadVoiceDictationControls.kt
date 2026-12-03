@@ -2,13 +2,20 @@ package build.raft.app.thread
 
 import build.raft.designsystem.haptics.rememberRaftHaptics
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -31,15 +38,23 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.isPrimaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsPropertyKey
+import androidx.compose.ui.semantics.SemanticsPropertyReceiver
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -47,6 +62,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
@@ -117,15 +133,20 @@ import build.raft.app.model.parseRaftTimestampEpochMillisOrNull
 import build.raft.app.network.raftValidTraceIdOrNull
 import build.raft.app.resources.*
 import build.raft.app.traceId
+import build.raft.designsystem.components.LocalRaftSpinnerStillStep
 import build.raft.designsystem.components.RaftBanner
 import build.raft.designsystem.components.RaftBannerSize
 import build.raft.designsystem.components.RaftBannerStatus
 import build.raft.designsystem.components.RaftButton
 import build.raft.designsystem.components.RaftButtonSize
 import build.raft.designsystem.components.RaftButtonVariant
-import build.raft.designsystem.components.RaftIconButton
-import build.raft.designsystem.components.RaftIconButtonSize
+import build.raft.designsystem.components.RaftHoverTier
+import build.raft.designsystem.components.RaftPressSurface
+import build.raft.designsystem.components.RaftSpinnerCycleMillis
 import build.raft.designsystem.components.RaftTooltip
+import build.raft.designsystem.components.raftPointerHover
+import build.raft.designsystem.components.raftStateOverlay
+import build.raft.designsystem.components.rememberRaftStateOverlay
 import build.raft.designsystem.motion.rememberRaftReducedMotion
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
@@ -145,6 +166,7 @@ import kotlinx.coroutines.launch
 
 internal const val ThreadVoiceDictationButtonTestTag: String = "composer-voice-dictation-button"
 internal const val ThreadVoiceDictationHaloTestTag: String = "composer-voice-dictation-halo"
+internal const val ThreadVoiceDictationSpinnerRingTestTag: String = "composer-voice-dictation-spinner-ring"
 internal const val ThreadVoiceDictationHoldPillTestTag: String = "composer-voice-dictation-hold-popover"
 internal const val ThreadVoiceDictationErrorTestTag: String = "composer-voice-dictation-error"
 internal const val ThreadVoiceDictationQuotaTestTag: String = "composer-voice-dictation-quota"
@@ -152,6 +174,23 @@ internal const val ThreadVoiceDictationDurationWarningTestTag: String = "compose
 internal const val ThreadVoiceDictationDurationAnnouncementTestTag: String = "composer-voice-dictation-duration-announcement"
 internal const val ThreadVoiceDictationFallbackTestTag: String = "composer-voice-dictation-fallback"
 internal const val ThreadVoiceDictationFallbackRetryTestTag: String = "composer-voice-dictation-fallback-retry"
+
+/**
+ * Semantics property published on [ThreadVoiceDictationSpinnerRingTestTag] reporting whether the
+ * neutral spinner ring is actively rotating (`true`) or held static under reduced motion / still
+ * screenshot capture (`false`).
+ */
+internal val VoiceDictationSpinnerRingAnimatedSemanticsKey: SemanticsPropertyKey<Boolean> =
+    SemanticsPropertyKey("VoiceDictationSpinnerRingAnimated")
+
+internal var SemanticsPropertyReceiver.voiceDictationSpinnerRingAnimated: Boolean
+    get() = throw UnsupportedOperationException("VoiceDictationSpinnerRingAnimated is write-only on SemanticsPropertyReceiver")
+    set(value) {
+        this[VoiceDictationSpinnerRingAnimatedSemanticsKey] = value
+    }
+
+private const val VOICE_DICTATION_SPINNER_ARC_SWEEP_DEGREES: Float = 90f
+private const val VOICE_DICTATION_SPINNER_START_ANGLE_DEGREES: Float = -90f
 
 /** Resting outer halo scale around the 28 dp active mic circle (32 dp outer, 2 dp flat ring). */
 private const val VOICE_DICTATION_HALO_SCALE_MIN: Float = 32f / 28f
@@ -172,8 +211,12 @@ private const val VOICE_DICTATION_HALO_ALPHA_REDUCED_MOTION: Float = 0.35f
 private const val VOICE_DICTATION_HOLD_CLOCK_TICK_MS: Long = 250L
 private const val VOICE_DICTATION_MAX_RESET_TIMER_MS: Long = 86_400_000L
 
+// not a token: matches RaftIconButtonSize.Md (32 dp touch box, 18 dp glyph; web size-8 + MIC_ICON_SIZE = 18)
+private val VoiceDictationButtonTouchBoxSize = 32.dp
+private val VoiceDictationMicIconSize = 18.dp
+
 // not a token: web ComposerVoiceDictationControls size-7 (28 px) active mic circle keeping full idle glyph size (slock #17225)
-private val VoiceDictationActiveCircleSize = 28.dp
+internal val VoiceDictationActiveCircleSize = 28.dp
 
 // not a token: web ComposerVoiceDictationControls hold popover dot (`size-2` = 8 px) & `sideOffset={10}`
 private val VoiceDictationHoldDotSize = 8.dp
@@ -1022,15 +1065,92 @@ internal fun ThreadVoiceDictationToolbarButton(
 }
 
 /**
+ * Visual presentation state for [ThreadVoiceDictationButton] (`#proj-mobile:#532`):
+ * - [Idle]: quiet ghost Mic icon button (or disabled Mic with reset-time tooltip when quota is exhausted).
+ * - [Starting]: waiting for microphone/stream to open — Mic icon with a thin neutral spinner ring
+ *   (no active recording fill, no volume halo, no hold pill).
+ * - [Listening]: mic capture is live — active Raft-yellow circle with audio-reactive halo and
+ *   optional hold-to-talk pill.
+ * - [Finishing]: stopped recording while post-roll/server finalization is still active with the
+ *   composing dotted underline visible — shares the exact same thin neutral spinner ring as
+ *   [Starting], stays completely non-blocking, and exits on the exact same frame as the underline.
+ */
+internal enum class VoiceDictationButtonVisualState {
+    Idle,
+    Starting,
+    Listening,
+    Finishing,
+}
+
+/** Resolves the button's [VoiceDictationButtonVisualState] strictly from [state] and [disabled]. */
+internal fun resolveVoiceDictationButtonVisualState(
+    state: VoiceDictationV2State,
+    disabled: Boolean = false,
+): VoiceDictationButtonVisualState =
+    when {
+        state.phase == VoiceDictationV2Phase.Connecting -> VoiceDictationButtonVisualState.Starting
+        state.phase == VoiceDictationV2Phase.Listening -> VoiceDictationButtonVisualState.Listening
+        !disabled && state.isFinishing -> VoiceDictationButtonVisualState.Finishing
+        else -> VoiceDictationButtonVisualState.Idle
+    }
+
+/**
+ * Circular hover/press overlay specification for [ThreadVoiceDictationButton]: always [CircleShape]
+ * across Idle, Starting, Listening, and Finishing so pressing never flashes a rounded square
+ * (`#proj-mobile:#532`).
+ */
+internal data class VoiceDictationPressOverlaySpec(
+    val shape: Shape,
+    val diameter: Dp,
+    val surface: RaftPressSurface,
+    val hoverTier: RaftHoverTier,
+)
+
+/** Resolves the circular hover/press overlay for [visualState] inside a button of [buttonBoxSize]. */
+internal fun resolveVoiceDictationPressOverlaySpec(
+    visualState: VoiceDictationButtonVisualState,
+    buttonBoxSize: Dp = VoiceDictationButtonTouchBoxSize,
+): VoiceDictationPressOverlaySpec =
+    when (visualState) {
+        VoiceDictationButtonVisualState.Idle ->
+            VoiceDictationPressOverlaySpec(
+                shape = CircleShape,
+                diameter = buttonBoxSize,
+                surface = RaftPressSurface.Paper,
+                hoverTier = RaftHoverTier.Medium,
+            )
+        VoiceDictationButtonVisualState.Starting,
+        VoiceDictationButtonVisualState.Finishing ->
+            VoiceDictationPressOverlaySpec(
+                shape = CircleShape,
+                diameter = VoiceDictationActiveCircleSize,
+                surface = RaftPressSurface.Paper,
+                hoverTier = RaftHoverTier.Medium,
+            )
+        VoiceDictationButtonVisualState.Listening ->
+            VoiceDictationPressOverlaySpec(
+                shape = CircleShape,
+                diameter = VoiceDictationActiveCircleSize,
+                surface = RaftPressSurface.Sticker,
+                hoverTier = RaftHoverTier.None,
+            )
+    }
+
+/**
  * Pure presentation composable for the single-button dual-mode composer dictation control:
- * - [VoiceDictationV2Phase.Idle]: quiet ghost Mic icon button (or greyed-out disabled Mic with
- *   reset-time tooltip/tap feedback when daily quota is exhausted, even after dismissing banner).
- * - [VoiceDictationV2Phase.Connecting] / [VoiceDictationV2Phase.Listening]: active Raft-yellow
- *   circle with audio-reactive halo (static resting ring during `Connecting`, fixed ring under
- *   reduced motion).
+ * - [VoiceDictationButtonVisualState.Idle]: quiet ghost Mic icon button (or greyed-out disabled
+ *   Mic with reset-time tooltip/tap feedback when daily quota is exhausted, even after dismissing
+ *   the banner).
+ * - [VoiceDictationButtonVisualState.Starting] / [VoiceDictationButtonVisualState.Finishing]:
+ *   Mic icon surrounded by a thin neutral spinner ring (static when reduced motion is enabled)
+ *   with no recording fill and no volume halo; distinct accessibility/tooltip copy distinguishes
+ *   "Starting microphone" from "Finishing dictation".
+ * - [VoiceDictationButtonVisualState.Listening]: active Raft-yellow circle with audio-reactive
+ *   halo (fixed ring under reduced motion).
  * - Dual-mode 350 ms gesture: short tap locks continuous listening (next tap stops); press & hold
- *   >= 350 ms shows a non-modal floating pill (`red dot + "Release to stop" + m:ss`) and stops on
- *   release. Non-blocking stop returns immediately to idle with no blocking spinner.
+ *   >= 350 ms shows a non-modal floating pill (`red dot + "Release to stop" + m:ss`) once truly
+ *   listening and stops on release. Stopping stays non-blocking: typing, Send, and tapping the mic
+ *   to immediately end finishing and start a new recording all remain available.
  */
 @Composable
 internal fun ThreadVoiceDictationButton(
@@ -1044,6 +1164,8 @@ internal fun ThreadVoiceDictationButton(
     nowEpochMs: Long? = null,
     gestureModeOverride: VoiceDictationGestureMode? = null,
     elapsedMsOverride: Long? = null,
+    reducedMotionOverride: Boolean? = null,
+    pressedOverride: Boolean = false,
     onHoldEngaged: (() -> Unit)? = null,
     onSessionModeSettled: ((VoiceDictationSessionMode) -> Unit)? = null,
 ) {
@@ -1057,10 +1179,16 @@ internal fun ThreadVoiceDictationButton(
     val isQuotaExhausted = !isActive && state.isQuotaExhaustedAt(effectiveNowMs)
     val isDisabled = !isActive && (!enabled || isQuotaExhausted)
 
+    val visualState = resolveVoiceDictationButtonVisualState(state = state, disabled = isDisabled)
+    val isStarting = visualState == VoiceDictationButtonVisualState.Starting
+    val isFinishing = visualState == VoiceDictationButtonVisualState.Finishing
+    val showSpinnerRing = isStarting || isFinishing
+
     val startLabel = stringResource(Res.string.thread_voice_dictation_start)
     val stopLabel = stringResource(Res.string.thread_voice_dictation_stop)
-    val connectingLabel = stringResource(Res.string.thread_voice_dictation_connecting)
+    val startingLabel = stringResource(Res.string.thread_voice_dictation_connecting)
     val listeningLabel = stringResource(Res.string.thread_voice_dictation_listening)
+    val finishingLabel = stringResource(Res.string.thread_voice_dictation_finishing)
     val releaseToStopLabel = stringResource(Res.string.thread_voice_dictation_release_to_stop)
     val exhaustedTooltip =
         if (isQuotaExhausted) {
@@ -1137,12 +1265,12 @@ internal fun ThreadVoiceDictationButton(
     }
 
     val effectiveGestureMode = gestureModeOverride ?: liveGestureMode
-    val isHolding = isActive && effectiveGestureMode == VoiceDictationGestureMode.Holding
+    val isHolding = isListening && effectiveGestureMode == VoiceDictationGestureMode.Holding
 
     var sessionStartMark by remember { mutableStateOf<TimeMark?>(null) }
     var liveElapsedMs by remember { mutableStateOf(0L) }
-    LaunchedEffect(isActive) {
-        if (isActive) {
+    LaunchedEffect(isListening) {
+        if (isListening) {
             sessionStartMark = TimeSource.Monotonic.markNow()
             liveElapsedMs = 0L
         } else {
@@ -1150,8 +1278,8 @@ internal fun ThreadVoiceDictationButton(
             liveElapsedMs = 0L
         }
     }
-    LaunchedEffect(isActive, isHolding, elapsedMsOverride) {
-        if (!isActive || !isHolding || elapsedMsOverride != null) return@LaunchedEffect
+    LaunchedEffect(isListening, isHolding, elapsedMsOverride) {
+        if (!isListening || !isHolding || elapsedMsOverride != null) return@LaunchedEffect
         val startMark = sessionStartMark ?: TimeSource.Monotonic.markNow().also { sessionStartMark = it }
         while (true) {
             liveElapsedMs = startMark.elapsedNow().inWholeMilliseconds.coerceAtLeast(0L)
@@ -1160,8 +1288,7 @@ internal fun ThreadVoiceDictationButton(
     }
     val effectiveElapsedMs = elapsedMsOverride ?: liveElapsedMs
 
-    val reducedMotion = rememberRaftReducedMotion()
-    // Keep the halo flat and still during Connecting until mic capture is live.
+    val reducedMotion = reducedMotionOverride ?: rememberRaftReducedMotion()
     val targetLevel = if (isListening) state.audioLevel else 0f
     val targetScale = voiceDictationHaloScale(audioLevel = targetLevel, reducedMotion = reducedMotion)
     val targetAlpha = voiceDictationHaloAlpha(audioLevel = targetLevel, reducedMotion = reducedMotion)
@@ -1173,20 +1300,23 @@ internal fun ThreadVoiceDictationButton(
         } else {
             tween(durationMillis = 100, easing = LinearEasing)
         }
-    val animatedHaloScale by animateFloatAsState(
-        targetValue = targetScale,
-        animationSpec = haloAnimSpec,
-    )
-    val animatedHaloAlpha by animateFloatAsState(
-        targetValue = targetAlpha,
-        animationSpec = haloAnimSpec,
-    )
+    val animatedHaloScale =
+        animateFloatAsState(
+            targetValue = targetScale,
+            animationSpec = haloAnimSpec,
+        )
+    val animatedHaloAlpha =
+        animateFloatAsState(
+            targetValue = targetAlpha,
+            animationSpec = haloAnimSpec,
+        )
 
     val phaseStateDescription =
         when {
             isHolding -> releaseToStopLabel
-            isConnecting -> connectingLabel
+            isStarting -> startingLabel
             isListening -> listeningLabel
+            isFinishing -> finishingLabel
             exhaustedTooltip != null -> exhaustedTooltip
             else -> null
         }
@@ -1194,7 +1324,9 @@ internal fun ThreadVoiceDictationButton(
     val buttonLabel = if (isActive) stopLabel else startLabel
     val tooltipText =
         when {
-            isActive -> stopLabel
+            isStarting -> startingLabel
+            isListening -> stopLabel
+            isFinishing -> finishingLabel
             exhaustedTooltip != null -> exhaustedTooltip
             else -> startLabel
         }
@@ -1234,6 +1366,28 @@ internal fun ThreadVoiceDictationButton(
             }
         }
 
+    val buttonBoxSize = RaftTheme.controls.rowHeight ?: VoiceDictationButtonTouchBoxSize
+    val pressOverlaySpec =
+        resolveVoiceDictationPressOverlaySpec(
+            visualState = visualState,
+            buttonBoxSize = buttonBoxSize,
+        )
+    val interactionSource = remember { MutableInteractionSource() }
+    val stateOverlay =
+        rememberRaftStateOverlay(
+            interactionSource = interactionSource,
+            tier = pressOverlaySpec.hoverTier,
+            surface = pressOverlaySpec.surface,
+            enabled = !isDisabled,
+            pressing = pressedOverride,
+        )
+    val micInk =
+        when {
+            isListening -> RaftUiPalette.stickerInk
+            isDisabled -> RaftTheme.colors.foregroundDisabled
+            else -> RaftTheme.colors.foregroundMuted
+        }
+
     RaftTooltip(
         text = tooltipText,
         modifier = modifier,
@@ -1243,57 +1397,71 @@ internal fun ThreadVoiceDictationButton(
         Box(
             contentAlignment = Alignment.Center,
         ) {
-            if (isActive) {
-                Box(
+            if (isListening) {
+                // Draw directly via Canvas (no graphicsLayer offscreen compositing layer) so the
+                // expanding 32–44 dp translucent halo never clips to the 28 dp disc bounds.
+                Canvas(
                     modifier =
                         Modifier
                             .size(VoiceDictationActiveCircleSize)
-                            .testTag(ThreadVoiceDictationHaloTestTag)
-                            .graphicsLayer {
-                                scaleX = animatedHaloScale
-                                scaleY = animatedHaloScale
-                                alpha = animatedHaloAlpha
-                            }
-                            .background(RaftUiPalette.selected, CircleShape),
-                )
+                            .testTag(ThreadVoiceDictationHaloTestTag),
+                ) {
+                    val radius = (VoiceDictationActiveCircleSize.toPx() / 2f) * animatedHaloScale.value
+                    drawCircle(
+                        color = RaftUiPalette.selected.copy(alpha = animatedHaloAlpha.value),
+                        radius = radius,
+                        center = center,
+                    )
+                }
                 Box(
                     modifier =
                         Modifier
-                            .size(VoiceDictationActiveCircleSize)
-                            .background(RaftUiPalette.selected, CircleShape),
+                            .size(pressOverlaySpec.diameter)
+                            .background(RaftUiPalette.selected, CircleShape)
+                            .raftStateOverlay(stateOverlay, pressOverlaySpec.shape),
                 )
+            } else {
+                Box(
+                    modifier =
+                        Modifier
+                            .size(pressOverlaySpec.diameter)
+                            .raftStateOverlay(stateOverlay, pressOverlaySpec.shape),
+                )
+                if (showSpinnerRing) {
+                    ThreadVoiceDictationSpinnerRing(reducedMotion = reducedMotion)
+                }
             }
-            RaftIconButton(
-                onClick = {
-                    if (!isDisabled) {
-                        gesture.handleClick()
-                    }
-                },
-                tooltip = null,
-                contentDescription = buttonLabel,
+            Box(
                 modifier =
                     Modifier
+                        .size(buttonBoxSize)
                         .testTag(ThreadVoiceDictationButtonTestTag)
                         .then(pointerGestureModifier)
-                        .then(
+                        .raftPointerHover(interactionSource, enabled = !isDisabled)
+                        .semantics(mergeDescendants = true) {
+                            contentDescription = buttonLabel
                             if (phaseStateDescription != null) {
-                                Modifier.semantics { stateDescription = phaseStateDescription }
-                            } else {
-                                Modifier
+                                stateDescription = phaseStateDescription
+                            }
+                        }
+                        // raw-click: circular dictation button uses rememberRaftStateOverlay + CircleShape so press never flashes a square (#proj-mobile:#532)
+                        .clickable(
+                            interactionSource = interactionSource,
+                            indication = null,
+                            enabled = !isDisabled,
+                            role = Role.Button,
+                            onClick = {
+                                if (!isDisabled) {
+                                    gesture.handleClick()
+                                }
                             },
                         ),
-                variant = RaftButtonVariant.Ghost,
-                size = RaftIconButtonSize.Md,
-                enabled = !isDisabled,
+                contentAlignment = Alignment.Center,
             ) {
                 RaftSlotIcon(
                     name = RaftLucideIconName.Mic,
-                    color =
-                        if (isActive) {
-                            RaftUiPalette.stickerInk
-                        } else {
-                            RaftTheme.colors.foregroundMuted.takeIf { !isDisabled }
-                        },
+                    size = VoiceDictationMicIconSize,
+                    color = micInk,
                 )
             }
 
@@ -1304,6 +1472,70 @@ internal fun ThreadVoiceDictationButton(
                 )
             }
         }
+    }
+}
+
+/**
+ * Thin neutral spinner ring drawn around the composer Mic icon during [VoiceDictationButtonVisualState.Starting]
+ * and [VoiceDictationButtonVisualState.Finishing] (`#proj-mobile:#532`). Renders static (no rotation)
+ * whenever reduced motion or still-frame capture is active.
+ */
+@Composable
+private fun ThreadVoiceDictationSpinnerRing(
+    reducedMotion: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val holdStill = reducedMotion || LocalRaftSpinnerStillStep.current != null || LocalInspectionMode.current
+    val rotationState =
+        if (!holdStill) {
+            rememberInfiniteTransition(label = "voice-dictation-spinner-ring").animateFloat(
+                initialValue = 0f,
+                targetValue = 360f,
+                animationSpec =
+                    infiniteRepeatable(
+                        animation = tween(durationMillis = RaftSpinnerCycleMillis, easing = LinearEasing),
+                        repeatMode = RepeatMode.Restart,
+                    ),
+                label = "voice-dictation-spinner-angle",
+            )
+        } else {
+            null
+        }
+    val ringInk = RaftTheme.colors.foregroundMuted
+    val trackColor = RaftTheme.colors.lineHairline
+    Canvas(
+        modifier =
+            modifier
+                .size(VoiceDictationActiveCircleSize)
+                .testTag(ThreadVoiceDictationSpinnerRingTestTag)
+                .semantics { voiceDictationSpinnerRingAnimated = !holdStill },
+    ) {
+        val strokePx = RaftStroke.Control.toPx()
+        // Match web SVG viewBox="0 0 28 28" r=12.75 strokeWidth=1.5 (25.5 dp centerline diameter inside 28 dp box).
+        val diameter = (minOf(size.width, size.height) - strokePx - 1.dp.toPx()).coerceAtLeast(0f)
+        if (diameter <= 0f) return@Canvas
+        val topLeft = Offset((size.width - diameter) / 2f, (size.height - diameter) / 2f)
+        val arcSize = Size(diameter, diameter)
+        val strokeStyle = Stroke(width = strokePx, cap = StrokeCap.Round)
+        drawArc(
+            color = trackColor,
+            startAngle = 0f,
+            sweepAngle = 360f,
+            useCenter = false,
+            topLeft = topLeft,
+            size = arcSize,
+            style = strokeStyle,
+        )
+        val startAngle = VOICE_DICTATION_SPINNER_START_ANGLE_DEGREES + (rotationState?.value ?: 0f)
+        drawArc(
+            color = ringInk,
+            startAngle = startAngle,
+            sweepAngle = VOICE_DICTATION_SPINNER_ARC_SWEEP_DEGREES,
+            useCenter = false,
+            topLeft = topLeft,
+            size = arcSize,
+            style = strokeStyle,
+        )
     }
 }
 

@@ -424,7 +424,7 @@ enum class VoiceDictationV2Phase {
     /** Idle (not capturing mic; a just-stopped session may still be draining in background). */
     Idle,
 
-    /** Mic acquisition in flight (active yellow circle + static resting halo, zero blocking overlay). */
+    /** Mic acquisition in flight (neutral spinner ring, no recording fill or volume halo). */
     Connecting,
 
     /** Mic capture is live; audio-reactive halo breathes while permit/WS connect & stream run. */
@@ -539,6 +539,21 @@ data class VoiceDictationV2State(
 ) {
     val isActive: Boolean
         get() = phase == VoiceDictationV2Phase.Connecting || phase == VoiceDictationV2Phase.Listening
+
+    /**
+     * True while a just-stopped dictation session is still draining in the background with an
+     * active uncommitted composing underline ([provisionalRange]). Bound to the same signal as
+     * the composer's dotted composing underline so the voice button's finishing spinner ring and
+     * the composing underline appear and exit on the exact same frame (`#proj-mobile:#532`).
+     */
+    val isFinishing: Boolean
+        get() {
+            if (isActive || !hasBackgroundDrain) return false
+            val range = provisionalRange ?: return false
+            if (range.isEmpty) return false
+            val text = lastUpdate?.composerText ?: return true
+            return trimVoiceDictationProvisionalRange(text, range) != null
+        }
 
     /**
      * Returns true while daily quota is exhausted and [nowEpochMs] has not yet reached the reset
