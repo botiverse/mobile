@@ -440,11 +440,11 @@ class RaftNativeNavBarBridgeTest {
             dmLoungeOnHead.extras.leading,
         )
         assertEquals(
-            listOf("thread-search"),
+            listOf("thread-side-card-tasks"),
             dmLoungeOnHead.actions.filter { it.placement == RaftNativeNavBarPlacement.Trailing }.map { it.id },
         )
         assertEquals(
-            listOf("thread-side-card-tasks", "thread-side-card-files", "thread-settings"),
+            listOf("thread-search", "thread-side-card-files", "thread-settings"),
             dmLoungeOnHead.actions.filter { it.placement == RaftNativeNavBarPlacement.Overflow }.map { it.id },
         )
         assertEquals(
@@ -496,11 +496,11 @@ class RaftNativeNavBarBridgeTest {
             loungeHead.extras.leading,
         )
         assertEquals(
-            listOf("thread-search"),
+            listOf("thread-side-card-tasks"),
             loungeHead.actions.filter { it.placement == RaftNativeNavBarPlacement.Trailing }.map { it.id },
         )
         assertEquals(
-            listOf("thread-side-card-tasks", "thread-side-card-files", "thread-settings"),
+            listOf("thread-search", "thread-side-card-files", "thread-settings"),
             loungeHead.actions.filter { it.placement == RaftNativeNavBarPlacement.Overflow }.map { it.id },
         )
 
