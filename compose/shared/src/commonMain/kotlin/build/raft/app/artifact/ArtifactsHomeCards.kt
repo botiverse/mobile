@@ -100,6 +100,10 @@ import build.raft.designsystem.components.RaftSkeletonVariant
 import build.raft.designsystem.components.RaftTextLink
 import build.raft.designsystem.components.RaftTextLinkVariant
 import build.raft.designsystem.components.raftClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import build.raft.designsystem.components.ProvideRaftCoverStateOverlay
+import build.raft.designsystem.components.RaftHoverTier
+import build.raft.designsystem.components.rememberRaftStateOverlay
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.LocalRaftContentColor
 import build.raft.designsystem.theme.RaftTheme
@@ -335,6 +339,10 @@ internal fun ArtifactsHomeTile(
     val borderColor = if (current) colors.lineStrong else colors.lineHairline
     var menuAnchor by remember { mutableStateOf<IntOffset?>(null) }
     var boxSize by remember { mutableStateOf(IntSize.Zero) }
+    // One source for the tile's press: raftClickable draws it behind the title and meta rows, and
+    // the cover (opaque: a screenshot, an excerpt on its own fill) draws the same overlay on top.
+    val pressSource = remember { MutableInteractionSource() }
+    val coverOverlay = rememberRaftStateOverlay(pressSource, RaftHoverTier.Medium)
     val hasTopRight = unfollowed || row.summary.settled != null
     val hasBottomLeft = row.news.mentioned || row.news.newerVersion
     val hasBottomRight = row.summary.commentCount > 0 || row.news.newComments > 0
@@ -373,7 +381,7 @@ internal fun ArtifactsHomeTile(
                 .clip(shape)
                 .background(if (current) colors.fillCellSelected else colors.layerCard, shape)
                 .testTag(ArtifactsHomeTags.Tile)
-                .raftClickable(onClick = onOpen)
+                .raftClickable(onClick = onOpen, interactionSource = pressSource)
                 .semantics {
                     contentDescription = label
                     role = Role.Button
@@ -389,7 +397,7 @@ internal fun ArtifactsHomeTile(
                 .clip(innerShape),
         ) {
             Box(Modifier.fillMaxWidth()) {
-                cover(row, dimmed, corner)
+                ProvideRaftCoverStateOverlay(coverOverlay) { cover(row, dimmed, corner) }
                 if (hasBottomLeft || hasBottomRight) {
                     Box(Modifier.matchParentSize()) {
                         if (hasBottomLeft) {

@@ -113,6 +113,7 @@ import build.raft.designsystem.components.RaftBadge
 import build.raft.designsystem.components.RaftBadgeAppearance
 import build.raft.designsystem.components.RaftBadgeVariant
 import build.raft.designsystem.components.RaftMessageEmbed
+import build.raft.designsystem.components.raftCoverStateOverlay
 import build.raft.designsystem.components.RaftMessageEmbedContent
 import build.raft.designsystem.components.RaftFilePreviewBadge
 import build.raft.designsystem.components.RaftFilePreviewBadgePlacement
@@ -647,7 +648,8 @@ private fun ArtifactCardCoverFrame(content: @Composable () -> Unit) {
 @Composable
 private fun ArtifactCardCoverPending(maxHeight: Dp, modifier: Modifier = Modifier) {
     ArtifactCardCoverFrame {
-        Box(Modifier.artifactCardScreenshotSize(maxHeight).background(RaftTheme.colors.fillMuted).then(modifier))
+        // The card's press and hover over the opaque cover (RaftMessageEmbed provides it).
+        Box(Modifier.artifactCardScreenshotSize(maxHeight).background(RaftTheme.colors.fillMuted).raftCoverStateOverlay().then(modifier))
     }
 }
 
@@ -662,7 +664,15 @@ internal fun ArtifactCardScreenshot(view: ArtifactCardScreenshotView, maxHeight:
     val colors = RaftTheme.colors
     if (view is ArtifactCardScreenshotView.Shown) {
         ArtifactCardCoverFrame {
-            Box(Modifier.artifactCardScreenshotSize(maxHeight).background(colors.fillMuted).testTag(ArtifactCardCoverTestTag)) {
+            // The card's press and hover drawn over the image (RaftMessageEmbed provides it): the
+            // opaque cover would hide the overlay the card draws behind its content.
+            Box(
+                Modifier
+                    .artifactCardScreenshotSize(maxHeight)
+                    .background(colors.fillMuted)
+                    .raftCoverStateOverlay()
+                    .testTag(ArtifactCardCoverTestTag),
+            ) {
                 val context = LocalPlatformContext.current
                 val request =
                     remember(view.cardId, view.fileId, view.bytes, context) {

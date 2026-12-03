@@ -61,7 +61,9 @@ object RaftMessageEmbedDefaults {
  * raft-ui `MessageEmbed`: `layer-card`, a `line-hairline` edge, the container radius, full width
  * up to [maxWidth]. With [onClick] it is `interactive` (`hover:overlay-subtle
  * active:overlay-medium`): the whole card is the target, as a file card is; without it, a
- * display card (no hover, no press, nothing to focus).
+ * display card (no hover, no press, nothing to focus). The overlay draws behind the content (text
+ * stays untinted); an opaque cover in [content] chains [raftCoverStateOverlay] to take the same
+ * overlay on top, so a press anywhere darkens the whole card, cover included.
  */
 @Composable
 fun RaftMessageEmbed(
@@ -98,8 +100,11 @@ fun RaftMessageEmbed(
             .border(RaftStroke.Hairline, colors.lineHairline, shape)
             // CSS `border`: the 1dp edge takes layout room.
             .padding(RaftStroke.Hairline),
-        content = content,
-    )
+    ) {
+        // A cover in the content (an Artifact's screenshot) is opaque over the overlay drawn
+        // behind: it takes the same overlay on top through [raftCoverStateOverlay].
+        ProvideRaftCoverStateOverlay(overlay) { content() }
+    }
 }
 
 /** `MessageEmbedHeader` as the Artifact card lays it out: `px-3 py-2`, a top-aligned row, 10dp apart. */
@@ -116,7 +121,10 @@ fun RaftMessageEmbedHeader(
     )
 }
 
-/** `MessageEmbedContent`: no padding of its own (a cover image runs edge to edge). */
+/**
+ * `MessageEmbedContent`: no padding of its own (a cover image runs edge to edge). A cover inside
+ * chains [raftCoverStateOverlay] after its fill so it presses with the card.
+ */
 @Composable
 fun RaftMessageEmbedContent(
     modifier: Modifier = Modifier,
