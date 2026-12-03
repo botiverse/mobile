@@ -7500,9 +7500,9 @@
     <string name="thread_action_card_mcp_error_oauth_unsafe_url">このアプリのログインリンクは安全ではないため、Raft で開けませんでした。</string>
     <string name="thread_voice_dictation_start">音声入力</string>
     <string name="thread_voice_dictation_stop">音声入力を停止</string>
-    <string name="thread_voice_dictation_connecting">マイクを起動中</string>
+    <string name="thread_voice_dictation_connecting">マイクを起動中…</string>
     <string name="thread_voice_dictation_listening">聞き取り中</string>
-    <string name="thread_voice_dictation_finishing">仕上げ中</string>
+    <string name="thread_voice_dictation_finishing">仕上げ中…</string>
     <string name="thread_voice_dictation_release_to_stop">離して停止</string>
     <string name="thread_voice_dictation_dismiss_notice">音声入力の通知を閉じる</string>
     <string name="thread_voice_dictation_low_quota_one">本日の音声入力の残りは約 %1$d 分です。%2$s に回復します。</string>

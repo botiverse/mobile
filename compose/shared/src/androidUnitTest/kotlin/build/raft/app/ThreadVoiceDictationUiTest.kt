@@ -335,7 +335,7 @@ class ThreadVoiceDictationUiTest {
             onNodeWithTag(ThreadVoiceDictationHaloTestTag, useUnmergedTree = true).assertDoesNotExist()
             onNodeWithContentDescription("Stop dictation")
                 .assertIsDisplayed()
-                .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Starting microphone"))
+                .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Starting microphone…"))
 
             // Mic starts -> IMMEDIATELY Listening (zero-wait, before permit/ready!) with halo & no spinner ring
             recorderGate.complete(VoiceDictationAudioStartResult.Started)
@@ -365,7 +365,7 @@ class ThreadVoiceDictationUiTest {
             onNodeWithContentDescription("Voice dictation")
                 .assertIsDisplayed()
                 .assertIsEnabled()
-                .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Finishing dictation"))
+                .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Finishing…"))
 
             // Post-roll (300 ms) finishes in background before stopping the recorder and sending WS `stop`
             mainClock.advanceTimeBy(VOICE_DICTATION_DEFAULT_STOP_POST_ROLL_MS + 32L)
@@ -1311,8 +1311,8 @@ class ThreadVoiceDictationUiTest {
         // Spot-check exact Kirby English & zh-CN copy parity.
         StringDesc.localeType = AppLocale.English.stringDescLocaleType
         assertEquals("Voice dictation", Res.string.thread_voice_dictation_start.desc().resolve())
-        assertEquals("Starting microphone", Res.string.thread_voice_dictation_connecting.desc().resolve())
-        assertEquals("Finishing dictation", Res.string.thread_voice_dictation_finishing.desc().resolve())
+        assertEquals("Starting microphone…", Res.string.thread_voice_dictation_connecting.desc().resolve())
+        assertEquals("Finishing…", Res.string.thread_voice_dictation_finishing.desc().resolve())
         assertEquals("Release to stop", Res.string.thread_voice_dictation_release_to_stop.desc().resolve())
         assertEquals(
             "This dictation hit its length limit. Everything you said is kept — tap the mic to continue.",
@@ -1354,9 +1354,9 @@ class ThreadVoiceDictationUiTest {
         StringDesc.localeType = AppLocale.SimplifiedChinese.stringDescLocaleType
         assertEquals("语音输入", Res.string.thread_voice_dictation_start.desc().resolve())
         assertEquals("停止语音输入", Res.string.thread_voice_dictation_stop.desc().resolve())
-        assertEquals("正在开启麦克风", Res.string.thread_voice_dictation_connecting.desc().resolve())
+        assertEquals("正在开启麦克风…", Res.string.thread_voice_dictation_connecting.desc().resolve())
         assertEquals("正在语音输入", Res.string.thread_voice_dictation_listening.desc().resolve())
-        assertEquals("正在整理", Res.string.thread_voice_dictation_finishing.desc().resolve())
+        assertEquals("正在整理…", Res.string.thread_voice_dictation_finishing.desc().resolve())
         assertEquals("松手结束", Res.string.thread_voice_dictation_release_to_stop.desc().resolve())
         assertEquals(
             "这次语音输入到上限了，说过的话都在，点麦克风继续。",
@@ -2309,7 +2309,7 @@ class ThreadVoiceDictationUiTest {
             onNodeWithTag(ThreadVoiceDictationHaloTestTag, useUnmergedTree = true).assertDoesNotExist()
             onNodeWithTag(ThreadVoiceDictationHoldPillTestTag, useUnmergedTree = true).assertDoesNotExist()
             onNodeWithTag(ThreadVoiceDictationButtonTestTag)
-                .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Starting microphone"))
+                .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Starting microphone…"))
 
             // Reduced motion freezes the starting spinner ring static (no rotation).
             runOnIdle { reducedMotion = true }
@@ -2348,7 +2348,7 @@ class ThreadVoiceDictationUiTest {
             onNodeWithTag(ThreadVoiceDictationHoldPillTestTag, useUnmergedTree = true).assertDoesNotExist()
             onNodeWithTag(ThreadVoiceDictationButtonTestTag)
                 .assertIsEnabled()
-                .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Finishing dictation"))
+                .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Finishing…"))
 
             // Reduced motion freezes the finishing spinner ring static too.
             runOnIdle { reducedMotion = true }
@@ -2474,7 +2474,7 @@ class ThreadVoiceDictationUiTest {
             onNode(hasComposingRange, useUnmergedTree = true).assertExists()
             onNodeWithTag(ThreadVoiceDictationSpinnerRingTestTag, useUnmergedTree = true).assertExists()
             onNodeWithTag(ThreadVoiceDictationButtonTestTag)
-                .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Finishing dictation"))
+                .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Finishing…"))
 
             // Settled refined snapshot lands before `done`: BOTH underline AND finishing ring clear immediately.
             connections[0].emitFrame(VoiceDictationV2ServerFrame.Text(text = "正在说话。", stableLen = 5, refined = true))
@@ -2535,7 +2535,7 @@ class ThreadVoiceDictationUiTest {
             onNode(hasComposingRange, useUnmergedTree = true).assertExists()
             onNodeWithTag(ThreadVoiceDictationSpinnerRingTestTag, useUnmergedTree = true).assertExists()
             onNodeWithTag(ThreadVoiceDictationButtonTestTag)
-                .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Finishing dictation"))
+                .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Finishing…"))
 
             // Tap mic while finishing -> immediately drops finishing & starts new session (held in Connecting).
             onNodeWithContentDescription("Voice dictation").performClick()
@@ -2546,7 +2546,7 @@ class ThreadVoiceDictationUiTest {
             onNodeWithTag(ThreadVoiceDictationSpinnerRingTestTag, useUnmergedTree = true).assertExists()
             onNodeWithTag(ThreadVoiceDictationHaloTestTag, useUnmergedTree = true).assertDoesNotExist()
             onNodeWithTag(ThreadVoiceDictationButtonTestTag)
-                .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Starting microphone"))
+                .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Starting microphone…"))
 
             // Late refined frame from the ended session is ignored and existing text is preserved.
             connections[3].emitFrame(VoiceDictationV2ServerFrame.Text(text = "被丢弃的迟到定稿", stableLen = 8, refined = true))

@@ -7500,9 +7500,9 @@
     <string name="thread_action_card_mcp_error_oauth_unsafe_url">此 App 的登录链接不安全，Raft 未打开它。</string>
     <string name="thread_voice_dictation_start">语音输入</string>
     <string name="thread_voice_dictation_stop">停止语音输入</string>
-    <string name="thread_voice_dictation_connecting">正在开启麦克风</string>
+    <string name="thread_voice_dictation_connecting">正在开启麦克风…</string>
     <string name="thread_voice_dictation_listening">正在语音输入</string>
-    <string name="thread_voice_dictation_finishing">正在整理</string>
+    <string name="thread_voice_dictation_finishing">正在整理…</string>
     <string name="thread_voice_dictation_release_to_stop">松手结束</string>
     <string name="thread_voice_dictation_dismiss_notice">关闭语音输入提示</string>
     <string name="thread_voice_dictation_low_quota_one">今天的语音输入还剩约 %1$d 分钟，%2$s 恢复。</string>

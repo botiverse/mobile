@@ -139,7 +139,6 @@ import build.raft.designsystem.components.RaftButtonVariant
 import build.raft.designsystem.components.RaftIconButton
 import build.raft.designsystem.components.RaftIconButtonSize
 import build.raft.designsystem.components.RaftSpinnerCycleMillis
-import build.raft.designsystem.components.RaftSpinnerRestAlpha
 import build.raft.designsystem.components.RaftTooltip
 import build.raft.designsystem.motion.rememberRaftReducedMotion
 import build.raft.designsystem.text.RaftText
@@ -1413,7 +1412,7 @@ private fun ThreadVoiceDictationSpinnerRing(
             null
         }
     val ringInk = RaftTheme.colors.foregroundMuted
-    val trackColor = ringInk.copy(alpha = ringInk.alpha * RaftSpinnerRestAlpha)
+    val trackColor = RaftTheme.colors.lineHairline
     Canvas(
         modifier =
             modifier
@@ -1422,7 +1421,8 @@ private fun ThreadVoiceDictationSpinnerRing(
                 .semantics { voiceDictationSpinnerRingAnimated = !holdStill },
     ) {
         val strokePx = RaftStroke.Control.toPx()
-        val diameter = (minOf(size.width, size.height) - strokePx).coerceAtLeast(0f)
+        // Match web SVG viewBox="0 0 28 28" r=12.75 strokeWidth=1.5 (25.5 dp centerline diameter inside 28 dp box).
+        val diameter = (minOf(size.width, size.height) - strokePx - 1.dp.toPx()).coerceAtLeast(0f)
         if (diameter <= 0f) return@Canvas
         val topLeft = Offset((size.width - diameter) / 2f, (size.height - diameter) / 2f)
         val arcSize = Size(diameter, diameter)
