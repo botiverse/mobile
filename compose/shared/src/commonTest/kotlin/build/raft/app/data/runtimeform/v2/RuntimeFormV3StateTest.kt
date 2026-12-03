@@ -331,9 +331,12 @@ class RuntimeFormV3StateTest {
         assertEquals(listOf("reasoningEffort", "speed"), runtimeFormV2DependentSourceIds(codex, "model").sorted())
         assertEquals(emptyList(), runtimeFormV2DependentSourceIds(codex, "reasoningEffort"))
         val pi = form(PI_V3_FORM_JSON)
-        assertEquals(listOf("providerModel"), runtimeFormV2DependentSourceIds(pi, "provider"))
-        assertEquals(listOf("providerReasoningEffort"), runtimeFormV2DependentSourceIds(pi, "providerModel"))
         assertEquals(listOf("reasoningEffort"), runtimeFormV2DependentSourceIds(pi, "model"))
+        assertEquals(emptyList(), runtimeFormV2DependentSourceIds(pi, "provider"))
+        val piSdk = form(PI_SDK_V3_EDIT_JSON)
+        assertEquals(listOf("providerModel"), runtimeFormV2DependentSourceIds(piSdk, "provider"))
+        assertEquals(listOf("providerReasoningEffort"), runtimeFormV2DependentSourceIds(piSdk, "providerModel"))
+        assertEquals(listOf("reasoningEffort"), runtimeFormV2DependentSourceIds(piSdk, "model"))
     }
 
     @Test

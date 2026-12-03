@@ -139,14 +139,15 @@ import kotlinx.serialization.json.intOrNull
 @RaftCoreInternalApi val RUNTIME_AUTH_V1_RUNTIMES: List<RuntimeAuthRuntime> = listOf(RuntimeAuthRuntime.Claude, RuntimeAuthRuntime.Codex)
 
 /**
- * Shared `RUNTIME_INSTALL_COMMANDS` (packages/shared/src/runtimeInstallCommands.ts, slock #17423),
- * by Raft runtime id: the command that installs a runtime's own CLI on macOS or Linux, for a card
- * whose sign-in needs it.
+ * Shared `RUNTIME_INSTALL_COMMANDS` (packages/shared/src/runtimeInstallCommands.ts, slock #17423,
+ * #17309), by Raft runtime id: the command that installs a runtime's own CLI on macOS or Linux,
+ * for a card whose sign-in needs it.
  */
 @RaftCoreInternalApi val RUNTIME_INSTALL_COMMANDS: Map<String, String> =
     mapOf(
         "claude" to "npm install -g @anthropic-ai/claude-code",
         "codex" to "npm install -g @openai/codex",
+        "pi" to "npm install -g @earendil-works/pi-coding-agent",
         "kimi-sdk" to "curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash",
         // OAR's documented method for DeepSeek Harness: its official npm package (slock #15549).
         "dsh" to "npm install -g @deepseek-ai/dsh",

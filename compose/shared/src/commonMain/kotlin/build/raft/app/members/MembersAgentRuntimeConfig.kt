@@ -105,8 +105,6 @@ import build.raft.app.SharedCreateAgentRuntimeModelCatalog
 import build.raft.app.data.AgentConfigApply
 import build.raft.app.data.isRuntimeDeprecatedOnServer
 import build.raft.app.data.runtimeCatalogIsDeprecated
-import build.raft.app.model.isRuntimeDeprecated
-import build.raft.app.model.isRuntimeShownAsDeprecated
 import build.raft.designsystem.components.LocalRaftToastHostState
 import build.raft.designsystem.components.RaftToastHostState
 import build.raft.designsystem.components.RaftToastIntent
@@ -722,12 +720,7 @@ internal fun MembersAgentRuntimeConfigRows(
             machineId = machineId
         )
     // The label below brings [serverId]'s catalog in; this follows it when it lands.
-    val deprecated =
-        if (isRuntimeDeprecated(runtimeId) && !isRuntimeShownAsDeprecated(runtimeId)) {
-            false
-        } else {
-            runtimeDeprecated ?: runtimeCatalogIsDeprecated(runtimeId, serverId)
-        }
+    val deprecated = runtimeDeprecated ?: runtimeCatalogIsDeprecated(runtimeId, serverId)
     // Web: the same DescriptionList as Info.
     RaftDescriptionList(Modifier.fillMaxWidth(), RaftDescriptionListDirection.Horizontal) {
         MembersAgentInfoField(stringResource(Res.string.member_label_runtime)) {
@@ -835,15 +828,17 @@ internal fun MembersAgentRuntimeConfigRows(
                 )
             }
         }
-        if (runtimeId == "pi" || runtimeId == "pi-sdk") {
-            val providerId =
-                (runtimeConfig.provider as? RuntimeProviderConfig.PiBuiltin)?.providerId
-            MembersAgentInfoField(stringResource(Res.string.member_label_provider), copyText = providerId) {
+        // External `pi` CLI uses the Computer's own Pi auth.json and no longer offers inline
+        // `pi-builtin` providers (slock #17967); `pi-sdk` ("Pi (Legacy SDK)") retains them. Still
+        // render the Provider row for `pi` if an unmigrated legacy row carries a `pi-builtin` id.
+        val piProviderId = (runtimeConfig.provider as? RuntimeProviderConfig.PiBuiltin)?.providerId
+        if (runtimeId == "pi-sdk" || (runtimeId == "pi" && piProviderId != null)) {
+            MembersAgentInfoField(stringResource(Res.string.member_label_provider), copyText = piProviderId) {
                 // Web: `font-mono` value, else "Default" in `text-foreground-hint`, on the callout.
                 RaftText(
-                    text = providerId ?: stringResource(Res.string.member_label_default),
-                    style = membersInfoValueStyle(mono = !(providerId == null)),
-                    color = if (providerId == null) RaftTheme.colors.foregroundHint else RaftTheme.colors.foreground,
+                    text = piProviderId ?: stringResource(Res.string.member_label_default),
+                    style = membersInfoValueStyle(mono = piProviderId != null),
+                    color = if (piProviderId == null) RaftTheme.colors.foregroundHint else RaftTheme.colors.foreground,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )

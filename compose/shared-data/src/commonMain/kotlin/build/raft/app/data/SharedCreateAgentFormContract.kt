@@ -4,8 +4,6 @@ import build.raft.app.RaftCoreInternalApi
 
 import build.raft.app.ResolvedRuntimeRaftCapabilities
 import build.raft.app.RuntimeCapabilitySource
-import build.raft.app.model.isRuntimeDeprecated
-import build.raft.app.model.isRuntimeShownAsDeprecated
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -144,10 +142,7 @@ import kotlinx.serialization.json.contentOrNull
     /** The agent's server, whose catalog answers without the row (never another server's). */
     serverId: String?,
     catalogDeprecated: (String) -> Boolean = { runtimeCatalogIsDeprecated(it, serverId) }
-): Boolean {
-    if (isRuntimeDeprecated(runtimeId) && !isRuntimeShownAsDeprecated(runtimeId)) return false
-    return rows?.currentRow(runtimeId)?.deprecatedHere ?: catalogDeprecated(runtimeId)
-}
+): Boolean = rows?.currentRow(runtimeId)?.deprecatedHere ?: catalogDeprecated(runtimeId)
 
 /** Whether the server has a runtime form v2 for a runtime, from the runtime-options rows. */
 @RaftCoreInternalApi enum class RuntimeFormV2Availability {

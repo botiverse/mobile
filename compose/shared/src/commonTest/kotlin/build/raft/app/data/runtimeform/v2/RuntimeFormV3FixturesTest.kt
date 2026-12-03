@@ -32,7 +32,8 @@ class RuntimeFormV3FixturesTest {
         "kimi-sdk.form.v3.json" to KIMI_SDK_V3_FORM_JSON,
         "kimi-sdk.edit.v3.json" to KIMI_SDK_V3_EDIT_JSON,
         "pi.form.v3.json" to PI_V3_FORM_JSON,
-        "pi.edit.v3.json" to PI_V3_EDIT_JSON
+        "pi.edit.v3.json" to PI_V3_EDIT_JSON,
+        "pi-sdk.edit.v3.json" to PI_SDK_V3_EDIT_JSON
     )
     private val sources = mapOf(
         "builtin.option-source.provider.saved-connections.v3.json" to BUILTIN_V3_PROVIDER_SAVED_CONNECTIONS_SOURCE_JSON,
@@ -40,7 +41,7 @@ class RuntimeFormV3FixturesTest {
         "claude.option-source.reasoning-effort.v3.json" to CLAUDE_V3_REASONING_EFFORT_SOURCE_JSON,
         "kimi-sdk.option-source.reasoning-effort.v3.json" to KIMI_SDK_V3_REASONING_EFFORT_SOURCE_JSON,
         "pi.option-source.reasoning-effort.v3.json" to PI_V3_REASONING_EFFORT_SOURCE_JSON,
-        "pi.option-source.provider-reasoning-effort.v3.json" to PI_V3_PROVIDER_REASONING_EFFORT_SOURCE_JSON
+        "pi-sdk.option-source.provider-reasoning-effort.v3.json" to PI_SDK_V3_PROVIDER_REASONING_EFFORT_SOURCE_JSON
     )
 
     @Test

@@ -126,9 +126,11 @@ class AgentMigrationTargetOrderTest {
     }
 
     @Test
-    fun piAndPiSdkCollapseToOnePiRuntimeFilterChoiceCountedOncePerComputer() {
+    fun piAndPiSdkStayDistinctRuntimeFilterChoicesWhilePiSdkMatchesLegacyPiComputers() {
+        // Phase 3 (slock #17309): `pi` ("Pi") and `pi-sdk` ("Pi (Legacy SDK)") have distinct names,
+        // so each is its own filter entry; `pi-sdk` still matches computers reporting legacy `pi`.
         assertEquals("pi", agentMigrationRuntimeFilterKey("pi"))
-        assertEquals("pi", agentMigrationRuntimeFilterKey("pi-sdk"))
+        assertEquals("pi-sdk", agentMigrationRuntimeFilterKey("pi-sdk"))
         assertEquals("builtin", agentMigrationRuntimeFilterKey("builtin"))
         assertEquals("custom-rt", agentMigrationRuntimeFilterKey("custom-rt"))
 
@@ -142,12 +144,35 @@ class AgentMigrationTargetOrderTest {
         val choices = agentMigrationTargetRuntimeChoices("pi-sdk", computers)
         assertEquals(
             listOf(
-                AgentMigrationRuntimeChoice("pi", listOf("pi", "pi-sdk"), 3),
+                AgentMigrationRuntimeChoice("pi-sdk", listOf("pi-sdk"), 3),
+                AgentMigrationRuntimeChoice("pi", listOf("pi"), 2),
                 AgentMigrationRuntimeChoice("claude", listOf("claude"), 1),
             ),
             choices,
         )
-        assertEquals(listOf("pi", "pi-sdk"), agentMigrationRuntimeFilterIds(choices, listOf("pi")))
+        val chosen = agentMigrationRuntimeFilterIds(choices, listOf("pi-sdk"))
+        assertEquals(listOf("pi-sdk"), chosen)
+        assertEquals(
+            listOf(true, true, true, false),
+            computers.map { agentMigrationTargetHasRuntime(it.runtimes, chosen) },
+        )
+
+        val apart =
+            agentMigrationTargetRuntimeChoices(
+                "claude",
+                listOf(
+                    AgentMigrationComputer("m-1", "A", isComputer = true, online = true, runtimes = listOf("claude", "pi")),
+                    AgentMigrationComputer("m-2", "B", isComputer = true, online = true, runtimes = listOf("pi-sdk")),
+                    AgentMigrationComputer("m-3", "C", isComputer = true, online = true, runtimes = listOf("codex")),
+                ),
+            )
+        assertEquals(
+            listOf(
+                AgentMigrationRuntimeChoice("pi-sdk", listOf("pi-sdk"), 2),
+                AgentMigrationRuntimeChoice("pi", listOf("pi"), 1),
+            ),
+            apart.filter { choice -> choice.runtimes.any { it.startsWith("pi") } },
+        )
     }
 
     @Test

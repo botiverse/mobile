@@ -94,6 +94,7 @@ class RuntimeAuthContractTest {
         assertTrue(RuntimeAuthRuntime.Qwen.hasProviderKey)
         assertFalse(RuntimeAuthRuntime.Pi.hasProviderKey, "Pi's keys are per-provider sign-ins")
         assertEquals("npm install -g @openai/codex", RUNTIME_INSTALL_COMMANDS["codex"])
+        assertEquals("npm install -g @earendil-works/pi-coding-agent", RUNTIME_INSTALL_COMMANDS["pi"])
         assertEquals("npm install -g @botiverse/bottega", RUNTIME_INSTALL_COMMANDS["bottega"])
         assertEquals("curl https://cursor.com/install -fsS | bash", RUNTIME_INSTALL_COMMANDS["cursor"])
     }

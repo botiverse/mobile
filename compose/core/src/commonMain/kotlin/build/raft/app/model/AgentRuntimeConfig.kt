@@ -223,12 +223,10 @@ val RUNTIMES: List<RuntimeInfo> = listOf(
     RuntimeInfo(id = "gemini", displayName = "Gemini CLI", abbreviation = "GM", binary = "gemini", supported = true, deprecated = true),
     RuntimeInfo(id = "opencode", displayName = "OpenCode", abbreviation = "OC", binary = "opencode", supported = true),
     RuntimeInfo(id = "pi", displayName = "Pi", abbreviation = "PI", binary = "pi", supported = true),
-    // #proj-runtime:#124: in-process Pi SDK runtime carrying legacy `runtime=pi` agents while `pi`
-    // transitions to the user-installed `pi` CLI. Marked `deprecated = true` so it stays hidden
-    // from new/switch selectors (Phase 1b normalises `pi` writes to `pi-sdk`), while displayName
-    // stays "Pi" and [isRuntimeShownAsDeprecated] suppresses user-facing deprecation UI until
-    // Phase 3 (slock #17309) ships the external `pi` CLI replacement.
-    RuntimeInfo(id = "pi-sdk", displayName = "Pi", abbreviation = "PS", binary = "", supported = true, deprecated = true),
+    // #proj-runtime:#124 (slock #17309): deprecated in-process Pi SDK runtime carrying legacy
+    // `runtime=pi` agents while `pi` runs the user-installed external `pi` CLI. Hidden from
+    // new/switch selectors; kept editable and launchable.
+    RuntimeInfo(id = "pi-sdk", displayName = "Pi (Legacy SDK)", abbreviation = "PS", binary = "", supported = true, deprecated = true),
     RuntimeInfo(id = "qwen", displayName = "Qwen Code", abbreviation = "QW", binary = "qwen", supported = true, experimental = true),
     RuntimeInfo(id = "qoder", displayName = "Qoder", abbreviation = "QD", binary = "qodercli", supported = true, experimental = true),
     RuntimeInfo(id = "dsh", displayName = "DeepSeek Harness", abbreviation = "DS", binary = "dsh", supported = true, experimental = true),
@@ -246,21 +244,6 @@ fun getRuntimeDisplayName(id: String): String =
 fun isRuntimeDeprecated(runtimeId: String): Boolean {
     val id = runtimeId.trim()
     return RUNTIMES.any { it.id == id && it.deprecated }
-}
-
-/**
- * Shared `isRuntimeShownAsDeprecated` (`packages/shared/src/runtimeCatalog.ts`, slock #17403):
- * whether user-facing surfaces (badges, banners, editor labels, profile text, computer rack)
- * should present [runtimeId] as deprecated.
- *
- * #proj-runtime:#124 (pre-Phase-3): `pi-sdk` stays `deprecated = true` in [RUNTIMES] to keep it
- * out of new/switch selectors while Phase 1b normalises `pi` writes to `pi-sdk`, but until Phase 3
- * (slock #17309) ships the external `pi` CLI replacement, `pi-sdk` IS the active Pi runtime and
- * must display as plain "Pi" without deprecation warnings.
- */
-fun isRuntimeShownAsDeprecated(runtimeId: String): Boolean {
-    val id = runtimeId.trim()
-    return id != "pi-sdk" && isRuntimeDeprecated(id)
 }
 
 /**
