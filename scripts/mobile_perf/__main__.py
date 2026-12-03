@@ -11,6 +11,12 @@ from typing import Any
 from .ab_verdict import evaluate_ab, evaluate_calibration
 from .android_perfetto import build_perfetto_config, parse_android_capture
 from .ios_xctrace import parse_xctrace_exports
+from .rc_gate import (
+    RC_GATE_DEFAULT_SCENARIOS,
+    SLOW_FRAME_RATIO_REGRESSION_WARN_DELTA,
+    evaluate_rc_gate,
+    format_rc_gate_markdown,
+)
 from .scenarios import ANDROID_PACKAGE, DEFAULT_FIXTURE_TAG, list_scenarios
 from .schema import read_jsonl, validate_jsonl_file, write_jsonl
 
@@ -245,6 +251,59 @@ def build_parser() -> argparse.ArgumentParser:
         help="Fail closed as invalid_cohort if any calibration run has missing or unrecognized thermal telemetry",
     )
     p_cal.add_argument("--out", help="Optional output JSON path")
+
+    # rc-gate
+    p_rc = sub.add_parser(
+        "rc-gate",
+        help="Evaluate pre-release RC push-transition performance gate (SOP §6.2 #10)",
+    )
+    p_rc.add_argument("input_jsonl", nargs="+", help="One or more mobile_runs JSONL files for the RC candidate")
+    p_rc.add_argument(
+        "--baseline",
+        nargs="+",
+        help="Optional previous-release mobile_runs JSONL file(s) for fixed-budget slow-frame trend delta",
+    )
+    p_rc.add_argument(
+        "--scenarios",
+        nargs="+",
+        default=list(RC_GATE_DEFAULT_SCENARIOS),
+        help="Target scenarios to evaluate (default: thread_open channel_switch)",
+    )
+    p_rc.add_argument(
+        "--require-scenarios",
+        nargs="+",
+        help="Scenarios that must be present with at least --min-runs valid captures",
+    )
+    p_rc.add_argument("--min-runs", type=int, default=1, help="Minimum valid runs per (project, scenario, hz tier)")
+    p_rc.add_argument(
+        "--require-large-fixture",
+        action="store_true",
+        help="Fail the gate unless fixture_tag == mobile-bench-large-v1",
+    )
+    p_rc.add_argument(
+        "--slow-frame-warn-delta",
+        type=float,
+        default=SLOW_FRAME_RATIO_REGRESSION_WARN_DELTA,
+        help="Warn when fixed-budget slow-frame ratio regresses by more than this delta vs --baseline (default: 0.05)",
+    )
+    p_rc.add_argument("--no-filter-thermal", action="store_true")
+    p_rc.add_argument(
+        "--strict-thermal",
+        action="store_true",
+        help="Fail closed when any evaluated run has missing or unrecognized thermal telemetry",
+    )
+    p_rc.add_argument(
+        "--fail-on-warn",
+        action="store_true",
+        help="Exit 1 on WARN in addition to FAIL",
+    )
+    p_rc.add_argument(
+        "--format",
+        choices=("markdown", "json"),
+        default="markdown",
+        help="Output format (default: markdown table for release issues)",
+    )
+    p_rc.add_argument("--out", help="Optional output file path")
 
     return parser
 
@@ -506,6 +565,49 @@ def _cmd_calibrate(args: argparse.Namespace) -> int:
     return 0 if result.get("passed") else 1
 
 
+def _cmd_rc_gate(args: argparse.Namespace) -> int:
+    try:
+        rows: list[dict[str, Any]] = []
+        for path in args.input_jsonl:
+            rows.extend(read_jsonl(path))
+        baseline_rows: list[dict[str, Any]] | None = None
+        if args.baseline:
+            baseline_rows = []
+            for path in args.baseline:
+                baseline_rows.extend(read_jsonl(path))
+        report = evaluate_rc_gate(
+            rows,
+            baseline_rows=baseline_rows,
+            scenarios=args.scenarios,
+            require_scenarios=args.require_scenarios,
+            min_runs=args.min_runs,
+            require_large_fixture=args.require_large_fixture,
+            filter_thermal=not args.no_filter_thermal,
+            strict_thermal=args.strict_thermal,
+            slow_frame_regression_warn_delta=args.slow_frame_warn_delta,
+        )
+        rendered = (
+            json.dumps(report, indent=2)
+            if args.format == "json"
+            else format_rc_gate_markdown(report)
+        )
+        if args.out:
+            out_path = Path(args.out)
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(rendered + "\n", encoding="utf-8")
+        else:
+            print(rendered)
+    except (OSError, ValueError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
+    status = report["status"]
+    if status == "PASS":
+        return 0
+    if status == "WARN":
+        return 1 if args.fail_on_warn else 0
+    return 1
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -516,6 +618,7 @@ def main(argv: list[str] | None = None) -> int:
         "parse-ios": _cmd_parse_ios,
         "ab-verdict": _cmd_ab_verdict,
         "calibrate": _cmd_calibrate,
+        "rc-gate": _cmd_rc_gate,
     }
     return dispatch[args.subcommand](args)
 
