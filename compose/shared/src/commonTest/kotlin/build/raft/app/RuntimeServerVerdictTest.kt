@@ -367,6 +367,22 @@ class RuntimeServerVerdictTest {
         assertTrue(piCli.enabled)
         assertFalse(piCli.deprecated)
 
+        val copy =
+            RuntimePickerCopy(
+                groupCurrent = "Current",
+                groupReady = "Ready",
+                groupNotAvailable = "Not available",
+                groupNeedsComputerUpdate = "Update",
+                groupNeedsAppUpdate = "App update",
+                groupNotInstalled = "Not installed",
+                suffixNotInstalled = " (not installed)",
+                suffixUpdateComputer = " (update)",
+                suffixComingSoon = " (coming soon)",
+                suffixDeprecated = " (deprecated)",
+                needsAppUpdate = "Update app",
+                recommended = "Recommended",
+                limited = "Limited"
+            )
         val opts = runtimePickerOptions(picker.rows, copy).associateBy { it.value }
         assertEquals("Pi (Legacy SDK) (deprecated)", opts.getValue("pi-sdk").label)
         assertEquals("Pi", opts.getValue("pi").label)
