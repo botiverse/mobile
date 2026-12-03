@@ -394,7 +394,7 @@ internal fun ThreadPageHeader(
      * close the cover instead of popping the page from the iOS native navigation stack.
      */
     nativeBackIntercepts: Boolean = false,
-    /** Primary action selection on phone headers (defaults to `tasks,details`, `#raft-feature-flag:#45`). */
+    /** Server-driven primary action selection on phone headers (`mobile_phone_header_action_v0`). */
     phoneHeaderPrimaryConfig: PhoneConversationHeaderPrimaryConfig = LocalPhoneConversationHeaderPrimaryConfig.current,
     /** Reply thread head task summary and first-message pull-down (web #17200); null elsewhere. */
     originalPull: ThreadHeaderOriginalPullChrome? = null,

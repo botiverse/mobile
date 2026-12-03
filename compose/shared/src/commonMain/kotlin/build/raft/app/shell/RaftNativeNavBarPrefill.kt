@@ -55,6 +55,7 @@ import build.raft.app.thread.isGenericThreadHeaderFallbackLabel
 import build.raft.app.thread.isTaskConversationSurface
 import build.raft.app.thread.localizedThreadHeaderTitle
 import build.raft.app.thread.parseThreadLaunchPayload
+import build.raft.app.thread.phoneConversationHeaderPrimaryConfig
 import build.raft.app.thread.supportsChannelTasks
 import build.raft.app.thread.threadHeaderInitialProjectionMap
 import build.raft.app.thread.threadHeaderKnownCandidate
@@ -287,6 +288,9 @@ private fun buildThreadNativeNavBarPrefillFromPageData(
                 ?.takeIf { it.isNotBlank() }
                 ?.let { id -> scopedMembersStore?.memberProfile(sid, id)?.avatar?.wireValue }
         }
+    val phoneHeaderPrimaryConfig =
+        sharedStores?.serverFeatureFlags?.snapshotFor(serverId)?.phoneConversationHeaderPrimaryConfig()
+            ?: PhoneConversationHeaderPrimaryConfig.Default
     return buildThreadNativeNavBarPrefillHead(
         payload = payload,
         directoryProjection = directoryProjection,
@@ -296,6 +300,7 @@ private fun buildThreadNativeNavBarPrefillFromPageData(
         loungeAgentAvatarWireValue = loungeAgentAvatarWireValue,
         loungeSwitchVisible = loungeSwitchVisible,
         resolvedDmPeerAvatarWireValue = dmPeerAvatarWireValue,
+        phoneHeaderPrimaryConfig = phoneHeaderPrimaryConfig,
         strings = strings,
     )
 }

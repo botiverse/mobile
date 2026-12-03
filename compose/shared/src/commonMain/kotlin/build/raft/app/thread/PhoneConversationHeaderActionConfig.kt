@@ -1,11 +1,19 @@
 package build.raft.app.thread
 
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import build.raft.app.shell.RaftNativeNavBarAction
+import build.raft.app.data.MOBILE_PHONE_HEADER_ACTION_FEATURE_FLAG_KEY
+import build.raft.app.data.ServerFeatureFlagSnapshot
+import build.raft.app.data.SharedServerFeatureFlags
+import build.raft.app.get
+import build.raft.app.model.ServerId
 
 /**
  * Actions eligible for the single exposed primary button beside `⋯` on a phone conversation header
- * (`#wg-mobile-sync:#13`, `#raft-feature-flag:#45`).
+ * (`mobile_phone_header_action_v0`, `#wg-mobile-sync:#13`).
  */
 internal enum class PhoneConversationHeaderActionSlot(val actionId: String) {
     Search("thread-search"),
@@ -15,7 +23,7 @@ internal enum class PhoneConversationHeaderActionSlot(val actionId: String) {
     Call("thread-call"),
 }
 
-/** One entry in the ordered priority list for the phone conversation header primary slot. */
+/** One entry in the ordered priority list parsed from `mobile_phone_header_action_v0`'s `variant`. */
 internal sealed interface PhoneConversationHeaderPrimaryEntry {
     data class Slot(val slot: PhoneConversationHeaderActionSlot) : PhoneConversationHeaderPrimaryEntry
 
@@ -24,31 +32,24 @@ internal sealed interface PhoneConversationHeaderPrimaryEntry {
 }
 
 /**
- * Priority order for which action (if any) sits beside `⋯` on a phone conversation header
- * (`#wg-mobile-sync:#13`, `#raft-feature-flag:#45`).
+ * Server-driven configuration for which action (if any) sits beside `⋯` on a phone conversation
+ * header (`mobile_phone_header_action_v0`, `#wg-mobile-sync:#13`).
  *
- * [Default] exposes **Tasks**, falling back to **Details** when a conversation has no Tasks
- * (`tasks,details`, matching web phone head).
+ * When [entries] is empty (flag off, missing, blank, or only unrecognized tokens), the default
+ * `#16464` behavior applies (`Search` primary).
  */
 internal data class PhoneConversationHeaderPrimaryConfig(
     val entries: List<PhoneConversationHeaderPrimaryEntry> = emptyList(),
 ) {
-    val isDefault: Boolean get() = this == Default
+    val isDefault: Boolean get() = entries.isEmpty()
 
     companion object {
-        val Default: PhoneConversationHeaderPrimaryConfig =
-            PhoneConversationHeaderPrimaryConfig(
-                entries =
-                    listOf(
-                        PhoneConversationHeaderPrimaryEntry.Slot(PhoneConversationHeaderActionSlot.Tasks),
-                        PhoneConversationHeaderPrimaryEntry.Slot(PhoneConversationHeaderActionSlot.Details),
-                    )
-            )
+        val Default: PhoneConversationHeaderPrimaryConfig = PhoneConversationHeaderPrimaryConfig()
     }
 }
 
 /**
- * Parses a comma-separated phone header primary action priority string (case-insensitive, trimmed):
+ * Parses a comma-separated `mobile_phone_header_action_v0` variant string (case-insensitive, trimmed):
  * `search`, `tasks`, `files`, `details` (alias `settings`), `call`, `none`. Unknown tokens are
  * ignored; blank or all-unknown strings return [PhoneConversationHeaderPrimaryConfig.Default].
  */
@@ -77,6 +78,13 @@ internal fun parsePhoneConversationHeaderPrimaryConfig(
     return if (parsed.isEmpty()) PhoneConversationHeaderPrimaryConfig.Default else PhoneConversationHeaderPrimaryConfig(parsed)
 }
 
+internal fun ServerFeatureFlagSnapshot.phoneConversationHeaderPrimaryConfig(): PhoneConversationHeaderPrimaryConfig =
+    if (isEnabled(MOBILE_PHONE_HEADER_ACTION_FEATURE_FLAG_KEY)) {
+        parsePhoneConversationHeaderPrimaryConfig(variant(MOBILE_PHONE_HEADER_ACTION_FEATURE_FLAG_KEY))
+    } else {
+        PhoneConversationHeaderPrimaryConfig.Default
+    }
+
 internal data class PhoneConversationHeaderActionSplit<T>(
     val visible: List<T>,
     val folded: List<T>,
@@ -92,9 +100,9 @@ private const val PhoneHeaderPrimaryNoneIndex: Int = -1
  *   the sole trailing button (when at least one action exists).
  * - Otherwise, if there are no pre-existing menu items and `actions.size <= ThreadHeaderPhoneMaxTrailingButtons`,
  *   all actions remain visible without creating a 1-item `⋯` menu (`#16464`).
- * - Otherwise, walks [config.entries] in order (default: `Tasks`, then `Details`) and exposes the
- *   first slot present in [actions]. If none of its slots are available on this conversation, falls
- *   back to [PhoneConversationHeaderActionSlot.Search] if available, else the first available action.
+ * - Otherwise, walks [config.entries] in order and exposes the first slot present in [actions].
+ *   If [config] is default or none of its slots are available on this conversation, falls back to
+ *   [PhoneConversationHeaderActionSlot.Search] if available, else the first available action.
  * - Every remaining action goes into [PhoneConversationHeaderActionSplit.folded] in canonical head order.
  */
 internal fun <T> splitPhoneConversationHeaderActions(
@@ -162,8 +170,20 @@ internal fun applyThreadHeaderNativeNavBarCheckedState(
     }
 
 /**
- * Phone conversation header primary action config, defaulting to
- * [PhoneConversationHeaderPrimaryConfig.Default] (`tasks,details`).
+ * Active server's phone conversation header primary action config (`mobile_phone_header_action_v0`),
+ * provided by `ThreadPage` and defaulted to [PhoneConversationHeaderPrimaryConfig.Default] elsewhere.
  */
 internal val LocalPhoneConversationHeaderPrimaryConfig =
     staticCompositionLocalOf { PhoneConversationHeaderPrimaryConfig.Default }
+
+@Composable
+internal fun rememberPhoneConversationHeaderPrimaryConfig(
+    flags: SharedServerFeatureFlags?,
+    serverId: ServerId?,
+): PhoneConversationHeaderPrimaryConfig {
+    val revision = flags?.snapshotRevision?.collectAsState()?.value
+    return remember(flags, serverId?.value, revision) {
+        flags?.snapshotFor(serverId)?.phoneConversationHeaderPrimaryConfig()
+            ?: PhoneConversationHeaderPrimaryConfig.Default
+    }
+}
