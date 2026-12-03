@@ -38,6 +38,7 @@ import build.raft.app.data.rememberServerFeatureLatched
 import build.raft.app.data.toSharedConversationDirectoryState
 import build.raft.app.model.AgentStatus
 import build.raft.app.model.ConversationKind
+import build.raft.app.thread.ThreadAfterMotionEffect
 import build.raft.app.model.ServerId
 import build.raft.app.resolveOpenRequest
 import build.raft.designsystem.components.LocalRaftPageCoverSignal
@@ -205,7 +206,7 @@ internal fun rememberThreadAssistantOtter(
     val flagEnabled = rememberServerFeatureLatched(featureFlags, server?.let(::ServerId), PERSONAL_ASSISTANT_FEATURE_FLAG_KEY)
     val key = if (server != null && user != null) MyAssistantKey(server, user) else null
     val shouldAsk = flagEnabled && !viewerIsGuest && key != null
-    LaunchedEffect(store, key, shouldAsk) {
+    ThreadAfterMotionEffect(store, key, shouldAsk) {
         if (shouldAsk && key != null) store.ensureLoaded(key)
     }
     val answers by store.answers.collectAsState()
@@ -261,16 +262,27 @@ internal fun rememberThreadAssistantOtter(
     val readsDms = (state as? MyAssistantState.Ready)?.assistant?.readsDms == true
     // The member directory is a key too: a DM's reference needs the peer's handle, and a cold
     // start (a notification straight into a DM) can open the panel before the directory loads.
-    val serverMembersState = serverMembersStore?.state?.collectAsState()?.value
+    val initialServerMembersEntry =
+        remember(serverMembersStore, server) {
+            server?.let { serverMembersStore?.currentServerDirectoryEntry(ServerId(it)) }
+        }
+    val serverMembersEntry by
+        remember(serverMembersStore, server) {
+            if (serverMembersStore == null || server == null) {
+                flowOf(null)
+            } else {
+                serverMembersStore.serverDirectoryEntryFlow(ServerId(server))
+            }
+        }.collectAsState(initialServerMembersEntry)
     val contextOrigin =
-        remember(homeState.content, serverMembersStore, serverMembersState, server, conversationChannelId, threadParentMessageId, threadParentText, readsDms) {
+        remember(homeState.content, serverMembersEntry, server, conversationChannelId, threadParentMessageId, threadParentText, readsDms) {
             val channelId = conversationChannelId?.takeIf(String::isNotBlank)
             if (server == null || channelId == null) {
                 null
             } else {
                 homeState
                     .assistantContextConversation(server, channelId) { memberId ->
-                        serverMembersStore?.currentServerMembersEntry(ServerId(server))?.membersById?.get(memberId)
+                        serverMembersEntry?.membersById?.get(memberId)
                     }
                     ?.let { conversation ->
                         assistantContextRef(

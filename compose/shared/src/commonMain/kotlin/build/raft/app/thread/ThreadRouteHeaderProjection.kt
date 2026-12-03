@@ -167,9 +167,9 @@ internal fun rememberThreadRouteHeaderProjection(
         }
     // Offline-first header: the stored channel detail (offline resource) stands in on a cold start or an
     // offline open until the network's detail arrives; it never replaces a detail already there.
-    LaunchedEffect(sharedStores, storeScope, headerProjectionServerId, conversationDirectoryLookupIds) {
-        val serverId = headerProjectionServerId?.value ?: return@LaunchedEffect
-        if (conversationDirectoryLookupIds.isEmpty()) return@LaunchedEffect
+    ThreadAfterMotionEffect(sharedStores, storeScope, headerProjectionServerId, conversationDirectoryLookupIds) {
+        val serverId = headerProjectionServerId?.value ?: return@ThreadAfterMotionEffect
+        if (conversationDirectoryLookupIds.isEmpty()) return@ThreadAfterMotionEffect
         try {
             sharedStores.restoreStoredConversationIdentities(storeScope, serverId, conversationDirectoryLookupIds)
         } catch (cancellation: CancellationException) {

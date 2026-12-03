@@ -10,6 +10,8 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TestTimeSource
 
 private const val TestServerId = "server-1"
 
@@ -386,6 +388,95 @@ class SharedMessageTranslationStoreTest {
         switchingStore.ensureSettingsLoaded()
         assertEquals("server-2", switchingStore.state.value.settings.serverId)
         assertEquals(TranslationDisplayPreference.Bilingual, switchingStore.state.value.settings.preferredTranslationDisplay)
+        scope.cancel()
+    }
+
+    @Test
+    fun ensureSettingsLoadedRespectsRefreshTtlWhileSyncingLocalPrefsImmediately() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        var mode = TranslationModePreference.Default
+        var target = "en"
+        val timeSource = TestTimeSource()
+        var settingsFetchCount = 0
+        var accountFetchCount = 0
+        val countingApi =
+            object : RaftMessageTranslationApi {
+                override suspend fun serverTranslationSettings(serverId: String): HomeNetworkResponse {
+                    settingsFetchCount += 1
+                    return HomeNetworkResponse(
+                        200,
+                        """{"translationEnabled":true,"translationAvailable":true,"canManageTranslation":false}"""
+                    )
+                }
+
+                override suspend fun accountPreferences(): HomeNetworkResponse {
+                    accountFetchCount += 1
+                    return HomeNetworkResponse(
+                        200,
+                        """{"id":"user-1","email":"user@example.com","name":"alice","preferredTranslationDisplay":"translated"}"""
+                    )
+                }
+
+                override suspend fun translateBatch(
+                    messageIds: List<String>,
+                    targetLanguage: String,
+                    mode: String,
+                    priority: DataRequestPriority,
+                ): HomeNetworkResponse = HomeNetworkResponse(200, """{"results":[]}""")
+            }
+        val store =
+            SharedMessageTranslationStore(
+                authStore = FakeAuthSessionStore(testSession("server-1")),
+                api = countingApi,
+                scope = scope,
+                translationMode = { mode },
+                translationTargetLanguage = { target },
+                settingsRefreshTtl = 60.seconds,
+                timeSource = timeSource,
+            )
+
+        store.ensureSettingsLoaded()
+        assertEquals(1, settingsFetchCount)
+        assertEquals(1, accountFetchCount)
+        assertEquals(TranslationModePreference.Default, store.state.value.settings.translationMode)
+        assertEquals("en", store.state.value.settings.effectiveLanguage)
+
+        // Within TTL: local MMKV changes sync immediately without hitting translation-settings or auth/me.
+        mode = TranslationModePreference.Automatic
+        target = "ja"
+        timeSource += 30.seconds
+        store.ensureSettingsLoaded(force = false)
+        assertEquals(1, settingsFetchCount)
+        assertEquals(1, accountFetchCount)
+        assertEquals(TranslationModePreference.Automatic, store.state.value.settings.translationMode)
+        assertEquals("ja", store.state.value.settings.effectiveLanguage)
+
+        // Live server-settings toggle applies immediately inside TTL without waiting for TTL expiry.
+        store.updateServerTranslationSettings(
+            serverId = "server-1",
+            translationEnabled = false,
+            providerAvailable = true,
+        )
+        assertEquals(false, store.state.value.settings.serverTranslationEnabled)
+        assertEquals(false, store.state.value.settings.available)
+
+        // Past TTL: non-forced call refreshes from network.
+        timeSource += 61.seconds
+        store.ensureSettingsLoaded(force = false)
+        assertEquals(2, settingsFetchCount)
+        assertEquals(2, accountFetchCount)
+
+        // Force=true always refreshes even inside TTL.
+        timeSource += 5.seconds
+        store.ensureSettingsLoaded(force = true)
+        assertEquals(3, settingsFetchCount)
+        assertEquals(3, accountFetchCount)
+
+        // Reset clears the TTL mark so the next load fetches fresh settings.
+        store.reset()
+        store.ensureSettingsLoaded(force = false)
+        assertEquals(4, settingsFetchCount)
+        assertEquals(4, accountFetchCount)
         scope.cancel()
     }
 }

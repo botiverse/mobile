@@ -43,6 +43,7 @@ import build.raft.app.raftSpanStyleForWeight
 import build.raft.app.raftMonoFamilyForWeight
 import build.raft.app.withResolvedRaftFontFamily
 import build.raft.app.withRaftFontWeight
+import kotlin.concurrent.Volatile
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -2805,6 +2806,9 @@ private val RaftMarkdownLightSubtreeAllowedTypes: Set<IElementType> =
         RaftMarkdownTokenTypes.REFERENCE,
     )
 
+@Volatile
+private var raftRichTextCapsPrinted: Boolean = false
+
 @Composable
 fun RaftMarkdownBody(
     body: String,
@@ -2842,11 +2846,16 @@ fun RaftMarkdownBody(
     // translations, or forward notes).
     externalMentionSpans: List<ExternalMentionSpan> = emptyList(),
 ) {
-    // task #441: print the factual renderer-capability marker so visual capture
-    // records this platform's caps (collector: scripts/collect_richtext_caps.py;
-    // missing marker = unknown, repeated lines are fine — the last one wins).
-    LaunchedEffect(Unit) {
-        println(raftRichTextCapsLine())
+    // task #441: print the factual renderer-capability marker once per process so visual capture
+    // records this platform's caps (collector: scripts/collect_richtext_caps.py) without launching
+    // a per-row coroutine and logcat println on every visible message row.
+    if (!raftRichTextCapsPrinted) {
+        LaunchedEffect(Unit) {
+            if (!raftRichTextCapsPrinted) {
+                raftRichTextCapsPrinted = true
+                println(raftRichTextCapsLine())
+            }
+        }
     }
     RaftMarkdownBodyRecomposeMarker(
         performanceKey = performanceKey,

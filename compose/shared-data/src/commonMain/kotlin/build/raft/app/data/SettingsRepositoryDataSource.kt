@@ -332,6 +332,7 @@ class RealSettingsRepository(
     private val onTimeZoneUpdated: (String?) -> Unit = {},
     private val onComposerSendKeyUpdated: (RaftComposerSendKey) -> Unit = {},
     private val onPreferredTranslationDisplayUpdated: (TranslationDisplayPreference) -> Unit = {},
+    private val onServerTranslationSettingsUpdated: (serverId: String, snapshot: SettingsServerTranslationSnapshot) -> Unit = { _, _ -> },
 ) : SettingsRepository, SettingsServerActionRepository, SettingsServerManagementRepository {
     private val computersApiClient = RaftComputersApiClient(RaftComputersNetworkApi(networkClient))
     private val secondFactorStepUpRepository = SecondFactorStepUpRepository(networkClient)
@@ -2292,23 +2293,29 @@ class RealSettingsRepository(
     private suspend fun settingsUpdateServerTranslation(
         serverId: String,
         request: SettingsServerTranslationUpdateRequest
-    ): DataResult<SettingsServerTranslationSnapshot> =
-        executeTypedSettings(
-            source = "settings_server_translation_settings_update",
-            contractCode = "settings_server_translation_contract_mismatch",
-            block = {
-                networkClient.updateSettingsServerTranslation(
-                    DataRequestPriority.Foreground,
-                    serverId,
-                    buildSharedSettingsServerTranslationUpdateBody(request)
-                )
-            },
-            errorTextDecoder = HomeNetworkResponse::settingsServerActionRouteErrorTextOrNull,
-            mapper = { bodyText ->
-                parseSharedSettingsTranslation(bodyText)
-                    ?: settingsContractMismatch("settings_server_translation_contract_mismatch")
-            }
-        )
+    ): DataResult<SettingsServerTranslationSnapshot> {
+        val result =
+            executeTypedSettings(
+                source = "settings_server_translation_settings_update",
+                contractCode = "settings_server_translation_contract_mismatch",
+                block = {
+                    networkClient.updateSettingsServerTranslation(
+                        DataRequestPriority.Foreground,
+                        serverId,
+                        buildSharedSettingsServerTranslationUpdateBody(request)
+                    )
+                },
+                errorTextDecoder = HomeNetworkResponse::settingsServerActionRouteErrorTextOrNull,
+                mapper = { bodyText ->
+                    parseSharedSettingsTranslation(bodyText)
+                        ?: settingsContractMismatch("settings_server_translation_contract_mismatch")
+                }
+            )
+        if (result is DataResult.Content) {
+            onServerTranslationSettingsUpdated(serverId, result.data)
+        }
+        return result
+    }
 
     private suspend fun fetchServerSidebarOrder(serverId: String): DataResult<SettingsServerSidebarOrderSnapshot> =
         executeTypedSettings(

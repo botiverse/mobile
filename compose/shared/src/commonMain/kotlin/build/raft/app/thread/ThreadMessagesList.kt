@@ -32,6 +32,8 @@ import build.raft.app.data.SharedAdaptiveScrollAnchor
 import build.raft.app.data.defaultNowMillis
 import build.raft.app.data.RaftShellStoreScope
 import build.raft.app.data.RaftSharedStoreRegistry
+import build.raft.app.data.RaftDisplayPreferenceRuntime
+import build.raft.app.data.EnsureServerModelLabelCatalog
 import build.raft.app.data.SharedMessageTranslationState
 import build.raft.app.data.SharedMessageTranslationStore
 import build.raft.app.model.MemberProfile
@@ -43,6 +45,7 @@ import build.raft.app.markdown.warmRaftMarkdownRichTextDocuments
 import build.raft.app.messages
 import build.raft.app.model.TaskStatus
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -547,14 +550,14 @@ private fun ThreadMessagesListContent(
     val translationState =
         translationStore?.state?.collectAsState()?.value ?: SharedMessageTranslationState()
     if (translationStore != null) {
-        LaunchedEffect(threadInstanceKey, translationStore) {
-            translationStore.ensureSettingsLoaded(force = true)
+        ThreadAfterMotionEffect(threadInstanceKey, translationStore) {
+            translationStore.ensureSettingsLoaded(force = false)
         }
         val translationBatchSignature =
             remember(timelineSlice.messages) {
                 timelineSlice.messages.joinToString("|") { "${it.id}:${it.body.hashCode()}" }
             }
-        LaunchedEffect(
+        ThreadAfterMotionEffect(
             translationStore,
             translationBatchSignature,
             translationState.settings.available,
@@ -1826,7 +1829,7 @@ private fun ThreadMessagesListContent(
                 onOpenUrl = { url -> currentOnOpenMarkdownUrl(url) },
             )
         }
-    LaunchedEffect(
+    ThreadAfterMotionEffect(
         threadInstanceKey,
         markdownTimelineSignature,
         contentExtrasVisible,
@@ -1834,7 +1837,7 @@ private fun ThreadMessagesListContent(
         threadLazyWindowConsumerCounts
     ) {
         if (!contentExtrasVisible || markdownTimelineSignature.isEmpty()) {
-            return@LaunchedEffect
+            return@ThreadAfterMotionEffect
         }
         // Per scroll frame only the visible index range is read and compared; the candidate
         // list and its joined key are built only when that range changes.
@@ -2402,6 +2405,21 @@ private fun ThreadMessagesListContent(
                 } else {
                     Modifier
                 }
+            // Hoist list-wide display preferences and model-label catalog once per list instead
+            // of collecting two StateFlows + launching EnsureServerModelLabelCatalog on every row.
+            EnsureServerModelLabelCatalog(memberModelLabelResolver.serverId)
+            val hoistedShowAgentModelName = RaftDisplayPreferenceRuntime.observeShowAgentModelName()
+            val hoistedShowSenderDescription = RaftDisplayPreferenceRuntime.observeShowSenderDescription()
+            val hoistedMessageDisplayPreferences =
+                remember(hoistedShowAgentModelName, hoistedShowSenderDescription) {
+                    ThreadMessageDisplayPreferences(
+                        showAgentModelName = hoistedShowAgentModelName,
+                        showSenderDescription = hoistedShowSenderDescription,
+                    )
+                }
+            CompositionLocalProvider(
+                LocalThreadMessageDisplayPreferences provides hoistedMessageDisplayPreferences
+            ) {
             LazyColumn(
                 state = listState.raw,
                 reverseLayout = reverseLayout,
@@ -2654,7 +2672,8 @@ private fun ThreadMessagesListContent(
                 outlineOriginJumpRequestState = outlineOriginJumpRequestState,
                 timeReveal = timeReveal,
             )
-        }
+            }
+            }
         if (threadFind != null) {
             ThreadFindBarHost(
                 controller = threadFind,

@@ -219,7 +219,7 @@ internal fun rememberThreadSettingsLinks(
                 ChannelViewerAuthorityView.Loading
             }
         )
-    LaunchedEffect(
+    ThreadAfterMotionEffect(
         sharedStores,
         isChannelSettingsSurface,
         threadMembersServerId,
