@@ -1634,4 +1634,61 @@ class RealtimeEventMapperTest {
             )
         )
     }
+
+    @Test
+    fun messageHiddenMapsStrictlyAndIsInServerWireEvents() {
+        assertEquals("message:hidden", RealtimeSocketEvents.MessageHidden)
+        assertTrue(RealtimeSocketEvents.MessageHidden in RealtimeSocketEvents.ServerWireEvents)
+        val mapper = RealtimeEventMapper()
+        assertEquals(
+            build.raft.app.model.MessageHidden(
+                messageId = build.raft.app.model.MessageId("m1"),
+                channelId = build.raft.app.model.ChannelId("c1"),
+                hiddenForMe = false,
+            ),
+            mapper.map(
+                RealtimeSocketEvents.MessageHidden,
+                """{"messageId":"m1","channelId":"c1","hidden":true}""",
+            ),
+        )
+        assertEquals(
+            build.raft.app.model.MessageHidden(
+                messageId = build.raft.app.model.MessageId("m-root"),
+                channelId = build.raft.app.model.ChannelId("c1"),
+                hiddenForMe = true,
+            ),
+            mapper.map(
+                RealtimeSocketEvents.MessageHidden,
+                """{"messageId":"m-root","channelId":"c1","hidden":true,"hiddenForMe":true}""",
+            ),
+        )
+        assertNull(mapper.map(RealtimeSocketEvents.MessageHidden, """{"messageId":"m1","channelId":"c1","hidden":false}"""))
+        assertNull(mapper.map(RealtimeSocketEvents.MessageHidden, """{"messageId":"","channelId":"c1","hidden":true}"""))
+        assertNull(mapper.map(RealtimeSocketEvents.MessageHidden, """{"messageId":"m1","channelId":"","hidden":true}"""))
+    }
+
+    @Test
+    fun syncResumeDecodesHiddenForMePlaceholderWithoutSenderFields() {
+        val mapper = RealtimeEventMapper()
+        val resumed =
+            assertIs<build.raft.app.model.SyncResumeResponse>(
+                mapper.map(
+                    RealtimeSocketEvents.SyncResumeResponse,
+                    """
+                    {
+                      "currentSeq": 12,
+                      "hasMore": false,
+                      "messages": [
+                        {"id":"m-root","seq":12,"channelId":"c1","content":"","createdAt":"2026-12-02T08:00:00.000Z","hiddenForMe":true,"replyCount":3}
+                      ]
+                    }
+                    """.trimIndent(),
+                )
+            )
+        val placeholder = resumed.messages.single()
+        assertEquals("m-root", placeholder.id.value)
+        assertTrue(placeholder.hiddenForMe)
+        assertEquals("", placeholder.body)
+        assertEquals(3, placeholder.replyCount)
+    }
 }

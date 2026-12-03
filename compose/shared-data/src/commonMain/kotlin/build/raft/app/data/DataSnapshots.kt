@@ -71,6 +71,13 @@ data class InboxItem(
      */
     val latestRetracted: Boolean = false,
     val parentRetracted: Boolean = false,
+    /**
+     * Delete for me (slock #18123), wire `latestHiddenForMe` / `hiddenForMe`: the viewer hid the
+     * row's latest message with no eligible preceding preview (empty preview & sender) / hid the
+     * thread's root message (empty parent preview).
+     */
+    val latestHiddenForMe: Boolean = false,
+    val hiddenForMe: Boolean = false,
     val replyCount: Int = 0,
     /** Bounded server-derived latest replies; never a second message authority. */
     val latestReplies: List<ReplyPreview> = emptyList(),

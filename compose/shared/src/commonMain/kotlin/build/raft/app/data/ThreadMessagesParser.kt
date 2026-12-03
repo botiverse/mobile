@@ -85,6 +85,27 @@ private fun WireMessage.toMessageItem(
     currentUserId: String?,
     diagnostics: (String) -> Unit,
 ): RaftThreadMessageItem? {
+    val summary = threadSummary
+    if (hiddenForMe) {
+        return RaftThreadMessageItem(
+            id = id,
+            authorId = "",
+            authorName = "",
+            authorKind = "human",
+            isOwn = false,
+            hiddenForMe = true,
+            timestampLabel = createdAt.orEmpty(),
+            createdAtEpochMillis = parseRaftTimestampEpochMillisOrNull(createdAt),
+            seq = seq,
+            messageType = "Chat",
+            body = "",
+            threadChannelId = firstNonBlank(threadId, summary?.threadChannelId),
+            replyCount = replyCount ?: summary?.replyCount ?: 0,
+            unreadReplyCount = unreadReplyCount ?: threadUnreadCount ?: summary?.unreadCount ?: 0,
+            firstUnreadReplyMessageId = firstNonBlank(firstUnreadReplyMessageId, summary?.firstUnreadMessageId),
+            resolvedQuotes = emptyMap(),
+        )
+    }
     val resolvedMessageType = messageType.strictMessageTypeOrNull("thread_wire_message", diagnostics) ?: return null
     val senderKind =
         senderType.strictMemberKindOrNull(
@@ -115,7 +136,6 @@ private fun WireMessage.toMessageItem(
         }
     val resolvedName = resolvedExternalAuthor?.displayName
         ?: senderName?.takeIf { it.isNotBlank() } ?: "Unknown"
-    val summary = threadSummary
     return RaftThreadMessageItem(
         id = id,
         authorId =

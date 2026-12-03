@@ -35,6 +35,8 @@ object RealtimeSocketEvents {
     const val Heartbeat = GeneratedRealtimeContract.SocketEvent.Heartbeat
     const val MessageNew = GeneratedRealtimeContract.SocketEvent.MessageNew
     const val MessageUpdated = GeneratedRealtimeContract.SocketEvent.MessageUpdated
+    /** Delete for me (slock #18123): personal hide event emitted to the viewer's own sockets (`user:<id>`). */
+    const val MessageHidden = GeneratedRealtimeContract.SocketEvent.MessageHidden
     const val DirectMessageNew = GeneratedRealtimeContract.SocketEvent.DirectMessageNew
     const val ThreadFollowersUpdated = GeneratedRealtimeContract.SocketEvent.ThreadFollowersUpdated
     /** slock `emitExternalLinkedMessageUpdateToFrontend`: an edited bridged thread reply, to the parent's room. */

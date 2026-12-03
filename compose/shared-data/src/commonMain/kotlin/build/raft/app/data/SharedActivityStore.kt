@@ -2015,6 +2015,9 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 acceptMessageUpdatedFreshness(event.message)
                 applyChannelMessageUpdatedPatch(event.message, intent)
             }
+            is build.raft.app.model.MessageHidden -> {
+                applyHiddenForMeMessagePatch(event.messageId, intent)
+            }
             is SyncResumeResponse ->
                 _state.value.ownerServerId?.let { serverId ->
                     replyThreadFreshnessLedger.invalidateServer(serverId, cause = "activity_sync_resume")
@@ -2042,6 +2045,11 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 diagnosticsLogger("activity_changed_echo_skipped surface=visible cause=${event.cause ?: "none"}")
                 return null
             }
+            return scheduleRealtimeBackgroundReconcileLocked(trigger)
+        }
+        if (event is build.raft.app.model.MessageHidden) {
+            // Refresh in the background so the server can supply a preceding visible fallback
+            // preview if one exists (slock #18123) or confirm `latestHiddenForMe: true`.
             return scheduleRealtimeBackgroundReconcileLocked(trigger)
         }
         // dm:new refreshes like web (channelRealtimeSync.ts dmNew -> scheduleInboxRefresh):
@@ -2398,6 +2406,22 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         val current = _state.value
         val snapshot = current.snapshot ?: return
         val items = snapshot.items.map { item -> item.withRetractedPreview(message.id, message.body) }
+        if (items.indices.none { index -> items[index] !== snapshot.items[index] }) return
+        reduceState(intent, current.copy(snapshot = snapshot.copy(items = items)))
+    }
+
+    /**
+     * Delete for me (slock #18123): immediately clears previews and sender of a personally hidden
+     * message on matching Activity rows until the server's next read provides either a preceding
+     * visible fallback preview or `latestHiddenForMe: true`.
+     */
+    private fun applyHiddenForMeMessagePatch(
+        messageId: MessageId,
+        intent: SharedActivityIntent.ApplyRealtimeEvent,
+    ) {
+        val current = _state.value
+        val snapshot = current.snapshot ?: return
+        val items = snapshot.items.map { item -> item.withHiddenForMePreview(messageId) }
         if (items.indices.none { index -> items[index] !== snapshot.items[index] }) return
         reduceState(intent, current.copy(snapshot = snapshot.copy(items = items)))
     }
@@ -6073,6 +6097,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             localSeq == null ||
             current.latestActivitySeq != localSeq ||
             holdLapsed ||
+            canonical.latestHiddenForMe ||
             canonical.latestActivitySeq == null ||
             compareActivitySeq(canonical.latestActivitySeq, localSeq) >= 0
         ) {
@@ -6111,7 +6136,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         val local = localVersion.seq ?: return false
         val served = latestActivitySeq ?: return false
         val comparison = compareActivitySeq(served, local)
-        return comparison > 0 || (comparison == 0 && latestActivityMessageId == localVersion.marker)
+        return comparison > 0 || (comparison == 0 && (latestActivityMessageId == localVersion.marker || latestHiddenForMe))
     }
 
     /** Both rows carry a content frontier and this (served) one is strictly past the shown one. */
@@ -8970,6 +8995,7 @@ private fun SharedActivityIntent.defaultUnreadFlipSource(): ActivityUnreadFlipSo
             when (event) {
                 is MessageNew,
                 is MessageUpdated,
+                is build.raft.app.model.MessageHidden,
                 is ThreadUpdated -> ActivityUnreadFlipSource.InPlacePatch
                 else -> ActivityUnreadFlipSource.RealtimeEvent
             }
@@ -9392,6 +9418,51 @@ private fun InboxItem.activityUnreadAnchor(): MessageId? =
                             if (reply.messageId == messageId.value) reply.copy(content = placeholder) else reply
                         },
                 )
+            else -> this
+        }
+    return if (next == this) this else next
+}
+
+/** Delete for me (slock #18123): clears previews & sender for [messageId] until the server's next read. */
+@RaftCoreInternalApi fun InboxItem.withHiddenForMePreview(messageId: MessageId): InboxItem {
+    val next =
+        when {
+            isChannelOrDmRow() ->
+                if (lastMessageId == messageId) {
+                    copy(
+                        lastMessagePreview = "",
+                        lastMessageSenderName = null,
+                        lastMessageSenderId = null,
+                        lastMessageSenderKind = null,
+                        lastMessageSenderAvatarWireValue = null,
+                        latestDelegatedBy = null,
+                        latestHiddenForMe = true,
+                    )
+                } else {
+                    this
+                }
+            kind == InboxItemKind.Thread -> {
+                val hideLatest = latestActivityMessageId == messageId
+                val hideLast = lastMessageId == messageId
+                val hideParent = parentMessageId == messageId
+                if (!hideLatest && !hideLast && !hideParent && latestReplies.none { it.messageId == messageId.value }) {
+                    this
+                } else {
+                    copy(
+                        lastMessagePreview = if (hideLast) "" else lastMessagePreview,
+                        latestActivityPreview = if (hideLatest) "" else latestActivityPreview,
+                        latestActivitySenderName = if (hideLatest) null else latestActivitySenderName,
+                        latestActivitySenderId = if (hideLatest) null else latestActivitySenderId,
+                        latestActivitySenderKind = if (hideLatest) null else latestActivitySenderKind,
+                        latestActivitySenderAvatarWireValue = if (hideLatest) null else latestActivitySenderAvatarWireValue,
+                        latestDelegatedBy = if (hideLatest) null else latestDelegatedBy,
+                        latestHiddenForMe = latestHiddenForMe || hideLatest,
+                        parentMessagePreview = if (hideParent) "" else parentMessagePreview,
+                        hiddenForMe = hiddenForMe || hideParent,
+                        latestReplies = latestReplies.filterNot { it.messageId == messageId.value },
+                    )
+                }
+            }
             else -> this
         }
     return if (next == this) this else next

@@ -158,6 +158,8 @@ internal fun RaftThreadScreenPayload.applyRealtimeEvent(
                 activeReplyParentMessageId = activeReplyParentMessageId,
                 preserveExistingReactions = shouldPreserveReactionsForRealtime(event.message, currentUserId)
             )
+        is build.raft.app.model.MessageHidden ->
+            applyRealtimeMessageHidden(event)
         is SyncResumeResponse ->
             applyRealtimeMessages(event.messages, currentUserId, activeReplyParentMessageId)
         is ThreadUpdated ->
@@ -190,6 +192,48 @@ internal fun RaftThreadScreenPayload.realtimeNewerGapServerSeq(
         .mapNotNull { message -> message.seq }
         .filter { seq -> seq > currentMaxSeq + 1L }
         .maxOrNull()
+}
+
+private fun RaftThreadScreenPayload.applyRealtimeMessageHidden(
+    event: build.raft.app.model.MessageHidden,
+): RaftThreadScreenPayload {
+    val eventChannelId = event.channelId.value.trim()
+    val targetId = event.messageId.value.trim()
+    if (targetId.isBlank()) return this
+    val matchesChannel =
+        eventChannelId.isBlank() ||
+            eventChannelId == sourceThreadId ||
+            eventChannelId == streamChannelId ||
+            eventChannelId == parentChannelId ||
+            messages.any { it.id == targetId } ||
+            originMessage?.id == targetId ||
+            hasQuotesReferencing(targetId)
+    if (!matchesChannel) return this
+    return withMessageHidden(targetId, event.hiddenForMe)
+}
+
+private fun RaftThreadScreenPayload.hasQuotesReferencing(targetId: String): Boolean =
+    messages.any { row -> row.quotesMessage(targetId) } || (originMessage?.quotesMessage(targetId) == true)
+
+private fun RaftThreadScreenPayload.clearResolvedQuotesReferencing(targetId: String): RaftThreadScreenPayload {
+    if (!hasQuotesReferencing(targetId)) return this
+    val updatedMessages =
+        messages.map { row ->
+            if ((row.resolvedQuotes != null || row.quoteStatuses != null) && row.quotesMessage(targetId)) {
+                row.copy(resolvedQuotes = null, quoteStatuses = null)
+            } else {
+                row
+            }
+        }
+    val updatedOrigin =
+        originMessage?.let { origin ->
+            if ((origin.resolvedQuotes != null || origin.quoteStatuses != null) && origin.quotesMessage(targetId)) {
+                origin.copy(resolvedQuotes = null, quoteStatuses = null)
+            } else {
+                origin
+            }
+        }
+    return copy(messages = updatedMessages, originMessage = updatedOrigin)
 }
 
 private fun RaftThreadScreenPayload.applyRealtimeMessages(
@@ -632,7 +676,10 @@ private fun RaftThreadScreenPayload.applyRealtimeMessageUpdate(
             message.matchesSharedThread(this, activeReplyParentMessageId)
         }
     val shouldUpdateTimeline = matchesTimeline || matchesThreadContent
-    if (!matchesOrigin && !shouldUpdateTimeline) return this
+    val invalidatesQuotes = incoming.isRetracted || incoming.hiddenForMe || !incoming.editedAt.isNullOrBlank()
+    if (!matchesOrigin && !shouldUpdateTimeline) {
+        return if (invalidatesQuotes) clearResolvedQuotesReferencing(incoming.id) else this
+    }
     val reactionUpdate = message.reactions.toRealtimeThreadReactionItems(currentUserId, threadReactorNameById())
     val updatedMessages =
         if (shouldUpdateTimeline) {
@@ -666,14 +713,16 @@ private fun RaftThreadScreenPayload.applyRealtimeMessageUpdate(
         } else {
             originMessage
         }
-    return copy(
-        status = "content",
-        errorCode = null,
-        errorServerMessage = null,
-        errorTraceId = null,
-        messages = mergedMessages.distinctBy { it.id },
-        originMessage = updatedOrigin
-    ).withOriginReplyCountAtLeastLoadedReplies()
+    val updated =
+        copy(
+            status = "content",
+            errorCode = null,
+            errorServerMessage = null,
+            errorTraceId = null,
+            messages = mergedMessages.distinctBy { it.id },
+            originMessage = updatedOrigin
+        ).withOriginReplyCountAtLeastLoadedReplies()
+    return if (invalidatesQuotes) updated.clearResolvedQuotesReferencing(incoming.id) else updated
 }
 
 private fun RaftThreadScreenPayload.applyThreadUpdated(event: ThreadUpdated): RaftThreadScreenPayload {

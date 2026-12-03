@@ -176,6 +176,7 @@ internal data class TaskHeadSource(
     val time: String?,
     val authorId: String? = null,
     val notRecorded: Boolean = false,
+    val hiddenForMe: Boolean = false,
 ) {
     companion object {
         val NotRecorded =
@@ -340,15 +341,27 @@ internal fun TaskSummary.taskConversationHeadModel(
             when (sourceDisplay) {
                 TaskHeadSourceDisplay.NotRecorded -> TaskHeadSource.NotRecorded
                 is TaskHeadSourceDisplay.Message ->
-                    TaskHeadSource(
-                        authorName =
-                            author?.let { members.taskHeadDisplayName(it.kind, it.id.value) ?: it.displayName.trim().takeIf(String::isNotBlank) },
-                        authorKind = author?.kind,
-                        authorAvatarWireValue = author?.avatarWireValueForRenderedAvatar(),
-                        preview = sourcePreview?.firstLine,
-                        time = sourcePreview?.createdAt?.let { formatRaftTimestampLabel(it, timeContext).takeIf(String::isNotBlank) },
-                        authorId = author?.id?.value,
-                    )
+                    if (sourcePreview?.hiddenForMe == true) {
+                        TaskHeadSource(
+                            authorName = null,
+                            authorKind = null,
+                            authorAvatarWireValue = null,
+                            preview = null,
+                            time = null,
+                            authorId = null,
+                            hiddenForMe = true,
+                        )
+                    } else {
+                        TaskHeadSource(
+                            authorName =
+                                author?.let { members.taskHeadDisplayName(it.kind, it.id.value) ?: it.displayName.trim().takeIf(String::isNotBlank) },
+                            authorKind = author?.kind,
+                            authorAvatarWireValue = author?.avatarWireValueForRenderedAvatar(),
+                            preview = sourcePreview?.firstLine,
+                            time = sourcePreview?.createdAt?.let { formatRaftTimestampLabel(it, timeContext).takeIf(String::isNotBlank) },
+                            authorId = author?.id?.value,
+                        )
+                    }
                 null -> null
             },
         createdBy = creatorName,
@@ -1145,27 +1158,38 @@ private fun TaskHeadSourceValue(source: TaskHeadSource, serverId: String?, onOpe
         return
     }
     TaskHeadLinkValue(contentDescription = stringResource(Res.string.task_head_source_open), onClick = onOpenSource) {
-        if (source.preview != null) {
-            RaftMemberAvatar(
-                identity = RaftMemberAvatarIdentity(source.authorKind, source.authorId, serverId),
-                label = source.authorName.orEmpty(),
-                avatarSize = TaskHeadFactAvatarSize,
-                modifier = Modifier.testTag(TaskHeadSourceFaceTestTag),
-                carriedAvatarWireValue = source.authorAvatarWireValue,
+        if (source.hiddenForMe) {
+            RaftText(
+                stringResource(Res.string.message_hidden_placeholder),
+                Modifier.weight(1f, fill = false),
+                style = typography.callout,
+                color = colors.foregroundMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
+        } else {
+            if (source.preview != null) {
+                RaftMemberAvatar(
+                    identity = RaftMemberAvatarIdentity(source.authorKind, source.authorId, serverId),
+                    label = source.authorName.orEmpty(),
+                    avatarSize = TaskHeadFactAvatarSize,
+                    modifier = Modifier.testTag(TaskHeadSourceFaceTestTag),
+                    carriedAvatarWireValue = source.authorAvatarWireValue,
+                )
+            }
+            source.authorName?.let {
+                RaftText(it, style = typography.callout.copy(fontWeight = FontWeight.SemiBold), color = colors.foreground, maxLines = 1)
+            }
+            RaftText(
+                source.preview ?: stringResource(Res.string.task_head_source_unloaded),
+                Modifier.weight(1f, fill = false),
+                style = typography.callout,
+                color = colors.foregroundMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            source.time?.let { RaftText(it, style = typography.monoMeta, color = colors.foregroundHint, maxLines = 1) }
         }
-        source.authorName?.let {
-            RaftText(it, style = typography.callout.copy(fontWeight = FontWeight.SemiBold), color = colors.foreground, maxLines = 1)
-        }
-        RaftText(
-            source.preview ?: stringResource(Res.string.task_head_source_unloaded),
-            Modifier.weight(1f, fill = false),
-            style = typography.callout,
-            color = colors.foregroundMuted,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        source.time?.let { RaftText(it, style = typography.monoMeta, color = colors.foregroundHint, maxLines = 1) }
     }
 }
 

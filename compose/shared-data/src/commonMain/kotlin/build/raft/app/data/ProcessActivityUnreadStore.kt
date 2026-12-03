@@ -5,6 +5,7 @@ import build.raft.app.RaftCoreInternalApi
 import build.raft.app.model.ActivityDoneUpdated
 import build.raft.app.model.ServerId
 import build.raft.app.model.DirectMessageCreated
+import build.raft.app.model.MessageHidden
 import build.raft.app.model.MessageNew
 import build.raft.app.model.MessageUpdated
 import build.raft.app.model.NotificationLevelChanged
@@ -991,6 +992,7 @@ private fun DataResult<ActivityUnreadSummarySnapshot>.resultLabel(): String =
     when (this) {
         is MessageNew,
         is MessageUpdated,
+        is MessageHidden,
         is DirectMessageCreated,
         is ThreadUpdated,
         is TaskCreated,

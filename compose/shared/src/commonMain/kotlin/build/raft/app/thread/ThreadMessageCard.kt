@@ -759,10 +759,10 @@ fun ThreadMessageCard(
     onJumpToQuotedMessage: ((String) -> Unit)? = null
 )
  {
-    // RFC 077 PR 2b (web MessageItem `retracted`): a retracted message is one non-interactive
-    // record. Its sender, time, delegated mark and thread replies stay; its words, attachments,
-    // quotes, reactions, translation and message menu go (the long press opens nothing).
-    val retracted = message.isRetracted
+    // RFC 077 PR 2b (web MessageItem `retracted`) & Delete for me (slock #18123): a retracted or
+    // hidden-for-me thread root is one non-interactive record. Its words, attachments, quotes,
+    // reactions, translation and message menu go; a hidden-for-me root also drops its avatar/author.
+    val retracted = message.isRetracted || message.hiddenForMe
     ThreadMessageCardContent(
         modifier = Modifier,
         data =
@@ -1187,10 +1187,11 @@ private fun ThreadMessageCardContent(
     val locatedStrength = raftLocatedStrength(active = focused)
     val pressed = longPressGestureOwner.pressed
     val pressRippleOrigin = longPressGestureOwner.pressRippleOrigin
-    val showAuthorChrome = !compactConsecutiveMessages || !suppressRepeatedAuthor
-    val showTimestampInHeader = !compactConsecutiveMessages || showAuthorChrome
+    val rowRetracted = message.isRetracted || message.hiddenForMe
+    val showAuthorChrome = !message.hiddenForMe && (!compactConsecutiveMessages || !suppressRepeatedAuthor)
+    val showTimestampInHeader = !message.hiddenForMe && (!compactConsecutiveMessages || showAuthorChrome)
     val showTimestampInAvatarSlot =
-        compactConsecutiveMessages && !showAuthorChrome && pressed && compactTimestampLabel.isNotBlank()
+        !message.hiddenForMe && compactConsecutiveMessages && !showAuthorChrome && pressed && compactTimestampLabel.isNotBlank()
     val compactTimestampGutter = compactConsecutiveMessages
     // Screen readers hear every row's time: a compact row without its header has no visible one
     // (only while pressed), so its avatar slot carries it, as the header would show it.
@@ -1268,7 +1269,7 @@ private fun ThreadMessageCardContent(
         rememberThreadInPlaceSelectionController(
             messageId = message.id,
             enabled =
-                !shareSelectionActive && !message.isRetracted &&
+                !shareSelectionActive && !rowRetracted &&
                     threadMessageUsesFullRowLongPressActions(shareSelectionActive)
         )
     // stdrc, 2026-10-29 (#proj-raft-ui:911ccc08): a single tap opens the message's thread, with
@@ -1330,9 +1331,9 @@ private fun ThreadMessageCardContent(
         }
     val openThreadAccessibilityLabel = stringResource(Res.string.thread_message_a11y_open_thread)
     val addReactionAccessibilityLabel = stringResource(Res.string.thread_message_a11y_add_reaction)
-    // Screen readers: the row's tap and double tap as named actions (a retracted row has neither).
+    // Screen readers: the row's tap and double tap as named actions (a retracted/hidden row has neither).
     val rowAccessibilityActions: List<CustomAccessibilityAction> =
-        if (message.isRetracted) {
+        if (rowRetracted) {
             emptyList()
         } else {
             buildList<CustomAccessibilityAction> {
@@ -1364,7 +1365,7 @@ private fun ThreadMessageCardContent(
     // artin, 1.24: a finger's long press on a link in the body opens this row's menu too, with the
     // link on top (RaftMarkdownLinkLongPress.kt); none where the row has no long-press menu.
     val linkLongPress =
-        if (!message.isRetracted && threadMessageUsesFullRowLongPressActions(shareSelectionActive)) {
+        if (!rowRetracted && threadMessageUsesFullRowLongPressActions(shareSelectionActive)) {
             remember(message.id, longPressGestureOwner, inPlaceSelectionHost, inPlaceSelection) {
                 threadMessageLinkLongPressHandler(message.id, longPressGestureOwner, inPlaceSelectionHost, inPlaceSelection)
             }
@@ -1385,7 +1386,7 @@ private fun ThreadMessageCardContent(
         }
     val childLongPress =
         artifactChildLongPressHandler.takeIf {
-            !message.isRetracted && threadMessageUsesFullRowLongPressActions(shareSelectionActive)
+            !rowRetracted && threadMessageUsesFullRowLongPressActions(shareSelectionActive)
         }
     // raft-ui MessageItem `not-data-located:hover:[--mi-row-fill:var(--fill-subtle)]`: a mouse or
     // trackpad over the row lays the subtle tier; a finger never does. A row that already has a
@@ -1422,8 +1423,8 @@ private fun ThreadMessageCardContent(
                     }
                 )
                 .then(
-                    // RFC 077 PR 2b: a retracted message has no long-press gesture at all.
-                    if (!message.isRetracted && threadMessageUsesFullRowLongPressActions(shareSelectionActive)) {
+                    // RFC 077 PR 2b / Delete for me: a retracted or hidden-for-me message has no long-press gesture at all.
+                    if (!rowRetracted && threadMessageUsesFullRowLongPressActions(shareSelectionActive)) {
                         Modifier.threadMessageLongPressActions(
                             messageId = message.id,
                             pointerSessionKey = pointerSessionKey,
@@ -1919,15 +1920,18 @@ private fun ThreadMessageCardContent(
                                     },
                                     onOpenAttachment = onOpenAttachment
                                 )
-                            } else if (message.isRetracted) {
+                            } else if (rowRetracted) {
+                                val deletedByAuthor =
+                                    !message.hiddenForMe &&
+                                        threadMessageDeletedByAuthorLine(message, LocalThreadMessageMutationHost.current != null)
                                 ThreadMessageRetractedBody(
                                     textStyle = messageBodyTextStyle,
                                     modifier = Modifier.threadMessageContentWidth(messageMaxWidthFraction),
-                                    // `message_edit_delete_v0`: its sender deleted it ("X deleted a message").
-                                    deletedByAuthorName =
-                                        message.authorName.takeIf {
-                                            threadMessageDeletedByAuthorLine(message, LocalThreadMessageMutationHost.current != null)
-                                        },
+                                    // `message_edit_delete_v0`: "You deleted this message" / "X deleted a message",
+                                    // or "You deleted this message (only for you)" for a hidden thread root (no Undo button).
+                                    deletedByAuthorName = message.authorName.takeIf { deletedByAuthor && !message.isOwn },
+                                    deletedByYou = deletedByAuthor && message.isOwn,
+                                    hiddenForMe = message.hiddenForMe,
                                 )
                             } else if (message.body.isNotBlank() && !attachmentsOnlyPlaceholderBody) {
                                 if (richContentEnabled) {
@@ -2215,7 +2219,7 @@ private fun ThreadMessageCardContent(
                             // RFC 077: a continuation row has no header, so "(sent by Friday)" ends
                             // its text instead, without the face (web MessageItem continuation).
                             val delegatedBy = message.delegatedBy
-                            if (delegatedBy != null && !showAuthorChrome) {
+                            if (delegatedBy != null && !showAuthorChrome && !message.hiddenForMe) {
                                 Box(modifier = Modifier.threadMessageContentWidth(messageMaxWidthFraction)) {
                                     ThreadMessageDelegatedByLabel(
                                         delegatedBy = delegatedBy,

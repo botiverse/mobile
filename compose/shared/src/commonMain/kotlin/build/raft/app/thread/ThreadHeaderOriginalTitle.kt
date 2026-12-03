@@ -122,7 +122,7 @@ internal fun resolveThreadHeaderOriginal(
     ) {
         return ThreadHeaderOriginal.Unavailable
     }
-    if (originStatus == "missing" || origin?.isRetracted == true) return ThreadHeaderOriginal.Deleted
+    if (originStatus == "missing" || origin?.isRetracted == true || origin?.hiddenForMe == true) return ThreadHeaderOriginal.Deleted
     if (origin == null && originStatus == "error" && hiddenTarget != null) {
         return threadHeaderHiddenOriginal(hiddenTarget, unknownSenderLabel)
     }
@@ -215,7 +215,7 @@ internal enum class ThreadParentLocate {
 internal fun RaftThreadScreenPayload.threadParentLocate(): ThreadParentLocate =
     when {
         surfaceKind != RaftThreadSurfaceKind.ReplyThread -> ThreadParentLocate.Message
-        originStatus == "missing" || originMessage?.isRetracted == true -> ThreadParentLocate.None
+        originStatus == "missing" || originMessage?.isRetracted == true || originMessage?.hiddenForMe == true -> ThreadParentLocate.None
         threadOriginHiddenTargetOrNull() != null -> ThreadParentLocate.HistoryStart
         else -> ThreadParentLocate.Message
     }

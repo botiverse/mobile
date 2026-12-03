@@ -12,6 +12,7 @@ import build.raft.app.data.TaskHistoryDetail
 import build.raft.app.data.TaskSourceMessagePreview
 import build.raft.app.data.parseSharedServerTasksPayload
 import build.raft.app.data.parseTaskHistory
+import build.raft.app.data.parseTaskSourceMessage
 import build.raft.app.model.AvatarReference
 import build.raft.app.model.ChannelId
 import build.raft.app.model.ConversationKind
@@ -313,6 +314,38 @@ class TaskConversationHeadModelTest {
             ),
             agentModel.assignee,
         )
+    }
+
+    @Test
+    fun hiddenForMeSourceMessageHidesAuthorPreviewAndTimeWhileKeepingClickableSource() {
+        val parsed =
+            parseTaskSourceMessage(
+                """
+                {"messages":[{"id":"source-1","seq":10,"channelId":"channel-1","content":"","createdAt":"2026-12-02T08:00:00.000Z","hiddenForMe":true}]}
+                """.trimIndent(),
+                channelId = ChannelId("channel-1"),
+                messageId = MessageId("source-1"),
+            ) ?: error("expected hiddenForMe source preview")
+        assertEquals(true, parsed.hiddenForMe)
+        assertNull(parsed.author)
+        assertEquals("", parsed.firstLine)
+        assertNull(parsed.createdAt)
+
+        val task = task().copy(sourceMessageId = MessageId("source-1"))
+        val details =
+            TaskConversationDetailsState(
+                taskId = task.id,
+                sourceMessageId = MessageId("source-1"),
+                source = TaskDetailLoad.Loaded(parsed),
+            )
+        val model =
+            task.taskConversationHeadModel(TaskConversationHeaderState(ChannelId("conv-1")), details, false, emptyList(), null, serverId = "server-1")
+        val source = model.source ?: error("source should still be present so user can jump to original message")
+        assertEquals(true, source.hiddenForMe)
+        assertNull(source.authorName)
+        assertNull(source.authorId)
+        assertNull(source.preview)
+        assertNull(source.time)
     }
 
     private fun task(): TaskSummary =

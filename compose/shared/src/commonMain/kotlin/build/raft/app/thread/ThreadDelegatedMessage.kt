@@ -123,9 +123,10 @@ private fun threadDelegatedLabelStyle(): TextStyle =
     RaftType.Caption.copy(fontWeight = FontWeight.Normal, color = RaftColor.ForegroundMuted)
 
 /**
- * RFC 077 PR 2b, web MessageItem `message-retracted-*` (`text-foreground-hint`): a retracted
- * message keeps its place in the timeline; its body is the localized retracted line in the
- * message body type, never the server's English placeholder or the old words. Not selectable.
+ * RFC 077 PR 2b / Delete for me (`slock#18123`, `slock#18121`), web MessageItem `message-retracted-*`
+ * (`text-foreground-hint`): a retracted or hidden-for-me thread root keeps its place in the
+ * timeline; its body is one muted localized line in the message body type, never the server's
+ * English placeholder or the old words, and with NO Undo button on the persistent placeholder row.
  */
 @Composable
 internal fun ThreadMessageRetractedBody(
@@ -133,13 +134,18 @@ internal fun ThreadMessageRetractedBody(
     modifier: Modifier = Modifier,
     /** `message_edit_delete_v0`: deleted by its sender, "[name] deleted a message"; null: the RFC 077 line. */
     deletedByAuthorName: String? = null,
+    /** `message_edit_delete_v0`: deleted by the signed-in viewer for everyone ("You deleted this message"). */
+    deletedByYou: Boolean = false,
+    /** Delete for me (`slock#18123`): hidden thread root placeholder ("You deleted this message (only for you)"). */
+    hiddenForMe: Boolean = false,
 ) {
     Text(
         text =
-            if (deletedByAuthorName != null) {
-                stringResource(Res.string.message_deleted_by_author, deletedByAuthorName)
-            } else {
-                stringResource(Res.string.message_delegated_retracted)
+            when {
+                hiddenForMe -> stringResource(Res.string.message_hidden_placeholder)
+                deletedByYou -> stringResource(Res.string.message_deleted_by_you)
+                deletedByAuthorName != null -> stringResource(Res.string.message_deleted_by_author, deletedByAuthorName)
+                else -> stringResource(Res.string.message_delegated_retracted)
             },
         style = textStyle,
         color = RaftColor.ForegroundHint,

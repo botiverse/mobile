@@ -107,8 +107,9 @@ private data class MessagesWireMessage(
     val id: String,
     val seq: Long? = null,
     val channelId: String,
-    val senderType: String,
-    val senderId: String,
+    /** Required on ordinary rows; omitted on `hiddenForMe: true` thread-root placeholders (slock #18123). */
+    val senderType: String? = null,
+    val senderId: String? = null,
     val senderName: String = "",
     val senderDescription: String? = null,
     val senderMembershipStatus: String? = null,
@@ -149,6 +150,8 @@ private data class MessagesWireMessage(
     /** Bigint text or a number; read by [parseMessageBodyRevision]. */
     val bodyRevision: JsonElement? = null,
     val mutableUntil: String? = null,
+    /** Delete for me (slock #18123): placeholder for a hidden thread root that keeps its replies. */
+    val hiddenForMe: Boolean = false,
     /** System-message subtype (`worker.ended`, etc.); null for chat or untyped system notices. */
     val systemSubtype: String? = null,
     /** Resolved mention facts (`ResolvedMentionFact[]`). */
@@ -578,6 +581,27 @@ private fun MessagesWireMessage.toDomain(
     val resolvedFirstUnreadReplyMessageId =
         firstUnreadReplyMessageId
             ?: summary?.firstUnreadMessageId?.takeIf { it.isNotBlank() }
+    val resolvedThreadId = channelId.takeIf { it.isNotBlank() }?.let(::ThreadId) ?: fallbackThreadId
+    if (hiddenForMe) {
+        return Message(
+            id = MessageId(id),
+            threadId = resolvedThreadId,
+            channelId = ChannelId(channelId),
+            threadChannelId = resolvedThreadChannelId?.let(::ChannelId),
+            seq = seq,
+            author = MemberProfile(id = MemberId(""), displayName = "", handle = "", kind = MemberKind.Human, presence = Presence.Offline),
+            timestampLabel = createdAt,
+            createdAtEpochMillis = parseRaftTimestampEpochMillisOrNull(createdAt),
+            body = "",
+            messageType = MessageType.Chat,
+            deliveryState = MessageDeliveryState.Sent,
+            replyCount = replyCount ?: summary?.replyCount ?: 0,
+            unreadReplyCount = unreadReplyCount ?: threadUnreadCount ?: summary?.unreadCount ?: 0,
+            firstUnreadReplyMessageId = resolvedFirstUnreadReplyMessageId?.let(::MessageId),
+            hiddenForMe = true,
+            resolvedQuotes = if (quotesAttached) emptyMap() else null,
+        )
+    }
     val resolvedMessageType = messageType.strictMessageTypeOrNull("rest_message_type", diagnostics) ?: return null
     val senderKind =
         senderType.strictMemberKindOrNull(
@@ -585,6 +609,11 @@ private fun MessagesWireMessage.toDomain(
             diagnostics = diagnostics,
             contract = MemberKindWireContract.MessageSender,
         ) ?: return null
+    val rawSenderId =
+        senderId ?: run {
+            diagnostics("projection_value_rejected source=rest_message_sender field=sender_id value=null")
+            return null
+        }
     val external = senderKind == MemberKind.External
     // A missing/partial externalAuthor renders with a fallback author, never drops the message.
     val resolvedExternalAuthor =
@@ -594,12 +623,12 @@ private fun MessagesWireMessage.toDomain(
             null
         }
     val authorId =
-        if (resolvedExternalAuthor != null) externalSenderIdOrSyntheticKey(senderId, resolvedExternalAuthor, id) else senderId
+        if (resolvedExternalAuthor != null) externalSenderIdOrSyntheticKey(rawSenderId, resolvedExternalAuthor, id) else rawSenderId
     val authorKind = if (resolvedMessageType == MessageType.System) MemberKind.System else senderKind
     val author = MemberProfile(
         id = MemberId(authorId),
-        displayName = resolvedExternalAuthor?.displayName ?: senderName.ifBlank { senderId },
-        handle = resolvedExternalAuthor?.let { senderName.ifBlank { it.displayName } } ?: senderName.ifBlank { senderId },
+        displayName = resolvedExternalAuthor?.displayName ?: senderName.ifBlank { rawSenderId },
+        handle = resolvedExternalAuthor?.let { senderName.ifBlank { it.displayName } } ?: senderName.ifBlank { rawSenderId },
         kind = authorKind,
         // Web parity: the sender subtitle carries the provider label for external
         // senders; senderDescription is a member field and stays member-only.
@@ -607,7 +636,6 @@ private fun MessagesWireMessage.toDomain(
         avatar = resolvedExternalAuthor?.avatarUrl?.let(AvatarReference::fromWireValue),
         presence = Presence.Offline,
     )
-    val resolvedThreadId = channelId.takeIf { it.isNotBlank() }?.let(::ThreadId) ?: fallbackThreadId
     val hasTaskProjection = taskNumber != null || taskStatus != null
     val resolvedTaskStatus =
         if (hasTaskProjection) taskStatus.strictTaskStatusOrNull("rest_message_task", diagnostics) else null

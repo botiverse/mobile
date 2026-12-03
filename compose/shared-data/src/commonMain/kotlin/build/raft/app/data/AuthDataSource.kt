@@ -1676,6 +1676,14 @@ class SharedAuthDataSource(
             var serverRevocation: String = "skipped_no_session"
             if (session != null) {
                 runCatchingPreservingCancellation {
+                    RaftPendingMessageDeleteLogoutFlusher.flushBeforeLogout()
+                }.onFailure { throwable ->
+                    diagnosticsLogger(
+                        "pending_message_delete_flush_result result=failure stage=logout " +
+                            "errorType=${throwable.safeDiagnosticsType()}"
+                    )
+                }
+                runCatchingPreservingCancellation {
                     RaftPushRegistrationLifecycle.unbindBeforeLogout()
                 }.onFailure { throwable ->
                     diagnosticsLogger(

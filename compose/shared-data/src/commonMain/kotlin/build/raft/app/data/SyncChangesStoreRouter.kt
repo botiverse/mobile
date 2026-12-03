@@ -94,6 +94,12 @@ import kotlinx.serialization.json.JsonPrimitive
     suspend fun applyMessageRows(serverId: String, messages: List<Message>)
 
     /**
+     * `message` deletes (slock #18123, Delete for me): this viewer hid these message ids on
+     * another device while away; remove them from open conversation pages and refresh quotes.
+     */
+    suspend fun applyMessageDeletes(serverId: String, messageIds: Set<String>) = Unit
+
+    /**
      * `task` upserts and channel-scoped deletes (botiverse/slock #14975), in seq order, into
      * [SharedTasksDataStore]. Returns any channel ids whose upserted task hit a canonical conflict
      * and needs a channel resnapshot.
@@ -454,11 +460,13 @@ import kotlinx.serialization.json.JsonPrimitive
             )
         }
 
-        // Messages changed in place (a card message's update): replace them where they are held. A
-        // row that doesn't read is left to the next read of its conversation (there is no snapshot).
+        // Messages changed in place (a card message's update, or a hidden thread-root placeholder):
+        // replace them where they are held. `message` deletes are personal hides made while away.
         val messageRows = plan.upsertsOf(RaftSyncRowEntity.Message)
         val messages = messageRows.values.mapNotNull { row -> parseSharedMessageRow(row) }
         if (messages.isNotEmpty()) targets.applyMessageRows(serverId, messages)
+        val messageDeletes = plan.deletesOf(RaftSyncRowEntity.Message)
+        if (messageDeletes.isNotEmpty()) targets.applyMessageDeletes(serverId, messageDeletes)
 
         // Tasks (botiverse/slock #14975): upserts and channel-scoped deletes apply in seq order; a
         // malformed row or canonical conflict falls back fail-closed to a channel/tasks resnapshot

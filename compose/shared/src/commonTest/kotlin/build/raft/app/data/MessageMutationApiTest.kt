@@ -7,8 +7,10 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 /**
  * #proj-mobile:#523: the edit & delete adapter against the server contract of botiverse/slock
@@ -31,25 +33,25 @@ class MessageMutationApiTest {
     }
 
     @Test
-    fun savedEditCarriesRevisionEditedAtAndOnlyTheAgentCount() {
+    fun savedEditCarriesRevisionAndEditedAtAndIgnoresReadBeforeCount() {
         val result =
             messageEditResultOf(
                 200,
                 """{"messageId":"m1","bodyRevision":"2","editedAt":"2026-12-02T08:00:30.000Z","readBefore":{"agents":3},"mutationWindowMs":120000}""",
                 traceId = null,
             )
-        assertEquals(MessageEditResult.Saved(bodyRevision = 2L, editedAt = "2026-12-02T08:00:30.000Z", readByAgents = 3), result)
+        assertEquals(MessageEditResult.Saved(bodyRevision = 2L, editedAt = "2026-12-02T08:00:30.000Z"), result)
     }
 
     @Test
-    fun deleteAnswerKeepsAnAbsentReadBeforeAsUnknown() {
+    fun deleteAnswerIgnoresReadBeforeAndCarriesDeletedAtAndDeletedBy() {
         assertEquals(
-            MessageDeleteResult.Deleted("2026-12-02T08:01:00.000Z", "author", null),
+            MessageDeleteResult.Deleted("2026-12-02T08:01:00.000Z", "author"),
             messageDeleteResultOf(200, """{"messageId":"m1","deletedAt":"2026-12-02T08:01:00.000Z","deletedBy":"author","mutationWindowMs":120000}""", null),
         )
         assertEquals(
-            MessageDeleteResult.Deleted("2026-12-02T08:01:00.000Z", "author", 0),
-            messageDeleteResultOf(200, """{"messageId":"m1","deletedAt":"2026-12-02T08:01:00.000Z","deletedBy":"author","readBefore":{"agents":0}}""", null),
+            MessageDeleteResult.Deleted("2026-12-02T08:01:00.000Z", "author"),
+            messageDeleteResultOf(200, """{"messageId":"m1","deletedAt":"2026-12-02T08:01:00.000Z","deletedBy":"author","readBefore":{"agents":4}}""", null),
         )
     }
 
@@ -150,8 +152,93 @@ class MessageMutationApiTest {
     }
 
     @Test
-    fun hideIsDoneOnAnyTwoHundred() {
-        assertEquals(MessageHideResult.Done, messageHideResultOf(204, null, null))
-        assertIs<MessageHideResult.Refused>(messageHideResultOf(404, null, null))
+    fun hideDecodesServerPayloadAndHiddenForMeFlag() {
+        assertTrue(MESSAGE_HIDE_FOR_ME_ROUTE_READY)
+        assertEquals(
+            MessageHideResult.Done(messageId = "m1", channelId = "c1", hiddenForMe = false),
+            messageHideResultOf(200, """{"messageId":"m1","channelId":"c1","hidden":true}""", null),
+        )
+        assertEquals(
+            MessageHideResult.Done(messageId = "m1", channelId = "c1", hiddenForMe = true),
+            messageHideResultOf(200, """{"messageId":"m1","channelId":"c1","hidden":true,"hiddenForMe":true}""", null),
+        )
+        val unreadable = assertIs<MessageHideResult.Refused>(messageHideResultOf(200, null, "t-unreadable"))
+        val failed = assertIs<MessageMutationRefusal.Failed>(unreadable.refusal)
+        assertEquals("message_hide_unreadable", failed.error.code)
+        assertEquals("t-unreadable", failed.error.traceId)
+        assertIs<MessageHideResult.Refused>(messageHideResultOf(200, """{"messageId":"m1","channelId":"c1","hidden":false}""", "t-false"))
+        assertEquals(
+            MessageHideResult.Refused(MessageMutationRefusal.NotFound),
+            messageHideResultOf(404, """{"code":"message_not_found","error":"Not found"}""", "t-404"),
+        )
+    }
+
+    @Test
+    fun listRowDecodesHiddenForMePlaceholderWithoutSenderFields() {
+        val parsed =
+            parseSharedChannelMessages(
+                """
+                {"messages":[
+                  {"id":"m-root","seq":10,"channelId":"c1","threadId":null,"content":"","createdAt":"2026-12-02T08:00:00.000Z","hiddenForMe":true,"replyCount":2},
+                  {"id":"m-bad","seq":11,"channelId":"c1","content":"missing sender","createdAt":"2026-12-02T08:00:05.000Z"}
+                ]}
+                """.trimIndent(),
+                fallbackThreadId = ThreadId("c1"),
+            )
+        val placeholder = parsed.messages.single()
+        assertEquals("m-root", placeholder.id.value)
+        assertTrue(placeholder.hiddenForMe)
+        assertEquals("", placeholder.body)
+        assertEquals(2, placeholder.replyCount)
+    }
+
+    @Test
+    fun inboxSnapshotDecodesLatestHiddenForMeAndParentHiddenForMe() {
+        val snapshot =
+            parseSharedInboxSnapshot(
+                """
+                {
+                  "items": [
+                    {
+                      "kind": "channel",
+                      "channelId": "c1",
+                      "channelName": "general",
+                      "channelType": "channel",
+                      "unreadCount": 0,
+                      "lastMessageId": "m9",
+                      "latestActivitySeq": "9",
+                      "lastMessagePreview": "",
+                      "latestHiddenForMe": true,
+                      "lastMessageAt": "2026-12-02T08:05:00.000Z"
+                    },
+                    {
+                      "kind": "thread",
+                      "threadChannelId": "t1",
+                      "parentMessageId": "m-root",
+                      "parentChannelId": "c1",
+                      "parentChannelName": "general",
+                      "parentChannelType": "channel",
+                      "parentMessagePreview": "",
+                      "hiddenForMe": true,
+                      "latestActivityMessageId": "m-reply",
+                      "latestActivityPreview": "",
+                      "latestHiddenForMe": true,
+                      "unreadCount": 0,
+                      "replyCount": 1,
+                      "lastActivityAt": "2026-12-02T08:06:00.000Z"
+                    }
+                  ],
+                  "totalUnreadCount": 0
+                }
+                """.trimIndent(),
+            )
+        val items = snapshot?.items ?: error("expected snapshot")
+        assertEquals(2, items.size)
+        val channelRow = items[0]
+        assertTrue(channelRow.latestHiddenForMe)
+        assertFalse(channelRow.hiddenForMe)
+        val threadRow = items[1]
+        assertTrue(threadRow.hiddenForMe)
+        assertTrue(threadRow.latestHiddenForMe)
     }
 }

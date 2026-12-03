@@ -48,6 +48,7 @@ internal fun RealtimeEvent.performanceMarkerName(): String =
     when (this) {
         is MessageNew -> "message_new"
         is MessageUpdated -> "message_updated"
+        is build.raft.app.model.MessageHidden -> "message_hidden"
         is DirectMessageCreated -> "dm_new"
         is ThreadFollowersUpdated -> "thread_followers_updated"
         is build.raft.app.model.ThreadReplyUpdated -> "thread_reply_updated"
@@ -110,6 +111,7 @@ internal fun RealtimeEvent.performanceMarkerPhase(): String =
         is AgentActivitySubscribed -> "realtime_presence_apply"
         is MessageNew,
         is MessageUpdated,
+        is build.raft.app.model.MessageHidden,
         is ThreadFollowersUpdated,
         is build.raft.app.model.ThreadReplyUpdated,
         is ScopeReadUpdated,

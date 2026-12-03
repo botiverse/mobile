@@ -7,15 +7,26 @@ import build.raft.app.data.MessageEditSourceResult
 import build.raft.app.data.MessageHideResult
 import build.raft.app.data.MessageMutationRefusal
 import build.raft.app.data.RaftMessageMutationApi
+import build.raft.app.data.RaftPendingMessageDeleteLogoutFlusher
 import build.raft.app.data.ScreenError
 import build.raft.app.data.realtime.RealtimeEventMapper
 import build.raft.app.data.realtime.RealtimeSocketEvents
+import build.raft.app.model.ChannelId
 import build.raft.app.model.MessageDelegatedBy
+import build.raft.app.model.MessageHidden
+import build.raft.app.model.MessageId
 import build.raft.app.model.MessageUpdated
+import build.raft.app.model.ResolvedInlineQuote
 import build.raft.app.model.ServerId
 import build.raft.app.model.parseRaftTimestampEpochMillisOrNull
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -101,10 +112,13 @@ class ThreadMessageMutationTest {
     }
 
     @Test
-    fun theReceiptCountsOnlyAgentsAndOnlyWhenOneRead() {
-        assertNull(threadMessageMutationReceiptAgents(null))
-        assertNull(threadMessageMutationReceiptAgents(0))
-        assertEquals(2, threadMessageMutationReceiptAgents(2))
+    fun nearWindowDeleteForEveryoneSendsAtOnceInsteadOfWaitingFiveSeconds() {
+        // 5s Undo + 3s margin = 8s cutoff (matching web MESSAGE_DELETE_UNDO_MS + MESSAGE_DELETE_SEND_MARGIN_MS).
+        assertFalse(sendsMessageDeleteAtOnce(untilMillis, ThreadMessageDeleteChoice.ForEveryone, nowMillis = untilMillis - 9_000L))
+        assertTrue(sendsMessageDeleteAtOnce(untilMillis, ThreadMessageDeleteChoice.ForEveryone, nowMillis = untilMillis - 8_000L))
+        assertTrue(sendsMessageDeleteAtOnce(untilMillis, ThreadMessageDeleteChoice.ForEveryone, nowMillis = untilMillis - 1_000L))
+        assertFalse(sendsMessageDeleteAtOnce(untilMillis, ThreadMessageDeleteChoice.ForMe, nowMillis = untilMillis - 1_000L))
+        assertFalse(sendsMessageDeleteAtOnce(mutableUntilMillis = null, choice = ThreadMessageDeleteChoice.ForMe, nowMillis = untilMillis))
     }
 
     @Test
@@ -190,20 +204,131 @@ class ThreadMessageMutationTest {
     }
 
     @Test
-    fun localMutationsApplyToTheListAndHideOnlyRemovesListRows() {
-        val payload = RaftThreadScreenPayload(sourceThreadId = "c1", status = "content", messages = listOf(own(), own(id = "m2")), originMessage = own(id = "m2"))
+    fun localMutationsApplyToTheListAndHideKeepsPlaceholderOnlyForRootsWithReplies() {
+        val plain = own(id = "m2")
+        val rootWithReplies = own(id = "m3").copy(replyCount = 2)
+        val quoter =
+            own(id = "m4", body = ">>msg:m2\nreplying").copy(
+                resolvedQuotes = mapOf("m2" to ResolvedInlineQuote(messageId = "m2", shortId = "m2", authorName = "Me", createdAt = created)),
+            )
+        val payload =
+            RaftThreadScreenPayload(
+                sourceThreadId = "c1",
+                status = "content",
+                messages = listOf(own(), plain, rootWithReplies, quoter),
+                originMessage = own(id = "m-origin"),
+            )
         val edited = payload.withLocalMessageMutation(ThreadLocalMessageMutation.Edited("m1", "new", 2L, "t2"))
         assertEquals("new", edited.messages.first().body)
         assertEquals(2L, edited.messages.first().bodyRevision)
         val deleted = payload.withLocalMessageMutation(ThreadLocalMessageMutation.Deleted("m1", created, ThreadMessageDeletedByAuthor))
         assertTrue(deleted.messages.first().isRetracted)
         assertEquals(ThreadMessageDeletedByAuthor, deleted.messages.first().deletedBy)
-        val hidden = payload.withLocalMessageMutation(ThreadLocalMessageMutation.Hidden("m2"))
-        assertEquals(listOf("m1"), hidden.messages.map { it.id })
-        assertEquals("m2", hidden.originMessage?.id)
+
+        // Plain message hidden: removed from list, and quoting message's resolvedQuotes cleared.
+        val hiddenPlain = payload.withLocalMessageMutation(ThreadLocalMessageMutation.Hidden("m2", keepPlaceholder = false))
+        assertFalse(hiddenPlain.messages.any { it.id == "m2" })
+        assertNull(hiddenPlain.messages.first { it.id == "m4" }.resolvedQuotes)
+
+        // Thread root with replies hidden: kept as a hiddenForMe placeholder with replyCount preserved.
+        val hiddenRoot = payload.withLocalMessageMutation(ThreadLocalMessageMutation.Hidden("m3", keepPlaceholder = true))
+        val rootRow = hiddenRoot.messages.first { it.id == "m3" }
+        assertTrue(rootRow.hiddenForMe)
+        assertEquals("", rootRow.body)
+        assertEquals(2, rootRow.replyCount)
+
+        // Open thread origin hidden: kept as a hiddenForMe placeholder.
+        val hiddenOrigin = payload.withMessageHidden("m-origin", hiddenForMe = true)
+        assertTrue(hiddenOrigin.originMessage!!.hiddenForMe)
+        assertEquals("", hiddenOrigin.originMessage!!.body)
+
+        // Realtime MessageHidden in a reply thread whose reply quotes a channel root clears its resolvedQuotes.
+        val threadReply =
+            own(id = "r1", body = ">>msg:m-root\nreplying in thread").copy(
+                resolvedQuotes = mapOf("m-root" to ResolvedInlineQuote(messageId = "m-root", shortId = "m-root", authorName = "Me", createdAt = created)),
+            )
+        val replyThreadPayload =
+            RaftThreadScreenPayload(
+                sourceThreadId = "thread-ch-1",
+                parentChannelId = "c1",
+                status = "content",
+                messages = listOf(threadReply),
+                originMessage = own(id = "m-root"),
+            )
+        val afterRootHidden =
+            replyThreadPayload.applyRealtimeEvent(
+                event = MessageHidden(MessageId("m-root"), ChannelId("c1"), hiddenForMe = true),
+                currentUserId = "u-me",
+            )
+        assertTrue(afterRootHidden.originMessage!!.hiddenForMe)
+        assertNull(afterRootHidden.messages.single().resolvedQuotes)
+
+        // Realtime MessageUpdated retracting a quoted message clears resolvedQuotes in a reply thread too.
+        val afterRootDeleted =
+            replyThreadPayload.applyRealtimeEvent(
+                event =
+                    assertIs<MessageUpdated>(
+                        RealtimeEventMapper().map(
+                            RealtimeSocketEvents.MessageUpdated,
+                            """{"id":"m-root","channelId":"c1","senderType":"user","senderId":"u-me","senderName":"Me",
+                            "content":"","createdAt":"$created","deletedAt":"$until","deletedBy":"author","seq":9,"messageType":"chat"}""",
+                        )
+                    ),
+                currentUserId = "u-me",
+            )
+        assertTrue(afterRootDeleted.originMessage!!.isRetracted)
+        assertNull(afterRootDeleted.messages.single().resolvedQuotes)
+
         // A stale local edit doesn't beat a newer version already shown.
         val newer = RaftThreadScreenPayload(messages = listOf(own(body = "v5", bodyRevision = 5L)))
         assertEquals("v5", newer.withLocalMessageMutation(ThreadLocalMessageMutation.Edited("m1", "v3", 3L, "t3")).messages.first().body)
+    }
+
+    @Test
+    fun pendingLocalDeletesProjectOntoSliceAndRestoreWhenCleared() {
+        val plain = own(id = "m1")
+        val rootWithReplies = own(id = "m2").copy(replyCount = 3)
+        val deletedForEveryone = own(id = "m3")
+        val slice =
+            ThreadTimelineSlice(
+                status = "content",
+                originStatus = "idle",
+                messages = listOf(plain, rootWithReplies, deletedForEveryone),
+                originMessage = null,
+                focusedMessageId = null,
+                focusedMessageRequestNonce = 0,
+                canLoadMoreBefore = false,
+                canLoadMoreAfter = false,
+                olderMessagesStatus = "idle",
+                newerMessagesStatus = "idle",
+                emptyTitle = "",
+                emptyDetail = null,
+                sourceThreadId = "c1",
+                alignOwnMessagesRight = false,
+                compactConsecutiveMessages = true,
+                surfaceKind = "channel",
+                showMessageSaveAction = true,
+                showReactionActions = true,
+                showTaskOpenActions = false,
+                showTaskStatusActions = false,
+                canConvertMessagesToTasks = false,
+                beginningReplyCountLabel = null,
+            )
+        val pending =
+            ThreadPendingLocalDeletes(
+                forEveryone = mapOf("m3" to created),
+                hiddenForMe = setOf("m1", "m2"),
+            )
+        val projected = slice.withPendingLocalDeletes(pending)
+        assertEquals(listOf("m2", "m3"), projected.messages.map { it.id })
+        assertTrue(projected.messages[0].hiddenForMe)
+        assertEquals(3, projected.messages[0].replyCount)
+        assertTrue(projected.messages[1].isRetracted)
+        assertEquals(ThreadMessageDeletedByAuthor, projected.messages[1].deletedBy)
+
+        // Clearing pending deletes restores the original slice verbatim (Undo path).
+        val restored = slice.withPendingLocalDeletes(ThreadPendingLocalDeletes())
+        assertEquals(slice, restored)
     }
 
     // ---- What a save's answer does -------------------------------------------------------------
@@ -254,8 +379,8 @@ class ThreadMessageMutationTest {
         )
         val failed = threadMessageEditOutcome(session, "x", MessageEditResult.Refused(MessageMutationRefusal.Failed(ScreenError(code = "boom"))))
         assertEquals(ThreadMessageEditToast.SaveFailed, assertIs<ThreadMessageEditOutcome.KeepEditing>(failed).toast)
-        val saved = threadMessageEditOutcome(session, "x", MessageEditResult.Saved(2L, "t2", readByAgents = 0))
-        assertNull(assertIs<ThreadMessageEditOutcome.Saved>(saved).receiptAgents)
+        val saved = threadMessageEditOutcome(session, "x", MessageEditResult.Saved(2L, "t2"))
+        assertEquals(ThreadMessageEditOutcome.Saved(text = "x", bodyRevision = 2L, editedAt = "t2", draftBeforeEdit = "half a reply"), saved)
     }
 
     @Test
@@ -314,7 +439,11 @@ class ThreadMessageMutationTest {
         var source: MessageEditSourceResult = MessageEditSourceResult.Ready(MessageEditSource("hello", 1L))
         val edits = mutableListOf<MessageEditResult>()
         val editRequests = mutableListOf<Triple<String, Long, String>>()
-        var delete: MessageDeleteResult = MessageDeleteResult.Deleted("2026-12-02T08:01:00.000Z", "author", 2)
+        var delete: MessageDeleteResult = MessageDeleteResult.Deleted("2026-12-02T08:01:00.000Z", "author")
+        val deleteRequests = mutableListOf<Pair<String, String>>()
+        var hide: MessageHideResult = MessageHideResult.Done(messageId = "m1", channelId = "c1", hiddenForMe = false)
+        val hideRequests = mutableListOf<Pair<String, String>>()
+        var hideGate: CompletableDeferred<Unit>? = null
 
         override suspend fun editSource(serverId: ServerId, messageId: String) = source
 
@@ -323,35 +452,70 @@ class ThreadMessageMutationTest {
             return edits.removeFirst()
         }
 
-        override suspend fun deleteForEveryone(serverId: ServerId, messageId: String) = delete
+        override suspend fun deleteForEveryone(serverId: ServerId, messageId: String): MessageDeleteResult {
+            deleteRequests += serverId.value to messageId
+            return delete
+        }
 
-        override suspend fun hideForMe(serverId: ServerId, messageId: String) = MessageHideResult.Done
-
-        override suspend fun unhideForMe(serverId: ServerId, messageId: String) = MessageHideResult.Done
+        override suspend fun hideForMe(serverId: ServerId, messageId: String): MessageHideResult {
+            hideRequests += serverId.value to messageId
+            hideGate?.await()
+            return when (val current = hide) {
+                is MessageHideResult.Done -> current.copy(messageId = messageId)
+                is MessageHideResult.Refused -> current
+            }
+        }
     }
 
-    private class Harness(scope: TestScope, now: Long) {
+    private data class UndoToastRecord(
+        val toast: ThreadMessageMutationToast.DeleteUndo,
+        var dismissed: Boolean = false,
+    )
+
+    private class Harness(
+        scope: TestScope,
+        initialNow: Long,
+        hideForMeAvailable: Boolean = true,
+        uiScope: CoroutineScope = scope,
+        flushScope: CoroutineScope = scope,
+        serverId: String = "s1",
+    ) {
+        var now: Long = initialNow
+        var activeServer: Boolean = true
         val api = FakeApi()
         val composer = FakeComposer("half a reply")
         val applied = mutableListOf<ThreadLocalMessageMutation>()
         val toasts = mutableListOf<ThreadMessageMutationToast>()
+        val undoToasts = mutableListOf<UndoToastRecord>()
+        val hiddenConfirmed = mutableListOf<String>()
+        val restoredBatches = mutableListOf<List<String>>()
         private var ids = 0
         val host =
             ThreadMessageMutationHost(
-                serverId = "s1",
+                serverId = serverId,
                 api = api,
                 composer = composer,
                 applyLocal = { applied += it },
                 toast = { toasts += it },
-                scope = scope,
+                scope = uiScope,
+                flushScope = flushScope,
+                showUndoToast = { undoToast ->
+                    val record = UndoToastRecord(undoToast)
+                    undoToasts += record
+                    ({ record.dismissed = true })
+                },
+                onMessageHiddenConfirmed = { messageId, _, _ -> hiddenConfirmed += messageId },
+                isActiveServer = { activeServer },
+                onRowsRestored = { restoredBatches += it },
                 nowMillis = { now },
                 nowIso = { "now" },
                 newRequestId = { "req-${++ids}" },
+                hideForMeAvailable = hideForMeAvailable,
             )
     }
 
     @Test
-    fun anEditFetchesTheCurrentVersionSavesAndGivesTheDraftBack() = runTest {
+    fun anEditFetchesTheCurrentVersionSavesAndGivesTheDraftBackWithoutVerboseReceipt() = runTest {
         val h = Harness(this, createdMillis + 1_000)
         h.api.source = MessageEditSourceResult.Ready(MessageEditSource("hello (server)", 2L))
         h.host.startEdit(own())
@@ -360,14 +524,15 @@ class ThreadMessageMutationTest {
         assertTrue(h.host.submitEdit("whatever"))
         advanceUntilIdle()
         assertEquals("hello (server)", h.composer.text)
-        h.api.edits += MessageEditResult.Saved(3L, "t3", readByAgents = 2)
+        h.api.edits += MessageEditResult.Saved(3L, "t3")
         assertTrue(h.host.submitEdit("hello (edited)"))
         advanceUntilIdle()
         assertEquals(listOf(Triple("hello (edited)", 2L, "req-1")), h.api.editRequests)
         assertEquals(listOf<ThreadLocalMessageMutation>(ThreadLocalMessageMutation.Edited("m1", "hello (edited)", 3L, "t3")), h.applied)
         assertEquals("half a reply", h.composer.text)
         assertNull(h.host.editSession.value)
-        assertEquals(listOf<ThreadMessageMutationToast>(ThreadMessageMutationToast.EditReceipt(2)), h.toasts)
+        // slock#18119: no "N agents may have seen it" receipt toast after edit.
+        assertTrue(h.toasts.isEmpty())
         // No edit open: the send is the composer's.
         assertFalse(h.host.submitEdit("a new message"))
     }
@@ -421,7 +586,7 @@ class ThreadMessageMutationTest {
         h.host.submitEdit("mine")
         advanceUntilIdle()
         assertEquals(ThreadMessageEditConflict(2L, "theirs"), h.host.editSession.value?.conflict)
-        h.api.edits += MessageEditResult.Saved(3L, "t3", readByAgents = 0)
+        h.api.edits += MessageEditResult.Saved(3L, "t3")
         h.composer.text = "mine"
         h.host.overwriteWithMine()
         advanceUntilIdle()
@@ -467,7 +632,7 @@ class ThreadMessageMutationTest {
         advanceUntilIdle()
         assertEquals(ThreadMessageMutationToast.Edit(ThreadMessageEditToast.SaveFailed, failure), h.toasts.single())
         // The same text over the same version: same requestId (the server answers with the first save).
-        h.api.edits += MessageEditResult.Saved(2L, "t2", readByAgents = 0)
+        h.api.edits += MessageEditResult.Saved(2L, "t2")
         h.host.submitEdit("hello, changed")
         advanceUntilIdle()
         assertEquals(listOf("req-1", "req-1"), h.api.editRequests.map { it.third })
@@ -493,7 +658,7 @@ class ThreadMessageMutationTest {
         assertEquals(2L, session.expectedRevision)
         assertNull(session.conflict)
         assertEquals("C", h.composer.text)
-        h.api.edits += MessageEditResult.Saved(3L, "t3", readByAgents = 0)
+        h.api.edits += MessageEditResult.Saved(3L, "t3")
         h.host.submitEdit("C")
         advanceUntilIdle()
         assertEquals(Triple("C", 2L, "req-2"), h.api.editRequests.last())
@@ -628,66 +793,336 @@ class ThreadMessageMutationTest {
     }
 
     @Test
-    fun deleteForEveryoneConfirmsAppliesAndCountsAgents() = runTest {
+    fun deleteForEveryoneWaitsFiveSecondsBeforeSendingAndSupportsUndo() = runTest {
         val h = Harness(this, createdMillis + 1_000)
         h.host.requestDelete(own(), canPost = false)
         val request = h.host.deleteRequest.value!!
-        assertEquals(listOf(ThreadMessageDeleteChoice.ForEveryone), request.choices)
+        assertEquals(listOf(ThreadMessageDeleteChoice.ForEveryone, ThreadMessageDeleteChoice.ForMe), request.choices)
         assertEquals(ThreadMessageDeleteChoice.ForEveryone, request.selected)
+
+        // Confirm closes dialog, marks pending locally, shows Undo toast, and has NOT called the API yet.
         h.host.confirmDelete()
-        advanceUntilIdle()
         assertNull(h.host.deleteRequest.value)
+        assertTrue("m1" in h.host.pendingLocalDeletes.value.forEveryone)
+        assertTrue(h.api.deleteRequests.isEmpty())
+        assertEquals(1, h.undoToasts.size)
+        assertEquals(1, h.undoToasts.single().toast.count)
+        assertEquals(ThreadMessageDeleteChoice.ForEveryone, h.undoToasts.single().toast.singleChoice)
+
+        // Tapping Undo before 5s cancels the request and restores the message without touching the server.
+        h.undoToasts.single().toast.onUndo()
+        advanceTimeBy(ThreadMessageDeleteUndoMillis + 1_000L)
+        advanceUntilIdle()
+        assertTrue(h.host.pendingLocalDeletes.value.isEmpty)
+        assertTrue(h.api.deleteRequests.isEmpty())
+        assertTrue(h.applied.isEmpty())
+        assertTrue(h.toasts.isEmpty())
+
+        // Confirm again and let the 5s window elapse: API fires, mutation commits, no verbose receipt toast.
+        h.host.requestDelete(own(), canPost = false)
+        h.host.confirmDelete()
+        advanceTimeBy(ThreadMessageDeleteUndoMillis - 1L)
+        runCurrent()
+        assertTrue(h.api.deleteRequests.isEmpty())
+        advanceTimeBy(1L)
+        advanceUntilIdle()
+        assertEquals(listOf("s1" to "m1"), h.api.deleteRequests)
         assertEquals(listOf<ThreadLocalMessageMutation>(ThreadLocalMessageMutation.Deleted("m1", "2026-12-02T08:01:00.000Z", "author")), h.applied)
-        assertEquals(listOf<ThreadMessageMutationToast>(ThreadMessageMutationToast.DeleteReceipt(2)), h.toasts)
+        assertTrue(h.host.pendingLocalDeletes.value.isEmpty)
+        assertTrue(h.toasts.isEmpty())
     }
 
     @Test
-    fun receiptsShowTheServersAgentCountAsIsAndNothingForZero() = runTest {
-        // Kirby / web: N is the server's readBefore.agents, never computed here; 0 → no receipt.
+    fun deleteForMeSendsPutHiddenAfterUndoWindowAndPassesHiddenForMeFlag() = runTest {
         val h = Harness(this, createdMillis + 1_000)
-        h.host.startEdit(own())
-        advanceUntilIdle()
-        h.api.edits += MessageEditResult.Saved(2L, "t2", readByAgents = 0)
-        h.host.submitEdit("hello, changed")
-        advanceUntilIdle()
-        h.host.startEdit(own(id = "m2"))
-        advanceUntilIdle()
-        h.api.edits += MessageEditResult.Saved(2L, "t2", readByAgents = 3)
-        h.host.submitEdit("hello, again")
-        advanceUntilIdle()
-        h.api.delete = MessageDeleteResult.Deleted("2026-12-02T08:01:00.000Z", "author", 0)
-        h.host.requestDelete(own(id = "m3"), canPost = true)
+        val other = own(id = "m-other").copy(isOwn = false, authorId = "u-other")
+        h.api.hide = MessageHideResult.Done(messageId = "m-other", channelId = "c1", hiddenForMe = true)
+
+        h.host.requestDelete(other, canPost = true)
+        val request = h.host.deleteRequest.value!!
+        assertEquals(listOf(ThreadMessageDeleteChoice.ForMe), request.choices)
+        assertEquals(ThreadMessageDeleteChoice.ForMe, request.selected)
+        assertFalse(request.offersForEveryoneOption)
+
         h.host.confirmDelete()
+        assertTrue("m-other" in h.host.pendingLocalDeletes.value.hiddenForMe)
+        assertEquals(1, h.undoToasts.single().toast.count)
+        assertEquals(ThreadMessageDeleteChoice.ForMe, h.undoToasts.single().toast.singleChoice)
+        assertTrue(h.api.hideRequests.isEmpty())
+
+        advanceTimeBy(ThreadMessageDeleteUndoMillis)
         advanceUntilIdle()
-        h.api.delete = MessageDeleteResult.Deleted("2026-12-02T08:01:00.000Z", "author", 5)
-        h.host.requestDelete(own(id = "m4"), canPost = true)
-        h.host.confirmDelete()
-        advanceUntilIdle()
-        assertEquals(
-            listOf<ThreadMessageMutationToast>(ThreadMessageMutationToast.EditReceipt(3), ThreadMessageMutationToast.DeleteReceipt(5)),
-            h.toasts,
-        )
-        assertEquals(4, h.applied.size)
+        assertEquals(listOf("s1" to "m-other"), h.api.hideRequests)
+        assertEquals(listOf<ThreadLocalMessageMutation>(ThreadLocalMessageMutation.Hidden("m-other", keepPlaceholder = true)), h.applied)
+        assertEquals(listOf("m-other"), h.hiddenConfirmed)
+        assertTrue(h.host.pendingLocalDeletes.value.isEmpty)
+        assertTrue(h.toasts.isEmpty())
     }
 
     @Test
-    fun deleteAfterTheWindowSaysSoAndAFailureKeepsTheDialog() = runTest {
-        val late = Harness(this, untilMillis + 1)
-        late.host.requestDelete(own(), canPost = true)
-        assertNull(late.host.deleteRequest.value)
-        assertEquals(listOf<ThreadMessageMutationToast>(ThreadMessageMutationToast.DeleteExpired(2)), late.toasts)
+    fun windowExpiringWhileModalOpenDisablesForEveryoneAndSwitchesToForMe() = runTest {
+        val h = Harness(this, untilMillis - 1_000L)
+        h.host.requestDelete(own(), canPost = true)
+        val open = h.host.deleteRequest.value!!
+        assertTrue(open.offersForEveryoneOption)
+        assertFalse(open.windowClosed)
+        assertEquals(ThreadMessageDeleteChoice.ForEveryone, open.effectiveSelected)
 
-        val h = Harness(this, createdMillis + 1_000)
-        h.api.delete = MessageDeleteResult.Refused(MessageMutationRefusal.Failed(ScreenError(code = "boom", traceId = "t1")))
+        h.host.onDeleteWindowClosed("m1")
+        val afterClose = h.host.deleteRequest.value!!
+        assertTrue(afterClose.windowClosed)
+        assertEquals(ThreadMessageDeleteChoice.ForMe, afterClose.effectiveSelected)
+        // Selecting ForEveryone while closed is ignored.
+        h.host.selectDeleteChoice(ThreadMessageDeleteChoice.ForEveryone)
+        assertEquals(ThreadMessageDeleteChoice.ForMe, h.host.deleteRequest.value!!.effectiveSelected)
+
+        h.host.confirmDelete()
+        advanceTimeBy(ThreadMessageDeleteUndoMillis)
+        advanceUntilIdle()
+        assertTrue(h.api.deleteRequests.isEmpty())
+        assertEquals(listOf("s1" to "m1"), h.api.hideRequests)
+    }
+
+    @Test
+    fun ownMessagePastTwoMinutesOpensSingleOptionDeleteForMeDialog() = runTest {
+        val h = Harness(this, untilMillis + 1_000L)
+        h.host.requestDelete(own(), canPost = true)
+        val request = h.host.deleteRequest.value!!
+        assertEquals(listOf(ThreadMessageDeleteChoice.ForMe), request.choices)
+        assertEquals(ThreadMessageDeleteChoice.ForMe, request.selected)
+        assertFalse(request.offersForEveryoneOption)
+        assertTrue(h.toasts.isEmpty())
+    }
+
+    @Test
+    fun deleteForEveryoneNearWindowEndSendsImmediatelyWithPlainDeletedToast() = runTest {
+        val h = Harness(this, untilMillis - 4_000L)
         h.host.requestDelete(own(), canPost = true)
         h.host.confirmDelete()
         advanceUntilIdle()
-        assertEquals(false, h.host.deleteRequest.value?.working)
-        assertIs<ThreadMessageMutationToast.DeleteFailed>(h.toasts.single())
-        h.api.delete = MessageDeleteResult.Refused(MessageMutationRefusal.WindowExpired)
+        assertEquals(listOf("s1" to "m1"), h.api.deleteRequests)
+        assertTrue(h.undoToasts.isEmpty())
+        assertEquals(listOf<ThreadMessageMutationToast>(ThreadMessageMutationToast.DeletedPlain), h.toasts)
+        assertEquals(1, h.applied.size)
+    }
+
+    @Test
+    fun consecutiveDeletesCoalesceIntoOneUndoToastAndUndoRestoresAll() = runTest {
+        val h = Harness(this, createdMillis + 1_000L)
+        h.host.requestDelete(own(id = "m1"), canPost = true)
+        h.host.selectDeleteChoice(ThreadMessageDeleteChoice.ForMe)
         h.host.confirmDelete()
+        assertEquals(1, h.undoToasts.last().toast.count)
+
+        advanceTimeBy(3_000L)
+        runCurrent()
+        assertTrue(h.api.hideRequests.isEmpty())
+
+        // Second delete coalesces into the same Undo batch ("Deleted 2 messages") and restarts the 5s timer.
+        h.host.requestDelete(own(id = "m2"), canPost = true)
+        h.host.selectDeleteChoice(ThreadMessageDeleteChoice.ForMe)
+        h.host.confirmDelete()
+        assertEquals(2, h.undoToasts.last().toast.count)
+        assertNull(h.undoToasts.last().toast.singleChoice)
+        assertTrue(h.undoToasts[0].dismissed)
+        assertEquals(setOf("m1", "m2"), h.host.pendingLocalDeletes.value.hiddenForMe)
+
+        // 3s after second delete (6s after first): still waiting because the batch timer restarted.
+        advanceTimeBy(3_000L)
+        runCurrent()
+        assertTrue(h.api.hideRequests.isEmpty())
+
+        // Tapping Undo restores BOTH messages without calling the server.
+        h.undoToasts.last().toast.onUndo()
+        advanceTimeBy(ThreadMessageDeleteUndoMillis + 1_000L)
         advanceUntilIdle()
-        assertNull(h.host.deleteRequest.value)
-        assertEquals(ThreadMessageMutationToast.DeleteExpired(2), h.toasts.last())
+        assertTrue(h.host.pendingLocalDeletes.value.isEmpty)
+        assertTrue(h.api.hideRequests.isEmpty())
+    }
+
+    @Test
+    fun hardDeadlineSendsDeleteForEveryoneBeforeWindowClosesEvenWhenCoalesced() = runTest {
+        // m1 has 10s left in its 2m window -> hard deadline fires at 10s - 3s = 7s.
+        val h = Harness(this, untilMillis - 10_000L)
+        h.host.requestDelete(own(id = "m1"), canPost = true)
+        h.host.confirmDelete()
+        assertTrue("m1" in h.host.pendingLocalDeletes.value.forEveryone)
+
+        // 4s later, a second ForMe delete restarts the 5s Undo timer (until t = 9s),
+        // but m1's hard deadline at t = 7s still sends m1 on its own before the 2m cutoff!
+        advanceTimeBy(4_000L)
+        h.now += 4_000L
+        h.host.requestDelete(own(id = "m2"), canPost = true)
+        h.host.selectDeleteChoice(ThreadMessageDeleteChoice.ForMe)
+        h.host.confirmDelete()
+        assertEquals(2, h.undoToasts.last().toast.count)
+
+        advanceTimeBy(3_000L)
+        runCurrent()
+        assertEquals(listOf("s1" to "m1"), h.api.deleteRequests)
+        assertTrue(h.api.hideRequests.isEmpty())
+        // m2 stays in the Undo toast with updated count 1.
+        assertEquals(1, h.undoToasts.last().toast.count)
+        assertEquals(ThreadMessageDeleteChoice.ForMe, h.undoToasts.last().toast.singleChoice)
+
+        // Remaining 2s elapse -> m2 sends too.
+        advanceTimeBy(2_000L)
+        advanceUntilIdle()
+        assertEquals(listOf("s1" to "m2"), h.api.hideRequests)
+    }
+
+    @Test
+    fun flushAllPendingDeletesCompletesOnFlushScopeEvenWhenUiScopeCancels() = runTest {
+        val uiScope = CoroutineScope(coroutineContext + Job())
+        val h = Harness(this, createdMillis + 1_000L, uiScope = uiScope, flushScope = this)
+        h.host.requestDelete(own(id = "m-bg"), canPost = true)
+        h.host.selectDeleteChoice(ThreadMessageDeleteChoice.ForMe)
+        h.host.confirmDelete()
+        assertTrue(h.api.hideRequests.isEmpty())
+
+        // Simulate app background / leaving screen: flush pending deletes, then cancel UI scope.
+        h.host.flushAllPendingDeletes()
+        uiScope.cancel()
+        advanceUntilIdle()
+
+        assertEquals(listOf("s1" to "m-bg"), h.api.hideRequests)
+        assertTrue(h.undoToasts.single().dismissed)
+        assertEquals(listOf("m-bg"), h.hiddenConfirmed)
+    }
+
+    @Test
+    fun crossServerSwitchAndLogoutFlushSendToOriginalServerWithoutMutatingNewServer() = runTest {
+        val h = Harness(this, createdMillis + 1_000L, serverId = "server-A")
+        h.api.hide = MessageHideResult.Refused(MessageMutationRefusal.Failed(ScreenError(code = "boom", traceId = "t1")))
+        h.host.requestDelete(own(id = "m-cross"), canPost = true)
+        h.host.selectDeleteChoice(ThreadMessageDeleteChoice.ForMe)
+        h.host.confirmDelete()
+
+        // User switches away from server-A before the flushed delete returns.
+        h.activeServer = false
+        RaftPendingMessageDeleteLogoutFlusher.register(h.host, h.host::endForSignOutAndJoin)
+        try {
+            RaftPendingMessageDeleteLogoutFlusher.flushBeforeLogout()
+        } finally {
+            RaftPendingMessageDeleteLogoutFlusher.unregister(h.host)
+        }
+        advanceUntilIdle()
+
+        // Request went to server-A (its own serverId), and neither local store nor active toasts were touched.
+        assertEquals(listOf("server-A" to "m-cross"), h.api.hideRequests)
+        assertTrue(h.applied.isEmpty())
+        assertTrue(h.toasts.isEmpty())
+        assertTrue(h.host.pendingLocalDeletes.value.isEmpty)
+    }
+
+    @Test
+    fun logoutFlushesForgetsLocalStateAndFencesLateResponsesEvenOnSameServer() = runTest {
+        val h = Harness(this, createdMillis + 1_000L, serverId = "server-same")
+        val gate = CompletableDeferred<Unit>()
+        h.api.hideGate = gate
+        h.api.hide = MessageHideResult.Done(messageId = "m-acct-a", channelId = "c1", hiddenForMe = true)
+        h.host.requestDelete(own(id = "m-acct-a"), canPost = true)
+        h.host.selectDeleteChoice(ThreadMessageDeleteChoice.ForMe)
+        h.host.confirmDelete()
+        assertTrue("m-acct-a" in h.host.pendingLocalDeletes.value.hiddenForMe)
+
+        // Account A signs out while the flushed hide request is still in flight; account B signs in
+        // on the SAME server (activeServer stays true!).
+        RaftPendingMessageDeleteLogoutFlusher.register(h.host, h.host::endForSignOutAndJoin)
+        try {
+            RaftPendingMessageDeleteLogoutFlusher.flushBeforeLogout()
+        } finally {
+            RaftPendingMessageDeleteLogoutFlusher.unregister(h.host)
+        }
+        // Local delete state was forgotten immediately on sign-out so account B never sees it hidden.
+        assertTrue(h.host.pendingLocalDeletes.value.isEmpty)
+        assertEquals(listOf("server-same" to "m-acct-a"), h.api.hideRequests)
+
+        // Now account A's late response arrives: session generation fence drops it completely.
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertTrue(h.applied.isEmpty())
+        assertTrue(h.hiddenConfirmed.isEmpty())
+        assertTrue(h.toasts.isEmpty())
+    }
+
+    @Test
+    fun heldFailureToastWaitsForUndoToastAndDropsIfServerSwitchedMeanwhile() = runTest {
+        // m1 has 10s left -> hard deadline fires at 7s; m2 keeps Undo toast alive until 9s.
+        val h = Harness(this, untilMillis - 10_000L, serverId = "server-1")
+        h.api.delete = MessageDeleteResult.Refused(MessageMutationRefusal.Failed(ScreenError(code = "boom", traceId = "t1")))
+        h.host.requestDelete(own(id = "m1"), canPost = true)
+        h.host.confirmDelete()
+
+        advanceTimeBy(4_000L)
+        h.now += 4_000L
+        h.host.requestDelete(own(id = "m2"), canPost = true)
+        h.host.selectDeleteChoice(ThreadMessageDeleteChoice.ForMe)
+        h.host.confirmDelete()
+
+        // At t = 7s, m1 hits hard deadline and fails, but m2's Undo toast is still active -> held!
+        advanceTimeBy(3_000L)
+        runCurrent()
+        assertEquals(listOf("server-1" to "m1"), h.api.deleteRequests)
+        assertTrue(h.toasts.isEmpty(), "failure toast must wait while Undo toast is showing")
+
+        // User switches away from server-1 before m2's Undo toast ends -> held failure toast is dropped.
+        h.activeServer = false
+        advanceTimeBy(2_000L)
+        advanceUntilIdle()
+        assertTrue(h.toasts.isEmpty(), "held failure toast from server-1 must be dropped after switching servers")
+    }
+
+    @Test
+    fun multiDeleteUndoReportsRestoredIdsNewestFirstForVisibleFocusSelection() = runTest {
+        val h = Harness(this, createdMillis + 1_000L)
+        h.host.requestDelete(own(id = "m1"), canPost = true)
+        h.host.selectDeleteChoice(ThreadMessageDeleteChoice.ForMe)
+        h.host.confirmDelete()
+        h.host.requestDelete(own(id = "m2"), canPost = true)
+        h.host.selectDeleteChoice(ThreadMessageDeleteChoice.ForMe)
+        h.host.confirmDelete()
+        h.host.requestDelete(own(id = "m3"), canPost = true)
+        h.host.selectDeleteChoice(ThreadMessageDeleteChoice.ForMe)
+        h.host.confirmDelete()
+
+        h.undoToasts.last().toast.onUndo()
+        assertEquals(listOf(listOf("m3", "m2", "m1")), h.restoredBatches)
+        // Newest row m3 scrolled off screen -> scans newest-to-oldest and picks m2.
+        assertEquals("m2", firstVisibleRestoredMessageId(h.restoredBatches.single(), visibleMessageIds = setOf("m1", "m2")))
+        assertNull(firstVisibleRestoredMessageId(h.restoredBatches.single(), visibleMessageIds = setOf("other")))
+    }
+
+    @Test
+    fun deleteFailureAfterUndoWindowRestoresMessageAndShowsErrorToast() = runTest {
+        val h = Harness(this, createdMillis + 1_000L)
+        val failure = ScreenError(code = "boom", traceId = "t1")
+        h.api.delete = MessageDeleteResult.Refused(MessageMutationRefusal.Failed(failure))
+        h.host.requestDelete(own(id = "m1"), canPost = true)
+        h.host.confirmDelete()
+        assertTrue("m1" in h.host.pendingLocalDeletes.value.forEveryone)
+        advanceTimeBy(ThreadMessageDeleteUndoMillis)
+        advanceUntilIdle()
+        assertTrue(h.host.pendingLocalDeletes.value.isEmpty)
+        assertTrue(h.applied.isEmpty())
+        assertEquals(listOf<ThreadMessageMutationToast>(ThreadMessageMutationToast.DeleteFailed(failure)), h.toasts)
+
+        // Delete-for-me failure also restores the message and uses DeleteForMeFailed toast.
+        h.api.hide = MessageHideResult.Refused(MessageMutationRefusal.Failed(failure))
+        h.host.requestDelete(own(id = "m2"), canPost = true)
+        h.host.selectDeleteChoice(ThreadMessageDeleteChoice.ForMe)
+        h.host.confirmDelete()
+        advanceTimeBy(ThreadMessageDeleteUndoMillis)
+        advanceUntilIdle()
+        assertTrue(h.host.pendingLocalDeletes.value.isEmpty)
+        assertEquals(ThreadMessageMutationToast.DeleteForMeFailed(failure), h.toasts.last())
+    }
+
+    @Test
+    fun deleteWhenHideRouteUnavailableAndPastWindowShowsExpiredToast() = runTest {
+        val late = Harness(this, untilMillis + 1L, hideForMeAvailable = false)
+        late.host.requestDelete(own(), canPost = true)
+        assertNull(late.host.deleteRequest.value)
+        assertEquals(listOf<ThreadMessageMutationToast>(ThreadMessageMutationToast.DeleteExpired(2)), late.toasts)
     }
 }

@@ -6458,6 +6458,7 @@ private fun RealtimeEvent.toSharedHomeChannelFoldEvent(): SharedHomeChannelFoldE
         is DirectMessageCreated -> SharedHomeChannelFoldEvent.HydrateDirectMessage
         is MessageNew,
         is MessageUpdated,
+        is build.raft.app.model.MessageHidden,
         is SyncResumeResponse -> SharedHomeChannelFoldEvent.TouchActivity
         is RealtimeRefreshRequired -> SharedHomeChannelFoldEvent.Hydrate
         else -> SharedHomeChannelFoldEvent.Patch
@@ -7874,6 +7875,7 @@ private fun RealtimeEvent.homeRealtimeDirtyReason(): String =
         is DirectMessageCreated -> "direct_message_created"
         is build.raft.app.model.MessageNew -> "message_new"
         is build.raft.app.model.MessageUpdated -> "message_updated"
+        is build.raft.app.model.MessageHidden -> "message_hidden"
         is build.raft.app.model.SyncResumeResponse -> "sync_resume"
         is build.raft.app.model.ThreadUpdated -> "thread_updated"
         is build.raft.app.model.TaskCreated -> "task_created"

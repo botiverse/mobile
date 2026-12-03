@@ -71,6 +71,7 @@ object GeneratedRealtimeContract {
         const val Heartbeat = "heartbeat"
         const val MessageNew = "message:new"
         const val MessageUpdated = "message:updated"
+        const val MessageHidden = "message:hidden"
         const val DirectMessageNew = "dm:new"
         const val ThreadUpdated = "thread:updated"
         const val ChannelUpdated = "channel:updated"
@@ -149,6 +150,7 @@ object GeneratedRealtimeContract {
             MessageNew,
             DirectMessageNew,
             MessageUpdated,
+            MessageHidden,
             ThreadUpdated,
             ChannelUpdated,
             ChannelMembersUpdated,

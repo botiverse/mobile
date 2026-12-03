@@ -378,6 +378,59 @@ class SharedResolvedQuotesStore @RaftCoreInternalApi constructor(
         }
     }
 
+    /** Drops cached resolved quotes for [messageId] in [serverId] so the next render re-reads them. */
+    fun invalidate(serverId: String, messageId: String) {
+        if (serverId.isBlank() || messageId.isBlank()) return
+        val prefix = "$serverId\u0000$messageId\u0000"
+        synchronized(lock) {
+            inFlight.removeAll { it.startsWith(prefix) }
+            rerunKeys.removeAll { it.startsWith(prefix) }
+        }
+        mutableState.update { state ->
+            val hasEntries = state.entries.keys.any { it.startsWith(prefix) }
+            val hasFailed = state.failedKeys.any { it.startsWith(prefix) }
+            if (!hasEntries && !hasFailed) return@update state
+            state.copy(
+                entries = if (hasEntries) state.entries.filterKeys { !it.startsWith(prefix) } else state.entries,
+                failedKeys = if (hasFailed) state.failedKeys.filterNotTo(mutableSetOf()) { it.startsWith(prefix) } else state.failedKeys,
+            )
+        }
+    }
+
+    /**
+     * Drops every cached resolved-quotes entry on [serverId] that references [quotedMessageId]
+     * (e.g. after `message:hidden` or `PUT /api/messages/:id/hidden`), so quoting replies re-read
+     * their updated quote status from the server.
+     */
+    fun invalidateQuotesOf(serverId: String, quotedMessageId: String) {
+        if (serverId.isBlank() || quotedMessageId.isBlank()) return
+        val serverPrefix = "$serverId\u0000"
+        val matchingKeys =
+            mutableState.value.entries
+                .filter { (key, payload) ->
+                    key.startsWith(serverPrefix) &&
+                        (
+                            payload.resolvedQuotes.values.any { sameQuoteRef(it.messageId, quotedMessageId) } ||
+                                payload.quoteStatuses.values.any { sameQuoteRef(it.msgId, quotedMessageId) }
+                            )
+                }
+                .keys
+        if (matchingKeys.isEmpty()) return
+        synchronized(lock) {
+            inFlight.removeAll(matchingKeys)
+            rerunKeys.removeAll(matchingKeys)
+        }
+        mutableState.update { state ->
+            val next = state.entries.filterKeys { it !in matchingKeys }
+            val nextFailed = state.failedKeys - matchingKeys
+            if (next.size == state.entries.size && nextFailed.size == state.failedKeys.size) {
+                state
+            } else {
+                state.copy(entries = next, failedKeys = nextFailed)
+            }
+        }
+    }
+
     /** Drops every answer (sign-out, account or environment switch). An answer on its way is not kept. */
     fun clearAll() {
         synchronized(lock) {

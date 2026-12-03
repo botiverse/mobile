@@ -7,21 +7,40 @@ import build.raft.app.data.MessageEditSourceResult
 import build.raft.app.data.MessageHideResult
 import build.raft.app.data.MessageMutationRefusal
 import build.raft.app.data.RaftMessageMutationApi
+import build.raft.app.data.RaftPendingMessageDeleteLogoutFlusher
 import build.raft.app.data.ScreenError
 import build.raft.app.model.ServerId
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlin.time.Clock
 import kotlin.uuid.ExperimentalUuidApi
 import kotlin.uuid.Uuid
 
 /*
- * Message edit & delete, the page's state (`#proj-mobile:#523`, flag `message_edit_delete_v0`).
- * One per conversation page, only while the flag is on (off: no host, every surface unchanged).
- * The rules are in ThreadMessageMutation.kt; the Compose side in ThreadMessageMutationViews.kt.
+ * Message edit & delete, the page's state (`#proj-mobile:#523`, `#proj-chat:#65`, flag
+ * `message_edit_delete_v0`). One per conversation page, only while the flag is on (off: no host,
+ * every surface unchanged). The rules are in ThreadMessageMutation.kt; the Compose side in
+ * ThreadMessageMutationViews.kt.
+ *
+ * Delete with pre-submit 5s Undo (`slock#18121`, Tenny eefc2a74):
+ * - Confirming closes the dialog immediately, applies an optimistic local delete overlay
+ *   ([pendingLocalDeletes]) and shows a 5-second Undo toast without sending any network request.
+ * - Tapping Undo restores the row verbatim and never hits the network.
+ * - When the 5s window closes, or when a second delete replaces the Undo toast, or when the app
+ *   backgrounds / leaves the screen ([flushAllPendingDeletes]), the HTTP request (`PUT .../hidden`
+ *   or `DELETE /api/messages/:id`) is flushed on [flushScope] (application-lived so leaving the
+ *   screen never cancels the delete).
+ * - A Delete for everyone confirmed within `5s + 3s` of its 2-minute window end skips the Undo
+ *   wait, shows a plain "Deleted" toast and sends immediately.
+ * - No verbose "N agents may have seen it" receipt toast after edit or delete (`slock#18119`).
  */
 
 /** The composer, as the edit sees it: what it holds now, and putting text into it. */
@@ -33,20 +52,31 @@ internal interface ThreadMessageEditComposerPort {
 
 /** A toast the host asks for; the Compose side words it ([showThreadMessageMutationToast]). */
 internal sealed interface ThreadMessageMutationToast {
-    data class EditReceipt(val agents: Int) : ThreadMessageMutationToast
-
-    data class DeleteReceipt(val agents: Int) : ThreadMessageMutationToast
-
     data class Edit(val toast: ThreadMessageEditToast, val error: ScreenError? = null) : ThreadMessageMutationToast
 
     /** 403 `channel_read_only` while saving changed text (design b, web #17893 `readOnlyUnsaved`): offers to copy [editedText]. */
     data class ReadOnly(val editedText: String) : ThreadMessageMutationToast
 
+    /**
+     * Pre-submit 5-second Undo toast shown after confirming one or more deletes (`slock#18121`,
+     * `7f07e499`): consecutive deletes coalesce into one toast (`count > 1`) whose [onUndo]
+     * restores all waiting deletes together.
+     */
+    data class DeleteUndo(
+        val count: Int,
+        val singleChoice: ThreadMessageDeleteChoice?,
+        val durationMillis: Long,
+        val onUndo: () -> Unit,
+    ) : ThreadMessageMutationToast
+
+    /** Plain "Deleted" toast when a Delete for everyone is sent at once near the 2-minute window end. */
+    data object DeletedPlain : ThreadMessageMutationToast
+
     data class DeleteExpired(val minutes: Int) : ThreadMessageMutationToast
 
     data class DeleteFailed(val error: ScreenError?) : ThreadMessageMutationToast
 
-    data object Hidden : ThreadMessageMutationToast
+    data class DeleteForMeFailed(val error: ScreenError?) : ThreadMessageMutationToast
 }
 
 @OptIn(ExperimentalUuidApi::class)
@@ -57,12 +87,62 @@ internal class ThreadMessageMutationHost(
     private val applyLocal: (ThreadLocalMessageMutation) -> Unit,
     private val toast: (ThreadMessageMutationToast) -> Unit,
     private val scope: CoroutineScope,
+    /**
+     * Application-lived scope used to execute flushed delete requests so navigating away or
+     * backgrounding the app never cancels an already-confirmed delete. Defaults to [scope] in tests.
+     */
+    private val flushScope: CoroutineScope = scope,
+    /**
+     * Optional Undo-toast presenter that returns a dismiss handle so [undoDelete] /
+     * [flushAllPendingDeletes] can dismiss the Undo toast cleanly. Defaults to forwarding to [toast].
+     */
+    private val showUndoToast: (ThreadMessageMutationToast.DeleteUndo) -> (() -> Unit)? = { undoToast ->
+        toast(undoToast)
+        null
+    },
+    /** Called after `PUT /api/messages/:id/hidden` succeeds (e.g. to invalidate cached quotes). */
+    private val onMessageHiddenConfirmed: ((messageId: String, channelId: String, hiddenForMe: Boolean) -> Unit)? = null,
+    /**
+     * Whether [serverId] is still the active server (and same signed-in account) when an async
+     * delete outcome returns (`slock#18121` `7f07e499` + `169a1cfe`).
+     */
+    private val isActiveServer: () -> Boolean = { true },
+    /**
+     * Session epoch counter (`slock#18121` `169a1cfe`): incremented on logout/account switch so
+     * late responses from an earlier account are fenced out even if the next account uses the same server.
+     */
+    private val sessionGeneration: () -> Long = RaftPendingMessageDeleteLogoutFlusher::currentSessionGeneration,
+    /**
+     * Called when Undo or refusal restores one or more rows, with restored message IDs ordered
+     * newest-to-oldest (`slock#18121` `169a1cfe`) so callers can focus the newest visible row.
+     */
+    private val onRowsRestored: ((restoredMessageIdsNewestFirst: List<String>) -> Unit)? = null,
     private val nowMillis: () -> Long = { Clock.System.now().toEpochMilliseconds() },
     private val nowIso: () -> String = { Clock.System.now().toString() },
     private val newRequestId: () -> String = { Uuid.random().toString() },
-    /** Delete → just for me needs the server's hide route (unpublished): off until it ships. */
+    /** Delete → just for me (`PUT /api/messages/:id/hidden`, `slock#18123`), behind `message_edit_delete_v0`. */
     val hideForMeAvailable: Boolean = MESSAGE_HIDE_FOR_ME_ROUTE_READY,
 ) {
+    private class PendingDeleteEntry(
+        val serverId: String,
+        val sessionGeneration: Long,
+        val request: ThreadMessageDeleteRequest,
+        val choice: ThreadMessageDeleteChoice,
+        var deadlineJob: Job? = null,
+    )
+
+    private data class HeldDeleteToast(
+        val serverId: String,
+        val sessionGeneration: Long,
+        val toast: ThreadMessageMutationToast,
+    )
+
+    private val pendingLock = SynchronizedObject()
+    private val pendingDeleteEntries = LinkedHashMap<String, PendingDeleteEntry>()
+    private val heldToasts = mutableListOf<HeldDeleteToast>()
+    private var undoTimerJob: Job? = null
+    private var undoToastDismiss: (() -> Unit)? = null
+
     private val _editSession = MutableStateFlow<ThreadMessageEditSession?>(null)
     val editSession: StateFlow<ThreadMessageEditSession?> = _editSession.asStateFlow()
 
@@ -72,8 +152,16 @@ internal class ThreadMessageMutationHost(
     private val _deleteRequest = MutableStateFlow<ThreadMessageDeleteRequest?>(null)
     val deleteRequest: StateFlow<ThreadMessageDeleteRequest?> = _deleteRequest.asStateFlow()
 
+    private val _pendingLocalDeletes = MutableStateFlow(ThreadPendingLocalDeletes())
+    val pendingLocalDeletes: StateFlow<ThreadPendingLocalDeletes> = _pendingLocalDeletes.asStateFlow()
+
+    internal fun currentTimeMillis(): Long = nowMillis()
+
     fun abilityFor(message: RaftThreadMessageItem, canPost: Boolean): ThreadMessageMutationAbility =
         threadMessageMutationAbility(message, nowMillis(), canPost, hideForMeAvailable)
+
+    fun isDeletePending(messageId: String): Boolean =
+        synchronized(pendingLock) { messageId in pendingDeleteEntries }
 
     // ---- Edit ------------------------------------------------------------------------------
 
@@ -160,10 +248,6 @@ internal class ThreadMessageMutationHost(
         scope.launch {
             val result = api.edit(ServerId(serverId), session.messageId, text, expected, requestId)
             val stillOpen = _editSession.value?.messageId == session.messageId
-            // The box stays typeable while the save is in flight (web #17893, Cody): an edit that
-            // ends here hands over / offers to copy what the box holds NOW if the user kept typing,
-            // falling back to the submitted text when unchanged or cleared. A saved edit is still
-            // the submitted text.
             val boxNow = if (stillOpen) composer.currentText() else ""
             val latest =
                 if (stillOpen && boxNow != boxAtSubmit) {
@@ -178,7 +262,7 @@ internal class ThreadMessageMutationHost(
                         _editSession.value = null
                         composer.replaceText(outcome.draftBeforeEdit, focus = false)
                     }
-                    outcome.receiptAgents?.let { toast(ThreadMessageMutationToast.EditReceipt(it)) }
+                    // No agent read-count receipt toast after editing (`slock#18119`).
                 }
                 is ThreadMessageEditOutcome.KeepEditing -> {
                     if (stillOpen) _editSession.value = outcome.session
@@ -197,7 +281,6 @@ internal class ThreadMessageMutationHost(
                         _editSession.value = null
                         composer.replaceText(outcome.draftBeforeEdit, focus = false)
                     }
-                    // Like web #17893: the copy action only when the text was changed.
                     if (outcome.editedText == saving.originalBody) {
                         toast(ThreadMessageMutationToast.Edit(ThreadMessageEditToast.ReadOnly))
                     } else {
@@ -257,52 +340,341 @@ internal class ThreadMessageMutationHost(
         _composerNotice.value = handOff.notice
     }
 
-    // ---- Delete ----------------------------------------------------------------------------
+    // ---- Delete (2-option modal + 2-minute live rule + 5s pre-submit Undo + background flush) ----
 
-    /** Delete in a message's menu (design c): opens the confirm with the choices it has now. */
+    /** Delete in a message's menu (design c, `slock#18121`): opens the confirm with the choices it has now. */
     fun requestDelete(message: RaftThreadMessageItem, canPost: Boolean) {
-        val choices = threadMessageDeleteChoices(abilityFor(message, canPost))
+        val now = nowMillis()
+        val ability = threadMessageMutationAbility(message, now, canPost, hideForMeAvailable)
+        val choices = threadMessageDeleteChoices(ability)
         if (choices.isEmpty()) {
             val until = message.mutableUntilEpochMillis()
-            if (message.isViewerOwnHumanMessage() && until != null && nowMillis() >= until) {
+            if (message.isViewerOwnHumanMessage() && until != null && now >= until) {
                 toast(ThreadMessageMutationToast.DeleteExpired(message.mutationWindowMinutes()))
             }
             return
         }
+        val until = message.mutableUntilEpochMillis()
+        val closed = until != null && now >= until
         _deleteRequest.value =
             ThreadMessageDeleteRequest(
                 messageId = message.id,
                 authorName = message.authorName,
                 choices = choices,
+                selected = if (ThreadMessageDeleteChoice.ForEveryone in choices && !closed) {
+                    ThreadMessageDeleteChoice.ForEveryone
+                } else {
+                    ThreadMessageDeleteChoice.ForMe
+                },
+                mutableUntilMillis = until,
+                windowClosed = closed,
                 windowMinutes = message.mutationWindowMinutes(),
             )
     }
 
     fun selectDeleteChoice(choice: ThreadMessageDeleteChoice) {
-        _deleteRequest.value = _deleteRequest.value?.takeIf { !it.working && choice in it.choices }?.copy(selected = choice)
-            ?: _deleteRequest.value
+        _deleteRequest.update { current ->
+            if (current == null) return@update null
+            if (choice !in current.choices) return@update current
+            if (choice == ThreadMessageDeleteChoice.ForEveryone && current.windowClosed) return@update current
+            current.copy(selected = choice)
+        }
+    }
+
+    /** Called when the 2-minute author window expires while the delete modal is open (`slock#18121`). */
+    fun onDeleteWindowClosed(messageId: String) {
+        _deleteRequest.update { current ->
+            if (current == null || current.messageId != messageId || current.windowClosed) return@update current
+            current.copy(
+                windowClosed = true,
+                selected = ThreadMessageDeleteChoice.ForMe,
+            )
+        }
     }
 
     fun dismissDelete() {
-        if (_deleteRequest.value?.working == true) return
         _deleteRequest.value = null
     }
 
+    /**
+     * Confirms the open delete dialog: closes it immediately, applies the local optimistic state,
+     * and either joins the coalesced 5-second pre-submit Undo toast or (for a Delete for everyone
+     * near the end of its 2-minute window) sends immediately (`slock#18121` `7f07e499`).
+     */
     fun confirmDelete() {
-        val request = _deleteRequest.value?.takeIf { !it.working } ?: return
-        _deleteRequest.value = request.copy(working = true)
-        scope.launch {
-            when (request.selected) {
-                ThreadMessageDeleteChoice.ForEveryone -> finishDeleteForEveryone(request)
-                ThreadMessageDeleteChoice.ForMe -> finishHideForMe(request)
+        val request = _deleteRequest.value ?: return
+        _deleteRequest.value = null
+        val now = nowMillis()
+        val windowClosedNow = request.windowClosed || (request.mutableUntilMillis != null && now >= request.mutableUntilMillis)
+        val choice =
+            if (windowClosedNow || !request.offersForEveryoneOption) {
+                ThreadMessageDeleteChoice.ForMe
+            } else {
+                request.effectiveSelected
+            }
+        endEditOf(request.messageId)
+        val alreadyPending = synchronized(pendingLock) { request.messageId in pendingDeleteEntries }
+        if (alreadyPending) return
+        applyPendingLocalDelete(request.messageId, choice)
+        val capturedServerId = serverId
+        val capturedGeneration = sessionGeneration()
+        if (sendsMessageDeleteAtOnce(request.mutableUntilMillis, choice, now)) {
+            val hasWaitingUndo = synchronized(pendingLock) { pendingDeleteEntries.isNotEmpty() }
+            // Keep any active Undo toast undisturbed; the row's own deleted notice already confirms it.
+            if (!hasWaitingUndo) {
+                toast(ThreadMessageMutationToast.DeletedPlain)
+            }
+            flushScope.launch { sendConfirmedDelete(capturedServerId, capturedGeneration, request, choice) }
+            return
+        }
+        val entry =
+            PendingDeleteEntry(
+                serverId = capturedServerId,
+                sessionGeneration = capturedGeneration,
+                request = request,
+                choice = choice,
+            )
+        val deadlineDelayMs =
+            if (choice == ThreadMessageDeleteChoice.ForEveryone && request.mutableUntilMillis != null) {
+                (request.mutableUntilMillis - ThreadMessageDeleteSendMarginMillis - now).coerceAtLeast(0L)
+            } else {
+                null
+            }
+        synchronized(pendingLock) {
+            pendingDeleteEntries[request.messageId] = entry
+            if (deadlineDelayMs != null) {
+                entry.deadlineJob =
+                    flushScope.launch {
+                        delay(deadlineDelayMs)
+                        flushPendingDelete(request.messageId)
+                    }
+            }
+        }
+        refreshCoalescedUndoToastLocked(restartTimer = true)
+    }
+
+    /** Cancels every waiting delete before any network request is sent and restores all rows locally. */
+    fun undoAllPendingDeletes() {
+        val (drained, timerToCancel, dismissToInvoke) =
+            synchronized(pendingLock) {
+                val snapshot = pendingDeleteEntries.values.toList()
+                pendingDeleteEntries.clear()
+                val timer = undoTimerJob
+                undoTimerJob = null
+                val dismiss = undoToastDismiss
+                undoToastDismiss = null
+                Triple(snapshot, timer, dismiss)
+            }
+        timerToCancel?.cancel()
+        dismissToInvoke?.invoke()
+        for (entry in drained) {
+            entry.deadlineJob?.cancel()
+            clearPendingLocalDelete(entry.request.messageId, entry.choice)
+        }
+        if (drained.isNotEmpty()) {
+            // Newest-to-oldest order so callers focus the newest restored row still visible (`slock#18121` `169a1cfe`).
+            onRowsRestored?.invoke(drained.asReversed().map { it.request.messageId })
+        }
+        drainHeldToastsIfUndoClosed()
+    }
+
+    /** Cancels one waiting delete before any network request is sent and updates the coalesced toast. */
+    fun undoDelete(messageId: String) {
+        val entry = takePendingEntry(messageId) ?: return
+        entry.deadlineJob?.cancel()
+        clearPendingLocalDelete(messageId, entry.choice)
+        onRowsRestored?.invoke(listOf(messageId))
+        refreshCoalescedUndoToastLocked(restartTimer = false)
+    }
+
+    /**
+     * Flushes one pending delete immediately onto [flushScope] (e.g. when its 2-minute hard
+     * deadline is 3s away) and updates or dismisses the coalesced Undo toast for remaining items.
+     */
+    fun flushPendingDelete(messageId: String) {
+        val entry = takePendingEntry(messageId) ?: return
+        entry.deadlineJob?.cancel()
+        refreshCoalescedUndoToastLocked(restartTimer = false)
+        flushScope.launch { sendConfirmedDelete(entry.serverId, entry.sessionGeneration, entry.request, entry.choice) }
+    }
+
+    /**
+     * Flushes every pending Undo-window delete immediately onto [flushScope] (called when the app
+     * backgrounds, leaves the screen, or destroys the page scope so deletes are never dropped).
+     */
+    fun flushAllPendingDeletes(): List<Job> {
+        val (drained, timerToCancel, dismissToInvoke) =
+            synchronized(pendingLock) {
+                if (pendingDeleteEntries.isEmpty()) return emptyList()
+                val snapshot = pendingDeleteEntries.values.toList()
+                pendingDeleteEntries.clear()
+                val timer = undoTimerJob
+                undoTimerJob = null
+                val dismiss = undoToastDismiss
+                undoToastDismiss = null
+                Triple(snapshot, timer, dismiss)
+            }
+        timerToCancel?.cancel()
+        dismissToInvoke?.invoke()
+        drainHeldToastsIfUndoClosed()
+        return drained.map { entry ->
+            entry.deadlineJob?.cancel()
+            flushScope.launch { sendConfirmedDelete(entry.serverId, entry.sessionGeneration, entry.request, entry.choice) }
+        }
+    }
+
+    /**
+     * Sign-out / account-switch hook (`slock#18121` `169a1cfe`): flushes pending deletes first
+     * while the session token is still valid, then forgets all local delete overlays and queued
+     * toasts so the next account on this device never sees messages hidden by the previous account.
+     */
+    suspend fun endForSignOutAndJoin() {
+        val jobs = flushAllPendingDeletes()
+        forgetLocalDeleteState()
+        for (job in jobs) {
+            runCatching { job.join() }
+        }
+    }
+
+    /** Clears all local delete state, queued failure toasts, and any open delete dialog. */
+    fun forgetLocalDeleteState() {
+        synchronized(pendingLock) {
+            heldToasts.clear()
+        }
+        _deleteRequest.value = null
+        _pendingLocalDeletes.value = ThreadPendingLocalDeletes()
+    }
+
+    private fun refreshCoalescedUndoToastLocked(restartTimer: Boolean) {
+        val (count, singleChoice, oldTimer, oldDismiss) =
+            synchronized(pendingLock) {
+                val items = pendingDeleteEntries.values.toList()
+                val timer = if (restartTimer || items.isEmpty()) undoTimerJob.also { undoTimerJob = null } else null
+                val dismiss = undoToastDismiss.also { undoToastDismiss = null }
+                Quad(items.size, items.singleOrNull()?.choice, timer, dismiss)
+            }
+        oldTimer?.cancel()
+        oldDismiss?.invoke()
+        if (count == 0) {
+            drainHeldToastsIfUndoClosed()
+            return
+        }
+        val newDismiss =
+            showUndoToast(
+                ThreadMessageMutationToast.DeleteUndo(
+                    count = count,
+                    singleChoice = singleChoice,
+                    durationMillis = ThreadMessageDeleteUndoMillis,
+                    onUndo = ::undoAllPendingDeletes,
+                )
+            )
+        val shouldDismissImmediately =
+            synchronized(pendingLock) {
+                if (pendingDeleteEntries.isEmpty()) {
+                    true
+                } else {
+                    undoToastDismiss = newDismiss
+                    if (restartTimer) {
+                        undoTimerJob =
+                            flushScope.launch {
+                                delay(ThreadMessageDeleteUndoMillis)
+                                flushAllPendingDeletes()
+                            }
+                    }
+                    false
+                }
+            }
+        if (shouldDismissImmediately) {
+            newDismiss?.invoke()
+            drainHeldToastsIfUndoClosed()
+        }
+    }
+
+    private fun showOrHoldDeleteFailureToast(
+        targetServerId: String,
+        sentSessionGeneration: Long,
+        failureToast: ThreadMessageMutationToast,
+    ) {
+        val hold =
+            synchronized(pendingLock) {
+                if (pendingDeleteEntries.isNotEmpty()) {
+                    heldToasts += HeldDeleteToast(targetServerId, sentSessionGeneration, failureToast)
+                    true
+                } else {
+                    false
+                }
+            }
+        if (!hold && sessionGeneration() == sentSessionGeneration && isActiveServer() && targetServerId == serverId) {
+            toast(failureToast)
+        }
+    }
+
+    private fun drainHeldToastsIfUndoClosed() {
+        val toShow =
+            synchronized(pendingLock) {
+                if (pendingDeleteEntries.isNotEmpty() || heldToasts.isEmpty()) return
+                val snapshot = heldToasts.toList()
+                heldToasts.clear()
+                snapshot
+            }
+        val currentGeneration = sessionGeneration()
+        for (held in toShow) {
+            // Drop any held refusal/failure toast if the user switched servers or signed out meanwhile (`169a1cfe`).
+            if (held.sessionGeneration == currentGeneration && isActiveServer() && held.serverId == serverId) {
+                toast(held.toast)
             }
         }
     }
 
-    private suspend fun finishDeleteForEveryone(request: ThreadMessageDeleteRequest) {
-        when (val result = api.deleteForEveryone(ServerId(serverId), request.messageId)) {
+    private data class Quad<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
+
+    private fun takePendingEntry(messageId: String): PendingDeleteEntry? =
+        synchronized(pendingLock) { pendingDeleteEntries.remove(messageId) }
+
+    private fun applyPendingLocalDelete(messageId: String, choice: ThreadMessageDeleteChoice) {
+        _pendingLocalDeletes.update { current ->
+            when (choice) {
+                ThreadMessageDeleteChoice.ForEveryone ->
+                    current.copy(forEveryone = current.forEveryone + (messageId to nowIso()))
+                ThreadMessageDeleteChoice.ForMe ->
+                    current.copy(hiddenForMe = current.hiddenForMe + messageId)
+            }
+        }
+    }
+
+    private fun clearPendingLocalDelete(messageId: String, choice: ThreadMessageDeleteChoice) {
+        _pendingLocalDeletes.update { current ->
+            when (choice) {
+                ThreadMessageDeleteChoice.ForEveryone ->
+                    if (messageId in current.forEveryone) current.copy(forEveryone = current.forEveryone - messageId) else current
+                ThreadMessageDeleteChoice.ForMe ->
+                    if (messageId in current.hiddenForMe) current.copy(hiddenForMe = current.hiddenForMe - messageId) else current
+            }
+        }
+    }
+
+    private suspend fun sendConfirmedDelete(
+        targetServerId: String,
+        sentSessionGeneration: Long,
+        request: ThreadMessageDeleteRequest,
+        choice: ThreadMessageDeleteChoice,
+    ) {
+        when (choice) {
+            ThreadMessageDeleteChoice.ForEveryone -> finishDeleteForEveryone(targetServerId, sentSessionGeneration, request)
+            ThreadMessageDeleteChoice.ForMe -> finishHideForMe(targetServerId, sentSessionGeneration, request)
+        }
+    }
+
+    private suspend fun finishDeleteForEveryone(
+        targetServerId: String,
+        sentSessionGeneration: Long,
+        request: ThreadMessageDeleteRequest,
+    ) {
+        when (val result = api.deleteForEveryone(ServerId(targetServerId), request.messageId)) {
             is MessageDeleteResult.Deleted -> {
-                _deleteRequest.value = null
+                if (sessionGeneration() != sentSessionGeneration) return
+                clearPendingLocalDelete(request.messageId, ThreadMessageDeleteChoice.ForEveryone)
+                if (!isActiveServer()) return
                 applyLocal(
                     ThreadLocalMessageMutation.Deleted(
                         messageId = request.messageId,
@@ -310,40 +682,57 @@ internal class ThreadMessageMutationHost(
                         deletedBy = result.deletedBy ?: ThreadMessageDeletedByAuthor,
                     )
                 )
-                endEditOf(request.messageId)
-                threadMessageMutationReceiptAgents(result.readByAgents)?.let { toast(ThreadMessageMutationToast.DeleteReceipt(it)) }
+                // No agent read-count receipt toast after deleting (`slock#18119`).
             }
-            is MessageDeleteResult.Refused ->
+            is MessageDeleteResult.Refused -> {
+                if (sessionGeneration() != sentSessionGeneration) return
+                clearPendingLocalDelete(request.messageId, ThreadMessageDeleteChoice.ForEveryone)
+                if (!isActiveServer()) return
+                onRowsRestored?.invoke(listOf(request.messageId))
                 when (val refusal = result.refusal) {
-                    MessageMutationRefusal.WindowExpired -> {
-                        _deleteRequest.value = null
-                        toast(ThreadMessageMutationToast.DeleteExpired(request.windowMinutes))
-                    }
-                    // Already gone: `message:updated` brings the placeholder; nothing to say.
-                    MessageMutationRefusal.AlreadyDeleted, MessageMutationRefusal.NotFound -> {
-                        _deleteRequest.value = null
-                        endEditOf(request.messageId)
-                    }
-                    else -> {
-                        // The dialog stays open to try again.
-                        _deleteRequest.value = request.copy(working = false)
-                        toast(ThreadMessageMutationToast.DeleteFailed((refusal as? MessageMutationRefusal.Failed)?.error))
-                    }
+                    MessageMutationRefusal.WindowExpired ->
+                        showOrHoldDeleteFailureToast(targetServerId, sentSessionGeneration, ThreadMessageMutationToast.DeleteExpired(request.windowMinutes))
+                    // Already gone on the server: `message:updated` brings the placeholder; nothing to say.
+                    MessageMutationRefusal.AlreadyDeleted, MessageMutationRefusal.NotFound -> Unit
+                    else ->
+                        showOrHoldDeleteFailureToast(
+                            targetServerId,
+                            sentSessionGeneration,
+                            ThreadMessageMutationToast.DeleteFailed((refusal as? MessageMutationRefusal.Failed)?.error),
+                        )
                 }
+            }
         }
     }
 
-    private suspend fun finishHideForMe(request: ThreadMessageDeleteRequest) {
-        when (val result = api.hideForMe(ServerId(serverId), request.messageId)) {
-            MessageHideResult.Done -> {
-                _deleteRequest.value = null
-                applyLocal(ThreadLocalMessageMutation.Hidden(request.messageId))
-                endEditOf(request.messageId)
-                toast(ThreadMessageMutationToast.Hidden)
+    private suspend fun finishHideForMe(
+        targetServerId: String,
+        sentSessionGeneration: Long,
+        request: ThreadMessageDeleteRequest,
+    ) {
+        when (val result = api.hideForMe(ServerId(targetServerId), request.messageId)) {
+            is MessageHideResult.Done -> {
+                if (sessionGeneration() != sentSessionGeneration) return
+                clearPendingLocalDelete(request.messageId, ThreadMessageDeleteChoice.ForMe)
+                if (!isActiveServer()) return
+                applyLocal(
+                    ThreadLocalMessageMutation.Hidden(
+                        messageId = result.messageId,
+                        keepPlaceholder = result.hiddenForMe,
+                    )
+                )
+                onMessageHiddenConfirmed?.invoke(result.messageId, result.channelId, result.hiddenForMe)
             }
             is MessageHideResult.Refused -> {
-                _deleteRequest.value = request.copy(working = false)
-                toast(ThreadMessageMutationToast.DeleteFailed((result.refusal as? MessageMutationRefusal.Failed)?.error))
+                if (sessionGeneration() != sentSessionGeneration) return
+                clearPendingLocalDelete(request.messageId, ThreadMessageDeleteChoice.ForMe)
+                if (!isActiveServer()) return
+                onRowsRestored?.invoke(listOf(request.messageId))
+                showOrHoldDeleteFailureToast(
+                    targetServerId,
+                    sentSessionGeneration,
+                    ThreadMessageMutationToast.DeleteForMeFailed((result.refusal as? MessageMutationRefusal.Failed)?.error),
+                )
             }
         }
     }
@@ -355,3 +744,12 @@ internal class ThreadMessageMutationHost(
         composer.replaceText(session.draftBeforeEdit, focus = false)
     }
 }
+
+/**
+ * Picks the newest restored row that is currently visible on screen (`slock#18121` `169a1cfe`):
+ * scans [restoredMessageIdsNewestFirst] from newest to oldest rather than stopping at only the first.
+ */
+internal fun firstVisibleRestoredMessageId(
+    restoredMessageIdsNewestFirst: List<String>,
+    visibleMessageIds: Set<String>,
+): String? = restoredMessageIdsNewestFirst.firstOrNull { it in visibleMessageIds }

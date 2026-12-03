@@ -763,8 +763,89 @@ internal fun RaftThreadMessageItem.mergeRealtimeUpdate(
         // (`ifBlank`/`ifEmpty` keep the loaded body, attachments, reactions) must not keep
         // what the owner took back: the server's row replaces the body, its attachments
         // are revoked and its reactions deleted.
-        if (update.isRetracted) merged.copy(body = update.body).withoutRetractedContent() else merged.withoutRetractedContent()
+        when {
+            update.hiddenForMe || hiddenForMe -> merged.asHiddenForMePlaceholder()
+            update.isRetracted -> merged.copy(body = update.body).withoutRetractedContent()
+            else -> merged.withoutRetractedContent()
+        }
     }.withMessageMutationFieldsMerged(held = this, update = update)
+}
+
+/** Whether [body] contains a same-conversation inline quote referencing [targetMessageId]. */
+internal fun messageBodyQuotesMessage(body: String, targetMessageId: String): Boolean {
+    if (targetMessageId.isBlank() || !build.raft.app.data.hasSameConversationQuoteRef(body)) return false
+    val fullLower = targetMessageId.lowercase()
+    val shortLower = fullLower.take(8)
+    return build.raft.app.data.parseMessageQuoteSegments(body).any { segment ->
+        segment is build.raft.app.data.MessageQuoteSegment.QuoteBlock &&
+            (segment.refId == fullLower || segment.refId == shortLower)
+    }
+}
+
+internal fun RaftThreadMessageItem.quotesMessage(targetMessageId: String): Boolean {
+    if (targetMessageId.isBlank() || id == targetMessageId) return false
+    val quotes = resolvedQuotes
+    if (quotes != null && (quotes.containsKey(targetMessageId) || quotes.values.any { it.messageId == targetMessageId })) {
+        return true
+    }
+    val statuses = quoteStatuses
+    if (statuses != null && statuses.values.any { it.msgId == targetMessageId }) {
+        return true
+    }
+    return messageBodyQuotesMessage(body, targetMessageId)
+}
+
+/**
+ * Applies a personal hide (`message:hidden`, sync `message` delete, or confirmed local hide) to
+ * this payload: removes plain messages, converts thread roots with replies (or an open reply
+ * thread's origin) into their single-line `hiddenForMe` placeholder, and clears cached
+ * `resolvedQuotes` / `quoteStatuses` on messages quoting [messageId] so they re-read their quote status.
+ */
+internal fun RaftThreadScreenPayload.withMessageHidden(
+    messageId: String,
+    hiddenForMe: Boolean,
+): RaftThreadScreenPayload {
+    val id = messageId.trim()
+    if (id.isBlank()) return this
+    var changed = false
+    val nextMessages =
+        buildList(messages.size) {
+            for (message in messages) {
+                if (message.id == id) {
+                    changed = true
+                    if (message.keepsHiddenForMePlaceholder(hiddenForMe)) {
+                        add(message.asHiddenForMePlaceholder())
+                    }
+                } else if ((message.resolvedQuotes != null || message.quoteStatuses != null) && message.quotesMessage(id)) {
+                    changed = true
+                    add(message.copy(resolvedQuotes = null, quoteStatuses = null))
+                } else {
+                    add(message)
+                }
+            }
+        }
+    val nextOrigin =
+        originMessage?.let { origin ->
+            when {
+                origin.id == id -> {
+                    changed = true
+                    origin.asHiddenForMePlaceholder()
+                }
+                (origin.resolvedQuotes != null || origin.quoteStatuses != null) && origin.quotesMessage(id) -> {
+                    changed = true
+                    origin.copy(resolvedQuotes = null, quoteStatuses = null)
+                }
+                else -> origin
+            }
+        }
+    if (!changed) return this
+    val nextStatus =
+        if (nextMessages.isEmpty() && nextOrigin == null && status == "content") "empty" else status
+    return copy(
+        status = nextStatus,
+        messages = nextMessages,
+        originMessage = nextOrigin,
+    )
 }
 
 private fun String.resolvedRealtimeThreadAuthorIdOrNull(): String? =

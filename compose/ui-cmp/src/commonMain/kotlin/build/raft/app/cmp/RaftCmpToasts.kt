@@ -62,11 +62,35 @@ object RaftCmpToasts {
         actionLabel: String? = null,
         onAction: (() -> Unit)? = null,
         footnote: String? = null,
-    ): Boolean {
-        if (message.isBlank()) return true
-        val window = target(origin, foregroundOnly) ?: return false
-        window.state.show(message, description, intent, actionLabel, onAction, durationMillis, footnote = footnote)
-        return true
+    ): Boolean =
+        postWithDismiss(
+            message = message,
+            origin = origin,
+            foregroundOnly = foregroundOnly,
+            durationMillis = durationMillis,
+            description = description,
+            intent = intent,
+            actionLabel = actionLabel,
+            onAction = onAction,
+            footnote = footnote,
+        ) != null
+
+    /** Like [post], returning a callback that dismisses the shown toast (or null if no window could show it). */
+    fun postWithDismiss(
+        message: String,
+        origin: HostCapabilities? = null,
+        foregroundOnly: Boolean = true,
+        durationMillis: Long? = null,
+        description: String? = null,
+        intent: RaftToastIntent? = null,
+        actionLabel: String? = null,
+        onAction: (() -> Unit)? = null,
+        footnote: String? = null,
+    ): (() -> Unit)? {
+        if (message.isBlank()) return {}
+        val window = target(origin, foregroundOnly) ?: return null
+        val id = window.state.show(message, description, intent, actionLabel, onAction, durationMillis, footnote = footnote)
+        return { window.state.dismiss(id) }
     }
 
     /** The window a toast from [origin] goes to; see [post]. */

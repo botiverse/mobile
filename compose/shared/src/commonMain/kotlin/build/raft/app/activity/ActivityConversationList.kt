@@ -513,6 +513,10 @@ internal data class ActivityConversationRowModel(
     val taskWaiting: TaskWaitingOnYou? = null,
     /** Agent Lounge v0: the row is a Lounge (or a thread in one); named and drawn as the Lounge. */
     val lounge: ActivityConversationLounge? = null,
+    /** Delete for me (slock #18123): the thread's root was hidden by this viewer (empty parent preview). */
+    val parentHiddenForMe: Boolean = false,
+    /** Delete for me (slock #18123): the row's latest message was hidden with no visible preceding preview. */
+    val latestHiddenForMe: Boolean = false,
 ) {
     /** The thread badge sits in the leading corner (on the channel tile or the DM peer's face). */
     val leadingThreadBadge: Boolean
@@ -627,9 +631,11 @@ internal fun InboxItem.activityConversationRowModel(
             formatTaskConversationRef(number, placeName, parentChannelKind)
         }
     val taskTitle = taskConversation?.taskTitle?.trim()?.takeIf { taskConversationRow && it.isNotBlank() }
+    val parentHidden = kind == InboxItemKind.Thread && !taskConversationRow && hiddenForMe && parentMessagePreview.isNullOrBlank()
     val title =
         when {
             taskTitle != null -> RaftMarkdownPreview(taskTitle)
+            parentHidden -> null
             kind == InboxItemKind.Thread -> parentMessagePreview?.let(::markdownToPreview)?.takeIf { it.text.isNotBlank() }
             kind == InboxItemKind.DirectMessage ->
                 RaftMarkdownPreview(
@@ -638,11 +644,28 @@ internal fun InboxItem.activityConversationRowModel(
                 )
             else -> RaftMarkdownPreview(channelName.ifBlank { channelId.value }.stripActivityTitlePrefix())
         }
-    val systemSender = hasActivitySystemSender()
-    val senderName = senderDisplayName(senderProfiles)?.takeIf { it.isNotBlank() }
+    val preview =
+        if (kind == InboxItemKind.Thread) {
+            latestActivityPreview ?: lastMessagePreview
+        } else {
+            lastMessagePreview ?: latestActivityPreview
+        }
+    // Delete for me (slock #18123 / #18121): an Activity row with `latestHiddenForMe: true` and
+    // empty preview text (or a followed thread whose latest reply was cleared by the server) shows
+    // the localized "deleted for you" placeholder with no sender name or avatar. Once a newer
+    // message arrives with non-blank preview text, normal rendering resumes.
+    val latestHidden =
+        preview.isNullOrBlank() && (
+            latestHiddenForMe ||
+                (kind == InboxItemKind.Thread && !taskConversationRow && latestActivityMessageId != null && latestActivitySenderId == "")
+            )
+    val systemSender = !latestHidden && hasActivitySystemSender()
+    val senderName = if (latestHidden) null else senderDisplayName(senderProfiles)?.takeIf { it.isNotBlank() }
     // The same precedence as senderDisplayName, so the id belongs to the name shown.
     val senderId =
-        if (kind == InboxItemKind.Thread) {
+        if (latestHidden) {
+            null
+        } else if (kind == InboxItemKind.Thread) {
             latestActivitySenderId ?: lastMessageSenderId
         } else {
             lastMessageSenderId ?: latestActivitySenderId
@@ -650,6 +673,7 @@ internal fun InboxItem.activityConversationRowModel(
     val self = context.currentMemberId != null && senderId == context.currentMemberId
     val sender =
         when {
+            latestHidden -> null
             systemSender -> ActivityConversationSender.System
             // web: a DM whose last message came from the peer shows the preview alone. A DM thread keeps
             // "Peer: …": either side may have replied last (Jasper).
@@ -674,12 +698,6 @@ internal fun InboxItem.activityConversationRowModel(
                     ActivityConversationSender.Named(name = senderName.orEmpty(), avatar = avatar)
                 }
             }
-        }
-    val preview =
-        if (kind == InboxItemKind.Thread) {
-            latestActivityPreview ?: lastMessagePreview
-        } else {
-            lastMessagePreview ?: latestActivityPreview
         }
     val muted = activityConversationMuted(context, dmPeer)
     val unread = unreadCount.coerceAtLeast(0)
@@ -729,6 +747,8 @@ internal fun InboxItem.activityConversationRowModel(
             } else {
                 context.loungesByChannelId[(if (kind == InboxItemKind.Thread) parentChannelId ?: channelId else channelId).value]
             },
+        parentHiddenForMe = parentHidden,
+        latestHiddenForMe = latestHidden,
     )
 }
 
@@ -1289,14 +1309,16 @@ internal fun ActivityConversationListRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
+                            val hiddenForMeTitle = if (model.parentHiddenForMe) stringResource(Res.string.message_hidden_placeholder) else null
                             RaftText(
                                 text =
                                     loungeTitle?.takeIf { item.kind != InboxItemKind.Thread }?.let(::AnnotatedString)
+                                        ?: hiddenForMeTitle?.let(::AnnotatedString)
                                         ?: model.title?.toAnnotatedString()
                                         ?: AnnotatedString(fallback),
                                 modifier = Modifier.weight(1f, fill = false),
-                                style = typography.subhead.copy(fontWeight = if (model.strong) FontWeight.Bold else FontWeight.SemiBold),
-                                color = titleColor,
+                                style = typography.subhead.copy(fontWeight = if (model.strong && hiddenForMeTitle == null) FontWeight.Bold else FontWeight.SemiBold),
+                                color = if (hiddenForMeTitle != null) colors.foregroundHint else titleColor,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -1369,7 +1391,12 @@ internal fun ActivityConversationListRow(
                         }
                     val senderStyle = SpanStyle(fontWeight = FontWeight.SemiBold, color = colors.foreground)
                     val channelStyle = if (layout.twoLinePreview) SpanStyle(color = colors.foregroundHint) else null
-                    val previewText = model.preview?.toAnnotatedString() ?: AnnotatedString(fallback)
+                    val hiddenForMePreview =
+                        if (model.latestHiddenForMe) stringResource(Res.string.message_hidden_placeholder) else null
+                    val previewText =
+                        hiddenForMePreview?.let(::AnnotatedString)
+                            ?: model.preview?.toAnnotatedString()
+                            ?: AnnotatedString(fallback)
                     val bodyText =
                         model.objectLine?.let { line -> activityObjectBodyText(line, senderStyle) }
                             ?: activityConversationBodyText(
@@ -1401,12 +1428,16 @@ internal fun ActivityConversationListRow(
                         text = bodyText,
                         accessibilityText =
                             if (threadChannelText != null && visibleThreadChannelText == null) {
-                                activityConversationAccessibilityBody(threadChannelText, senderText, model.preview?.text ?: fallback)
+                                activityConversationAccessibilityBody(
+                                    threadChannelText,
+                                    senderText,
+                                    hiddenForMePreview ?: model.preview?.text ?: fallback,
+                                )
                             } else {
                                 null
                             },
                         style = typography.callout,
-                        color = bodyColor,
+                        color = if (hiddenForMePreview != null) colors.foregroundHint else bodyColor,
                         inlineContent = inlineContent,
                         lineHeight = bodyLine,
                         maxLines = layout.previewLines,

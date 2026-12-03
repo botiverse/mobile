@@ -87,10 +87,16 @@ class SyncChangesStoreRouterTest {
         }
 
         val messages = mutableListOf<Message>()
+        val deletedMessageIds = mutableListOf<Set<String>>()
 
         override suspend fun applyMessageRows(serverId: String, messages: List<Message>) {
             calls += "message_rows"
             this.messages += messages
+        }
+
+        override suspend fun applyMessageDeletes(serverId: String, messageIds: Set<String>) {
+            calls += "message_deletes"
+            this.deletedMessageIds += messageIds
         }
 
         val taskMutations = mutableListOf<SharedSyncedTaskMutation>()
@@ -474,5 +480,26 @@ class SyncChangesStoreRouterTest {
         assertEquals(listOf("machines_reload", "channel_members"), targets.calls)
         assertEquals(listOf<Set<String>?>(setOf("ch-9")), targets.channelMemberRefreshes)
         assertTrue(ledger.takeRetakes(syncTestScope.serverId).isEmpty)
+    }
+
+    @Test
+    fun messageDeleteAndHiddenPlaceholderUpsertRouteToTargets() = runTest {
+        apply(
+            syncDelete(1, "message", "m-hidden-plain"),
+            syncUpsert(
+                2,
+                "message",
+                "m-hidden-root",
+                """{"id":"m-hidden-root","seq":22,"channelId":"ch-1","content":"","createdAt":"2026-12-02T08:00:00.000Z","hiddenForMe":true,"replyCount":2}""",
+            ),
+        )
+
+        assertTrue("message_deletes" in targets.calls)
+        assertEquals(listOf(setOf("m-hidden-plain")), targets.deletedMessageIds)
+        assertTrue("message_rows" in targets.calls)
+        val placeholder = targets.messages.single()
+        assertEquals("m-hidden-root", placeholder.id.value)
+        assertTrue(placeholder.hiddenForMe)
+        assertEquals(2, placeholder.replyCount)
     }
 }

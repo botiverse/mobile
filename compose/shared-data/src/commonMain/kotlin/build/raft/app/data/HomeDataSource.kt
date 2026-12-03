@@ -339,6 +339,7 @@ class SharedHomeDataSource(
         is DirectMessageCreated,
         is MessageNew,
         is MessageUpdated,
+        is build.raft.app.model.MessageHidden,
         is SyncResumeResponse,
         is ThreadUpdated,
         is TaskCreated,

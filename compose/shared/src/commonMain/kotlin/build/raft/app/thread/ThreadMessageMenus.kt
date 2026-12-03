@@ -1136,7 +1136,7 @@ internal fun threadMessageHoverToolbarActions(
     onQuickReact: ((String) -> Unit)? = null,
     hasViewerReaction: ((String) -> Boolean)? = null,
 ): ThreadMessageHoverToolbarActions? {
-    if (message.isRetracted) return null
+    if (message.isRetracted || message.hiddenForMe) return null
     val actions =
         ThreadMessageHoverToolbarActions(
             reaction = capabilities.quickReactions,
