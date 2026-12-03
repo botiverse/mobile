@@ -2,6 +2,7 @@
 type: improved
 area: chat
 platforms: [android, ios, desktop]
+pull_request: 6381
 rollout: flag
 feature_flag: im_member_at_mentions_v0
 ---
