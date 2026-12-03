@@ -46,6 +46,7 @@ import build.raft.app.data.actionCardHttpStatusOrNull
 import build.raft.app.data.defaultNowMillis
 import build.raft.app.data.expiredAsOf
 import build.raft.app.data.isActionCardExpiredRefusal
+import build.raft.app.data.isConnectMcpAction
 import build.raft.app.data.markedExpired
 import build.raft.app.data.isFeedbackSubmitAction
 import build.raft.app.data.isInstallMarketplaceAppAction
