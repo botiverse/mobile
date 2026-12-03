@@ -8,10 +8,12 @@ import build.raft.app.model.MemberProfile
 import build.raft.app.model.Message
 import build.raft.app.model.MessageConversationContext
 import build.raft.app.model.MessageId
+import build.raft.app.model.MessageNew
 import build.raft.app.model.MessageType
 import build.raft.app.model.PerReceiverReadStateChanged
 import build.raft.app.model.PerReceiverReadStateScope
 import build.raft.app.model.RealtimeRefreshRequired
+import build.raft.app.model.RealtimeRefreshScope
 import build.raft.app.model.ServerId
 import build.raft.app.model.TaskDeleted
 import build.raft.app.model.TaskId
@@ -166,7 +168,7 @@ class SharedFollowedTaskUnreadStoreTest {
         assertEquals(listOf(listOf("unreadOnly" to "1")), recordedQueries)
         assertTrue(recordedQueries.single().none { it.first == "limit" || it.first == "offset" })
         assertEquals(listOf(mapOf(RaftFetchReasonHeader to "initial")), recordedHeaders)
-        assertEquals(listOf(ServerId("srv-1")), recordedServers)
+        assertEquals<List<ServerId?>>(listOf(ServerId("srv-1")), recordedServers)
     }
 
     @Test
@@ -310,7 +312,7 @@ class SharedFollowedTaskUnreadStoreTest {
         // Backgrounded app never fires background refreshes.
         foreground.value = false
         serverUnread = setOf("task-3")
-        store.applyRealtimeEvent("srv-1", RealtimeRefreshRequired("gap"), "user-me")
+        store.applyRealtimeEvent("srv-1", RealtimeRefreshRequired(RealtimeRefreshScope.Home, "gap"), "user-me")
         advanceUntilIdle()
         assertEquals(2, fetches)
         assertFalse(store.state.value.hasUnreadFor("srv-1"))

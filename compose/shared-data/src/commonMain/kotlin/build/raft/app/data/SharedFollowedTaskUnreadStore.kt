@@ -9,6 +9,7 @@ import build.raft.app.model.MessageType
 import build.raft.app.model.PerReceiverReadStateChanged
 import build.raft.app.model.RealtimeEvent
 import build.raft.app.model.RealtimeRefreshRequired
+import build.raft.app.model.RealtimeRefreshScope
 import build.raft.app.model.ServerId
 import build.raft.app.model.SyncResumeResponse
 import build.raft.app.model.TaskDeleted
@@ -237,9 +238,13 @@ import kotlinx.coroutines.launch
                     requestRealtimeRefresh(target)
                 }
             }
-            is SyncResumeResponse,
-            is RealtimeRefreshRequired -> {
+            is SyncResumeResponse -> {
                 refresh(target, reason = InboxFetchReason.Reconnect)
+            }
+            is RealtimeRefreshRequired -> {
+                if (event.scope == RealtimeRefreshScope.Home) {
+                    refresh(target, reason = InboxFetchReason.Reconnect)
+                }
             }
             else -> Unit
         }
