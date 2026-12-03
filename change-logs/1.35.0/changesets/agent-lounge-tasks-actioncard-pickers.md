@@ -3,7 +3,7 @@ type: improved
 area: tasks
 platforms: [android, ios, desktop]
 rollout: flag:agent_lounge_v0
-pull_request: 0
+pull_request: 6399
 ---
 
 ## zh-CN
