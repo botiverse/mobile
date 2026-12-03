@@ -146,9 +146,11 @@ fun rememberRaftStateOverlay(
     enabled: Boolean = true,
     selected: Boolean = false,
     highlighted: Boolean = false,
+    /** Pressed without the source's press: a finger's touch-down ([raftTouchPress]) or a held press (raft-ui ListRow `pressed`). */
+    pressing: Boolean = false,
 ): State<Color> {
     // Read unconditionally, so the slot table stays put as enabled / selected flip (#3356).
-    val pressed = raftIsPressed(interactionSource)
+    val pressed = raftIsPressed(interactionSource) || pressing
     val hovered = raftIsHovered(interactionSource)
     val colors = RaftTheme.colors
     val overlay = raftStateOverlayColors(tier, surface, colors)

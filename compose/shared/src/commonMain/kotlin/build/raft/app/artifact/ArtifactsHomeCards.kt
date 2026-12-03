@@ -342,7 +342,8 @@ internal fun ArtifactsHomeTile(
     // One source for the tile's press: raftClickable draws it behind the title and meta rows, and
     // the cover (opaque: a screenshot, an excerpt on its own fill) draws the same overlay on top.
     val pressSource = remember { MutableInteractionSource() }
-    val coverOverlay = rememberRaftStateOverlay(pressSource, RaftHoverTier.Medium)
+    // An interactive MessageEmbed's tier (slock #18020): hover `overlay-subtle`, press `overlay-medium`.
+    val coverOverlay = rememberRaftStateOverlay(pressSource, RaftHoverTier.Subtle)
     val hasTopRight = unfollowed || row.summary.settled != null
     val hasBottomLeft = row.news.mentioned || row.news.newerVersion
     val hasBottomRight = row.summary.commentCount > 0 || row.news.newComments > 0
@@ -381,7 +382,7 @@ internal fun ArtifactsHomeTile(
                 .clip(shape)
                 .background(if (current) colors.fillCellSelected else colors.layerCard, shape)
                 .testTag(ArtifactsHomeTags.Tile)
-                .raftClickable(onClick = onOpen, interactionSource = pressSource)
+                .raftClickable(onClick = onOpen, interactionSource = pressSource, tier = RaftHoverTier.Subtle)
                 .semantics {
                     contentDescription = label
                     role = Role.Button

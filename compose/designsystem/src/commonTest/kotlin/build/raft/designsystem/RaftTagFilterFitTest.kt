@@ -1,6 +1,7 @@
 package build.raft.designsystem
 
 import build.raft.designsystem.components.raftFitTagCount
+import build.raft.designsystem.components.raftTagFilterShrinkTags
 import build.raft.designsystem.theme.RaftStrings
 import build.raft.designsystem.theme.joinList
 import build.raft.designsystem.theme.raftFormatString
@@ -20,6 +21,17 @@ class RaftTagFilterFitTest {
         assertEquals(1, raftFitTagCount(tags = listOf(40, 40, 40), room = 200, fixed = 100, more = 24, gap = 4))
         // 100 + 2 x 44 + 28 = 216 <= 220.
         assertEquals(2, raftFitTagCount(tags = listOf(40, 40, 40), room = 220, fixed = 100, more = 24, gap = 4))
+    }
+
+    @Test
+    fun theTagGivesWayBeforeTheName() {
+        // raft-ui 0.111.2 (#1583): a tag shrinks to its floor (min-w-14) before the name is cut.
+        assertEquals(listOf(90), raftTagFilterShrinkTags(listOf(150), listOf(56), overflow = 60))
+        // Past the floor the tag stops; the rest (106) is the name's.
+        assertEquals(listOf(56), raftTagFilterShrinkTags(listOf(150), listOf(56), overflow = 200))
+        // By width, and a tag already at its floor keeps its size.
+        assertEquals(listOf(70, 50), raftTagFilterShrinkTags(listOf(100, 50), listOf(56, 50), overflow = 30))
+        assertEquals(listOf(100, 100), raftTagFilterShrinkTags(listOf(100, 100), listOf(56, 56), overflow = 0))
     }
 
     @Test
