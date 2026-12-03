@@ -1,9 +1,12 @@
 package build.raft.app.data
 
 import build.raft.app.markdown.markdownToPreviewText
+import build.raft.app.model.QuoteBlockStatus
+import build.raft.app.model.QuoteBlockStatusKind
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -235,5 +238,72 @@ class QuoteReplyParserTest {
         assertEquals("whole opening line", quoteChipExcerpt("whole\nopening\tline", isPartial = false))
         assertEquals("", quoteChipExcerpt("   \n\t ", isPartial = true))
         assertEquals("hello world", normalizeQuoteExcerptKey("  Hello\r\n   WORLD "))
+    }
+
+    @Test
+    fun quoteBlockStatusMatchesShortIdOrUuidAndMapsServerPlaceholders() {
+        val fullUuid = "5a1e0c3d-7b2f-4e8a-9c41-0d2b6f3e8a01"
+        val statuses =
+            mapOf(
+                "0" to QuoteBlockStatus(index = 0, msgId = "5a1e0c3d", status = QuoteBlockStatusKind.Deleted),
+                "1" to QuoteBlockStatus(index = 1, msgId = fullUuid, status = QuoteBlockStatusKind.Edited),
+            )
+        assertEquals(QuoteBlockStatusKind.Deleted, quoteBlockStatusFor(statuses, 0, fullUuid))
+        assertEquals(QuoteBlockStatusKind.Deleted, quoteBlockStatusFor(statuses, 0, "5a1e0c3d"))
+        assertEquals(QuoteBlockStatusKind.Edited, quoteBlockStatusFor(statuses, 1, "5a1e0c3d"))
+        // Mismatched msgId reads as unavailable so a stale status never leaks across blocks.
+        assertEquals(QuoteBlockStatusKind.Unavailable, quoteBlockStatusFor(statuses, 0, "6b2f1d4e"))
+        assertNull(quoteBlockStatusFor(statuses, 2, "6b2f1d4e", "real words"))
+        // Placeholder excerpts map to their status when no explicit status arrived.
+        assertEquals(QuoteBlockStatusKind.Deleted, quotePlaceholderStatus("(quoted message deleted)"))
+        assertEquals(QuoteBlockStatusKind.Edited, quotePlaceholderStatus("(quoted text was edited)"))
+        assertEquals(QuoteBlockStatusKind.Unavailable, quotePlaceholderStatus("(quoted message unavailable)"))
+        assertNull(quotePlaceholderStatus("(quoted message deleted) and more"))
+        assertEquals(
+            QuoteBlockStatusKind.Unavailable,
+            quoteBlockStatusFor(null, 0, "5a1e0c3d", "(quoted message unavailable)"),
+        )
+        // An explicit status wins over a broadcast placeholder excerpt.
+        assertEquals(
+            QuoteBlockStatusKind.Deleted,
+            quoteBlockStatusFor(statuses, 0, "5a1e0c3d", "(quoted message unavailable)"),
+        )
+    }
+
+    @Test
+    fun splitBareQuoteRefsExtractsBareRefsWhileKeepingFencesAndOtherQuotesUntouched() {
+        val fullUuid = "5a1e0c3d-7b2f-4e8a-9c41-0d2b6f3e8a01"
+        assertEquals(
+            listOf(
+                BareQuoteRefSegment.BareRef("5a1e0c3d"),
+                BareQuoteRefSegment.Text("reply"),
+            ),
+            splitBareQuoteRefs("> msg=5a1e0c3d\n\nreply"),
+        )
+        assertEquals(
+            listOf(
+                BareQuoteRefSegment.Text("before"),
+                BareQuoteRefSegment.BareRef(fullUuid),
+                BareQuoteRefSegment.Text("after"),
+            ),
+            splitBareQuoteRefs("before\n\n>\n> msg=${fullUuid.uppercase()}\n>\nafter"),
+        )
+        val fenced = "```\n> msg=5a1e0c3d\n```"
+        assertEquals(listOf(BareQuoteRefSegment.Text(fenced)), splitBareQuoteRefs(fenced))
+        val plainQuote = "> msg=5a1e0c3d is how a quote ends"
+        assertEquals(listOf(BareQuoteRefSegment.Text(plainQuote)), splitBareQuoteRefs(plainQuote))
+        val twoLines = "> msg=5a1e0c3d\n> msg=6b2f1d4e"
+        assertEquals(listOf(BareQuoteRefSegment.Text(twoLines)), splitBareQuoteRefs(twoLines))
+        // Shared parser leaves bare refs in Text and does not increment blockIndex.
+        val segments = parseMessageQuoteSegments("> msg=5a1e0c3d\n\n> words\n> msg=6b2f1d4e\n\nreply")
+        assertEquals(
+            listOf("text", "0", "text"),
+            segments.map { seg ->
+                when (seg) {
+                    is MessageQuoteSegment.QuoteBlock -> seg.blockIndex.toString()
+                    is MessageQuoteSegment.Text -> "text"
+                }
+            },
+        )
     }
 }

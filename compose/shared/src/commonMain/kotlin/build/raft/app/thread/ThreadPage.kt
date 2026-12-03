@@ -2206,7 +2206,8 @@ private fun SharedThreadRouteContentContent(
             SharedThreadViewModel(
                 dataSource = dataSource,
                 initialPayload = initialPayload,
-                diagnosticsLogger = { bridge.log(it) }
+                diagnosticsLogger = { bridge.log(it) },
+                resolvedQuotesStore = sharedStores.resolvedQuotesStore,
             )
         }
     // task #387: Start must not run inside SharedThreadViewModel.init — viewModelScope reads the

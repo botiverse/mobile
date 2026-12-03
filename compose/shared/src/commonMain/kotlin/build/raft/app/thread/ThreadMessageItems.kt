@@ -168,6 +168,11 @@ internal data class RaftThreadMessageItem(
      * for a copy that never carries them (realtime, the sync log): the row reads them on its own.
      */
     val resolvedQuotes: Map<String, build.raft.app.model.ResolvedInlineQuote>? = null,
+    /**
+     * Per-viewer status of quote blocks whose target was deleted, hidden, edited out, or cannot
+     * be viewed ([build.raft.app.model.Message.quoteStatuses], slock #18101 / #18122).
+     */
+    val quoteStatuses: Map<String, build.raft.app.model.QuoteBlockStatus>? = null,
     val deliveryState: String = ThreadMessageDeliverySent,
     val pendingSendContext: RaftThreadPendingSendContext? = null,
     val pendingSendErrorCode: String? = null,

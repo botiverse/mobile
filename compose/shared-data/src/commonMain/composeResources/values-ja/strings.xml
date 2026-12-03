@@ -1044,6 +1044,9 @@
     <string name="thread_quote_reply_below_aria">%1$s の引用の下に返信</string>
     <string name="thread_quote_reply_before_aria">%1$s の引用の前に返信</string>
     <string name="thread_quote_reply_original_unavailable">元のメッセージを表示できません</string>
+    <string name="thread_quote_reply_deleted">このメッセージは削除されました</string>
+    <string name="thread_quote_reply_cant_view">このメッセージは表示できません</string>
+    <string name="thread_quote_reply_passage_edited">引用された内容は編集されました</string>
     <string name="thread_member_role_member">メンバー</string>
     <string name="thread_member_role_system">システム</string>
     <string name="thread_settings_preferences">個人設定</string>

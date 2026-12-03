@@ -555,7 +555,8 @@ internal fun RaftThreadMessageItem.toMessage(
         randomId = randomId,
         mentions = mentions,
         externalMentionSpans = if (authorMemberKind == MemberKind.System) emptyList() else externalMentionSpans,
-        resolvedQuotes = resolvedQuotes
+        resolvedQuotes = resolvedQuotes,
+        quoteStatuses = quoteStatuses,
     )
 }
 
@@ -739,6 +740,7 @@ internal fun Message.toRaftThreadMessageItem(currentUserId: String?): RaftThread
         mentions = mentions,
         externalMentionSpans = externalMentionSpans,
         resolvedQuotes = resolvedQuotes,
+        quoteStatuses = quoteStatuses,
         pendingSendContext = pendingSendContext,
         pendingSendErrorCode = metadata[ThreadLocalSendErrorMetadataKey]?.takeIf { it.isNotBlank() },
         pendingSendErrorMessage = metadata[ThreadLocalSendErrorMessageMetadataKey]?.takeIf { it.isNotBlank() }

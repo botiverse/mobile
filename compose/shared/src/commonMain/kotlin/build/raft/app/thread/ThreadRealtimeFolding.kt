@@ -8,6 +8,7 @@ import build.raft.app.thread.SharedThreadStore.ReplyCountRealtimeGap
 import build.raft.app.threadPayloadOwnerScopeId
 import build.raft.app.data.MessageMutationSummary
 import build.raft.app.data.MviStaleToken
+import build.raft.app.data.SharedResolvedQuotesStore
 import build.raft.app.data.realtime.RealtimeVisibleStreamGapRequest
 import build.raft.app.data.realtime.isSyncHorizonReset
 import build.raft.app.get
@@ -73,6 +74,7 @@ internal class ThreadRealtimeFolding(
     ) -> Boolean,
     captureThreadRepliesPageIdentity: suspend (payload: RaftThreadScreenPayload) -> ThreadRepliesPageIdentity?,
     dispatch: (SharedThreadIntent) -> Unit,
+    private val resolvedQuotesStore: SharedResolvedQuotesStore? = null,
 ) {
     private val storeReducePayloadPatch = reducePayloadPatch
     private val storeRouteStillCurrent = routeStillCurrent
@@ -600,6 +602,14 @@ internal class ThreadRealtimeFolding(
             }
 
         if (decision.dropped) return
+        if (event is MessageUpdated) {
+            refreshQuotesOfChangedMessage(
+                serverId = currentSession?.currentServerId,
+                changedMessage = event.message,
+                payload = currentState().payload,
+                activeReplyParentMessageId = activeReplyParentMessageId,
+            )
+        }
         if (decision.reloadForChannelUpdate) {
             diagnosticsLogger?.invoke(
                 "thread_channel_updated_reload threadId=${acceptedPayload.sourceThreadId.orEmpty()} reason=id_only_frame"
@@ -649,6 +659,37 @@ internal class ThreadRealtimeFolding(
             )
             recoverRealtimeGapFromVisibleTail(replyCountGap)
         }
+    }
+
+    /**
+     * Web `refreshQuotesOfChangedMessage` (`messageUpdatedApply.ts`, slock #18122): when a message
+     * in this conversation (or a reply thread's origin) is edited or deleted live, ask the server
+     * again for the hydrated quotes of any loaded replies in this conversation quoting it.
+     */
+    private fun refreshQuotesOfChangedMessage(
+        serverId: String?,
+        changedMessage: Message,
+        payload: RaftThreadScreenPayload,
+        activeReplyParentMessageId: MessageId?,
+    ) {
+        val store = resolvedQuotesStore ?: return
+        val cleanServerId = serverId?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        if (changedMessage.deletedAt.isNullOrBlank() && changedMessage.editedAt.isNullOrBlank()) return
+        val changedId = changedMessage.id.value
+        val matchesOrigin =
+            payload.originMessage?.id == changedId ||
+                payload.parentMessageId?.takeIf { it.isNotBlank() } == changedId ||
+                payload.originParentMessageId?.takeIf { it.isNotBlank() } == changedId
+        val matchesConversation =
+            matchesOrigin ||
+                payload.messages.any { it.id == changedId } ||
+                changedMessage.matchesSharedThread(payload, activeReplyParentMessageId)
+        if (!matchesConversation) return
+        store.refreshQuotesOfChangedMessage(
+            serverId = cleanServerId,
+            changedMessageId = changedId,
+            loadedMessages = payload.messages.map { it.id to it.body },
+        )
     }
 
     private fun RaftThreadScreenPayload.realtimeReplyCountGap(

@@ -1044,6 +1044,9 @@
     <string name="thread_quote_reply_below_aria">%1$s님의 인용 아래에 답장</string>
     <string name="thread_quote_reply_before_aria">%1$s님의 인용 앞에 답장</string>
     <string name="thread_quote_reply_original_unavailable">원본 메시지를 볼 수 없어요</string>
+    <string name="thread_quote_reply_deleted">삭제된 메시지입니다</string>
+    <string name="thread_quote_reply_cant_view">이 메시지를 볼 수 없습니다</string>
+    <string name="thread_quote_reply_passage_edited">인용된 내용이 수정되었습니다</string>
     <string name="thread_member_role_member">멤버</string>
     <string name="thread_member_role_system">시스템</string>
     <string name="thread_settings_preferences">환경설정</string>

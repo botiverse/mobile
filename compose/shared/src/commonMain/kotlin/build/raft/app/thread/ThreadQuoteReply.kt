@@ -26,6 +26,7 @@ import build.raft.app.ThreadComposerQuoteFeedback
 import build.raft.app.ThreadComposerQuoteInsert
 import build.raft.app.ThreadComposerQuoteMetaCache
 import build.raft.app.base.BridgeModule
+import build.raft.app.data.BareQuoteRefSegment
 import build.raft.app.data.MAX_INLINE_QUOTES_PER_MESSAGE
 import build.raft.app.data.MessageQuoteSegment
 import build.raft.app.data.SharedResolvedQuotesStore
@@ -38,8 +39,12 @@ import build.raft.app.data.isAttachmentsOnlyPlaceholder
 import build.raft.app.data.isQuoteReplyMessageId
 import build.raft.app.data.messageCardRevisionOf
 import build.raft.app.data.parseMessageQuoteSegments
+import build.raft.app.data.quoteBlockStatusFor
 import build.raft.app.data.quoteChipExcerpt
 import build.raft.app.data.serializeInlineQuoteReply
+import build.raft.app.data.splitBareQuoteRefs
+import build.raft.app.model.QuoteBlockStatus
+import build.raft.app.model.QuoteBlockStatusKind
 import build.raft.app.model.ResolvedInlineQuote
 import build.raft.app.model.ServerId
 import build.raft.app.origin
@@ -226,21 +231,102 @@ internal fun rememberThreadQuoteReplyHost(
 
 /** One piece of a quote reply's body, in order. */
 internal sealed interface ThreadQuoteReplyBlock {
-    /** Markdown drawn as the message body is: text, and quotes that did not resolve as plain blockquotes. */
+    /** Markdown drawn as the message body is: text, and degraded quotes without a status as plain blockquotes. */
     data class Markdown(val markdown: String) : ThreadQuoteReplyBlock
 
-    /** A verified quote: rendered as a one-line quote chip. */
-    data class Card(val blockIndex: Int, val excerpt: String, val quote: ResolvedInlineQuote) : ThreadQuoteReplyBlock
+    /** A verified quote: rendered as a one-line quote chip; [passageEdited] replaces the excerpt with the edited note. */
+    data class Card(
+        val blockIndex: Int,
+        val excerpt: String,
+        val quote: ResolvedInlineQuote,
+        val passageEdited: Boolean = false,
+    ) : ThreadQuoteReplyBlock
+
+    /**
+     * A quote whose original message cannot be shown (`deleted`/`hidden`, `unavailable`, `edited`
+     * without resolved metadata, or a bare `> msg=<id>` blockquote): one muted non-clickable line,
+     * or an empty box while [waiting] on `/resolved-quotes`.
+     */
+    data class Status(
+        val key: String,
+        val testTag: String,
+        val status: QuoteBlockStatusKind,
+        val waiting: Boolean = false,
+    ) : ThreadQuoteReplyBlock
+}
+
+/** Parsed segments with bare `> msg=<id>` blockquotes split out of text runs (web `QuoteReplyBlocks.tsx`). */
+internal sealed interface ThreadQuoteRenderSegment {
+    data class Text(val text: String) : ThreadQuoteRenderSegment
+
+    data class QuoteBlock(val block: MessageQuoteSegment.QuoteBlock) : ThreadQuoteRenderSegment
+
+    data class BareRef(val refId: String) : ThreadQuoteRenderSegment
+}
+
+internal fun parseThreadQuoteRenderSegments(content: String): List<ThreadQuoteRenderSegment> {
+    if (!hasSameConversationQuoteRef(content)) {
+        return if (content.isNotEmpty()) listOf(ThreadQuoteRenderSegment.Text(content)) else emptyList()
+    }
+    return parseMessageQuoteSegments(content).flatMap { segment ->
+        when (segment) {
+            is MessageQuoteSegment.QuoteBlock -> listOf(ThreadQuoteRenderSegment.QuoteBlock(segment))
+            is MessageQuoteSegment.Text ->
+                splitBareQuoteRefs(segment.text).map { piece ->
+                    when (piece) {
+                        is BareQuoteRefSegment.Text -> ThreadQuoteRenderSegment.Text(piece.text)
+                        is BareQuoteRefSegment.BareRef -> ThreadQuoteRenderSegment.BareRef(piece.refId)
+                    }
+                }
+        }
+    }
 }
 
 /**
- * web QuoteReplyBlocks: the body's pieces. A quote block with a resolved quote (one of the first
- * [MAX_INLINE_QUOTES_PER_MESSAGE], as the server resolves no more) is a chip; every other one is a
- * plain blockquote of its excerpt, without the `msg=` line, joined with the text around it.
+ * web QuoteReplyBlocks (botiverse/slock #16210 / #18101 / #18122): the body's pieces.
+ * - Bare `> msg=<id>` blockquotes render as non-clickable unavailable status lines.
+ * - Quote blocks with `deleted` (`hidden`) or `unavailable` status (explicit or placeholder) render
+ *   as non-clickable muted status lines (or an empty loading box when [hydrationPending] for an
+ *   unresolved broadcast placeholder).
+ * - Verified quote blocks (within [MAX_INLINE_QUOTES_PER_MESSAGE]) render as quote chips, with
+ *   [ThreadQuoteReplyBlock.Card.passageEdited] set when the quoted passage was edited out.
+ * - Unresolved `edited` quote blocks render as a muted status line; other unverified blocks stay
+ *   plain blockquotes without `msg=<id>`.
  */
 internal fun threadQuoteReplyBlocks(
     segments: List<MessageQuoteSegment>,
     resolvedQuotes: Map<String, ResolvedInlineQuote>,
+    hasAttachments: Boolean = false,
+    quoteStatuses: Map<String, QuoteBlockStatus>? = null,
+    hydrationPending: Boolean = false,
+): List<ThreadQuoteReplyBlock> {
+    val expanded =
+        segments.flatMap { segment ->
+            when (segment) {
+                is MessageQuoteSegment.QuoteBlock -> listOf(ThreadQuoteRenderSegment.QuoteBlock(segment))
+                is MessageQuoteSegment.Text ->
+                    splitBareQuoteRefs(segment.text).map { piece ->
+                        when (piece) {
+                            is BareQuoteRefSegment.Text -> ThreadQuoteRenderSegment.Text(piece.text)
+                            is BareQuoteRefSegment.BareRef -> ThreadQuoteRenderSegment.BareRef(piece.refId)
+                        }
+                    }
+            }
+        }
+    return threadQuoteReplyBlocksFromRenderSegments(
+        segments = expanded,
+        resolvedQuotes = resolvedQuotes,
+        quoteStatuses = quoteStatuses,
+        hydrationPending = hydrationPending,
+        hasAttachments = hasAttachments,
+    )
+}
+
+internal fun threadQuoteReplyBlocksFromRenderSegments(
+    segments: List<ThreadQuoteRenderSegment>,
+    resolvedQuotes: Map<String, ResolvedInlineQuote>,
+    quoteStatuses: Map<String, QuoteBlockStatus>? = null,
+    hydrationPending: Boolean = false,
     hasAttachments: Boolean = false,
 ): List<ThreadQuoteReplyBlock> {
     val blocks = mutableListOf<ThreadQuoteReplyBlock>()
@@ -252,7 +338,7 @@ internal fun threadQuoteReplyBlocks(
     }
     segments.forEachIndexed { index, segment ->
         when (segment) {
-            is MessageQuoteSegment.Text -> {
+            is ThreadQuoteRenderSegment.Text -> {
                 // web QuoteReplyBlocks `hasAttachments` (botiverse/slock #17700): a quote sent with
                 // files and no words stores the quotes plus the attachments-only placeholder; that
                 // last text is not drawn.
@@ -260,15 +346,55 @@ internal fun threadQuoteReplyBlocks(
                     hasAttachments && index == segments.lastIndex && isAttachmentsOnlyPlaceholder(segment.text)
                 if (segment.text.isNotBlank() && !placeholderTail) markdown += segment.text
             }
-            is MessageQuoteSegment.QuoteBlock -> {
-                val quote =
-                    resolvedQuotes[segment.blockIndex.toString()]
-                        ?.takeIf { segment.blockIndex < MAX_INLINE_QUOTES_PER_MESSAGE }
-                if (quote == null) {
-                    markdown += formatPlainBlockquote(segment.excerpt)
-                } else {
+            is ThreadQuoteRenderSegment.BareRef -> {
+                flushMarkdown()
+                blocks +=
+                    ThreadQuoteReplyBlock.Status(
+                        key = "bare-$index",
+                        testTag = threadQuoteReplyBareStatusTestTag(index),
+                        status = QuoteBlockStatusKind.Unavailable,
+                        waiting = false,
+                    )
+            }
+            is ThreadQuoteRenderSegment.QuoteBlock -> {
+                val block = segment.block
+                val status = quoteBlockStatusFor(quoteStatuses, block.blockIndex, block.refId, block.excerpt)
+                if (status == QuoteBlockStatusKind.Deleted || status == QuoteBlockStatusKind.Unavailable) {
+                    val hasExplicitStatus = quoteStatuses?.containsKey(block.blockIndex.toString()) == true
+                    val waiting = status == QuoteBlockStatusKind.Unavailable && hydrationPending && !hasExplicitStatus
                     flushMarkdown()
-                    blocks += ThreadQuoteReplyBlock.Card(segment.blockIndex, segment.excerpt, quote)
+                    blocks +=
+                        ThreadQuoteReplyBlock.Status(
+                            key = "status-${block.blockIndex}",
+                            testTag = threadQuoteReplyStatusTestTag(block.blockIndex),
+                            status = status,
+                            waiting = waiting,
+                        )
+                } else {
+                    val quote =
+                        resolvedQuotes[block.blockIndex.toString()]
+                            ?.takeIf { block.blockIndex < MAX_INLINE_QUOTES_PER_MESSAGE }
+                    if (quote != null) {
+                        flushMarkdown()
+                        blocks +=
+                            ThreadQuoteReplyBlock.Card(
+                                blockIndex = block.blockIndex,
+                                excerpt = block.excerpt,
+                                quote = quote,
+                                passageEdited = status == QuoteBlockStatusKind.Edited,
+                            )
+                    } else if (status == QuoteBlockStatusKind.Edited) {
+                        flushMarkdown()
+                        blocks +=
+                            ThreadQuoteReplyBlock.Status(
+                                key = "status-${block.blockIndex}",
+                                testTag = threadQuoteReplyStatusTestTag(block.blockIndex),
+                                status = QuoteBlockStatusKind.Edited,
+                                waiting = false,
+                            )
+                    } else {
+                        markdown += formatPlainBlockquote(block.excerpt)
+                    }
                 }
             }
         }
@@ -283,10 +409,12 @@ private val ThreadQuoteReplyBlockGap = 6.dp
 internal fun threadQuoteReplyCardTestTag(blockIndex: Int): String = "thread_quote_reply_card_$blockIndex"
 
 /**
- * A message body with its quote replies (web QuoteReplyBlocks). [markdown] draws a piece of Markdown
- * as the message body does; when a body has no same-conversation quote block, it is drawn by
- * [markdown] whole with zero extra work. [resolvedQuotes]: the message's own
- * ([RaftThreadMessageItem.resolvedQuotes]); null reads them from [LocalThreadResolvedQuotesStore].
+ * A message body with its quote replies (web QuoteReplyBlocks, slock #18101 / #18122). [markdown]
+ * draws a piece of Markdown as the message body does; when a body has no same-conversation quote
+ * ref, it is drawn by [markdown] whole with zero extra work. [resolvedQuotes] / [quoteStatuses]:
+ * the message's own ([RaftThreadMessageItem.resolvedQuotes], [RaftThreadMessageItem.quoteStatuses]);
+ * a hydrated or refreshed answer in [LocalThreadResolvedQuotesStore] supersedes them.
+ * [sourceBody]: the untranslated server content used as the store lookup key (defaults to [body]).
  * [onJumpToQuotedMessage] gets the quoted message's id; null leaves the chips non-interactive (a
  * share image, a preview).
  */
@@ -300,22 +428,50 @@ internal fun ThreadQuoteReplyBody(
     alignEnd: Boolean = false,
     /** The message has attachments: a last text that is only the attachments-only placeholder is not drawn. */
     hasAttachments: Boolean = false,
+    quoteStatuses: Map<String, QuoteBlockStatus>? = null,
+    sourceBody: String = body,
     avatarLookup: ThreadQuoteChipAvatarLookup = LocalThreadQuoteReplyHost.current.avatarLookup,
     markdown: @Composable (String) -> Unit,
 ) {
-    val segments =
-        remember(body) {
-            if (hasSameConversationQuoteRef(body)) parseMessageQuoteSegments(body) else null
+    val mayHaveQuote =
+        remember(body, sourceBody) {
+            hasSameConversationQuoteRef(sourceBody) || (body != sourceBody && hasSameConversationQuoteRef(body))
         }
-    if (segments == null || segments.none { it is MessageQuoteSegment.QuoteBlock }) {
+    if (!mayHaveQuote) {
         markdown(body)
         return
     }
-    val quotes = rememberThreadResolvedQuotes(messageId, body, resolvedQuotes)
-    val blocks = remember(segments, quotes, hasAttachments) { threadQuoteReplyBlocks(segments, quotes, hasAttachments) }
+    val hydration =
+        rememberThreadQuoteHydration(
+            messageId = messageId,
+            sourceBody = sourceBody,
+            messageResolvedQuotes = resolvedQuotes,
+            messageQuoteStatuses = quoteStatuses,
+        )
+    val effectiveBody =
+        if (body == sourceBody && hydration.content != null) {
+            hydration.content
+        } else {
+            body
+        }
+    val segments = remember(effectiveBody) { parseThreadQuoteRenderSegments(effectiveBody) }
+    if (segments.none { it is ThreadQuoteRenderSegment.QuoteBlock || it is ThreadQuoteRenderSegment.BareRef }) {
+        markdown(effectiveBody)
+        return
+    }
+    val blocks =
+        remember(segments, hydration.resolvedQuotes, hydration.quoteStatuses, hydration.pending, hasAttachments) {
+            threadQuoteReplyBlocksFromRenderSegments(
+                segments = segments,
+                resolvedQuotes = hydration.resolvedQuotes,
+                quoteStatuses = hydration.quoteStatuses,
+                hydrationPending = hydration.pending,
+                hasAttachments = hasAttachments,
+            )
+        }
     val only = blocks.singleOrNull()
     if (only is ThreadQuoteReplyBlock.Markdown) {
-        // No quote resolved: the body as one piece of Markdown, its quotes plain.
+        // No quote resolved and no status line: the body as one piece of Markdown, its quotes plain.
         markdown(only.markdown)
         return
     }
@@ -335,35 +491,86 @@ internal fun ThreadQuoteReplyBody(
                             onJump = onJumpToQuotedMessage,
                         )
                     }
+                is ThreadQuoteReplyBlock.Status ->
+                    key("quote-status", block.key) {
+                        val statusText =
+                            if (block.waiting) {
+                                null
+                            } else {
+                                when (block.status) {
+                                    QuoteBlockStatusKind.Deleted -> stringResource(Res.string.thread_quote_reply_deleted)
+                                    QuoteBlockStatusKind.Unavailable -> stringResource(Res.string.thread_quote_reply_cant_view)
+                                    QuoteBlockStatusKind.Edited -> stringResource(Res.string.thread_quote_reply_passage_edited)
+                                }
+                            }
+                        ThreadQuoteStatusLine(
+                            text = statusText,
+                            modifier = Modifier.testTag(block.testTag),
+                        )
+                    }
             }
         }
     }
 }
 
+private data class ThreadQuoteHydration(
+    val resolvedQuotes: Map<String, ResolvedInlineQuote>,
+    val quoteStatuses: Map<String, QuoteBlockStatus>?,
+    val content: String?,
+    val pending: Boolean,
+)
+
 /**
- * The quotes of a message: its own when it came with them, else what the viewer's store read for it
- * (`GET /messages/:id/resolved-quotes`), asked once per message and words.
+ * The quotes and statuses of a message: its own when it came with them, superseded by any hydrated
+ * or live-refreshed answer in [LocalThreadResolvedQuotesStore] (`GET /messages/:id/resolved-quotes`).
  */
 @Composable
-private fun rememberThreadResolvedQuotes(
+private fun rememberThreadQuoteHydration(
     messageId: String,
-    body: String,
-    resolvedQuotes: Map<String, ResolvedInlineQuote>?,
-): Map<String, ResolvedInlineQuote> {
-    if (resolvedQuotes != null) return resolvedQuotes
+    sourceBody: String,
+    messageResolvedQuotes: Map<String, ResolvedInlineQuote>?,
+    messageQuoteStatuses: Map<String, QuoteBlockStatus>?,
+): ThreadQuoteHydration {
     val store = LocalThreadResolvedQuotesStore.current
     val serverId = LocalThreadViewerServerId.current?.takeIf { it.isNotBlank() }
-    if (store == null || serverId == null) return emptyMap()
-    val quotesFlow = remember(store, serverId, messageId, body) { store.quotesFlow(serverId, messageId, body) }
-    val hydrated by quotesFlow.collectAsState(initial = store.quotesFor(serverId, messageId, body))
-    LaunchedEffect(store, serverId, messageId, body) { store.request(serverId, messageId, body) }
-    return hydrated.orEmpty()
+    val validMessageId = isQuoteReplyMessageId(messageId)
+    val needsInitialHydration = messageResolvedQuotes == null && store != null && serverId != null && validMessageId
+    val snapshot =
+        if (store != null && serverId != null && validMessageId) {
+            val flow = remember(store, serverId, messageId, sourceBody) { store.hydrationFlow(serverId, messageId, sourceBody) }
+            val collected by flow.collectAsState(initial = store.hydrationFor(serverId, messageId, sourceBody))
+            LaunchedEffect(store, serverId, messageId, sourceBody, needsInitialHydration) {
+                if (needsInitialHydration) store.request(serverId, messageId, sourceBody)
+            }
+            collected
+        } else {
+            null
+        }
+    val payload = snapshot?.payload
+    val effectiveResolvedQuotes = payload?.resolvedQuotes ?: messageResolvedQuotes.orEmpty()
+    val effectiveQuoteStatuses = payload?.quoteStatuses ?: messageQuoteStatuses
+    val effectiveContent = payload?.content
+    val pending =
+        when {
+            snapshot == null -> false
+            snapshot.pending -> true
+            needsInitialHydration && payload == null && !snapshot.failed -> true
+            else -> false
+        }
+    return ThreadQuoteHydration(
+        resolvedQuotes = effectiveResolvedQuotes,
+        quoteStatuses = effectiveQuoteStatuses,
+        content = effectiveContent,
+        pending = pending,
+    )
 }
 
 /**
- * web QuoteReplyPreview (botiverse/slock #16210): a server-verified quote in a message body, as
- * the same one-line quote chip the composer shows (avatar, semibold author, truncated excerpt,
- * without ×). Pressing jumps to the quoted message; read-only when [onJump] is null.
+ * web QuoteReplyPreview (botiverse/slock #16210 / #18122): a server-verified quote in a message
+ * body, as the same one-line quote chip the composer shows (avatar, semibold author, truncated
+ * excerpt, without ×). Pressing jumps to the quoted message; read-only when [onJump] is null.
+ * When [ThreadQuoteReplyBlock.Card.passageEdited] is true, shows the localized edited note without
+ * leading ellipsis while keeping author and jump.
  */
 @Composable
 private fun ThreadQuoteReplyChip(
@@ -374,8 +581,12 @@ private fun ThreadQuoteReplyChip(
     val quote = block.quote
     val authorName = quote.authorName.ifBlank { stringResource(Res.string.thread_comments_unknown_author) }
     val chipExcerpt =
-        quoteChipExcerpt(block.excerpt, quote.isPartial)
-            .ifBlank { stringResource(Res.string.thread_quote_reply_empty_excerpt) }
+        if (block.passageEdited) {
+            stringResource(Res.string.thread_quote_reply_passage_edited)
+        } else {
+            quoteChipExcerpt(block.excerpt, quote.isPartial)
+                .ifBlank { stringResource(Res.string.thread_quote_reply_empty_excerpt) }
+        }
     val groupLabel = stringResource(Res.string.thread_quote_reply_chip_group, authorName, chipExcerpt.take(120))
     val jumpLabel =
         if (onJump != null) {

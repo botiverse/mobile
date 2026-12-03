@@ -1044,6 +1044,9 @@
     <string name="thread_quote_reply_below_aria">Responder abaixo da citação de %1$s</string>
     <string name="thread_quote_reply_before_aria">Responder antes da citação de %1$s</string>
     <string name="thread_quote_reply_original_unavailable">A mensagem original não está disponível</string>
+    <string name="thread_quote_reply_deleted">Esta mensagem foi apagada</string>
+    <string name="thread_quote_reply_cant_view">Você não pode ver esta mensagem</string>
+    <string name="thread_quote_reply_passage_edited">O texto citado foi editado</string>
     <string name="thread_member_role_member">Membro</string>
     <string name="thread_member_role_system">Sistema</string>
     <string name="thread_settings_preferences">Preferências</string>

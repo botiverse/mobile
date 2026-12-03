@@ -1044,6 +1044,9 @@
     <string name="thread_quote_reply_below_aria">Ответить под цитатой (автор: %1$s)</string>
     <string name="thread_quote_reply_before_aria">Ответить перед цитатой (автор: %1$s)</string>
     <string name="thread_quote_reply_original_unavailable">Исходное сообщение недоступно</string>
+    <string name="thread_quote_reply_deleted">Это сообщение удалено</string>
+    <string name="thread_quote_reply_cant_view">Невозможно просмотреть это сообщение</string>
+    <string name="thread_quote_reply_passage_edited">Цитируемый текст был изменён</string>
     <string name="thread_member_role_member">Участник</string>
     <string name="thread_member_role_system">Система</string>
     <string name="thread_settings_preferences">Параметры</string>

@@ -1044,6 +1044,9 @@
     <string name="thread_quote_reply_below_aria">Reply below quote from %1$s</string>
     <string name="thread_quote_reply_before_aria">Reply before quote from %1$s</string>
     <string name="thread_quote_reply_original_unavailable">Original message isn't available</string>
+    <string name="thread_quote_reply_deleted">This message was deleted</string>
+    <string name="thread_quote_reply_cant_view">You can't view this message</string>
+    <string name="thread_quote_reply_passage_edited">The quoted text was edited</string>
     <string name="thread_member_role_member">Member</string>
     <string name="thread_member_role_system">System</string>
     <string name="thread_settings_preferences">Preferences</string>

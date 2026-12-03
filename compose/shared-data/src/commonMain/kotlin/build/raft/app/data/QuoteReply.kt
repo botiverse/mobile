@@ -1,6 +1,8 @@
 package build.raft.app.data
 
 import build.raft.app.RaftCoreInternalApi
+import build.raft.app.model.QuoteBlockStatus
+import build.raft.app.model.QuoteBlockStatusKind
 
 /*
  * Quote replies (botiverse/slock #15536, #proj-chat:#34). A quote of a message
@@ -532,4 +534,115 @@ private fun cleanCollapsedSingleLineQuoteRefs(content: String, mode: QuoteRefCle
     }
     if (content.contains('\n') || content.contains('\r')) return stripTrailingTruncatedQuoteBlock(content, QuoteRefCleanup.Extract)
     return cleanCollapsedSingleLineQuoteRefs(content, QuoteRefCleanup.Extract)
+}
+
+/**
+ * The placeholder strings the server writes in a quote block's place (`projectInlineQuoteContent`,
+ * `quoteReplyService.ts`, botiverse/slock #18101) and the status each names (web
+ * `quoteBlockStatus.ts` `SERVER_QUOTE_PLACEHOLDERS`). Never shown as raw text.
+ */
+private val ServerQuotePlaceholders: Map<String, QuoteBlockStatusKind> =
+    mapOf(
+        "(quoted message deleted)" to QuoteBlockStatusKind.Deleted,
+        "(quoted text was edited)" to QuoteBlockStatusKind.Edited,
+        "(quoted message unavailable)" to QuoteBlockStatusKind.Unavailable,
+    )
+
+/** Whether a quote block's `msg=` reference and a status/message id name the same message (short id or UUID). */
+@RaftCoreInternalApi fun sameQuoteRef(refId: String, msgId: String): Boolean {
+    val a = refId.lowercase()
+    val b = msgId.lowercase()
+    if (a.isEmpty() || b.isEmpty()) return false
+    if (a == b) return true
+    return (a.length == 8 && b.startsWith(a)) || (b.length == 8 && a.startsWith(b))
+}
+
+/** The status a quote block's excerpt names when it is one of the server's placeholders, else null. */
+@RaftCoreInternalApi fun quotePlaceholderStatus(excerpt: String): QuoteBlockStatusKind? =
+    ServerQuotePlaceholders[excerpt.jsTrim()]
+
+/**
+ * Web `quoteBlockStatusFor` (`quoteBlockStatus.ts`, slock #18122): what a quote block shows
+ * instead of a normal chip, if anything: its explicit server status (`Unavailable` when the
+ * status names a different message than the block's `msg=`), else the status named by a server
+ * placeholder excerpt.
+ */
+@RaftCoreInternalApi fun quoteBlockStatusFor(
+    statuses: Map<String, QuoteBlockStatus>?,
+    blockIndex: Int,
+    refId: String,
+    excerpt: String? = null,
+): QuoteBlockStatusKind? {
+    val entry = statuses?.get(blockIndex.toString())
+    if (entry != null) return if (sameQuoteRef(refId, entry.msgId)) entry.status else QuoteBlockStatusKind.Unavailable
+    return excerpt?.let(::quotePlaceholderStatus)
+}
+
+/** One piece of text after splitting out bare `> msg=<id>` blockquotes (web `BareQuoteRefSegment`). */
+@RaftCoreInternalApi sealed interface BareQuoteRefSegment {
+    data class Text(val text: String) : BareQuoteRefSegment
+
+    data class BareRef(val refId: String) : BareQuoteRefSegment
+}
+
+/**
+ * Web `splitBareQuoteRefs` (`quoteBlockStatus.ts`, slock #18122): splits out of a text segment
+ * each blockquote that holds nothing but a `msg=<id>` line (a quote whose words are gone).
+ * [parseMessageQuoteSegments] needs words before `msg=`, so it neither counts nor resolves these
+ * (keeping block indices aligned with the server); drawn as text they would leak `msg=5a1e0c3d`.
+ * Fenced code and ordinary blockquotes stay untouched as text.
+ */
+@RaftCoreInternalApi fun splitBareQuoteRefs(text: String): List<BareQuoteRefSegment> {
+    if (!text.contains("msg=", ignoreCase = true)) return listOf(BareQuoteRefSegment.Text(text))
+    val out = mutableListOf<BareQuoteRefSegment>()
+    val textLines = mutableListOf<String>()
+    val quoteLines = mutableListOf<String>()
+    var activeFenceChar: Char? = null
+    var activeFenceLength = 0
+
+    fun flushText() {
+        if (textLines.isEmpty()) return
+        val joined = textLines.joinToString("\n").trim('\n')
+        if (joined.jsTrim().isNotEmpty()) out += BareQuoteRefSegment.Text(joined)
+        textLines.clear()
+    }
+
+    fun flushQuote() {
+        if (quoteLines.isEmpty()) return
+        val inner = quoteLines.mapNotNull { blockquoteLineContent(it)?.jsTrim() }.filter { it.isNotEmpty() }
+        val refId = if (inner.size == 1) SameConversationQuoteRef.matchEntire(inner[0])?.groupValues?.get(1) else null
+        if (refId != null) {
+            flushText()
+            out += BareQuoteRefSegment.BareRef(refId.lowercase())
+        } else {
+            textLines += quoteLines
+        }
+        quoteLines.clear()
+    }
+
+    for (line in text.split(QuoteLineBreak)) {
+        val fenceChar = activeFenceChar
+        if (fenceChar != null) {
+            textLines += line
+            if (closesFence(line, fenceChar, activeFenceLength)) {
+                activeFenceChar = null
+                activeFenceLength = 0
+            }
+            continue
+        }
+        if (blockquoteLineContent(line) != null) {
+            quoteLines += line
+            continue
+        }
+        flushQuote()
+        val fence = fenceOpen(line)
+        if (fence != null && (fence.char == '~' || !line.substring(fence.end).contains('`'))) {
+            activeFenceChar = fence.char
+            activeFenceLength = fence.length
+        }
+        textLines += line
+    }
+    flushQuote()
+    flushText()
+    return if (out.any { it is BareQuoteRefSegment.BareRef }) out else listOf(BareQuoteRefSegment.Text(text))
 }

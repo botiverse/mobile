@@ -157,6 +157,7 @@ internal fun RaftThreadMessageItem.withMessageMutationFieldsMerged(
             mentions = held.mentions,
             externalMentionSpans = held.externalMentionSpans,
             resolvedQuotes = held.resolvedQuotes,
+            quoteStatuses = held.quoteStatuses,
             deletedBy = update.deletedBy ?: held.deletedBy,
             mutableUntil = update.mutableUntil ?: held.mutableUntil,
         )
@@ -180,6 +181,7 @@ internal fun RaftThreadMessageItem.withLocalEdit(text: String, bodyRevision: Lon
             editedAt = editedAt ?: this.editedAt,
             externalMentionSpans = externalMentionSpans.filter { span -> span.matchesBodySlice(text) },
             resolvedQuotes = null,
+            quoteStatuses = null,
         )
     }
 

@@ -1044,6 +1044,9 @@
     <string name="thread_quote_reply_below_aria">在 %1$s 的引用下方回复</string>
     <string name="thread_quote_reply_before_aria">在 %1$s 的引用上方回复</string>
     <string name="thread_quote_reply_original_unavailable">原消息不可用</string>
+    <string name="thread_quote_reply_deleted">该消息已删除</string>
+    <string name="thread_quote_reply_cant_view">无法查看这条消息</string>
+    <string name="thread_quote_reply_passage_edited">引用的内容已修改</string>
     <string name="thread_member_role_member">成员</string>
     <string name="thread_member_role_system">系统</string>
     <string name="thread_settings_preferences">偏好</string>

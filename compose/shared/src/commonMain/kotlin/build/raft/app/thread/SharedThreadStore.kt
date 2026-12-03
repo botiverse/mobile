@@ -153,6 +153,7 @@ internal class SharedThreadStore(
     private val freshnessNowMillis: () -> Long = ::raftForegroundGateNowMillis,
     private val freshnessLiveConnectionToken: (serverId: String) -> Long? =
         RaftRealtimeConnectionCauses::liveConnectionToken,
+    private val resolvedQuotesStore: build.raft.app.data.SharedResolvedQuotesStore? = null,
 ) {
     private val freshnessLock = SynchronizedObject()
     private val freshnessGate =
@@ -526,6 +527,7 @@ internal class SharedThreadStore(
             routeStillCurrent = ::routeStillCurrent,
             captureThreadRepliesPageIdentity = { payload -> captureThreadRepliesPageIdentity(payload) },
             dispatch = ::dispatch,
+            resolvedQuotesStore = resolvedQuotesStore,
         )
     private val pendingReactionRealtimeGuards: MutableMap<String, PendingReactionRealtimeGuard>
         get() = threadRealtimeFolding.pendingReactionRealtimeGuards
@@ -729,8 +731,10 @@ internal class SharedThreadStore(
             is SharedThreadIntent.ApplyMessageMutation -> applyMessageMutation(intent.summary)
             is SharedThreadIntent.ApplyActionCard -> applyActionCard(intent.messageId, intent.card)
             is SharedThreadIntent.ApplyMessageSaved -> applyMessageSaved(intent.messageId, intent.saved)
-            is SharedThreadIntent.ApplyLocalMessageMutation ->
+            is SharedThreadIntent.ApplyLocalMessageMutation -> {
                 reducePayloadPatchAndCache(cachePayload = true) { payload -> payload.withLocalMessageMutation(intent.mutation) }
+                refreshQuotesOfLocallyMutatedMessage(intent.mutation.messageId)
+            }
             is SharedThreadIntent.ApplyChannelJoined -> applyChannelJoined(intent.channelId)
             is SharedThreadIntent.ApplyChannelLeft -> applyChannelLeft(intent.channelId)
             is SharedThreadIntent.ApplyParentDirectoryHint -> applyParentDirectoryHint(intent)
@@ -2983,6 +2987,16 @@ internal class SharedThreadStore(
         activeReplyParentMessageId: MessageId? = null
     ) = threadRealtimeFolding.applyRealtimeEvent(event, activeReplyParentMessageId)
 
+    private suspend fun refreshQuotesOfLocallyMutatedMessage(changedMessageId: String) {
+        val store = resolvedQuotesStore ?: return
+        val serverId = dataSource.readSession()?.currentServerId?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        store.refreshQuotesOfChangedMessage(
+            serverId = serverId,
+            changedMessageId = changedMessageId,
+            loadedMessages = _state.value.payload.messages.map { it.id to it.body },
+        )
+    }
+
     internal data class ReplyCountRealtimeGap(
         val replyCount: Int
     )
@@ -4246,6 +4260,7 @@ internal class SharedThreadViewModel(
     // Tests inject a plain scope: the default viewModelScope needs the Kuikly pager id, which is
     // only assigned after ViewModelStore.get() returns (the #3081 crash) and never in JUnit.
     private val scopeOverride: CoroutineScope? = null,
+    private val resolvedQuotesStore: build.raft.app.data.SharedResolvedQuotesStore? = null,
 ) : ViewModel() {
     private val storeDelegate =
         lazy {
@@ -4253,7 +4268,8 @@ internal class SharedThreadViewModel(
                 dataSource = dataSource,
                 scope = scopeOverride ?: viewModelScope,
                 diagnosticsLogger = diagnosticsLogger,
-                initialPayload = initialPayload
+                initialPayload = initialPayload,
+                resolvedQuotesStore = resolvedQuotesStore,
             )
         }
     private val store: SharedThreadStore by storeDelegate

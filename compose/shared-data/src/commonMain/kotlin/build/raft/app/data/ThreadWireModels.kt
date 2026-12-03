@@ -109,6 +109,8 @@ private val threadMessagesJson = Json {
      * on the pages, the sync page and the sender's own send this client reads with this row.
      */
     val resolvedQuotes: JsonElement? = null,
+    /** Per-viewer quote block statuses (`InlineQuoteStatuses`, [decodeQuoteStatuses], slock #18101). */
+    val quoteStatuses: JsonElement? = null,
 )
 
 @Serializable

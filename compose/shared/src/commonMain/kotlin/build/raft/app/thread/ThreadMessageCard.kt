@@ -2048,6 +2048,8 @@ private fun ThreadMessageCardContent(
                                                                     messageId = message.id,
                                                                     body = bodyForRender,
                                                                     resolvedQuotes = message.resolvedQuotes,
+                                                                    quoteStatuses = message.quoteStatuses,
+                                                                    sourceBody = message.body,
                                                                     // While selecting messages a tap selects the row instead.
                                                                     onJumpToQuotedMessage =
                                                                         callbacks.onJumpToQuotedMessage
