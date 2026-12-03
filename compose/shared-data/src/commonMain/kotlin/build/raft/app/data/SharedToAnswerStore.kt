@@ -35,6 +35,16 @@ private const val TO_ANSWER_MAX_EXPIRY_TIMER_MS: Long = 2_147_483_647L
     val byName: String? = null,
 )
 
+/**
+ * The "To answer" row last opened in Activity's detail pane (web `toAnswerStore.opened`,
+ * botiverse/slock #18023): its card's [messageId] and the adaptive detail [threadId] it opened.
+ * The row shows as selected while that conversation is still shown in the detail pane.
+ */
+@RaftCoreInternalApi data class ToAnswerOpened(
+    val messageId: String,
+    val threadId: String,
+)
+
 @RaftCoreInternalApi enum class ToAnswerStatus {
     Idle,
     Loading,
@@ -54,6 +64,8 @@ private const val TO_ANSWER_MAX_EXPIRY_TIMER_MS: Long = 2_147_483_647L
     val errorCode: String? = null,
     /** Rows that stopped waiting and are lingering for [TO_ANSWER_ENDED_LINGER_MS], keyed by carrier messageId. */
     val ended: Map<String, ToAnswerEnded> = emptyMap(),
+    /** Last row opened in Activity's detail pane; cleared on server switch / reset / clear. */
+    val opened: ToAnswerOpened? = null,
 ) {
     val loading: Boolean get() = status == ToAnswerStatus.Loading
     val loaded: Boolean get() = status == ToAnswerStatus.Loaded
@@ -609,6 +621,31 @@ private const val TO_ANSWER_MAX_EXPIRY_TIMER_MS: Long = 2_147_483_647L
         lingerJobs.clear()
     }
 
+    /** Records the "To answer" row just opened in Activity's detail pane for active-row highlight. */
+    fun setOpened(serverId: String, messageId: String, threadId: String) {
+        val cleanServerId = serverId.trim().takeIf { it.isNotEmpty() } ?: return
+        val cleanMessageId = messageId.trim().takeIf { it.isNotEmpty() } ?: return
+        val cleanThreadId = threadId.trim().takeIf { it.isNotEmpty() } ?: return
+        synchronized(lock) {
+            val current = _state.value
+            if (current.serverId != cleanServerId) return
+            val next = ToAnswerOpened(messageId = cleanMessageId, threadId = cleanThreadId)
+            if (current.opened != next) {
+                _state.value = current.copy(opened = next)
+            }
+        }
+    }
+
+    /** Clears the active-row highlight record (e.g. when another conversation or Artifact opens). */
+    fun clearOpened() {
+        synchronized(lock) {
+            val current = _state.value
+            if (current.opened != null) {
+                _state.value = current.copy(opened = null)
+            }
+        }
+    }
+
     /**
      * Ends a row this person closed themselves (from its row menu, botiverse/slock #17668), as a
      * `to-answer:changed` event would: says how, fades, then leaves. Whichever arrives first
@@ -644,6 +681,7 @@ private const val TO_ANSWER_MAX_EXPIRY_TIMER_MS: Long = 2_147_483_647L
                         now.copy(
                             items = now.items.filterNot { it.messageId == messageId },
                             ended = now.ended - messageId,
+                            opened = now.opened?.takeUnless { it.messageId == messageId },
                         )
                 }
             }

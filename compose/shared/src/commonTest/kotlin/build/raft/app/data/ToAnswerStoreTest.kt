@@ -1,10 +1,14 @@
 package build.raft.app.data
 
 import build.raft.app.ConversationOpenResolution
+import build.raft.app.HomeMessageOpenRequest
+import build.raft.app.RaftThreadSurfaceKind
 import build.raft.app.TO_ANSWER_MENU_ACTION_CLOSE_CARD
 import build.raft.app.TO_ANSWER_MENU_ACTION_COPY_LINK
 import build.raft.app.TO_ANSWER_MENU_ACTION_OPEN
+import build.raft.app.ToAnswerOpenCoordinator
 import build.raft.app.ToAnswerPluralCategory
+import build.raft.app.adaptiveDetailThreadId
 import build.raft.app.canCloseToAnswerItem
 import build.raft.app.model.ChannelId
 import build.raft.app.model.ConversationKind
@@ -13,10 +17,12 @@ import build.raft.app.model.ServerId
 import build.raft.app.model.ToAnswerChangeKind
 import build.raft.app.model.ToAnswerChanged
 import build.raft.app.model.parseRaftTimestampEpochMillisOrNull
+import build.raft.app.resolveFromChannelPlace
 import build.raft.app.toAnswerDaysLeft
 import build.raft.app.toAnswerMessagePermalink
 import build.raft.app.toAnswerPluralCategory
 import build.raft.app.toAnswerRowMenuActionIds
+import build.raft.app.toAnswerSelectedMessageId
 import build.raft.app.toHomeMessageOpenRequest
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -774,5 +780,298 @@ class ToAnswerStoreTest {
 
         store.stopObservingFreshness(observer)
         store.clear()
+    }
+
+    @Test
+    fun storeOpenedTracksActiveRowClearsOnServerSwitchExplicitClearAndEndedRemoval() = runTest {
+        val api = FakeToAnswerApi()
+        api.enqueue(ToAnswerListResponse(items = listOf(item("m1"), item("m2")), count = 2))
+        val store =
+            SharedToAnswerStore(
+                api = api,
+                scope = this,
+                nowEpochMillis = { baseNowMs + testScheduler.currentTime },
+            )
+
+        store.loadNow("srv-1")
+        assertNull(store.state.value.opened)
+
+        // Setting opened for another server is ignored.
+        store.setOpened("srv-other", "m1", "chan-1")
+        assertNull(store.state.value.opened)
+
+        store.setOpened("srv-1", "m1", "chan-1")
+        assertEquals(ToAnswerOpened(messageId = "m1", threadId = "chan-1"), store.state.value.opened)
+
+        // Same-server refresh preserves opened highlight.
+        api.enqueue(ToAnswerListResponse(items = listOf(item("m1"), item("m2")), count = 2))
+        store.loadNow("srv-1")
+        assertEquals(ToAnswerOpened(messageId = "m1", threadId = "chan-1"), store.state.value.opened)
+
+        // Ending and removing the opened row clears opened after linger.
+        store.endRow("m1", ToAnswerEnded(state = "closed"))
+        assertEquals(ToAnswerOpened(messageId = "m1", threadId = "chan-1"), store.state.value.opened)
+        advanceTimeBy(TO_ANSWER_ENDED_LINGER_MS)
+        runCurrent()
+        assertNull(store.state.value.opened)
+
+        // Explicit clearOpened drops highlight; switching servers resets it as well.
+        store.setOpened("srv-1", "m2", "chan-1")
+        assertEquals(ToAnswerOpened(messageId = "m2", threadId = "chan-1"), store.state.value.opened)
+        store.clearOpened()
+        assertNull(store.state.value.opened)
+
+        store.setOpened("srv-1", "m2", "chan-1")
+        api.enqueue(ToAnswerListResponse(items = listOf(item("m3")), count = 1))
+        store.loadNow("srv-2")
+        assertNull(store.state.value.opened)
+    }
+
+    @Test
+    fun toAnswerSelectedMessageIdMatchesWideDetailPaneDistinguishesSameChannelAndClearsOnNarrowOrArtifact() {
+        val rows =
+            listOf(
+                item("m1", conversation = ToAnswerConversation("chan-1", "channel", "proj-mobile")),
+                item("m2", conversation = ToAnswerConversation("chan-1", "channel", "proj-mobile")),
+                item("m3", conversation = ToAnswerConversation("dm-1", "dm", "ava")),
+            )
+        val openedM1 = ToAnswerOpened(messageId = "m1", threadId = "chan-1")
+        val openedM2 = ToAnswerOpened(messageId = "m2", threadId = "chan-1")
+
+        // Wide layout: highlights only the exact opened card even when two cards share chan-1.
+        assertEquals(
+            "m1",
+            toAnswerSelectedMessageId(rows, openedM1, externalSelectedThreadId = "chan-1", externalSelectionOwned = true),
+        )
+        assertEquals(
+            "m2",
+            toAnswerSelectedMessageId(rows, openedM2, externalSelectedThreadId = "chan-1", externalSelectionOwned = true),
+        )
+
+        // Different conversation open in detail pane clears highlight.
+        assertNull(
+            toAnswerSelectedMessageId(rows, openedM1, externalSelectedThreadId = "chan-9", externalSelectionOwned = true),
+        )
+        // Closed detail pane (null threadId) clears highlight.
+        assertNull(
+            toAnswerSelectedMessageId(rows, openedM1, externalSelectedThreadId = null, externalSelectionOwned = true),
+        )
+        // Open Artifact in detail pane clears highlight.
+        assertNull(
+            toAnswerSelectedMessageId(
+                rows,
+                openedM1,
+                externalSelectedThreadId = "chan-1",
+                externalSelectedArtifactId = "pt_alpha",
+                externalSelectionOwned = true,
+            ),
+        )
+        // Narrow/phone layout never shows split-pane highlight.
+        assertNull(
+            toAnswerSelectedMessageId(rows, openedM1, externalSelectedThreadId = "chan-1", externalSelectionOwned = false),
+        )
+        // Card no longer in list returns null.
+        assertNull(
+            toAnswerSelectedMessageId(
+                rows,
+                ToAnswerOpened(messageId = "m-gone", threadId = "chan-1"),
+                externalSelectedThreadId = "chan-1",
+                externalSelectionOwned = true,
+            ),
+        )
+    }
+
+    @Test
+    fun toAnswerResolveFromChannelPlaceHandlesThreadWithoutParentDmThreadTaskAndUnknownFallback() {
+        val dmDir =
+            SharedConversationDirectoryState(
+                projectionsByCanonicalId =
+                    mapOf(
+                        "dm-parent" to
+                            SharedConversationDirectoryProjection(
+                                serverId = "srv-1",
+                                canonicalChannelId = "dm-parent",
+                                aliases = setOf("dm-parent"),
+                                conversationKind = ConversationKind.DirectMessage,
+                                surfaceKind = RaftThreadSurfaceKind.DirectMessage,
+                                channelKind = RaftThreadSurfaceKind.DirectMessage,
+                                title = "Ava",
+                            ),
+                    ),
+            )
+
+        // Task without parent resolves immediately via toHomeMessageOpenRequest.
+        val taskNoParent =
+            item("m-task", conversation = ToAnswerConversation(id = "task-conv-9", type = "task", name = "task-9", parent = null))
+        val taskReq = assertIs<ConversationOpenResolution.Resolved>(taskNoParent.toHomeMessageOpenRequest("srv-1", dmDir)).request
+        assertEquals(ConversationKind.Task, taskReq.conversationIdentity.kind)
+        assertEquals(ChannelId("task-conv-9"), taskReq.conversationIdentity.channelId)
+        assertEquals("m-task", taskReq.anchorMessageId)
+        assertEquals("task-conv-9", taskReq.adaptiveDetailThreadId())
+
+        // DM-parent thread WITH parent resolves synchronously with DirectMessage parent surface.
+        val dmThreadWithParent =
+            item(
+                "m-dm-thread",
+                conversation =
+                    ToAnswerConversation(
+                        id = "thread-dm-1",
+                        type = "thread",
+                        name = "thread-dm-1",
+                        parent = ToAnswerConversationParent("dm-parent", "dm", "Ava"),
+                        parentMessageId = "p-dm-1",
+                    ),
+            )
+        val dmThreadReq = assertIs<ConversationOpenResolution.Resolved>(dmThreadWithParent.toHomeMessageOpenRequest("srv-1", dmDir)).request
+        assertEquals(ConversationKind.Thread, dmThreadReq.conversationIdentity.kind)
+        assertEquals(ChannelId("dm-parent"), dmThreadReq.conversationIdentity.thread?.parentChannelId)
+        assertEquals(MessageId("p-dm-1"), dmThreadReq.conversationIdentity.thread?.parentMessageId)
+        assertEquals(RaftThreadSurfaceKind.DirectMessage, dmThreadReq.conversationIdentity.thread?.parentSurfaceKind)
+        assertEquals("thread-dm-1", dmThreadReq.adaptiveDetailThreadId())
+
+        // Thread WITHOUT parent is Pending synchronously, then resolves via GET /channels/:id (DM thread).
+        val threadNoParent =
+            item("m-t-orphan", conversation = ToAnswerConversation(id = "thread-2", type = "thread", name = "thread-2"))
+        assertIs<ConversationOpenResolution.Pending>(threadNoParent.toHomeMessageOpenRequest("srv-1", dmDir))
+        val dmPlace =
+            RaftDraftChannelPlace(
+                id = "thread-2",
+                type = "thread",
+                parentChannelId = "dm-parent",
+                parentMessageId = "p-2",
+            )
+        val resolvedDmThread =
+            assertIs<ConversationOpenResolution.Resolved>(
+                threadNoParent.resolveFromChannelPlace(dmPlace, "srv-1", dmDir),
+            ).request
+        assertEquals(ConversationKind.Thread, resolvedDmThread.conversationIdentity.kind)
+        assertEquals(ChannelId("dm-parent"), resolvedDmThread.conversationIdentity.thread?.parentChannelId)
+        assertEquals(MessageId("p-2"), resolvedDmThread.conversationIdentity.thread?.parentMessageId)
+        assertEquals(ChannelId("thread-2"), resolvedDmThread.conversationIdentity.thread?.streamChannelId)
+        assertEquals(RaftThreadSurfaceKind.DirectMessage, resolvedDmThread.conversationIdentity.thread?.parentSurfaceKind)
+        assertEquals("m-t-orphan", resolvedDmThread.anchorMessageId)
+        assertEquals("thread-2", resolvedDmThread.adaptiveDetailThreadId())
+
+        // Failed lookup for a parentless thread stays Pending (never misroutes onto bare Channel).
+        assertIs<ConversationOpenResolution.Pending>(
+            threadNoParent.resolveFromChannelPlace(null, "srv-1", dmDir),
+        )
+
+        // Unknown conversation type falls back to GET /channels/:id and resolves task / DM / channel cleanly.
+        val unknownType =
+            item("m-unk", conversation = ToAnswerConversation(id = "task-conv-7", type = "unknown", name = "task-7"))
+        assertIs<ConversationOpenResolution.Pending>(unknownType.toHomeMessageOpenRequest("srv-1", dmDir))
+        val taskFromPlace =
+            assertIs<ConversationOpenResolution.Resolved>(
+                unknownType.resolveFromChannelPlace(
+                    RaftDraftChannelPlace(id = "task-conv-7", type = "task", parentChannelId = "chan-1", taskId = "task-7"),
+                    "srv-1",
+                    dmDir,
+                ),
+            ).request
+        assertEquals(ConversationKind.Task, taskFromPlace.conversationIdentity.kind)
+        assertEquals(ChannelId("task-conv-7"), taskFromPlace.conversationIdentity.channelId)
+        assertEquals("m-unk", taskFromPlace.anchorMessageId)
+    }
+
+    @Test
+    fun toAnswerOpenCoordinatorFallsBackToChannelLookupAndFencesStaleAnswers() = runTest {
+        var currentServerId = "srv-1"
+        var currentSelection: Pair<String?, String?> = null to null
+        val pendingLookup = CompletableDeferred<RaftDraftChannelPlace?>()
+        val resolvedCalls = mutableListOf<Triple<String, String, HomeMessageOpenRequest>>()
+        val pendingCalls = mutableListOf<Pair<String, String>>()
+        val lookupCalls = mutableListOf<Pair<String, String>>()
+
+        val coordinator =
+            ToAnswerOpenCoordinator(
+                scope = this,
+                currentServerId = { currentServerId },
+                currentConversationDirectory = { SharedConversationDirectoryState() },
+                currentDetailSelection = { currentSelection },
+                loadChannelPlace = { serverId, channelId ->
+                    lookupCalls += serverId to channelId
+                    pendingLookup.await()
+                },
+                onResolved = { item, serverId, request ->
+                    resolvedCalls += Triple(item.messageId, serverId, request)
+                    currentSelection = request.adaptiveDetailThreadId() to null
+                },
+                onPending = { item, reason ->
+                    pendingCalls += item.messageId to reason
+                },
+            )
+
+        // Press 1: parentless thread triggers async lookup; while in flight, user opens channel card m1.
+        val parentlessThread =
+            item("m-thread", conversation = ToAnswerConversation(id = "thread-slow", type = "thread", name = "thread-slow"))
+        val channelCard =
+            item("m-chan", conversation = ToAnswerConversation(id = "chan-1", type = "channel", name = "proj-mobile"))
+
+        coordinator.open(parentlessThread)
+        runCurrent()
+        assertEquals(listOf("srv-1" to "thread-slow"), lookupCalls)
+        assertTrue(resolvedCalls.isEmpty())
+
+        coordinator.open(channelCard)
+        assertEquals(listOf("m-chan"), resolvedCalls.map { it.first })
+
+        // Late answer for thread-slow must be dropped and never hijack chan-1.
+        pendingLookup.complete(
+            RaftDraftChannelPlace(
+                id = "thread-slow",
+                type = "thread",
+                parentChannelId = "chan-2",
+                parentMessageId = "p-slow",
+            ),
+        )
+        runCurrent()
+        assertEquals(listOf("m-chan"), resolvedCalls.map { it.first })
+        assertTrue(pendingCalls.isEmpty())
+
+        // Fresh coordinator where detail selection changes externally while lookup is in flight -> dropped.
+        val secondLookup = CompletableDeferred<RaftDraftChannelPlace?>()
+        val secondResolved = mutableListOf<String>()
+        currentSelection = "chan-1" to null
+        val fencedBySelection =
+            ToAnswerOpenCoordinator(
+                scope = this,
+                currentServerId = { currentServerId },
+                currentConversationDirectory = { SharedConversationDirectoryState() },
+                currentDetailSelection = { currentSelection },
+                loadChannelPlace = { _, _ -> secondLookup.await() },
+                onResolved = { item, _, _ -> secondResolved += item.messageId },
+                onPending = { _, _ -> },
+            )
+        fencedBySelection.open(parentlessThread)
+        runCurrent()
+        currentSelection = "chan-9" to null
+        secondLookup.complete(
+            RaftDraftChannelPlace(id = "thread-slow", type = "thread", parentChannelId = "chan-2", parentMessageId = "p-slow"),
+        )
+        runCurrent()
+        assertTrue(secondResolved.isEmpty(), "late lookup must not open once another conversation opened in the detail pane")
+
+        // Unfenced lookup succeeds and opens the resolved thread at m-thread.
+        val thirdResolved = mutableListOf<HomeMessageOpenRequest>()
+        val unfenced =
+            ToAnswerOpenCoordinator(
+                scope = this,
+                currentServerId = { currentServerId },
+                currentConversationDirectory = { SharedConversationDirectoryState() },
+                currentDetailSelection = { currentSelection },
+                loadChannelPlace = { _, _ ->
+                    RaftDraftChannelPlace(id = "thread-slow", type = "thread", parentChannelId = "chan-2", parentMessageId = "p-slow")
+                },
+                onResolved = { _, _, request -> thirdResolved += request },
+                onPending = { _, _ -> },
+            )
+        unfenced.open(parentlessThread)
+        runCurrent()
+        assertEquals(1, thirdResolved.size)
+        assertEquals(ConversationKind.Thread, thirdResolved.single().conversationIdentity.kind)
+        assertEquals(ChannelId("chan-2"), thirdResolved.single().conversationIdentity.thread?.parentChannelId)
+        assertEquals(MessageId("p-slow"), thirdResolved.single().conversationIdentity.thread?.parentMessageId)
+        assertEquals("m-thread", thirdResolved.single().anchorMessageId)
     }
 }

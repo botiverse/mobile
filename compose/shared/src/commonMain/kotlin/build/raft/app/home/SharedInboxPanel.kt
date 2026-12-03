@@ -732,8 +732,49 @@ internal fun SharedHomeActivityScreen(
         }
     }
     val lastOpenedStore = remember { ActivityLastOpenedStore(raftSharedPreferenceStore()) }
+    val latestToAnswerServerId by rememberUpdatedState(
+        activitySummaryServerId.value.ifBlank { state.snapshot?.server?.id?.value.orEmpty() }
+    )
+    val latestToAnswerConversationDirectory by rememberUpdatedState(openConversationDirectory)
+    val latestToAnswerDetailSelection by rememberUpdatedState(externalSelectedThreadId to externalSelectedArtifactId)
+    val latestToAnswerOnOpenMessage by rememberUpdatedState(onOpenMessage)
+    val latestToAnswerNotReadyMessage by rememberUpdatedState(conversationNotReadyMessage)
+    val toAnswerOpenCoordinator =
+        remember(toAnswerScope, networkClient, sharedStores.toAnswerStore, bridge) {
+            ToAnswerOpenCoordinator(
+                scope = toAnswerScope,
+                currentServerId = { latestToAnswerServerId },
+                currentConversationDirectory = { latestToAnswerConversationDirectory },
+                currentDetailSelection = { latestToAnswerDetailSelection },
+                loadChannelPlace = { serverId, channelId ->
+                    networkClient.fetchToAnswerChannelPlace(serverId, channelId)
+                },
+                onResolved = { item, serverId, request ->
+                    request.adaptiveDetailThreadId()?.let { openedThreadId ->
+                        sharedStores.toAnswerStore.setOpened(serverId, item.messageId, openedThreadId)
+                    }
+                    latestToAnswerOnOpenMessage(request)
+                },
+                onPending = { item, reason ->
+                    bridge.logWarn(
+                        "to_answer_open_request_pending reason=$reason " +
+                            "messageId=${item.messageId} conversationType=${item.conversation.type}"
+                    )
+                    bridge.toast(latestToAnswerNotReadyMessage)
+                },
+                diagnosticsLogger = bridge::log,
+            )
+        }
+    LaunchedEffect(activitySummaryServerId, toAnswerOpenCoordinator) {
+        toAnswerOpenCoordinator.cancelPending()
+    }
+    DisposableEffect(toAnswerOpenCoordinator) {
+        onDispose { toAnswerOpenCoordinator.cancelPending() }
+    }
     // Every open (a picked row, or the reopen on arrival below) is the one to reopen next time.
     val openActivityItemWithMode: (InboxItem, Boolean) -> Unit = { item, automatic ->
+        toAnswerOpenCoordinator.cancelPending()
+        sharedStores.toAnswerStore.clearOpened()
         // Every opened row (also the one the wide layout shows beside the list) joins the rows
         // retained for this visit: read in Unread, it stays listed until the user moves on.
         activityStore.dispatch(SharedActivityIntent.RowOpened(item, automatic = automatic))
@@ -761,24 +802,7 @@ internal fun SharedHomeActivityScreen(
     }
     val openActivityItem: (InboxItem) -> Unit = { item -> openActivityItemWithMode(item, false) }
     val openToAnswerItem: (ToAnswerItem) -> Unit = { item ->
-        val targetServerId = activitySummaryServerId.value.ifBlank { state.snapshot?.server?.id?.value.orEmpty() }
-        when (
-            val resolution =
-                item.toHomeMessageOpenRequest(
-                    serverId = targetServerId,
-                    conversationDirectory = openConversationDirectory,
-                    diagnosticsLogger = bridge::log,
-                )
-        ) {
-            is ConversationOpenResolution.Resolved -> onOpenMessage(resolution.request)
-            is ConversationOpenResolution.Pending -> {
-                bridge.logWarn(
-                    "to_answer_open_request_pending reason=${resolution.reason} " +
-                        "messageId=${item.messageId} conversationType=${item.conversation.type}"
-                )
-                bridge.toast(conversationNotReadyMessage)
-            }
-        }
+        toAnswerOpenCoordinator.open(item)
     }
     val toAnswerActionsApi =
         remember(networkClient) {
@@ -958,6 +982,8 @@ internal fun SharedHomeActivityScreen(
         onOpenItem = openActivityItem,
         onOpenArtifact = onOpenArtifact,
         onArtifactRowOpened = { item ->
+            toAnswerOpenCoordinator.cancelPending()
+            sharedStores.toAnswerStore.clearOpened()
             activityStore.dispatch(SharedActivityIntent.RowOpened(item))
             lastOpenedStore.write(activitySummaryServerId.value, item.key)
         },
@@ -1379,7 +1405,8 @@ internal fun SharedHomeActivityPanel(
      */
     externalSelectionOwned: Boolean = false,
     conversationList: ActivityConversationListPresentation = ActivityConversationListPresentation(),
-    channelMute: ActivityChannelMuteControl? = null
+    channelMute: ActivityChannelMuteControl? = null,
+    toAnswerUiState: ActivityToAnswerUiState = ActivityToAnswerUiState.Disabled,
 ) {
     // #192 trace scope extension: wrap the Inbox panel render. The Inbox is
     // recomposed on every state snapshot change; this marker tells us how much
@@ -1411,6 +1438,7 @@ internal fun SharedHomeActivityPanel(
             externalSelectionOwned = externalSelectionOwned,
             conversationList = conversationList,
             channelMute = channelMute,
+            toAnswerUiState = toAnswerUiState,
             modifier = modifier
         )
     }
@@ -1581,6 +1609,14 @@ private fun SharedActivityPanelContent(
         )
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             if (toAnswerUiState.showing) {
+                val toAnswerSelectedMessageId =
+                    toAnswerSelectedMessageId(
+                        items = toAnswerUiState.state.items,
+                        opened = toAnswerUiState.state.opened,
+                        externalSelectedThreadId = externalSelectedThreadId,
+                        externalSelectedArtifactId = externalSelectedArtifactId,
+                        externalSelectionOwned = externalSelectionOwned,
+                    )
                 ActivityToAnswerList(
                     state = toAnswerUiState.state,
                     pullRefreshing = toAnswerUiState.pullRefreshing,
@@ -1592,6 +1628,7 @@ private fun SharedActivityPanelContent(
                     onPullRefresh = toAnswerUiState.onPullRefresh,
                     onSilentRefresh = toAnswerUiState.onSilentRefresh,
                     modifier = Modifier.fillMaxSize(),
+                    selectedMessageId = toAnswerSelectedMessageId,
                     onCopyLink = toAnswerUiState.onCopyLink,
                     onCloseCard = toAnswerUiState.onCloseCard,
                     closingMessageIds = toAnswerUiState.closingMessageIds,

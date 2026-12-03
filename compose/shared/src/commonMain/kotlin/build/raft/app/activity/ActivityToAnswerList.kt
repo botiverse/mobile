@@ -63,6 +63,7 @@ import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected as semanticsSelected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -72,8 +73,11 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import build.raft.app.components.RaftPullToRefreshBox
+import build.raft.app.data.DataRequestPriority
 import build.raft.app.data.RaftActivityAction
 import build.raft.app.data.RaftActivityActionSurface
+import build.raft.app.data.RaftDraftChannelPlace
+import build.raft.app.data.RaftNetworkClient
 import build.raft.app.data.RaftProductEvents
 import build.raft.app.data.SharedConversationDirectoryState
 import build.raft.app.data.SharedToAnswerState
@@ -82,14 +86,17 @@ import build.raft.app.data.ToAnswerCardKind
 import build.raft.app.data.ToAnswerConversation
 import build.raft.app.data.ToAnswerEnded
 import build.raft.app.data.ToAnswerItem
+import build.raft.app.data.ToAnswerOpened
 import build.raft.app.data.ToAnswerRequesterType
 import build.raft.app.data.ToAnswerStatus
+import build.raft.app.data.parseRaftDraftChannelPlace
 import build.raft.app.data.renderActionCardMsgText
 import build.raft.app.model.ChannelId
 import build.raft.app.model.ConversationKind
 import build.raft.app.model.MemberKind
 import build.raft.app.model.MillisPerDay
 import build.raft.app.model.RaftTimeContext
+import build.raft.app.model.ServerId
 import build.raft.app.model.parseRaftTimestampEpochMillisOrNull
 import build.raft.app.resources.*
 import build.raft.app.thread.QUESTION_SUBMIT_UNDO_MS
@@ -120,6 +127,7 @@ import build.raft.designsystem.theme.RaftTheme
 import build.raft.designsystem.tokens.RaftRadius
 import build.raft.designsystem.tokens.RaftStroke
 import kotlin.time.Clock
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -347,20 +355,58 @@ internal fun toAnswerDaysLeft(expiresAt: String?, nowEpochMillis: Long): Int? {
     return ((left + MillisPerDay - 1L) / MillisPerDay).toInt()
 }
 
-private fun toAnswerConversationKind(wireType: String): ConversationKind =
+private val ToAnswerKnownTopLevelTypes = setOf("channel", "private", "joint", "dm", "public", "group")
+
+private fun toAnswerConversationKindOrNull(wireType: String): ConversationKind? =
     when (wireType.trim().lowercase()) {
         "dm" -> ConversationKind.DirectMessage
         "thread" -> ConversationKind.Thread
         "task" -> ConversationKind.Task
         "joint" -> ConversationKind.Joint
-        "channel", "private" -> ConversationKind.Channel
-        else -> parseConversationKindOrNull(wireType) ?: ConversationKind.Channel
+        "channel", "private", "public", "group" -> ConversationKind.Channel
+        else -> parseConversationKindOrNull(wireType)
     }
+
+/**
+ * Adaptive detail selection `threadId` matching [WireThreadLaunchPayload.toRaftAdaptiveDetailIdentity]
+ * for a resolved [HomeMessageOpenRequest], used to highlight the open "To answer" row while its
+ * conversation remains in Activity's right detail pane (botiverse/slock #18023).
+ */
+internal fun HomeMessageOpenRequest.adaptiveDetailThreadId(): String? =
+    conversationIdentity.threadStreamChannelId()?.trim()?.takeIf { it.isNotEmpty() }
+        ?: conversationIdentity.threadParentMessageId()?.trim()?.takeIf { it.isNotEmpty() }
+        ?: conversationIdentity.threadId.value.trim().takeIf { it.isNotEmpty() }
+
+/**
+ * Resolves which "To answer" row should render as active/selected in Activity's list (web
+ * `openedMessageId`, botiverse/slock #18023):
+ * - On wide split layouts ([externalSelectionOwned] == true), highlights [opened.messageId] only
+ *   while its conversation [opened.threadId] is still the one open in the detail pane and no
+ *   Artifact covers it, distinguishing multiple cards in the same conversation.
+ * - On narrow/phone layouts ([externalSelectionOwned] == false), returns `null` because tapping
+ *   pushes a standalone conversation page rather than showing a side-by-side detail pane.
+ */
+internal fun toAnswerSelectedMessageId(
+    items: List<ToAnswerItem>,
+    opened: ToAnswerOpened?,
+    externalSelectedThreadId: String?,
+    externalSelectedArtifactId: String? = null,
+    externalSelectionOwned: Boolean = false,
+): String? {
+    if (!externalSelectionOwned) return null
+    if (!externalSelectedArtifactId.isNullOrBlank()) return null
+    val selectedThreadId = externalSelectedThreadId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val currentOpened = opened ?: return null
+    if (currentOpened.threadId != selectedThreadId) return null
+    return currentOpened.messageId.takeIf { id -> items.any { it.messageId == id } }
+}
 
 /**
  * Resolves a tap on a "To answer" row into a [ConversationOpenResolution] focused at
  * [ToAnswerItem.messageId] (reusing Activity's canonical conversation open resolver and task
- * conversation launch path).
+ * conversation launch path). Returns [ConversationOpenResolution.Pending] for threads missing
+ * parent context (not yet in [conversationDirectory]) or unknown conversation types so the caller
+ * can fall back to `GET /channels/:id` ([resolveFromChannelPlace], web `resolveMessagePlace`).
  */
 internal fun ToAnswerItem.toHomeMessageOpenRequest(
     serverId: String,
@@ -376,8 +422,9 @@ internal fun ToAnswerItem.toHomeMessageOpenRequest(
             )
         )
     }
+    val normalizedType = conversation.type.trim().lowercase()
     val isThread =
-        conversation.type.equals("thread", ignoreCase = true) ||
+        normalizedType == "thread" ||
             (conversation.parent != null && !conversation.parentMessageId.isNullOrBlank())
     val sourceIdentity =
         if (isThread) {
@@ -389,14 +436,20 @@ internal fun ToAnswerItem.toHomeMessageOpenRequest(
                 parentChannelId = conversation.parent?.id?.takeIf { it.isNotBlank() },
                 parentMessageId = conversation.parentMessageId?.takeIf { it.isNotBlank() },
                 conversationKind = ConversationKind.Thread,
-                parentConversationKind = conversation.parent?.type?.let(::toAnswerConversationKind),
+                parentConversationKind = conversation.parent?.type?.let(::toAnswerConversationKindOrNull),
             )
         } else {
+            val knownKind =
+                if (normalizedType in ToAnswerKnownTopLevelTypes) {
+                    toAnswerConversationKindOrNull(normalizedType)
+                } else {
+                    null
+                }
             ConversationOpenSourceMessageIdentity(
                 source = ConversationOpenSource.ActivityRow,
                 messageId = messageId.takeIf { it.isNotBlank() },
                 channelId = convId.takeIf { it.isNotEmpty() },
-                conversationKind = toAnswerConversationKind(conversation.type),
+                conversationKind = knownKind,
             )
         }
     return resolveOpenRequest(
@@ -405,6 +458,213 @@ internal fun ToAnswerItem.toHomeMessageOpenRequest(
         conversationDirectory = conversationDirectory,
         diagnosticsLogger = diagnosticsLogger,
     )
+}
+
+/**
+ * Fallback resolution for a "To answer" row after `GET /channels/:id` ([RaftDraftChannelPlace]),
+ * matching web `resolveMessagePlace` (botiverse/slock #18023): resolves threads missing parent
+ * context (including DM threads via [conversationDirectory]), task conversations, DMs, and channels.
+ */
+internal fun ToAnswerItem.resolveFromChannelPlace(
+    place: RaftDraftChannelPlace?,
+    serverId: String,
+    conversationDirectory: SharedConversationDirectoryState,
+    diagnosticsLogger: (String) -> Unit = {},
+): ConversationOpenResolution {
+    val anchor = messageId.takeIf { it.isNotBlank() }
+    val convId = place?.id?.trim()?.takeIf { it.isNotEmpty() } ?: conversation.id.trim()
+    val resolvedType = place?.type?.trim()?.lowercase()
+    if (resolvedType == "task" && convId.isNotEmpty()) {
+        return ConversationOpenResolution.Resolved(
+            HomeMessageOpenRequest(
+                conversationIdentity = taskConversationLaunchIdentity(ChannelId(convId)),
+                anchorMessageId = anchor,
+            )
+        )
+    }
+    if (resolvedType == "thread") {
+        val parentChannelId = place.parentChannelId?.takeIf { it.isNotBlank() } ?: conversation.parent?.id?.takeIf { it.isNotBlank() }
+        val parentMessageId = place.parentMessageId?.takeIf { it.isNotBlank() } ?: conversation.parentMessageId?.takeIf { it.isNotBlank() }
+        val parentKind =
+            conversation.parent?.type?.let(::toAnswerConversationKindOrNull)
+                ?: parentChannelId?.let(conversationDirectory::resolve)
+                    ?.takeUnless { it.surfaceKind == RaftThreadSurfaceKind.ReplyThread }
+                    ?.let { projection ->
+                        parseConversationKindOrNull(projection.channelKind)
+                            ?: parseConversationKindOrNull(projection.surfaceKind)
+                    }
+        return resolveOpenRequest(
+            serverId = serverId,
+            sourceMessageIdentity =
+                ConversationOpenSourceMessageIdentity(
+                    source = ConversationOpenSource.ActivityRow,
+                    messageId = anchor,
+                    channelId = convId.takeIf { it.isNotEmpty() },
+                    threadChannelId = convId.takeIf { it.isNotEmpty() },
+                    parentChannelId = parentChannelId,
+                    parentMessageId = parentMessageId,
+                    conversationKind = ConversationKind.Thread,
+                    parentConversationKind = parentKind,
+                    jointChannelId = place.jointChannelId,
+                ),
+            conversationDirectory = conversationDirectory,
+            diagnosticsLogger = diagnosticsLogger,
+        )
+    }
+    if (place != null && resolvedType != null && resolvedType in ToAnswerKnownTopLevelTypes) {
+        return resolveOpenRequest(
+            serverId = serverId,
+            sourceMessageIdentity =
+                ConversationOpenSourceMessageIdentity(
+                    source = ConversationOpenSource.ActivityRow,
+                    messageId = anchor,
+                    channelId = convId.takeIf { it.isNotEmpty() },
+                    conversationKind = toAnswerConversationKindOrNull(resolvedType),
+                    jointChannelId = place.jointChannelId,
+                ),
+            conversationDirectory = conversationDirectory,
+            diagnosticsLogger = diagnosticsLogger,
+        )
+    }
+    // Lookup failed or returned an unresolvable sub-conversation: never misroute a thread onto a
+    // bare channel surface; fall back to Channel only for unknown non-thread rows with a channel id.
+    val isThreadRow =
+        conversation.type.equals("thread", ignoreCase = true) ||
+            resolvedType == "thread" ||
+            (conversation.parent != null && !conversation.parentMessageId.isNullOrBlank())
+    if (!isThreadRow && convId.isNotEmpty()) {
+        return resolveOpenRequest(
+            serverId = serverId,
+            sourceMessageIdentity =
+                ConversationOpenSourceMessageIdentity(
+                    source = ConversationOpenSource.ActivityRow,
+                    messageId = anchor,
+                    channelId = convId,
+                    conversationKind = ConversationKind.Channel,
+                ),
+            conversationDirectory = conversationDirectory,
+            diagnosticsLogger = diagnosticsLogger,
+        )
+    }
+    return ConversationOpenResolution.Pending(
+        sourceMessageIdentity =
+            ConversationOpenSourceMessageIdentity(
+                source = ConversationOpenSource.ActivityRow,
+                messageId = anchor,
+                channelId = convId.takeIf { it.isNotEmpty() },
+                threadChannelId = convId.takeIf { it.isNotEmpty() && isThreadRow },
+                parentChannelId = conversation.parent?.id?.takeIf { it.isNotBlank() },
+                parentMessageId = conversation.parentMessageId?.takeIf { it.isNotBlank() },
+                conversationKind = if (isThreadRow) ConversationKind.Thread else null,
+            ),
+        reason = if (place == null) "to_answer_place_lookup_failed" else "thread_parent_unresolved",
+    )
+}
+
+/** Foreground `GET /channels/:id` lookup used by [ToAnswerOpenCoordinator] when a row lacks parent/type context. */
+internal suspend fun RaftNetworkClient.fetchToAnswerChannelPlace(
+    serverId: String,
+    channelId: String,
+): RaftDraftChannelPlace? {
+    val cleanServerId = serverId.trim().takeIf { it.isNotEmpty() } ?: return null
+    val cleanChannelId = channelId.trim().takeIf { it.isNotEmpty() } ?: return null
+    val response =
+        try {
+            request(
+                priority = DataRequestPriority.Foreground,
+                path = "channels/$cleanChannelId",
+                serverIdOverride = ServerId(cleanServerId),
+            )
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (_: Throwable) {
+            return null
+        }
+    return if (response.isSuccessful) parseRaftDraftChannelPlace(response.bodyText) else null
+}
+
+/**
+ * Coordinates opening a "To answer" row (botiverse/slock #18023): resolves synchronously when the
+ * row carries enough context (channel, DM, task, thread with parent, or directory-cached thread),
+ * otherwise falls back to `GET /channels/:id` (`resolveMessagePlace`) while fencing against a newer
+ * press, a server switch, a detail-pane selection change, or disposal so a late answer never opens
+ * over something else.
+ */
+internal class ToAnswerOpenCoordinator(
+    private val scope: CoroutineScope,
+    private val currentServerId: () -> String,
+    private val currentConversationDirectory: () -> SharedConversationDirectoryState,
+    private val currentDetailSelection: () -> Pair<String?, String?>,
+    private val loadChannelPlace: suspend (serverId: String, channelId: String) -> RaftDraftChannelPlace?,
+    private val onResolved: (item: ToAnswerItem, serverId: String, request: HomeMessageOpenRequest) -> Unit,
+    private val onPending: (item: ToAnswerItem, reason: String) -> Unit,
+    private val diagnosticsLogger: (String) -> Unit = {},
+) {
+    private var generation: Long = 0L
+    private var activeLookupJob: Job? = null
+
+    fun cancelPending() {
+        generation += 1L
+        activeLookupJob?.cancel()
+        activeLookupJob = null
+    }
+
+    fun open(item: ToAnswerItem) {
+        val requestGen = ++generation
+        activeLookupJob?.cancel()
+        activeLookupJob = null
+        val serverIdAtPress = currentServerId().trim()
+        val directoryAtPress = currentConversationDirectory()
+        when (
+            val resolution =
+                item.toHomeMessageOpenRequest(
+                    serverId = serverIdAtPress,
+                    conversationDirectory = directoryAtPress,
+                    diagnosticsLogger = diagnosticsLogger,
+                )
+        ) {
+            is ConversationOpenResolution.Resolved -> {
+                onResolved(item, serverIdAtPress, resolution.request)
+            }
+            is ConversationOpenResolution.Pending -> {
+                val convId = item.conversation.id.trim()
+                if (convId.isEmpty() || serverIdAtPress.isEmpty()) {
+                    onPending(item, resolution.reason)
+                    return
+                }
+                val selectionAtPress = currentDetailSelection()
+                activeLookupJob =
+                    scope.launch {
+                        val place =
+                            try {
+                                loadChannelPlace(serverIdAtPress, convId)
+                            } catch (cancellation: CancellationException) {
+                                throw cancellation
+                            } catch (_: Throwable) {
+                                null
+                            }
+                        if (requestGen != generation) return@launch
+                        if (currentServerId().trim() != serverIdAtPress) return@launch
+                        if (currentDetailSelection() != selectionAtPress) return@launch
+                        activeLookupJob = null
+                        when (
+                            val fallback =
+                                item.resolveFromChannelPlace(
+                                    place = place,
+                                    serverId = serverIdAtPress,
+                                    conversationDirectory = currentConversationDirectory(),
+                                    diagnosticsLogger = diagnosticsLogger,
+                                )
+                        ) {
+                            is ConversationOpenResolution.Resolved ->
+                                onResolved(item, serverIdAtPress, fallback.request)
+                            is ConversationOpenResolution.Pending ->
+                                onPending(item, fallback.reason)
+                        }
+                    }
+            }
+        }
+    }
 }
 
 @Composable
@@ -516,6 +776,7 @@ internal fun ActivityToAnswerList(
     onPullRefresh: () -> Unit,
     onSilentRefresh: () -> Unit = {},
     modifier: Modifier = Modifier,
+    selectedMessageId: String? = null,
     onCopyLink: ((ToAnswerItem) -> Unit)? = null,
     onCloseCard: ((ToAnswerItem) -> Unit)? = null,
     closingMessageIds: Set<String> = emptySet(),
@@ -704,6 +965,7 @@ internal fun ActivityToAnswerList(
                             displayLocale = displayLocale,
                             layout = layout,
                             onOpen = onOpenItem,
+                            selected = item.messageId == selectedMessageId,
                             menuOpen = activeMenuMessageId == item.messageId,
                             captureMenuAnchor = !listState.isScrollInProgress,
                             closeWaiting = rowCloseWaiting,
@@ -757,6 +1019,7 @@ internal fun ActivityToAnswerRow(
     layout: ActivityRowLayout = activityRowLayout,
     onOpen: (ToAnswerItem) -> Unit,
     modifier: Modifier = Modifier,
+    selected: Boolean = false,
     menuOpen: Boolean = false,
     captureMenuAnchor: Boolean = true,
     closeWaiting: Boolean = false,
@@ -774,7 +1037,7 @@ internal fun ActivityToAnswerRow(
     )
     var pressed by remember(item.messageId) { mutableStateOf(false) }
     val hoverSource = remember { MutableInteractionSource() }
-    val hover = rememberRaftStateOverlay(hoverSource, RaftHoverTier.Cell, selected = menuOpen || pressed)
+    val hover = rememberRaftStateOverlay(hoverSource, RaftHoverTier.Cell, selected = selected || menuOpen || pressed)
     var pointerHovering by remember(item.messageId) { mutableStateOf(false) }
     val secondaryAnchor = remember(item.messageId) { RaftLiveRootAnchorRef(identity = "to-answer-secondary:${item.messageId}") }
     val latestOnOpen by rememberUpdatedState(onOpen)
@@ -853,6 +1116,7 @@ internal fun ActivityToAnswerRow(
                 .padding(horizontal = layout.shapeInset)
                 .then(
                     when {
+                        selected -> Modifier.background(colors.infoSoft, layout.shape)
                         menuOpen -> Modifier.background(colors.fillSubtle, layout.shape)
                         pressed -> Modifier.background(colors.fillMedium, layout.shape)
                         else -> Modifier
@@ -896,6 +1160,7 @@ internal fun ActivityToAnswerRow(
                 )
                 .semantics(mergeDescendants = true) {
                     role = Role.Button
+                    semanticsSelected = selected
                     contentDescription = accessibleName
                     onClick(label = openLabel) {
                         latestOnOpen(item)
