@@ -885,7 +885,7 @@ class ToAnswerStoreTest {
     fun toAnswerResolveFromChannelPlaceHandlesThreadWithoutParentDmThreadTaskAndUnknownFallback() {
         val dmDir =
             SharedConversationDirectoryState(
-                projections =
+                projectionsByCanonicalId =
                     mapOf(
                         "dm-parent" to
                             SharedConversationDirectoryProjection(

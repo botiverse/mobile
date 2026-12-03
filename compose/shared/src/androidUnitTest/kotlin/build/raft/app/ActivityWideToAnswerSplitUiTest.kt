@@ -161,7 +161,7 @@ class ActivityWideToAnswerSplitUiTest {
 
     private val directory =
         SharedConversationDirectoryState(
-            projections =
+            projectionsByCanonicalId =
                 mapOf(
                     "dm-parent" to
                         SharedConversationDirectoryProjection(
