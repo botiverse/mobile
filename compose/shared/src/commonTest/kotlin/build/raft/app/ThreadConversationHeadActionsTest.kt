@@ -1,11 +1,14 @@
 package build.raft.app
 
+import build.raft.app.data.MOBILE_PHONE_HEADER_ACTION_FEATURE_FLAG_KEY
 import build.raft.app.data.RaftConversationHeaderAction
 import build.raft.app.data.RaftConversationHeaderActionSelectedProperties
 import build.raft.app.data.RaftConversationHeaderKind
 import build.raft.app.data.RaftConversationHeaderSurface
 import build.raft.app.data.RaftProductEvent
 import build.raft.app.data.RaftProductEvents
+import build.raft.app.data.ServerFeatureFlagSnapshot
+import build.raft.app.model.ServerId
 import build.raft.app.shell.RaftNativeNavBarAction
 import build.raft.app.shell.RaftNativeNavBarPlacement
 import build.raft.app.shell.foldPhoneConversationNativeNavBarActions
@@ -19,6 +22,7 @@ import build.raft.app.thread.ThreadHeaderOverflowMenuLabels
 import build.raft.app.thread.ThreadHeaderOwnActionSpec
 import build.raft.app.thread.icon
 import build.raft.app.thread.parsePhoneConversationHeaderPrimaryConfig
+import build.raft.app.thread.phoneConversationHeaderPrimaryConfig
 import build.raft.app.thread.splitPhoneConversationHeaderActions
 import build.raft.app.thread.threadHeaderConversationOwnActions
 import build.raft.app.thread.threadHeaderFollowersFolded
@@ -150,9 +154,9 @@ class ThreadConversationHeadActionsTest {
         assertEquals(listOf("thread-search", "thread-side-card-tasks"), dmActions.take(shownNarrowDm).map { it.id })
         assertEquals(listOf("thread-side-card-files", "thread-settings"), dmActions.drop(shownNarrowDm).map { it.id })
 
-        // iOS native nav bar phone conversation fold (#proj-chat:#45, #raft-feature-flag:#45):
-        // keeps Tasks on the bar (falling back to Details when unavailable) and folds Search,
-        // Call (when present), Files, and Details into ⋯ in canonical head order.
+        // iOS native nav bar phone conversation fold (#proj-chat:#45, botiverse/slock#16464):
+        // keeps Search on the bar and folds Call (when present), Tasks, Files, and Details into ⋯
+        // in that exact order, with SF Symbol fallbacks for each action.
         val nativeChannelActions =
             listOf("thread-search", "thread-side-card-tasks", "thread-side-card-files", "thread-settings").map { id ->
                 RaftNativeNavBarAction(
@@ -167,11 +171,11 @@ class ThreadConversationHeadActionsTest {
                 foldPhoneConversationNativeNavBarActions(nativeChannelActions, foldForPhone = true)
             )
         assertEquals(
-            listOf("thread-side-card-tasks"),
+            listOf("thread-search"),
             foldedPhoneChannel.filter { it.placement == RaftNativeNavBarPlacement.Trailing }.map { it.id },
         )
         assertEquals(
-            listOf("thread-search", "thread-side-card-files", "thread-settings"),
+            listOf("thread-side-card-tasks", "thread-side-card-files", "thread-settings"),
             foldedPhoneChannel.filter { it.placement == RaftNativeNavBarPlacement.Overflow }.map { it.id },
         )
         val nativeAgentDmWithCall =
@@ -188,11 +192,11 @@ class ThreadConversationHeadActionsTest {
                 foldPhoneConversationNativeNavBarActions(nativeAgentDmWithCall, foldForPhone = true)
             )
         assertEquals(
-            listOf("thread-side-card-tasks"),
+            listOf("thread-search"),
             foldedPhoneAgentDm.filter { it.placement == RaftNativeNavBarPlacement.Trailing }.map { it.id },
         )
         assertEquals(
-            listOf("thread-search", "thread-call", "thread-side-card-files", "thread-settings"),
+            listOf("thread-call", "thread-side-card-tasks", "thread-side-card-files", "thread-settings"),
             foldedPhoneAgentDm.filter { it.placement == RaftNativeNavBarPlacement.Overflow }.map { it.id },
         )
         assertEquals("phone", raftNativeNavBarSymbolFor("thread-call"))
@@ -243,22 +247,38 @@ class ThreadConversationHeadActionsTest {
     }
 
     @Test
-    fun phoneHeaderPrimaryConfigDefaultsToTasksThenDetailsAndParsesVariantsCleanly() {
+    fun phoneHeaderRemoteConfigParsesVariantsAndDefaultsCleanlyWhenOffBlankOrInvalid() {
+        assertEquals(PhoneConversationHeaderPrimaryConfig.Default, ServerFeatureFlagSnapshot.Unresolved.phoneConversationHeaderPrimaryConfig())
         assertEquals(
-            PhoneConversationHeaderPrimaryConfig(
-                listOf(
-                    PhoneConversationHeaderPrimaryEntry.Slot(PhoneConversationHeaderActionSlot.Tasks),
-                    PhoneConversationHeaderPrimaryEntry.Slot(PhoneConversationHeaderActionSlot.Details),
-                )
-            ),
             PhoneConversationHeaderPrimaryConfig.Default,
+            ServerFeatureFlagSnapshot(
+                serverId = ServerId("s1"),
+                resolved = true,
+                values = mapOf(MOBILE_PHONE_HEADER_ACTION_FEATURE_FLAG_KEY to false),
+                variants = mapOf(MOBILE_PHONE_HEADER_ACTION_FEATURE_FLAG_KEY to "tasks,search"),
+            ).phoneConversationHeaderPrimaryConfig(),
         )
-        assertTrue(PhoneConversationHeaderPrimaryConfig.Default.isDefault)
+        assertEquals(
+            PhoneConversationHeaderPrimaryConfig.Default,
+            ServerFeatureFlagSnapshot(
+                serverId = ServerId("s1"),
+                resolved = true,
+                values = mapOf(MOBILE_PHONE_HEADER_ACTION_FEATURE_FLAG_KEY to true),
+                variants = emptyMap(),
+            ).phoneConversationHeaderPrimaryConfig(),
+        )
         assertEquals(PhoneConversationHeaderPrimaryConfig.Default, parsePhoneConversationHeaderPrimaryConfig(null))
         assertEquals(PhoneConversationHeaderPrimaryConfig.Default, parsePhoneConversationHeaderPrimaryConfig("   "))
         assertEquals(PhoneConversationHeaderPrimaryConfig.Default, parsePhoneConversationHeaderPrimaryConfig(",,,"))
         assertEquals(PhoneConversationHeaderPrimaryConfig.Default, parsePhoneConversationHeaderPrimaryConfig("bogus,unknown"))
 
+        val snapshotTasksSearch =
+            ServerFeatureFlagSnapshot(
+                serverId = ServerId("s1"),
+                resolved = true,
+                values = mapOf(MOBILE_PHONE_HEADER_ACTION_FEATURE_FLAG_KEY to true),
+                variants = mapOf(MOBILE_PHONE_HEADER_ACTION_FEATURE_FLAG_KEY to " Tasks , unknown , SEARCH , tasks "),
+            )
         assertEquals(
             PhoneConversationHeaderPrimaryConfig(
                 listOf(
@@ -266,7 +286,7 @@ class ThreadConversationHeadActionsTest {
                     PhoneConversationHeaderPrimaryEntry.Slot(PhoneConversationHeaderActionSlot.Search),
                 )
             ),
-            parsePhoneConversationHeaderPrimaryConfig(" Tasks , unknown , SEARCH , tasks "),
+            snapshotTasksSearch.phoneConversationHeaderPrimaryConfig(),
         )
         // "settings" is an alias for "details" and deduplicates against "details".
         assertEquals(
@@ -296,14 +316,10 @@ class ThreadConversationHeadActionsTest {
         val dmWithoutTasksIds = listOf("thread-search", "thread-side-card-files", "thread-settings")
         val agentDmWithCallIds = listOf("thread-search", "thread-call", "thread-side-card-tasks", "thread-side-card-files", "thread-settings")
 
-        // Default (`tasks,details`): Channel exposes Tasks; DM without Tasks falls back to Details.
+        // Default: Search exposed, rest in ⋯ in canonical head order.
         val defaultChannel = splitPhoneConversationHeaderActions(channelIds, idOf = { it })
-        assertEquals(listOf("thread-side-card-tasks"), defaultChannel.visible)
-        assertEquals(listOf("thread-search", "thread-side-card-files", "thread-settings"), defaultChannel.folded)
-
-        val defaultDmNoTasks = splitPhoneConversationHeaderActions(dmWithoutTasksIds, idOf = { it })
-        assertEquals(listOf("thread-settings"), defaultDmNoTasks.visible)
-        assertEquals(listOf("thread-search", "thread-side-card-files"), defaultDmNoTasks.folded)
+        assertEquals(listOf("thread-search"), defaultChannel.visible)
+        assertEquals(listOf("thread-side-card-tasks", "thread-side-card-files", "thread-settings"), defaultChannel.folded)
 
         // "tasks,search": Channel exposes Tasks (Search folded into ⋯), DM without Tasks falls back to Search.
         val tasksSearch = parsePhoneConversationHeaderPrimaryConfig("tasks,search")

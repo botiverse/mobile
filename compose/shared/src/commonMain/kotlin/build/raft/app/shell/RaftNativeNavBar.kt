@@ -169,10 +169,10 @@ internal fun raftNativeNavBarSplit(actions: List<RaftNativeNavBarAction>): List<
 /**
  * Phone conversation header fold (`botiverse/slock#16464`, `#proj-chat:#45`, `#wg-mobile-sync:#13`):
  * on a phone every top-level conversation head shows at most two buttons on the right — the
- * primary action (default `Tasks`, falling back to `Details`) and `⋯` — folding all other actions
- * into `⋯` in canonical head order. When [primaryConfig] resolves to `none`, all actions fold into
- * `⋯`. A head with at most two trailing buttons and no pre-existing overflow items keeps both on
- * the bar unless `none` was explicitly selected.
+ * server-selected primary action (default `Search`) and `⋯` — folding all other actions into `⋯`
+ * in canonical head order. When [primaryConfig] resolves to `none`, all actions fold into `⋯`.
+ * A head with at most two trailing buttons and no pre-existing overflow items keeps both on the bar
+ * unless `none` was explicitly selected.
  */
 internal fun foldPhoneConversationNativeNavBarActions(
     actions: List<RaftNativeNavBarAction>,

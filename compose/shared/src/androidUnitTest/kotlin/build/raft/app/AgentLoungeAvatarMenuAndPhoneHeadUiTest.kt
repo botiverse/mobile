@@ -285,21 +285,21 @@ class AgentLoungeAvatarMenuAndPhoneHeadUiTest {
                 }
             }
 
-            // Default (`tasks,details`): Open Tasks and ⋯ are visible on the phone head; Search/Files/Settings are folded.
-            onNodeWithContentDescription("Open Tasks").assertIsDisplayed()
+            // Only Search and ⋯ are visible on the phone head; Tasks/Files/Settings are folded.
+            onNodeWithContentDescription("Search this channel").assertIsDisplayed()
             onNodeWithContentDescription("Thread panel menu").assertIsDisplayed()
-            onNodeWithContentDescription("Search this channel").assertDoesNotExist()
+            onNodeWithContentDescription("Open Tasks").assertDoesNotExist()
             onNodeWithContentDescription("Open files").assertDoesNotExist()
             onNodeWithContentDescription("Channel settings").assertDoesNotExist()
 
-            // Open ⋯ and verify order: Search -> Files -> Channel settings.
+            // Open ⋯ and verify order: Tasks -> Files -> Channel settings.
             onNodeWithContentDescription("Thread panel menu").performClick()
             waitForIdle()
-            val searchTop = onNodeWithText("Search this channel").fetchSemanticsNode().boundsInRoot.top
+            val tasksTop = onNodeWithText("Open Tasks").fetchSemanticsNode().boundsInRoot.top
             val filesTop = onNodeWithText("Open files").fetchSemanticsNode().boundsInRoot.top
             val detailsTop = onNodeWithText("Channel settings").fetchSemanticsNode().boundsInRoot.top
-            assert(searchTop < filesTop && filesTop < detailsTop) {
-                "expected Search this channel ($searchTop) < Open files ($filesTop) < Channel settings ($detailsTop)"
+            assert(tasksTop < filesTop && filesTop < detailsTop) {
+                "expected Open Tasks ($tasksTop) < Open files ($filesTop) < Channel settings ($detailsTop)"
             }
             val detailsLayouts = mutableListOf<TextLayoutResult>()
             onNodeWithText("Channel settings", useUnmergedTree = true)
@@ -401,22 +401,22 @@ class AgentLoungeAvatarMenuAndPhoneHeadUiTest {
             }
 
             onNodeWithTag(AgentLoungeTestTags.ConversationMenuTrigger).assertIsDisplayed()
-            onNodeWithContentDescription("Open Tasks").assertIsDisplayed()
+            onNodeWithContentDescription("Search this conversation").assertIsDisplayed()
             onNodeWithContentDescription("Thread panel menu").assertIsDisplayed()
-            onNodeWithContentDescription("Search this conversation").assertDoesNotExist()
             onNodeWithContentDescription("Call").assertDoesNotExist()
+            onNodeWithContentDescription("Open Tasks").assertDoesNotExist()
             onNodeWithContentDescription("Open files").assertDoesNotExist()
             onNodeWithContentDescription("Details and settings").assertDoesNotExist()
 
-            // Open ⋯ and verify exact order: Search -> Call -> Files -> Details and settings.
+            // Open ⋯ and verify exact order: Call -> Tasks -> Files -> Details and settings.
             onNodeWithContentDescription("Thread panel menu").performClick()
             waitForIdle()
-            val searchTop = onNodeWithText("Search this conversation").fetchSemanticsNode().boundsInRoot.top
             val callTop = onNodeWithText("Call").fetchSemanticsNode().boundsInRoot.top
+            val tasksTop = onNodeWithText("Open Tasks").fetchSemanticsNode().boundsInRoot.top
             val filesTop = onNodeWithText("Open files").fetchSemanticsNode().boundsInRoot.top
             val detailsTop = onNodeWithText("Details and settings").fetchSemanticsNode().boundsInRoot.top
-            assert(searchTop < callTop && callTop < filesTop && filesTop < detailsTop) {
-                "expected Search this conversation ($searchTop) < Call ($callTop) < Open files ($filesTop) < Details and settings ($detailsTop)"
+            assert(callTop < tasksTop && tasksTop < filesTop && filesTop < detailsTop) {
+                "expected Call ($callTop) < Open Tasks ($tasksTop) < Open files ($filesTop) < Details and settings ($detailsTop)"
             }
             onNodeWithText("Call").performClick()
             waitForIdle()

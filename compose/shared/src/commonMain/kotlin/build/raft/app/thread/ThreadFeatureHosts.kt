@@ -593,6 +593,11 @@ internal fun rememberThreadProvidedValues(
 ): Array<ProvidedValue<*>> {
     val threadProvidedValues = raftMarkdownProvidedValuesWith(
         arrayOf(
+            LocalPhoneConversationHeaderPrimaryConfig provides
+                rememberPhoneConversationHeaderPrimaryConfig(
+                    flags = sharedStores.serverFeatureFlags,
+                    serverId = headerProjectionServerId,
+                ),
             LocalTaskWaitingOnYouEnabled provides
                 rememberTaskWaitingOnYouEnabled(
                     flags = sharedStores.serverFeatureFlags,
