@@ -60,9 +60,11 @@ import coil3.request.SuccessResult
 import java.io.File
 import java.time.Duration
 import java.time.Instant
+import kotlin.math.abs
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertNotEquals
 import kotlinx.coroutines.awaitCancellation
 import org.junit.Rule
@@ -82,7 +84,9 @@ import org.robolectric.annotation.GraphicsMode
  *    image (`coverPath`), the same opaque cover box;
  *  - `artifacts.cover-press.tile-screenshot`: a home grid tile with a screenshot cover (its Public
  *    corner badge sits over the cover, untinted);
- *  - `artifacts.cover-press.tile-excerpt`: a home grid tile with a Markdown excerpt cover.
+ *  - `artifacts.cover-press.tile-excerpt`: a home grid tile with a Markdown excerpt cover: the
+ *    tier lies over the excerpt's fill and under its words (web slock #18020), so the fill darkens
+ *    and the words keep their ink.
  *
  * The press is a real finger down (no up), drawn before a long press could open the card's menu.
  */
@@ -197,7 +201,13 @@ class ArtifactCardCoverPressScreenshotTest {
                 news = ArtifactsHomeNews(),
             )
         // The finger on the meta row, 14dp up from the tile's foot; the probe in the cover.
-        pressAndCapture(name, appearance, boxes, press = { Offset(it.center.x, it.bottom - 14f * boxes.density) }) {
+        pressAndCapture(
+            name,
+            appearance,
+            boxes,
+            press = { Offset(it.center.x, it.bottom - 14f * boxes.density) },
+            wordsKeepInk = excerpt,
+        ) {
             Row(
                 Modifier.fillMaxWidth().padding(16.dp).height(IntrinsicSize.Max),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -231,13 +241,15 @@ class ArtifactCardCoverPressScreenshotTest {
     /**
      * Renders [content], holds a finger down at [press] (of the pressed copy's bounds) and draws
      * that frame, then lifts it as a cancel (no click, no long press). Asserts the cover's middle
-     * differs between the rest and the pressed copy, and verifies or records the golden.
+     * differs between the rest and the pressed copy, and verifies or records the golden. With
+     * [wordsKeepInk] (an excerpt cover), also asserts a pixel of the words' ink is the same in both.
      */
     private fun pressAndCapture(
         name: String,
         appearance: RaftAppAppearance,
         boxes: PressBoxes,
         press: (Rect) -> Offset,
+        wordsKeepInk: Boolean = false,
         content: @Composable () -> Unit,
     ) {
         build.raft.app.image.raftInstallImageLoader()
@@ -276,11 +288,50 @@ class ArtifactCardCoverPressScreenshotTest {
         ) { _, _ -> }
         val bitmap = requireNotNull(pressed)
         RaftRobolectricScreenshot.verifyOrRecord(name, bitmap, File(ReportDir))
+        val probe: (Rect) -> Int = { if (wordsKeepInk) excerptFillProbe(bitmap, it, boxes.density) else coverProbe(bitmap, it) }
         assertNotEquals(
-            coverProbe(bitmap, boxes.rest),
-            coverProbe(bitmap, boxes.target),
+            probe(boxes.rest),
+            probe(boxes.target),
             "$name: the cover shows no press when the card is pressed",
         )
+        if (wordsKeepInk) {
+            val (dx, dy) = inkOffset(bitmap, boxes.rest, boxes.density)
+            assertEquals(
+                bitmap.getPixel((boxes.rest.left + dx).toInt(), (boxes.rest.top + dy).toInt()),
+                bitmap.getPixel((boxes.target.left + dx).toInt(), (boxes.target.top + dy).toInt()),
+                "$name: the excerpt's words are tinted by the press; only the fill under them should be",
+            )
+        }
+    }
+
+    /**
+     * Where the words' ink is in the resting copy of an excerpt cover, relative to [box]: the pixel
+     * farthest in colour from the cover's fill ([coverProbe]) among the opening lines (above the
+     * fade, left of a corner badge). A glyph's solid core, so anti-aliasing plays no part.
+     */
+    private fun inkOffset(bitmap: Bitmap, box: Rect, density: Float): Pair<Float, Float> {
+        val fill = excerptFillProbe(bitmap, box, density)
+        var best = 0
+        var at = 0f to 0f
+        var y = 8f * density
+        while (y < box.width * 0.3f) {
+            var x = box.width * 0.04f
+            while (x < box.width * 0.7f) {
+                val pixel = bitmap.getPixel((box.left + x).toInt(), (box.top + y).toInt())
+                val distance =
+                    abs(((pixel shr 16) and 0xFF) - ((fill shr 16) and 0xFF)) +
+                        abs(((pixel shr 8) and 0xFF) - ((fill shr 8) and 0xFF)) +
+                        abs((pixel and 0xFF) - (fill and 0xFF))
+                if (distance > best) {
+                    best = distance
+                    at = x to y
+                }
+                x += 1f
+            }
+            y += 1f
+        }
+        check(best > 200) { "no ink found in the excerpt cover (best colour distance $best)" }
+        return at
     }
 
     /** A pixel in the cover: a third of the way down a home tile, mid-height of a message card. */
@@ -288,6 +339,10 @@ class ArtifactCardCoverPressScreenshotTest {
         val y = if (box.height > box.width) box.top + box.width * 0.3f else box.top + box.height * 0.5f
         return bitmap.getPixel((box.left + box.width * 0.5f).toInt(), y.toInt())
     }
+
+    /** A pixel of an excerpt cover's fill, with no words on it: in its 12dp top padding, mid-width. */
+    private fun excerptFillProbe(bitmap: Bitmap, box: Rect, density: Float): Int =
+        bitmap.getPixel((box.left + box.width * 0.5f).toInt(), (box.top + 5f * density).toInt())
 
     private companion object {
         const val ReportDir = "build/reports/home-screenshots"

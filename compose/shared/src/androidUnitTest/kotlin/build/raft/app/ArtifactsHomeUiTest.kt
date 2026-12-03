@@ -648,7 +648,7 @@ class ArtifactsHomeUiTest {
                     cover = { r, _, corner ->
                         val excerpt = r.summary.excerpt
                         if (excerpt != null) {
-                            ArtifactsHomeTileCoverFrame(Alignment.TopStart) {
+                            ArtifactsHomeTileCoverFrame(Alignment.TopStart, tintContent = false) {
                                 ArtifactCardExcerpt(excerpt, fitFrame = true, corner = corner)
                             }
                         } else {
@@ -812,7 +812,7 @@ class ArtifactsHomeUiTest {
                             ) {
                                 val excerpt = r.summary.excerpt
                                 if (excerpt != null) {
-                                    ArtifactsHomeTileCoverFrame(Alignment.TopStart) {
+                                    ArtifactsHomeTileCoverFrame(Alignment.TopStart, tintContent = false) {
                                         ArtifactCardExcerpt(excerpt, fitFrame = true, corner = corner)
                                     }
                                 } else {
@@ -868,7 +868,7 @@ class ArtifactsHomeUiTest {
                             cover = { r, _, corner ->
                                 val excerpt = r.summary.excerpt
                                 if (excerpt != null) {
-                                    ArtifactsHomeTileCoverFrame(Alignment.TopStart) {
+                                    ArtifactsHomeTileCoverFrame(Alignment.TopStart, tintContent = false) {
                                         ArtifactCardExcerpt(excerpt, fitFrame = true, corner = corner)
                                     }
                                 } else {

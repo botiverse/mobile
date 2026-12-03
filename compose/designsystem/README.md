@@ -436,7 +436,11 @@ Internal modifiers every component draws its states with; none takes layout room
   `ProvideRaftCoverStateOverlay` (`RaftMessageEmbed` does it for its content) and the cover
   chains `Modifier.raftCoverStateOverlay()` after its fill. One source, one colour: a press
   anywhere darkens the whole card, cover included, and text rows stay untinted. Badges laid over
-  a cover go in a sibling after it, so they stay untinted.
+  a cover go in a sibling after it, so they stay untinted. A cover whose words stay above the
+  tier (an Artifact excerpt: web keeps its masked words over MessageEmbedCover's `::before`)
+  chains `Modifier.raftCoverStateOverlayBehind()` right after its own fill instead: the fill
+  darkens, the words keep their ink, and a fade painted in the fill's colour composites the
+  tier over that colour so it still blends in.
 - `Modifier.raftPointerHover(source)`: the only source of Raft's hover. It emits hover
   only for a mouse, trackpad or pen (`PointerType.Mouse` / `Stylus` / `Eraser`), never for
   touch, whatever the platform reports (CSS `@media (hover: hover)`); `raftIsHovered`

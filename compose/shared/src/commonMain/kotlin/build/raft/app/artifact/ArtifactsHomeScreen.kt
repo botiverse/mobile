@@ -1202,12 +1202,14 @@ internal fun ArtifactsHomeTilePlaceholder(
  * web `TileCover`'s box: every cover is the tile's width at 16:10 (`aspect-[16/10]`, review L3);
  * what doesn't fit is cut, on `fill-muted`, with a hairline under it. When [corner] is supplied,
  * it is overlaid at top-right (`6.dp` inset, web `artifacts-tile-corner`); Markdown excerpt covers
- * instead pass `corner` directly into [ArtifactCardExcerpt] so words wrap around it.
+ * instead pass `corner` directly into [ArtifactCardExcerpt] so words wrap around it, and pass
+ * [tintContent] = false: the excerpt draws the tile's tier itself, between its fill and its words.
  */
 @Composable
 internal fun ArtifactsHomeTileCoverFrame(
     alignment: Alignment = Alignment.Center,
     corner: (@Composable () -> Unit)? = null,
+    tintContent: Boolean = true,
     content: @Composable () -> Unit,
 ) {
     val colors = RaftTheme.colors
@@ -1218,8 +1220,10 @@ internal fun ArtifactsHomeTileCoverFrame(
         ) {
             content()
             // A tile's press and hover over its opaque cover (ArtifactsHomeTile provides it);
-            // nothing elsewhere. Under the corner badges, which stay untinted.
-            Box(Modifier.matchParentSize().raftCoverStateOverlay())
+            // nothing elsewhere. Under the corner badges, which stay untinted. An excerpt
+            // ([tintContent] = false) lays the tier over its own fill, under its words, as the web
+            // keeps an excerpt's masked words above MessageEmbedCover's tier (slock #18020).
+            if (tintContent) Box(Modifier.matchParentSize().raftCoverStateOverlay())
             if (corner != null) {
                 Box(
                     Modifier
