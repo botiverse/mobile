@@ -1211,9 +1211,11 @@ private fun HomeSearchRouterContent(
         remember(environment.serverMembersStore, searchServerId) {
             searchServerId?.trim()?.takeIf { it.isNotBlank() }
                 ?.let { serverId -> environment.serverMembersStore.serverDirectoryEntryFlow(ServerId(serverId)) }
-                ?: flowOf(SharedServerMembersEntry())
+                ?: flowOf(SharedServerMembersEntry(serverId = ""))
         }
-    val searchMembersDirectoryEntry by searchMembersDirectoryFlow.collectAsState(SharedServerMembersEntry())
+    val searchMembersDirectoryEntry by searchMembersDirectoryFlow.collectAsState(
+        SharedServerMembersEntry(serverId = searchServerId.orEmpty())
+    )
     val searchDeletedAgentIdsFlow =
         remember(environment.serverMembersStore, searchServerId) {
             searchServerId?.trim()?.takeIf { it.isNotBlank() }
