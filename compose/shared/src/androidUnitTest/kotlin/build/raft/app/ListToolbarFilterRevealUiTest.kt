@@ -287,8 +287,15 @@ class ListToolbarFilterRevealUiTest {
     private fun ComposeUiTest.assertInStrip(stripTag: String, chipTag: String) {
         val strip = bounds(stripTag)
         val chip = bounds(chipTag)
+        val inView =
+            if (chip.right - chip.left > strip.right - strip.left) {
+                // An applied TagFilter wider than the strip aligns its start to the strip start.
+                chip.left >= strip.left - 0.5.dp && chip.left <= strip.left + 1.dp
+            } else {
+                chip.left >= strip.left - 0.5.dp && chip.right <= strip.right + 0.5.dp
+            }
         assertTrue(
-            chip.left >= strip.left - 0.5.dp && chip.right <= strip.right + 0.5.dp,
+            inView,
             "$chipTag is in view: chip ${chip.left}..${chip.right}, strip ${strip.left}..${strip.right}",
         )
     }

@@ -433,6 +433,29 @@ class RaftComputersRackFiltersTest {
         assertEquals(RaftComputersRackFilters(), next.filters, "search, Status and Runtime are never stored")
     }
 
+    @Test
+    fun setRuntimesIntentPreservesChosenOrderDeduplicatesAndClears() {
+        val store = RaftComputersRackToolbarStore(KeyValueComputersRackPreferenceRepository(InMemoryRaftKeyValueStore()))
+        store.onServer("server-1")
+
+        store.dispatch(RaftComputersRackToolbarIntent.SetRuntimes(listOf(Runtime.Codex, Runtime.Claude, Runtime.Codex)))
+        assertEquals(listOf(Runtime.Codex, Runtime.Claude), store.state.value.filters.runtimes)
+        assertEquals(
+            listOf(Runtime.Codex, Runtime.Claude),
+            raftRackEffectiveRuntimeFilter(store.state.value.filters.runtimes, listOf(Runtime.Claude, Runtime.Codex, Runtime.Other)),
+            "effective runtimes keep the chosen order of tags",
+        )
+        assertEquals(
+            listOf(Runtime.Claude),
+            raftRackEffectiveRuntimeFilter(store.state.value.filters.runtimes, listOf(Runtime.Claude, Runtime.Other)),
+            "unavailable runtimes are pruned while keeping remaining chosen tags",
+        )
+
+        store.dispatch(RaftComputersRackToolbarIntent.SetRuntimes(emptyList()))
+        assertEquals(emptyList(), store.state.value.filters.runtimes)
+        assertFalse(store.state.value.filters.active)
+    }
+
     // ---- Helpers ----
 
     private fun RaftComputersRackToolbarStore.model(): RaftComputersRackToolbarModel =

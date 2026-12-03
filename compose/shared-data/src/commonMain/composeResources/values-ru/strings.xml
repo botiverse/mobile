@@ -93,7 +93,7 @@
     <string name="common_copied">Скопировано</string>
     <string name="common_copy">Копировать</string>
     <string name="common_more_actions">Другие действия</string>
-    <string name="common_remove_value">Удалить %1$s</string>
+    <string name="common_remove_value">Убрать «%1$s»</string>
     <string name="common_clear_filter">Сбросить фильтр «%1$s»</string>
     <string name="common_filter_values">%1$s: %2$s</string>
     <string name="common_list_pair">%1$s, %2$s</string>
@@ -4792,7 +4792,6 @@
     <string name="agent_migration_log_filter_clear">Сбросить</string>
     <string name="agent_migration_log_filter_value_label">%1$s: %2$s</string>
     <string name="agent_migration_log_filter_no_match">Нет совпадений</string>
-    <string name="agent_migration_log_filter_search_outcomes">Поиск результатов</string>
     <string name="agent_migration_log_filter_search_computers">Поиск компьютеров</string>
     <string name="agent_migration_log_filter_search_agents">Поиск агентов</string>
     <string name="agent_migration_log_outcome_completed">Успешно</string>

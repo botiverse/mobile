@@ -61,11 +61,11 @@ import build.raft.designsystem.components.RaftButton
 import build.raft.designsystem.components.RaftButtonSize
 import build.raft.designsystem.components.RaftButtonVariant
 import build.raft.designsystem.components.RaftComboboxOption
+import build.raft.designsystem.components.RaftComboboxTagFilter
 import build.raft.designsystem.components.RaftDropdownMenu
 import build.raft.designsystem.components.RaftEmptyState
 import build.raft.designsystem.components.RaftFilterChip
 import build.raft.designsystem.components.RaftMenuItem
-import build.raft.designsystem.components.RaftMultiComboboxPicker
 import build.raft.designsystem.components.RaftPickerTriggerButton
 import build.raft.designsystem.components.RaftSegment
 import build.raft.designsystem.components.RaftSegmentedControl
@@ -241,6 +241,7 @@ private fun AgentMigrationLogToolbar(
     val filters = state.filters
     val setFilters: (AgentMigrationLogFilters) -> Unit = { onIntent(AgentMigrationLogIntent.SetFilters(it)) }
     val moves = remember(entries) { agentMigrationLogAgentMoves(entries) }
+    var openFilter by remember { mutableStateOf<String?>(null) }
     val controls: @Composable () -> Unit = {
         if (state.view == AgentMigrationLogView.Table) {
             val searchLabel = stringResource(Res.string.agent_migration_log_table_search)
@@ -271,24 +272,48 @@ private fun AgentMigrationLogToolbar(
         AgentMigrationLogListFilter(
             name = stringResource(Res.string.agent_migration_log_filter_agents),
             icon = RaftLucideIconName.Bot,
-            searchPlaceholder = stringResource(Res.string.agent_migration_log_filter_search_agents),
-            options = moves.map { (id, count) -> RaftComboboxOption(id, names.agentLabel(id), description = count.toString()) },
+            options =
+                moves.map { (id, count) ->
+                    RaftComboboxOption(
+                        value = id,
+                        label = names.agentLabel(id),
+                        description = count.toString(),
+                        testTag = "${AgentMigrationLogTags.AgentsFilter}-$id",
+                    )
+                },
             chosen = filters.agents,
-            chosenLabel = names::agentLabel,
+            fullLabel = names::agentLabel,
             onChange = { setFilters(filters.copy(agents = it)) },
             testTag = AgentMigrationLogTags.AgentsFilter,
+            expanded = openFilter == AgentMigrationLogTags.AgentsFilter,
+            onExpandedChange = { open -> openFilter = if (open) AgentMigrationLogTags.AgentsFilter else if (openFilter == AgentMigrationLogTags.AgentsFilter) null else openFilter },
+            searchable = true,
+            searchPlaceholder = stringResource(Res.string.agent_migration_log_filter_search_agents),
             optionLeading = { names.avatar(it, AgentMigrationLogFilterAvatar) },
         )
+        val computerLabels = nodes.associate { it.id to "${it.code} · ${names.placeName(it)}" }
+        val computerCodes = nodes.associate { it.id to it.code }
         AgentMigrationLogListFilter(
             name = stringResource(Res.string.agent_migration_log_filter_computers),
             icon = RaftLucideIconName.Monitor,
-            searchPlaceholder = stringResource(Res.string.agent_migration_log_filter_search_computers),
-            options = nodes.map { RaftComboboxOption(it.id, "${it.code} · ${names.placeName(it)}") },
+            options =
+                nodes.map {
+                    RaftComboboxOption(
+                        value = it.id,
+                        label = computerLabels.getValue(it.id),
+                        testTag = "${AgentMigrationLogTags.ComputersFilter}-${it.id}",
+                    )
+                },
             chosen = filters.computers,
-            // The trigger has room for a code, not a name.
-            chosenLabel = { id -> nodes.firstOrNull { it.id == id }?.code ?: id },
+            fullLabel = { id -> computerLabels[id] ?: id },
+            // A computer's tag says its code alone; its ×, the trigger's name and the search keep code and name (slock#18008).
+            tagLabel = { id -> computerCodes[id] ?: id },
             onChange = { setFilters(filters.copy(computers = it)) },
             testTag = AgentMigrationLogTags.ComputersFilter,
+            expanded = openFilter == AgentMigrationLogTags.ComputersFilter,
+            onExpandedChange = { open -> openFilter = if (open) AgentMigrationLogTags.ComputersFilter else if (openFilter == AgentMigrationLogTags.ComputersFilter) null else openFilter },
+            searchable = true,
+            searchPlaceholder = stringResource(Res.string.agent_migration_log_filter_search_computers),
         )
         filters.from.forEach { id ->
             AgentMigrationLogDirectionChip(stringResource(Res.string.agent_migration_log_filter_from, names.code(id)), RaftLucideIconName.ArrowRightFromLine) {
@@ -304,14 +329,23 @@ private fun AgentMigrationLogToolbar(
         AgentMigrationLogListFilter(
             name = stringResource(Res.string.agent_migration_log_filter_outcome),
             icon = RaftLucideIconName.CircleCheck,
-            searchPlaceholder = stringResource(Res.string.agent_migration_log_filter_search_outcomes),
             options =
                 listOf(AgentMigrationLogOutcome.Completed, AgentMigrationLogOutcome.Failed, AgentMigrationLogOutcome.Canceled)
-                    .map { RaftComboboxOption(it, outcomeLabels.getValue(it)) },
+                    .map {
+                        RaftComboboxOption(
+                            value = it,
+                            label = outcomeLabels.getValue(it),
+                            testTag = "${AgentMigrationLogTags.OutcomeFilter}-${it.name.lowercase()}",
+                        )
+                    },
             chosen = filters.outcomes,
-            chosenLabel = { outcomeLabels.getValue(it) },
+            fullLabel = { outcomeLabels.getValue(it) },
             onChange = { setFilters(filters.copy(outcomes = it)) },
             testTag = AgentMigrationLogTags.OutcomeFilter,
+            expanded = openFilter == AgentMigrationLogTags.OutcomeFilter,
+            onExpandedChange = { open -> openFilter = if (open) AgentMigrationLogTags.OutcomeFilter else if (openFilter == AgentMigrationLogTags.OutcomeFilter) null else openFilter },
+            // Three fixed values: no search row (slock#17961).
+            searchable = false,
         )
         AgentMigrationLogTimeFilter(filters.days) { setFilters(filters.copy(days = it)) }
         if (filters.isFiltered) {
@@ -407,58 +441,73 @@ private fun AgentMigrationLogDirectionChip(text: String, icon: RaftLucideIconNam
 }
 
 /**
- * Web `ListFilter`: a trigger that opens a list with search, several values at once
- * ([RaftMultiComboboxPicker]: under the trigger on a wide window, a bottom sheet on a phone).
- * Applied, it fills: one value shows its name, more the filter's name and how many.
+ * Web `ListFilter` (`slock#17961` / `slock#18008`): a filter of several values on
+ * [RaftComboboxTagFilter]. Unset its button says [name]; applied, a tag per value with its ×,
+ * `+N` for overflow, and a named clear ×. When [tagLabel] is given (a computer's short code),
+ * each tag shows [tagLabel] while the trigger's accessible name, each tag's remove ×, and the
+ * search keep [fullLabel].
  */
 @Composable
 private fun <T> AgentMigrationLogListFilter(
     name: String,
     icon: RaftLucideIconName,
-    searchPlaceholder: String,
     options: List<RaftComboboxOption<T>>,
     chosen: List<T>,
-    chosenLabel: (T) -> String,
+    fullLabel: (T) -> String,
     onChange: (List<T>) -> Unit,
     testTag: String,
+    expanded: Boolean,
+    onExpandedChange: (Boolean) -> Unit,
+    searchable: Boolean = true,
+    searchPlaceholder: String = "",
+    tagLabel: ((T) -> String)? = null,
     optionLeading: (@Composable (T) -> Unit)? = null,
 ) {
-    var open by remember { mutableStateOf(false) }
-    var query by remember { mutableStateOf("") }
-    val one = chosen.singleOrNull()?.let(chosenLabel)
-    val spoken = one?.let { stringResource(Res.string.agent_migration_log_filter_value_label, name, it) }
-    // The trigger's box: on a wide window the list hangs from it.
-    Box {
-        RaftPickerTriggerButton(
-            text = one ?: if (chosen.size > 1) "$name ${chosen.size}" else name,
-            onClick = {
-                query = ""
-                open = true
-            },
-            modifier = Modifier.testTag(testTag).semantics { if (spoken != null) contentDescription = spoken },
-            hasValue = chosen.isNotEmpty(),
-            leadingIcon = { RaftSlotIcon(icon) },
-        )
-        if (open) {
-            val noMatch = stringResource(Res.string.agent_migration_log_filter_no_match)
-            RaftMultiComboboxPicker(
-                expanded = true,
-                values = chosen,
-                options = options,
-                onValuesChange = onChange,
-                onDismissRequest = { open = false },
-                title = name,
-                emptyText = { noMatch },
-                query = query,
-                onQueryChange = { query = it },
-                searchPlaceholder = searchPlaceholder,
-                doneLabel = stringResource(Res.string.common_done),
-                clearLabel = stringResource(Res.string.agent_migration_log_filter_clear),
-                width = AgentMigrationLogFilterPopupWidth,
-                optionLeading = optionLeading?.let { leading -> { option -> leading(option.value) } },
-            )
+    val noMatch = stringResource(Res.string.agent_migration_log_filter_no_match)
+    val doneLabel = stringResource(Res.string.common_done)
+    val clearLabel = stringResource(Res.string.agent_migration_log_filter_clear)
+    val resolvedValueLabel =
+        if (tagLabel != null && chosen.isNotEmpty()) {
+            val fullLabels = chosen.map(fullLabel)
+            var joined = fullLabels.first()
+            for (index in 1 until fullLabels.size) {
+                joined = stringResource(Res.string.common_list_pair, joined, fullLabels[index])
+            }
+            stringResource(Res.string.common_filter_values, name, joined)
+        } else {
+            null
         }
-    }
+    val removeLabelByTag =
+        if (tagLabel != null && chosen.isNotEmpty()) {
+            val map = LinkedHashMap<String, String>(chosen.size)
+            for (value in chosen) {
+                map[tagLabel(value)] = stringResource(Res.string.common_remove_value, fullLabel(value))
+            }
+            map
+        } else {
+            null
+        }
+    RaftComboboxTagFilter(
+        name = name,
+        options = options,
+        values = chosen,
+        onValuesChange = onChange,
+        emptyText = { noMatch },
+        modifier = Modifier.testTag(testTag),
+        leadingIcon = { RaftSlotIcon(icon) },
+        searchPlaceholder = searchPlaceholder,
+        doneLabel = doneLabel,
+        clearLabel = clearLabel,
+        valueLabel = resolvedValueLabel,
+        removeLabel = removeLabelByTag?.let { map -> { label -> map[label] ?: label } },
+        optionLeading = optionLeading?.let { leading -> { option -> leading(option.value) } },
+        searchable = searchable,
+        expanded = expanded,
+        onExpandedChange = onExpandedChange,
+        triggerTestTag = "$testTag-trigger",
+        width = AgentMigrationLogFilterPopupWidth,
+        tagLabelOf = tagLabel ?: fullLabel,
+    )
 }
 
 /** web MigrationLogPage's `ListFilter`s (`w-[280px]`): the computer and agent filters' popup on a wide window. */

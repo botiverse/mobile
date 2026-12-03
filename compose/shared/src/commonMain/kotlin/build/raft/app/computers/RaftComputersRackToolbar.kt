@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -23,6 +24,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import build.raft.app.components.RaftSlotIcon
 import build.raft.app.data.ComputersRackGroupBy
 import build.raft.app.data.ComputersRackSort
 import build.raft.app.data.ComputersRackSortKey
@@ -30,7 +32,8 @@ import build.raft.app.data.ComputersRackView
 import build.raft.app.resources.*
 import build.raft.app.thread.icon
 import build.raft.app.thread.key
-import build.raft.designsystem.components.RaftCheckboxIndicator
+import build.raft.designsystem.components.RaftComboboxOption
+import build.raft.designsystem.components.RaftComboboxTagFilter
 import build.raft.designsystem.components.RaftFitToolbar
 import build.raft.designsystem.components.RaftFitToolbarAction
 import build.raft.designsystem.components.RaftFitToolbarChoice
@@ -115,8 +118,17 @@ internal fun RaftComputersRackToolbar(
     }
     val statusApplied = model.filters.status != RaftComputersRackStatusFilter.All
     val runtimeApplied = model.filters.runtimes.isNotEmpty()
+    var runtimeExpanded by remember { mutableStateOf(false) }
+    LaunchedEffect(model.runtimeOptions.isEmpty()) {
+        if (model.runtimeOptions.isEmpty()) runtimeExpanded = false
+    }
     val status = raftRackStatusChoice(model, onIntent)
-    val runtime = if (model.runtimeOptions.isNotEmpty()) raftRackRuntimeChoice(model, onIntent) else null
+    val runtime =
+        if (model.runtimeOptions.isNotEmpty()) {
+            raftRackRuntimeChoice(model, runtimeExpanded, { runtimeExpanded = it }, onIntent)
+        } else {
+            null
+        }
     // Web: the applied filters first, so they are in view before any scrolling; while a filter's menu is open
     // RaftFitToolbar holds their order and Clear all, and changes both once it closes (slock#17594).
     val filters =
@@ -165,6 +177,7 @@ internal fun RaftComputersRackToolbar(
             moreLabel = stringResource(Res.string.list_toolbar_more),
             wrap = true,
             filtersTestTag = RaftComputersRackTags.FilterStrip,
+            filterMenuOpen = runtimeExpanded,
         )
     }
 }
@@ -200,48 +213,66 @@ private fun raftRackStatusChoice(
 }
 
 /**
- * Web `RackRuntimeSelect`: several values, each with its checkbox; the list stays open while
- * picking. One chosen says its name; several, "Runtime" and how many.
+ * Web `RackRuntimeFilter` (`slock#18008`): several values as a [RaftComboboxTagFilter] — a tag per
+ * runtime chosen with its ×, +N for overflow, and a named clear ×; each row carries its brand mark
+ * (plain for Other), with no search row (a few runtimes).
  */
 @Composable
 private fun raftRackRuntimeChoice(
     model: RaftComputersRackToolbarModel,
+    expanded: Boolean,
+    onExpandedChange: (Boolean) -> Unit,
     onIntent: (RaftComputersRackToolbarIntent) -> Unit,
 ): RaftFitToolbarChoice {
     val chosen = model.filters.runtimes
-    val options = model.runtimeOptions
     val filterName = stringResource(Res.string.settings_computers_rack_filter_runtime)
-    val names = chosen.map { raftRackRuntimeLabel(it) }
-    val text =
-        when (chosen.size) {
-            0 -> filterName
-            1 -> names.first()
-            else -> "$filterName ${chosen.size}"
-        }
-    val name =
-        if (chosen.isEmpty()) {
-            filterName
-        } else {
-            stringResource(Res.string.settings_computers_rack_filter_applied, filterName, names.joinToString(", "))
+    val noMatches = stringResource(Res.string.common_no_matches)
+    val doneLabel = stringResource(Res.string.common_done)
+    val clearLabel = stringResource(Res.string.common_clear)
+    val options =
+        model.runtimeOptions.map { option ->
+            RaftComboboxOption(
+                value = option,
+                label = raftRackRuntimeLabel(option),
+                testTag = "${RaftComputersRackTags.Runtime}-${option.name.lowercase()}",
+            )
         }
     return RaftFitToolbarChoice(
-        text = text,
+        text = filterName,
         icon = { RaftRackToolbarIcon(RaftLucideIconName.Cpu) },
         options = emptyList(),
         selectedKey = null,
         onSelect = {},
-        contentDescription = name,
-        applied = chosen.isNotEmpty(),
+        applied = chosen.isNotEmpty() || expanded,
         testTag = RaftComputersRackTags.Runtime,
-        menu = { _ ->
-            options.forEach { option ->
-                RaftMenuItem(
-                    text = raftRackRuntimeLabel(option),
-                    modifier = Modifier.testTag("${RaftComputersRackTags.Runtime}-${option.name.lowercase()}"),
-                    leadingIcon = { RaftCheckboxIndicator(checked = option in chosen) },
-                    onClick = { onIntent(RaftComputersRackToolbarIntent.ToggleRuntime(option, options)) },
-                )
-            }
+        key = RaftComputersRackTags.Runtime,
+        custom = { iconsOnly, controlHeight, withPopup ->
+            RaftComboboxTagFilter(
+                name = filterName,
+                options = options,
+                values = chosen,
+                onValuesChange = { next -> onIntent(RaftComputersRackToolbarIntent.SetRuntimes(next)) },
+                emptyText = { noMatches },
+                modifier = if (withPopup) Modifier.testTag(RaftComputersRackTags.Runtime) else Modifier,
+                leadingIcon = { RaftSlotIcon(RaftLucideIconName.Cpu) },
+                doneLabel = doneLabel,
+                clearLabel = clearLabel,
+                optionLeading = { option ->
+                    if (option.value.provider != null) {
+                        RaftRuntimeMark(
+                            runtimeId = option.value.name.lowercase(),
+                            color = RaftTheme.colors.foregroundMuted,
+                            size = 14.dp,
+                        )
+                    }
+                },
+                searchable = false,
+                expanded = if (withPopup) expanded else false,
+                onExpandedChange = if (withPopup) onExpandedChange else null,
+                iconOnly = iconsOnly,
+                minHeight = controlHeight,
+                triggerTestTag = if (withPopup) "${RaftComputersRackTags.Runtime}-trigger" else null,
+            )
         },
     )
 }
