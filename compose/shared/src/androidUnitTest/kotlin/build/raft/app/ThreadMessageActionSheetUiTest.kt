@@ -23,6 +23,7 @@ import build.raft.app.data.AppLocale
 import build.raft.app.data.stringDescLocaleType
 import build.raft.app.resources.StringDesc
 import build.raft.app.thread.RaftThreadMessageItem
+import build.raft.app.thread.RecordingRaftHaptics
 import build.raft.app.thread.ThreadMessageActionSheet
 import build.raft.app.thread.ThreadMessageActionSheetEmojiPickerTag
 import build.raft.app.thread.ThreadMessageActionSheetSelectTextTag
@@ -50,9 +51,11 @@ import org.robolectric.shadows.ShadowDialog
  *   Back returns to the actions' detent (web MessageActionSheet's snap points, slock #17990).
  * - Action rows show immediate touch-down press feedback on frame 0 (no 100ms scroll delay) and
  *   clear immediately when dragged past touchSlop so scrolling never sticks a highlight.
- * - A tap fires a haptic tick, holds the row's press for 75ms, then runs the action (web
+ * - A tap holds the row's press for 75ms, then runs the action (web
  *   MESSAGE_ACTION_SHEET_TAP_CONFIRM_MS); a row that puts the caret in a field runs at once;
  *   duplicate taps are ignored; in-place Select text morphs at once.
+ * - Choosing an item doesn't vibrate, apart from Copy: result(true) as the copy runs
+ *   (raft-design foundations/haptics, "Where Raft vibrates"); nothing goes around RaftHaptics.
  */
 @OptIn(ExperimentalTestApi::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -245,17 +248,19 @@ class ThreadMessageActionSheetUiTest {
         }
 
     @Test
-    fun tapFiresHapticHoldsThePressFor75msThenRunsOnceAndBlocksDuplicateTaps() =
+    fun tapHoldsThePressFor75msThenRunsOnceAndBlocksDuplicateTaps() =
         runRobolectricComposeUiTest {
             var copyClicks = 0
             var forwardClicks = 0
-            val haptics = mutableListOf<HapticFeedbackType>()
+            // Compose's own haptics must stay silent: the sheet buzzes only through RaftHaptics.
+            val composeHaptics = mutableListOf<HapticFeedbackType>()
             val recordingHaptic =
                 object : HapticFeedback {
                     override fun performHapticFeedback(hapticFeedbackType: HapticFeedbackType) {
-                        haptics += hapticFeedbackType
+                        composeHaptics += hapticFeedbackType
                     }
                 }
+            val haptics = RecordingRaftHaptics()
             mainClock.autoAdvance = false
 
             setContent {
@@ -291,25 +296,28 @@ class ThreadMessageActionSheetUiTest {
                         onCancel = {},
                         onDelete = {},
                         onForward = { forwardClicks++ },
-                        )
+                        haptics = haptics,
+                    )
                 }
             }
             advance(300)
 
-            // A tap on Copy Markdown ticks at once and holds the row's press; the action waits 75ms.
+            // A tap on Copy Markdown holds the row's press; the action, and its buzz, wait 75ms.
             rowNode("Copy Markdown").performClick()
             advance(16)
-            assertEquals(listOf(HapticFeedbackType.TextHandleMove), haptics, "tap must fire tactile haptic tick")
+            assertEquals(emptyList(), haptics.played, "the tap itself doesn't vibrate")
             assertEquals(0, copyClicks, "the action waits out the 75ms tap confirmation")
             assertTrue(rowPressed("Copy Markdown"), "the tapped row keeps its press while the tap is confirmed")
             advance(80)
             assertEquals(1, copyClicks, "the action runs once the tap is confirmed")
+            assertEquals(listOf("result(true)"), haptics.played, "Copy buzzes result(true) as it copies")
 
             // Rapid second tap on same row or another row before sheet unmount is synchronously ignored.
             rowNode("Copy Markdown").performClick()
             rowNode("Forward").performClick()
             advance(100)
-            assertEquals(1, haptics.size, "duplicate taps after dismiss dispatch must not re-fire haptic")
+            assertEquals(listOf("result(true)"), haptics.played, "duplicate taps after dismiss dispatch must not buzz")
+            assertEquals(emptyList(), composeHaptics, "nothing plays Compose's haptics around RaftHaptics")
             assertEquals(1, copyClicks, "action must execute strictly once")
             assertEquals(0, forwardClicks, "guarded cross-row tap must not execute")
         }
