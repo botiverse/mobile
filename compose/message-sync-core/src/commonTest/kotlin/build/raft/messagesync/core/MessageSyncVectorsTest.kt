@@ -17,7 +17,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 
 /**
- * Replays every language-agnostic JSON test vector in `message-sync-vectors/*.vectors.json`
+ * Replays every language-agnostic JSON test vector in `message-sync-vectors`
  * against `:message-sync-core` on every target (Android host JVM & iOS simulator).
  */
 class MessageSyncVectorsTest {

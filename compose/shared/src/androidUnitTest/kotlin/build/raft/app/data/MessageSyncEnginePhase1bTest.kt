@@ -52,6 +52,8 @@ import build.raft.app.thread.ThreadUnifiedLoadingSlot
 import build.raft.app.thread.applyUnifiedLocalThreadOpen
 import build.raft.app.thread.resolveThreadUnifiedLoadingState
 import build.raft.app.thread.shouldUseSilentFirstFrameCalibration
+import build.raft.messagesync.core.MessageWindowDirection
+import build.raft.messagesync.core.MessageWindowProof
 import build.raft.messagesync.core.evaluateMessageWindowSegment
 import build.raft.messagesync.core.evaluateThreadIdNonBodyEvolution
 import build.raft.messagesync.core.isMessageBehindServerHistoryCutoff
@@ -393,12 +395,12 @@ class MessageSyncEnginePhase1bTest {
     fun threadIdEvolutionIsNonBodyAndMaterializedLocalThreadDeletesStalePreviewsAtomically() = withDatabase { driver, db ->
         // 1. Pure rule: threadId change on a message row is a non-body update (no body refetch / hydration).
         val evolution = evaluateThreadIdNonBodyEvolution(
-            existingThreadId = "canonical-fallback-t1",
+            storedThreadId = "canonical-fallback-t1",
             incomingThreadId = "local-materialized-t1",
         )
-        assertTrue(evolution.shouldOverwriteThreadIdInPlace)
+        assertEquals("local-materialized-t1", evolution.effectiveThreadId)
+        assertEquals("canonical-fallback-t1", evolution.stalePreviewThreadIdToDelete)
         assertFalse(evolution.needsFullHydration)
-        assertFalse(evolution.shouldRefetchBody)
         assertEquals(
             "canonical-fallback-t1",
             staleThreadPreviewScopeIdToDelete("canonical-fallback-t1", "local-materialized-t1"),
@@ -502,16 +504,22 @@ class MessageSyncEnginePhase1bTest {
         assertEquals(1L, countPreviewRows(driver, serverA, "th-shared"), "Server A partition must remain untouched")
 
         // 30-day history window strictly obeys server flag & cutoff timestamp (never device clock).
-        val historyLimitedSeg = evaluateMessageWindowSegment(
-            hasMoreOlder = false,
-            historyLimited = true,
-            minSeq = 10L,
-            maxSeq = 20L,
+        val historyLimitedSeg = assertNotNull(
+            evaluateMessageWindowSegment(
+                MessageWindowProof(
+                    direction = MessageWindowDirection.Latest,
+                    coveredAfterSeq = 0L,
+                    coveredThroughSeq = 20L,
+                    completeThroughLatest = true,
+                    historyLimited = true,
+                    serverHistoryCutoffIso = "2026-11-03T00:00:00Z",
+                ),
+            ),
         )
         assertFalse(historyLimitedSeg.reachesOldest, "historyLimited == true must NEVER set reachesOldest = 1")
-        assertTrue(isMessageBehindServerHistoryCutoff("2026-11-01T00:00:00Z", "2026-11-03T00:00:00Z"))
-        assertFalse(isMessageBehindServerHistoryCutoff("2026-11-04T00:00:00Z", "2026-11-03T00:00:00Z"))
-        assertFalse(isMessageBehindServerHistoryCutoff("2026-11-01T00:00:00Z", null))
+        assertTrue(isMessageBehindServerHistoryCutoff("2026-11-01T00:00:00Z", historyLimited = true, serverHistoryCutoffIso = "2026-11-03T00:00:00Z"))
+        assertFalse(isMessageBehindServerHistoryCutoff("2026-11-04T00:00:00Z", historyLimited = true, serverHistoryCutoffIso = "2026-11-03T00:00:00Z"))
+        assertFalse(isMessageBehindServerHistoryCutoff("2026-11-01T00:00:00Z", historyLimited = true, serverHistoryCutoffIso = null))
     }
 
     @Test

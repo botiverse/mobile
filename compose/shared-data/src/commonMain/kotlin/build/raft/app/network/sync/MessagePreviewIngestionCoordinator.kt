@@ -3,6 +3,7 @@ package build.raft.app.network.sync
 import build.raft.app.RaftCoreInternalApi
 import build.raft.app.data.InboxItem
 import build.raft.app.model.InboxItemKind
+import build.raft.messagesync.core.MessageVersionMergeDecision
 
 /** Outcome of ingesting Activity or Channel thread summary previews into isolated `messagePreviewEntity`. */
 @RaftCoreInternalApi data class MessagePreviewIngestionReport(

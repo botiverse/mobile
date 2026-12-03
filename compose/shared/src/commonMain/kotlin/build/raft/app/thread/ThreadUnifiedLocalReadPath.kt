@@ -7,7 +7,7 @@ import build.raft.app.model.parseRaftTimestampEpochMillisOrNull
 import build.raft.app.network.sync.DurablePartitionKey
 import build.raft.app.network.sync.MessageFactCompleteness
 import build.raft.app.network.sync.MessagePreviewRecord
-import build.raft.app.network.sync.MessageVersionMergeDecision
+import build.raft.messagesync.core.MessageVersionMergeDecision
 import build.raft.app.network.sync.MessageVersionSnapshot
 import build.raft.app.network.sync.SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID
 import build.raft.app.network.sync.SyncScopeKey

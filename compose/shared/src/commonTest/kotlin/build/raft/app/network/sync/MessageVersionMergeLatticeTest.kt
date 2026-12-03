@@ -9,6 +9,7 @@ import build.raft.app.data.SharedServerFeatureFlags
 import build.raft.app.data.parseChannelThreadSummaryRecord
 import build.raft.app.data.parseSharedInboxSnapshot
 import build.raft.app.model.ServerId
+import build.raft.messagesync.core.MessageVersionMergeDecision
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals

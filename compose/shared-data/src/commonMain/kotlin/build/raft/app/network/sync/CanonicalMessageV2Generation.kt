@@ -8,6 +8,7 @@ import build.raft.app.shared.data.local.MessageEntity
 import build.raft.app.shared.data.local.MessagePreviewEntity
 import build.raft.app.shared.data.local.SelectCanonicalFactInScope
 import build.raft.app.shared.data.local.SyncCursorEntity
+import build.raft.messagesync.core.MessageVersionMergeDecision
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.NonCancellable
