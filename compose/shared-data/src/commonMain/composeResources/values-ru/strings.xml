@@ -7499,8 +7499,9 @@
     <string name="thread_action_card_mcp_error_oauth_unsafe_url">Ссылка для входа в это приложение небезопасна, поэтому Raft не открыл её.</string>
     <string name="thread_voice_dictation_start">Голосовой ввод</string>
     <string name="thread_voice_dictation_stop">Остановить голосовой ввод</string>
-    <string name="thread_voice_dictation_connecting">Подключение…</string>
+    <string name="thread_voice_dictation_connecting">Включение микрофона</string>
     <string name="thread_voice_dictation_listening">Слушаю</string>
+    <string name="thread_voice_dictation_finishing">Завершение голосового ввода</string>
     <string name="thread_voice_dictation_release_to_stop">Отпустите, чтобы остановить</string>
     <string name="thread_voice_dictation_dismiss_notice">Закрыть уведомление о голосовом вводе</string>
     <string name="thread_voice_dictation_low_quota_one">На сегодня осталось около %1$d минуты голосового ввода. Вернётся в %2$s.</string>

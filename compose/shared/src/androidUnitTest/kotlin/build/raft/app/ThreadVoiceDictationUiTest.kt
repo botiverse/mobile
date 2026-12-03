@@ -96,9 +96,11 @@ import build.raft.app.thread.ThreadVoiceDictationHost
 import build.raft.app.thread.ThreadVoiceDictationLowQuotaDismissState
 import build.raft.app.thread.ThreadVoiceDictationNotice
 import build.raft.app.thread.ThreadVoiceDictationNoticeSlot
+import build.raft.app.thread.ThreadVoiceDictationSpinnerRingTestTag
 import build.raft.app.thread.ThreadVoiceDictationToolbarButton
 import build.raft.app.thread.VoiceDictationDurationAnnouncementTracker
 import build.raft.app.thread.VoiceDictationProvisionalRangeSemanticsKey
+import build.raft.app.thread.VoiceDictationSpinnerRingAnimatedSemanticsKey
 import build.raft.app.thread.canShowComposerVoiceDictation
 import build.raft.app.thread.formatVoiceDictationClock
 import build.raft.app.thread.isVoiceDictationV2QuotaLow
@@ -323,19 +325,24 @@ class ThreadVoiceDictationUiTest {
                 }
             }
 
-            // Idle -> tap mic -> Connecting while mic starts
+            // Idle -> tap mic -> Connecting (starting) shows neutral spinner ring, no halo
             onNodeWithContentDescription("Voice dictation").assertIsDisplayed().performClick()
             waitForIdle()
 
             val controller = assertNotNull(controllerRef)
             assertEquals(VoiceDictationV2Phase.Connecting, controller.state.value.phase)
-            onNodeWithTag(ThreadVoiceDictationHaloTestTag, useUnmergedTree = true).assertExists()
-            onNodeWithContentDescription("Stop dictation").assertIsDisplayed()
+            onNodeWithTag(ThreadVoiceDictationSpinnerRingTestTag, useUnmergedTree = true).assertExists()
+            onNodeWithTag(ThreadVoiceDictationHaloTestTag, useUnmergedTree = true).assertDoesNotExist()
+            onNodeWithContentDescription("Stop dictation")
+                .assertIsDisplayed()
+                .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Starting microphone"))
 
-            // Mic starts -> IMMEDIATELY Listening (zero-wait, before permit/ready!)
+            // Mic starts -> IMMEDIATELY Listening (zero-wait, before permit/ready!) with halo & no spinner ring
             recorderGate.complete(VoiceDictationAudioStartResult.Started)
             waitForIdle()
             assertEquals(VoiceDictationV2Phase.Listening, controller.state.value.phase)
+            onNodeWithTag(ThreadVoiceDictationHaloTestTag, useUnmergedTree = true).assertExists()
+            onNodeWithTag(ThreadVoiceDictationSpinnerRingTestTag, useUnmergedTree = true).assertDoesNotExist()
             recorder.emitAudioLevel(0.65f)
             waitForIdle()
             assertEquals(0.65f, controller.state.value.audioLevel)
@@ -347,12 +354,18 @@ class ThreadVoiceDictationUiTest {
             waitForIdle()
             assertEquals("Ship it today", changedTexts.lastOrNull())
 
-            // Tap stop -> non-blocking: button IMMEDIATELY returns to idle (no blocking spinner) while background drains
+            // Tap stop -> non-blocking finishing ring while composing underline is active in background
             onNodeWithContentDescription("Stop dictation").performClick()
             waitForIdle()
             assertEquals(VoiceDictationV2Phase.Idle, controller.state.value.phase)
             assertTrue(controller.state.value.hasBackgroundDrain)
-            onNodeWithContentDescription("Voice dictation").assertIsDisplayed().assertIsEnabled()
+            assertTrue(controller.state.value.isFinishing)
+            onNodeWithTag(ThreadVoiceDictationSpinnerRingTestTag, useUnmergedTree = true).assertExists()
+            onNodeWithTag(ThreadVoiceDictationHaloTestTag, useUnmergedTree = true).assertDoesNotExist()
+            onNodeWithContentDescription("Voice dictation")
+                .assertIsDisplayed()
+                .assertIsEnabled()
+                .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Finishing dictation"))
 
             // Post-roll (300 ms) finishes in background before stopping the recorder and sending WS `stop`
             mainClock.advanceTimeBy(VOICE_DICTATION_DEFAULT_STOP_POST_ROLL_MS + 32L)
@@ -360,7 +373,7 @@ class ThreadVoiceDictationUiTest {
             assertTrue(connection.stopSent)
             assertTrue(recorder.stopCount >= 1)
 
-            // Final refined `text` + `done` still apply silently in background
+            // Final refined `text` + `done` still apply silently in background and clear finishing ring
             connection.emitFrame(VoiceDictationV2ServerFrame.Text(text = "it today.", stableLen = 9, refined = true))
             connection.emitFrame(VoiceDictationV2ServerFrame.Done)
             waitForIdle()
@@ -368,6 +381,9 @@ class ThreadVoiceDictationUiTest {
             assertEquals("Ship it today.", changedTexts.lastOrNull())
             assertEquals(VoiceDictationV2Phase.Idle, controller.state.value.phase)
             assertFalse(controller.state.value.hasBackgroundDrain)
+            assertFalse(controller.state.value.isFinishing)
+            onNodeWithTag(ThreadVoiceDictationSpinnerRingTestTag, useUnmergedTree = true).assertDoesNotExist()
+            onNodeWithTag(ThreadVoiceDictationHaloTestTag, useUnmergedTree = true).assertDoesNotExist()
             onNodeWithContentDescription("Voice dictation").assertIsDisplayed()
         }
 
@@ -1214,6 +1230,7 @@ class ThreadVoiceDictationUiTest {
                 Res.string.thread_voice_dictation_stop,
                 Res.string.thread_voice_dictation_connecting,
                 Res.string.thread_voice_dictation_listening,
+                Res.string.thread_voice_dictation_finishing,
                 Res.string.thread_voice_dictation_release_to_stop,
                 Res.string.thread_voice_dictation_dismiss_notice,
                 Res.string.thread_voice_dictation_low_quota_under_minute_no_reset,
@@ -1294,6 +1311,8 @@ class ThreadVoiceDictationUiTest {
         // Spot-check exact Kirby English & zh-CN copy parity.
         StringDesc.localeType = AppLocale.English.stringDescLocaleType
         assertEquals("Voice dictation", Res.string.thread_voice_dictation_start.desc().resolve())
+        assertEquals("Starting microphone", Res.string.thread_voice_dictation_connecting.desc().resolve())
+        assertEquals("Finishing dictation", Res.string.thread_voice_dictation_finishing.desc().resolve())
         assertEquals("Release to stop", Res.string.thread_voice_dictation_release_to_stop.desc().resolve())
         assertEquals(
             "This dictation hit its length limit. Everything you said is kept — tap the mic to continue.",
@@ -1335,7 +1354,9 @@ class ThreadVoiceDictationUiTest {
         StringDesc.localeType = AppLocale.SimplifiedChinese.stringDescLocaleType
         assertEquals("语音输入", Res.string.thread_voice_dictation_start.desc().resolve())
         assertEquals("停止语音输入", Res.string.thread_voice_dictation_stop.desc().resolve())
+        assertEquals("正在开启麦克风", Res.string.thread_voice_dictation_connecting.desc().resolve())
         assertEquals("正在语音输入", Res.string.thread_voice_dictation_listening.desc().resolve())
+        assertEquals("正在整理", Res.string.thread_voice_dictation_finishing.desc().resolve())
         assertEquals("松手结束", Res.string.thread_voice_dictation_release_to_stop.desc().resolve())
         assertEquals(
             "这次语音输入到上限了，说过的话都在，点麦克风继续。",
@@ -2246,6 +2267,300 @@ class ThreadVoiceDictationUiTest {
             } finally {
                 ThreadComposerQuoteMetaCache.clear()
             }
+        }
+
+    @Test
+    fun startingAndFinishingShareNeutralSpinnerRingWithDistinctAccessibilityAndReducedMotionStaticRing() =
+        runRobolectricComposeUiTest {
+            var currentState by mutableStateOf(VoiceDictationV2State(phase = VoiceDictationV2Phase.Idle))
+            var gestureOverride by mutableStateOf<VoiceDictationGestureMode?>(null)
+            var reducedMotion by mutableStateOf(false)
+
+            setContent {
+                RaftDesignSystemTheme {
+                    ThreadVoiceDictationButton(
+                        state = currentState,
+                        enabled = true,
+                        onStart = {},
+                        onStop = {},
+                        gestureModeOverride = gestureOverride,
+                        reducedMotionOverride = reducedMotion,
+                    )
+                }
+            }
+
+            // 1) Idle: neither spinner ring nor recording halo.
+            waitForIdle()
+            onNodeWithTag(ThreadVoiceDictationSpinnerRingTestTag, useUnmergedTree = true).assertDoesNotExist()
+            onNodeWithTag(ThreadVoiceDictationHaloTestTag, useUnmergedTree = true).assertDoesNotExist()
+            onNodeWithTag(ThreadVoiceDictationButtonTestTag)
+                .assertIsEnabled()
+                .assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.StateDescription))
+
+            // 2) Starting (Connecting): rotating neutral spinner ring, NO halo, NO hold pill even if held, "Starting microphone".
+            runOnIdle {
+                currentState = VoiceDictationV2State(phase = VoiceDictationV2Phase.Connecting, audioLevel = 0.8f)
+                gestureOverride = VoiceDictationGestureMode.Holding
+            }
+            waitForIdle()
+            onNodeWithTag(ThreadVoiceDictationSpinnerRingTestTag, useUnmergedTree = true)
+                .assertExists()
+                .assert(SemanticsMatcher.expectValue(VoiceDictationSpinnerRingAnimatedSemanticsKey, true))
+            onNodeWithTag(ThreadVoiceDictationHaloTestTag, useUnmergedTree = true).assertDoesNotExist()
+            onNodeWithTag(ThreadVoiceDictationHoldPillTestTag, useUnmergedTree = true).assertDoesNotExist()
+            onNodeWithTag(ThreadVoiceDictationButtonTestTag)
+                .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Starting microphone"))
+
+            // Reduced motion freezes the starting spinner ring static (no rotation).
+            runOnIdle { reducedMotion = true }
+            waitForIdle()
+            onNodeWithTag(ThreadVoiceDictationSpinnerRingTestTag, useUnmergedTree = true)
+                .assertExists()
+                .assert(SemanticsMatcher.expectValue(VoiceDictationSpinnerRingAnimatedSemanticsKey, false))
+            runOnIdle { reducedMotion = false }
+            waitForIdle()
+
+            // 3) Listening: active yellow fill + halo + hold pill appear ONLY once truly Listening; spinner ring gone.
+            runOnIdle {
+                currentState = VoiceDictationV2State(phase = VoiceDictationV2Phase.Listening, audioLevel = 0.5f)
+            }
+            waitForIdle()
+            onNodeWithTag(ThreadVoiceDictationHaloTestTag, useUnmergedTree = true).assertExists()
+            onNodeWithTag(ThreadVoiceDictationHoldPillTestTag, useUnmergedTree = true).assertIsDisplayed()
+            onNodeWithTag(ThreadVoiceDictationSpinnerRingTestTag, useUnmergedTree = true).assertDoesNotExist()
+
+            // 4) Finishing (Idle + background drain + active provisional range): same neutral spinner ring,
+            //    NO halo, NO hold pill, button enabled, "Finishing dictation".
+            runOnIdle {
+                gestureOverride = null
+                currentState =
+                    VoiceDictationV2State(
+                        phase = VoiceDictationV2Phase.Idle,
+                        hasBackgroundDrain = true,
+                        provisionalRange = VoiceDictationTextRange(0, 5),
+                    )
+            }
+            waitForIdle()
+            onNodeWithTag(ThreadVoiceDictationSpinnerRingTestTag, useUnmergedTree = true)
+                .assertExists()
+                .assert(SemanticsMatcher.expectValue(VoiceDictationSpinnerRingAnimatedSemanticsKey, true))
+            onNodeWithTag(ThreadVoiceDictationHaloTestTag, useUnmergedTree = true).assertDoesNotExist()
+            onNodeWithTag(ThreadVoiceDictationHoldPillTestTag, useUnmergedTree = true).assertDoesNotExist()
+            onNodeWithTag(ThreadVoiceDictationButtonTestTag)
+                .assertIsEnabled()
+                .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Finishing dictation"))
+
+            // Reduced motion freezes the finishing spinner ring static too.
+            runOnIdle { reducedMotion = true }
+            waitForIdle()
+            onNodeWithTag(ThreadVoiceDictationSpinnerRingTestTag, useUnmergedTree = true)
+                .assertExists()
+                .assert(SemanticsMatcher.expectValue(VoiceDictationSpinnerRingAnimatedSemanticsKey, false))
+
+            // 5) Returning to Idle clears spinner ring and stateDescription.
+            runOnIdle {
+                currentState = VoiceDictationV2State(phase = VoiceDictationV2Phase.Idle)
+            }
+            waitForIdle()
+            onNodeWithTag(ThreadVoiceDictationSpinnerRingTestTag, useUnmergedTree = true).assertDoesNotExist()
+            onNodeWithTag(ThreadVoiceDictationHaloTestTag, useUnmergedTree = true).assertDoesNotExist()
+            onNodeWithTag(ThreadVoiceDictationButtonTestTag)
+                .assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.StateDescription))
+        }
+
+    @Test
+    fun finishingRingExitsOnExactSameFrameAsComposingUnderlineAcrossRefineEditSendAndRestart() =
+        runRobolectricComposeUiTest {
+            val connections = List(5) { FakeStreamConnection() }
+            var connectIndex = 0
+            val restartRecorderGate = CompletableDeferred<VoiceDictationAudioStartResult>()
+            var recorderStartCalls = 0
+            val recorder =
+                object : RaftVoiceDictationAudioRecorder {
+                    override suspend fun start(
+                        onPcmChunk: (ByteArray) -> Unit,
+                        onAudioLevel: (Float) -> Unit,
+                    ): VoiceDictationAudioStartResult {
+                        val call = ++recorderStartCalls
+                        return if (call == 5) {
+                            restartRecorderGate.await()
+                        } else {
+                            VoiceDictationAudioStartResult.Started
+                        }
+                    }
+
+                    override suspend fun stop() = Unit
+                }
+            val changedTexts = mutableListOf<String>()
+            val sentMessages = mutableListOf<String>()
+            var controllerRef: VoiceDictationV2Controller? = null
+
+            setContent {
+                val scope = rememberCoroutineScope()
+                var commandNonce by remember { mutableStateOf(0) }
+                var clearCommand by remember { mutableStateOf<ThreadComposerEditorCommand?>(null) }
+                val controller = remember {
+                    VoiceDictationV2Controller(
+                        permitApi = FakePermitApi { VoiceDictationV2PermitOutcome.Issued(samplePermit()) },
+                        streamConnector =
+                            object : VoiceDictationV2StreamConnector {
+                                override suspend fun connect(url: String, permit: String): VoiceDictationV2StreamConnection =
+                                    connections[connectIndex++]
+                            },
+                        scope = scope,
+                        audioRecorderProvider = { recorder },
+                        stopPostRollMs = 0L,
+                    ).also { controllerRef = it }
+                }
+                val host = remember(controller) {
+                    ThreadVoiceDictationHost(
+                        flagEnabled = true,
+                        viewerIsGuest = false,
+                        recorderAvailable = true,
+                        serverId = "srv-1",
+                        channelId = "550e8400-e29b-41d4-a716-446655440000",
+                        threadId = null,
+                        languageHint = "zh",
+                        controller = controller,
+                    )
+                }
+                RaftDesignSystemTheme {
+                    CompositionLocalProvider(LocalThreadVoiceDictationHost provides host) {
+                        ThreadComposerContent(
+                            surface = ThreadComposerSurface(channelId = "chan-finishing-sync"),
+                            state =
+                                ThreadComposerUiState(
+                                    instanceId = "voice-finishing-sync",
+                                    enabled = true,
+                                    editorCommand = clearCommand,
+                                ),
+                            onEvent = { action, value, _, _ ->
+                                when (action) {
+                                    "change" -> if (value != null) changedTexts += value
+                                    "send" ->
+                                        if (value != null) {
+                                            sentMessages += value
+                                            commandNonce += 1
+                                            clearCommand =
+                                                ThreadComposerEditorCommand(
+                                                    id = commandNonce,
+                                                    kind = ThreadComposerEditorCommandKind.Clear,
+                                                    expectedText = value,
+                                                )
+                                        }
+                                }
+                            },
+                            contentPaddingTop = 0.dp,
+                            contentPaddingBottom = 0.dp,
+                            attachmentPreviewEnabled = false,
+                        )
+                    }
+                }
+            }
+
+            val hasComposingRange = SemanticsMatcher.keyIsDefined(VoiceDictationProvisionalRangeSemanticsKey)
+            val controller = assertNotNull(controllerRef)
+
+            // A) Final refined text arrives BEFORE `done`: finishing ring & composing underline exit on the exact same frame.
+            onNodeWithContentDescription("Voice dictation").performClick()
+            waitForIdle()
+            connections[0].emitFrame(VoiceDictationV2ServerFrame.Ready)
+            connections[0].emitFrame(VoiceDictationV2ServerFrame.Text(text = "正在说话", stableLen = 0, refined = false))
+            waitForIdle()
+            onNodeWithContentDescription("Stop dictation").performClick()
+            waitForIdle()
+            assertTrue(controller.state.value.hasBackgroundDrain)
+            assertTrue(controller.state.value.isFinishing)
+            onNode(hasComposingRange, useUnmergedTree = true).assertExists()
+            onNodeWithTag(ThreadVoiceDictationSpinnerRingTestTag, useUnmergedTree = true).assertExists()
+            onNodeWithTag(ThreadVoiceDictationButtonTestTag)
+                .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Finishing dictation"))
+
+            // Settled refined snapshot lands before `done`: BOTH underline AND finishing ring clear immediately.
+            connections[0].emitFrame(VoiceDictationV2ServerFrame.Text(text = "正在说话。", stableLen = 5, refined = true))
+            waitForIdle()
+            assertTrue(controller.state.value.hasBackgroundDrain)
+            assertFalse(controller.state.value.isFinishing)
+            onNode(hasComposingRange, useUnmergedTree = true).assertDoesNotExist()
+            onNodeWithTag(ThreadVoiceDictationSpinnerRingTestTag, useUnmergedTree = true).assertDoesNotExist()
+            connections[0].emitFrame(VoiceDictationV2ServerFrame.Done)
+            waitForIdle()
+
+            // B) Typing/editing during finishing stays completely unblocked and clears ring + underline together.
+            onNodeWithContentDescription("Voice dictation").performClick()
+            waitForIdle()
+            connections[1].emitFrame(VoiceDictationV2ServerFrame.Ready)
+            connections[1].emitFrame(VoiceDictationV2ServerFrame.Text(text = "第二句", stableLen = 0, refined = false))
+            waitForIdle()
+            onNodeWithContentDescription("Stop dictation").performClick()
+            waitForIdle()
+            onNode(hasComposingRange, useUnmergedTree = true).assertExists()
+            onNodeWithTag(ThreadVoiceDictationSpinnerRingTestTag, useUnmergedTree = true).assertExists()
+
+            onNode(hasSetTextAction()).performTextInput("手动补字")
+            waitForIdle()
+            assertFalse(controller.state.value.isFinishing)
+            onNode(hasComposingRange, useUnmergedTree = true).assertDoesNotExist()
+            onNodeWithTag(ThreadVoiceDictationSpinnerRingTestTag, useUnmergedTree = true).assertDoesNotExist()
+            connections[1].emitFrame(VoiceDictationV2ServerFrame.Done)
+            waitForIdle()
+
+            // C) Send during finishing stays unblocked and clears ring + underline immediately.
+            onNodeWithContentDescription("Voice dictation").performClick()
+            waitForIdle()
+            connections[2].emitFrame(VoiceDictationV2ServerFrame.Ready)
+            connections[2].emitFrame(VoiceDictationV2ServerFrame.Text(text = "直接发", stableLen = 0, refined = false))
+            waitForIdle()
+            onNodeWithContentDescription("Stop dictation").performClick()
+            waitForIdle()
+            onNode(hasComposingRange, useUnmergedTree = true).assertExists()
+            onNodeWithTag(ThreadVoiceDictationSpinnerRingTestTag, useUnmergedTree = true).assertExists()
+
+            onNodeWithContentDescription("Send").assertIsEnabled().performClick()
+            waitForIdle()
+            assertEquals(1, sentMessages.size)
+            assertFalse(controller.state.value.isFinishing)
+            onNode(hasComposingRange, useUnmergedTree = true).assertDoesNotExist()
+            onNodeWithTag(ThreadVoiceDictationSpinnerRingTestTag, useUnmergedTree = true).assertDoesNotExist()
+
+            // D) Tapping mic during finishing immediately ends finishing, preserves existing text, drops
+            //    late finalization, clears underline, and starts a new recording (#6346).
+            onNodeWithContentDescription("Voice dictation").performClick()
+            waitForIdle()
+            connections[3].emitFrame(VoiceDictationV2ServerFrame.Ready)
+            connections[3].emitFrame(VoiceDictationV2ServerFrame.Text(text = "保留原文", stableLen = 0, refined = false))
+            waitForIdle()
+            onNodeWithContentDescription("Stop dictation").performClick()
+            waitForIdle()
+            onNode(hasComposingRange, useUnmergedTree = true).assertExists()
+            onNodeWithTag(ThreadVoiceDictationSpinnerRingTestTag, useUnmergedTree = true).assertExists()
+            onNodeWithTag(ThreadVoiceDictationButtonTestTag)
+                .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Finishing dictation"))
+
+            // Tap mic while finishing -> immediately drops finishing & starts new session (held in Connecting).
+            onNodeWithContentDescription("Voice dictation").performClick()
+            waitForIdle()
+            assertEquals(VoiceDictationV2Phase.Connecting, controller.state.value.phase)
+            assertFalse(controller.state.value.isFinishing)
+            onNode(hasComposingRange, useUnmergedTree = true).assertDoesNotExist()
+            onNodeWithTag(ThreadVoiceDictationSpinnerRingTestTag, useUnmergedTree = true).assertExists()
+            onNodeWithTag(ThreadVoiceDictationHaloTestTag, useUnmergedTree = true).assertDoesNotExist()
+            onNodeWithTag(ThreadVoiceDictationButtonTestTag)
+                .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Starting microphone"))
+
+            // Late refined frame from the ended session is ignored and existing text is preserved.
+            connections[3].emitFrame(VoiceDictationV2ServerFrame.Text(text = "被丢弃的迟到定稿", stableLen = 8, refined = true))
+            waitForIdle()
+            assertEquals("保留原文", changedTexts.lastOrNull())
+
+            // New mic opens -> transitions cleanly to Listening with active halo and no spinner ring.
+            restartRecorderGate.complete(VoiceDictationAudioStartResult.Started)
+            waitForIdle()
+            assertEquals(VoiceDictationV2Phase.Listening, controller.state.value.phase)
+            onNodeWithTag(ThreadVoiceDictationHaloTestTag, useUnmergedTree = true).assertExists()
+            onNodeWithTag(ThreadVoiceDictationSpinnerRingTestTag, useUnmergedTree = true).assertDoesNotExist()
+            controller.cancel()
+            waitForIdle()
         }
 
     private fun dispatchWindowFocus(composeRoot: View, hasFocus: Boolean) {
