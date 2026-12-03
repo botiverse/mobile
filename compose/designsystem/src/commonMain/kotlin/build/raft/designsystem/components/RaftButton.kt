@@ -180,6 +180,29 @@ enum class RaftIconButtonSize(internal val box: Dp, internal val glyph: Dp) {
 }
 
 /**
+ * The outline of a [RaftIconButton]. Both keep the size's box, icon, variant colours and press
+ * overlay; only the corners change, and the press, the focus ring and the die-cut edge follow them.
+ *
+ * raft-ui's Button has one icon-button shape; [Circle] is mobile's, for a control that stands on
+ * its own rather than in a row of tools (Material 3's and iOS's round icon buttons).
+ */
+enum class RaftIconButtonShape {
+    /**
+     * The size's own radius (`radius-control`, `radius-chip` at [RaftIconButtonSize.Xs] /
+     * [RaftIconButtonSize.Sm], the bar button's radius in a head): toolbars, top bars, a row's or
+     * a card's action, a tool next to an input. The default.
+     */
+    Rounded,
+
+    /**
+     * A circle the size of the box: a button floating over content (a jump-to-latest over the
+     * message list, a corner action over an image), a media control (play, pause, replay), and a
+     * composer's primary voice or send action.
+     */
+    Circle,
+}
+
+/**
  * True inside a head or a bar (a page's top bar, a panel's head, a dialog sheet's head, a
  * drawer's head): an `icon-lg` icon button there ([RaftIconButton], [RaftIconToggleButton]) is
  * the bar button ([RaftControlMetrics.barButtonSize]), as [RaftBackButton] always is. With a
@@ -341,6 +364,11 @@ internal fun RaftButtonBox(
     hitOverhangVertical: Dp = 0.dp,
     /** Corners in place of `radius-control` (`lg`'s `--control-radius`, a bar button's `--bar-button-radius`); null keeps it. */
     cornerRadius: Dp? = null,
+    /**
+     * Half the box of a round icon button ([RaftIconButtonShape.Circle]): it wins over
+     * [chipRadius], [cornerRadius] and an embedded control's chip radius. Null: not round.
+     */
+    circleRadius: Dp? = null,
     content: @Composable () -> Unit,
 ) {
     val source = interactionSource ?: remember { MutableInteractionSource() }
@@ -374,7 +402,12 @@ internal fun RaftButtonBox(
     // drops the tap while busy, and semantics say disabled, so no click action is offered.
     val isFocused = raftIsFocusVisible(source)
     val focused = enabled && isFocused
-    val radius = if (chipRadius || LocalRaftEmbeddedControl.current) RaftRadius.Chip else cornerRadius ?: RaftRadius.Control
+    val radius =
+        when {
+            circleRadius != null -> circleRadius
+            chipRadius || LocalRaftEmbeddedControl.current -> RaftRadius.Chip
+            else -> cornerRadius ?: RaftRadius.Control
+        }
     val shape = join.shape(radius)
     val drawing =
         Modifier
@@ -772,6 +805,9 @@ private fun RaftButtonLabel(
  * - [onLongClick] is a second action on a long press (named [longClickLabel] for screen
  *   readers). The long press then belongs to the action: the tooltip opens only under a
  *   mouse or trackpad pointer.
+ * - [shape] = [RaftIconButtonShape.Circle] draws it round, at the same size and colours (see
+ *   [RaftIconButtonShape] for where each shape goes); the press overlay is clipped to the circle,
+ *   so a press never shows square corners.
  * - [hitSize] widens its target, for every pointer, to that square around the button without
  *   changing its layout or drawing (raft-ui's overhanging `::after`), such as the 44dp target of
  *   a 32dp action that rests in a list row by touch (raft-ui InboxItem `pointer-coarse:after:-inset-1.5`).
@@ -785,6 +821,7 @@ fun RaftIconButton(
     modifier: Modifier = Modifier,
     variant: RaftButtonVariant = RaftButtonVariant.Default,
     size: RaftIconButtonSize = RaftIconButtonSize.Md,
+    shape: RaftIconButtonShape = RaftIconButtonShape.Rounded,
     enabled: Boolean = true,
     loading: Boolean = false,
     loadingLabel: String = LocalRaftStrings.current.loading,
@@ -817,6 +854,7 @@ fun RaftIconButton(
         chipRadius = size.inline,
         pointerHitSize = hitSize ?: if (size.inline) RaftInlineIconButtonPointerHit else null,
         cornerRadius = size.radiusIn(controls, bar),
+        circle = shape == RaftIconButtonShape.Circle,
         icon = icon,
     )
 }
@@ -949,6 +987,8 @@ internal fun RaftSizedIconButton(
     chipRadius: Boolean = false,
     pointerHitSize: Dp? = null,
     cornerRadius: Dp? = null,
+    /** Round the box into a circle ([RaftIconButtonShape.Circle]); wins over [chipRadius] and [cornerRadius]. */
+    circle: Boolean = false,
     icon: @Composable () -> Unit,
 ) {
     // A loading button keeps its colours, disabled or not (raft-ui Button, raft-design #1389).
@@ -975,6 +1015,7 @@ internal fun RaftSizedIconButton(
             chipRadius = chipRadius,
             hitOverhang = pointerHitSize?.let { ((it - box) / 2).coerceAtLeast(0.dp) } ?: 0.dp,
             cornerRadius = cornerRadius,
+            circleRadius = if (circle) box / 2 else null,
         ) {
             Box(Modifier.size(glyph), contentAlignment = Alignment.Center) { icon() }
         }

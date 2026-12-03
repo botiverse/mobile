@@ -66,6 +66,7 @@ import build.raft.designsystem.components.RaftDescriptionListDirection
 import build.raft.designsystem.components.RaftGlyph
 import build.raft.designsystem.components.RaftGlyphIcon
 import build.raft.designsystem.components.RaftIconButton
+import build.raft.designsystem.components.RaftIconButtonShape
 import build.raft.designsystem.components.RaftIconButtonSize
 import build.raft.designsystem.components.RaftIconTile
 import build.raft.designsystem.components.RaftIconTileSize
@@ -266,6 +267,69 @@ fun IconButtonGallery() {
                         }
                     }
                     Box(Modifier.width(12.dp))
+                }
+            }
+        }
+    }
+}
+
+/**
+ * [RaftIconButtonShape.Circle]: every variant at Sm (28), Md (32) and Lg (44), rest, pressed,
+ * focused and disabled, then a pressed rounded and a pressed circle side by side: the same press
+ * overlay, inside each outline.
+ */
+@VCase("ds.icon-button.circle")
+@Composable
+fun IconButtonCircleGallery() {
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Caption("Circle: Sm (28), Md (32, 36 on the frame) and Lg (44): rest, pressed, focused, disabled")
+        RaftButtonVariant.entries.forEach { variant ->
+            val onFrame = variant == RaftButtonVariant.OnFrame
+            Row(
+                Modifier.then(if (onFrame) Modifier.background(RaftTheme.colors.layerFrame) else Modifier).padding(vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Caption(variant.name, Modifier.width(72.dp))
+                listOf(RaftIconButtonSize.Sm, RaftIconButtonSize.Md, RaftIconButtonSize.Lg).forEach { size ->
+                    listOf("Rest", "Pressed", "Focused", "Disabled").forEach { state ->
+                        StateCell(pressed = state == "Pressed", focused = state == "Focused") {
+                            RaftIconButton(
+                                onClick = {},
+                                tooltip = "Play",
+                                variant = variant,
+                                size = size,
+                                shape = RaftIconButtonShape.Circle,
+                                enabled = state != "Disabled",
+                            ) {
+                                Glyph(
+                                    RaftGlyph.Plus,
+                                    when (size) {
+                                        RaftIconButtonSize.Lg -> 22.dp
+                                        RaftIconButtonSize.Md -> 18.dp
+                                        else -> 16.dp
+                                    },
+                                )
+                            }
+                        }
+                    }
+                    Box(Modifier.width(12.dp))
+                }
+            }
+        }
+        Caption("Pressed, Lg: Rounded (toolbars, top bars) and Circle (floating, media, voice / send)")
+        Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            listOf(RaftButtonVariant.Ghost, RaftButtonVariant.Default).forEach { variant ->
+                RaftIconButtonShape.entries.forEach { shape ->
+                    StateCell(pressed = true) {
+                        RaftIconButton(
+                            onClick = {},
+                            tooltip = "Play",
+                            variant = variant,
+                            size = RaftIconButtonSize.Lg,
+                            shape = shape,
+                        ) { Glyph(RaftGlyph.Plus, 22.dp) }
+                    }
                 }
             }
         }
