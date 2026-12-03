@@ -19,7 +19,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.text.AnnotatedString
@@ -326,14 +329,23 @@ fun RaftListRow(
      * its own text style and color (read [LocalRaftListRowInks] if matching the row inks).
      */
     subtitleContent: (@Composable () -> Unit)? = null,
+    /**
+     * Hold the press fill after the finger lifts (raft-ui 0.112.1 ListRow `pressed`): the row's
+     * action was chosen and the surface it sits in closes a moment later, so the tap shows on the
+     * row it landed on.
+     */
+    pressed: Boolean = false,
 ) {
     val colors = RaftTheme.colors
     val typography = RaftTheme.typography
     val interactive = onClick != null
+    // raft-ui 0.112.1 (#1588): a finger's press shows on touch-down, not after the tap timeout.
+    var touchPressed by remember { mutableStateOf(false) }
     val inks = raftListRowInks(tone, enabled, colors, risk, interactive)
     val source = interactionSource ?: remember { MutableInteractionSource() }
     // Hover lays the subtle tier, press the medium tier; a selected, disabled or display-only
-    // row takes neither. An open menu keeps the hover fill (`fill-row-open` = `fill-subtle`).
+    // row takes neither. An open menu keeps the hover fill (`fill-row-open` = `fill-subtle`), also
+    // while the finger that opened it is still down (`not-data-popup-open:data-pressing`).
     val overlay =
         rememberRaftStateOverlay(
             source,
@@ -341,6 +353,7 @@ fun RaftListRow(
             enabled = enabled && (interactive || menuOpen),
             selected = selected,
             highlighted = menuOpen,
+            pressing = interactive && !menuOpen && (pressed || touchPressed),
         )
     val isFocused = raftIsFocused(source)
     val focused = interactive && enabled && isFocused
@@ -365,7 +378,7 @@ fun RaftListRow(
                 .raftInsetFocusOutline(focused, colors.foreground)
                 .then(
                     if (onClick != null) {
-                        Modifier.raftPointerHover(source).clickable(
+                        Modifier.raftPointerHover(source).raftTouchPress(enabled) { touchPressed = it }.clickable(
                             interactionSource = source,
                             indication = null,
                             enabled = enabled,

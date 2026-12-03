@@ -325,6 +325,36 @@ private val TagFilterWrapPadding = 4.dp
 /** `ms-0.5` on the clear ×, after the gap: the seam sits in the middle of the 6dp. */
 private val TagFilterClearMargin = 2.dp
 
+/** raft-ui TagFilterTag `min-w-14` (0.111.2, #1583): a tag gives way down to this before the name. */
+private val TagFilterTagMinWidth = 56.dp
+
+/**
+ * CSS flex-shrink over the tags: [overflow] is taken from them in proportion to their widths,
+ * none below its floor; a tag that reaches its floor freezes and the rest share what's left.
+ */
+internal fun raftTagFilterShrinkTags(widths: List<Int>, floors: List<Int>, overflow: Int): List<Int> {
+    val out = widths.toMutableList()
+    val frozen = BooleanArray(widths.size) { widths[it] <= floors[it] }
+    var left = overflow
+    while (left > 0) {
+        val open = out.indices.filter { !frozen[it] }
+        if (open.isEmpty()) break
+        val basis = open.sumOf { widths[it].toLong() }.coerceAtLeast(1)
+        var taken = 0
+        var froze = false
+        open.forEach { i ->
+            val want = ((left.toLong() * widths[i] + basis - 1) / basis).toInt()
+            val take = minOf(want, out[i] - floors[i], left - taken)
+            out[i] -= take
+            taken += take
+            if (out[i] <= floors[i]) { frozen[i] = true; froze = true }
+        }
+        left -= taken
+        if (!froze && taken == 0) break
+    }
+    return out
+}
+
 /** `pointer-coarse:in-data-[size=sm]:after:inset-[-3px]`: a tag's × takes taps 24dp square. */
 private val TagFilterTagRemoveReach = RaftTouchReach(start = 3.dp, top = 3.dp, end = 3.dp, bottom = 3.dp)
 
@@ -445,15 +475,18 @@ private fun RaftTagFilterGroup(
                 }
             }
         } else {
-            // One line: the shown tags and the name shrink together when even one tag doesn't fit
-            // (flex-shrink by width, `min-w-0`); `+N` and the clear × keep their size.
+            // One line, when even one tag doesn't fit: the tags give way first, by width, each down
+            // to `min-w-14` (a letter, the ellipsis and its ×), and only then the name truncates
+            // (raft-ui 0.111.2, raft-design #1583: the trigger's `shrink-[0.00001]`, so the filter
+            // keeps saying what it is). `+N` and the clear × keep their size.
             val moreWidth = moreMeasurable?.maxIntrinsicWidth(Constraints.Infinity) ?: 0
-            val shrinkable = listOf(triggerWidth) + tagWidths
             val itemCount = 1 + shown + (if (moreMeasurable != null) 1 else 0) + (if (clearMeasurable != null) 1 else 0)
-            val total = shrinkable.sum() + moreWidth + clearWidth + gap * (itemCount - 1) + endPadding
-            val overflow = (total - room).coerceAtLeast(0)
-            val sum = shrinkable.sum().coerceAtLeast(1)
-            val widths = shrinkable.map { w -> (w - (overflow.toLong() * w / sum).toInt()).coerceAtLeast(0) }
+            val total = triggerWidth + tagWidths.sum() + moreWidth + clearWidth + gap * (itemCount - 1) + endPadding
+            val tagMin = TagFilterTagMinWidth.roundToPx()
+            val tagFloors = tagWidths.map { minOf(it, tagMin) }
+            val tagShrunk = raftTagFilterShrinkTags(tagWidths, tagFloors, (total - room).coerceAtLeast(0))
+            val nameOverflow = (total - room - (tagWidths.sum() - tagShrunk.sum())).coerceAtLeast(0)
+            val widths = listOf((triggerWidth - nameOverflow).coerceAtLeast(0)) + tagShrunk
             val placeables = buildList {
                 add(triggerMeasurable.measure(Constraints(maxWidth = widths[0])) to 0)
                 tagMeasurables.forEachIndexed { i, m -> add(m.measure(Constraints(maxWidth = widths[i + 1])) to 0) }
