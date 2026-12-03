@@ -16,14 +16,18 @@ import build.raft.app.RaftShareOutLauncher
 import build.raft.app.RaftShareOutSubject
 import build.raft.app.RaftThreadSurfaceKind
 import build.raft.app.TaskConversationHeaderChrome
+import build.raft.app.agentLoungeTitleNow
 import build.raft.app.base.Utils
 import build.raft.app.compat.pager.LocalActivity
 import build.raft.app.compat.pager.Pager
 import build.raft.app.currentRaftShareOutPlatform
+import build.raft.app.data.RaftAgentLounges
 import build.raft.app.data.RaftShareActionObject
 import build.raft.app.data.RaftShareActionSurface
 import build.raft.app.data.RaftSharedStoreRegistry
 import build.raft.app.data.formatTaskConversationRef
+import build.raft.app.data.isAgentLoungeSlug
+import build.raft.app.data.taskConversationRefParts
 import build.raft.app.get
 import build.raft.app.model.ConversationKind
 import build.raft.app.model.ServerId
@@ -151,6 +155,76 @@ internal fun raftTaskHeaderShareSubject(
     )
 }
 
+/** Whether [ref] (e.g. `#_lounge-cindy-d3a1:#7` or `_lounge-cindy-d3a1`) carries a raw Lounge slug. */
+internal fun threadShareTaskRefHasLoungeSlug(ref: String?): Boolean {
+    val clean = ref?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+    val place = taskConversationRefParts(clean)?.first ?: clean
+    return isAgentLoungeSlug(place.removePrefix("#"))
+}
+
+/**
+ * Fallback ref for a task's share preview title when its title is blank: never exposes a raw
+ * `_lounge-...` channel slug, formatting Agent Lounge tasks as `{LoungeTitle}:#N` instead.
+ */
+internal fun threadShareTaskFallbackRef(
+    taskNumber: Int?,
+    channelName: String?,
+    channelType: String?,
+    isLounge: Boolean = false,
+    loungeAgentName: String? = null,
+    fallbackTitle: String,
+    formatLoungeTitle: (String?) -> String = ::agentLoungeTitleNow,
+): String {
+    val number = taskNumber ?: return fallbackTitle
+    val cleanChannel = channelName?.trim()?.removePrefix("#")
+    if (isLounge || isAgentLoungeSlug(cleanChannel)) {
+        return "${formatLoungeTitle(loungeAgentName)}:#$number"
+    }
+    return formatTaskConversationRef(number, channelName, parseConversationKindOrNull(channelType))
+}
+
+/**
+ * Resolves the OS Share Sheet preview title for a conversation page:
+ * - For an Agent Lounge (known Lounge or reserved `_lounge-...` channel slug), uses [loungeTitle]
+ *   or [formatLoungeTitle] (`{Name}'s Lounge`, or bare `Lounge` when unknown) — never the raw
+ *   `_lounge-...` slug.
+ * - For a task conversation, prefers the task title, then a non-slug task ref (formatting a Lounge
+ *   task ref as `{LoungeTitle}:#N` rather than `#_lounge-...:#N`).
+ * - For all other conversations, keeps [headerTitle].
+ */
+internal fun threadShareOutDisplayTitle(
+    headerTitle: String,
+    lounge: Boolean,
+    loungeTitle: String? = null,
+    loungeAgentName: String? = null,
+    taskConversation: Boolean = false,
+    taskTitle: String? = null,
+    taskRef: String? = null,
+    taskNumber: Int? = null,
+    formatLoungeTitle: (String?) -> String = ::agentLoungeTitleNow,
+): String {
+    val resolvedLoungeTitle =
+        loungeTitle?.trim()?.takeIf { it.isNotEmpty() }
+            ?: loungeAgentName?.let(formatLoungeTitle)
+    if (taskConversation) {
+        taskTitle?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+        val cleanRef = taskRef?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanRef != null && !threadShareTaskRefHasLoungeSlug(cleanRef)) return cleanRef
+        if (taskNumber != null) {
+            return if (resolvedLoungeTitle != null || threadShareTaskRefHasLoungeSlug(cleanRef)) {
+                "${resolvedLoungeTitle ?: formatLoungeTitle(null)}:#$taskNumber"
+            } else {
+                "#$taskNumber"
+            }
+        }
+    }
+    val rawSlug = isAgentLoungeSlug(headerTitle.trim().removePrefix("#"))
+    if (lounge || rawSlug) {
+        return resolvedLoungeTitle ?: formatLoungeTitle(null)
+    }
+    return headerTitle
+}
+
 @Stable
 internal class ThreadShareOut(
     private val launcher: RaftShareOutLauncher,
@@ -160,6 +234,7 @@ internal class ThreadShareOut(
     var payload: RaftThreadScreenPayload = RaftThreadScreenPayload()
     var serverSlug: String? = null
     var lounge: Boolean = false
+    var loungeTitle: String? = null
     var title: String = ""
     var taskId: String? = null
     var taskDirectMessage: Boolean = true
@@ -175,11 +250,19 @@ internal class ThreadShareOut(
     fun headerEntry(task: TaskConversationHeaderChrome?): ThreadHeaderShareEntry? {
         val subject =
             if (payload.isTaskConversationSurface()) {
+                val taskFallback =
+                    if (threadShareTaskRefHasLoungeSlug(task?.ref)) {
+                        val knownLounge = payload.parentChannelId?.let { RaftAgentLounges.loungeAnyServer(it) }
+                        val formatted = loungeTitle?.trim()?.takeIf { it.isNotEmpty() } ?: agentLoungeTitleNow(knownLounge?.displayAgentName)
+                        task?.taskNumber?.let { "$formatted:#$it" } ?: formatted
+                    } else {
+                        task?.ref
+                    }
                 raftTaskHeaderShareSubject(
                     webBaseUrl = webBaseUrl(),
                     taskId = task?.taskId,
                     title = task?.title,
-                    fallbackTitle = task?.ref,
+                    fallbackTitle = taskFallback,
                     directMessage = task?.directMessage != false || payload.threadShareIsDirectMessage(),
                 ) ?: return null
             } else {
@@ -279,6 +362,7 @@ internal fun rememberThreadShareOut(
     lounge: Boolean,
     title: String,
     shareState: ThreadShareForwardState,
+    loungeTitle: String? = null,
     taskChrome: TaskConversationHeaderChrome? = null,
     handle: ThreadShareOutHandle? = LocalThreadShareOut.current,
 ): ThreadShareOut? {
@@ -304,10 +388,23 @@ internal fun rememberThreadShareOut(
             null
         }
     if (shareOut != null) {
+        val effectiveLounge =
+            lounge ||
+                (payload.surfaceKind == RaftThreadSurfaceKind.Channel && isAgentLoungeSlug(title.trim().removePrefix("#")))
         shareOut.payload = payload
         shareOut.serverSlug = serverSlug
-        shareOut.lounge = lounge
-        shareOut.title = title
+        shareOut.lounge = effectiveLounge
+        shareOut.loungeTitle = loungeTitle
+        shareOut.title =
+            threadShareOutDisplayTitle(
+                headerTitle = title,
+                lounge = effectiveLounge,
+                loungeTitle = loungeTitle,
+                taskConversation = payload.isTaskConversationSurface(),
+                taskTitle = taskChrome?.title,
+                taskRef = taskChrome?.ref,
+                taskNumber = taskChrome?.taskNumber,
+            )
         shareOut.taskId = taskChrome?.taskId
         shareOut.taskDirectMessage = taskChrome?.directMessage != false
         // "Send image": the message becomes the selection, and the toolbar then makes its long image
@@ -356,13 +453,24 @@ internal fun rememberTaskHeaderShareEntry(
     val bridge = remember(pager.pagerId) { Utils.bridgeModule(pager.pagerId) }
     val launcher = remember(pager.pagerId, platform, scope) { RaftShareOutLauncher(bridge, platform, scope) }
     val currentTask by rememberUpdatedState(task)
+    val currentServerId by rememberUpdatedState(serverId)
     val currentDirectMessage by rememberUpdatedState(isDirectMessage)
     return remember(launcher, bridge) {
         val subject: () -> RaftShareOutSubject? = {
             val latest = currentTask
+            val knownLounge =
+                latest.channelId?.value?.let { channelId ->
+                    RaftAgentLounges.lounge(currentServerId, channelId) ?: RaftAgentLounges.loungeAnyServer(channelId)
+                }
             val fallbackRef =
-                latest.taskNumber?.let { formatTaskConversationRef(it, latest.channelName, parseConversationKindOrNull(latest.channelType)) }
-                    ?: latest.title
+                threadShareTaskFallbackRef(
+                    taskNumber = latest.taskNumber,
+                    channelName = latest.channelName,
+                    channelType = latest.channelType,
+                    isLounge = knownLounge != null,
+                    loungeAgentName = knownLounge?.displayAgentName,
+                    fallbackTitle = latest.title,
+                )
             val webBaseUrl =
                 sharedSettingsResolvedWebBaseUrl(
                     standaloneSettingsWebBaseUrl(RaftSharedStoreRegistry.get(bridge).apiEnvironmentStore)

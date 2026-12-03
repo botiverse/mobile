@@ -780,6 +780,8 @@ private fun rememberThreadPageContentScaffoldSlotsContent(
     ThreadShareImageEffects(shareState, sharePreviewOpen)
     // Share loop (share_loop_v0): null while it is off, and then nothing below changes.
     val shareOutHandle = remember { ThreadShareOutHandle() }
+    val shareOutLoungeTitle =
+        data.lounge?.takeIf { it.lounge != null }?.let { agentLoungeTitle(it.agentName) }
     val shareOut =
         rememberThreadShareOut(
             payload = payload,
@@ -788,6 +790,7 @@ private fun rememberThreadPageContentScaffoldSlotsContent(
             lounge = conversationLounge != null,
             title = headerDisplay.title,
             shareState = shareState,
+            loungeTitle = shareOutLoungeTitle,
             taskChrome = data.taskConversationChrome,
             handle = shareOutHandle,
         )

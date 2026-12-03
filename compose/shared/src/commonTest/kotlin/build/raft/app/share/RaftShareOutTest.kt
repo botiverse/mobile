@@ -32,6 +32,9 @@ import build.raft.app.thread.threadMessageMenuActions
 import build.raft.app.thread.threadMessageShareable
 import build.raft.app.thread.threadShareIsDirectMessage
 import build.raft.app.thread.threadShareMenuLabel
+import build.raft.app.thread.threadShareOutDisplayTitle
+import build.raft.app.thread.threadShareTaskFallbackRef
+import build.raft.app.thread.threadShareTaskRefHasLoungeSlug
 import build.raft.app.thread.withShareOut
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -571,6 +574,137 @@ class RaftShareOutTest {
         assertEquals(RaftShareActionObject.Thread, threadConversationShareObject(replyThread = true, lounge = true))
         assertEquals(RaftShareActionObject.Lounge, threadConversationShareObject(replyThread = false, lounge = true))
         assertEquals(RaftShareActionObject.Channel, threadConversationShareObject(replyThread = false, lounge = false))
+    }
+
+    @Test
+    fun agentLoungeSharePreviewTitleUsesFormattedDisplayNameNotRawSlug() {
+        val formatLounge: (String?) -> String = { name ->
+            val clean = name?.trim()?.takeIf { it.isNotEmpty() }
+            if (clean != null) "$clean's Lounge" else "Lounge"
+        }
+
+        // Main Agent Lounge page: raw `_lounge-cindy-d3a1` slug resolves to "Cindy's Lounge".
+        assertEquals(
+            "Cindy's Lounge",
+            threadShareOutDisplayTitle(
+                headerTitle = "_lounge-cindy-d3a1",
+                lounge = true,
+                loungeTitle = "Cindy's Lounge",
+                formatLoungeTitle = formatLounge,
+            ),
+        )
+        // Formatted from agentName when pre-formatted loungeTitle is absent.
+        assertEquals(
+            "Cindy's Lounge",
+            threadShareOutDisplayTitle(
+                headerTitle = "_lounge-cindy-d3a1",
+                lounge = true,
+                loungeAgentName = "Cindy",
+                formatLoungeTitle = formatLounge,
+            ),
+        )
+        // Even if Lounge metadata has not loaded yet, a reserved `_lounge-...` slug (with or without `#`) never leaks.
+        assertEquals(
+            "Lounge",
+            threadShareOutDisplayTitle(
+                headerTitle = "_lounge-cindy-d3a1",
+                lounge = false,
+                formatLoungeTitle = formatLounge,
+            ),
+        )
+        assertEquals(
+            "Lounge",
+            threadShareOutDisplayTitle(
+                headerTitle = "#_lounge-cindy-d3a1",
+                lounge = false,
+                formatLoungeTitle = formatLounge,
+            ),
+        )
+        // Reply thread keeps its normal header title, while still guarding against raw slugs.
+        assertEquals(
+            "Thread",
+            threadShareOutDisplayTitle(
+                headerTitle = "Thread",
+                lounge = false,
+                loungeTitle = "Cindy's Lounge",
+                formatLoungeTitle = formatLounge,
+            ),
+        )
+        // Regular channels and DMs keep their header titles unchanged.
+        assertEquals(
+            "design-review",
+            threadShareOutDisplayTitle(
+                headerTitle = "design-review",
+                lounge = false,
+                formatLoungeTitle = formatLounge,
+            ),
+        )
+        // Task conversation inside an Agent Lounge: prefers task title; blank title formats Lounge ref without raw slug.
+        assertEquals(
+            "Polish share sheet",
+            threadShareOutDisplayTitle(
+                headerTitle = "#_lounge-cindy-d3a1:#7 Polish share sheet",
+                lounge = false,
+                loungeTitle = "Cindy's Lounge",
+                taskConversation = true,
+                taskTitle = "Polish share sheet",
+                taskRef = "#_lounge-cindy-d3a1:#7",
+                taskNumber = 7,
+                formatLoungeTitle = formatLounge,
+            ),
+        )
+        assertEquals(
+            "Cindy's Lounge:#7",
+            threadShareOutDisplayTitle(
+                headerTitle = "#_lounge-cindy-d3a1:#7",
+                lounge = false,
+                loungeTitle = "Cindy's Lounge",
+                taskConversation = true,
+                taskTitle = " ",
+                taskRef = "#_lounge-cindy-d3a1:#7",
+                taskNumber = 7,
+                formatLoungeTitle = formatLounge,
+            ),
+        )
+        // Pending task fallback ref also formats Lounge slugs cleanly.
+        assertTrue(threadShareTaskRefHasLoungeSlug("#_lounge-cindy-d3a1:#7"))
+        assertFalse(threadShareTaskRefHasLoungeSlug("#proj-mobile:#212"))
+        assertEquals(
+            "Cindy's Lounge:#7",
+            threadShareTaskFallbackRef(
+                taskNumber = 7,
+                channelName = "_lounge-cindy-d3a1",
+                channelType = "channel",
+                isLounge = true,
+                loungeAgentName = "Cindy",
+                fallbackTitle = "",
+                formatLoungeTitle = formatLounge,
+            ),
+        )
+        assertEquals(
+            "Lounge:#7",
+            threadShareTaskFallbackRef(
+                taskNumber = 7,
+                channelName = "_lounge-cindy-d3a1",
+                channelType = "channel",
+                isLounge = false,
+                loungeAgentName = null,
+                fallbackTitle = "",
+                formatLoungeTitle = formatLounge,
+            ),
+        )
+        assertEquals(
+            "#proj-mobile:#212",
+            threadShareTaskFallbackRef(
+                taskNumber = 212,
+                channelName = "proj-mobile",
+                channelType = "channel",
+                isLounge = false,
+                loungeAgentName = null,
+                fallbackTitle = "",
+                formatLoungeTitle = formatLounge,
+            ),
+        )
     }
 
     private fun classicActions(message: RaftThreadMessageItem, onShare: (() -> Unit)?): List<ThreadMessageMenuAction> =
