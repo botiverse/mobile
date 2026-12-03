@@ -404,7 +404,7 @@ internal fun ArtifactsHomeTileCover(
                 ArtifactsHomeScreenshotImage(row, dimmed)
             }
         excerpt != null ->
-            ArtifactsHomeTileCoverFrame(Alignment.TopStart) {
+            ArtifactsHomeTileCoverFrame(Alignment.TopStart, tintContent = false) {
                 ArtifactCardExcerpt(excerpt, fitFrame = true, corner = corner)
             }
         else -> ArtifactsHomeTilePlaceholder(summary.kind, corner = corner)

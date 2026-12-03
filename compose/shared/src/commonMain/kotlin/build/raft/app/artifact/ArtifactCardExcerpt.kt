@@ -30,6 +30,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -64,6 +65,8 @@ import build.raft.app.data.ArtifactExcerptSpan
 import build.raft.app.resources.*
 import build.raft.app.thread.ArtifactCardScreenshotMaxHeight
 import build.raft.app.thread.icon
+import build.raft.designsystem.components.LocalRaftCoverStateOverlay
+import build.raft.designsystem.components.raftCoverStateOverlayBehind
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.text.forCjkLineBox
 import build.raft.designsystem.theme.RaftTheme
@@ -178,6 +181,8 @@ internal fun ArtifactCardExcerpt(
                 .fillMaxWidth()
                 .fillMaxHeight()
                 .background(colors.layerCard)
+                // The tile's press and hover over the fill, under the words (web slock #18020).
+                .raftCoverStateOverlayBehind()
                 .padding(ArtifactCardExcerptPadding)
                 .excerptFade(alwaysFade = true)
                 .clearAndSetSemantics {}
@@ -565,6 +570,11 @@ private fun ArtifactCardExcerptWithCorner(
 
     val measurer = rememberTextMeasurer(cacheSize = 24)
     val planHolder = remember { ExcerptWrappedPlanHolder() }
+    // The tile's press and hover tier, laid over the fill under the words; the foot's fade and the
+    // padding's cut paint the fill as tinted, read at draw time, so they still blend into it.
+    val coverOverlay = LocalRaftCoverStateOverlay.current
+    val fill = colors.layerCard
+    val tintedFill: () -> Color = { coverOverlay?.value?.takeIf { it.alpha > 0f }?.compositeOver(fill) ?: fill }
     val bodyOrderStyle = baseStyle.forCjkLineBox("1.")
 
     Layout(
@@ -580,10 +590,11 @@ private fun ArtifactCardExcerptWithCorner(
                         Modifier.drawBehind {
                             val fadePx = ArtifactCardExcerptFade.toPx().coerceAtMost(size.height)
                             if (fadePx > 0f && size.width > 0f) {
+                                val foot = tintedFill()
                                 drawRect(
                                     brush =
                                         Brush.verticalGradient(
-                                            colors = listOf(colors.layerCard.copy(alpha = 0f), colors.layerCard),
+                                            colors = listOf(foot.copy(alpha = 0f), foot),
                                             startY = size.height - fadePx,
                                             endY = size.height,
                                         ),
@@ -593,7 +604,7 @@ private fun ArtifactCardExcerptWithCorner(
                             }
                         },
                     )
-                    Box(Modifier.background(colors.layerCard))
+                    Box(Modifier.drawBehind { drawRect(tintedFill()) })
                 },
                 {
                     Box(Modifier.testTag(ArtifactsHomeTags.TileExcerptCorner)) {
@@ -606,6 +617,7 @@ private fun ArtifactCardExcerptWithCorner(
                 .fillMaxSize()
                 .clipToBounds()
                 .background(colors.layerCard)
+                .raftCoverStateOverlayBehind()
                 .testTag(if (excerpt.blocks != null) "artifact-card-excerpt-blocks" else "artifact-card-excerpt-text")
                 .drawBehind {
                     val plan = planHolder.plan ?: return@drawBehind

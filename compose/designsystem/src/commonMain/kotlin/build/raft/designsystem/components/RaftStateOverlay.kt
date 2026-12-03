@@ -235,6 +235,19 @@ fun Modifier.raftCoverStateOverlay(shape: Shape = RectangleShape): Modifier =
     }
 
 /**
+ * The card's hover and press overlay ([LocalRaftCoverStateOverlay]) laid BEHIND this element's
+ * content, over the fill chained before it: for a cover whose words stay above the tier (raft-ui
+ * MessageEmbedCover's `::before` sits under a stacking context, such as an excerpt's masked
+ * words). Chain it right after the cover's own fill; the content is not tinted. Outside a card:
+ * nothing.
+ */
+fun Modifier.raftCoverStateOverlayBehind(shape: Shape = RectangleShape): Modifier =
+    composed {
+        val overlay = LocalRaftCoverStateOverlay.current
+        if (overlay == null) Modifier else Modifier.raftStateOverlay(overlay, shape)
+    }
+
+/**
  * A hover from a pointer that hovers without pressing (see [raftPointerHover]). Its own
  * interaction, not `HoverInteraction`: `clickable` emits that one for any pointer the
  * platform reports as entering, and Raft's hover reads only these.
