@@ -3425,7 +3425,8 @@ private fun List<SettingsComputerAgentSnapshot>.enrichWithMembers(
         refusedComputerVersion = refusedComputerVersion,
         workerRuntimesTurnedOn = workerRuntimesTurnedOn,
         canChangeWorkerRuntimes = canChangeWorkerRuntimes,
-        workerRuntimesChangeBy = workerRuntimesChangeBy
+        workerRuntimesChangeBy = workerRuntimesChangeBy,
+        voiceWorker = voiceWorker
     )
 
 private fun ComputerWorkspaceSummary.toSettingsWorkspaceSnapshot(): SettingsComputerWorkspaceSnapshot =

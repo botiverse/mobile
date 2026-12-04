@@ -121,6 +121,28 @@ class SharedComputersCacheFirstTest {
         assertIs<ScreenLoadState.Error>(page.state.value.computers)
     }
 
+    @Test
+    fun durableColdSeedDoesNotCacheVoiceWorkerAsTrueAcrossRestarts() = runTest {
+        val storage = MapRowStorage()
+        val first = Harness(this, storage = storage)
+        first.api.voiceWorkers[SERVER_A] = true
+        val firstStore = first.store()
+        firstStore.ensureComputerPickerForServer(SERVER_A)
+        runCurrent()
+        assertTrue(firstStore.currentSettingsComputerSnapshot(SERVER_A, "m-$SERVER_A")!!.voiceWorker)
+
+        // Cold start from the durable row starts with voiceWorker=false until live refresh validates it.
+        val cold = Harness(this, storage = storage)
+        cold.api.voiceWorkers[SERVER_A] = true
+        val coldStore = cold.store()
+        val cached = assertIs<DataResult.Content<SettingsComputersSnapshot>>(coldStore.cachedSettingsComputersForServer(SERVER_A))
+        assertFalse(cached.data.computers.single().voiceWorker)
+
+        // Once live network refresh runs, voiceWorker reflects the fresh server state immediately.
+        coldStore.ensureComputerPickerForServer(SERVER_A)
+        assertTrue(coldStore.currentSettingsComputerSnapshot(SERVER_A, "m-$SERVER_A")!!.voiceWorker)
+    }
+
     private class Harness(
         private val testScope: TestScope,
         storage: RaftDurableRowStorage = MapRowStorage(),
@@ -169,6 +191,7 @@ class SharedComputersCacheFirstTest {
         val names = mutableMapOf<String, String>()
         val gates = mutableMapOf<String, CompletableDeferred<Unit>>()
         val codes = mutableMapOf<String, Int>()
+        val voiceWorkers = mutableMapOf<String, Boolean>()
 
         fun calls(serverId: String): Int = counts[serverId] ?: 0
 
@@ -179,10 +202,11 @@ class SharedComputersCacheFirstTest {
             codes[id]?.let { code -> return HomeNetworkResponse(code = code, bodyText = """{"error":"nope"}""") }
             val name = names[id] ?: "Studio ${id.removePrefix("server-").uppercase()}"
             val prefix = "sk_${id.removePrefix("server-")}"
+            val voiceWorkerField = voiceWorkers[id]?.let { ""","voiceWorker":$it""" }.orEmpty()
             return HomeNetworkResponse(
                 code = 200,
                 bodyText =
-                    """{"machines":[{"id":"m-$id","name":"$name","status":"online","statusVersion":1,"apiKeyPrefix":"$prefix","runtimes":["claude"],"daemonVersion":"0.53.0","hostname":"h.local","os":"darwin","sameMachineGroup":"machine-1","creator":{"type":"human","id":"user-1","name":"artin","displayName":"Artin","avatarUrl":null,"gravatarHash":"abc123"}}],"latestDaemonVersion":"0.53.0"}""",
+                    """{"machines":[{"id":"m-$id","name":"$name","status":"online","statusVersion":1,"apiKeyPrefix":"$prefix","runtimes":["claude"],"daemonVersion":"0.53.0","hostname":"h.local","os":"darwin","sameMachineGroup":"machine-1","creator":{"type":"human","id":"user-1","name":"artin","displayName":"Artin","avatarUrl":null,"gravatarHash":"abc123"}$voiceWorkerField}],"latestDaemonVersion":"0.53.0"}""",
             )
         }
 

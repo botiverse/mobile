@@ -2315,7 +2315,13 @@ data class SettingsComputerSnapshot(
     /** Whether this viewer may change [workerRuntimesTurnedOn] (the server's own decision). */
     val canChangeWorkerRuntimes: Boolean = false,
     /** Who can change [workerRuntimesTurnedOn]: `"owner_or_admin"` or `"any_member"`; null when unknown. */
-    val workerRuntimesChangeBy: String? = null
+    val workerRuntimesChangeBy: String? = null,
+    /**
+     * Voice Worker capability (slock #18055, `MachineVoiceWorkerFields`): live machine state, true
+     * while the Computer is online, `agent_voice_worker_v1` is on, and its daemon advertises
+     * `agent:voice-worker:v1`. Defaults to false when absent.
+     */
+    val voiceWorker: Boolean = false
 )
 
 /**

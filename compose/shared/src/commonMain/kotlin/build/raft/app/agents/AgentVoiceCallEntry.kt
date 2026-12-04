@@ -43,6 +43,19 @@ internal fun isComputerOfflineForVoiceCall(
 }
 
 /**
+ * Mirrors web `agentVoiceCallEntry.ts`: true when [machineId] matches a Computer in [machines]
+ * whose live `voiceWorker` capability is `true` (so agents on any runtime on that Computer can
+ * take voice calls, `botiverse/slock#18055`).
+ */
+internal fun hasComputerVoiceWorkerForVoiceCall(
+    machineId: String?,
+    machines: List<ComputerSummary>,
+): Boolean {
+    val cleanId = machineId?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+    return machines.any { it.id == cleanId && it.voiceWorker }
+}
+
+/**
  * Resolves the wire runtime id passed to [agentVoiceCallEntryEligibility] (`agentRuntimeTakesVoiceCalls`):
  * - When an authoritative (non-seed) [AgentDetailSnapshot] summary is present, uses its `runtime` directly
  *   (even if null, so a cleared/unknown runtime never falls back to a stale roster value).
@@ -79,6 +92,7 @@ internal fun rememberAgentVoiceCallAction(
     machineId: String?,
     computerOffline: Boolean,
     agentRuntime: String?,
+    computerVoiceWorker: Boolean = false,
 ): (() -> Unit)? {
     val cleanServerId = serverId?.trim()?.takeIf { it.isNotEmpty() }
     val featureEnabled =
@@ -101,6 +115,7 @@ internal fun rememberAgentVoiceCallAction(
                 machineId = machineId,
                 computerOffline = computerOffline,
                 agentRuntime = agentRuntime,
+                computerVoiceWorker = computerVoiceWorker,
             )
     if (!eligible || cleanServerId == null || cleanAgentId == null || callStore == null) return null
     val resolvedName = agentName?.trim()?.takeIf { it.isNotEmpty() } ?: cleanAgentId
@@ -161,6 +176,7 @@ internal fun rememberThreadDmAgentVoiceCallAction(
         }
     val machineId = memberProfile?.membersComputerId
     val computerOffline = isComputerOfflineForVoiceCall(machineId, machines)
+    val computerVoiceWorker = hasComputerVoiceWorkerForVoiceCall(machineId, machines)
     val resolvedAvatar = rememberRaftMemberAvatarWireValue(memberAvatarResolver, dmAgentId)
     val agentName =
         loungeAgentDisplayName(memberProfile?.displayName)
@@ -179,6 +195,7 @@ internal fun rememberThreadDmAgentVoiceCallAction(
         machineId = machineId,
         computerOffline = computerOffline,
         agentRuntime = resolveAgentRuntimeForVoiceCall(detail = null, member = memberProfile),
+        computerVoiceWorker = computerVoiceWorker,
     )
 }
 

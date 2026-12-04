@@ -1312,7 +1312,14 @@ sealed interface ComputerProcJobStopResult {
     /** Whether this viewer may change [workerRuntimesTurnedOn] (the server's own decision). */
     val canChangeWorkerRuntimes: Boolean = false,
     /** Who can change [workerRuntimesTurnedOn]: `"owner_or_admin"` or `"any_member"`; null when unknown. */
-    val workerRuntimesChangeBy: String? = null
+    val workerRuntimesChangeBy: String? = null,
+    /**
+     * Voice Worker capability (slock #18055, `MachineVoiceWorkerFields`): true while the server's
+     * `agent_voice_worker_v1` flag is on, this Computer is online, and its daemon advertises
+     * `agent:voice-worker:v1` — allowing voice calls to agents on any runtime on this Computer.
+     * Defaults to false when absent on older servers or when offline/flag off. Live machine state.
+     */
+    val voiceWorker: Boolean = false
 )
 
 /**
@@ -1698,7 +1705,11 @@ private data class ComputerDto(
     // absent (null) on older servers -> section stays hidden; `[]` means none turned on.
     val workerRuntimesTurnedOn: List<String>? = null,
     val canChangeWorkerRuntimes: Boolean = false,
-    val workerRuntimesChangeBy: String? = null
+    val workerRuntimesChangeBy: String? = null,
+    // Voice Worker capability (slock #18055, packages/shared/src/agentVoiceWorker.ts `MachineVoiceWorkerFields`):
+    // true while `agent_voice_worker_v1` is on, machine is online, and daemon advertises `agent:voice-worker:v1`.
+    // Absent/null on older servers -> defaults to false.
+    val voiceWorker: Boolean? = null
 )
 
 /** Outcome of `POST /servers/:id/machines/:machineId/runtimes/rescan` (slock #16477). */
@@ -2081,7 +2092,8 @@ private fun ComputerDto.toSummary(): ComputerSummary? {
             workerRuntimesTurnedOn?.map { it.trim() }?.filter { it.isNotEmpty() }?.distinct(),
         canChangeWorkerRuntimes = canChangeWorkerRuntimes,
         workerRuntimesChangeBy =
-            workerRuntimesChangeBy?.trim()?.takeIf { it == "owner_or_admin" || it == "any_member" }
+            workerRuntimesChangeBy?.trim()?.takeIf { it == "owner_or_admin" || it == "any_member" },
+        voiceWorker = voiceWorker == true
     )
 }
 

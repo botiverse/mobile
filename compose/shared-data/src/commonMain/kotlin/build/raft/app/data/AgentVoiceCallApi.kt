@@ -19,10 +19,12 @@ import kotlinx.serialization.json.Json
 const val AGENT_VOICE_CALL_MAX_MINUTES: Int = 15
 
 /**
- * Whether an agent on [runtime] can take voice calls: its Computer can answer the call's questions
- * (`ask_agent`) with a read-only fork of its session, which only Claude has (mirrors web/shared
- * `agentRuntimeTakesVoiceCalls` in `botiverse/slock#18021`). Exact wire-id match (`"claude"`),
- * with no trimming or case folding; any other runtime or null returns `false`.
+ * Whether an agent on [runtime] can take voice calls through the side-ask path: its Computer
+ * answers the call's questions (`ask_agent`) with a read-only fork of its session, which only
+ * Claude has (mirrors web/shared `agentRuntimeTakesVoiceCalls` in `botiverse/slock#18021` /
+ * `#18055`). An agent on any runtime can also take calls when its Computer reports live
+ * `voiceWorker == true` (`agent:voice-worker:v1`). Exact wire-id match (`"claude"`), with no
+ * trimming or case folding; any other runtime or null returns `false`.
  */
 @RaftCoreInternalApi
 fun agentRuntimeTakesVoiceCalls(runtime: String?): Boolean = runtime == "claude"
@@ -158,7 +160,8 @@ fun parseAgentVoiceCallStartResult(bodyText: String): AgentVoiceCallStartResult?
  * - server role is known and not `"guest"`
  * - agent is present, not deleted, not an App-managed bot, not stopped by a person
  * - agent has a Computer (`machineId != null`) and that Computer is not known to be offline
- * - agent's runtime can answer the call's questions ([agentRuntimeTakesVoiceCalls]: Claude only)
+ * - agent can answer the call's questions: Claude ([agentRuntimeTakesVoiceCalls]) OR its
+ *   Computer advertises the live voice Worker capability ([computerVoiceWorker], slock `#18055`)
  */
 @RaftCoreInternalApi
 fun agentVoiceCallEntryEligibility(
@@ -172,6 +175,7 @@ fun agentVoiceCallEntryEligibility(
     machineId: String?,
     computerOffline: Boolean,
     agentRuntime: String?,
+    computerVoiceWorker: Boolean = false,
     engineSupported: Boolean = RaftAgentVoiceCallEngineRegistry.isSupported(),
 ): Boolean {
     if (!featureEnabled) return false
@@ -185,7 +189,7 @@ fun agentVoiceCallEntryEligibility(
     if (agentStatus?.trim()?.equals("stopped", ignoreCase = true) == true) return false
     if (machineId.isNullOrBlank()) return false
     if (computerOffline) return false
-    if (!agentRuntimeTakesVoiceCalls(agentRuntime)) return false
+    if (!agentRuntimeTakesVoiceCalls(agentRuntime) && !computerVoiceWorker) return false
     return true
 }
 
