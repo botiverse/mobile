@@ -174,48 +174,55 @@ class AgentStateHistoryUiTest {
     }
 
     @Test
-    fun ownerAndAdminSeeProfileSectionWithAddAndRevokeAndAdminSectionWithNewGrant() = runRobolectricComposeUiTest {
-        for (role in listOf("owner", "admin")) {
-            val api = RoleAwareFakeApi(role, "olive", agents, grantWardenOnKirbyJson, readWardenOnKirbyJson)
-            val repo = AgentStateHistoryRepository(api)
-            val scope =
-                AgentStateHistorySectionScope(
-                    repository = repo,
-                    serverId = serverId,
-                    serverRole = role,
-                    currentUserId = "olive",
-                    boundedProjection = false,
-                    targetAgent = kirby,
-                    serverAgents = agents,
-                    timeContext = fixedTimeContext,
-                )
-            setContent {
-                RaftDesignSystemTheme {
-                    CompositionLocalProvider(LocalAgentStateHistorySectionScope provides scope) {
-                        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-                            AgentStateHistorySection(agentId = kirby.id) { content -> content() }
-                            AgentStateHistoryGrantsSection(
-                                serverId = serverId,
-                                serverRole = role,
-                                repository = repo,
-                                agents = agents,
-                                timeContext = fixedTimeContext,
-                            )
-                        }
+    fun ownerSeesProfileSectionWithAddAndRevokeAndAdminSectionWithNewGrant() = runRobolectricComposeUiTest {
+        assertOwnerOrAdminRole("owner")
+    }
+
+    @Test
+    fun adminSeesProfileSectionWithAddAndRevokeAndAdminSectionWithNewGrant() = runRobolectricComposeUiTest {
+        assertOwnerOrAdminRole("admin")
+    }
+
+    private fun androidx.compose.ui.test.ComposeUiTest.assertOwnerOrAdminRole(role: String) {
+        val api = RoleAwareFakeApi(role, "olive", agents, grantWardenOnKirbyJson, readWardenOnKirbyJson)
+        val repo = AgentStateHistoryRepository(api)
+        val scope =
+            AgentStateHistorySectionScope(
+                repository = repo,
+                serverId = serverId,
+                serverRole = role,
+                currentUserId = "olive",
+                boundedProjection = false,
+                targetAgent = kirby,
+                serverAgents = agents,
+                timeContext = fixedTimeContext,
+            )
+        setContent {
+            RaftDesignSystemTheme {
+                CompositionLocalProvider(LocalAgentStateHistorySectionScope provides scope) {
+                    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                        AgentStateHistorySection(agentId = kirby.id) { content -> content() }
+                        AgentStateHistoryGrantsSection(
+                            serverId = serverId,
+                            serverRole = role,
+                            repository = repo,
+                            agents = agents,
+                            timeContext = fixedTimeContext,
+                        )
                     }
                 }
             }
-            waitForIdle()
-            onNodeWithTag(AGENT_STATE_HISTORY_SECTION_TAG).assertIsDisplayed()
-            onNodeWithTag(AGENT_STATE_HISTORY_ADD_TAG).assertIsDisplayed()
-            onNodeWithTag(SETTINGS_STATE_HISTORY_GRANTS_SECTION_TAG).assertIsDisplayed()
-            onNodeWithTag(SETTINGS_STATE_HISTORY_GRANTS_NEW_TAG).assertIsDisplayed()
-            onAllNodesWithTag(AGENT_STATE_HISTORY_REVOKE_TAG).assertCountEquals(2)
-            assertEquals(
-                listOf("/grants", "/grants?agentId=kirby", "/reads", "/reads?agentId=kirby"),
-                api.requests.sorted(),
-            )
         }
+        waitForIdle()
+        onNodeWithTag(AGENT_STATE_HISTORY_SECTION_TAG).assertIsDisplayed()
+        onNodeWithTag(AGENT_STATE_HISTORY_ADD_TAG).assertIsDisplayed()
+        onNodeWithTag(SETTINGS_STATE_HISTORY_GRANTS_SECTION_TAG).assertIsDisplayed()
+        onNodeWithTag(SETTINGS_STATE_HISTORY_GRANTS_NEW_TAG).assertIsDisplayed()
+        onAllNodesWithTag(AGENT_STATE_HISTORY_REVOKE_TAG).assertCountEquals(2)
+        assertEquals(
+            listOf("/grants", "/grants?agentId=kirby", "/reads", "/reads?agentId=kirby"),
+            api.requests.sorted(),
+        )
     }
 
     @Test
@@ -470,7 +477,7 @@ class AgentStateHistoryUiTest {
             )
         setContent {
             RaftDesignSystemTheme {
-                Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                Column(Modifier.fillMaxSize()) {
                     // Settings > Administration two-picker mode
                     GrantStateReadDialogSurface(
                         serverId = serverId.value,
