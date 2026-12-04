@@ -36,6 +36,10 @@ import build.raft.app.data.McpConnectionAuthKind
 import build.raft.app.data.McpConnectionAuthorizationView
 import build.raft.app.data.McpConnectionStatus
 import build.raft.app.data.McpConnectionViewerRole
+import build.raft.app.data.McpGiveOutcome
+import build.raft.app.data.McpModelAccountsView
+import build.raft.app.data.McpModelAppProfile
+import build.raft.app.data.McpModelCreateAccountResult
 import build.raft.app.data.McpOAuthAttemptResult
 import build.raft.app.data.McpOAuthAttemptStatus
 import build.raft.app.data.McpOAuthSignInIntent
@@ -198,6 +202,38 @@ internal interface ThreadMcpConnectCardHost {
     ): McpAccountRequestCallResult<Unit> =
         McpAccountRequestCallResult.Error(ScreenError(code = "http_501"))
 
+    /** `GET /api/mcp/apps/:appId/accounts` (`mcp_account_model`, `slock#18291`). */
+    suspend fun getMcpModelAccounts(
+        appId: String,
+        sourceServerId: String?,
+    ): DataResult<McpModelAccountsView> =
+        DataResult.Error(ScreenError(code = "http_501"))
+
+    /** `GET /api/mcp/apps/:appId` (`slock#18291`). */
+    suspend fun getMcpAppProfile(
+        appId: String,
+        sourceServerId: String?,
+    ): DataResult<McpModelAppProfile> =
+        DataResult.Error(ScreenError(code = "http_501"))
+
+    /** `POST /api/mcp/apps/:appId/accounts` (`mcp_account_model`, `slock#18291`). */
+    suspend fun createMcpModelAccount(
+        appId: String,
+        kind: McpAccountKind,
+        agentIds: List<String>? = null,
+        add: Boolean = false,
+        sourceServerId: String?,
+    ): DataResult<McpModelCreateAccountResult> =
+        DataResult.Error(ScreenError(code = "http_501"))
+
+    /** `PUT /api/mcp/accounts/:accountId/agents` (`mcp_account_model`, `slock#18291`). */
+    suspend fun putMcpModelAccountAgents(
+        accountId: String,
+        agentIds: List<String>,
+        sourceServerId: String?,
+    ): DataResult<McpGiveOutcome> =
+        DataResult.Error(ScreenError(code = "http_501"))
+
     /**
      * Whether this host shares a cookie jar between `POST /api/mcp/apps/:appId/connections/oauth/start`
      * and the browser completing `GET /api/mcp/oauth/callback`. `botiverse/slock` binds OAuth start
@@ -350,6 +386,46 @@ internal class RealThreadMcpConnectCardHost(
     ): McpAccountRequestCallResult<Unit> {
         val result = apiClient.declineAccountRequest(messageId, stopAsking, serverIdOverride(sourceServerId))
         if (result is McpAccountRequestCallResult.NoPermission) onNoPermission(DataResult.NoPermission(result.blocker))
+        return result
+    }
+
+    override suspend fun getMcpModelAccounts(
+        appId: String,
+        sourceServerId: String?,
+    ): DataResult<McpModelAccountsView> {
+        val result = apiClient.getMcpModelAccounts(appId, serverIdOverride(sourceServerId))
+        if (result is DataResult.NoPermission) onNoPermission(result)
+        return result
+    }
+
+    override suspend fun getMcpAppProfile(
+        appId: String,
+        sourceServerId: String?,
+    ): DataResult<McpModelAppProfile> {
+        val result = apiClient.getMcpAppProfile(appId, serverIdOverride(sourceServerId))
+        if (result is DataResult.NoPermission) onNoPermission(result)
+        return result
+    }
+
+    override suspend fun createMcpModelAccount(
+        appId: String,
+        kind: McpAccountKind,
+        agentIds: List<String>?,
+        add: Boolean,
+        sourceServerId: String?,
+    ): DataResult<McpModelCreateAccountResult> {
+        val result = apiClient.createMcpModelAccount(appId, kind, agentIds, add, serverIdOverride(sourceServerId))
+        if (result is DataResult.NoPermission) onNoPermission(result)
+        return result
+    }
+
+    override suspend fun putMcpModelAccountAgents(
+        accountId: String,
+        agentIds: List<String>,
+        sourceServerId: String?,
+    ): DataResult<McpGiveOutcome> {
+        val result = apiClient.putMcpModelAccountAgents(accountId, agentIds, serverIdOverride(sourceServerId))
+        if (result is DataResult.NoPermission) onNoPermission(result)
         return result
     }
 

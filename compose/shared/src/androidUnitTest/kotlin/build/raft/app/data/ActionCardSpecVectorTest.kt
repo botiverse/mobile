@@ -33,14 +33,17 @@ class ActionCardSpecVectorTest {
         assertTrue("close.v1" in RAFT_APP_ACTION_CARD_CAPABILITIES)
         assertTrue("intent.invite_external" in RAFT_APP_ACTION_CARD_CAPABILITIES)
         assertTrue("intent.migrate_agent_batch_progress" in RAFT_APP_ACTION_CARD_CAPABILITIES)
-        // schemaVersion 12: contract knows intent.mcp_account_connect, but mobile does not advertise
-        // it until the native personal MCP Connect dialog ships (so strip falls back to Open in web).
+        // schemaVersion 12 (`slock#18291`): mobile declares `intent.mcp_account_connect` and opens
+        // the native personal MCP Connect / Agent Choice dialog on addressed connect cards.
         assertTrue(ActionCardSpecIntent.McpAccountConnect.capability in ACTION_CARD_SPEC_CAPABILITIES)
-        assertTrue(ActionCardSpecIntent.McpAccountConnect.capability !in RAFT_APP_ACTION_CARD_CAPABILITIES)
+        assertTrue(ActionCardSpecIntent.McpAccountConnect.capability in RAFT_APP_ACTION_CARD_CAPABILITIES)
+        assertEquals(ACTION_CARD_SPEC_CAPABILITIES, RAFT_APP_ACTION_CARD_CAPABILITIES)
         val mcpCase = vector.getValue("cards").jsonArray.map { it.jsonObject }.single { it.string("name") == "open_mcp_account_connect" }
         val mcpParsed = checkNotNull(parseActionCardSpec(mcpCase.getValue("card")))
         val mcpStrippedForApp = stripActionCardSpec(mcpParsed, RAFT_APP_ACTION_CARD_CAPABILITIES)?.toJsonObject() ?: JsonNull
-        assertEquals(mcpCase.getValue("strip").jsonObject.getValue("no_intents"), mcpStrippedForApp)
+        assertEquals(mcpCase.getValue("strip").jsonObject.getValue("all"), mcpStrippedForApp)
+        val resultMcpCase = vector.getValue("cards").jsonArray.map { it.jsonObject }.single { it.string("name") == "result_open_mcp_account_connect" }
+        assertEquals(null, parseActionCardSpec(resultMcpCase.getValue("card")))
     }
 
     @Test

@@ -785,6 +785,77 @@ class MembersAgentMcpAppsUiTest {
     }
 
     @Test
+    fun mcpAccountModelNamedSharedAccountLabelsDeepLinkAndLayeredCreatorOff() = runRobolectricComposeUiTest {
+        val modelApps =
+            listOf(
+                McpModelAgentApp(
+                    appId = "app-github",
+                    app = McpModelAgentAppRef("app-github", "GitHub"),
+                    uses = McpModelAgentUses.Shared(accountId = "sh-ops", isDefault = false, label = "ops@acme.com"),
+                    status = McpModelAgentAppStatus.NeedsSignIn,
+                    canExclude = true,
+                ),
+                McpModelAgentApp(
+                    appId = "app-slack",
+                    app = McpModelAgentAppRef("app-slack", "Slack"),
+                    uses = McpModelAgentUses.Shared(accountId = "sh-api", isDefault = false, label = null),
+                    status = McpModelAgentAppStatus.Ready,
+                    canExclude = false,
+                ),
+                McpModelAgentApp(
+                    appId = "app-layered",
+                    app = McpModelAgentAppRef("app-layered", "Figma"),
+                    uses = McpModelAgentUses.None("excluded", McpExclusionSetBy.Admin),
+                    status = McpModelAgentAppStatus.None,
+                    excluded = true,
+                    setBy = McpExclusionSetBy.Admin,
+                    creatorOff = true,
+                    adminExcluded = true,
+                    canUnexclude = true,
+                ),
+            )
+        val host =
+            FakeMcpAppsHost(
+                viewerUserId = viewerId,
+                mcpAccountModelEnabled = true,
+                modelAppsResult = { DataResult.Content(modelApps) },
+            )
+        val store = revokeStore()
+        setContent {
+            RaftTheme(appearance = RaftAppearance.Light) {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    MembersAgentAppsTab(
+                        agentId = agentId,
+                        detail = detailSnapshot(),
+                        timeContext = timeContext,
+                        onOpenUrl = {},
+                        appEventsLoader = null,
+                        appEventLoader = null,
+                        appAccess = MembersAgentAppAccessBinding(store = store, canManage = { true }, mcpApps = host),
+                    )
+                }
+            }
+        }
+        waitForIdle()
+
+        fun assertRowHasText(appId: String, expected: String) {
+            onNodeWithTag(membersAgentMcpModelRowTag(appId))
+                .performScrollTo()
+                .assert(hasText(expected, substring = true) or hasAnyDescendant(hasText(expected, substring = true)))
+        }
+
+        assertRowHasText("app-github", "On the shared account (ops@acme.com) · Sign-in expired")
+        assertRowHasText("app-slack", "On a shared account named for it")
+        assertRowHasText("app-layered", "Turned off")
+
+        onNodeWithTag(membersAgentMcpModelOpenTag("app-github")).performScrollTo().performClick()
+        waitForIdle()
+        onNodeWithTag(membersAgentMcpModelRowTag("app-slack")).performScrollTo().performClick()
+        waitForIdle()
+        assertEquals(listOf<Pair<String, String?>>("app-github" to "sh-ops", "app-slack" to "sh-api"), host.openedAccounts)
+    }
+
+    @Test
     fun mcpAccountModelFallsBackToLegacyRowsOn404ModelOff() = runRobolectricComposeUiTest {
         val legacyApp =
             McpAgentAppView(

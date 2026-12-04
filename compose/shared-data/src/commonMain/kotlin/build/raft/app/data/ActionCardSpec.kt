@@ -93,9 +93,9 @@ val ACTION_CARD_SPEC_CAPABILITIES: List<String> =
 // close.v1 (spec Button `{ kind: "close" }` calling `POST /api/actions/:messageId/close`),
 // intent.invite_external (fetches addresses on press and opens external invite / connect servers),
 // and intent.migrate_agent_batch_progress (result button opening the running batch's progress sheet).
-// schemaVersion 12 (slock #18288, #wg-apps-ux:#63): intent.mcp_account_connect is known to the
-// contract parser/stripper above, but intentionally NOT declared in RAFT_APP_ACTION_CARD_CAPABILITIES
-// until mobile implements the native personal MCP Connect dialog (so strip falls back to Open in web).
+// schemaVersion 12 (slock #18288 / #18291, #wg-apps-ux:#63): intent.mcp_account_connect opens
+// the native personal MCP Connect / Agent Choice dialog on an addressed `integration:connect_mcp`
+// card when `mcp_account_model` is on (hidden when off on this server or once the card ends).
 val RAFT_APP_ACTION_CARD_CAPABILITIES: List<String> =
     listOf(
         "card.v1", "confirm.v1", "form.v1",
@@ -104,6 +104,7 @@ val RAFT_APP_ACTION_CARD_CAPABILITIES: List<String> =
         "intent.create_channel", "intent.add_members", "intent.create_agent", "intent.feedback_form", "intent.upgrade_dialog",
         "intent.feedback_ticket", "intent.add_seats", "intent.migrate_agent", "intent.migrate_agent_batch",
         "close.v1", "intent.invite_external", "intent.migrate_agent_batch_progress",
+        "intent.mcp_account_connect",
     )
 
 /**

@@ -1864,6 +1864,7 @@ private fun ThreadMessageCardContent(
                                                 is ThreadActionCardSpecPress.OpenFeedbackTicket -> specHost.openFeedbackTicket(press.ticketId)
                                                 ThreadActionCardSpecPress.OpenMigrateAgentBatch ->
                                                     specHost.onOpenMigrateAgentBatch(message.id, shownActionCard)
+                                                ThreadActionCardSpecPress.OpenMcpAccountConnect -> Unit
                                                 is ThreadActionCardSpecPress.OpenUrl -> onOpenMarkdownUrl(press.url)
                                                 is ThreadActionCardSpecPress.Navigate ->
                                                     openActionCardSpecTarget(
