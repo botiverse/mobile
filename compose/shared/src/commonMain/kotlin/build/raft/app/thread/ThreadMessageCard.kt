@@ -11,8 +11,6 @@ import build.raft.designsystem.haptics.rememberRaftHaptics
 import build.raft.designsystem.components.raftSafeAreaHorizontalPadding
 import build.raft.app.resources.*
 import build.raft.app.thread.memberDetailIdentity
-import build.raft.app.withRaftFontWeight
-import build.raft.app.withRaftUserContentLocale
 import build.raft.app.markdown.markdownToPreviewText
 import build.raft.designsystem.theme.RaftTheme
 import build.raft.designsystem.components.RaftPreviewCardState
@@ -20,7 +18,6 @@ import build.raft.designsystem.components.raftLocatedStrength
 import build.raft.designsystem.components.RaftBadge
 import build.raft.designsystem.components.RaftBadgeAppearance
 import build.raft.designsystem.components.RaftBadgeVariant
-import build.raft.designsystem.components.RaftTooltip
 import build.raft.app.data.RaftDisplayPreferenceRuntime
 import build.raft.app.data.ThreadActionCard
 import build.raft.app.data.defaultNowMillis
@@ -123,7 +120,6 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import build.raft.app.EmptyRaftAgentStatusResolver
 import build.raft.app.members.EmptyRaftMemberAvatarResolver
 import build.raft.app.members.EmptyRaftMemberModelLabelResolver
@@ -132,7 +128,6 @@ import build.raft.app.MemberDetailIdentity
 import build.raft.app.RaftAgentStatusResolver
 import build.raft.app.RaftAppAvatar
 import build.raft.app.members.RaftAppBotBadge
-import build.raft.app.RaftAppRadius
 import build.raft.app.RaftAppSpacing
 import build.raft.app.RaftAvatarKind
 import build.raft.app.RaftColor
@@ -148,7 +143,6 @@ import build.raft.app.RaftType
 import build.raft.app.agentLoungeLabelOrNull
 import build.raft.app.currentRaftDateTimeContext
 import build.raft.app.currentRaftTimeContextProvider
-import build.raft.designsystem.components.raftClickable
 import build.raft.designsystem.tokens.RaftUiComponentTokens
 
 internal data class ThreadMessageMetadataSlotLayout(
@@ -634,6 +628,8 @@ private data class ThreadMessageCardData(
     val longPressGestureInstanceKey: String,
     val outerPadding: androidx.compose.ui.unit.Dp,
     val hoverToolbar: ThreadMessageHoverToolbarActions? = null,
+    /** False on read-only hosts (forwarded bundle, appearance preview, share image): disables row/avatar/name gestures and semantics. */
+    val interactive: Boolean = true,
 )
 
 /** task #346: callback payload of [ThreadMessageCard]. See ThreadMessageCardData. */
@@ -669,7 +665,7 @@ private data class ThreadMessageCardCallbacks(
     val onOpenActionCardChannel: (String) -> Unit = {},
     val onOpenMarkdownTag: (ThreadMarkdownTag, String) -> Unit,
     val onOpenMarkdownUrl: (String) -> Unit,
-    val onMentionAuthor: (RaftThreadMessageItem) -> Unit,
+    val onMentionAuthor: ((ThreadMentionTarget) -> Unit)?,
     val isMessageListScrolling: () -> Boolean,
     val memberAvatarResolver: RaftMemberAvatarResolver,
     val memberModelLabelResolver: RaftMemberModelLabelResolver,
@@ -743,8 +739,10 @@ fun ThreadMessageCard(
     currentServerSlug: String? = null,
     onOpenMarkdownTag: (ThreadMarkdownTag, String) -> Unit,
     onOpenMarkdownUrl: (String) -> Unit,
-    onMentionAuthor: (RaftThreadMessageItem) -> Unit = {},
+    onMentionAuthor: ((ThreadMentionTarget) -> Unit)? = null,
     richContentEnabled: Boolean = true,
+    /** False on read-only hosts (forwarded bundle, appearance preview, share image): disables row/avatar/name gestures and semantics. */
+    interactive: Boolean = true,
     focused: Boolean = false,
     searchMatch: Boolean = false,
     popupOpen: Boolean = false,
@@ -823,7 +821,8 @@ fun ThreadMessageCard(
                 longPressGestureInstanceKey = longPressGestureInstanceKey,
                 outerPadding = outerPadding,
                 // web MessageItem `actionable`: a retracted message has no toolbar.
-                hoverToolbar = if (retracted) null else hoverToolbar,
+                hoverToolbar = if (retracted || !interactive) null else hoverToolbar,
+                interactive = interactive,
             ),
         callbacks =
             ThreadMessageCardCallbacks(
@@ -933,6 +932,7 @@ private fun ThreadMessageCardContent(
     val rawOnOpenMarkdownUrl = callbacks.onOpenMarkdownUrl
     val onMentionAuthor = callbacks.onMentionAuthor
     val richContentEnabled = data.richContentEnabled
+    val interactive = data.interactive
     val focused = data.focused
     val searchMatch = data.searchMatch
     val popupOpen = data.popupOpen
@@ -1188,7 +1188,9 @@ private fun ThreadMessageCardContent(
     val externalAuthorFallbackName = rememberExternalAuthorFallbackName()
     val externalAuthorName = externalAuthor?.let { externalAuthorShownName(it, it.displayName, externalAuthorFallbackName) }.orEmpty()
     val authorPreviewCard: (@Composable ColumnScope.(RaftPreviewCardState) -> Unit)? =
-        if (memberPreviewCardSource != null && authorProfileIdentity != null && !shareSelectionActive) {
+        if (!interactive || shareCaptureActive || shareSelectionActive) {
+            null
+        } else if (memberPreviewCardSource != null && authorProfileIdentity != null) {
             { previewState ->
                 RaftMemberPreviewCardContent(
                     source = memberPreviewCardSource,
@@ -1197,13 +1199,63 @@ private fun ThreadMessageCardContent(
                     onDismiss = previewState::dismiss,
                 )
             }
-        } else if (externalAuthor != null && !shareSelectionActive) {
+        } else if (externalAuthor != null) {
             // A Slack-bridged author: who they are outside Raft (web ExternalIdentityPreviewCard).
             { _ -> RaftExternalIdentityPreviewCardContent(externalAuthor, externalAuthorName) }
         } else {
             null
         }
     val authorBadgeLabel = message.threadAuthorBadgeLabel()
+    val authorMentionTarget =
+        remember(
+            message.id,
+            message.authorId,
+            message.authorKind,
+            message.authorHandle,
+            message.authorName,
+            message.externalAuthor,
+            authorBadgeLabel,
+        ) {
+            message.threadAuthorMentionTarget()
+        }
+    val mentionHandleResolver = LocalThreadMentionHandleResolver.current
+    val canOpenAuthorProfile =
+        interactive && !shareCaptureActive &&
+            message.canOpenThreadAuthorProfile(shareSelectionActive) &&
+            message.threadAuthorTapAction(authorProfileIdentity) != ThreadAuthorTapAction.None
+    val mentionAuthorAction: (() -> Unit)? =
+        if (interactive && !shareCaptureActive && !shareSelectionActive && authorMentionTarget != null && onMentionAuthor != null) {
+            { onMentionAuthor(authorMentionTarget) }
+        } else {
+            null
+        }
+    val avatarInteraction =
+        when {
+            !interactive || shareCaptureActive -> ThreadAvatarInteraction.None
+            shareSelectionActive -> ThreadAvatarInteraction.ToggleSelection(onToggleShareSelection)
+            else ->
+                ThreadAvatarInteraction.Author(
+                    onOpenProfile = if (canOpenAuthorProfile) { { openAuthorProfile("avatar") } } else null,
+                    onMention = mentionAuthorAction,
+                )
+        }
+    val resolvedNameMentionHandle =
+        if (mentionAuthorAction != null && authorMentionTarget != null) {
+            mentionHandleResolver(authorMentionTarget)
+        } else {
+            null
+        }
+    val senderNameInteraction =
+        when {
+            !interactive || shareCaptureActive -> ThreadSenderNameInteraction.None
+            shareSelectionActive -> ThreadSenderNameInteraction.ToggleSelection(onToggleShareSelection)
+            else ->
+                ThreadSenderNameInteraction.Author(
+                    mentionHandle = resolvedNameMentionHandle,
+                    onMention = mentionAuthorAction,
+                    onOpenProfile = if (canOpenAuthorProfile) { { openAuthorProfile("author_name") } } else null,
+                )
+        }
     // raft-ui located (0.22.1 #719): info-soft at once, held 1.2s, faded out by 2s.
     val locatedStrength = raftLocatedStrength(active = focused)
     val pressed = longPressGestureOwner.pressed
@@ -1290,7 +1342,7 @@ private fun ThreadMessageCardContent(
         rememberThreadInPlaceSelectionController(
             messageId = message.id,
             enabled =
-                !shareSelectionActive && !rowRetracted &&
+                interactive && !shareSelectionActive && !rowRetracted &&
                     threadMessageUsesFullRowLongPressActions(shareSelectionActive)
         )
     // stdrc, 2026-10-29 (#proj-raft-ui:911ccc08): a single tap opens the message's thread, with
@@ -1299,11 +1351,12 @@ private fun ThreadMessageCardContent(
     // ([threadMessageRowTapGesturesFor], checked per gesture in threadMessageLongPressActions).
     val rowTapAction: (() -> Unit)? =
         if (
-            threadMessageTapOpensThread(
-                showReplyAction = allowStartThreadReply,
-                shareSelectionActive = shareSelectionActive,
-                hasLocalSendState = message.hasLocalSendState()
-            )
+            interactive &&
+                threadMessageTapOpensThread(
+                    showReplyAction = allowStartThreadReply,
+                    shareSelectionActive = shareSelectionActive,
+                    hasLocalSendState = message.hasLocalSendState()
+                )
         ) {
             {
                 diagnosticsLogger(
@@ -1316,11 +1369,12 @@ private fun ThreadMessageCardContent(
         }
     val rowDoubleTapAction: ((RaftPopoverAnchor) -> Unit)? =
         if (
-            threadMessageDoubleTapShowsReactions(
-                quickReactions = quickReactionsEnabled && writeActionsEnabled,
-                shareSelectionActive = shareSelectionActive,
-                hasLocalSendState = message.hasLocalSendState()
-            )
+            interactive &&
+                threadMessageDoubleTapShowsReactions(
+                    quickReactions = quickReactionsEnabled && writeActionsEnabled,
+                    shareSelectionActive = shareSelectionActive,
+                    hasLocalSendState = message.hasLocalSendState()
+                )
         ) {
             { anchor -> onShowQuickReactions(anchor) }
         } else {
@@ -1386,7 +1440,7 @@ private fun ThreadMessageCardContent(
     // artin, 1.24: a finger's long press on a link in the body opens this row's menu too, with the
     // link on top (RaftMarkdownLinkLongPress.kt); none where the row has no long-press menu.
     val linkLongPress =
-        if (!rowRetracted && threadMessageUsesFullRowLongPressActions(shareSelectionActive)) {
+        if (interactive && !rowRetracted && threadMessageUsesFullRowLongPressActions(shareSelectionActive)) {
             remember(message.id, longPressGestureOwner, inPlaceSelectionHost, inPlaceSelection) {
                 threadMessageLinkLongPressHandler(message.id, longPressGestureOwner, inPlaceSelectionHost, inPlaceSelection)
             }
@@ -1407,17 +1461,17 @@ private fun ThreadMessageCardContent(
         }
     val childLongPress =
         artifactChildLongPressHandler.takeIf {
-            !rowRetracted && threadMessageUsesFullRowLongPressActions(shareSelectionActive)
+            interactive && !rowRetracted && threadMessageUsesFullRowLongPressActions(shareSelectionActive)
         }
     // raft-ui MessageItem `not-data-located:hover:[--mi-row-fill:var(--fill-subtle)]`: a mouse or
     // trackpad over the row lays the subtle tier; a finger never does. A row that already has a
     // fill (checked, its menu open, the current search match, located) keeps it.
     val rowHoverSource = remember { MutableInteractionSource() }
     val rowHoverEnabled =
-        !(shareSelectionActive && selectedForShare) && !popupOpen && !searchMatch && locatedStrength <= 0f
+        interactive && !(shareSelectionActive && selectedForShare) && !popupOpen && !searchMatch && locatedStrength <= 0f
     val rowHover = rememberRaftStateOverlay(rowHoverSource, RaftHoverTier.Subtle, enabled = rowHoverEnabled)
     // web MessageHoverToolbar: none while messages are being selected (select mode).
-    val hoverToolbar = data.hoverToolbar?.takeIf { !shareSelectionActive }
+    val hoverToolbar = data.hoverToolbar?.takeIf { interactive && !shareSelectionActive }
     // A mouse or trackpad over the row, open menu or not (the row's hover fill pauses under one).
     var rowPointerOver by remember { mutableStateOf(false) }
     // Whether the hover toolbar shows: the header fades its end under it (raft-ui MessageItemHeader).
@@ -1429,7 +1483,7 @@ private fun ThreadMessageCardContent(
             Modifier
                 .fillMaxWidth()
                 .background(RaftColor.Canvas)
-                .raftPointerHover(rowHoverSource)
+                .raftPointerHover(rowHoverSource, enabled = interactive)
                 .raftPointerHoverPosition(enabled = hoverToolbar != null) { rowPointerOver = it != null }
                 .onGloballyPositioned { coordinates ->
                     childContextMenus.rowCoordinates = coordinates
@@ -1445,7 +1499,7 @@ private fun ThreadMessageCardContent(
                 )
                 .then(
                     // RFC 077 PR 2b / Delete for me: a retracted or hidden-for-me message has no long-press gesture at all.
-                    if (!rowRetracted && threadMessageUsesFullRowLongPressActions(shareSelectionActive)) {
+                    if (interactive && !rowRetracted && threadMessageUsesFullRowLongPressActions(shareSelectionActive)) {
                         Modifier.threadMessageLongPressActions(
                             messageId = message.id,
                             pointerSessionKey = pointerSessionKey,
@@ -1582,7 +1636,7 @@ private fun ThreadMessageCardContent(
                             modifier = Modifier.padding(top = 4.dp)
                         )
                     }
-                    if (!alignOwnMessageRight) {
+                    val renderAvatarSlot: @Composable (Alignment, TextAlign) -> Unit = { timestampAlignment, timestampTextAlign ->
                         ThreadMessageAvatarSlot(
                             interactionIdentity = authorGestureIdentity,
                             showAvatar = showAuthorChrome,
@@ -1590,8 +1644,8 @@ private fun ThreadMessageCardContent(
                             timestampAccessibilityLabel = rowTimeAccessibilityLabel,
                             compactTimestampGutter = compactTimestampGutter,
                             timestampLabel = compactTimestampLabel,
-                            timestampAlignment = Alignment.TopStart,
-                            timestampTextAlign = TextAlign.Start,
+                            timestampAlignment = timestampAlignment,
+                            timestampTextAlign = timestampTextAlign,
                             avatarLabel = message.threadAvatarName(),
                             avatarKind = message.threadAvatarKind(),
                             avatarWireValue =
@@ -1613,13 +1667,14 @@ private fun ThreadMessageCardContent(
                             // Selecting messages: the avatar toggles the row like its body does, so the
                             // strip it shares with the checkbox's touch target selects too (Lagoon,
                             // device check of #4091); no profile, mention or hover card meanwhile.
-                            onClick = if (shareSelectionActive) onToggleShareSelection else { { openAuthorProfile("avatar") } },
-                            onLongPress = if (shareSelectionActive) ({}) else { { onMentionAuthor(message) } },
-                            profileActions = !shareSelectionActive,
-                            previewCard = authorPreviewCard.takeUnless { shareSelectionActive },
+                            interaction = avatarInteraction,
+                            previewCard = authorPreviewCard,
                             // Lagoon 11-02: a finger gets what a hover gets; the card replaces the hint toast.
-                            previewCardPinOnClick = message.externalAuthor != null && !shareSelectionActive,
+                            previewCardPinOnClick = interactive && !shareCaptureActive && message.externalAuthor != null && !shareSelectionActive,
                         )
+                    }
+                    if (!alignOwnMessageRight) {
+                        renderAvatarSlot(Alignment.TopStart, TextAlign.Start)
                     }
                     // Raw clickable on purpose: while selecting, the message body is a tap target
                     // of the message row, which shows selection through its checkbox and row fill,
@@ -1655,14 +1710,6 @@ private fun ThreadMessageCardContent(
                                             .padding(end = if (reserveInlineTrailingSpace) 30.dp else 0.dp)
                                             .background(Color.Transparent)
                                 ) {
-                                    // Web MessageItem: the sender's name mentions them in the composer
-                                    // (tooltip "Mention @name"); the avatar opens the profile (artin
-                                    // 2026-11-02). External, deleted and removed authors keep the profile.
-                                    val nameMentionHandle =
-                                        message.authorHandle.trim().removePrefix("@").takeIf {
-                                            it.isNotBlank() && !shareSelectionActive && message.externalAuthor == null &&
-                                                message.threadAuthorBadgeLabel() == null
-                                        }
                                     // raft-ui 0.17 MessageItemHeader `items-baseline`: name, meta,
                                     // subtitle and time share the first baseline.
                                     ThreadMessageHeaderRow(
@@ -1721,7 +1768,7 @@ private fun ThreadMessageCardContent(
                                                     }
                                                 val onShowDescription = callbacks.onShowAuthorDescription
                                                 val handleSubtitleClick: (() -> Unit)? =
-                                                    if (onShowDescription != null && !shareSelectionActive && description.isNotBlank()) {
+                                                    if (interactive && onShowDescription != null && !shareSelectionActive && description.isNotBlank()) {
                                                         {
                                                             tapMovementGate.rejectChildAction("author_subtitle")
                                                             diagnosticsLogger("thread_author_subtitle_tap messageId=${message.id}")
@@ -1739,7 +1786,7 @@ private fun ThreadMessageCardContent(
                                                     rootAnchor = subtitleAnchor,
                                                     onClick = handleSubtitleClick,
                                                     enableArtifactChips = message.externalAuthor == null,
-                                                    interactive = !shareSelectionActive,
+                                                    interactive = interactive && !shareSelectionActive,
                                                     onBeforeOpenArtifact = {
                                                         tapMovementGate.rejectChildAction("author_subtitle_artifact")
                                                     },
@@ -1757,56 +1804,14 @@ private fun ThreadMessageCardContent(
                                             }
                                         }
                                     ) { inCluster, nameText ->
-                                        // Web MessageItem sender context menu: a long press (a finger's
-                                        // right click) on the name offers Copy name / Copy handle.
-                                        var senderMenuOpen by remember(message.id) { mutableStateOf(false) }
-                                        val senderMenuItems =
-                                            remember(localizedAuthorName, nameMentionHandle) {
-                                                threadSenderMenuItems(localizedAuthorName, nameMentionHandle)
-                                            }
-                                        val authorNameText: @Composable (Modifier) -> Unit = { nameModifier ->
-                                            Text(
-                                                text = localizedAuthorName,
-                                                // raft-ui `MessageItemSender`: text-subhead (15/20) bold.
-                                                style = RaftType.Button.withRaftFontWeight(FontWeight.Bold).copy(color = RaftColor.TextBlack, fontSize = 15.sp, lineHeight = 20.sp).withRaftUserContentLocale(),
-                                                color = RaftColor.TextBlack,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier =
-                                                    nameModifier
-                                                        .raftClickable(
-                                                            onClick = {
-                                                                if (nameMentionHandle != null) onMentionAuthor(message) else openAuthorProfile("author_name")
-                                                            },
-                                                            shape = RoundedCornerShape(RaftAppRadius.Sm),
-                                                            tier = RaftHoverTier.Subtle,
-                                                            onLongClick =
-                                                                if (shareSelectionActive || senderMenuItems.isEmpty()) {
-                                                                    null
-                                                                } else {
-                                                                    {
-                                                                        diagnosticsLogger("thread_sender_menu_open messageId=${message.id}")
-                                                                        senderMenuOpen = true
-                                                                    }
-                                                                },
-                                                        )
-                                            )
-                                            ThreadMessageSenderMenu(
-                                                expanded = senderMenuOpen,
-                                                items = senderMenuItems,
-                                                onDismiss = { senderMenuOpen = false },
-                                                diagnosticsLogger = diagnosticsLogger,
-                                            )
-                                        }
-                                        if (nameMentionHandle != null) {
-                                            RaftTooltip(
-                                                text = stringResource(Res.string.message_mention_sender, nameMentionHandle),
-                                                modifier = inCluster,
-                                                openOnLongPress = false,
-                                            ) { authorNameText(nameText) }
-                                        } else {
-                                            authorNameText(inCluster.then(nameText))
-                                        }
+                                        ThreadMessageSenderName(
+                                            messageId = message.id,
+                                            displayName = localizedAuthorName,
+                                            inCluster = inCluster,
+                                            nameText = nameText,
+                                            interaction = senderNameInteraction,
+                                            diagnosticsLogger = diagnosticsLogger,
+                                        )
                                     }
                                 }
                             }
@@ -2356,36 +2361,7 @@ private fun ThreadMessageCardContent(
                         }
                     }
                     if (alignOwnMessageRight) {
-                        ThreadMessageAvatarSlot(
-                            interactionIdentity = authorGestureIdentity,
-                            showAvatar = showAuthorChrome,
-                            showTimestamp = showTimestampInAvatarSlot,
-                            timestampAccessibilityLabel = rowTimeAccessibilityLabel,
-                            compactTimestampGutter = compactTimestampGutter,
-                            timestampLabel = compactTimestampLabel,
-                            timestampAlignment = Alignment.TopEnd,
-                            timestampTextAlign = TextAlign.End,
-                            avatarLabel = message.threadAvatarName(),
-                            avatarKind = message.threadAvatarKind(),
-                            avatarWireValue =
-                                if (message.externalAuthor != null) message.avatarWireValue else avatarWireValue,
-                            avatarPending = authorAvatarPending,
-                            avatarDiagnostics = avatarDiagnostics,
-                            cacheSubject =
-                                raftMemberAvatarCacheSubject(
-                                    message.authorKind.projectedMemberKindOrNull(),
-                                    message.authorId
-                                ),
-                            status = agentStatus,
-                            // web MessageItem: only an archived agent's face is dimmed (`grayscale opacity-dimmed`);
-                            // a person who left or was removed keeps theirs.
-                            muted = message.isDeletedThreadAuthor(),
-                            delegatedBy = message.delegatedBy,
-                            delegatedSurface = rowSurface,
-                            originServers = authorOriginServers,
-                            onClick = { openAuthorProfile("avatar") },
-                            onLongPress = { onMentionAuthor(message) }
-                        )
+                        renderAvatarSlot(Alignment.TopEnd, TextAlign.End)
                     }
                     if (shareSelectionActive && alignOwnMessageRight) {
                         ThreadMessageSelectionToggle(

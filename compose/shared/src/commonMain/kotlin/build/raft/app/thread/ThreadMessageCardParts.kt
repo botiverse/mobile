@@ -519,37 +519,103 @@ internal fun RaftThreadMessageItem.threadMentionHandle(
 }
 
 /**
+ * A person or agent that can be @-mentioned from a conversation row (message author, task handoff
+ * actor, etc.). Decoupled from [RaftThreadMessageItem] so attributed system cards (such as task
+ * handoffs whose real actor is carried in `metadata.actor`) share the exact same canonical handle
+ * resolution and structured-mention insertion path as regular messages.
+ */
+internal data class ThreadMentionTarget(
+    val memberId: String,
+    val memberKind: MemberKind,
+    val fallbackHandle: String?,
+    val displayName: String,
+    val sourceMessageId: String,
+    /**
+     * True when [fallbackHandle] comes from a dedicated handle field (such as
+     * `TaskAssignmentNoticeParty.name`), so it stays valid even when equal to [displayName].
+     * False for legacy `RaftThreadMessageItem.authorHandle`, which may mirror `authorName`.
+     */
+    val fallbackHandleIsExplicitHandle: Boolean = false,
+)
+
+/**
+ * Resolves a [ThreadMentionTarget] to its canonical `@handle` (without `@`) via the active
+ * conversation's member directory. Provided from [ThreadTabContent] so both regular message cards
+ * and attributed system rows (such as task handoffs) share one resolution source without growing
+ * composable parameter lists.
+ */
+internal val LocalThreadMentionHandleResolver =
+    compositionLocalOf<(ThreadMentionTarget) -> String?> { { target -> target.resolveMentionHandle(null) } }
+
+internal fun RaftThreadMessageItem.threadAuthorMentionTarget(): ThreadMentionTarget? {
+    if (externalAuthor != null || threadAuthorBadgeLabel() != null) return null
+    val kind =
+        when (authorKind.trim().lowercase()) {
+            "human", "user" -> MemberKind.Human
+            "agent" -> MemberKind.Agent
+            else -> return null
+        }
+    val cleanAuthorId = authorId.trim().takeIf { it.isNotBlank() } ?: return null
+    return ThreadMentionTarget(
+        memberId = cleanAuthorId,
+        memberKind = kind,
+        fallbackHandle = authorHandle,
+        displayName = authorName,
+        sourceMessageId = id,
+        fallbackHandleIsExplicitHandle = false,
+    )
+}
+
+internal fun build.raft.app.data.TaskAssignmentNoticeParty.taskHandoffMentionTarget(
+    displayName: String,
+    sourceMessageId: String,
+): ThreadMentionTarget? {
+    val cleanId = id.trim().takeIf { it.isNotBlank() } ?: return null
+    val kind =
+        when (type) {
+            build.raft.app.data.TaskAssignmentPartyType.Agent -> MemberKind.Agent
+            build.raft.app.data.TaskAssignmentPartyType.User -> MemberKind.Human
+        }
+    return ThreadMentionTarget(
+        memberId = cleanId,
+        memberKind = kind,
+        fallbackHandle = name,
+        displayName = displayName,
+        sourceMessageId = sourceMessageId,
+        fallbackHandleIsExplicitHandle = true,
+    )
+}
+
+internal fun ThreadMentionTarget.resolveMentionHandle(canonicalMemberHandle: String?): String? {
+    canonicalMemberHandle.canonicalServerMembersMentionHandle(memberId)?.let { return it }
+    val rawFallback = fallbackHandle ?: return null
+    return if (fallbackHandleIsExplicitHandle) {
+        val clean = rawFallback.threadMentionHandleValue() ?: return null
+        if (clean.any { it.isWhitespace() }) null else clean.canonicalServerMembersMentionHandle(memberId)
+    } else {
+        rawFallback.threadMentionExplicitAuthorHandle(displayName, memberId)
+    }
+}
+
+internal fun ThreadMentionTarget.structuredMention(handle: String): build.raft.app.data.ThreadSendMessageMention? =
+    composerPersonOrAgentStructuredMention(
+        kind = memberKind,
+        id = memberId,
+        handle = handle,
+    )
+
+/**
  * "Mention" on a message by a person or agent: the author's `{ type: user | agent, id, name }`, as web
  * `senderMentionInsert` hands the composer. Null for any other author (system, Slack, unknown kind).
  */
 internal fun RaftThreadMessageItem.threadAuthorStructuredMention(handle: String): build.raft.app.data.ThreadSendMessageMention? =
-    composerPersonOrAgentStructuredMention(
-        kind =
-            when (authorKind.trim().lowercase()) {
-                "human", "user" -> MemberKind.Human
-                "agent" -> MemberKind.Agent
-                else -> return null
-            },
-        id = authorId,
-        handle = handle,
-    )
+    threadAuthorMentionTarget()?.structuredMention(handle)
 
 internal fun RaftThreadMessageItem.threadMentionHandle(canonicalMemberHandle: String?): String? =
-    if (threadAuthorBadgeLabel() != null) {
-        null
-    } else {
-        threadMentionHandleFromCanonicalStore(
-            canonicalMemberHandle.canonicalServerMembersMentionHandle(authorId)
-        )
-    }
+    threadAuthorMentionTarget()?.resolveMentionHandle(canonicalMemberHandle)
 
-private fun RaftThreadMessageItem.threadMentionHandleFromCanonicalStore(canonicalHandle: String?): String? {
-    canonicalHandle?.let { return it }
-    val cleanAuthorId = authorId.trim().takeIf { it.isNotBlank() }
-    val explicitAuthorHandle = authorHandle.threadMentionExplicitAuthorHandle(authorName, cleanAuthorId)
-    if (explicitAuthorHandle != null) return explicitAuthorHandle
-    return null
-}
+private fun RaftThreadMessageItem.threadMentionHandleFromCanonicalStore(canonicalHandle: String?): String? =
+    threadAuthorMentionTarget()?.resolveMentionHandle(canonicalHandle)
 
 private fun SharedServerMembersState.threadMentionAuthorHandle(
     serverId: ServerId?,

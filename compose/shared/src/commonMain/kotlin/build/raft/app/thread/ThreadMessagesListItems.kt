@@ -82,7 +82,7 @@ internal fun LazyListScope.threadMessageItems(
     onThreadEvent: ThreadEventHandler,
     onOpenMember: (MemberDetailIdentity) -> Unit,
     onExternalAuthor: (RaftThreadMessageItem) -> Unit,
-    onMentionAuthor: (RaftThreadMessageItem) -> Unit,
+    onMentionAuthor: (ThreadMentionTarget) -> Unit,
     onOpenMarkdownTag: (ThreadMarkdownTag, String) -> Unit,
     onOpenMarkdownUrl: (String) -> Unit,
     quotedPermalinkLoader: ThreadQuotedPermalinkLoader?,
@@ -633,29 +633,51 @@ internal fun LazyListScope.threadMessageItems(
                                 onExpand = { requestRowExpandReveal(message.id) },
                                 handoffReasonMarkdown = handoffReasonMarkdown,
                                 messageBodyTextStyle = messageBodyTextStyle,
+                                agentStatusResolver = agentStatusResolver,
                                 memberAvatarResolver = memberAvatarResolver,
                                 memberModelLabelResolver = memberModelLabelResolver,
                                 onOpenMember = onOpenMember,
+                                onMentionAuthor = onMentionAuthor,
+                                diagnosticsLogger = diagnosticsLogger,
                                 isDm = renderPayload.directMessageSurface,
                             )
                         }
                     }
                 } else if (isSystemMessage && actionCard == null) {
-                    ThreadSystemMessageRow(
-                        message = displayMessage,
-                        timestampValue = message.timestampLabel,
-                        timeline = renderPayload.messages,
-                        handoffTimeline = taskHandoffTimelineById[message.id],
-                        serverSlug = currentServerSlug,
-                        onOpenUrl = onOpenMarkdownUrl,
-                        onExpand = { requestRowExpandReveal(message.id) },
-                        handoffReasonMarkdown = handoffReasonMarkdown,
-                        messageBodyTextStyle = messageBodyTextStyle,
-                        memberAvatarResolver = memberAvatarResolver,
-                        memberModelLabelResolver = memberModelLabelResolver,
-                        onOpenMember = onOpenMember,
-                        isDm = renderPayload.directMessageSurface,
-                    )
+                    val isTaskHandoff =
+                        remember(displayMessage.metadata, displayMessage.messageType) {
+                            displayMessage.taskHandoffNotice() != null
+                        }
+                    val renderSystemRow: @Composable () -> Unit = {
+                        ThreadSystemMessageRow(
+                            message = displayMessage,
+                            timestampValue = message.timestampLabel,
+                            timeline = renderPayload.messages,
+                            handoffTimeline = taskHandoffTimelineById[message.id],
+                            serverSlug = currentServerSlug,
+                            onOpenUrl = onOpenMarkdownUrl,
+                            onExpand = { requestRowExpandReveal(message.id) },
+                            handoffReasonMarkdown = handoffReasonMarkdown,
+                            messageBodyTextStyle = messageBodyTextStyle,
+                            agentStatusResolver = agentStatusResolver,
+                            memberAvatarResolver = memberAvatarResolver,
+                            memberModelLabelResolver = memberModelLabelResolver,
+                            onOpenMember = onOpenMember,
+                            onMentionAuthor = onMentionAuthor,
+                            diagnosticsLogger = diagnosticsLogger,
+                            isDm = renderPayload.directMessageSurface,
+                        )
+                    }
+                    if (isTaskHandoff) {
+                        ThreadTimeRevealRow(
+                            state = timeReveal,
+                            timeLabel = formatThreadTimeRevealLabel(message.timestampLabel, renderConfig.timeContext),
+                            continuation = false,
+                            content = renderSystemRow,
+                        )
+                    } else {
+                        renderSystemRow()
+                    }
                 } else {
                     val translationUi =
                         if (translationStore != null) {

@@ -951,6 +951,7 @@ private fun ThreadForwardBundleScreen() {
                                 messageBodyTextStyle = resolvedMessageBodyTextStyle,
                                 timestampLabel = timestampLabel,
                                 compactTimestampLabel = timestampLabel,
+                                interactive = false,
                                 onShowActions = {},
                                 onOpenMember = {},
                                 onOpenThread = {},

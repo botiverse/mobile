@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
@@ -34,19 +33,20 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import build.raft.app.EmptyRaftAgentStatusResolver
 import build.raft.app.members.EmptyRaftMemberAvatarResolver
 import build.raft.app.members.EmptyRaftMemberModelLabelResolver
 import build.raft.app.members.LocalRaftJointActorSurface
 import build.raft.app.members.LocalRaftMemberPreviewCardSource
 import build.raft.app.MemberDetailIdentity
+import build.raft.app.RaftAgentStatusResolver
 import build.raft.app.RaftAppSpacing
 import build.raft.app.RaftColor
+import build.raft.app.rememberRaftAgentStatusIndicatorState
 import build.raft.app.members.RaftMemberAvatarIdentity
 import build.raft.app.members.RaftMemberAvatarResolver
 import build.raft.app.members.RaftMemberModelLabelResolver
 import build.raft.app.members.RaftMemberPreviewCardContent
-import build.raft.app.RaftType
 import build.raft.app.RaftUserContentLocaleList
 import build.raft.app.data.ResolvedActor
 import build.raft.app.data.TaskAssignmentNotice
@@ -87,8 +87,6 @@ import build.raft.app.members.rememberRaftMemberAvatarWireValue
 import build.raft.app.members.renderedAvatarWireValue
 import build.raft.app.resources.*
 import build.raft.app.thread.memberDetailIdentity
-import build.raft.app.withRaftFontWeight
-import build.raft.app.withRaftUserContentLocale
 import build.raft.designsystem.components.RaftMessageActionCardDefaults
 import build.raft.designsystem.components.RaftPreviewCardState
 import build.raft.designsystem.components.raftSafeAreaHorizontalPadding
@@ -211,9 +209,12 @@ internal fun ThreadTaskHandoffRow(
     reasonMarkdown: ThreadTaskHandoffReasonMarkdown? = null,
     handoffTimeline: TaskHandoffTimeline? = null,
     messageBodyTextStyle: TextStyle = RaftTheme.typography.body,
+    agentStatusResolver: RaftAgentStatusResolver = EmptyRaftAgentStatusResolver,
     memberAvatarResolver: RaftMemberAvatarResolver = EmptyRaftMemberAvatarResolver,
     memberModelLabelResolver: RaftMemberModelLabelResolver = EmptyRaftMemberModelLabelResolver,
     onOpenMember: ((MemberDetailIdentity) -> Unit)? = null,
+    onMentionAuthor: ((ThreadMentionTarget) -> Unit)? = null,
+    diagnosticsLogger: (String) -> Unit = {},
 ): Boolean {
     val notice = remember(message.metadata, message.messageType) { message.taskHandoffNotice() } ?: return false
     val resolvedTimeline =
@@ -248,6 +249,12 @@ internal fun ThreadTaskHandoffRow(
         }
     val actorFacts = rememberRaftMemberAuthorFacts(memberModelLabelResolver, notice.actor.id)
     val actorOriginServers = actorFacts?.originServers.orEmpty()
+    val actorAgentStatus =
+        if (actor.memberKind == MemberKind.Agent) {
+            rememberRaftAgentStatusIndicatorState(agentStatusResolver, notice.actor.id)
+        } else {
+            null
+        }
     val actorProfileIdentity =
         remember(notice.actor.id, actor.memberKind, actor.jointActor?.homeServerId) {
             memberDetailIdentity(
@@ -256,6 +263,12 @@ internal fun ThreadTaskHandoffRow(
                 sourceServerId = actor.jointActor?.homeServerId,
             )
         }
+    val actorMentionTarget =
+        remember(message.id, notice.actor, actor.name) {
+            notice.actor.taskHandoffMentionTarget(displayName = actor.name, sourceMessageId = message.id)
+        }
+    val mentionHandleResolver = LocalThreadMentionHandleResolver.current
+    val actorMentionHandle = actorMentionTarget?.let(mentionHandleResolver)
     val memberPreviewCardSource = LocalRaftMemberPreviewCardSource.current
     val actorPreviewCard: (@Composable ColumnScope.(RaftPreviewCardState) -> Unit)? =
         if (memberPreviewCardSource != null && actorProfileIdentity != null && !shareCaptureActive) {
@@ -270,7 +283,37 @@ internal fun ThreadTaskHandoffRow(
         } else {
             null
         }
-    val canOpenProfile = onOpenMember != null && !shareCaptureActive && actorProfileIdentity != null
+    val openActorProfile: (() -> Unit)? =
+        if (onOpenMember != null && !shareCaptureActive && actorProfileIdentity != null) {
+            { onOpenMember.invoke(actorProfileIdentity) }
+        } else {
+            null
+        }
+    val mentionActor: (() -> Unit)? =
+        if (onMentionAuthor != null && !shareCaptureActive && actorMentionTarget != null) {
+            { onMentionAuthor.invoke(actorMentionTarget) }
+        } else {
+            null
+        }
+    val avatarInteraction =
+        if (shareCaptureActive) {
+            ThreadAvatarInteraction.None
+        } else {
+            ThreadAvatarInteraction.Author(
+                onOpenProfile = openActorProfile,
+                onMention = mentionActor,
+            )
+        }
+    val senderNameInteraction =
+        if (shareCaptureActive) {
+            ThreadSenderNameInteraction.None
+        } else {
+            ThreadSenderNameInteraction.Author(
+                mentionHandle = actorMentionHandle,
+                onMention = mentionActor,
+                onOpenProfile = openActorProfile,
+            )
+        }
     // Message row chrome mirrors ThreadMessageCard: a turn's first row (never grouped under
     // adjacent messages), 35dp avatar gutter, actor display name and timestamp in the header.
     Column(
@@ -302,14 +345,9 @@ internal fun ThreadTaskHandoffRow(
                     avatarWireValue = avatarWireValue,
                     avatarPending = avatarPending,
                     cacheSubject = raftMemberAvatarCacheSubject(actor.memberKind, notice.actor.id),
-                    status = null,
+                    status = actorAgentStatus,
                     originServers = actorOriginServers,
-                    onClick = {
-                        if (canOpenProfile) {
-                            onOpenMember.invoke(actorProfileIdentity)
-                        }
-                    },
-                    profileActions = canOpenProfile,
+                    interaction = avatarInteraction,
                     previewCard = actorPreviewCard,
                 )
             }
@@ -327,17 +365,14 @@ internal fun ThreadTaskHandoffRow(
                         )
                     },
                 ) { inCluster, nameText ->
-                    Text(
-                        text = actor.name,
-                        style =
-                            RaftType.Button
-                                .withRaftFontWeight(FontWeight.Bold)
-                                .copy(color = RaftColor.TextBlack, fontSize = 15.sp, lineHeight = 20.sp)
-                                .withRaftUserContentLocale(),
-                        color = RaftColor.TextBlack,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = inCluster.then(nameText).testTag(TaskHandoffActorNameTag),
+                    ThreadMessageSenderName(
+                        messageId = message.id,
+                        displayName = actor.name,
+                        inCluster = inCluster,
+                        nameText = nameText,
+                        interaction = senderNameInteraction,
+                        diagnosticsLogger = diagnosticsLogger,
+                        testTag = TaskHandoffActorNameTag,
                     )
                 }
                 ThreadTaskHandoffCard(

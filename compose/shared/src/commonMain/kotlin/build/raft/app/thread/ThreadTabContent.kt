@@ -194,7 +194,10 @@ internal fun ThreadTabContent(
         } else when (tab) {
             RaftThreadTab.Chat ->
                 // Rows drop viewer-only previews while "Generate image" rasterizes them.
-                CompositionLocalProvider(LocalThreadShareCaptureActive provides shareCaptureMode) {
+                CompositionLocalProvider(
+                    LocalThreadShareCaptureActive provides shareCaptureMode,
+                    LocalThreadMentionHandleResolver provides mentionHandleResolver,
+                ) {
                 ThreadChatTab(
                     threadInstanceKey = threadInstanceKey,
                     routeActive = routeActive && tabActive,
@@ -231,20 +234,20 @@ internal fun ThreadTabContent(
                     onJumpToLatest = onJumpToLatest,
                     onOpenMember = onOpenMemberProfile,
                     onExternalAuthor = onExternalAuthor,
-                    onMentionAuthor = { message ->
-                        val handle = mentionHandleResolver(message)
+                    onMentionAuthor = { target ->
+                        val handle = mentionHandleResolver(target)
                         if (showComposerForSelectedTab && handle != null) {
                             insertMentionRequestNonce += 1
                             insertMentionRequest =
                                 ThreadComposerInsertMentionRequest(
                                     nonce = insertMentionRequestNonce,
                                     handle = handle,
-                                    mention = message.threadAuthorStructuredMention(handle)
+                                    mention = target.structuredMention(handle)
                                 )
                         } else if (handle == null) {
                             diagnosticsLogger(
                                 "thread_direct_mention_rejected reason=canonical_handle_unavailable " +
-                                    "messageId=${message.id} authorId=${message.authorId}"
+                                    "messageId=${target.sourceMessageId} authorId=${target.memberId}"
                             )
                         }
                     },

@@ -120,9 +120,12 @@ internal fun ThreadSystemMessageRow(
     handoffReasonMarkdown: ThreadTaskHandoffReasonMarkdown? = null,
     /** The reader's message body size: a hand-off's reason reads at body size (botiverse/slock #15631). */
     messageBodyTextStyle: TextStyle = build.raft.designsystem.theme.RaftTheme.typography.body,
+    agentStatusResolver: RaftAgentStatusResolver = EmptyRaftAgentStatusResolver,
     memberAvatarResolver: RaftMemberAvatarResolver = EmptyRaftMemberAvatarResolver,
     memberModelLabelResolver: RaftMemberModelLabelResolver = EmptyRaftMemberModelLabelResolver,
     onOpenMember: ((MemberDetailIdentity) -> Unit)? = null,
+    onMentionAuthor: ((ThreadMentionTarget) -> Unit)? = null,
+    diagnosticsLogger: (String) -> Unit = {},
     isDm: Boolean = false,
 ) {
     // The assistant DM's delegated-send receipt and WeChat connected notice are cards (web MessageItem).
@@ -135,9 +138,12 @@ internal fun ThreadSystemMessageRow(
             reasonMarkdown = handoffReasonMarkdown,
             handoffTimeline = handoffTimeline,
             messageBodyTextStyle = messageBodyTextStyle,
+            agentStatusResolver = agentStatusResolver,
             memberAvatarResolver = memberAvatarResolver,
             memberModelLabelResolver = memberModelLabelResolver,
             onOpenMember = onOpenMember,
+            onMentionAuthor = onMentionAuthor,
+            diagnosticsLogger = diagnosticsLogger,
         )
     ) return
     // Worker v1 ended system record row (web MessageItem -> WorkerEndedRecordRow).
@@ -709,7 +715,7 @@ internal fun ThreadOriginCard(
     onOpenTaskStatusMenu: (RaftThreadMessageItem, RaftPopoverAnchor) -> Unit,
     showReactionReactors: Boolean = false,
     onShowAuthorDescription: ((String, RaftPopoverAnchor) -> Unit)? = null,
-    onMentionAuthor: (RaftThreadMessageItem) -> Unit,
+    onMentionAuthor: (ThreadMentionTarget) -> Unit,
     agentStatusResolver: RaftAgentStatusResolver = EmptyRaftAgentStatusResolver,
     memberAvatarResolver: RaftMemberAvatarResolver = EmptyRaftMemberAvatarResolver,
     memberModelLabelResolver: RaftMemberModelLabelResolver = EmptyRaftMemberModelLabelResolver,
@@ -787,9 +793,12 @@ internal fun ThreadOriginCard(
                             message = displayOrigin,
                             timestampValue = origin.timestampLabel,
                             messageBodyTextStyle = messageBodyTextStyle,
+                            agentStatusResolver = agentStatusResolver,
                             memberAvatarResolver = memberAvatarResolver,
                             memberModelLabelResolver = memberModelLabelResolver,
                             onOpenMember = onOpenMember,
+                            onMentionAuthor = onMentionAuthor,
+                            diagnosticsLogger = diagnosticsLogger,
                             isDm = timelineSlice.directMessageSurface,
                         )
                     } else {

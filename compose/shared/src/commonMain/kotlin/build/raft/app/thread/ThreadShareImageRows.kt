@@ -103,6 +103,7 @@ internal fun ThreadShareImageMessageRow(
     ThreadMessageCard(
         message = message,
         messageBodyTextStyle = messageBodyTextStyle,
+        interactive = false,
         replyMetadata = replyMetadata,
         sourceTasks = sourceTasks,
         actionCard = actionCard,
