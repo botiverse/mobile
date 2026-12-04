@@ -2,8 +2,10 @@ package build.raft.app
 
 import build.raft.app.data.DataResult
 import build.raft.app.data.HomeNetworkResponse
+import build.raft.app.data.MCP_ACCOUNT_EXISTS_CODE
 import build.raft.app.data.MCP_ACCOUNT_MODEL_OFF_CODE
 import build.raft.app.data.MCP_AGENT_NOT_FOUND_CODE
+import build.raft.app.data.MCP_APP_COMPLETION_UNAVAILABLE_CODE
 import build.raft.app.data.MCP_EXCLUSION_FORBIDDEN_CODE
 import build.raft.app.data.MCP_EXCLUSION_NOT_FOUND_CODE
 import build.raft.app.data.MCP_LEGACY_WRITE_RETIRED_CODE
@@ -30,7 +32,9 @@ import build.raft.app.data.McpExclusionSetBy
 import build.raft.app.data.McpModelAgentApp
 import build.raft.app.data.McpModelAgentAppStatus
 import build.raft.app.data.McpModelAgentUses
+import build.raft.app.data.McpModelAppProfile
 import build.raft.app.data.McpModelGivenAgentBlock
+import build.raft.app.data.McpNotGiven
 import build.raft.app.data.McpPersonalAccountOptions
 import build.raft.app.data.McpSharedAccountOption
 import build.raft.app.data.McpSharedAccountOptions
@@ -38,17 +42,23 @@ import build.raft.app.data.RaftManagedMcpConnectApi
 import build.raft.app.data.RaftManagedMcpConnectApiClient
 import build.raft.app.data.ScreenError
 import build.raft.app.data.buildMcpAgentAssignmentBody
+import build.raft.app.data.isMcpAccountExists
 import build.raft.app.data.isMcpAccountModelOff
 import build.raft.app.data.isMcpExclusionStale
 import build.raft.app.data.isMcpLegacyWriteRetired
+import build.raft.app.data.isMcpSharedAccountConflict
 import build.raft.app.data.mcpAgentAccountAfterSignIn
 import build.raft.app.data.mcpAgentAccountBlock
 import build.raft.app.data.mcpAgentAccountModel
 import build.raft.app.data.mcpAgentAccountSteps
 import build.raft.app.data.mcpAgentLegacyConnectionInitialChoice
 import build.raft.app.data.mcpAppErrorCode
+import build.raft.app.data.mcpModelConnectKinds
 import build.raft.app.data.mcpModelGivenAgentBlock
+import build.raft.app.data.parseMcpGiveOutcome
+import build.raft.app.data.parseMcpModelAccountsView
 import build.raft.app.data.parseMcpModelAgentApps
+import build.raft.app.data.parseMcpModelAppProfile
 import build.raft.app.data.rowState
 import build.raft.app.data.runMcpAgentAccountSteps
 import build.raft.app.model.ServerId
@@ -534,5 +544,85 @@ class McpAgentAccountChoicesTest {
             ),
             calls,
         )
+    }
+
+    @Test
+    fun mcpModelMultiSharedAccountsAndAccountsViewParsing() {
+        val rawAgentApps =
+            """
+            [
+              {"appId":"app-default","app":{"id":"app-default","name":"Linear"},"uses":{"kind":"shared","accountId":"sh-def","isDefault":true,"label":"team@acme.com"},"status":"ready"},
+              {"appId":"app-named-label","app":{"id":"app-named-label","name":"GitHub"},"uses":{"kind":"shared","accountId":"sh-ops","isDefault":false,"label":"ops@acme.com"},"status":"needs_sign_in"},
+              {"appId":"app-named-nolabel","app":{"id":"app-named-nolabel","name":"Slack"},"uses":{"kind":"shared","accountId":"sh-2","isDefault":false,"label":null},"status":"ready"},
+              {"appId":"app-named-missing-id","app":{"id":"app-named-missing-id","name":"Jira"},"uses":{"kind":"shared","isDefault":false},"status":"ready"},
+              {"appId":"app-layered","app":{"id":"app-layered","name":"Figma"},"uses":{"kind":"none","reason":"excluded","setBy":"admin"},"status":"none","excluded":true,"setBy":"admin","creatorOff":true,"adminExcluded":true}
+            ]
+            """.trimIndent()
+        val parsed = checkNotNull(parseMcpModelAgentApps(rawAgentApps))
+        assertEquals(5, parsed.size)
+        val defaultShared = assertIs<McpModelAgentUses.Shared>(parsed[0].uses)
+        assertFalse(defaultShared.isNamedShared)
+        assertEquals("shared", parsed[0].accountParam)
+        assertEquals("team@acme.com", defaultShared.label)
+
+        val namedWithLabel = assertIs<McpModelAgentUses.Shared>(parsed[1].uses)
+        assertTrue(namedWithLabel.isNamedShared)
+        assertEquals("sh-ops", parsed[1].accountParam)
+        assertEquals("ops@acme.com", namedWithLabel.label)
+
+        val namedNoLabel = assertIs<McpModelAgentUses.Shared>(parsed[2].uses)
+        assertTrue(namedNoLabel.isNamedShared)
+        assertEquals("sh-2", parsed[2].accountParam)
+        assertNull(namedNoLabel.label)
+
+        val namedMissingId = assertIs<McpModelAgentUses.Shared>(parsed[3].uses)
+        assertFalse(namedMissingId.isNamedShared)
+        assertEquals("shared", parsed[3].accountParam)
+
+        assertTrue(parsed[4].creatorOff)
+        assertTrue(parsed[4].adminExcluded)
+        assertEquals(McpExclusionSetBy.Creator, parsed[4].effectiveSetBy)
+
+        // Accounts view + connect kinds + shared-account conflict (`slock#18291`).
+        val viewJson =
+            """
+            {
+              "appId": "app-linear",
+              "authMode": "oauth",
+              "membersCanConnect": true,
+              "can": { "connectShared": true, "connectPersonal": true, "manageExclusions": true, "addShared": true },
+              "excludedAgentIds": [],
+              "shared": { "accountId": "sh-1", "isDefault": true, "status": "ready", "label": "team@acme.com" },
+              "sharedAccounts": [{ "accountId": "sh-1", "isDefault": true, "status": "ready", "label": "team@acme.com" }],
+              "personal": [{ "accountId": "p-1", "isMine": true, "owner": { "userId": "u-1", "displayName": "Ada" }, "label": "ada@acme.com", "status": "ready", "agents": [{ "agentId": "ag-1", "canTakeBack": true, "status": "active" }], "canEdit": true }],
+              "agents": [{ "agentId": "ag-1", "excluded": false, "uses": { "kind": "personal", "accountId": "p-1", "ownerUserId": "u-1", "ownerDisplayName": "Ada" }, "status": "ready" }]
+            }
+            """.trimIndent()
+        val view = checkNotNull(parseMcpModelAccountsView(viewJson))
+        assertEquals("app-linear", view.appId)
+        assertEquals(1, view.sharedAccounts.size)
+        assertEquals(1, view.personal.size)
+        assertEquals(listOf("ag-1"), view.personal.single().agents.map { it.agentId })
+        val kindsWithMine = mcpModelConnectKinds(view)
+        assertFalse(kindsWithMine.shared)
+        assertTrue(kindsWithMine.addShared)
+        assertFalse(kindsWithMine.personal)
+        val kindsNoMine = mcpModelConnectKinds(view.copy(personal = emptyList(), shared = null, sharedAccounts = emptyList()))
+        assertTrue(kindsNoMine.shared)
+        assertFalse(kindsNoMine.addShared)
+        assertTrue(kindsNoMine.personal)
+
+        val profile = checkNotNull(parseMcpModelAppProfile("""{"profile":{"id":"app-linear","name":"Linear","logoUrl":"https://cdn/linear.png"}}""", "fallback"))
+        assertEquals(McpModelAppProfile("app-linear", "Linear", "https://cdn/linear.png"), profile)
+
+        val outcome = checkNotNull(parseMcpGiveOutcome("""{"given":["ag-1"],"notGiven":[{"agentId":"ag-2","reason":"uses_another_shared_account"}],"removed":["ag-3"]}"""))
+        assertEquals(listOf("ag-1"), outcome.given)
+        assertEquals(listOf(McpNotGiven("ag-2", "uses_another_shared_account")), outcome.notGiven)
+        assertEquals(listOf("ag-3"), outcome.removed)
+
+        assertTrue(ScreenError(code = "http_409", serverCode = MCP_ACCOUNT_EXISTS_CODE).isMcpSharedAccountConflict())
+        assertTrue(ScreenError(code = "http_409", serverCode = MCP_ACCOUNT_EXISTS_CODE).isMcpAccountExists())
+        assertFalse(ScreenError(code = "http_409", serverCode = MCP_LEGACY_WRITE_RETIRED_CODE).isMcpSharedAccountConflict())
+        assertFalse(ScreenError(code = "http_409", serverCode = MCP_APP_COMPLETION_UNAVAILABLE_CODE).isMcpSharedAccountConflict())
     }
 }

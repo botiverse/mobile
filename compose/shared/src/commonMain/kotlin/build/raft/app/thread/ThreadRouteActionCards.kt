@@ -34,6 +34,7 @@ import build.raft.app.data.isAgentMigrateAction
 import build.raft.app.data.isInviteExternalAction
 import build.raft.app.data.raftAppActionCardCapabilities
 import build.raft.app.model.ConversationKind
+import build.raft.app.model.MemberKind
 import build.raft.app.model.ServerId
 import build.raft.app.settings.ActionCardEventOpen
 import build.raft.app.settings.RaftUpgradeGate
@@ -315,6 +316,13 @@ internal fun rememberThreadRouteActionCards(
         remember(currentSession?.servers) {
             currentSession?.servers.orEmpty().associate { it.id.trim() to it.role }
         }
+    val serverSummariesById =
+        remember(currentSession?.servers) {
+            currentSession?.servers.orEmpty().associate { server ->
+                val id = server.id.trim()
+                id to ThreadActionCardServerSummary(id = id, name = server.name, role = server.role)
+            }
+        }
     val carrierChannelName =
         remember(carrierChannel, renderedThread.surfaceKind, isTaskConversation, renderedThread.title) {
             if (renderedThread.surfaceKind == RaftThreadSurfaceKind.ReplyThread || isTaskConversation) {
@@ -382,6 +390,8 @@ internal fun rememberThreadRouteActionCards(
             actionCardSpecStore,
             currentSession?.user?.id,
             currentServerPlan,
+            viewerServerRole,
+            serverSummariesById,
             evaluateMigrateAgentAccess,
             evaluateInviteExternalAccess,
             evaluateCardAccess,
@@ -440,6 +450,10 @@ internal fun rememberThreadRouteActionCards(
                 mcpConnectCardHost = mcpConnectCardHost,
                 coroutineScope = coroutineScope,
                 onShowToast = { message -> bridge.toast(message) },
+                onShowWarningToast = { message -> bridge.toast(message) },
+                viewerServerRole = viewerServerRole,
+                cardServerLookup = { serverId -> serverSummariesById[serverId.trim()] },
+                serverAgentsProvider = { latestServerMembers.filter { it.kind == MemberKind.Agent } },
                 onOpenMigrateAgentBatch = { messageId, card ->
                     channelActionDialogStates.migrateAgentBatch.value =
                         ThreadMigrateAgentBatchActionDialogState(

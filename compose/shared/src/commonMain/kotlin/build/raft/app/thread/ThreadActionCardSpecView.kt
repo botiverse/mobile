@@ -150,6 +150,14 @@ internal data class ThreadActionCardSpecHost(
     val coroutineScope: CoroutineScope? = null,
     /** Shows a transient toast (e.g. settled MCP account-request "Don't ask again" refusal). */
     val onShowToast: (String) -> Unit = {},
+    /** Shows a warning toast (e.g. MCP connect partial `notGiven` or shared-account race). */
+    val onShowWarningToast: (String) -> Unit = onShowToast,
+    /** Viewer's role on the current server (`owner`/`admin`/`member`/`guest`), for `intent.mcp_account_connect` refusals. */
+    val viewerServerRole: String? = null,
+    /** Looks up a server in the viewer's joined list by id, for cross-server `intent.mcp_account_connect` refusals. */
+    val cardServerLookup: (serverId: String) -> ThreadActionCardServerSummary? = { null },
+    /** Reads the current server's agent profiles lazily when the MCP Connect / Give dialog opens. */
+    val serverAgentsProvider: () -> List<build.raft.app.model.MemberProfile> = { emptyList() },
     /** Opens the native confirm / live-progress dialog for a running `agent:migrate_batch` card (`#wg-mobile-sync:#398`). */
     val onOpenMigrateAgentBatch: (messageId: String, card: ThreadActionCard) -> Unit = { _, _ -> },
     /**
@@ -533,6 +541,21 @@ internal fun ThreadActionCardSpecView(
             onShowToast = host.onShowToast,
             mcpAccountModelEnabled = host.mcpAccountModelEnabled,
         )
+    val accountConnect =
+        rememberMcpAccountConnectCardState(
+            messageId = messageId,
+            card = effectiveCard,
+            spec = rendered,
+            viewerServerId = viewerServerId,
+            viewerServerRole = host.viewerServerRole,
+            mcpAccountModelEnabled = host.mcpAccountModelEnabled,
+            cardServerLookup = host.cardServerLookup,
+            serverAgentsProvider = host.serverAgentsProvider,
+            connectHost = host.mcpConnectCardHost,
+            onShowToast = host.onShowToast,
+            onShowWarningToast = host.onShowWarningToast,
+            onOpenInExternalBrowser = { host.openInWeb(messageId) },
+        )
     val isBatchExecuted = effectiveCard.isAgentMigrateBatchAction() && effectiveCard.isExecuted
     val batchRunning = isBatchExecuted && effectiveCard.resultBatchState == "running"
     val batchBlockedReason = if (isBatchExecuted) host.evaluateCardAccess(effectiveCard) else null
@@ -545,6 +568,11 @@ internal fun ThreadActionCardSpecView(
     // SchemaVersion 11: frame draws invite / decline / batch-progress buttons only while the spec has none.
     val specInvites = remember(rendered) { rendered.spec.hasButton { it is ActionCardSpecAction.Open && it.intent == ActionCardSpecIntent.InviteExternal } }
     val specCloses = remember(rendered) { rendered.spec.hasButton { it is ActionCardSpecAction.Close } }
+    val specHasAccountConnect =
+        remember(rendered) {
+            rendered.spec.hasButton { it is ActionCardSpecAction.Open && it.intent == ActionCardSpecIntent.McpAccountConnect }
+        }
+    val specConnectsAccount = specHasAccountConnect && (!accountConnect.hidden || accountConnect.goneKind != null)
     val resultHasProgress = remember(rendered) { rendered.result?.hasButton { it is ActionCardSpecAction.Open && it.intent == ActionCardSpecIntent.MigrateAgentBatchProgress } == true }
     val hideZeroExternalInviteResult =
         effectiveCard.isInviteExternalAction() &&
@@ -560,7 +588,8 @@ internal fun ThreadActionCardSpecView(
             canOperate &&
             !effectiveCard.isExecuted &&
             !effectiveCard.hasEnded &&
-            (!isMcpAccountRequest || effectiveCard.needsReconfirmation || effectiveCard.isFrozen)
+            (!isMcpAccountRequest || effectiveCard.needsReconfirmation || effectiveCard.isFrozen) &&
+            !specConnectsAccount
     val stripMcpConnectLines = effectiveCard.isConnectMcpAction()
     val questionReason = remember(rendered, questionLayout) { if (questionLayout != null) rendered.spec.questionReasonContent() else null }
     val shown =
@@ -577,6 +606,8 @@ internal fun ThreadActionCardSpecView(
             hideZeroExternalInviteResult,
             pastFree != null,
             stripMcpConnectLines,
+            accountConnect.hidden,
+            accountConnect.fallsBack,
         ) {
             val body = if (inline == null) rendered.spec else rendered.spec.withoutInlineQuestions(inline)
             val layoutBody = if (questionLayout != null) body.withoutQuestionFrameRows(singleQuestion) else body
@@ -584,7 +615,13 @@ internal fun ThreadActionCardSpecView(
             val withoutBillingActions = if (stripUpgradeAndSeatsButtons) withoutAddressed.withoutUpgradeAndSeatsButtons() else withoutAddressed
             val withoutClose = if (stripCloseButtons) withoutBillingActions.withoutSpecCloseButtons() else withoutBillingActions
             val withoutInvite = if (stripInviteExternalButtons) withoutClose.withoutInviteExternalButtons() else withoutClose
-            val finalSpec = if (stripMcpConnectLines) withoutInvite.withoutMcpConnectCardLines() else withoutInvite
+            val withMcpAccountConnect =
+                when {
+                    accountConnect.hidden -> withoutInvite.withoutMcpAccountConnectButtons()
+                    accountConnect.fallsBack -> withoutInvite.withMcpAccountConnectAsOpenInWeb()
+                    else -> withoutInvite
+                }
+            val finalSpec = if (stripMcpConnectLines) withMcpAccountConnect.withoutMcpConnectCardLines() else withMcpAccountConnect
             val baseResult = if (hideZeroExternalInviteResult || pastFree != null) null else rendered.result
             val finalResult = if (baseResult != null && stripBatchProgressButtons) baseResult.withoutBatchProgressButtons() else baseResult
             rendered.copy(
@@ -693,9 +730,13 @@ internal fun ThreadActionCardSpecView(
             readOnly = !commitEnabled,
             // Someone else's question (or a close waiting for Undo / in flight): the same card, its controls disabled.
             controlsDisabled = question?.asked == false || closeWaiting || closingInFlight,
-            busyElementKey = slice.busyElement(typedPending),
-            error = error.takeUnless { effectiveDone || accountRequest?.answered == true || accountRequest?.expired == true },
-            errorTraceId = slice.error.traceIdOrNull().takeUnless { effectiveDone || accountRequest?.answered == true || accountRequest?.expired == true },
+            busyElementKey = accountConnect.busyElementKey ?: slice.busyElement(typedPending),
+            error =
+                (accountConnect.errorText ?: error)
+                    .takeUnless { effectiveDone || effectiveCard.hasEnded || accountRequest?.answered == true || accountRequest?.expired == true },
+            errorTraceId =
+                (if (accountConnect.errorText != null) accountConnect.errorTraceId else slice.error.traceIdOrNull())
+                    .takeUnless { effectiveDone || effectiveCard.hasEnded || accountRequest?.answered == true || accountRequest?.expired == true },
             endedLine = endedLine,
             statusLabelOverride = accountRequest?.statusLabelOverride ?: batchStatusLabel,
             statusToneOverride = accountRequest?.statusToneOverride ?: batchStatusTone,
@@ -708,7 +749,17 @@ internal fun ThreadActionCardSpecView(
         card = shown,
         state = frame,
         entityName = { ref, serverId -> names.actionCardSpecEntityName(ref, serverId, viewerServerId) },
-        onAction = onAction,
+        onAction = { elementId ->
+            val button = shown.button(elementId)
+            val openAction = button?.action as? ActionCardSpecAction.Open
+            if (openAction?.intent == ActionCardSpecIntent.McpAccountConnect) {
+                if (!effectiveDone && !effectiveCard.hasEnded) {
+                    accountConnect.open(elementId)
+                }
+            } else {
+                onAction(elementId)
+            }
+        },
         modifier = modifier,
         sourceServerId = effectiveCard.sourceServerId,
         displayLocale = displayLocale,
@@ -766,6 +817,7 @@ internal fun ThreadActionCardSpecView(
                         )
                     }
                 }
+                !effectiveDone && !effectiveCard.hasEnded && accountConnect.goneNote != null -> accountConnect.goneNote
                 accountRequest?.footer != null -> accountRequest.footer
                 showMcpConnectFooter -> {
                     {
@@ -796,6 +848,7 @@ internal fun ThreadActionCardSpecView(
                 else -> null
             },
     )
+    accountConnect.dialog?.invoke()
 }
 
 /**

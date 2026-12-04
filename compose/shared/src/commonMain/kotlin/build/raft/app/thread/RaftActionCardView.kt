@@ -35,6 +35,7 @@ import build.raft.app.data.ActionCardSpecCard
 import build.raft.app.data.ActionCardSpecEntityRef
 import build.raft.app.data.ActionCardSpecContent
 import build.raft.app.data.ActionCardSpecDisplayElement
+import build.raft.app.data.ActionCardSpecIntent
 import build.raft.app.data.ActionCardSpecTree
 import build.raft.app.data.CardStack
 import build.raft.app.data.CardStackRole
@@ -194,10 +195,21 @@ internal fun actionCardFrameButtonState(
             button.action is ActionCardSpecAction.NavigateUrl ||
             button.action == ActionCardSpecAction.OpenInWeb ||
             (button.action as? ActionCardSpecAction.Open)?.intent?.resultOnly == true
+    // `open mcp_account_connect` (`slock#18291`, `#wg-apps-ux:#63`): connects the viewer's own
+    // account without modifying the card. Hidden once the card executes or ends, otherwise enabled
+    // for any viewer (including readOnly / frozen / reconfirm / waiting / blocked cards).
+    val viewersOwn = (button.action as? ActionCardSpecAction.Open)?.intent == ActionCardSpecIntent.McpAccountConnect
     val isClose = button.action is ActionCardSpecAction.Close
     return when {
         inSpecOfExecutedCard -> RaftCardButtonState.Hidden
         link -> if (linkNavigable) RaftCardButtonState.Enabled else RaftCardButtonState.Disabled
+        viewersOwn ->
+            when {
+                state.status == RaftActionCardStatus.Executed || state.status.ended -> RaftCardButtonState.Hidden
+                elementId == state.busyElementKey -> RaftCardButtonState.Busy
+                state.busyElementKey != null -> RaftCardButtonState.Disabled
+                else -> RaftCardButtonState.Enabled
+            }
         state.readOnly || state.status == RaftActionCardStatus.Executed || state.status.ended -> RaftCardButtonState.Hidden
         elementId == state.busyElementKey -> RaftCardButtonState.Busy
         isClose && state.status == RaftActionCardStatus.ReconfirmRequired -> RaftCardButtonState.Disabled

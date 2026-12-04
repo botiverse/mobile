@@ -14,6 +14,7 @@ import build.raft.app.data.ActionCardCloseOutcome
 import build.raft.app.data.AgentMigrateActionCardType
 import build.raft.app.data.AgentMigrateBatchActionCardType
 import build.raft.app.data.ChannelInviteExternalActionCardType
+import build.raft.app.data.ConnectMcpActionCardType
 import build.raft.app.data.ExternalInviteAddressesOutcome
 import build.raft.app.data.PlanUpgradeActionCardType
 import build.raft.app.data.ProPricing
@@ -43,6 +44,7 @@ import build.raft.app.data.ExecuteActionFormBody
 import build.raft.app.data.FeedbackSubmitActionCardType
 import build.raft.app.data.ThreadActionCard
 import build.raft.app.data.actionCardHttpStatusOrNull
+import build.raft.app.data.resolvedMcpServerId
 import build.raft.app.data.defaultNowMillis
 import build.raft.app.data.expiredAsOf
 import build.raft.app.data.isActionCardExpiredRefusal
@@ -188,9 +190,9 @@ internal fun ActionCardSpecIntent.typedActionType(): String? =
         ActionCardSpecIntent.MigrateAgentBatchProgress -> AgentMigrateBatchActionCardType
         ActionCardSpecIntent.InviteExternal -> ChannelInviteExternalActionCardType
         ActionCardSpecIntent.UpgradeDialog -> PlanUpgradeActionCardType
-        // schemaVersion 12 (slock #18288): native personal MCP Connect dialog is not yet implemented
-        // on mobile, so return null (stripped to Open in web).
-        ActionCardSpecIntent.McpAccountConnect -> null
+        // schemaVersion 12 (slock #18291, #wg-apps-ux:#63): Connect my account opens the native
+        // personal MCP Connect / Agent Choice dialog on addressed `integration:connect_mcp` cards.
+        ActionCardSpecIntent.McpAccountConnect -> ConnectMcpActionCardType
     }
 
 /** The store's refusal for a card that ended ([threadActionCardCommitBlockedByEnd]); nothing ran. */
@@ -206,10 +208,10 @@ internal const val ActionCardEndedErrorCode = "action_card_ended"
 internal fun threadActionCardCommitBlockedByEnd(card: ThreadActionCard, nowMillis: Long): Boolean =
     !card.isExecuted && card.expiredAsOf(nowMillis).hasEnded
 
-/** A Button that changes the card (as opposed to a link). A result intent only views what the result names. */
+/** A Button that changes the card (as opposed to a link or viewer's own account connect). A result intent only views what the result names. */
 internal val ActionCardSpecAction.changesCard: Boolean
     get() = this is ActionCardSpecAction.Execute || this is ActionCardSpecAction.OpenForm ||
-        (this is ActionCardSpecAction.Open && !intent.resultOnly)
+        (this is ActionCardSpecAction.Open && !intent.resultOnly && intent != ActionCardSpecIntent.McpAccountConnect)
 
 /** The Button [elementId] of the rendered card: in its body, else in its result. */
 internal fun ActionCardSpecCard.button(elementId: String): ActionCardSpecButton? =
@@ -259,6 +261,13 @@ internal sealed interface ThreadActionCardSpecPress {
      * progress dialog from `action.batchId`.
      */
     data object OpenMigrateAgentBatch : ThreadActionCardSpecPress
+
+    /**
+     * `open mcp_account_connect` (schemaVersion 12, `slock#18291`): opens the native personal MCP
+     * Connect or Agent Choice dialog from `action.mcpServerId` / `action.agentId`. Does not change
+     * the card; works on prepared, frozen, and reconfirm-required cards for any viewer.
+     */
+    data object OpenMcpAccountConnect : ThreadActionCardSpecPress
 }
 
 private val FEEDBACK_TICKET_UUID = Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
@@ -297,6 +306,17 @@ internal fun threadActionCardSpecPress(
             }
         } else {
             ThreadActionCardSpecPress.OpenInWeb
+        }
+    }
+    // `open mcp_account_connect` (schemaVersion 12, slock #18291): connects the viewer's own
+    // account without modifying the card, so it works on prepared, frozen, and reconfirm-required
+    // cards for any viewer (hidden/ignored once executed or ended; OpenInWeb without app/agent).
+    if (buttonAction is ActionCardSpecAction.Open && buttonAction.intent == ActionCardSpecIntent.McpAccountConnect) {
+        return when {
+            card.isExecuted || card.hasEnded -> ThreadActionCardSpecPress.Ignore
+            !card.isConnectMcpAction() || card.resolvedMcpServerId == null || card.agentId.isNullOrBlank() ->
+                ThreadActionCardSpecPress.OpenInWeb
+            else -> ThreadActionCardSpecPress.OpenMcpAccountConnect
         }
     }
     return when (val action = buttonAction) {
