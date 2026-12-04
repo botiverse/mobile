@@ -666,20 +666,27 @@ smoke.
    request storms / cooldown & coalescing behavior, `SlockPerf` / jank /
    redraw-storm warnings, new `ERROR` or high-rate `WARN` lines, unexpected
    4xx/5xx responses, main-thread stalls, and crash traces before signing off.
-10. **Pre-release large-server performance gate (from 1.35.0, artin 2026-12-03, `#proj-mobile:277bff5a`)**:
-    before rolling out an RC externally, run `thread_open` and `channel_switch`
-    captures on a large-server dataset — canonical read-only staging fixture
-    `mobile-bench-large-v1` (≥ 3,000 tasks across ≥ 20 channels plus a dense
-    reply thread with long Markdown, `@mention`s, and task references; until
-    `mobile-bench-large-v1` is seeded, an equivalent-scale staging server
-    account may be used as a transitional baseline and must be noted in the
-    release issue). Parse captures via `scripts/mobile_perf` (`parse-android` /
-    `parse-ios`) and evaluate with `python3 -m scripts.mobile_perf rc-gate <runs.jsonl> [--baseline <prev_runs.jsonl>]`:
-    - `segments.nav_transition_push_longest_frame_max_ms`: **high-refresh (`≥ 90Hz`)** `> 50 ms` = **FAIL** (blocks RC rollout), `> 33 ms` = **WARN**; **60Hz** `> 66 ms` = **FAIL**, `> 50 ms` = **WARN**.
-    - `segments.nav_transition_push_jank_ratio`: `> 0.25` = **FAIL**, `> 0.15` = **WARN**.
-    - `segments.slow_frames_gt_8_3ms_ratio` (`≥ 90Hz`) / `segments.slow_frames_gt_16_7ms_ratio` (`60Hz`): record in the §6.3 trend table and investigate any `> +5pp` regression against the previous release baseline.
-    - Pair with item 9 log analysis to verify zero full-server task-projection rebuild storms and zero repeated uncached translation-settings fetches during thread open.
-    - Paste the `rc-gate` Markdown table into the release issue alongside §6.2 smoke receipts.
+10. **Pre-release large-server & full-app performance gate (from 1.35.0, `#proj-mobile:277bff5a`, upgraded in `#proj-mobile:#548`)**:
+    before rolling out an RC externally, run large-server captures on the canonical
+    read-only staging fixture `mobile-bench-large-v1` (24 channels, 3,180 tasks,
+    180-reply long thread with Markdown/code/mentions/task refs) on a `≥ 60Hz`
+    hardware device or macOS 60Hz iOS Simulator (captures below `55Hz`, e.g.
+    15Hz cloud SwiftShader emulators, return `INCONCLUSIVE` and cannot sign off
+    absolute 60/120Hz frame ceilings). Parse captures via `scripts/mobile_perf`
+    (`parse-android` / `parse-ios`) and evaluate with scenario-aware `rc-gate`:
+    - Core push gate: `python3 -m scripts.mobile_perf rc-gate <runs.jsonl> --suite core --require-large-fixture [--baseline <prev_runs.jsonl>]`
+    - Expanded large-server suite (7 flows: `thread_open`, `channel_switch`, `tasks_tab_open_and_filter`, `server_drawer_swipe`, `activity_scroll_and_swipe`, `global_search_typeahead`, `members_directory_and_detail_push`): `--suite large-server --require-large-fixture`
+    - Design System scroll/recomposition suite (`ds_list_scroll`, `#proj-mobile:#547`): `--suite ds` (`WARN` during initial 2-week soak; `--strict-ds-recomp` escalates `ds_node_updates_count > 0` or redundant recompositions to `FAIL`)
+    - **Hardware display thresholds (`≥ 55Hz`)**:
+      - `nav_push` (`thread_open`, `channel_switch`, `members_directory_and_detail_push`): `nav_transition_push_longest_frame_max_ms` **≥90Hz** `> 50 ms` = **FAIL**, `> 33 ms` = **WARN**; **60Hz** `> 66 ms` = **FAIL**, `> 50 ms` = **WARN**; `nav_transition_push_jank_ratio` `> 0.25` = **FAIL**, `> 0.15` = **WARN**.
+      - `scroll_gesture` (`tasks_tab_open_and_filter`, `server_drawer_swipe`, `activity_scroll_and_swipe`, `thread_scroll_ime`, `thread_reply_ime_toggle`, `ds_list_scroll`): `frame_p95_ms` **≥90Hz** `> 16.7 ms` = **FAIL** (`> 12 ms` **WARN**), **60Hz** `> 25 ms` = **FAIL** (`> 16.7 ms` **WARN**); `slow_frame_ratio` `> 0.10` = **FAIL** (`> 0.05` **WARN**); Apple HIG `hitch_ms_per_s` `> 10 ms/s` = **FAIL** (`> 5 ms/s` **WARN**).
+      - `cold_start`: `ttfd_ms` `> 2000 ms` = **FAIL**, `> 1500 ms` = **WARN**.
+      - Fixed-budget slow-frame trend: `segments.slow_frames_gt_8_3ms_ratio` (`≥ 90Hz`) / `segments.slow_frames_gt_16_7ms_ratio` (`60Hz`): record in §6.3 and investigate any `> +5pp` regression vs previous release.
+    - **Hz-independent hard invariants (enforced on ALL displays including `< 55Hz` emulators)**:
+      - Android Vitals frozen frames (`segments.frozen_frames_gt_700ms_count`): must be **0** (`> 0` = **FAIL**).
+      - Store threading integrity (`store_write_off_dispatcher_count`, `blocking_call_on_store_dispatcher_count`): must be **0** (`> 0` = **FAIL**).
+      - HTTP fan-out & exact duplicates (`http_request_count`, `http_exact_duplicate_request_count`): exact duplicate storms (`> 2` by default) or scenario fan-out ceiling breaches = **FAIL**.
+    - Pair with item 9 log analysis — or run `python3 -m scripts.mobile_perf triage-bundle <raft-diagnostics.zip> --refresh-hz 120` directly on smoke/user diagnostic zips — and paste the `rc-gate` Markdown table into the release issue alongside §6.2 smoke receipts.
 
 Alpha (`Android Alpha Validation`, `build.raft.app.alpha`) and internal
 TestFlight builds from `main` are for pre-cut smoke and owner trials; they do
@@ -704,6 +711,8 @@ candidate with the previous release and record a table in the release issue:
 | iOS K/N release link time | step `Build shared framework (Release, iosArm64)` | | | |
 | Thread-open push worst frame (`≥90Hz` / `60Hz`) | `mobile_perf rc-gate` (`nav_transition_push_longest_frame_max_ms`) | | | |
 | Fixed-budget slow frames (`>8.3ms` / `>16.7ms`) | `mobile_perf rc-gate` (`slow_frames_gt_8_3ms_ratio` / `16_7ms_ratio`) | | | |
+| Frozen frames (`>700ms`) & Apple HIG hitch (`ms/s`) | `mobile_perf rc-gate` (`frozen_frames_gt_700ms_count` / `hitch_ms_per_s`) | | | |
+| Store threading errs & HTTP exact duplicates | `mobile_perf rc-gate` (`store_write_off_dispatcher_count` / `http_exact_duplicate_request_count`) | | | |
 | iOS K/N heap | step `Raise Gradle/Kotlin heap…` (setting) and any GC/OOM warning | | | |
 
 - The IPA must stay under **100 MiB** unless the upload runs on Hands direct
