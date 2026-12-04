@@ -1002,6 +1002,14 @@ def _extract_markers_from_text_lines(lines: Sequence[str]) -> dict[str, Any]:
     ds_recomp_components = ds_recomp_acc.to_extra()
     if ds_recomp_components:
         log_extra["ds_recomp_by_component"] = ds_recomp_components
+    ds_node_components = ds_recomp_acc.to_node_components()
+    if ds_node_components:
+        log_extra["ds_node_by_component"] = ds_node_components
+    ds_node_routes = ds_recomp_acc.to_node_routes()
+    if ds_node_routes:
+        log_extra["ds_nodes_by_route"] = ds_node_routes
+    if ds_recomp_acc.node_counter_mode is not None:
+        log_extra["ds_node_counter_mode"] = ds_recomp_acc.node_counter_mode
 
     return {
         "duration_ms": duration_ms,

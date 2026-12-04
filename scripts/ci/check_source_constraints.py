@@ -2046,32 +2046,40 @@ def run(root: Path) -> None:
         {name: text for name, text in prod_kotlin.items() if name.startswith(PULL_REFRESH_SCAN_PREFIX)}
     )
     check_client_default_on_feature_flags_guard(read(SHARED_SERVER_FEATURE_FLAGS_FILE))
-    check_compose_perf_guardrails(
-        {
-            name: text
-            for name, text in prod_kotlin.items()
-            if name.startswith(COMPOSE_PERF_SHARED_PREFIX)
-        }
-    )
+    compose_perf_sources = {
+        name: text
+        for name, text in prod_kotlin.items()
+        if any(name.startswith(prefix) for prefix in COMPOSE_PERF_SCAN_PREFIXES)
+    }
+    for required_prefix in (
+        "compose/designsystem/src/commonMain/kotlin/",
+        "compose/shared/src/commonMain/kotlin/",
+    ):
+        if not any(name.startswith(required_prefix) for name in compose_perf_sources):
+            raise Violation(
+                f"check_compose_perf_guardrails: scan never reached {required_prefix} (fail-closed)"
+            )
+    check_compose_perf_guardrails(compose_perf_sources)
 
 
-COMPOSE_PERF_SHARED_PREFIX = "compose/shared/src/commonMain/kotlin/"
+COMPOSE_PERF_SCAN_PREFIXES: tuple[str, ...] = (
+    "compose/designsystem/src/commonMain/kotlin/",
+    "compose/shared/src/commonMain/kotlin/",
+    "compose/ui-cmp/src/commonMain/kotlin/",
+)
 
-# Ceiling ratchet (#proj-mobile:#548): legacy Modifier.composed sites in compose/shared/src/commonMain.
-# Counts may decrease to 0 as sites migrate to Modifier.Node; adding any new site fails CI unless
-# explicitly marked `// composed-ok: <reason>`.
-COMPOSE_PERF_LEGACY_COMPOSED_CEILINGS: dict[str, int] = {
-    "compose/shared/src/commonMain/kotlin/build/raft/app/RaftViewCapture.kt": 1,
-    "compose/shared/src/commonMain/kotlin/build/raft/app/compat/ui/RaftUiCompat.kt": 1,
-    "compose/shared/src/commonMain/kotlin/build/raft/app/tasks/TaskConversationHead.kt": 1,
-    "compose/shared/src/commonMain/kotlin/build/raft/app/thread/ThreadMessageInlineControls.kt": 1,
-    "compose/shared/src/commonMain/kotlin/build/raft/app/thread/ThreadOriginalPullDown.kt": 1,
-}
+# Zero-tolerance guardrail (#proj-mobile:#548): all legacy Modifier.composed sites in
+# compose/designsystem (#6416/#6419) and compose/shared (#6427) have been migrated to
+# Modifier.Node / @Composable modifiers. Any new Modifier.composed call fails CI unless
+# explicitly justified with `// composed-ok: <reason>`.
+COMPOSE_PERF_LEGACY_COMPOSED_CEILINGS: dict[str, int] = {}
 
 # Ceiling ratchet (#proj-mobile:#548): legacy unkeyed LazyColumn/LazyRow items(...) sites in
-# compose/shared/src/commonMain. Counts may decrease to 0; adding any new unkeyed items(...)
-# call fails CI unless explicitly marked `// unkeyed-items: <reason>`.
+# compose/{designsystem,shared,ui-cmp}/src/commonMain. Counts may decrease to 0; adding any new
+# unkeyed items(...) call fails CI unless explicitly marked `// unkeyed-items: <reason>`.
 COMPOSE_PERF_LEGACY_UNKEYED_ITEMS_CEILINGS: dict[str, int] = {
+    "compose/designsystem/src/commonMain/kotlin/build/raft/designsystem/components/RaftCombobox.kt": 2,
+    "compose/designsystem/src/commonMain/kotlin/build/raft/designsystem/components/RaftWorkspaceStrip.kt": 1,
     "compose/shared/src/commonMain/kotlin/build/raft/app/tasks/SharedTasksPage.kt": 2,
 }
 
@@ -3098,8 +3106,13 @@ com.apple.SignInWithApple = {
         unkeyed_items_ceilings={"compose/shared/src/commonMain/kotlin/build/raft/app/LegacyFile.kt": 2},
     )
     for bad_perf_sources in (
-        # New Modifier.composed outside ceiling
+        # New Modifier.composed outside ceiling (shared and designsystem)
         {"compose/shared/src/commonMain/kotlin/build/raft/app/Bad.kt": "fun Modifier.bad() = composed { this }\n"},
+        {
+            "compose/designsystem/src/commonMain/kotlin/build/raft/designsystem/BadDs.kt": (
+                "fun Modifier.badDs() = composed { this }\n"
+            )
+        },
         # New unkeyed Lazy items()
         {"compose/shared/src/commonMain/kotlin/build/raft/app/Bad.kt": "fun list(xs: List<String>) { items(xs) { Text(it) } }\n"},
         # New unkeyed itemsIndexed()

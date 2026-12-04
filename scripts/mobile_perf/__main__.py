@@ -13,7 +13,6 @@ from .android_perfetto import build_perfetto_config, parse_android_capture
 from .diagnostics_bundle import format_triage_markdown, triage_diagnostic_bundle
 from .ios_xctrace import parse_xctrace_exports
 from .rc_gate import (
-    DEFAULT_DS_NODE_UPDATES_LIMIT,
     DEFAULT_DS_REDUNDANT_RECOMP_FAIL,
     RC_GATE_DEFAULT_SCENARIOS,
     SLOW_FRAME_RATIO_REGRESSION_WARN_DELTA,
@@ -313,8 +312,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_rc.add_argument(
         "--max-ds-node-updates",
         type=int,
-        default=DEFAULT_DS_NODE_UPDATES_LIMIT,
-        help="Budget ceiling for segments.ds_node_updates_count on unchanged recomposition (default: 0)",
+        default=None,
+        help="Optional ceiling for segments.ds_node_updates_count (default: 0 for ds_list_scroll; unset for general interactive scenarios)",
     )
     p_rc.add_argument(
         "--max-ds-node-creates",

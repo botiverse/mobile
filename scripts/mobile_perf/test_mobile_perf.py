@@ -4242,6 +4242,118 @@ class TestMobilePerfV2Architecture(unittest.TestCase):
         )
         self.assertEqual(clean_rep["status"], "PASS")
 
+    def test_cumulative_ds_nodes_and_ds_node_diffing_and_rc_gate_scoping(self) -> None:
+        """Aligns mobile_perf with #6432 RaftModifierCounters cumulative ds_nodes/ds_node logs."""
+        # 1. Multi-snapshot cumulative Android logcat (entering ds_list_scroll from home, then leaving).
+        logcat = (
+            "12-04 07:30:00.100 D SlockPerf: ds_nodes route=home ds_node_updates_count=5 ds_node_creates_count=120\n"
+            "12-04 07:30:00.101 D SlockPerf: ds_node component=raftClickable creates=80 updates=3\n"
+            "12-04 07:30:00.102 D SlockPerf: ds_node component=raftCopyable creates=40 updates=2\n"
+            "12-04 07:30:05.500 D SlockPerf: ds_nodes route=ds_list_scroll ds_node_updates_count=5 ds_node_creates_count=1120\n"
+            "12-04 07:30:05.501 D SlockPerf: ds_node component=raftClickable creates=680 updates=3\n"
+            "12-04 07:30:05.502 D SlockPerf: ds_node component=raftCopyable creates=240 updates=2\n"
+            "12-04 07:30:05.503 D SlockPerf: ds_node component=raftScrollbar creates=200 updates=0\n"
+        )
+        perfetto_csv = "dur_ms,expected_dur_ms,is_jank\n5.0,8.33,0\n6.0,8.33,0\n7.0,8.33,0\n"
+        run, diag = android_perfetto.parse_android_capture(
+            run_id="and-ds-nodes-1",
+            commit_sha="0123456789abcdef0123456789abcdef01234567",
+            app_version="1.35.0",
+            app_build="13500003",
+            build_type="release-profileable",
+            scenario="ds_list_scroll",
+            device_id="dev-1",
+            device_model="Pixel 8",
+            os_version="android-15",
+            refresh_hz=120.0,
+            perfetto_frame_timeline=perfetto_csv,
+            logcat_text=logcat,
+            taken_at="2026-12-04T07:30:10Z",
+        )
+        self.assertEqual(validate_run_row(run), [])
+        self.assertEqual(validate_diagnose_row(diag), [])
+        self.assertEqual(run["segments"]["ds_node_updates_count"], 0)
+        self.assertEqual(run["segments"]["ds_node_creates_count"], 1000)
+        self.assertEqual(diag["extra"]["ds_node_counter_mode"], "delta")
+        self.assertEqual(
+            diag["extra"]["ds_nodes_by_route"],
+            [{"route": "ds_list_scroll", "updates": 0, "creates": 1000}],
+        )
+        by_comp = {c["component"]: c for c in diag["extra"]["ds_node_by_component"]}
+        self.assertEqual(by_comp["raftClickable"], {"component": "raftClickable", "creates": 600, "updates": 0})
+        self.assertEqual(by_comp["raftCopyable"], {"component": "raftCopyable", "creates": 200, "updates": 0})
+        self.assertEqual(by_comp["raftScrollbar"], {"component": "raftScrollbar", "creates": 200, "updates": 0})
+
+        # 2. Counter reset across process restart in a multi-session diagnostic bundle must never go negative.
+        multi_session_lines = [
+            "12-04 07:30:00.000 D SlockPerf: ds_nodes route=home ds_node_updates_count=2 ds_node_creates_count=100",
+            "12-04 07:30:00.001 D SlockPerf: ds_node component=raftClickable creates=100 updates=2",
+            "12-04 07:30:04.000 D SlockPerf: ds_nodes route=thread ds_node_updates_count=6 ds_node_creates_count=260",
+            "12-04 07:30:04.001 D SlockPerf: ds_node component=raftClickable creates=200 updates=5",
+            "12-04 07:30:04.002 D SlockPerf: ds_node component=raftCopyable creates=60 updates=1",
+            # App restarted -> cumulative counters reset to smaller values
+            "12-04 07:35:00.000 D SlockPerf: ds_nodes route=home ds_node_updates_count=1 ds_node_creates_count=50",
+            "12-04 07:35:00.001 D SlockPerf: ds_node component=raftClickable creates=50 updates=1",
+        ]
+        rep = triage_diagnostic_lines(multi_session_lines, refresh_hz=120.0)
+        # Normal interactive session with DS node updates must NOT produce a false WARN.
+        self.assertEqual(rep["status"], "PASS")
+        ds = rep["ds_recomposition"]
+        self.assertEqual(ds["node_counter_mode"], "delta")
+        # Step 1 (thread): updates 6-2=4, creates 260-100=160; Step 2 (reset -> home): updates 1, creates 50.
+        self.assertEqual(ds["ds_node_updates_count"], 5)
+        self.assertEqual(ds["ds_node_creates_count"], 210)
+        self.assertEqual(ds["nodes_by_route"][0], {"route": "thread", "updates": 4, "creates": 160})
+        self.assertEqual(
+            ds["nodes_by_route"][1],
+            {"route": "home", "updates": 1, "creates": 50, "counter_reset": True},
+        )
+        self.assertEqual(ds["node_by_component"][0], {"component": "raftClickable", "creates": 150, "updates": 4})
+        md = format_triage_markdown(rep)
+        self.assertIn("#### Design System Recomposition & Modifier.Node (delta)", md)
+        self.assertIn("| `raftClickable` | 150 | 4 |", md)
+        self.assertIn("| `home` (reset) | 1 | 50 |", md)
+
+        # 3. Single ds_nodes snapshot reports mode="single_snapshot" and cumulative route flag.
+        single_rep = triage_diagnostic_lines(
+            [
+                "12-04 07:40:00.000 D SlockPerf: ds_nodes route=home ds_node_updates_count=0 ds_node_creates_count=85",
+                "12-04 07:40:00.001 D SlockPerf: ds_node component=raftThemeDecor creates=85 updates=0",
+            ],
+            refresh_hz=120.0,
+        )
+        self.assertEqual(single_rep["ds_recomposition"]["node_counter_mode"], "single_snapshot")
+        self.assertEqual(single_rep["ds_recomposition"]["ds_node_creates_count"], 85)
+        self.assertTrue(single_rep["ds_recomposition"]["nodes_by_route"][0]["cumulative"])
+
+        # 4. rc-gate: interactive scenario (thread_open) with legitimate ds_node_updates_count > 0 stays PASS
+        #    unless max_ds_node_updates is explicitly provided, while ds_list_scroll defaults to budget 0.
+        thread_row = _make_ab_row(
+            scenario="thread_open",
+            refresh_hz=120.0,
+            samples=60,
+            segments={
+                "nav_transition_push_longest_frame_max_ms": 14.0,
+                "nav_transition_push_jank_ratio": 0.0,
+                "slow_frames_gt_8_3ms_ratio": 0.01,
+                "ds_node_updates_count": 4,
+                "ds_node_creates_count": 160,
+            },
+        )
+        rep_thread = evaluate_rc_gate([thread_row], scenarios=("thread_open",))
+        self.assertEqual(rep_thread["status"], "PASS")
+        self.assertIsNone(rep_thread["groups"][0]["thresholds"]["max_ds_node_updates"])
+        self.assertEqual(rep_thread["groups"][0]["metrics"]["ds_node_updates_count_max"], 4)
+
+        rep_thread_explicit = evaluate_rc_gate(
+            [thread_row],
+            scenarios=("thread_open",),
+            max_ds_node_updates=0,
+            strict_ds_recomp=True,
+        )
+        self.assertEqual(rep_thread_explicit["status"], "FAIL")
+        self.assertEqual(rep_thread_explicit["groups"][0]["checks"]["ds_recomposition"], "FAIL")
+
 
 if __name__ == "__main__":
     unittest.main()

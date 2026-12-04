@@ -319,6 +319,9 @@ def triage_diagnostic_lines(
     store_violations = store_acc.to_extra(limit=top_n)
     ds_segments = ds_recomp_acc.to_segments()
     ds_components = ds_recomp_acc.to_extra(limit=top_n)
+    ds_node_components = ds_recomp_acc.to_node_components(limit=top_n)
+    ds_node_routes = ds_recomp_acc.to_node_routes(limit=max(top_n, 20))
+    ds_node_mode = ds_recomp_acc.node_counter_mode
 
     findings: list[str] = []
     status = "PASS"
@@ -376,9 +379,6 @@ def triage_diagnostic_lines(
     if ime_timeouts > 0:
         _bump("FAIL", f"IME animation timeouts: {ime_timeouts}")
 
-    ds_node_upd = ds_segments.get("ds_node_updates_count")
-    if ds_node_upd is not None and ds_node_upd > 0:
-        _bump("WARN", f"DS Modifier.Node updates on unchanged recomposition: {ds_node_upd} (target: 0)")
     ds_red = ds_segments.get("ds_recomp_redundant_count")
     if ds_red is not None and ds_red > 0:
         _bump("WARN", f"DS redundant recompositions: {ds_red}")
@@ -415,6 +415,9 @@ def triage_diagnostic_lines(
         },
         "ds_recomposition": {
             **ds_segments,
+            "node_counter_mode": ds_node_mode,
+            "node_by_component": ds_node_components,
+            "nodes_by_route": ds_node_routes,
             "by_component": ds_components,
         },
         "open_traces": open_traces[:top_n],
@@ -526,12 +529,36 @@ def format_triage_markdown(report: Mapping[str, Any]) -> str:
 
     ds = report.get("ds_recomposition") or {}
     if any(k in ds for k in ("ds_node_updates_count", "ds_node_creates_count", "ds_recomp_total_count")):
+        mode = ds.get("node_counter_mode")
+        mode_suffix = f" ({mode})" if mode else ""
         lines.extend(
             [
                 "",
-                "#### Design System Recomposition & Modifier.Node",
+                f"#### Design System Recomposition & Modifier.Node{mode_suffix}",
                 f"- `ds_node_updates_count`: {ds.get('ds_node_updates_count', '—')}, `ds_node_creates_count`: {ds.get('ds_node_creates_count', '—')}, `ds_recomp_total_count`: {ds.get('ds_recomp_total_count', '—')}, `ds_recomp_redundant_count`: {ds.get('ds_recomp_redundant_count', '—')}",
             ]
         )
+        node_comps = ds.get("node_by_component") or []
+        if node_comps:
+            lines.extend(
+                [
+                    "| Modifier | Creates | Updates |",
+                    "| --- | ---: | ---: |",
+                ]
+            )
+            for row in node_comps:
+                lines.append(f"| `{row['component']}` | {row['creates']} | {row['updates']} |")
+        node_routes = ds.get("nodes_by_route") or []
+        if node_routes:
+            lines.extend(
+                [
+                    "",
+                    "| Route | Node Updates | Node Creates |",
+                    "| --- | ---: | ---: |",
+                ]
+            )
+            for row in node_routes:
+                suffix = " (cumulative)" if row.get("cumulative") else (" (reset)" if row.get("counter_reset") else "")
+                lines.append(f"| `{row['route']}`{suffix} | {row['updates']} | {row['creates']} |")
 
     return "\n".join(lines)
