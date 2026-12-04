@@ -1,0 +1,341 @@
+{
+  "contract": "message-window-replacement.v1",
+  "schemaVersion": 1,
+  "description": "Shared whole-window replacement contract vectors for Unified Message Sync Engine (mobile + desktop #proj-desktop:#72, desktop.boot-first-paint.v1): (a) appended, (b) changed, and (c) empty+headAtVerify.",
+  "cases": [
+    {
+      "id": "appended-tail-preserves-cached-prefix",
+      "kind": "appended",
+      "description": "(a) Cached top window + fresh server window that appends newer messages at the tail while keeping the existing prefix verbatim.",
+      "scope": {
+        "serverId": "server-a",
+        "scopeKind": "channel",
+        "scopeId": "channel-a"
+      },
+      "cached": {
+        "messages": [
+          {
+            "id": "msg-1",
+            "seq": 1,
+            "content": "hello",
+            "createdAt": "2026-12-04T10:00:00.000Z",
+            "bodyRevision": "1"
+          },
+          {
+            "id": "msg-2",
+            "seq": 2,
+            "content": "world",
+            "createdAt": "2026-12-04T10:01:00.000Z",
+            "bodyRevision": "1"
+          }
+        ],
+        "cursor": {
+          "latestSeq": 2,
+          "oldestLoadedSeq": 1,
+          "newestLoadedSeq": 2,
+          "hasLoadedOldest": true,
+          "hasLoadedNewest": true
+        }
+      },
+      "fresh": {
+        "messages": [
+          {
+            "id": "msg-1",
+            "seq": 1,
+            "content": "hello",
+            "createdAt": "2026-12-04T10:00:00.000Z",
+            "bodyRevision": "1"
+          },
+          {
+            "id": "msg-2",
+            "seq": 2,
+            "content": "world",
+            "createdAt": "2026-12-04T10:01:00.000Z",
+            "bodyRevision": "1"
+          },
+          {
+            "id": "msg-3",
+            "seq": 3,
+            "content": "newer reply 1",
+            "createdAt": "2026-12-04T10:02:00.000Z",
+            "bodyRevision": "1"
+          },
+          {
+            "id": "msg-4",
+            "seq": 4,
+            "content": "newer reply 2",
+            "createdAt": "2026-12-04T10:03:00.000Z",
+            "bodyRevision": "1"
+          }
+        ],
+        "messageWindow": {
+          "direction": "latest",
+          "coveredAfterSeq": 0,
+          "coveredThroughSeq": 4,
+          "completeThroughLatest": true,
+          "historyLimited": false
+        }
+      },
+      "expected": {
+        "diff": "appended",
+        "resultingMessages": [
+          {
+            "id": "msg-1",
+            "seq": 1,
+            "content": "hello",
+            "bodyRevision": "1",
+            "editedAt": null,
+            "deletedAt": null
+          },
+          {
+            "id": "msg-2",
+            "seq": 2,
+            "content": "world",
+            "bodyRevision": "1",
+            "editedAt": null,
+            "deletedAt": null
+          },
+          {
+            "id": "msg-3",
+            "seq": 3,
+            "content": "newer reply 1",
+            "bodyRevision": "1",
+            "editedAt": null,
+            "deletedAt": null
+          },
+          {
+            "id": "msg-4",
+            "seq": 4,
+            "content": "newer reply 2",
+            "bodyRevision": "1",
+            "editedAt": null,
+            "deletedAt": null
+          }
+        ],
+        "appendedMessageIds": ["msg-3", "msg-4"],
+        "evictedMessageIds": [],
+        "segment": {
+          "lowSeq": 1,
+          "highSeq": 4,
+          "reachesOldest": true,
+          "headAtVerify": true,
+          "isEmptyBaseline": false
+        },
+        "cursor": {
+          "latestSeq": 4,
+          "oldestLoadedSeq": 1,
+          "newestLoadedSeq": 4,
+          "hasLoadedOldest": true,
+          "hasLoadedNewest": true
+        },
+        "coverageSummary": {
+          "reachesOldest": true,
+          "headAtVerify": true,
+          "hasOlderGap": false,
+          "hasNewerGap": false,
+          "hasLocalCoverage": true
+        }
+      }
+    },
+    {
+      "id": "changed-in-window-edit-retraction-and-eviction",
+      "kind": "changed",
+      "description": "(b) Cached top window + fresh server window with an in-window edit, a retracted tombstone, and a removed row; whole-window replacement replaces stale rows cleanly without leaving ghosts.",
+      "scope": {
+        "serverId": "server-a",
+        "scopeKind": "channel",
+        "scopeId": "channel-a"
+      },
+      "cached": {
+        "messages": [
+          {
+            "id": "msg-1",
+            "seq": 1,
+            "content": "hello",
+            "createdAt": "2026-12-04T10:00:00.000Z",
+            "bodyRevision": "1"
+          },
+          {
+            "id": "msg-2",
+            "seq": 2,
+            "content": "draft body",
+            "createdAt": "2026-12-04T10:01:00.000Z",
+            "bodyRevision": "1"
+          },
+          {
+            "id": "msg-3",
+            "seq": 3,
+            "content": "stale removed row",
+            "createdAt": "2026-12-04T10:02:00.000Z",
+            "bodyRevision": "1"
+          }
+        ],
+        "cursor": {
+          "latestSeq": 3,
+          "oldestLoadedSeq": 1,
+          "newestLoadedSeq": 3,
+          "hasLoadedOldest": true,
+          "hasLoadedNewest": true
+        }
+      },
+      "fresh": {
+        "messages": [
+          {
+            "id": "msg-1",
+            "seq": 1,
+            "content": "hello",
+            "createdAt": "2026-12-04T10:00:00.000Z",
+            "bodyRevision": "1"
+          },
+          {
+            "id": "msg-2",
+            "seq": 2,
+            "content": "edited body",
+            "createdAt": "2026-12-04T10:01:00.000Z",
+            "bodyRevision": "2",
+            "editedAt": "2026-12-04T10:05:00.000Z"
+          },
+          {
+            "id": "msg-4",
+            "seq": 4,
+            "content": "This message was retracted.",
+            "createdAt": "2026-12-04T10:03:00.000Z",
+            "bodyRevision": "2",
+            "deletedAt": "2026-12-04T10:06:00.000Z"
+          }
+        ],
+        "messageWindow": {
+          "direction": "latest",
+          "coveredAfterSeq": 0,
+          "coveredThroughSeq": 4,
+          "completeThroughLatest": true,
+          "historyLimited": false
+        }
+      },
+      "expected": {
+        "diff": "changed",
+        "resultingMessages": [
+          {
+            "id": "msg-1",
+            "seq": 1,
+            "content": "hello",
+            "bodyRevision": "1",
+            "editedAt": null,
+            "deletedAt": null
+          },
+          {
+            "id": "msg-2",
+            "seq": 2,
+            "content": "edited body",
+            "bodyRevision": "2",
+            "editedAt": "2026-12-04T10:05:00.000Z",
+            "deletedAt": null
+          },
+          {
+            "id": "msg-4",
+            "seq": 4,
+            "content": "This message was retracted.",
+            "bodyRevision": "2",
+            "editedAt": null,
+            "deletedAt": "2026-12-04T10:06:00.000Z"
+          }
+        ],
+        "appendedMessageIds": [],
+        "evictedMessageIds": ["msg-3"],
+        "segment": {
+          "lowSeq": 1,
+          "highSeq": 4,
+          "reachesOldest": true,
+          "headAtVerify": true,
+          "isEmptyBaseline": false
+        },
+        "cursor": {
+          "latestSeq": 4,
+          "oldestLoadedSeq": 1,
+          "newestLoadedSeq": 4,
+          "hasLoadedOldest": true,
+          "hasLoadedNewest": true
+        },
+        "coverageSummary": {
+          "reachesOldest": true,
+          "headAtVerify": true,
+          "hasOlderGap": false,
+          "hasNewerGap": false,
+          "hasLocalCoverage": true
+        }
+      }
+    },
+    {
+      "id": "empty-window-with-head-at-verify-evicts-stale-rows",
+      "kind": "empty+headAtVerify",
+      "description": "(c) Cached non-empty window + fresh empty server window with headAtVerify; stale cached rows are evicted cleanly while the empty-baseline head watermark is preserved.",
+      "scope": {
+        "serverId": "server-a",
+        "scopeKind": "channel",
+        "scopeId": "channel-a"
+      },
+      "cached": {
+        "messages": [
+          {
+            "id": "msg-1",
+            "seq": 1,
+            "content": "old message 1",
+            "createdAt": "2026-12-04T10:00:00.000Z",
+            "bodyRevision": "1"
+          },
+          {
+            "id": "msg-2",
+            "seq": 2,
+            "content": "old message 2",
+            "createdAt": "2026-12-04T10:01:00.000Z",
+            "bodyRevision": "1"
+          }
+        ],
+        "cursor": {
+          "latestSeq": 2,
+          "oldestLoadedSeq": 1,
+          "newestLoadedSeq": 2,
+          "hasLoadedOldest": true,
+          "hasLoadedNewest": true
+        }
+      },
+      "fresh": {
+        "messages": [],
+        "messageWindow": {
+          "direction": "latest",
+          "coveredAfterSeq": 0,
+          "coveredThroughSeq": 0,
+          "completeThroughLatest": true,
+          "historyLimited": false
+        }
+      },
+      "expected": {
+        "diff": "changed",
+        "resultingMessages": [],
+        "appendedMessageIds": [],
+        "evictedMessageIds": ["msg-1", "msg-2"],
+        "segment": {
+          "lowSeq": 0,
+          "highSeq": 0,
+          "reachesOldest": true,
+          "headAtVerify": true,
+          "isEmptyBaseline": true
+        },
+        "cursor": {
+          "latestSeq": 0,
+          "oldestLoadedSeq": null,
+          "newestLoadedSeq": null,
+          "hasLoadedOldest": true,
+          "hasLoadedNewest": true
+        },
+        "coverageSummary": {
+          "reachesOldest": true,
+          "headAtVerify": true,
+          "hasOlderGap": false,
+          "hasNewerGap": false,
+          "hasLocalCoverage": true
+        }
+      }
+    }
+  ]
+}

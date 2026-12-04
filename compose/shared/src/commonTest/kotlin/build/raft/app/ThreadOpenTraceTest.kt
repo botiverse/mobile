@@ -11,8 +11,11 @@ import build.raft.app.thread.ThreadOlderMessagesListItemKey
 import build.raft.app.thread.ThreadOpenEnd
 import build.raft.app.thread.ThreadOpenFrameInputs
 import build.raft.app.thread.ThreadOpenFrameRows
+import build.raft.app.thread.ThreadOpenMilestone
 import build.raft.app.thread.ThreadOpenShiftCause
 import build.raft.app.thread.ThreadOpenShiftRowKind
+import build.raft.app.thread.ThreadOpenStableQuietMs
+import build.raft.app.thread.ThreadOpenTimeoutMs
 import build.raft.app.thread.ThreadOpenTraceSession
 import build.raft.app.thread.ThreadOriginListItemKey
 import build.raft.app.thread.ThreadReplyEmptyListItemKey
@@ -519,5 +522,186 @@ class ThreadOpenTraceTest {
         viewport.noteDispatchOwner(ThreadViewportOwnerTag.InitialBottomRetry)
         viewport.noteCommandOwner(ThreadViewportOwnerTag.FollowLatest)
         assertEquals(4, viewport.activeScrollOwnerAttempt)
+    }
+
+    @Test
+    fun hotMemoryCacheOpenWithoutNetworkRefreshSettlesToStableInsteadOfTimeout() {
+        var now = 0L
+        val session =
+            ThreadOpenTraceSession(
+                surfaceKind = "channel",
+                openKind = "latest",
+                sampleRate = 1.0,
+                recordCondition = "trace_sample",
+                viewKey = "view-hot-memory",
+                nowMs = { now },
+                nowEpochMs = { 1_794_391_200_000L + now },
+                random = Random(11),
+            )
+        val rows = FakeFrameRows(listOf(FakeRow("m1", offset = 0, size = 100), FakeRow("m2", offset = 100, size = 100)))
+        val inputs =
+            ThreadOpenFrameInputs().apply {
+                density = 2f
+                status = "content"
+                originStatus = "none"
+                messageRows = 2
+                durableLastKnown = false
+                backgroundRefreshing = false
+                positioned = true
+            }
+
+        session.onFrame(rows, inputs)
+        assertFalse(session.ended)
+        assertEquals("memory", session.cache)
+        assertEquals("none", session.networkResult)
+
+        // Still inside the quiet window: must not end early.
+        now = ThreadOpenStableQuietMs - 1L
+        session.onFrame(rows, inputs)
+        assertFalse(session.ended)
+
+        // Quiet window elapsed with no shift and no network refresh started -> settles cleanly to Stable.
+        now = ThreadOpenStableQuietMs
+        session.onFrame(rows, inputs)
+        assertEquals(ThreadOpenEnd.Stable, session.end)
+        assertEquals("memory", session.cache)
+        assertEquals("none", session.networkResult)
+        assertNull(session.milestoneMs(ThreadOpenMilestone.NetworkApplied))
+        assertEquals(ThreadOpenStableQuietMs, session.timeToStableMs)
+        assertEquals(ThreadOpenStableQuietMs, session.durationMs)
+    }
+
+    @Test
+    fun originLoadingBlocksPrematureStableAndSettlesAfterOriginLoads() {
+        var now = 0L
+        val session =
+            ThreadOpenTraceSession(
+                surfaceKind = "thread",
+                openKind = "latest",
+                sampleRate = 1.0,
+                recordCondition = "trace_sample",
+                viewKey = "view-origin-loading",
+                nowMs = { now },
+                nowEpochMs = { 1_794_391_200_000L + now },
+                random = Random(12),
+            )
+        val rows = FakeFrameRows(listOf(FakeRow("r1", offset = 0, size = 100)))
+        val inputs =
+            ThreadOpenFrameInputs().apply {
+                density = 2f
+                status = "content"
+                originStatus = "loading"
+                messageRows = 1
+                durableLastKnown = false
+                backgroundRefreshing = false
+                positioned = true
+            }
+
+        // Frame 0: replies cached in memory, but reply-thread origin is still loading.
+        session.onFrame(rows, inputs)
+        assertEquals("memory", session.cache)
+        assertFalse(session.ended)
+
+        // Past quiet window while originStatus is still loading: must NOT settle prematurely.
+        now = ThreadOpenStableQuietMs + 500L
+        session.onFrame(rows, inputs)
+        assertFalse(session.ended)
+        assertNull(session.milestoneMs(ThreadOpenMilestone.NetworkApplied))
+
+        // Origin finishes loading: NetworkApplied recorded, still waits for quiet window.
+        now = 1_300L
+        inputs.originStatus = "loaded"
+        session.onFrame(rows, inputs)
+        assertFalse(session.ended)
+        assertEquals("applied", session.networkResult)
+        assertEquals(1_300L, session.milestoneMs(ThreadOpenMilestone.NetworkApplied))
+
+        now = 1_300L + ThreadOpenStableQuietMs - 1L
+        session.onFrame(rows, inputs)
+        assertFalse(session.ended)
+
+        now = 1_300L + ThreadOpenStableQuietMs
+        session.onFrame(rows, inputs)
+        assertEquals(ThreadOpenEnd.Stable, session.end)
+        assertEquals(1_300L + ThreadOpenStableQuietMs, session.timeToStableMs)
+    }
+
+    @Test
+    fun lateStartingRefreshDurableStandInAndHungOriginStillWaitForNetworkOrTimeout() {
+        // (a) Hot memory open whose background refresh starts within the quiet window waits for NetworkApplied.
+        var now = 0L
+        val lateRefresh =
+            ThreadOpenTraceSession(
+                surfaceKind = "channel",
+                openKind = "latest",
+                sampleRate = 1.0,
+                recordCondition = "trace_sample",
+                viewKey = "view-late-refresh",
+                nowMs = { now },
+                nowEpochMs = { 1_794_391_200_000L + now },
+                random = Random(13),
+            )
+        val rows = FakeFrameRows(listOf(FakeRow("m1", offset = 0, size = 100)))
+        val inputs =
+            ThreadOpenFrameInputs().apply {
+                density = 2f
+                status = "content"
+                originStatus = "none"
+                messageRows = 1
+                durableLastKnown = false
+                backgroundRefreshing = false
+                positioned = true
+            }
+        lateRefresh.onFrame(rows, inputs)
+
+        now = 48L
+        inputs.backgroundRefreshing = true
+        lateRefresh.onFrame(rows, inputs)
+
+        now = ThreadOpenStableQuietMs + 200L
+        lateRefresh.onFrame(rows, inputs)
+        assertFalse(lateRefresh.ended, "in-flight background refresh must not settle before NetworkApplied")
+
+        now = 1_000L
+        inputs.backgroundRefreshing = false
+        lateRefresh.onFrame(rows, inputs)
+        assertEquals(1_000L, lateRefresh.milestoneMs(ThreadOpenMilestone.NetworkApplied))
+        assertFalse(lateRefresh.ended)
+
+        now = 1_000L + ThreadOpenStableQuietMs
+        lateRefresh.onFrame(rows, inputs)
+        assertEquals(ThreadOpenEnd.Stable, lateRefresh.end)
+        assertEquals("applied", lateRefresh.networkResult)
+
+        // (b) Durable stand-in without network never settles without refresh; times out at ThreadOpenTimeoutMs.
+        var durableNow = 0L
+        val durableSession =
+            ThreadOpenTraceSession(
+                surfaceKind = "channel",
+                openKind = "latest",
+                sampleRate = 1.0,
+                recordCondition = "trace_sample",
+                viewKey = "view-durable-wait",
+                nowMs = { durableNow },
+                nowEpochMs = { 1_794_391_200_000L + durableNow },
+                random = Random(14),
+            )
+        val durableInputs =
+            ThreadOpenFrameInputs().apply {
+                density = 2f
+                status = "content"
+                originStatus = "none"
+                messageRows = 1
+                durableLastKnown = true
+                backgroundRefreshing = false
+                positioned = true
+            }
+        durableSession.onFrame(rows, durableInputs)
+        durableNow = ThreadOpenStableQuietMs + 500L
+        durableSession.onFrame(rows, durableInputs)
+        assertFalse(durableSession.ended, "durableLastKnown stand-in must wait for live reconciliation")
+        durableNow = ThreadOpenTimeoutMs
+        durableSession.onFrame(rows, durableInputs)
+        assertEquals(ThreadOpenEnd.Timeout, durableSession.end)
     }
 }

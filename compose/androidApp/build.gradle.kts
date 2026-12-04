@@ -733,7 +733,12 @@ android {
         create("alpha") {
             initWith(getByName("debug"))
             applicationIdSuffix = handsAlphaDeltaApplicationIdSuffix
-            buildConfigField("Boolean", "SHOW_TEST_BUILD_BADGE", "true")
+            buildConfigField("Boolean", "SHOW_TEST_BUILD_BADGE", (!raftAlphaOptimized).toString())
+            // Keep PERFORMANCE_TRACE_RING_ENABLED=true even when raftAlphaOptimized=true:
+            // Android rc-gate / mobile_perf runs on optimized alpha builds and relies on
+            // RaftPerformanceDiagnostics (RaftModifierCounters ds_nodes/ds_node for ds_list_scroll,
+            // JankStats, and RaftPerformanceTraceRing), which has no runtime launch-env override
+            // on Android.
             buildConfigField("Boolean", "PERFORMANCE_TRACE_RING_ENABLED", "true")
             buildConfigField("Boolean", "READ_STATE_DIAGNOSTIC_OVERRIDE_ENABLED", "true")
             buildConfigField("Boolean", "QA_SESSION_BOOTSTRAP_ENABLED", "true")
@@ -744,7 +749,7 @@ android {
             buildConfigField("String", "HANDS_DELTA_APP_SLUG", "\"$handsAlphaDeltaAppSlug\"")
             buildConfigField("String", "HANDS_DELTA_CHANNEL", "\"$handsAlphaDeltaChannelSlug\"")
             if (raftAlphaOptimized) {
-                // Same R8 setup as `release`; signingConfig stays the debug one from initWith.
+                // Same R8 + release submodule variants as `release`; signingConfig stays the debug one from initWith.
                 isDebuggable = false
                 isMinifyEnabled = true
                 isShrinkResources = true
@@ -752,8 +757,10 @@ android {
                     getDefaultProguardFile("proguard-android-optimize.txt"),
                     "proguard-rules.pro"
                 )
+                matchingFallbacks += listOf("release")
+            } else {
+                matchingFallbacks += listOf("debug")
             }
-            matchingFallbacks += listOf("debug")
         }
         create("connectedTest") {
             initWith(getByName("debug"))

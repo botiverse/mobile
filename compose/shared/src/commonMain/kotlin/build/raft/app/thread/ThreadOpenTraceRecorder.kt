@@ -150,6 +150,7 @@ internal fun ThreadMessagesListOpenTrace(
     ) { inputs ->
         inputs.positioned = positioned()
         inputs.status = slice.status
+        inputs.originStatus = slice.originStatus
         inputs.messageRows = slice.messages.size
         inputs.durableLastKnown = slice.durableLastKnown
         inputs.backgroundRefreshing = backgroundRefreshing
