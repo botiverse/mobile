@@ -279,7 +279,7 @@ class ComputerRuntimeClaudeLimitResetTest {
         const val FIVE_HOUR_AND_OTHERS =
             """{"result":{"kind":"read","resets":[{"kind":"five_hour","state":"available","resetsLeft":2},{"kind":"weekly","state":"available","resetsLeft":1,"expiresText":"Nov 26, 4:59pm"},{"kind":"fable","state":"available","resetsLeft":3}]}}"""
         const val LEGACY_SPENT = """{"result":{"kind":"read","program":"legacy","fiveHourSpent":true,"resets":[{"kind":"five_hour","state":"none"}]}}"""
-        const val LEGACY_USED = """{"result":{"kind":"read","program":"legacy","fiveHourSpent":false,"resets":[{"kind":"five_hour","state":"none"}]}}"""
+        const val LEGACY_USED = """{"result":{"kind":"read","program":"legacy","resets":[{"kind":"five_hour","state":"none"}]}}"""
         const val LEGACY_NOT_OFFERED = """{"result":{"kind":"read","program":"legacy","resets":[{"kind":"five_hour","state":"not_offered"}]}}"""
         const val LEGACY_AVAILABLE = """{"result":{"kind":"read","program":"legacy","resets":[{"kind":"five_hour","state":"available","resetsLeft":1}]}}"""
         const val NEWER_FIVE_HOUR_UNKNOWN_WITH_WEEKLY = """{"result":{"kind":"read","resets":[{"kind":"five_hour","state":"unknown"},{"kind":"weekly","state":"available","resetsLeft":1}]}}"""

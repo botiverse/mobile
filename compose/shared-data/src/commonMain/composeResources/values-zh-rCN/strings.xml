@@ -8200,7 +8200,7 @@
     <string name="member_activity_workers_observed_last_action_no_tool">上次动作 %1$s 前</string>
     <string name="member_activity_workers_observed_last_action_start">上次动作 %1$s 前（%2$s）</string>
     <string name="member_activity_workers_observed_last_action_no_tool_start">上次动作 %1$s 前</string>
-    <string name="member_activity_workers_observed_cpu">CPU %1$d%%</string>
+    <string name="member_activity_workers_observed_cpu">CPU %1$s</string>
     <string name="member_activity_workers_observed_memory_gb">%1$s GB</string>
     <string name="member_activity_workers_observed_memory_mb">%1$d MB</string>
     <string name="member_activity_workers_detail_computer">电脑</string>

@@ -222,7 +222,7 @@ internal fun membersAgentWorkerObservedLine(
 internal fun membersAgentWorkerProcessText(row: AgentWorkerRow): String? {
     val parts = mutableListOf<String>()
     row.cpuPct?.let { pct ->
-        parts += stringResource(Res.string.member_activity_workers_observed_cpu, pct)
+        parts += stringResource(Res.string.member_activity_workers_observed_cpu, "$pct%")
     }
     when (val mem = resolveWorkerMemoryDisplay(row.rssBytes)) {
         is AgentWorkerMemoryDisplay.Gigabytes ->

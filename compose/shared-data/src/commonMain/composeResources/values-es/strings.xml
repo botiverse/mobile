@@ -8199,7 +8199,7 @@
     <string name="member_activity_workers_observed_last_action_no_tool">última acción hace %1$s</string>
     <string name="member_activity_workers_observed_last_action_start">Última acción hace %1$s (%2$s)</string>
     <string name="member_activity_workers_observed_last_action_no_tool_start">Última acción hace %1$s</string>
-    <string name="member_activity_workers_observed_cpu">CPU %1$d%%</string>
+    <string name="member_activity_workers_observed_cpu">CPU %1$s</string>
     <string name="member_activity_workers_observed_memory_gb">%1$s GB</string>
     <string name="member_activity_workers_observed_memory_mb">%1$d MB</string>
     <string name="member_activity_workers_detail_computer">Computadora</string>
