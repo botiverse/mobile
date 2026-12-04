@@ -218,7 +218,9 @@ private class RaftNetworkImageFetcher(
                 ?: raftImageMimeTypeForPath(data.url)
         if (sniffedMimeType == null) {
             // A 2xx body that is not an image (captive portal HTML, proxy error page): never
-            // commit it under the image's key; the decoders still get a chance at the bytes.
+            // commit it under the image's key or retain it in the in-memory byte flight cache so
+            // a single retry can fetch fresh bytes; the decoders still get a chance at the bytes.
+            RaftImageByteFlights.evict(diskKey)
             raftLogWarn(
                 LOG_TAG,
                 "source=network status=non_image_body bytes=${downloaded.bytes.size} ${binaryDownloadUrlDiagnostics(data.url)}"
@@ -317,6 +319,12 @@ internal class RaftImageByteFlightCache(
         } catch (failure: Throwable) {
             logger("source=network status=failed type=${failure::class.simpleName} ${binaryDownloadUrlDiagnostics(url)}")
             throw failure
+        }
+    }
+
+    fun evict(key: String) {
+        synchronized(lock) {
+            flights.remove(key)
         }
     }
 

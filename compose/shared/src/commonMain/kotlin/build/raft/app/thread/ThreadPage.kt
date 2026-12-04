@@ -3781,7 +3781,7 @@ private fun SharedThreadRouteContentContent(
     val threadRouteAttachmentActions = buildThreadRouteAttachmentActions()
     fun requestInlineImageFallback(attachmentId: String): Unit =
         threadRouteAttachmentActions.requestInlineImageFallback(attachmentId)
-    fun handleInlineImageFallbackError(attachmentId: String, failedUrl: String): Unit =
+    fun handleInlineImageFallbackError(attachmentId: String, failedUrl: String): Boolean =
         threadRouteAttachmentActions.handleInlineImageFallbackError(attachmentId, failedUrl)
     fun openImagePreview(group: ThreadImageAttachmentGroup, conversationWide: Boolean = true): Unit =
         threadRouteAttachmentActions.openImagePreview(group, conversationWide)

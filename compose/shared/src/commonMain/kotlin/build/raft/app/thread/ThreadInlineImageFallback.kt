@@ -24,11 +24,14 @@ import kotlinx.coroutines.launch
 
 internal const val ThreadInlineAttachmentUrlBatchMaxSize = 50
 internal const val ThreadInlineAttachmentUrlBatchDebounceMillis = 30L
+internal const val ThreadInlineAttachmentUrlRefreshCoalesceMillis = 50L
 
 internal data class ThreadInlineImageFallbackState(
     val requestedAttachmentIds: Set<String> = emptySet(),
     val resolvedUrls: Map<String, String> = emptyMap(),
     val failedAttachmentIds: Set<String> = emptySet(),
+    val refreshingAttachmentIds: Set<String> = emptySet(),
+    val resolutionAttempts: Map<String, Int> = emptyMap(),
 ) {
     fun beginRequest(attachmentId: String): Pair<ThreadInlineImageFallbackState, Boolean> {
         val cleanId = attachmentId.trim()
@@ -39,47 +42,92 @@ internal data class ThreadInlineImageFallbackState(
         ) to true
     }
 
-    fun resolve(attachmentId: String, url: String): ThreadInlineImageFallbackState {
+    fun beginRefresh(attachmentId: String, expectedUrl: String? = null): Pair<ThreadInlineImageFallbackState, Boolean> {
         val cleanId = attachmentId.trim()
-        val cleanUrl = url.trim()
-        if (cleanId.isEmpty() || cleanUrl.isEmpty()) return this
+        if (cleanId.isEmpty()) return this to false
+        val current = resolvedUrls[cleanId]
+        if (expectedUrl != null && current != null && current != expectedUrl.trim()) return this to false
         return copy(
-            resolvedUrls = resolvedUrls + (cleanId to cleanUrl),
+            requestedAttachmentIds = requestedAttachmentIds + cleanId,
+            resolvedUrls = resolvedUrls - cleanId,
             failedAttachmentIds = failedAttachmentIds - cleanId,
-        )
+            refreshingAttachmentIds = refreshingAttachmentIds + cleanId,
+        ) to true
     }
+
+    fun resolve(attachmentId: String, url: String): ThreadInlineImageFallbackState =
+        resolveAll(mapOf(attachmentId to url))
 
     fun resolveAll(urlsByAttachmentId: Map<String, String>): ThreadInlineImageFallbackState {
         if (urlsByAttachmentId.isEmpty()) return this
-        val next = LinkedHashMap(resolvedUrls)
+        val nextUrls = LinkedHashMap(resolvedUrls)
+        val nextAttempts = LinkedHashMap(resolutionAttempts)
         var nextFailed = failedAttachmentIds
+        var nextRefreshing = refreshingAttachmentIds
         var changed = false
         urlsByAttachmentId.forEach { (id, rawUrl) ->
             val cleanId = id.trim()
             val cleanUrl = rawUrl.trim()
             if (cleanId.isNotEmpty() && cleanUrl.isNotEmpty()) {
-                if (next[cleanId] != cleanUrl) {
-                    next[cleanId] = cleanUrl
+                val urlChanged = nextUrls[cleanId] != cleanUrl
+                val wasFailed = cleanId in nextFailed
+                val wasRefreshing = cleanId in nextRefreshing
+                if (urlChanged) {
+                    nextUrls[cleanId] = cleanUrl
                     changed = true
                 }
-                if (cleanId in nextFailed) {
+                if (wasFailed) {
                     nextFailed = nextFailed - cleanId
+                    changed = true
+                }
+                if (wasRefreshing) {
+                    nextRefreshing = nextRefreshing - cleanId
+                    changed = true
+                }
+                if (urlChanged || wasFailed || wasRefreshing) {
+                    nextAttempts[cleanId] = (nextAttempts[cleanId] ?: 0) + 1
                     changed = true
                 }
             }
         }
-        return if (changed) copy(resolvedUrls = next, failedAttachmentIds = nextFailed) else this
+        return if (changed) {
+            copy(
+                resolvedUrls = nextUrls,
+                failedAttachmentIds = nextFailed,
+                refreshingAttachmentIds = nextRefreshing,
+                resolutionAttempts = nextAttempts,
+            )
+        } else {
+            this
+        }
     }
 
     fun markFailed(attachmentIds: Collection<String>): ThreadInlineImageFallbackState {
         if (attachmentIds.isEmpty()) return this
-        val additions =
-            attachmentIds.mapNotNull { id ->
-                val cleanId = id.trim()
-                cleanId.takeIf { it.isNotEmpty() && it !in resolvedUrls && it !in failedAttachmentIds }
+        var nextFailed = failedAttachmentIds
+        var nextRefreshing = refreshingAttachmentIds
+        var changed = false
+        attachmentIds.forEach { id ->
+            val cleanId = id.trim()
+            if (cleanId.isNotEmpty()) {
+                if (cleanId in nextRefreshing) {
+                    nextRefreshing = nextRefreshing - cleanId
+                    changed = true
+                }
+                if (cleanId !in resolvedUrls && cleanId !in nextFailed) {
+                    nextFailed = nextFailed + cleanId
+                    changed = true
+                }
             }
-        if (additions.isEmpty()) return this
-        return copy(failedAttachmentIds = failedAttachmentIds + additions)
+        }
+        return if (changed) {
+            copy(
+                failedAttachmentIds = nextFailed,
+                refreshingAttachmentIds = nextRefreshing,
+            )
+        } else {
+            this
+        }
     }
 
     fun markFailed(attachmentId: String): ThreadInlineImageFallbackState =
@@ -87,10 +135,16 @@ internal data class ThreadInlineImageFallbackState(
 
     fun clearFailed(attachmentId: String): ThreadInlineImageFallbackState {
         val cleanId = attachmentId.trim()
-        if (cleanId.isEmpty() || (cleanId !in failedAttachmentIds && cleanId !in requestedAttachmentIds)) return this
+        if (
+            cleanId.isEmpty() ||
+            (cleanId !in failedAttachmentIds && cleanId !in requestedAttachmentIds && cleanId !in refreshingAttachmentIds)
+        ) {
+            return this
+        }
         return copy(
             requestedAttachmentIds = requestedAttachmentIds - cleanId,
             failedAttachmentIds = failedAttachmentIds - cleanId,
+            refreshingAttachmentIds = refreshingAttachmentIds - cleanId,
         )
     }
 
@@ -103,14 +157,20 @@ internal data class ThreadInlineImageFallbackState(
             requestedAttachmentIds = requestedAttachmentIds - cleanId,
             resolvedUrls = resolvedUrls - cleanId,
             failedAttachmentIds = failedAttachmentIds - cleanId,
+            refreshingAttachmentIds = refreshingAttachmentIds - cleanId,
         )
     }
 }
 
 /**
- * #proj-mobile:#293: coalesces missing-thumbnail inline image URL requests on one screen into a
- * single `POST /api/attachments/urls` batch (web `inlineAttachmentUrlCache.ts` parity) and shares
+ * Coalesces missing-thumbnail inline image URL requests on one screen into a single
+ * `POST /api/attachments/urls` batch (web `inlineAttachmentUrlCache.ts` parity) and shares
  * the resolved valid URLs with full-screen preview via [urlCache].
+ *
+ * When a resolved signed URL fails its first image load, [invalidateAndRetry] drops the cached URL
+ * and coalesces concurrent refreshes within [refreshCoalesceMillis] (50 ms) into one batch
+ * (chunked at [maxBatchSize] = 50), bumping [ThreadInlineImageFallbackState.resolutionAttempts]
+ * even if the server re-mints an identical URL within the same second.
  */
 internal class ThreadInlineAttachmentUrlBatcher(
     private val coroutineScope: CoroutineScope,
@@ -120,12 +180,14 @@ internal class ThreadInlineAttachmentUrlBatcher(
     private val readState: () -> ThreadInlineImageFallbackState,
     private val writeState: (ThreadInlineImageFallbackState) -> Unit,
     private val debounceMillis: Long = ThreadInlineAttachmentUrlBatchDebounceMillis,
+    private val refreshCoalesceMillis: Long = ThreadInlineAttachmentUrlRefreshCoalesceMillis,
     private val maxBatchSize: Int = ThreadInlineAttachmentUrlBatchMaxSize,
     private val logger: (String) -> Unit = {},
 ) {
     private val lock = SynchronizedObject()
     private val pendingIds = LinkedHashSet<String>()
     private val retriedIds = mutableSetOf<String>()
+    private var pendingDebounceMillis: Long = debounceMillis
     private var flight: Job? = null
 
     fun request(attachmentId: String) {
@@ -145,7 +207,7 @@ internal class ThreadInlineAttachmentUrlBatcher(
         val (nextState, shouldRequest) = readState().beginRequest(cleanId)
         writeState(nextState)
         if (!shouldRequest) return
-        enqueue(cleanId)
+        enqueue(cleanId, waitMillis = debounceMillis)
     }
 
     /** Synchronous cache peek safe for Frame 1 composition (avoids 1-frame blank flash on re-entry). */
@@ -168,25 +230,42 @@ internal class ThreadInlineAttachmentUrlBatcher(
         request(cleanId)
     }
 
-    /** Drops a cached inline URL that failed to load (e.g. expired signature) and re-requests once. */
-    fun invalidateAndRetry(attachmentId: String, failedUrl: String) {
+    /**
+     * Drops a cached inline URL that failed to load (e.g. expired signature) and schedules one
+     * coalesced refetch. Returns `true` when a refresh was started (or is already in flight) so
+     * callers keep their loading appearance instead of flashing the failed placeholder.
+     */
+    fun invalidateAndRetry(attachmentId: String, failedUrl: String): Boolean {
         val cleanId = attachmentId.trim()
         val cleanFailed = failedUrl.trim()
-        if (cleanId.isEmpty() || cleanFailed.isEmpty()) return
+        if (cleanId.isEmpty() || cleanFailed.isEmpty()) return false
+        val currentState = readState()
+        if (cleanId in currentState.refreshingAttachmentIds) return true
+        val currentUrl = currentState.resolvedUrls[cleanId]
+        if (currentUrl != null && currentUrl != cleanFailed) return false
         val canRetry = synchronized(lock) { retriedIds.add(cleanId) }
-        if (!canRetry) return
+        if (!canRetry) return false
         ownerProvider()?.normalizedOrNull()?.let { owner ->
             urlCache.invalidate(RaftFilePreviewAttachmentUrlCacheKey(owner, cleanId, "inline"), expectedUrl = cleanFailed)
         }
-        writeState(readState().invalidate(cleanId, expectedUrl = cleanFailed))
-        request(cleanId)
+        val (nextState, started) = readState().beginRefresh(cleanId, expectedUrl = cleanFailed)
+        if (!started) return false
+        writeState(nextState)
+        enqueue(cleanId, waitMillis = refreshCoalesceMillis)
+        return true
     }
 
-    private fun enqueue(attachmentId: String) {
+    private fun enqueue(attachmentId: String, waitMillis: Long = debounceMillis) {
         val jobToStart =
             synchronized(lock) {
                 pendingIds += attachmentId
-                if (flight != null) return
+                if (flight != null) {
+                    if (waitMillis > pendingDebounceMillis) {
+                        pendingDebounceMillis = waitMillis
+                    }
+                    return
+                }
+                pendingDebounceMillis = waitMillis
                 coroutineScope.launch(start = CoroutineStart.LAZY) { runBatchLoop() }.also { flight = it }
             }
         if (!jobToStart.start()) {
@@ -200,7 +279,8 @@ internal class ThreadInlineAttachmentUrlBatcher(
         val self = currentCoroutineContext()[Job]
         try {
             while (true) {
-                if (debounceMillis > 0L) delay(debounceMillis)
+                val waitMillis = synchronized(lock) { pendingDebounceMillis }
+                if (waitMillis > 0L) delay(waitMillis)
                 val batch =
                     synchronized(lock) {
                         if (pendingIds.isEmpty()) {
@@ -209,6 +289,7 @@ internal class ThreadInlineAttachmentUrlBatcher(
                         }
                         val next = pendingIds.toList()
                         pendingIds.clear()
+                        pendingDebounceMillis = debounceMillis
                         next
                     }
                 for (chunk in batch.chunked(maxBatchSize.coerceAtLeast(1))) {
@@ -352,10 +433,28 @@ internal fun threadInlineImageSourcePlan(
     )
 }
 
+/**
+ * Whether an inline image load error belongs to a resolved signed-URL fallback source and should
+ * trigger one cache-invalidating URL refresh before showing the failed placeholder.
+ *
+ * Thumbnail sources keep their immediate placeholder behavior and never request a signed URL.
+ */
+internal fun shouldRefetchInlineSignedImageUrlOnError(
+    sourcePlan: ThreadInlineImageSourcePlan,
+    fallbackUrl: String?,
+    failedData: String?,
+): Boolean {
+    if (sourcePlan.sourceIsThumbnail) return false
+    val cleanFallback = fallbackUrl?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+    if (sourcePlan.fallbackSource != cleanFallback) return false
+    val cleanFailed = failedData?.trim()?.takeIf { it.isNotEmpty() }
+    return sourcePlan.source == null || cleanFailed == cleanFallback
+}
+
 internal data class ThreadInlineImageFallbackHost(
     val state: ThreadInlineImageFallbackState,
     val requestFallback: (attachmentId: String) -> Unit,
-    val onFallbackError: ((attachmentId: String, failedUrl: String) -> Unit)? = null,
+    val onFallbackError: ((attachmentId: String, failedUrl: String) -> Boolean)? = null,
     val retryFallback: ((attachmentId: String) -> Unit)? = null,
     val peekCachedUrl: ((attachmentId: String) -> String?)? = null,
 )
