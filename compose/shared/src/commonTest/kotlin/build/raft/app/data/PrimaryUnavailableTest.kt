@@ -23,9 +23,9 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
-import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
@@ -340,69 +340,81 @@ class PrimaryUnavailableTest {
     }
 
     @Test
-    fun general503DuringTokenRefreshKeepsSessionAndRetriesRead() = runTest {
-        val noticeStore =
-            ServiceNoticeStore(
-                scope = backgroundScope,
-                foreground = MutableStateFlow(true),
-                clockMillis = { testScheduler.currentTime },
-                random = { 0.0 },
-                sleep = { delay(it) },
-            )
-        val sessionStore =
-            InMemoryRaftAuthSessionStore(
-                testSession(
-                    accessToken = "access-primary-refresh-test",
-                    refreshToken = "refresh-primary-refresh-test",
+    fun general503DuringTokenRefreshKeepsSessionAndRetriesRead() = runBlocking {
+        // SharedAuthRefreshCoordinator dispatches onto Dispatchers.Default, so runBlocking avoids
+        // TestScope's virtual-time scheduler expiring RaftRequestScheduler's timeout before refresh lands.
+        val noticeScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            var now = 1_000L
+            val noticeStore =
+                ServiceNoticeStore(
+                    scope = noticeScope,
+                    foreground = MutableStateFlow(true),
+                    clockMillis = { now },
+                    random = { 0.0 },
+                    sleep = { ms -> now += ms },
                 )
-            )
-        var terminalAuthLossCalls = 0
-        val sleeps = mutableListOf<Long>()
-        val executor =
-            ScriptedExecutor(
-                ArrayDeque(
-                    listOf(
-                        // Attempt 1: GET /channels -> 401 triggers refresh
-                        RaftHttpExecutorResponse(code = 401, bodyText = null, errorBodyText = """{"error":"expired"}"""),
-                        // Refresh hits 503 primary_unavailable (Retry-After: 2)
-                        RaftHttpExecutorResponse(
-                            code = 503,
-                            bodyText = null,
-                            errorBodyText = outageBody,
-                            responseHeaders = mapOf("Retry-After" to listOf("2")),
-                        ),
-                        // Retry after Retry-After: GET /channels -> 401 triggers refresh again
-                        RaftHttpExecutorResponse(code = 401, bodyText = null, errorBodyText = """{"error":"expired"}"""),
-                        // Refresh now succeeds
-                        RaftHttpExecutorResponse(
-                            code = 200,
-                            bodyText = """{"accessToken":"access-2","refreshToken":"refresh-2"}""",
-                            errorBodyText = null,
-                        ),
-                        // Retried GET /channels succeeds with new access token
-                        RaftHttpExecutorResponse(code = 200, bodyText = """{"channels":[]}""", errorBodyText = null),
+            val sessionStore =
+                InMemoryRaftAuthSessionStore(
+                    testSession(
+                        accessToken = "access-primary-refresh-test",
+                        refreshToken = "refresh-primary-refresh-test",
                     )
                 )
-            )
-        val client =
-            SharedRaftNetworkClient(
-                sessionStore = sessionStore,
-                baseUrlProvider = { "https://api.raft.test/api" },
-                executor = executor,
-                terminalAuthLossReporter = { _, _ -> terminalAuthLossCalls += 1 },
-                onBaselineHistoryRequestSent = {},
-                accountDeletionPendingSignal = RaftAccountDeletionPendingSignal(),
-                ssoRequiredSignal = RaftSsoRequiredSignal(),
-                serviceNoticeStore = noticeStore,
-                primaryRetrySleep = { sleeps += it },
-                primaryRetryRandom = { 0.0 },
-            )
+            var terminalAuthLossCalls = 0
+            val sleeps = mutableListOf<Long>()
+            val executor =
+                ScriptedExecutor(
+                    ArrayDeque(
+                        listOf(
+                            // Attempt 1: GET /channels -> 401 triggers refresh
+                            RaftHttpExecutorResponse(code = 401, bodyText = null, errorBodyText = """{"error":"expired"}"""),
+                            // Refresh hits 503 primary_unavailable (Retry-After: 2)
+                            RaftHttpExecutorResponse(
+                                code = 503,
+                                bodyText = null,
+                                errorBodyText = outageBody,
+                                responseHeaders = mapOf("Retry-After" to listOf("2")),
+                            ),
+                            // Retry after Retry-After: GET /channels -> 401 triggers refresh again
+                            RaftHttpExecutorResponse(code = 401, bodyText = null, errorBodyText = """{"error":"expired"}"""),
+                            // Refresh now succeeds
+                            RaftHttpExecutorResponse(
+                                code = 200,
+                                bodyText = """{"accessToken":"access-2","refreshToken":"refresh-2"}""",
+                                errorBodyText = null,
+                            ),
+                            // Retried GET /channels succeeds with new access token
+                            RaftHttpExecutorResponse(code = 200, bodyText = """{"channels":[]}""", errorBodyText = null),
+                        )
+                    )
+                )
+            val client =
+                SharedRaftNetworkClient(
+                    sessionStore = sessionStore,
+                    baseUrlProvider = { "https://api.raft.test/api" },
+                    executor = executor,
+                    terminalAuthLossReporter = { _, _ -> terminalAuthLossCalls += 1 },
+                    onBaselineHistoryRequestSent = {},
+                    accountDeletionPendingSignal = RaftAccountDeletionPendingSignal(),
+                    ssoRequiredSignal = RaftSsoRequiredSignal(),
+                    serviceNoticeStore = noticeStore,
+                    nowMillis = { now },
+                    primaryRetrySleep = { ms ->
+                        sleeps += ms
+                        now += ms
+                    },
+                    primaryRetryRandom = { 0.0 },
+                )
 
-        val response = client.request(DataRequestPriority.Visible, "channels")
-        assertEquals(200, response.code)
-        assertEquals(0, terminalAuthLossCalls, "503 on /auth/refresh must never log the user out")
-        assertEquals("access-2", sessionStore.readSession()?.accessToken)
-        assertEquals(listOf(2_000L), sleeps)
+            val response = client.request(DataRequestPriority.Visible, "channels")
+            assertEquals(200, response.code)
+            assertEquals(0, terminalAuthLossCalls, "503 on /auth/refresh must never log the user out")
+            assertEquals("access-2", sessionStore.readSession()?.accessToken)
+            assertEquals(listOf(2_000L), sleeps)
+        } finally {
+            noticeScope.cancel()
+        }
     }
 
     @Test
@@ -694,7 +706,8 @@ class PrimaryUnavailableTest {
                 sleep = { delay(it) },
             )
         byAttempts.schedule("https://api.raft.test/api", "token-a", firstRetryAfterMillis = 1_000L)
-        advanceUntilIdle()
+        advanceTimeBy(1_000_000L)
+        runCurrent()
         assertEquals(ServerSignOutRetryPolicy.MAX_ATTEMPTS, attempts)
         assertFalse(byAttempts.hasPendingRetry, "token must be dropped after 10 attempts")
 
@@ -717,7 +730,8 @@ class PrimaryUnavailableTest {
                 },
             )
         byWindow.schedule("https://api.raft.test/api", "token-b", firstRetryAfterMillis = 5_000L)
-        advanceUntilIdle()
+        advanceTimeBy(1_000_000L)
+        runCurrent()
         assertEquals(2, cappedAttempts, "retries must stop before crossing 15-minute window")
         assertFalse(byWindow.hasPendingRetry, "token must be dropped once 15-minute cap is hit")
     }
