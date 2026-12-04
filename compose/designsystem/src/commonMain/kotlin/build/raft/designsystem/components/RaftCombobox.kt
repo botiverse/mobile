@@ -250,6 +250,28 @@ internal fun raftComboboxRows(options: List<RaftComboboxOption<*>>): List<RaftCo
     return rows
 }
 
+/**
+ * Stable lazy-list keys, one per [ids] entry, in order: each id as it is, and a repeat (two
+ * options with the same value, two groups with one label) gets its position after it, since a
+ * lazy list's keys must be unique. Strings, so Android can save them.
+ */
+internal fun raftComboboxUniqueKeys(ids: List<String>): List<String> {
+    val seen = HashSet<String>(ids.size)
+    return ids.mapIndexed { index, id -> if (seen.add(id)) id else "$id#$index" }
+}
+
+/** [raftComboboxRows]'s lazy-list keys: an option by its value, so a row keeps its state while a search filters the list. */
+internal fun raftComboboxRowKeys(rows: List<RaftComboboxRow>, options: List<RaftComboboxOption<*>>): List<String> =
+    raftComboboxUniqueKeys(
+        rows.map { row ->
+            when (row) {
+                is RaftComboboxRow.Group -> "g:${row.label}"
+                RaftComboboxRow.Separator -> "s"
+                is RaftComboboxRow.Option -> "o:${options[row.index].value}"
+            }
+        },
+    )
+
 /** The trigger's text for [value]: its option's label, or the value itself while its option hasn't loaded (or was typed). */
 internal fun <T> raftComboboxLabelOf(options: List<RaftComboboxOption<T>>, value: T): String =
     options.firstOrNull { it.value == value }?.let { it.triggerLabel ?: it.label } ?: value.toString()
@@ -1018,6 +1040,21 @@ internal fun raftComboboxPopoverFocusRows(
     }
 
 /** The lazy list's content type of an item: rows of one kind reuse each other's composition. */
+/** [raftComboboxPopoverItems]' lazy-list keys: an option by its value, so a row keeps its state while a search filters the list. */
+internal fun raftComboboxPopoverItemKeys(entries: List<RaftComboboxPopoverItem>, options: List<RaftComboboxOption<*>>): List<String> =
+    raftComboboxUniqueKeys(
+        entries.map { entry ->
+            when (entry) {
+                is RaftComboboxPopoverItem.Create -> "create"
+                is RaftComboboxPopoverItem.Group -> "g:${entry.label}"
+                is RaftComboboxPopoverItem.Option -> "o:${options[entry.index].value}"
+                RaftComboboxPopoverItem.Separator -> "s"
+                RaftComboboxPopoverItem.Action -> "action"
+                RaftComboboxPopoverItem.Empty -> "empty"
+            }
+        },
+    )
+
 private fun raftComboboxPopoverItemType(entry: RaftComboboxPopoverItem): Int =
     when (entry) {
         is RaftComboboxPopoverItem.Create, is RaftComboboxPopoverItem.Option -> 0
@@ -1163,6 +1200,7 @@ private fun <T> RaftComboboxPopoverList(
 ) {
     val offered = createQuery.takeIf { onCreate != null }
     val entries = remember(options, offered, listAction != null) { raftComboboxPopoverItems(options, offered, hasAction = listAction != null) }
+    val itemKeys = remember(entries, options) { raftComboboxPopoverItemKeys(entries, options) }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val keys = remember(listState, scope) { RaftMenuLazyRows(listState, scope) }
@@ -1185,7 +1223,7 @@ private fun <T> RaftComboboxPopoverList(
                 .raftScrollbar(listState),
             state = listState,
         ) {
-            items(entries.size, contentType = { raftComboboxPopoverItemType(entries[it]) }) { item ->
+            items(entries.size, key = { itemKeys[it] }, contentType = { raftComboboxPopoverItemType(entries[it]) }) { item ->
                 when (val entry = entries[item]) {
                     is RaftComboboxPopoverItem.Create ->
                         RaftComboboxPopoverFocusRow(keys, item, enabled = true) { rowModifier, source ->
@@ -1785,6 +1823,7 @@ private fun <T> RaftComboboxList(
         return
     }
     val rows = remember(options) { raftComboboxRows(options) }
+    val rowKeys = remember(rows, options) { raftComboboxRowKeys(rows, options) }
     val listState = rememberLazyListState()
     LazyColumn(Modifier.fillMaxWidth().raftScrollbar(listState), state = listState, contentPadding = PaddingValues(6.dp)) {
         if (createQuery != null && onCreate != null) {
@@ -1797,7 +1836,7 @@ private fun <T> RaftComboboxList(
                 )
             }
         }
-        items(rows.size) { i ->
+        items(rows.size, key = { rowKeys[it] }) { i ->
             when (val row = rows[i]) {
                 is RaftComboboxRow.Group -> {
                     // Raft DS Select: a separator between groups, never under a heading.
