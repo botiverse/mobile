@@ -70,6 +70,39 @@ class RaftDrawerSettleTest {
     }
 
     @Test
+    fun theReleaseVelocityPicksTheDetent() {
+        // Released at 650px (between 48% and 72%) it goes to 72%, the nearest, unless flicked down.
+        assertEquals(1, settle3(650f))
+        assertEquals(1, settle3(650f, velocityDown = -1_000f))
+        assertEquals(0, settle3(650f, velocityDown = 1_000f))
+        // Released at 590px it goes to 48%, the nearest, unless flicked up.
+        assertEquals(0, settle3(590f))
+        assertEquals(1, settle3(590f, velocityDown = -1_000f))
+        // The fling speed is the anchored drag's (400dp/s): 400 counts, just under does not.
+        assertEquals(0, settle3(650f, velocityDown = 400f))
+        assertEquals(1, settle3(650f, velocityDown = 399f))
+        assertEquals(1, settle3(590f, velocityDown = -400f))
+        assertEquals(0, settle3(590f, velocityDown = -399f))
+        // A fling however fast steps one detent, never two.
+        assertEquals(1, settle3(490f, velocityDown = -20_000f))
+        assertEquals(1, settle3(810f, velocityDown = 20_000f))
+        // A slow release far below the lowest detent closes; a fling up from there opens the lowest.
+        assertEquals(closed, settle3(100f, velocityDown = 300f))
+        assertEquals(0, settle3(100f, velocityDown = -1_000f))
+    }
+
+    @Test
+    fun aFlingFromWithinAPixelOfADetentLeavesIt() {
+        // The finger barely moved the sheet off 72%: the flick still steps to the next detent.
+        assertEquals(2, settle3(720.5f, velocityDown = -1_000f))
+        assertEquals(0, settle3(719.5f, velocityDown = 1_000f))
+        assertEquals(1, settle3(481f, velocityDown = -1_000f))
+        // More than a pixel short of 72% on the way up: 72% is still ahead, so it stops there.
+        assertEquals(1, settle3(718f, velocityDown = -1_000f))
+        assertEquals(1, settle3(722f, velocityDown = 1_000f))
+    }
+
+    @Test
     fun aSingleDetentSettlesThereOrCloses() {
         assertEquals(0, raftDrawerSettle(700f, 0f, listOf(820f), fling))
         assertEquals(0, raftDrawerSettle(820f, -1_000f, listOf(820f), fling))
