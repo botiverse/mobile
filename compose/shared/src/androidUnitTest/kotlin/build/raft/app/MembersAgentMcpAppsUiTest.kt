@@ -743,7 +743,7 @@ class MembersAgentMcpAppsUiTest {
         // Switchable row chevron tap opens App accounts with shared param.
         onNodeWithTag(membersAgentMcpModelOpenTag("app-linear")).performScrollTo().performClick()
         waitForIdle()
-        assertEquals(listOf("app-notion" to "acc-mine", "app-linear" to "shared"), host.openedAccounts)
+        assertEquals(listOf<Pair<String, String?>>("app-notion" to "acc-mine", "app-linear" to "shared"), host.openedAccounts)
 
         // Toggle Linear OFF -> PUT exclusion + re-read.
         modelApps =
