@@ -728,14 +728,20 @@ class MembersAgentMcpAppsUiTest {
         assertEquals(1, host.modelLoadCalls)
         onNodeWithTag(MembersAgentGrantAccessButtonTag).assertDoesNotExist()
 
-        onNodeWithTag(membersAgentMcpModelRowTag("app-linear")).performScrollTo().assertTextContains("On the shared account", substring = true)
-        onNodeWithTag(membersAgentMcpModelRowTag("app-notion")).performScrollTo().assertTextContains("On my account", substring = true)
-        onNodeWithTag(membersAgentMcpModelRowTag("app-github")).performScrollTo().assertTextContains("On Bob's account · Sign-in expired", substring = true)
-        onNodeWithTag(membersAgentMcpModelRowTag("app-creator-off")).performScrollTo().assertTextContains("Turned off", substring = true)
-        onNodeWithTag(membersAgentMcpModelRowTag("app-admin-off")).performScrollTo().assertTextContains("An admin excluded Penny from this App.", substring = true)
+        fun assertRowHasText(appId: String, expected: String) {
+            onNodeWithTag(membersAgentMcpModelRowTag(appId))
+                .performScrollTo()
+                .assert(hasText(expected, substring = true) or hasAnyDescendant(hasText(expected, substring = true)))
+        }
+
+        assertRowHasText("app-linear", "On the shared account")
+        assertRowHasText("app-notion", "On my account")
+        assertRowHasText("app-github", "On Bob's account · Sign-in expired")
+        assertRowHasText("app-creator-off", "Turned off")
+        assertRowHasText("app-admin-off", "An admin excluded Penny from this App.")
         onNodeWithTag(membersAgentMcpModelSwitchTag("app-admin-off")).assertDoesNotExist()
-        onNodeWithTag(membersAgentMcpModelRowTag("app-disabled")).performScrollTo().assertTextContains("Can't use: App turned off", substring = true)
-        onNodeWithTag(membersAgentMcpModelRowTag("app-nosignin")).performScrollTo().assertTextContains("No sign-in needed", substring = true)
+        assertRowHasText("app-disabled", "Can't use: App turned off")
+        assertRowHasText("app-nosignin", "No sign-in needed")
 
         // Non-switchable row tap opens App accounts with exact mcp_account param.
         onNodeWithTag(membersAgentMcpModelRowTag("app-notion")).performScrollTo().performClick()
@@ -764,7 +770,7 @@ class MembersAgentMcpAppsUiTest {
         waitForIdle()
         assertEquals(listOf(Triple("app-linear", agentId.value, true)), host.exclusionCalls)
         assertEquals(2, host.modelLoadCalls)
-        onNodeWithTag(membersAgentMcpModelRowTag("app-linear")).performScrollTo().assertTextContains("Turned off", substring = true)
+        assertRowHasText("app-linear", "Turned off")
 
         // Toggle Figma ON with stale 403 -> silent re-read, no error line shown.
         onNodeWithTag(membersAgentMcpModelSwitchTag("app-creator-off")).performScrollTo().performClick()
