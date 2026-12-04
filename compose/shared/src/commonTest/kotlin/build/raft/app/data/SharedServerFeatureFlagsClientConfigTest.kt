@@ -541,7 +541,7 @@ class SharedServerFeatureFlagsClientConfigTest {
             // Once online 304 confirms the cached ETag, full snapshot hydrates cleanly!
             val hydrated = process2.prefetch(server)
             assertTrue(hydrated.resolved)
-            assertEquals(listOf("""W/"cc1:cold1234""""), coldSentEtags)
+            assertEquals(listOf<String?>("""W/"cc1:cold1234""""), coldSentEtags)
             assertTrue(process2.isUnifiedMessageStoreEnabled(server))
             assertFalse(process2.isActivityInPlaceEnabled(server))
             assertEquals("13100000", hydrated.variant(MOBILE_MIN_BUILD_ANDROID_V1_FEATURE_FLAG_KEY))
