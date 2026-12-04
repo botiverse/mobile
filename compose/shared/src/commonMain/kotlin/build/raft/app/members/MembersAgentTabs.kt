@@ -166,9 +166,13 @@ internal fun MembersAgentSkillsSection(
     skillsRetrying: Boolean = false,
     onRetrySkills: (() -> Unit)? = null,
 ) {
-    // Raft Agent Voice settings come right before AssistantOwnerSection and Skills (web AgentDetailPanel).
+    // Raft Agent Voice settings come right before State history access, AssistantOwnerSection and Skills (web AgentDetailPanel).
     if (detail != null && detail.summary?.deletedAt.isNullOrBlank() && detail.summary?.managedByAppInstallId.isNullOrBlank()) {
         MembersAgentVoiceSectionHost(detail.agentId)
+    }
+    // Which agents may read its states and times (owners/admins, its creator; web AgentDetailPanel).
+    if (detail != null) {
+        MembersAgentStateHistorySectionHost(detail.agentId)
     }
     // The owner's assistant settings come before Skills (web `AssistantOwnerSection`), emitted here
     // rather than in [MembersAgentProfileTab], whose body is shape-sensitive.

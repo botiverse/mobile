@@ -51,6 +51,10 @@ import build.raft.app.data.AgentMigrationIntent
 import build.raft.app.data.AgentMigrationStore
 import build.raft.app.data.isRaftHostVisible
 import build.raft.app.data.AgentAppGrantsRevokeStore
+import build.raft.app.data.AgentStateHistoryRepository
+import build.raft.app.data.RaftAgentStateHistoryNetworkApi
+import build.raft.app.data.StateHistoryAgent
+import build.raft.app.data.toStateHistoryAgent
 import build.raft.app.data.AgentSubagentStopStore
 import build.raft.app.data.AgentTurnStopStore
 import build.raft.app.data.AgentWorkerTimelineIntent
@@ -1109,6 +1113,14 @@ internal fun MemberDetailPageContent(
             detail = selectedAgentDetail,
             timeContext = timeContextProvider.current ?: timeContext,
         )
+    val agentStateHistorySectionScope =
+        rememberMemberDetailAgentStateHistorySectionScope(
+            provider = provider,
+            agentRoute = routeState as? MemberDetailRouteState.Agent,
+            detail = selectedAgentDetail,
+            serverMembersState = serverMembersState,
+            timeContext = timeContextProvider.current ?: timeContext,
+        )
     val profileDescriptionServerId =
         when (val current = routeState) {
             is MemberDetailRouteState.Agent -> current.server.id.value
@@ -1120,6 +1132,7 @@ internal fun MemberDetailPageContent(
         LocalMembersRuntimeAccountUsageAccess provides runtimeAccountUsageAccess,
         LocalAssistantOwnerScope provides assistantOwnerScope,
         build.raft.app.agents.LocalAgentVoiceSectionScope provides agentVoiceSectionScope,
+        build.raft.app.agents.LocalAgentStateHistorySectionScope provides agentStateHistorySectionScope,
         LocalRaftTimeContextProvider provides timeContextProvider,
         LocalRaftProfileDescriptionArtifacts provides profileDescriptionArtifacts,
         LocalRaftArtifactOpenStoreScope provides provider.storeScope,
@@ -2671,6 +2684,74 @@ private fun rememberMemberDetailAgentVoiceSectionScope(
             featureFlags = flags,
             serverId = route.server.id.value,
             canManage = canManage,
+            timeContext = timeContext,
+        )
+    }
+}
+
+@Composable
+private fun rememberMemberDetailAgentStateHistorySectionScope(
+    provider: MemberDetailRouteProvider,
+    agentRoute: MemberDetailRouteState.Agent?,
+    detail: AgentDetailSnapshot?,
+    serverMembersState: build.raft.app.data.SharedServerMembersState,
+    timeContext: RaftTimeContext?,
+): build.raft.app.agents.AgentStateHistorySectionScope? {
+    val route = agentRoute ?: return null
+    val bridge = provider.bridge
+    val repository =
+        remember(bridge, provider.storeScope) {
+            val networkClient = build.raft.app.data.RaftSharedStoreRegistry.get(bridge).networkClient(provider.storeScope)
+            AgentStateHistoryRepository(RaftAgentStateHistoryNetworkApi(networkClient))
+        }
+    val serverId = route.server.id
+    val entry = serverMembersState.entryFor(serverId)
+    val serverAgents =
+        remember(entry?.members, serverId) {
+            entry?.members.orEmpty().mapNotNull { it.toStateHistoryAgent(fallbackServerId = serverId.value) }
+        }
+    val rosterProfile = detail?.agentId?.value?.trim()?.let { entry?.membersById?.get(it) }
+    val summary = detail?.summary
+    val targetAgent =
+        remember(detail?.agentId, summary, rosterProfile, serverId) {
+            if (detail == null) {
+                null
+            } else if (summary != null) {
+                StateHistoryAgent(
+                    id = summary.id.ifBlank { detail.agentId.value },
+                    name = summary.name.ifBlank { rosterProfile?.handle.orEmpty() },
+                    displayName = summary.displayName?.takeIf { it.isNotBlank() } ?: rosterProfile?.displayName,
+                    serverId = serverId.value,
+                    creatorType = summary.creatorType ?: summary.creator?.type ?: rosterProfile?.agentCreatorType,
+                    creatorId =
+                        summary.creatorId
+                            ?: summary.creator?.id
+                            ?: rosterProfile?.agentCreatorId
+                            ?: rosterProfile?.agentCreatorUserId,
+                    deletedAt = summary.deletedAt ?: rosterProfile?.agentDeletedAt,
+                    inMemberLists = rosterProfile?.inMemberLists,
+                    assistantOwnerUserId = summary.assistantOwnerUserId ?: rosterProfile?.assistantOwnerUserId,
+                    managedByAppInstallId = summary.managedByAppInstallId ?: rosterProfile?.managedByAppInstallId,
+                )
+            } else {
+                rosterProfile?.toStateHistoryAgent(fallbackServerId = serverId.value)
+            }
+        }
+    val bounded =
+        membersAgentIsBoundedPublicProjection(
+            accessMode = route.accessMode,
+            profileProjection =
+                summary?.profileProjection?.takeIf { it.isNotBlank() } ?: rosterProfile?.profileProjection,
+        )
+    return remember(repository, serverId, route.server.role, route.currentUserId, bounded, targetAgent, serverAgents, timeContext) {
+        build.raft.app.agents.AgentStateHistorySectionScope(
+            repository = repository,
+            serverId = serverId,
+            serverRole = route.server.role,
+            currentUserId = route.currentUserId,
+            boundedProjection = bounded,
+            targetAgent = targetAgent,
+            serverAgents = serverAgents,
             timeContext = timeContext,
         )
     }
