@@ -10,14 +10,17 @@ from typing import Any
 
 from .ab_verdict import evaluate_ab, evaluate_calibration
 from .android_perfetto import build_perfetto_config, parse_android_capture
+from .diagnostics_bundle import format_triage_markdown, triage_diagnostic_bundle
 from .ios_xctrace import parse_xctrace_exports
 from .rc_gate import (
+    DEFAULT_DS_NODE_UPDATES_LIMIT,
+    DEFAULT_DS_REDUNDANT_RECOMP_FAIL,
     RC_GATE_DEFAULT_SCENARIOS,
     SLOW_FRAME_RATIO_REGRESSION_WARN_DELTA,
     evaluate_rc_gate,
     format_rc_gate_markdown,
 )
-from .scenarios import ANDROID_PACKAGE, DEFAULT_FIXTURE_TAG, list_scenarios
+from .scenarios import ANDROID_PACKAGE, DEFAULT_FIXTURE_TAG, RC_GATE_SUITES, list_scenarios
 from .schema import read_jsonl, validate_jsonl_file, write_jsonl
 
 
@@ -255,7 +258,7 @@ def build_parser() -> argparse.ArgumentParser:
     # rc-gate
     p_rc = sub.add_parser(
         "rc-gate",
-        help="Evaluate pre-release RC push-transition performance gate (SOP §6.2 #10)",
+        help="Evaluate scenario-aware pre-release RC performance gate (SOP §6.2 #10 + Vitals/HIG/budgets)",
     )
     p_rc.add_argument("input_jsonl", nargs="+", help="One or more mobile_runs JSONL files for the RC candidate")
     p_rc.add_argument(
@@ -264,10 +267,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="Optional previous-release mobile_runs JSONL file(s) for fixed-budget slow-frame trend delta",
     )
     p_rc.add_argument(
+        "--suite",
+        choices=tuple(RC_GATE_SUITES.keys()),
+        help="Named scenario suite preset (core, large-server, ds, all); overridden by explicit --scenarios",
+    )
+    p_rc.add_argument(
         "--scenarios",
         nargs="+",
-        default=list(RC_GATE_DEFAULT_SCENARIOS),
-        help="Target scenarios to evaluate (default: thread_open channel_switch)",
+        help="Target scenarios to evaluate (defaults to --suite or core: thread_open channel_switch)",
     )
     p_rc.add_argument(
         "--require-scenarios",
@@ -285,6 +292,39 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         default=SLOW_FRAME_RATIO_REGRESSION_WARN_DELTA,
         help="Warn when fixed-budget slow-frame ratio regresses by more than this delta vs --baseline (default: 0.05)",
+    )
+    p_rc.add_argument("--max-http-requests", type=int, help="Hard ceiling for segments.http_request_count")
+    p_rc.add_argument(
+        "--max-http-exact-duplicates",
+        type=int,
+        help="Hard ceiling for segments.http_exact_duplicate_request_count",
+    )
+    p_rc.add_argument(
+        "--max-ds-redundant-recomp",
+        type=int,
+        default=DEFAULT_DS_REDUNDANT_RECOMP_FAIL,
+        help="Budget ceiling for segments.ds_recomp_redundant_count (default: 0)",
+    )
+    p_rc.add_argument(
+        "--max-ds-recomp-per-item",
+        type=int,
+        help="Optional ceiling for segments.ds_recomp_max_per_item_count",
+    )
+    p_rc.add_argument(
+        "--max-ds-node-updates",
+        type=int,
+        default=DEFAULT_DS_NODE_UPDATES_LIMIT,
+        help="Budget ceiling for segments.ds_node_updates_count on unchanged recomposition (default: 0)",
+    )
+    p_rc.add_argument(
+        "--max-ds-node-creates",
+        type=int,
+        help="Optional ceiling for segments.ds_node_creates_count",
+    )
+    p_rc.add_argument(
+        "--strict-ds-recomp",
+        action="store_true",
+        help="Escalate DS recomposition / Modifier.Node budget breaches from WARN to FAIL",
     )
     p_rc.add_argument("--no-filter-thermal", action="store_true")
     p_rc.add_argument(
@@ -304,6 +344,28 @@ def build_parser() -> argparse.ArgumentParser:
         help="Output format (default: markdown table for release issues)",
     )
     p_rc.add_argument("--out", help="Optional output file path")
+
+    # triage-bundle
+    p_tri = sub.add_parser(
+        "triage-bundle",
+        help="Triage a raft-diagnostics.zip, raft-diagnostics.jsonl, or raw log file into an actionable perf report",
+    )
+    p_tri.add_argument("bundle_path", help="Path to raft-diagnostics.zip, .jsonl, .log, or directory")
+    p_tri.add_argument(
+        "--refresh-hz",
+        type=float,
+        default=120.0,
+        help="Target display refresh rate for nav transition thresholds (default: 120)",
+    )
+    p_tri.add_argument("--top-n", type=int, default=10, help="Max rows in top spikes / endpoints tables (default: 10)")
+    p_tri.add_argument("--fail-on-warn", action="store_true", help="Exit 1 on WARN in addition to FAIL")
+    p_tri.add_argument(
+        "--format",
+        choices=("markdown", "json"),
+        default="markdown",
+        help="Output format (default: markdown)",
+    )
+    p_tri.add_argument("--out", help="Optional output file path")
 
     return parser
 
@@ -575,21 +637,63 @@ def _cmd_rc_gate(args: argparse.Namespace) -> int:
             baseline_rows = []
             for path in args.baseline:
                 baseline_rows.extend(read_jsonl(path))
+        if args.scenarios:
+            target_scenarios = args.scenarios
+        elif args.suite:
+            target_scenarios = list(RC_GATE_SUITES[args.suite])
+        else:
+            target_scenarios = list(RC_GATE_DEFAULT_SCENARIOS)
         report = evaluate_rc_gate(
             rows,
             baseline_rows=baseline_rows,
-            scenarios=args.scenarios,
+            scenarios=target_scenarios,
             require_scenarios=args.require_scenarios,
             min_runs=args.min_runs,
             require_large_fixture=args.require_large_fixture,
             filter_thermal=not args.no_filter_thermal,
             strict_thermal=args.strict_thermal,
             slow_frame_regression_warn_delta=args.slow_frame_warn_delta,
+            max_http_requests=args.max_http_requests,
+            max_http_exact_duplicates=args.max_http_exact_duplicates,
+            max_ds_redundant_recomp=args.max_ds_redundant_recomp,
+            max_ds_recomp_per_item=args.max_ds_recomp_per_item,
+            max_ds_node_updates=args.max_ds_node_updates,
+            max_ds_node_creates=args.max_ds_node_creates,
+            strict_ds_recomp=args.strict_ds_recomp,
         )
         rendered = (
             json.dumps(report, indent=2)
             if args.format == "json"
             else format_rc_gate_markdown(report)
+        )
+        if args.out:
+            out_path = Path(args.out)
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(rendered + "\n", encoding="utf-8")
+        else:
+            print(rendered)
+    except (OSError, ValueError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
+    status = report["status"]
+    if status == "PASS":
+        return 0
+    if status == "WARN":
+        return 1 if args.fail_on_warn else 0
+    return 1
+
+
+def _cmd_triage_bundle(args: argparse.Namespace) -> int:
+    try:
+        report = triage_diagnostic_bundle(
+            args.bundle_path,
+            refresh_hz=args.refresh_hz,
+            top_n=args.top_n,
+        )
+        rendered = (
+            json.dumps(report, indent=2)
+            if args.format == "json"
+            else format_triage_markdown(report)
         )
         if args.out:
             out_path = Path(args.out)
@@ -619,6 +723,7 @@ def main(argv: list[str] | None = None) -> int:
         "ab-verdict": _cmd_ab_verdict,
         "calibrate": _cmd_calibrate,
         "rc-gate": _cmd_rc_gate,
+        "triage-bundle": _cmd_triage_bundle,
     }
     return dispatch[args.subcommand](args)
 

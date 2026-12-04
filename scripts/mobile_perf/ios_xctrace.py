@@ -15,13 +15,18 @@ import math
 import re
 import subprocess
 import xml.etree.ElementTree as ET
-from collections import Counter, defaultdict
+from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
 
 from .ab_verdict import is_thermal_throttled
+from .log_markers import (
+    HTTP_START_EVENT_RE,
+    DsRecompAccumulator,
+    HttpFanoutAccumulator,
+    StoreThreadingAccumulator,
+)
 from .scenarios import DEFAULT_FIXTURE_TAG
 from .schema import (
     FIXED_BUDGET_60HZ_MS,
@@ -703,23 +708,6 @@ def _coerce_num(raw: str) -> Any:
         return cleaned
 
 
-def _normalize_http_endpoint(raw_path: Any, raw_method: Any = None) -> tuple[str, str]:
-    method = str(raw_method).strip().upper() if raw_method is not None and str(raw_method).strip() else "GET"
-    if raw_path is None:
-        return method, "<unknown>"
-    text = str(raw_path).strip()
-    if not text:
-        return method, "<unknown>"
-    parsed = urlsplit(text)
-    if parsed.scheme and parsed.netloc:
-        path = parsed.path or "/"
-    else:
-        path = parsed.path or text.split("#", 1)[0].split("?", 1)[0]
-    if len(path) > 1:
-        path = path.rstrip("/")
-    return method, path or "/"
-
-
 def _extract_markers_from_text_lines(lines: Sequence[str]) -> dict[str, Any]:
     segments: dict[str, Any] = {}
     duration_ms: float | None = None
@@ -752,9 +740,10 @@ def _extract_markers_from_text_lines(lines: Sequence[str]) -> dict[str, Any]:
     nav_push_p95_frame_ms_list: list[float] = []
     nav_push_ratio_frames = 0
     nav_push_ratio_jank = 0
-    http_request_counts: Counter[tuple[str, str]] = Counter()
+    http_acc = HttpFanoutAccumulator()
+    store_acc = StoreThreadingAccumulator()
+    ds_recomp_acc = DsRecompAccumulator()
     nav_transition_event_re = re.compile(r"(?:^|[\s:])nav_transition_frames(?:\s|$)")
-    http_start_event_re = re.compile(r"(?:^|[\s:])slock_http_execute_start(?:\s|$)")
 
     for raw_line in lines:
         line = raw_line.strip()
@@ -919,10 +908,14 @@ def _extract_markers_from_text_lines(lines: Sequence[str]) -> dict[str, Any]:
                         nav_push_ratio_frames += raw_frames
                         nav_push_ratio_jank += bounded_jank
 
-        elif http_start_event_re.search(line):
-            http_request_counts[_normalize_http_endpoint(kv.get("path"), kv.get("method"))] += 1
+        elif HTTP_START_EVENT_RE.search(line):
+            http_acc.observe(kv.get("path"), kv.get("method"))
+
+        elif store_acc.observe_line(line, kv):
+            pass
 
         else:
+            ds_recomp_acc.observe_line(line, kv)
             if "reading_anchor" in line and "reading_anchor_attempt_count" not in kv:
                 attempt = kv.get("attempt") or kv.get("owner_attempt")
                 if isinstance(attempt, int) and not isinstance(attempt, bool) and attempt > 0:
@@ -997,17 +990,25 @@ def _extract_markers_from_text_lines(lines: Sequence[str]) -> dict[str, Any]:
         segments["nav_transition_push_frame_p95_max_ms"] = round(max(nav_push_p95_frame_ms_list), 3)
     if nav_push_ratio_frames > 0:
         segments["nav_transition_push_jank_ratio"] = round(nav_push_ratio_jank / nav_push_ratio_frames, 6)
-    if http_request_counts:
-        total_http = sum(http_request_counts.values())
-        dup_http = sum(cnt - 1 for cnt in http_request_counts.values() if cnt > 1)
-        segments["http_request_count"] = total_http
-        segments["http_duplicate_request_count"] = dup_http
+    segments.update(http_acc.to_segments())
+    segments.update(store_acc.to_segments())
+    segments.update(ds_recomp_acc.to_segments())
+
+    log_extra: dict[str, Any] = {}
+    log_extra.update(http_acc.to_extra())
+    store_violations = store_acc.to_extra()
+    if store_violations:
+        log_extra["store_threading_violations"] = store_violations
+    ds_recomp_components = ds_recomp_acc.to_extra()
+    if ds_recomp_components:
+        log_extra["ds_recomp_by_component"] = ds_recomp_components
 
     return {
         "duration_ms": duration_ms,
         "ttfd_ms": ttfd_ms,
         "mem_peak_mb": mem_peak_mb,
         "segments": segments,
+        "extra": log_extra,
     }
 
 
@@ -1056,6 +1057,7 @@ def parse_ios_signpost_or_log_markers(
                     "activity_scroll_and_swipe",
                     "global_search_typeahead",
                     "members_directory_and_detail_push",
+                    "ds_list_scroll",
                 ):
                     duration_ms = round(dur_ms, 3)
                 elif name in ("cold_start", "ttfd"):
@@ -1105,6 +1107,7 @@ def parse_ios_signpost_or_log_markers(
         "ttfd_ms": ttfd_ms if ttfd_ms is not None else log_parsed["ttfd_ms"],
         "mem_peak_mb": log_parsed["mem_peak_mb"],
         "segments": merged_segments,
+        "extra": log_parsed.get("extra") or {},
     }
 
 
@@ -1343,6 +1346,11 @@ def parse_xctrace_exports(
         **common,
     )
 
+    diagnose_extra = dict(extra_dict)
+    for k, v in (markers.get("extra") or {}).items():
+        diagnose_extra.setdefault(k, v)
+    diagnose_common = {**common, "extra": diagnose_extra}
+
     diagnose_row = make_diagnose_row(
         run_id=diagnose_run_id or f"{run_id}-diag",
         window_ms=resolved_window_ms if (resolved_window_ms is not None and resolved_window_ms > 0) else None,
@@ -1351,11 +1359,13 @@ def parse_xctrace_exports(
         metal_ms=metal["metal_ms"],
         worst_frame_ms=hitches["worst_frame_ms"] if has_samples else None,
         slow_frame_count=resolved_slow_frame_count,
-        compose_recomp_count=None,
+        compose_recomp_count=segments.get("ds_recomp_total_count")
+        if isinstance(segments.get("ds_recomp_total_count"), int)
+        else None,
         top_hotspots=time_prof["top_hotspots"],
         trace_sha256=trace_sha256,
         trace_link=trace_link,
-        **common,
+        **diagnose_common,
     )
 
     run_errors = validate_run_row(run_row)

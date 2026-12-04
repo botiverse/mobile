@@ -38,22 +38,42 @@ dev:{device_id}|os:{os_version}|build:{build_type}|fx:{fixture_tag}|layout:{layo
 7. **Canonical `top_hotspots` shape.** Each entry in `mobile_diagnose_runs.top_hotspots` has exact keys `{symbol, thread, self_ms, total_ms}` with `total_ms >= self_ms`.
 8. **UTC timestamps.** `taken_at` must be ISO-8601 UTC ending in `Z`.
 
-## Canonical Scenarios (`mobile-bench-v1`)
+## Canonical Scenarios (`mobile-bench-v1` + `mobile-bench-large-v1` + Design System)
 
-All 8 canonical scenarios target the fixed read-only staging fixture `mobile-bench-v1`:
+All 14 canonical scenarios cover core (`mobile-bench-v1`), large-server (`mobile-bench-large-v1`: 24 channels, 3,180 tasks, 180-reply thread), and Design System (`ds_list_scroll`) flows:
 
-| Scenario | Online Event(s) | Primary KPI (Android / iOS) | Calibration Mode (Android / iOS metric) | Required `segments` |
+| Scenario | Fixture | Gate Profile | Primary KPI (Android / iOS) | Required `segments` |
 | --- | --- | --- | --- | --- |
-| `cold_start` | `mobile.cold_start` / `startup` | `ttfd_ms` / `ttfd_ms` | `latency_ms` (`ttfd_ms` / `ttfd_ms`) | `process_init_ms`, `compose_first_frame_ms`, `auth_bootstrap_ms`, `first_feed_render_ms` |
-| `channel_switch` | `mobile.frames.nav_transition` | `duration_ms` / `duration_ms` | `latency_ms` (`duration_ms` / `duration_ms`) | `input_delay_ms`, `network_ms`, `recompose_layout_ms`, `render_gpu_ms`, `frame_count` |
-| `thread_scroll_ime` | `mobile.frames.scroll` | `frame_p95_ms` / `hitch_ms_per_s` | `slow_frames` (`slow_frame_ratio` / `hitch_ms_per_s`) | `ui_thread_ms`, `recompose_ms`, `render_thread_or_metal_ms`, `ime_settle_ms`, `frame_count` |
-| `thread_reply_ime_toggle` | `mobile.frames.ime_toggle` + `SlockIme:ime_animation_end` | `frame_p95_ms` / `hitch_ms_per_s` | `slow_frames` (`slow_frame_ratio` / `hitch_ms_per_s`) | `ui_thread_ms`, `recompose_ms`, `render_thread_or_metal_ms`, `ime_settle_ms`, `frame_count` |
-| `composer_first_char` | `first_char_latency` | `duration_ms` / `duration_ms` | `latency_ms` (`duration_ms` / `duration_ms`) | `first_char_p50_ms`, `first_char_p95_ms`, `key_to_state_ms`, `text_layout_ms`, `recompose_ms`, `draw_ms`, `frame_count` |
-| `webview_open` | `mobile.webview.load` | `duration_ms` / `duration_ms` | `latency_ms` (`duration_ms` / `duration_ms`) | `container_init_ms`, `prewarm_hit_count`, `network_ms`, `first_paint_ms` |
-| `thread_open` | `mobile.thread_open` | `duration_ms` / `duration_ms` | `latency_ms` (`duration_ms` / `duration_ms`) | `cache_rows_shown_ms`, `network_applied_ms`, `reading_anchor_attempt_count`, `visible_shift_dp`, `shift_count`, `frame_count` |
-| `foreground_resume` | `mobile.frames.resume` + `activity:foreground_sync_updated` | `duration_ms` / `duration_ms` | `latency_ms` (`duration_ms` / `duration_ms`) | `resume_first_frame_ms`, `mutex_wait_ms`, `jitter_wait_ms`, `network_fetch_ms`, `rss_mb`, `pss_mb`, `frame_count` |
+| `cold_start` | `mobile-bench-v1` | `cold_start` | `ttfd_ms` / `ttfd_ms` | `process_init_ms`, `compose_first_frame_ms`, `auth_bootstrap_ms`, `first_feed_render_ms` |
+| `channel_switch` | `mobile-bench-v1` | `nav_push` | `duration_ms` / `duration_ms` | `input_delay_ms`, `network_ms`, `recompose_layout_ms`, `render_gpu_ms`, `frame_count` |
+| `thread_scroll_ime` | `mobile-bench-v1` | `scroll_gesture` | `frame_p95_ms` / `hitch_ms_per_s` | `ui_thread_ms`, `recompose_ms`, `render_thread_or_metal_ms`, `ime_settle_ms`, `frame_count` |
+| `thread_reply_ime_toggle` | `mobile-bench-v1` | `scroll_gesture` | `frame_p95_ms` / `hitch_ms_per_s` | `ui_thread_ms`, `recompose_ms`, `render_thread_or_metal_ms`, `ime_settle_ms`, `frame_count` |
+| `composer_first_char` | `mobile-bench-v1` | `interaction_latency` | `duration_ms` / `duration_ms` | `first_char_p50_ms`, `first_char_p95_ms`, `key_to_state_ms`, `text_layout_ms`, `recompose_ms`, `draw_ms`, `frame_count` |
+| `webview_open` | `mobile-bench-v1` | `interaction_latency` | `duration_ms` / `duration_ms` | `container_init_ms`, `prewarm_hit_count`, `network_ms`, `first_paint_ms` |
+| `thread_open` | `mobile-bench-v1` | `nav_push` | `duration_ms` / `duration_ms` | `cache_rows_shown_ms`, `network_applied_ms`, `reading_anchor_attempt_count`, `visible_shift_dp`, `shift_count`, `frame_count` |
+| `foreground_resume` | `mobile-bench-v1` | `interaction_latency` | `duration_ms` / `duration_ms` | `resume_first_frame_ms`, `mutex_wait_ms`, `jitter_wait_ms`, `network_fetch_ms`, `rss_mb`, `pss_mb`, `frame_count` |
+| `tasks_tab_open_and_filter` | `mobile-bench-large-v1` | `scroll_gesture` | `frame_p95_ms` / `hitch_ms_per_s` | `ui_thread_ms`, `recompose_ms`, `render_thread_or_metal_ms`, `frame_count` |
+| `server_drawer_swipe` | `mobile-bench-large-v1` | `scroll_gesture` | `frame_p95_ms` / `hitch_ms_per_s` | `ui_thread_ms`, `recompose_ms`, `render_thread_or_metal_ms`, `frame_count` |
+| `activity_scroll_and_swipe` | `mobile-bench-large-v1` | `scroll_gesture` | `frame_p95_ms` / `hitch_ms_per_s` | `ui_thread_ms`, `recompose_ms`, `render_thread_or_metal_ms`, `frame_count` |
+| `global_search_typeahead` | `mobile-bench-large-v1` | `interaction_latency` | `duration_ms` / `duration_ms` | `network_ms`, `recompose_layout_ms`, `frame_count` |
+| `members_directory_and_detail_push` | `mobile-bench-large-v1` | `nav_push` | `duration_ms` / `duration_ms` | `network_ms`, `recompose_layout_ms`, `frame_count` |
+| `ds_list_scroll` | `mobile-bench-v1` | `scroll_gesture` | `frame_p95_ms` / `hitch_ms_per_s` | `ui_thread_ms`, `recompose_ms`, `render_thread_or_metal_ms`, `frame_count` |
 
 `thread_reply_ime_toggle` exercises a 2-layer navigation stack (`AppShell -> Channel -> ThreadReply`, `stack_depth=2`) with repeated IME open/close toggles (`ime_toggle_count=6`) to catch stacked-route recomposition and IME animation stalls on both 120Hz phones and lower-Hz cloud/virtual devices.
+
+## Scenario-Aware `rc-gate` & Hz-Independent Invariants
+
+`rc-gate` evaluates each scenario using its `gate_profile`:
+- `nav_push`: `nav_transition_push_longest_frame_max_ms` (`≥90Hz`: ≤33/50ms; `60Hz`: ≤50/66ms) and `nav_transition_push_jank_ratio` (≤15%/25%).
+- `scroll_gesture`: `frame_p95_ms` (`≥90Hz`: ≤12/16.7ms; `60Hz`: ≤16.7/25ms), `slow_frame_ratio` (≤5%/10%), and Apple HIG `hitch_ms_per_s` (≤5/10 ms/s).
+- `cold_start`: `ttfd_ms` (≤1500/2000ms).
+- `interaction_latency`: `duration_ms` against per-scenario budgets.
+
+**Hz-independent invariants (enforced even on `<55Hz` software-rendered emulators):**
+- **Android Vitals Frozen Frames (`>700ms`)**: any `frozen_frames_gt_700ms_count > 0` fails closed.
+- **Store Threading Integrity**: any `store_write_off_dispatcher` or `blocking_call_on_store_dispatcher` violation fails closed (`== 0` required).
+- **HTTP Fan-Out & Exact Duplicates**: tracks both path-normalized (`http_duplicate_request_count`) and query-canonical exact duplicates (`http_exact_duplicate_request_count`), failing on exact duplicate storms (`>2` by default or `--max-http-exact-duplicates`) or per-scenario fan-out ceilings (`--max-http-requests`).
+- **Design System Recomposition & `Modifier.Node` Counters (`#proj-mobile:#547`)**: parses `ds_node_updates_count`, `ds_node_creates_count`, `ds_recomp_total_count`, `ds_recomp_redundant_count`, `ds_recomp_max_per_item_count`, and per-component `ds_recomp component=... count=... redundant=... maxPerItem=...` lines on both Android and iOS. `rc-gate` emits `WARN` during initial soak and escalates to `FAIL` with `--strict-ds-recomp`.
 
 ## Fixed-Budget Slow-Frame Breakdown (`>8.3ms` and `>16.7ms`)
 
@@ -119,9 +139,13 @@ python3 -m scripts.mobile_perf calibrate --base scroll_base.jsonl --injected scr
 python3 -m scripts.mobile_perf calibrate --base ime_base.jsonl --injected ime_inj.jsonl \
   --metric segments.slow_frames_gt_8_3ms_ratio --injected-slow-frames 20
 
-# Evaluate pre-release RC push-transition perf gate (SOP §6.2 #10, emits Markdown table by default)
+# Evaluate pre-release RC performance gate (scenario-aware suites: core, large-server, ds, all)
 python3 -m scripts.mobile_perf rc-gate rc_runs.jsonl --baseline prev_release_runs.jsonl
-python3 -m scripts.mobile_perf rc-gate rc_runs.jsonl --require-scenarios thread_open channel_switch --require-large-fixture --format json
+python3 -m scripts.mobile_perf rc-gate rc_runs.jsonl --suite large-server --require-large-fixture --format json
+python3 -m scripts.mobile_perf rc-gate ds_runs.jsonl --suite ds --strict-ds-recomp
+
+# Instant triage of a real-device user feedback bundle (raft-diagnostics.zip / .jsonl / logcat)
+python3 -m scripts.mobile_perf triage-bundle raft-diagnostics.zip --refresh-hz 120
 ```
 
 ## Paired A/B Verdict & Calibration Rules

@@ -6,9 +6,11 @@ from dataclasses import asdict, dataclass
 from typing import Any
 
 from .schema import (
+    DS_RECOMP_SEGMENT_KEYS,
     FIXED_BUDGET_SLOW_FRAME_SEGMENT_KEYS,
     FROZEN_FRAME_SEGMENT_KEYS,
     HTTP_FANOUT_SEGMENT_KEYS,
+    STORE_THREADING_SEGMENT_KEYS,
 )
 
 DEFAULT_FIXTURE_TAG = "mobile-bench-v1"
@@ -16,9 +18,16 @@ LARGE_SERVER_FIXTURE_TAG = "mobile-bench-large-v1"
 ANDROID_PACKAGE = "build.raft.app"
 IOS_BUNDLE_ID = "build.raft.app"
 VALID_CALIBRATION_MODES: frozenset[str] = frozenset({"latency_ms", "slow_frames"})
+VALID_GATE_PROFILES: frozenset[str] = frozenset(
+    {"nav_push", "scroll_gesture", "cold_start", "interaction_latency"}
+)
 
 _COMMON_OPTIONAL_SEGMENTS: tuple[str, ...] = (
-    FIXED_BUDGET_SLOW_FRAME_SEGMENT_KEYS + FROZEN_FRAME_SEGMENT_KEYS + HTTP_FANOUT_SEGMENT_KEYS
+    FIXED_BUDGET_SLOW_FRAME_SEGMENT_KEYS
+    + FROZEN_FRAME_SEGMENT_KEYS
+    + HTTP_FANOUT_SEGMENT_KEYS
+    + STORE_THREADING_SEGMENT_KEYS
+    + DS_RECOMP_SEGMENT_KEYS
 )
 
 _IME_ANIMATION_OPTIONAL_SEGMENTS: tuple[str, ...] = (
@@ -73,6 +82,11 @@ class ScenarioSpec:
     calibration_mode: str = "latency_ms"
     calibration_metric: str = "duration_ms"
     ios_calibration_metric: str = "duration_ms"
+    gate_profile: str = "nav_push"
+    duration_warn_ms: float | None = None
+    duration_fail_ms: float | None = None
+    http_request_warn_budget: int | None = None
+    http_request_fail_budget: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -98,6 +112,9 @@ SCENARIOS: dict[str, ScenarioSpec] = {
         calibration_mode="latency_ms",
         calibration_metric="ttfd_ms",
         ios_calibration_metric="ttfd_ms",
+        gate_profile="cold_start",
+        duration_warn_ms=1500.0,
+        duration_fail_ms=2000.0,
         android_capture={
             "package": ANDROID_PACKAGE,
             "component": f"{ANDROID_PACKAGE}/.MainActivity",
@@ -143,6 +160,9 @@ SCENARIOS: dict[str, ScenarioSpec] = {
         calibration_mode="latency_ms",
         calibration_metric="duration_ms",
         ios_calibration_metric="duration_ms",
+        gate_profile="nav_push",
+        http_request_warn_budget=12,
+        http_request_fail_budget=20,
         android_capture={
             "package": ANDROID_PACKAGE,
             "duration_ms": 6000,
@@ -183,6 +203,7 @@ SCENARIOS: dict[str, ScenarioSpec] = {
         calibration_mode="slow_frames",
         calibration_metric="slow_frame_ratio",
         ios_calibration_metric="hitch_ms_per_s",
+        gate_profile="scroll_gesture",
         android_capture={
             "package": ANDROID_PACKAGE,
             "duration_ms": 10000,
@@ -230,6 +251,7 @@ SCENARIOS: dict[str, ScenarioSpec] = {
         calibration_mode="slow_frames",
         calibration_metric="slow_frame_ratio",
         ios_calibration_metric="hitch_ms_per_s",
+        gate_profile="scroll_gesture",
         android_capture={
             "package": ANDROID_PACKAGE,
             "duration_ms": 12000,
@@ -278,6 +300,9 @@ SCENARIOS: dict[str, ScenarioSpec] = {
         calibration_mode="latency_ms",
         calibration_metric="duration_ms",
         ios_calibration_metric="duration_ms",
+        gate_profile="interaction_latency",
+        duration_warn_ms=50.0,
+        duration_fail_ms=100.0,
         android_capture={
             "package": ANDROID_PACKAGE,
             "duration_ms": 8000,
@@ -319,6 +344,9 @@ SCENARIOS: dict[str, ScenarioSpec] = {
         calibration_mode="latency_ms",
         calibration_metric="duration_ms",
         ios_calibration_metric="duration_ms",
+        gate_profile="interaction_latency",
+        duration_warn_ms=1000.0,
+        duration_fail_ms=2000.0,
         android_capture={
             "package": ANDROID_PACKAGE,
             "duration_ms": 10000,
@@ -367,6 +395,9 @@ SCENARIOS: dict[str, ScenarioSpec] = {
         calibration_mode="latency_ms",
         calibration_metric="duration_ms",
         ios_calibration_metric="duration_ms",
+        gate_profile="nav_push",
+        http_request_warn_budget=12,
+        http_request_fail_budget=20,
         android_capture={
             "package": ANDROID_PACKAGE,
             "duration_ms": 6000,
@@ -409,6 +440,9 @@ SCENARIOS: dict[str, ScenarioSpec] = {
         calibration_mode="latency_ms",
         calibration_metric="duration_ms",
         ios_calibration_metric="duration_ms",
+        gate_profile="interaction_latency",
+        duration_warn_ms=400.0,
+        duration_fail_ms=800.0,
         android_capture={
             "package": ANDROID_PACKAGE,
             "duration_ms": 6000,
@@ -451,6 +485,9 @@ SCENARIOS: dict[str, ScenarioSpec] = {
         calibration_mode="slow_frames",
         calibration_metric="slow_frame_ratio",
         ios_calibration_metric="hitch_ms_per_s",
+        gate_profile="scroll_gesture",
+        http_request_warn_budget=6,
+        http_request_fail_budget=12,
         android_capture={
             "package": ANDROID_PACKAGE,
             "duration_ms": 10000,
@@ -495,6 +532,9 @@ SCENARIOS: dict[str, ScenarioSpec] = {
         calibration_mode="slow_frames",
         calibration_metric="slow_frame_ratio",
         ios_calibration_metric="hitch_ms_per_s",
+        gate_profile="scroll_gesture",
+        http_request_warn_budget=2,
+        http_request_fail_budget=5,
         android_capture={
             "package": ANDROID_PACKAGE,
             "duration_ms": 8000,
@@ -539,6 +579,9 @@ SCENARIOS: dict[str, ScenarioSpec] = {
         calibration_mode="slow_frames",
         calibration_metric="slow_frame_ratio",
         ios_calibration_metric="hitch_ms_per_s",
+        gate_profile="scroll_gesture",
+        http_request_warn_budget=4,
+        http_request_fail_budget=8,
         android_capture={
             "package": ANDROID_PACKAGE,
             "duration_ms": 10000,
@@ -582,6 +625,11 @@ SCENARIOS: dict[str, ScenarioSpec] = {
         calibration_mode="latency_ms",
         calibration_metric="duration_ms",
         ios_calibration_metric="duration_ms",
+        gate_profile="interaction_latency",
+        duration_warn_ms=300.0,
+        duration_fail_ms=600.0,
+        http_request_warn_budget=6,
+        http_request_fail_budget=12,
         android_capture={
             "package": ANDROID_PACKAGE,
             "duration_ms": 8000,
@@ -623,6 +671,9 @@ SCENARIOS: dict[str, ScenarioSpec] = {
         calibration_mode="latency_ms",
         calibration_metric="duration_ms",
         ios_calibration_metric="duration_ms",
+        gate_profile="nav_push",
+        http_request_warn_budget=6,
+        http_request_fail_budget=12,
         android_capture={
             "package": ANDROID_PACKAGE,
             "duration_ms": 8000,
@@ -643,9 +694,70 @@ SCENARIOS: dict[str, ScenarioSpec] = {
             "calibration_metric": "duration_ms",
         },
     ),
+    "ds_list_scroll": ScenarioSpec(
+        name="ds_list_scroll",
+        online_events=("mobile.frames.ds_list_scroll",),
+        description=(
+            "200-row Design System LazyColumn (raftClickable row, raftCopyable subtitle, "
+            "icon button, raftScrollbar): 3 fast flings + 1Hz unchanged-param recomposition, "
+            "measuring Modifier.Node updates/creates and scroll smoothness (#proj-mobile:#547)."
+        ),
+        fixture_tag=DEFAULT_FIXTURE_TAG,
+        primary_kpi="frame_p95_ms",
+        ios_primary_kpi="hitch_ms_per_s",
+        secondary_kpis=("frame_p50_ms", "frame_p99_ms", "slow_frame_ratio", "hitch_ms_per_s"),
+        required_segments=(
+            "ui_thread_ms",
+            "recompose_ms",
+            "render_thread_or_metal_ms",
+            "frame_count",
+        ),
+        optional_segments=_COMMON_OPTIONAL_SEGMENTS + ("compose_recomp_count",),
+        default_warm_state="profile_warm",
+        calibration_mode="slow_frames",
+        calibration_metric="slow_frame_ratio",
+        ios_calibration_metric="hitch_ms_per_s",
+        gate_profile="scroll_gesture",
+        android_capture={
+            "package": ANDROID_PACKAGE,
+            "duration_ms": 8000,
+            "force_stop": False,
+            "gfxinfo_reset": True,
+            "swipe_count": 3,
+            "perfetto_categories": ("gfx", "view", "binder_driver", "am", "wm"),
+            "logcat_filter": "SlockPerf|SlockRecomp|ds_recomp|ds_node_updates_count|ds_list_scroll",
+            "calibration_mode": "slow_frames",
+            "calibration_metric": "slow_frame_ratio",
+        },
+        ios_capture={
+            "bundle_id": IOS_BUNDLE_ID,
+            "duration_ms": 8000,
+            "cold_launch": False,
+            "swipe_count": 3,
+            "xctrace_templates": ("Animation Hitches", "Metal System Trace", "Time Profiler"),
+            "signpost_subsystem": "build.raft.app.perf",
+            "calibration_mode": "slow_frames",
+            "calibration_metric": "hitch_ms_per_s",
+        },
+    ),
 }
 
 SCENARIO_NAMES: tuple[str, ...] = tuple(SCENARIOS.keys())
+
+RC_GATE_SUITES: dict[str, tuple[str, ...]] = {
+    "core": ("thread_open", "channel_switch"),
+    "large-server": (
+        "thread_open",
+        "channel_switch",
+        "tasks_tab_open_and_filter",
+        "server_drawer_swipe",
+        "activity_scroll_and_swipe",
+        "global_search_typeahead",
+        "members_directory_and_detail_push",
+    ),
+    "ds": ("ds_list_scroll",),
+    "all": SCENARIO_NAMES,
+}
 
 
 def get_scenario(name: str) -> ScenarioSpec:
