@@ -1,6 +1,5 @@
 package build.raft.app
 
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.ui.semantics.Role
 import build.raft.designsystem.components.RaftHoverTier
 import build.raft.designsystem.components.raftTouchTarget
@@ -47,6 +46,7 @@ import build.raft.designsystem.components.RaftMultiComboboxPicker
 import build.raft.designsystem.components.RaftComboboxPopover
 import build.raft.designsystem.components.RaftMultiComboboxPopover
 import build.raft.designsystem.components.raftClickable
+import build.raft.designsystem.components.rememberRaftInteractionSource
 
 private const val RaftFilterPopoverWidthValue = 220f
 private const val RaftFilterPopoverVerticalOffsetValue = 8f
@@ -224,7 +224,7 @@ private fun RaftLookFilterPopover(
                 if (showClearWhenSelected && selectedIds.isNotEmpty()) {
                     // raft-ui ComboboxClear: an `h-7 px-2` ghost in `text-footnote` semibold
                     // `foreground-muted`.
-                    val clearInteractionSource = remember { MutableInteractionSource() }
+                    val clearInteractionSource = rememberRaftInteractionSource()
                     Box(
                         modifier = Modifier
                             .height(28.dp)

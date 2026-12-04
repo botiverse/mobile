@@ -3,8 +3,6 @@ package build.raft.app.thread
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.hoverable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -114,6 +112,8 @@ import build.raft.designsystem.components.raftClickable
 import build.raft.designsystem.components.raftSafeAreaHorizontalPadding
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
+import build.raft.designsystem.components.rememberRaftInteractionSource
+import build.raft.designsystem.components.collectIsHoveredAsStateDirect
 import kotlinx.coroutines.delay
 
 /**
@@ -605,8 +605,8 @@ internal fun ThreadWorkerConversationLine(
     var open by remember { mutableStateOf(false) }
     val anchorRef = remember { RaftLiveRootAnchorRef(identity = "thread-worker-conversation-line") }
     var anchorResolver by remember { mutableStateOf<RaftPopoverAnchorResolver?>(null) }
-    val interaction = remember { MutableInteractionSource() }
-    val hovered by interaction.collectIsHoveredAsState()
+    val interaction = rememberRaftInteractionSource()
+    val hovered by interaction.collectIsHoveredAsStateDirect()
     val label = "${workerLine.line.who} · ${workerLine.line.tail}"
     val faceItems =
         remember(workerLine.rows) {

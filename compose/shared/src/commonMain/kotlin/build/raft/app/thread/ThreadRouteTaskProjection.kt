@@ -293,12 +293,20 @@ internal fun rememberThreadRouteTaskProjection(
             )
         }
     val sourceTaskListsEnabled = payload.supportsChannelTasks()
+    val sourceTaskLists =
+        remember(taskProjectionSlice, sourceTaskListsEnabled) {
+            if (sourceTaskListsEnabled) {
+                taskProjectionSlice.tasks.threadSourceTaskLists()
+            } else {
+                emptyMap()
+            }
+        }
     val linkedTasksProjection =
         remember(
             taskProjectionSlice,
             serverTaskProjectionSlice,
             taskProjectionReferences,
-            sourceTaskListsEnabled,
+            sourceTaskLists,
             currentSession?.user?.id
         ) {
             threadLinkedTasksProjection(
@@ -306,12 +314,7 @@ internal fun rememberThreadRouteTaskProjection(
                 serverProjectionSlice = serverTaskProjectionSlice,
                 references = taskProjectionReferences
             ).copy(
-                sourceTaskLists =
-                    if (sourceTaskListsEnabled) {
-                        taskProjectionSlice.tasks.threadSourceTaskLists()
-                    } else {
-                        emptyMap()
-                    },
+                sourceTaskLists = sourceTaskLists,
                 viewerUserId = currentSession?.user?.id
             )
         }

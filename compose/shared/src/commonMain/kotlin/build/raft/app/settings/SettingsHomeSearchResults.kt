@@ -61,7 +61,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -75,7 +74,6 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import build.raft.designsystem.components.RaftBadge
 import build.raft.designsystem.components.RaftBadgeAppearance
 import build.raft.designsystem.components.RaftBadgeVariant
@@ -83,6 +81,8 @@ import build.raft.designsystem.components.RaftIconTile
 import build.raft.designsystem.components.RaftIconTileSize
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
+import build.raft.designsystem.components.rememberRaftInteractionSource
+import build.raft.designsystem.components.collectIsPressedAsStateDirect
 import androidx.compose.material3.Text
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.testTag
@@ -536,8 +536,8 @@ internal fun SharedHomeSearchEntityRow(
         )
     // Same delayed press as the message rows' clickable: a touch that becomes a scroll within
     // the tap timeout never flashes the pressed fill.
-    val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
+    val interactionSource = rememberRaftInteractionSource()
+    val pressed by interactionSource.collectIsPressedAsStateDirect()
     val mutedArchived = result.archivedNow && result.type == SearchEntityType.Channel
     val typography = RaftTheme.typography
     val pointer = RaftTheme.pointerInput
@@ -887,8 +887,8 @@ internal fun SharedHomeSearchMessageResultRow(
     val sender = (item.latestActivitySenderName ?: item.lastMessageSenderName)?.let { delegatedPreviewSender(it, item.latestDelegatedBy) }
     val time = item.latestActivityAt ?: item.lastMessageAt
     val metaStyle = sharedHomeSearchTimestampTextStyle()
-    val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
+    val interactionSource = rememberRaftInteractionSource()
+    val pressed by interactionSource.collectIsPressedAsStateDirect()
     // Raw clickable below on purpose: the row draws its own press, inset in the list cell like
     // the other search rows (raftSearchRowPressed), which raftClickable's full-width wash can't.
     // web MessageHitRow (DS `.rf-hit`): the sender's 27dp avatar in its own column, then who /

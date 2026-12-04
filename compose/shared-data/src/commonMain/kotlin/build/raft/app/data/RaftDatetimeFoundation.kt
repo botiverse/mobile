@@ -7,8 +7,14 @@ import androidx.compose.runtime.collectAsState
 import build.raft.app.model.RaftTimeContext
 import build.raft.app.model.RaftTimeFormat24Hour
 import build.raft.app.model.normalizeRaftTimeFormatPreference
+import kotlin.concurrent.Volatile
 import kotlin.time.Clock
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
+import kotlinx.atomicfu.atomic
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -47,20 +53,88 @@ import kotlinx.datetime.offsetAt
     fun effectiveTimeZoneIdOrNull(): String? = effectiveTimeZoneId()
 }
 
+internal expect fun ensurePlatformSystemTimeZoneChangeObserver(onChanged: () -> Unit)
+
+@RaftCoreInternalApi val RaftSystemTimeZoneCacheTtl: Duration = 2.seconds
+
+/**
+ * Short-TTL monotonic cache for the device system [TimeZone] so hot rendering paths on iOS do not
+ * invoke `TimeZone.currentSystemDefault()` (which resets and re-queries Foundation `NSTimeZone`)
+ * on every message timestamp. Invalidated immediately on OS timezone change notifications.
+ */
+@RaftCoreInternalApi class RaftCachedSystemTimeZone(
+    private val ttl: Duration = RaftSystemTimeZoneCacheTtl,
+    private val timeSource: TimeSource = TimeSource.Monotonic,
+    private val ensureObserver: (() -> Unit) -> Unit = ::ensurePlatformSystemTimeZoneChangeObserver,
+    private val readSystemTimeZone: () -> TimeZone = { TimeZone.currentSystemDefault() },
+) {
+    private class Entry(
+        val timeZone: TimeZone,
+        val capturedAt: TimeMark,
+    )
+
+    private val invalidationGeneration = atomic(0L)
+
+    @Volatile
+    private var cached: Entry? = null
+
+    fun current(): TimeZone {
+        ensureObserver(::invalidate)
+        val existing = cached
+        if (existing != null && existing.capturedAt.elapsedNow() < ttl) {
+            return existing.timeZone
+        }
+        val genBefore = invalidationGeneration.value
+        val fresh = readSystemTimeZone()
+        val entry = Entry(timeZone = fresh, capturedAt = timeSource.markNow())
+        if (invalidationGeneration.value == genBefore) {
+            cached = entry
+        }
+        return fresh
+    }
+
+    fun invalidate() {
+        invalidationGeneration.incrementAndGet()
+        cached = null
+    }
+}
+
+private val ProcessSystemTimeZoneCache = RaftCachedSystemTimeZone()
+
+@Volatile
+private var cachedNamedTimeZone: Pair<String, TimeZone>? = null
+
+private fun resolveIanaTimeZoneOrNull(id: String): TimeZone? {
+    val cached = cachedNamedTimeZone
+    if (cached != null && cached.first == id) return cached.second
+    return runCatching { TimeZone.of(id) }.getOrNull()?.also { zone ->
+        cachedNamedTimeZone = id to zone
+    }
+}
+
+/**
+ * Invalidates the cached device system [TimeZone] so the next read queries the OS immediately.
+ * Called automatically on iOS when `NSSystemTimeZoneDidChangeNotification` fires.
+ */
+@RaftCoreInternalApi fun invalidateCachedSystemTimeZone() {
+    ProcessSystemTimeZoneCache.invalidate()
+    cachedNamedTimeZone = null
+}
+
+@RaftCoreInternalApi fun cachedSystemDefaultTimeZone(): TimeZone =
+    ProcessSystemTimeZoneCache.current()
+
 @RaftCoreInternalApi fun normalizeValidIanaTimeZoneOrNull(value: String?): String? {
     val trimmed = value?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-    return runCatching {
-        TimeZone.of(trimmed)
-        trimmed
-    }.getOrNull()
+    return if (resolveIanaTimeZoneOrNull(trimmed) != null) trimmed else null
 }
 
 @RaftCoreInternalApi fun resolveEffectiveRaftTimeZone(
     preferredTimeZoneId: String? = RaftTimeZoneRuntime.currentOrNull,
 ): TimeZone =
     preferredTimeZoneId
-        ?.let { runCatching { TimeZone.of(it) }.getOrNull() }
-        ?: TimeZone.currentSystemDefault()
+        ?.let(::resolveIanaTimeZoneOrNull)
+        ?: cachedSystemDefaultTimeZone()
 
 @RaftCoreInternalApi fun raftOffsetMinutesForTimeZoneOrNull(
     timeZoneId: String?,
@@ -68,8 +142,9 @@ import kotlinx.datetime.offsetAt
 ): Int? {
     val normalized = timeZoneId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
     return runCatching {
+        val zone = resolveIanaTimeZoneOrNull(normalized) ?: return null
         val offsetSeconds =
-            TimeZone.of(normalized).offsetAt(Instant.fromEpochMilliseconds(epochMillis)).totalSeconds
+            zone.offsetAt(Instant.fromEpochMilliseconds(epochMillis)).totalSeconds
         // Whole minutes only: a historical second offset must fall back, never be truncated.
         check(offsetSeconds % 60 == 0) { "offset $offsetSeconds s is not a whole minute" }
         offsetSeconds / 60
@@ -103,7 +178,7 @@ private val KuiklyBaseLocalOffsetMinutesSource =
         kuiklyBaseClock = KuiklyBaseEpochMillisSource,
         kuiklyBaseOffset = KuiklyBaseLocalOffsetMinutesSource,
         effectiveTimeZoneId = {
-            RaftTimeZoneRuntime.currentOrNull ?: runCatching { TimeZone.currentSystemDefault().id }.getOrNull()
+            RaftTimeZoneRuntime.currentOrNull ?: runCatching { cachedSystemDefaultTimeZone().id }.getOrNull()
         },
     )
 
@@ -137,6 +212,7 @@ object RaftTimeZoneRuntime {
 
     @RaftCoreInternalApi fun resetForTest() {
         overrideFlow.value = null
+        invalidateCachedSystemTimeZone()
     }
 }
 

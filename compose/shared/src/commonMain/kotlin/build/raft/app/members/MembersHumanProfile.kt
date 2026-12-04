@@ -1,6 +1,5 @@
 package build.raft.app.members
 
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import build.raft.app.resources.*
 import build.raft.designsystem.components.raftTouchTarget
 import build.raft.app.runtimeLabelWithStatus
@@ -118,6 +117,7 @@ import kotlinx.coroutines.delay
 import build.raft.app.data.map
 import kotlinx.coroutines.launch
 import build.raft.designsystem.components.raftClickable
+import build.raft.designsystem.components.rememberRaftInteractionSource
 import androidx.compose.ui.semantics.selected
 
 internal const val MembersHumanDescriptionEditButtonTag = "human-profile-description-edit"
@@ -997,7 +997,7 @@ internal fun MembersServerRoleEditor(
         verticalArrangement = Arrangement.spacedBy(RaftAppSpacing.Xs)
     ) {
         val roleChipShape = RoundedCornerShape(RaftAppRadius.Chip)
-        val roleChipInteractionSource = remember { MutableInteractionSource() }
+        val roleChipInteractionSource = rememberRaftInteractionSource()
         Row(
             modifier = Modifier
                 .widthIn(min = 160.dp)

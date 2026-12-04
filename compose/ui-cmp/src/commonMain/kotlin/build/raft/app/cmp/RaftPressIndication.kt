@@ -1,6 +1,7 @@
 package build.raft.app.cmp
 
 import androidx.compose.foundation.IndicationNodeFactory
+import androidx.compose.foundation.interaction.Interaction
 import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.ui.Modifier
@@ -10,6 +11,7 @@ import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.node.DelegatableNode
 import androidx.compose.ui.node.DrawModifierNode
 import androidx.compose.ui.node.invalidateDraw
+import build.raft.designsystem.components.subscribeRaftDirectInteractionsOrNull
 import build.raft.designsystem.tokens.RaftRadius
 import kotlinx.coroutines.launch
 
@@ -43,23 +45,34 @@ private class RaftPressIndicationNode(
     private val wash: Color,
 ) : Modifier.Node(), DrawModifierNode {
     private val presses = mutableSetOf<PressInteraction.Press>()
+    private var unsubscribeDirect: (() -> Unit)? = null
 
     override fun onAttach() {
-        coroutineScope.launch {
-            interactionSource.interactions.collect { interaction ->
-                val changed =
-                    when (interaction) {
-                        is PressInteraction.Press -> presses.add(interaction)
-                        is PressInteraction.Release -> presses.remove(interaction.press)
-                        is PressInteraction.Cancel -> presses.remove(interaction.press)
-                        else -> false
-                    }
-                if (changed) invalidateDraw()
+        val onInteraction: (Interaction) -> Unit = { interaction ->
+            val changed =
+                when (interaction) {
+                    is PressInteraction.Press -> presses.add(interaction)
+                    is PressInteraction.Release -> presses.remove(interaction.press)
+                    is PressInteraction.Cancel -> presses.remove(interaction.press)
+                    else -> false
+                }
+            if (changed) invalidateDraw()
+        }
+        val directUnsubscribe = interactionSource.subscribeRaftDirectInteractionsOrNull(onInteraction)
+        if (directUnsubscribe != null) {
+            unsubscribeDirect = directUnsubscribe
+        } else {
+            coroutineScope.launch {
+                interactionSource.interactions.collect { interaction ->
+                    onInteraction(interaction)
+                }
             }
         }
     }
 
     override fun onDetach() {
+        unsubscribeDirect?.invoke()
+        unsubscribeDirect = null
         presses.clear()
     }
 

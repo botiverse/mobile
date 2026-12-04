@@ -24,7 +24,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -87,6 +86,7 @@ import build.raft.app.RaftThreadSurfaceKind
 import build.raft.app.RaftType
 import kotlinx.coroutines.channels.Channel
 import build.raft.designsystem.components.raftClickable
+import build.raft.designsystem.components.rememberRaftInteractionSource
 
 /**
  * Explicit interaction capabilities for a sender avatar in a message row.
@@ -305,7 +305,7 @@ internal fun ThreadMessageAvatar(
         if (isProfileAuthor) stringResource(Res.string.thread_message_avatar_view_profile, avatarLabel) else avatarLabel
     val mentionActionLabel = stringResource(Res.string.thread_message_avatar_mention, avatarLabel)
     // Web `group/avatar-trigger` on the message avatar's button: hover and press lay `ink-8` over the face.
-    val interactionSource = remember { MutableInteractionSource() }
+    val interactionSource = rememberRaftInteractionSource()
     val pointerModifier =
         if (isInteractive) {
             Modifier

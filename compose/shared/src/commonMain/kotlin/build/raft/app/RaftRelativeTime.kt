@@ -240,17 +240,40 @@ internal fun RaftRelativeTimestampText(
     onToggle: (RaftTimestampDisplayMode) -> Unit = {}
 ) {
     val effectiveContext = currentRaftTimeContext(timeContext)
-    val toggleAvailable = raftTimestampToggleAvailable(value, effectiveContext, toggleEnabled)
+    val localOffsetMinutes = effectiveContext?.localOffsetMinutes
+    val parsedEpochMillis =
+        remember(value, localOffsetMinutes) {
+            if (localOffsetMinutes != null) {
+                parseRaftTimestampEpochMillisOrNull(value, localOffsetMinutes)
+            } else {
+                null
+            }
+        }
+    val canToggleBase = effectiveContext?.nowEpochMillis != null && parsedEpochMillis != null
+    val toggleAvailable = toggleEnabled && canToggleBase
     val displayState = LocalRaftTimestampDisplayState.current ?: remember { RaftTimestampDisplayState() }
     val resolvedMode =
-        resolvedRaftTimestampDisplayMode(displayState.displayMode(displayGroup), value, effectiveContext)
-    val relativeLabel = raftRelativeTimestampLabel(value, effectiveContext, clampFuture)
-    val absoluteLabel = raftMessageTimeLabel(value, effectiveContext, rememberRaftMessageTimeFormat())
+        if (canToggleBase) {
+            displayState.displayMode(displayGroup)
+        } else {
+            RaftTimestampDisplayMode.Relative
+        }
+    val messageTimeFormat = rememberRaftMessageTimeFormat()
     val displayLabel =
         if (resolvedMode == RaftTimestampDisplayMode.Absolute) {
-            absoluteLabel ?: relativeLabel
+            val resolvedTodayEpochDay = effectiveContext?.resolvedTodayEpochDay()
+            val timeFormat = effectiveContext?.timeFormat
+            val absoluteLabel =
+                remember(parsedEpochMillis, localOffsetMinutes, resolvedTodayEpochDay, timeFormat, messageTimeFormat) {
+                    if (parsedEpochMillis != null) {
+                        messageTimeFormat.formatEpochMillis(parsedEpochMillis, effectiveContext)?.takeIf { it.isNotBlank() }
+                    } else {
+                        null
+                    }
+                }
+            absoluteLabel ?: raftRelativeTimestampLabel(value, effectiveContext, clampFuture)
         } else {
-            relativeLabel
+            raftRelativeTimestampLabel(value, effectiveContext, clampFuture)
         }
     val onClickLabel =
         if (resolvedMode == RaftTimestampDisplayMode.Relative) {

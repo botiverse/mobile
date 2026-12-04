@@ -80,7 +80,7 @@ import kotlin.time.TimeSource
         val byName = normalizedChannelName?.let(tasksByChannelName::get).orEmpty()
         if (byId.isEmpty()) return byName
         if (byName.isEmpty()) return byId
-        if (byId.size == byName.size && byId == byName) return byId
+        if (byId.size == byName.size && sameTaskInstances(byId, byName)) return byId
         val seenIds = HashSet<TaskId>(byId.size + byName.size)
         val merged = ArrayList<TaskSummary>(byId.size + byName.size)
         byId.forEach { task ->
@@ -161,6 +161,30 @@ import kotlin.time.TimeSource
         attachedIndexProvider = provider
         return this
     }
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is SharedTasksProjectionSlice) return false
+        if (status != other.status) return false
+        if (isExactScopeLoaded != other.isExactScopeLoaded) return false
+        if (needsCanonicalRefetch != other.needsCanonicalRefetch) return false
+        return tasks === other.tasks || tasks == other.tasks
+    }
+
+    override fun hashCode(): Int {
+        var result = status.hashCode()
+        result = 31 * result + isExactScopeLoaded.hashCode()
+        result = 31 * result + tasks.hashCode()
+        result = 31 * result + needsCanonicalRefetch.hashCode()
+        return result
+    }
+}
+
+private fun sameTaskInstances(a: List<TaskSummary>, b: List<TaskSummary>): Boolean {
+    for (i in a.indices) {
+        if (a[i] !== b[i]) return false
+    }
+    return true
 }
 
 @RaftCoreInternalApi data class SharedTaskNotificationRoute(
@@ -1243,6 +1267,9 @@ private data class ExactChannelSnapshotFreshness(
                 }
             when (scope) {
                 SharedTasksScope.Server -> {
+                    // Pre-warm the lookup index on the publishing/loader thread before exposing the
+                    // snapshot to UI collectors so channel switches never build it on the main thread.
+                    mergedSnapshot.projectionIndex
                     committedSnapshot = mergedSnapshot
                     base.copy(
                         serverSnapshots = base.serverSnapshots + (normalizedServerId to mergedSnapshot),
@@ -1305,6 +1332,10 @@ private data class ExactChannelSnapshotFreshness(
                     // what the server snapshot already holds (avoids fanning out 3k-task server
                     // updates mid-navigation when opening a channel/thread).
                     val skipServerUpdate = hasUnroutableMutationAfterRequest || serverSnapshotUnchanged
+                    snapshotToCommit.projectionIndex
+                    if (!skipServerUpdate) {
+                        serverSnapshot.projectionIndex
+                    }
                     val reconciledServerSnapshots =
                         if (skipServerUpdate) {
                             base.serverSnapshots
@@ -1509,6 +1540,7 @@ private data class ExactChannelSnapshotFreshness(
                     next = upsert.state
                     upsert.outcome
                 }
+            next.serverSnapshots[normalizedServerId]?.projectionIndex
             state.value = next
             outcomes
         }
@@ -1851,6 +1883,7 @@ private data class ExactChannelSnapshotFreshness(
                     }
                 }
             }
+            next.serverSnapshots[normalizedServerId]?.projectionIndex
             state.value = next
             SharedSyncedTaskApplyResult(outcomes = outcomes, conflictedChannelIds = conflictedChannels)
         }
@@ -2133,12 +2166,12 @@ private data class ExactChannelSnapshotFreshness(
     private fun SharedTasksDataStoreState.selectServerProjection(serverId: String?): SharedTasksProjectionSlice {
         val normalizedServerId = serverId.normalizedTasksStoreId() ?: return SharedTasksProjectionSlice()
         val snapshot = serverSnapshots[normalizedServerId] ?: return SharedTasksProjectionSlice()
-        return SharedTasksProjectionSlice(
-            status = serverSnapshotStatuses[normalizedServerId] ?: SharedTasksDataStoreStatus.Partial,
-            isExactScopeLoaded = serverSnapshotStatuses[normalizedServerId] == SharedTasksDataStoreStatus.Loaded,
-            tasks = snapshot.tasks,
-            needsCanonicalRefetch = hasCanonicalConflictForServer(normalizedServerId)
-        ).attachIndexProvider { snapshot.projectionIndex }
+        val status = serverSnapshotStatuses[normalizedServerId] ?: SharedTasksDataStoreStatus.Partial
+        return snapshot.projectionSlice(
+            status = status,
+            isExactScopeLoaded = status == SharedTasksDataStoreStatus.Loaded,
+            needsCanonicalRefetch = hasCanonicalConflictForServer(normalizedServerId),
+        )
     }
 
     private fun SharedTasksDataStoreState.selectChannelProjection(
@@ -2165,12 +2198,11 @@ private data class ExactChannelSnapshotFreshness(
             exactChannelStatus == SharedTasksDataStoreStatus.Loaded &&
             exactChannelRevision >= serverRevision
         ) {
-            return SharedTasksProjectionSlice(
+            return exactChannelSnapshot.projectionSlice(
                 status = SharedTasksDataStoreStatus.Loaded,
                 isExactScopeLoaded = true,
-                tasks = exactChannelSnapshot.tasks,
-                needsCanonicalRefetch = hasCanonicalConflictForServer(normalizedServerId)
-            ).attachIndexProvider { exactChannelSnapshot.projectionIndex }
+                needsCanonicalRefetch = hasCanonicalConflictForServer(normalizedServerId),
+            )
         }
         val serverSnapshot = serverSnapshots[normalizedServerId]
         val serverStatus = serverSnapshotStatuses[normalizedServerId]
@@ -2178,12 +2210,11 @@ private data class ExactChannelSnapshotFreshness(
             return if (exactChannelSnapshot == null) {
                 SharedTasksProjectionSlice()
             } else {
-                SharedTasksProjectionSlice(
+                exactChannelSnapshot.projectionSlice(
                     status = exactChannelStatus ?: SharedTasksDataStoreStatus.Partial,
                     isExactScopeLoaded = exactChannelStatus == SharedTasksDataStoreStatus.Loaded,
-                    tasks = exactChannelSnapshot.tasks,
-                    needsCanonicalRefetch = hasCanonicalConflictForServer(normalizedServerId)
-                ).attachIndexProvider { exactChannelSnapshot.projectionIndex }
+                    needsCanonicalRefetch = hasCanonicalConflictForServer(normalizedServerId),
+                )
             }
         }
         val channelTasks =
@@ -2237,10 +2268,12 @@ private data class ExactChannelSnapshotFreshness(
         return null
     }
 
-    private fun SharedTasksDataStoreState.hasCanonicalConflictForServer(serverId: String): Boolean =
-        taskProjectionRoutes.keys.any { key ->
+    private fun SharedTasksDataStoreState.hasCanonicalConflictForServer(serverId: String): Boolean {
+        if (canonicalConflicts.isEmpty()) return false
+        return taskProjectionRoutes.keys.any { key ->
             key.serverId == serverId && key.taskId in canonicalConflicts
         }
+    }
 
     private fun SharedTasksDataStoreState.mergeTaskMutationsAfter(
         serverId: String,

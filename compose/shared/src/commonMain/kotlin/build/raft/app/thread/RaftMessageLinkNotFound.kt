@@ -3,7 +3,6 @@ package build.raft.app.thread
 import build.raft.app.resources.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -40,6 +39,7 @@ import build.raft.designsystem.components.RaftIconTile
 import build.raft.designsystem.components.RaftIconTileSize
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
+import build.raft.designsystem.components.rememberRaftInteractionSource
 
 internal const val RAFT_MESSAGE_LINK_NOT_FOUND_PAGE = "compose_message_link_not_found"
 
@@ -111,7 +111,7 @@ internal fun RaftMessageLinkNotFoundScreen(
                     .background(colors.layerCanvas)
                     // The surface owns every touch under it (no tap reaches the shell beneath).
                     // raw-click: tap sink, keeps taps on its blank space from reaching what is under it; not a control
-                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
+                    .clickable(interactionSource = rememberRaftInteractionSource(), indication = null) {}
         ) {
             RaftPanelBackHeader(
                 title = stringResource(Res.string.message_link_title),

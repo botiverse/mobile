@@ -1,9 +1,14 @@
 package build.raft.app.data
 
 import build.raft.app.model.ChannelId
+import build.raft.app.model.MessageId
 import build.raft.app.model.TaskId
 import build.raft.app.model.TaskStatus
 import build.raft.app.model.TaskSummary
+import build.raft.app.thread.ThreadLinkedTaskReferences
+import build.raft.app.thread.ThreadLinkedTasksProjection
+import build.raft.app.thread.threadLinkedTasksProjection
+import build.raft.app.thread.threadSourceTaskLists
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.onEach
@@ -17,6 +22,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class SharedTasksProjectionStabilityTest {
@@ -269,5 +275,90 @@ class SharedTasksProjectionStabilityTest {
                 )
             )
         assertEquals(listOf(namedOnly.id, idMatched.id), initial.tasks.map { it.id })
+    }
+
+    @Test
+    fun unchangedSnapshotReusesProjectionSliceInstanceAndReportsConflictFastPath() = runBlocking {
+        val store =
+            SharedTasksDataStore(
+                ownerIdentityProvider = { ownerIdentity },
+                currentServerIdProvider = { serverId },
+            )
+        val a1 = task("a-1", channelA, "proj-a", 1, revision = 1L)
+        val b1 = task("b-1", channelB, "proj-b", 1, revision = 1L)
+        store.loadSnapshot(serverId, SharedTasksScope.Server, forceRefresh = true) {
+            val tasks = listOf(a1, b1)
+            DataResult.Content(TaskSnapshot(tasks = tasks, summaryCounts = tasks.summaryCounts()))
+        }
+        store.loadSnapshot(serverId, SharedTasksScope.Channel(channelA), forceRefresh = true) {
+            DataResult.Content(TaskSnapshot(tasks = listOf(a1), summaryCounts = listOf(a1).summaryCounts()))
+        }
+
+        val serverSlice1 = store.projection(serverId, SharedTasksScope.Server)
+        val serverSlice2 = store.projection(serverId, SharedTasksScope.Server)
+        assertSame(serverSlice1, serverSlice2, "repeated Server projection selects must reuse the cached slice instance")
+        assertFalse(serverSlice1.needsCanonicalRefetch)
+
+        val channelSlice1 = store.projection(serverId, SharedTasksScope.Channel(channelA))
+        val channelSlice2 = store.projection(serverId, SharedTasksScope.Channel(channelA))
+        assertSame(channelSlice1, channelSlice2, "repeated exact Channel projection selects must reuse the cached slice instance")
+        assertFalse(channelSlice1.needsCanonicalRefetch)
+
+        // An unchanged refresh of another channel keeps the exact same Server projection slice instance.
+        store.loadSnapshot(serverId, SharedTasksScope.Channel(channelB), forceRefresh = true) {
+            DataResult.Content(TaskSnapshot(tasks = listOf(b1), summaryCounts = listOf(b1).summaryCounts()))
+        }
+        assertSame(serverSlice1, store.projection(serverId, SharedTasksScope.Server))
+
+        // Introducing an equal-revision canonical conflict flips needsCanonicalRefetch to true.
+        val conflicting = a1.copy(title = "Conflicting title at same revision", revision = 1L)
+        val outcome = store.upsertTaskForCurrentOwner(serverId, conflicting)
+        assertEquals(SharedTaskFactFoldOutcome.Conflict, outcome)
+        val conflictedServerSlice = store.projection(serverId, SharedTasksScope.Server)
+        assertTrue(conflictedServerSlice.needsCanonicalRefetch)
+    }
+
+    @Test
+    fun threadLinkedTasksProjectionPreservesSourceTaskListsIdentityAcrossReferenceChanges() {
+        val anchorTask =
+            task("t-1", channelA, "proj-a", 1, revision = 1L).copy(
+                sourceMessageId = MessageId("msg-anchor"),
+                sourceMessageReported = true,
+            )
+        val slice =
+            SharedTasksProjectionSlice(
+                status = SharedTasksDataStoreStatus.Loaded,
+                isExactScopeLoaded = true,
+                tasks = listOf(anchorTask),
+            )
+        val serverSlice = SharedTasksProjectionSlice(status = SharedTasksDataStoreStatus.Idle)
+
+        val sourceTaskLists = slice.tasks.threadSourceTaskLists()
+        val firstRefs = ThreadLinkedTaskReferences(messageIds = setOf("msg-1"), taskIds = emptySet(), taskNumbers = emptySet())
+        val secondRefs = ThreadLinkedTaskReferences(messageIds = setOf("msg-1", "msg-2"), taskIds = emptySet(), taskNumbers = emptySet())
+
+        val firstProjection =
+            threadLinkedTasksProjection(slice, serverSlice, firstRefs).copy(
+                sourceTaskLists = sourceTaskLists,
+                viewerUserId = "viewer-1",
+            )
+        val secondProjection =
+            threadLinkedTasksProjection(slice, serverSlice, secondRefs).copy(
+                sourceTaskLists = sourceTaskLists,
+                viewerUserId = "viewer-1",
+            )
+
+        assertSame(firstProjection.sourceTaskLists, secondProjection.sourceTaskLists)
+        assertSame(firstProjection.lookup, secondProjection.lookup)
+        assertEquals(firstProjection, secondProjection)
+        assertEquals(
+            ThreadLinkedTasksProjection(
+                authoritative = true,
+                lookup = emptyMap(),
+                sourceTaskLists = sourceTaskLists,
+                viewerUserId = "viewer-1",
+            ),
+            firstProjection,
+        )
     }
 }

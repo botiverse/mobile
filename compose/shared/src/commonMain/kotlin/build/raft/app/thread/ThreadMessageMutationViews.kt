@@ -1,7 +1,6 @@
 package build.raft.app.thread
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -64,6 +63,7 @@ import build.raft.designsystem.components.raftTouchTarget
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
 import build.raft.designsystem.tokens.RaftRadius
+import build.raft.designsystem.components.rememberRaftInteractionSource
 import kotlinx.coroutines.delay
 
 /*
@@ -291,7 +291,7 @@ internal fun ThreadMessageEditAccessory(host: ThreadMessageMutationHost, modifie
                     overflow = TextOverflow.Ellipsis,
                 )
                 val cancel = stringResource(Res.string.message_editing_cancel)
-                val source = remember { MutableInteractionSource() }
+                val source = rememberRaftInteractionSource()
                 Box(
                     Modifier
                         .size(16.dp)
@@ -354,7 +354,7 @@ internal fun ThreadMessageEditAccessory(host: ThreadMessageMutationHost, modifie
             color = colors.foregroundMuted,
         )
         val close = stringResource(Res.string.common_close)
-        val source = remember { MutableInteractionSource() }
+        val source = rememberRaftInteractionSource()
         Box(
             Modifier
                 .size(16.dp)

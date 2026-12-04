@@ -10,7 +10,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.semantics.Role
@@ -49,6 +48,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import build.raft.app.components.rememberRaftDesignSystemEditor
 import build.raft.designsystem.components.RaftTextField
+import build.raft.designsystem.components.rememberRaftInteractionSource
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.focus.FocusRequester
@@ -552,7 +552,7 @@ private fun RaftTaskAssigneeMemberButton(
     // A single choice in the assignee list (the RaftMemberPicker row's contract): a radio, the
     // design-system selected row fill (RaftListRow's `info-soft`), and the list-cell hover /
     // press overlay, which a selected row drops.
-    val source = remember { MutableInteractionSource() }
+    val source = rememberRaftInteractionSource()
     val overlay = rememberRaftStateOverlay(source, RaftHoverTier.Cell, selected = selected)
     // Task #258 (artin msg=be381a13): the 12dp horizontal inset of the
     // channel member rows, so member rows indent alike.

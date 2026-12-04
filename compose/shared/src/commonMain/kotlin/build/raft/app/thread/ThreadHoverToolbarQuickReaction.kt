@@ -1,7 +1,6 @@
 package build.raft.app.thread
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -33,6 +32,7 @@ import build.raft.designsystem.components.RaftMessageItemToolbarDefaults
 import build.raft.designsystem.components.RaftTooltip
 import build.raft.designsystem.theme.RaftTheme
 import build.raft.designsystem.tokens.RaftRadius
+import build.raft.designsystem.components.rememberRaftInteractionSource
 import kotlinx.coroutines.delay
 
 /** How long a pointer rests on the hover toolbar's reaction button before the reaction bar opens (slock #13955). */
@@ -137,7 +137,7 @@ internal fun ThreadMessageHoverToolbarReactionButton(
     var reactionButtonHovered by remember { mutableStateOf(false) }
     var hoverOpenConsumedUntilExit by remember { mutableStateOf(false) }
     val lastPressPointerType = remember { arrayOfNulls<PointerType>(1) }
-    val reactionInteractionSource = remember { MutableInteractionSource() }
+    val reactionInteractionSource = rememberRaftInteractionSource()
     val currentOnQuickReact by rememberUpdatedState(onQuickReact)
     val currentOnOpenReactionBar by rememberUpdatedState(onOpenReactionBar)
     val shouldScheduleHoverOpen =

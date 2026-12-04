@@ -47,7 +47,6 @@ import build.raft.app.rememberRaftGestureOwner
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -80,6 +79,7 @@ import build.raft.app.RaftType
 import kotlinx.serialization.Serializable
 import build.raft.designsystem.components.raftClickable
 import build.raft.designsystem.components.RaftHoverTier
+import build.raft.designsystem.components.rememberRaftInteractionSource
 
 @Serializable
 internal data class RaftSharedSettingsPayload(
@@ -474,7 +474,7 @@ private fun SharedSettingsRow(
                 }
             } else if (row.hiddenTap && !row.enabled) {
                 // raw-click: hidden tap on a disabled row (the developer entry); shows no affordance
-                Modifier.clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                Modifier.clickable(interactionSource = rememberRaftInteractionSource(), indication = null) {
                     onAction(row.key, row.value.takeIf { it.isNotBlank() })
                 }
             } else {

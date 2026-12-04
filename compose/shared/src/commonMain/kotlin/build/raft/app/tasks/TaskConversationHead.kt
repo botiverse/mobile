@@ -21,7 +21,6 @@ import build.raft.designsystem.motion.rememberRaftReducedMotion
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import build.raft.designsystem.components.raftClickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -167,6 +166,7 @@ import build.raft.designsystem.theme.RaftTheme
 import build.raft.designsystem.theme.RaftPointerInput
 import build.raft.designsystem.theme.RaftScale
 import build.raft.designsystem.tokens.RaftRadius
+import build.raft.designsystem.components.rememberRaftInteractionSource
 
 /** The Source row (web `TaskSourceProperty`): [preview] null = the message is not loaded (yet); [notRecorded] = `sourceRecorded == false`. */
 @Immutable
@@ -924,8 +924,8 @@ private fun TaskHeadAssigneeValue(
     val typography = RaftTheme.typography
     val unassigned = stringResource(Res.string.tasks_assignee_unassigned)
     val shape = RoundedCornerShape(RaftRadius.Control)
-    val triggerSource = remember { MutableInteractionSource() }
-    val avatarSource = remember { MutableInteractionSource() }
+    val triggerSource = rememberRaftInteractionSource()
+    val avatarSource = rememberRaftInteractionSource()
     if (assignee == null) {
         val text = fallbackName ?: unassigned
         if (!editable) {
@@ -1117,7 +1117,7 @@ private fun TaskHeadLinkValue(
     content: @Composable RowScope.() -> Unit,
 ) {
     val colors = RaftTheme.colors
-    val source = remember { MutableInteractionSource() }
+    val source = rememberRaftInteractionSource()
     val shape = RoundedCornerShape(RaftRadius.Control)
     Row(
         Modifier
@@ -1303,7 +1303,7 @@ private fun TaskHeadToggleTarget(
     overhang: Boolean = false,
     content: @Composable () -> Unit,
 ) {
-    val source = remember { MutableInteractionSource() }
+    val source = rememberRaftInteractionSource()
     Box(
         Modifier
             .then(if (overhang) Modifier.raftTouchTarget(enabled = true, interactionSource = source, onClick = onToggle) else Modifier.minimumInteractiveComponentSize())

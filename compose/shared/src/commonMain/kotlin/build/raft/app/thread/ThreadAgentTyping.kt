@@ -8,8 +8,6 @@ import build.raft.app.toRaftAvatarLabel
 import build.raft.app.workingNowFaces
 import androidx.compose.foundation.background
 import androidx.compose.foundation.hoverable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Arrangement
@@ -78,6 +76,8 @@ import build.raft.app.parseConversationKindOrNull
 import build.raft.app.raftCaptureLiveRootAnchor
 import build.raft.app.resolveCurrentPlacement
 import build.raft.designsystem.theme.RaftTheme
+import build.raft.designsystem.components.rememberRaftInteractionSource
+import build.raft.designsystem.components.collectIsHoveredAsStateDirect
 import kotlinx.coroutines.flow.MutableStateFlow
 
 /**
@@ -544,8 +544,8 @@ private fun ChannelWorkingLineContent(typing: ThreadAgentTypingUi, typingSentenc
     var open by remember { mutableStateOf(false) }
     val anchorRef = remember { RaftLiveRootAnchorRef(identity = "thread-working-line") }
     var anchorResolver by remember { mutableStateOf<RaftPopoverAnchorResolver?>(null) }
-    val interaction = remember { MutableInteractionSource() }
-    val hovered by interaction.collectIsHoveredAsState()
+    val interaction = rememberRaftInteractionSource()
+    val hovered by interaction.collectIsHoveredAsStateDirect()
     val toggle = {
         anchorResolver = anchorRef.resolver(RaftPopoverLocalPoint.Exact(Offset.Zero))
         open = !open

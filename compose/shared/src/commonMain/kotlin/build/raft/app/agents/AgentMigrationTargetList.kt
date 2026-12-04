@@ -7,7 +7,6 @@ import build.raft.app.members.RaftProfilePreviewCardContent
 import build.raft.app.members.raftProfilePreviewCardModel
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -94,6 +93,7 @@ import build.raft.designsystem.theme.LocalRaftSurfaceColor
 import build.raft.designsystem.theme.RaftTheme
 import build.raft.designsystem.tokens.RaftRadius
 import build.raft.designsystem.tokens.RaftStroke
+import build.raft.designsystem.components.rememberRaftInteractionSource
 import kotlin.math.floor
 
 /*
@@ -1120,7 +1120,7 @@ private fun AgentMigrationGroupedTargetRow(
     val rowEnabled = enabled && row.enabled
     val hasAction = row.value != HOSTED_TARGET_CHOICE
     val metaColor = if (rowEnabled) colors.foregroundMuted else colors.foregroundDisabled
-    val source = remember { MutableInteractionSource() }
+    val source = rememberRaftInteractionSource()
 
     Box(Modifier.fillMaxWidth()) {
         Row(

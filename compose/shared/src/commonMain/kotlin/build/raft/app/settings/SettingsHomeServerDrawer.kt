@@ -50,7 +50,6 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
@@ -99,6 +98,7 @@ import build.raft.app.data.map
 import build.raft.app.establishClosedOwner
 import build.raft.app.homeServerDrawerWidth
 import build.raft.app.markSubmitted
+import build.raft.designsystem.components.rememberRaftInteractionSource
 
 internal fun SharedHomeShellState.withoutServerDrawerRuntimeForAppShellRender(): SharedHomeShellState =
     copy(
@@ -412,7 +412,7 @@ internal fun AppShellServerDrawerHost(
                             // closes it, with no press of its own.
                             // raw-click: scrim, a tap outside only dismisses; not a control
                             .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
+                                interactionSource = rememberRaftInteractionSource(),
                                 indication = null,
                                 role = Role.Button
                             ) {

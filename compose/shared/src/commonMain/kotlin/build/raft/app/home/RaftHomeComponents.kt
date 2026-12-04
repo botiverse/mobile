@@ -235,8 +235,6 @@ import build.raft.designsystem.components.raftDetectDragGesturesAfterHold
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.hoverable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.foundation.layout.Arrangement
@@ -338,6 +336,7 @@ import build.raft.app.components.raftButtonVariantFor
 import build.raft.designsystem.components.raftClickable
 import build.raft.designsystem.components.RaftHoverTier
 import build.raft.designsystem.components.RaftPressSurface
+import build.raft.designsystem.components.rememberRaftInteractionSource
 
 const val RAFT_HOME_PAGE = "compose_home"
 private const val HOME_PAGE_DATA_EVENT = "slockPageData"
@@ -6664,7 +6663,7 @@ private fun HomeServerIdentityCluster(
                         // Blank header space: an affordance-less tap target, so no press wash.
                         // raw-click: blank header space, an affordance-less tap target; not a control
                         Modifier.clickable(
-                            interactionSource = remember { MutableInteractionSource() },
+                            interactionSource = rememberRaftInteractionSource(),
                             indication = null,
                             onClick = onBlankClick
                         )
@@ -7313,7 +7312,7 @@ private fun HomeServerDrawerPanel(
                     maxLines = 1
                 )
                 val createServerLabel = stringResource(Res.string.auth_action_create_server)
-                val createServerInteractionSource = remember { MutableInteractionSource() }
+                val createServerInteractionSource = rememberRaftInteractionSource()
                 Box(
                     modifier =
                         Modifier
@@ -9513,7 +9512,7 @@ private fun HomeSidebarSortRow(
     memberAvatarResolver: RaftMemberAvatarResolver = EmptyRaftMemberAvatarResolver
 ) {
     val isDirectMessage = item.isDirectMessageConversation()
-    val pressSource = remember { MutableInteractionSource() }
+    val pressSource = rememberRaftInteractionSource()
     if (held) LaunchedEffect(pressSource) { pressSource.emit(PressInteraction.Press(Offset.Zero)) }
     Row(
         modifier = modifier.then(if (held) Modifier.clearAndSetSemantics {} else Modifier),

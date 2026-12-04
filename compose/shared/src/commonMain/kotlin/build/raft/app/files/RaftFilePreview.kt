@@ -148,7 +148,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.semantics.Role
@@ -263,6 +262,7 @@ import kotlin.time.TimeMark
 import kotlin.time.TimeSource
 import kotlin.time.Duration.Companion.milliseconds
 import build.raft.designsystem.components.RaftButtonSize
+import build.raft.designsystem.components.rememberRaftInteractionSource
 import build.raft.app.components.RaftSlotIcon
 
 internal const val RAFT_FILE_PREVIEW_PAGE = "compose_file_preview"
@@ -6455,7 +6455,7 @@ internal fun RaftFilePreviewPenWidthChoice(
     onClick: () -> Unit,
 ) {
     // One choice of the pen width group (a radio, like the colour swatches): a dot of the width.
-    val source = remember { MutableInteractionSource() }
+    val source = rememberRaftInteractionSource()
     val overlay = rememberRaftStateOverlay(source, RaftHoverTier.Medium, enabled = enabled)
     Box(
         modifier =
@@ -6499,7 +6499,7 @@ internal fun RaftFilePreviewColorSwatch(
 ) {
     // One choice of the pen colour group: a radio, with the design-system hover / press overlay
     // in the swatch's circle.
-    val source = remember { MutableInteractionSource() }
+    val source = rememberRaftInteractionSource()
     val overlay = rememberRaftStateOverlay(source, RaftHoverTier.Medium, enabled = enabled)
     Box(
         modifier =

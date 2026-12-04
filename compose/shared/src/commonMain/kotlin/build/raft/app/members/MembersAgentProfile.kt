@@ -1,6 +1,5 @@
 package build.raft.app.members
 
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.ui.platform.testTag
 import build.raft.designsystem.components.raftTouchTarget
 import build.raft.designsystem.components.RaftTextFieldDefaults
@@ -203,6 +202,7 @@ import build.raft.app.rememberAgentRuntimeRetiredState
 import build.raft.app.rememberAgentRuntimeSignInResolution
 import build.raft.app.rememberMembersAgentDeliveryHoldView
 import build.raft.designsystem.components.raftClickable
+import build.raft.designsystem.components.rememberRaftInteractionSource
 
 @Composable
 private fun MembersAgentLifecycleAction.localizedBusyLabel(): String =
@@ -463,7 +463,7 @@ private fun MembersProfileIconAction(
     contentDescription: String,
     onClick: () -> Unit
 ) {
-    val interactionSource = remember { MutableInteractionSource() }
+    val interactionSource = rememberRaftInteractionSource()
     Box(
         modifier = Modifier
             .size(18.dp)
@@ -2683,7 +2683,7 @@ internal fun MembersProfilePencilButton(
     modifier: Modifier = Modifier,
     contentDescription: String? = null
 ) {
-    val interactionSource = remember { MutableInteractionSource() }
+    val interactionSource = rememberRaftInteractionSource()
     Box(
         modifier = modifier
             .size(18.dp)
