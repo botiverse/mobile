@@ -2,17 +2,16 @@ package build.raft.app.thread
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.composed
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.layout.LayoutCoordinates
-import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.node.CompositionLocalConsumerModifierNode
+import androidx.compose.ui.node.GlobalPositionAwareModifierNode
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.currentValueOf
+import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import kotlin.math.max
@@ -133,15 +132,74 @@ internal val LocalThreadMessageInlineControls =
  * Outside a message row it does nothing.
  */
 internal fun Modifier.threadMessageInlineControl(role: String, onNearTap: (() -> Unit)? = null): Modifier =
-    composed {
-        val controls = LocalThreadMessageInlineControls.current ?: return@composed Modifier
-        val key = remember { Any() }
-        val latestNearTap by rememberUpdatedState(onNearTap)
-        val hasNearTap = onNearTap != null
-        val forward: (() -> Unit)? = remember(hasNearTap) { if (hasNearTap) ({ latestNearTap?.invoke(); Unit }) else null }
-        DisposableEffect(controls, key) { onDispose { controls.unregister(key) } }
-        Modifier.onGloballyPositioned { coordinates -> controls.register(key, role, coordinates, forward) }
+    this then ThreadMessageInlineControlElement(role = role, onNearTap = onNearTap)
+
+private data class ThreadMessageInlineControlElement(
+    val role: String,
+    val onNearTap: (() -> Unit)?,
+) : ModifierNodeElement<ThreadMessageInlineControlNode>() {
+    override fun create(): ThreadMessageInlineControlNode =
+        ThreadMessageInlineControlNode(role = role, onNearTap = onNearTap)
+
+    override fun update(node: ThreadMessageInlineControlNode) {
+        node.update(role = role, onNearTap = onNearTap)
     }
+
+    override fun InspectorInfo.inspectableProperties() {
+        name = "threadMessageInlineControl"
+        properties["role"] = role
+    }
+}
+
+private class ThreadMessageInlineControlNode(
+    var role: String,
+    var onNearTap: (() -> Unit)?,
+) : Modifier.Node(), CompositionLocalConsumerModifierNode, GlobalPositionAwareModifierNode {
+    private var registeredControls: ThreadMessageInlineControls? = null
+    private var lastCoordinates: LayoutCoordinates? = null
+    private val forwardNearTap: () -> Unit = { onNearTap?.invoke() }
+
+    private fun currentForward(): (() -> Unit)? = if (onNearTap != null) forwardNearTap else null
+
+    fun update(role: String, onNearTap: (() -> Unit)?) {
+        val roleChanged = this.role != role
+        val presenceChanged = (this.onNearTap != null) != (onNearTap != null)
+        this.role = role
+        this.onNearTap = onNearTap
+        if (isAttached) {
+            val controls = currentValueOf(LocalThreadMessageInlineControls)
+            val controlsChanged = registeredControls !== controls
+            if (controlsChanged || roleChanged || presenceChanged) {
+                lastCoordinates?.takeIf { it.isAttached }?.let { registerWithControls(controls, it) }
+                    ?: if (controlsChanged) {
+                        registeredControls?.unregister(this)
+                        registeredControls = controls
+                    } else {
+                        Unit
+                    }
+            }
+        }
+    }
+
+    override fun onGloballyPositioned(coordinates: LayoutCoordinates) {
+        lastCoordinates = coordinates
+        registerWithControls(currentValueOf(LocalThreadMessageInlineControls), coordinates)
+    }
+
+    override fun onDetach() {
+        registeredControls?.unregister(this)
+        registeredControls = null
+        lastCoordinates = null
+    }
+
+    private fun registerWithControls(controls: ThreadMessageInlineControls?, coordinates: LayoutCoordinates) {
+        if (registeredControls !== controls) {
+            registeredControls?.unregister(this)
+            registeredControls = controls
+        }
+        controls?.register(this, role, coordinates, currentForward())
+    }
+}
 
 /**
  * [content] as one inline control of a message row ([threadMessageInlineControl]), at its own

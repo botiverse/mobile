@@ -26,17 +26,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.SuspendingPointerInputModifierNode
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.node.DelegatingNode
+import androidx.compose.ui.node.GlobalPositionAwareModifierNode
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.testTag
@@ -360,21 +363,52 @@ internal fun threadOriginalPullPressIsOutside(rootY: Float, panelBottomInRootPx:
  * Presses on the top bar above the panel are not outside, so tapping the title toggles cleanly.
  */
 internal fun Modifier.threadOriginalPullOutsidePress(state: ThreadOriginalPullState): Modifier =
-    composed {
-        val coordinates = remember { arrayOfNulls<LayoutCoordinates>(1) }
-        onGloballyPositioned { coordinates[0] = it }
-            .pointerInput(state) {
+    this then ThreadOriginalPullOutsidePressElement(state = state)
+
+private data class ThreadOriginalPullOutsidePressElement(
+    val state: ThreadOriginalPullState,
+) : ModifierNodeElement<ThreadOriginalPullOutsidePressNode>() {
+    override fun create(): ThreadOriginalPullOutsidePressNode = ThreadOriginalPullOutsidePressNode(state)
+
+    override fun update(node: ThreadOriginalPullOutsidePressNode) {
+        node.state = state
+    }
+
+    override fun InspectorInfo.inspectableProperties() {
+        name = "threadOriginalPullOutsidePress"
+    }
+}
+
+private class ThreadOriginalPullOutsidePressNode(
+    var state: ThreadOriginalPullState,
+) : DelegatingNode(), GlobalPositionAwareModifierNode {
+    private var layoutCoordinates: LayoutCoordinates? = null
+
+    init {
+        delegate(
+            SuspendingPointerInputModifierNode {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                    val layout = coordinates[0]?.takeIf { it.isAttached } ?: return@awaitEachGesture
-                    if (state.isOpen &&
-                        threadOriginalPullPressIsOutside(layout.localToRoot(down.position).y, state.panelBottomInRootPx)
+                    val layout = layoutCoordinates?.takeIf { it.isAttached } ?: return@awaitEachGesture
+                    val current = state
+                    if (current.isOpen &&
+                        threadOriginalPullPressIsOutside(layout.localToRoot(down.position).y, current.panelBottomInRootPx)
                     ) {
-                        state.close()
+                        current.close()
                     }
                 }
-            }
+            },
+        )
     }
+
+    override fun onGloballyPositioned(coordinates: LayoutCoordinates) {
+        layoutCoordinates = coordinates
+    }
+
+    override fun onDetach() {
+        layoutCoordinates = null
+    }
+}
 
 /** Attachment fallback label when the first message has no body text (matching [threadHeaderOriginalFirstLine]). */
 internal fun threadOriginalPullDownAttachmentFallback(

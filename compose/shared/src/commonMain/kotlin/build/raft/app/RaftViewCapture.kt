@@ -5,7 +5,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.composed
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.layer.GraphicsLayer
@@ -96,26 +95,26 @@ private const val RAFT_VIEW_CAPTURE_FILE_PREFIX = "raft_snapshot_"
  * [render], when given, produces the image to save instead of the on-screen pixels; the latest
  * lambda is used at capture time.
  */
+@Composable
 fun Modifier.raftCaptureRef(
     onRef: (RaftViewCaptureRef) -> Unit,
     render: (suspend () -> ImageBitmap?)? = null,
-): Modifier =
-    composed {
-        val layer = rememberGraphicsLayer()
-        val writer = rememberRaftPngFileWriter()
-        val latestRender = rememberUpdatedState(render)
-        val hasRender = render != null
-        val ref =
-            remember(layer, writer, hasRender) {
-                RaftViewCaptureRef(
-                    layer = layer,
-                    writer = writer,
-                    render = if (hasRender) suspend { latestRender.value?.invoke() } else null,
-                )
-            }
-        LaunchedEffect(ref, onRef) { onRef(ref) }
-        drawWithContent {
-            layer.record { this@drawWithContent.drawContent() }
-            drawLayer(layer)
+): Modifier {
+    val layer = rememberGraphicsLayer()
+    val writer = rememberRaftPngFileWriter()
+    val latestRender = rememberUpdatedState(render)
+    val hasRender = render != null
+    val ref =
+        remember(layer, writer, hasRender) {
+            RaftViewCaptureRef(
+                layer = layer,
+                writer = writer,
+                render = if (hasRender) suspend { latestRender.value?.invoke() } else null,
+            )
         }
+    LaunchedEffect(ref, onRef) { onRef(ref) }
+    return this.drawWithContent {
+        layer.record { this@drawWithContent.drawContent() }
+        drawLayer(layer)
     }
+}
