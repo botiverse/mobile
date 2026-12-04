@@ -436,12 +436,14 @@ internal fun mcpModelAgentAppLineText(
     viewerUserId: String?,
 ): String? =
     when (val uses = app.uses) {
-        is McpModelAgentUses.Shared ->
+        is McpModelAgentUses.Shared -> {
+            val sharedLabel = uses.label
             when {
                 !uses.isNamedShared -> stringResource(Res.string.member_mcp_model_agent_app_uses_shared)
-                !uses.label.isNullOrBlank() -> stringResource(Res.string.member_mcp_model_agent_app_uses_shared_label, uses.label)
+                !sharedLabel.isNullOrBlank() -> stringResource(Res.string.member_mcp_model_agent_app_uses_shared_label, sharedLabel)
                 else -> stringResource(Res.string.member_mcp_model_agent_app_uses_shared_named)
             }
+        }
         is McpModelAgentUses.Personal ->
             if (viewerUserId != null && uses.ownerUserId == viewerUserId) {
                 stringResource(Res.string.member_mcp_model_agent_app_uses_mine)

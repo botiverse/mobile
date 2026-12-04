@@ -35,6 +35,7 @@ import build.raft.app.data.ActionCardSpecCard
 import build.raft.app.data.ActionCardSpecEntityRef
 import build.raft.app.data.ActionCardSpecContent
 import build.raft.app.data.ActionCardSpecDisplayElement
+import build.raft.app.data.ActionCardSpecIntent
 import build.raft.app.data.ActionCardSpecTree
 import build.raft.app.data.CardStack
 import build.raft.app.data.CardStackRole

@@ -791,7 +791,7 @@ private fun McpModelConnectDialog(
                     RaftText(
                         text = stringResource(Res.string.mcp_model_connect_whose),
                         style = RaftTheme.typography.label,
-                        color = RaftTheme.colors.foregroundPrimary,
+                        color = RaftTheme.colors.foreground,
                     )
                     RaftRadioGroup {
                         RaftRadioRow(
@@ -843,7 +843,7 @@ private fun McpModelConnectDialog(
                     RaftText(
                         text = stringResource(Res.string.mcp_model_connect_which),
                         style = RaftTheme.typography.label,
-                        color = RaftTheme.colors.foregroundPrimary,
+                        color = RaftTheme.colors.foreground,
                     )
                     McpModelAgentChecklist(
                         items = items,
