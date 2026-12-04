@@ -2,8 +2,11 @@
 """Stamp the Xcode, iOS SDK and Xcode lane into a Simulator app's metadata.json.
 
 Usage: stamp_ios_xcode_lane.py <metadata.json>
-Env:   XCODE_APP_PATH          the Xcode this job selected (scripts/ci/select_ios_xcode.sh)
-       RAFT_DEFAULT_XCODE_APP  the workflow's pinned default Xcode
+Env:   XCODE_APP_PATH           the Xcode this job selected (scripts/ci/select_ios_xcode.sh)
+       RAFT_DEFAULT_XCODE_APP   the workflow's pinned default Xcode
+       RAFT_BUILD_CONFIGURATION optional Xcode build configuration (Debug | Release); when set,
+                                stamped as "configuration" so QA and mobile_perf can distinguish
+                                Release Simulator builds from Debug builds.
 
 An app built on the opt-in lane (since 2026-10-28 the default is Xcode 27.1, so e.g. the
 xcode_app_path=/Applications/Xcode_26.6.app fallback) is not the release toolchain: the iOS SDK
@@ -41,6 +44,10 @@ def main(argv):
         fail("XCODE_APP_PATH and RAFT_DEFAULT_XCODE_APP must both be set")
     lane = "default" if selected == default else "opt-in"
 
+    build_config = os.environ.get("RAFT_BUILD_CONFIGURATION", "").strip()
+    if build_config and build_config not in ("Debug", "Release"):
+        fail(f"RAFT_BUILD_CONFIGURATION must be 'Debug' or 'Release', got {build_config!r}")
+
     try:
         version_out = run("xcodebuild", "-version")
         sdk = run("xcrun", "--sdk", "iphonesimulator", "--show-sdk-version")
@@ -62,11 +69,14 @@ def main(argv):
         xcode_app=os.path.basename(selected),
         xcode_lane=lane,
     )
+    if build_config:
+        metadata["configuration"] = build_config
     with open(path, "w", encoding="utf-8") as handle:
         json.dump(metadata, handle, indent=2)
         handle.write("\n")
+    config_note = f", configuration={build_config}" if build_config else ""
     print(f"metadata.json: Xcode {xcode.group(1)} ({os.path.basename(selected)}), "
-          f"iPhoneSimulator SDK {sdk}, xcode_lane={lane}")
+          f"iPhoneSimulator SDK {sdk}, xcode_lane={lane}{config_note}")
 
 
 if __name__ == "__main__":

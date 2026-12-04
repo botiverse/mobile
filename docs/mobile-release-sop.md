@@ -666,7 +666,7 @@ smoke.
    request storms / cooldown & coalescing behavior, `SlockPerf` / jank /
    redraw-storm warnings, new `ERROR` or high-rate `WARN` lines, unexpected
    4xx/5xx responses, main-thread stalls, and crash traces before signing off.
-10. **Pre-release large-server & full-app performance gate (from 1.35.0, `#proj-mobile:277bff5a`, upgraded in `#proj-mobile:#548`)**:
+10. **Pre-release large-server & full-app performance gate (from 1.35.0, `#proj-mobile:277bff5a`, upgraded in `#proj-mobile:#548` and `#proj-mobile:#552`)**:
     before rolling out an RC externally, run large-server captures on the canonical
     read-only staging fixture `mobile-bench-large-v1` (24 channels, 3,180 tasks,
     180-reply long thread with Markdown/code/mentions/task refs) on a `≥ 60Hz`
@@ -674,6 +674,10 @@ smoke.
     15Hz cloud SwiftShader emulators, return `INCONCLUSIVE` and cannot sign off
     absolute 60/120Hz frame ceilings). Parse captures via `scripts/mobile_perf`
     (`parse-android` / `parse-ios`) and evaluate with scenario-aware `rc-gate`:
+    - **Mandatory optimized build policy (`#proj-mobile:#552`, fail-closed in `rc-gate`)**:
+      - **Android**: R8-optimized build only (`android-alpha.yml` with `optimized=true`, or the signed Release APK from `android-release.yml` / `github-release.yml`). Non-R8 (`optimized=false`) Debug/alpha builds are **never** accepted for `rc-gate` pass/fail verdicts.
+      - **iOS**: Release-optimized build only (`ios-simulator-app.yml` with `configuration=Release` and `macos_runner=xcode-27-xlarge`, verifying `metadata.json` carries `"configuration": "Release"`, or a Release IPA / TestFlight build on a physical device). Debug Simulator builds (`configuration=Debug`) are **never** accepted for `rc-gate` pass/fail verdicts.
+      - **Dual-fixture evidence**: when qualifying an RC or performance change, retain **both** the small-server control (`mobile-bench-v1`) and large-server (`mobile-bench-large-v1`) absolute readings alongside baseline A/B comparisons.
     - Core push gate: `python3 -m scripts.mobile_perf rc-gate <runs.jsonl> --suite core --require-large-fixture [--baseline <prev_runs.jsonl>]`
     - Expanded large-server suite (7 flows: `thread_open`, `channel_switch`, `tasks_tab_open_and_filter`, `server_drawer_swipe`, `activity_scroll_and_swipe`, `global_search_typeahead`, `members_directory_and_detail_push`): `--suite large-server --require-large-fixture`
     - Design System scroll/recomposition suite (`ds_list_scroll`, `#proj-mobile:#547`): `--suite ds` (`WARN` during initial 2-week soak; `--strict-ds-recomp` escalates `ds_node_updates_count > 0` or redundant recompositions to `FAIL`)

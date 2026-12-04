@@ -26,6 +26,7 @@ from typing import Any
 
 from .ab_verdict import classify_thermal_status
 from .scenarios import LARGE_SERVER_FIXTURE_TAG, SCENARIOS
+from .schema import unoptimized_build_reason
 
 RC_GATE_DEFAULT_SCENARIOS: tuple[str, ...] = ("thread_open", "channel_switch")
 MIN_HARDWARE_REFRESH_HZ: float = 55.0
@@ -606,6 +607,24 @@ def evaluate_rc_gate(
         group_reasons: list[str] = []
         checks: dict[str, str] = {}
         is_hardware_display = thresh.qualifies_for_rc_signoff
+
+        # SOP §6.2 #10 (#proj-mobile:#552): rc-gate never accepts Debug or non-R8 builds.
+        unopt_reasons: list[str] = []
+        for r in g_rows:
+            reason = unoptimized_build_reason(r)
+            if reason is not None:
+                run_id = _clean_str(r.get("run_id"), fallback="unknown")
+                unopt_reasons.append(f"{run_id}: {reason}")
+        if unopt_reasons:
+            checks["build_optimization"] = "FAIL"
+            group_reasons.append(
+                f"unoptimized/Debug build rejected for rc-gate ({len(unopt_reasons)} run(s): "
+                + "; ".join(unopt_reasons[:3])
+                + "); use android-alpha.yml optimized=true / Release APK on Android, or "
+                + "ios-simulator-app.yml configuration=Release / Release IPA on iOS"
+            )
+        else:
+            checks["build_optimization"] = "PASS"
 
         if not is_hardware_display:
             hz_str = "/".join(

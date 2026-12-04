@@ -4474,6 +4474,53 @@ class TestMobilePerfV2Architecture(unittest.TestCase):
         self.assertEqual(by_comp["raftCopyable"], {"component": "raftCopyable", "creates": 200, "updates": 0})
         self.assertEqual(by_comp["raftScrollbar"], {"component": "raftScrollbar", "creates": 200, "updates": 0})
 
+    def test_rejects_debug_and_non_r8_builds_in_schema_and_rc_gate(self) -> None:
+        """SOP §6.2 #10 (#proj-mobile:#552): schema and rc-gate fail closed on Debug/non-R8 builds."""
+        for bad_bt in ("alpha-non-r8", "non_r8", "no-r8-profileable", "unoptimized-release"):
+            row = _make_ab_row(build_type=bad_bt)
+            errors = validate_run_row(row)
+            self.assertTrue(
+                any("debug/non-r8" in e.lower() for e in errors),
+                f"expected schema reject for build_type={bad_bt!r}, got {errors}",
+            )
+
+        # extra.configuration="Debug" (e.g. from ios-simulator-app.yml Debug metadata.json)
+        debug_cfg_row = _make_ab_row(build_type="release-dsym")
+        debug_cfg_row["extra"] = {"configuration": "Debug"}
+        self.assertTrue(any("configuration" in e for e in validate_run_row(debug_cfg_row)))
+
+        # extra.optimized=False / extra.r8_enabled=False (e.g. android-alpha.yml optimized=false)
+        non_r8_extra_row = _make_ab_row(build_type="release-profileable")
+        non_r8_extra_row["extra"] = {"optimized": False}
+        self.assertTrue(any("optimized" in e for e in validate_run_row(non_r8_extra_row)))
+
+        # rc-gate fails closed even when fed Debug / non-R8 JSONL directly
+        ios_debug = TestRcGate()._make_rc_row(project="raft-ios", refresh_hz=60.0)
+        ios_debug["build_type"] = "debug-simulator"
+        rep_ios_debug = evaluate_rc_gate([ios_debug])
+        self.assertEqual(rep_ios_debug["status"], "FAIL")
+        self.assertEqual(rep_ios_debug["groups"][0]["checks"]["build_optimization"], "FAIL")
+
+        ios_debug_meta = TestRcGate()._make_rc_row(project="raft-ios", refresh_hz=60.0)
+        ios_debug_meta["extra"] = {"configuration": "Debug"}
+        rep_ios_meta = evaluate_rc_gate([ios_debug_meta])
+        self.assertEqual(rep_ios_meta["status"], "FAIL")
+        self.assertEqual(rep_ios_meta["groups"][0]["checks"]["build_optimization"], "FAIL")
+
+        android_non_r8 = TestRcGate()._make_rc_row(project="raft-android", refresh_hz=120.0)
+        android_non_r8["build_type"] = "alpha-non-r8"
+        rep_android_non_r8 = evaluate_rc_gate([android_non_r8])
+        self.assertEqual(rep_android_non_r8["status"], "FAIL")
+        self.assertEqual(rep_android_non_r8["groups"][0]["checks"]["build_optimization"], "FAIL")
+
+        # Release Simulator with extra.configuration="Release" passes cleanly
+        ios_release = TestRcGate()._make_rc_row(project="raft-ios", refresh_hz=60.0)
+        ios_release["extra"] = {"configuration": "Release"}
+        self.assertEqual(validate_run_row(ios_release), [])
+        rep_ios_rel = evaluate_rc_gate([ios_release])
+        self.assertEqual(rep_ios_rel["status"], "PASS")
+        self.assertEqual(rep_ios_rel["groups"][0]["checks"]["build_optimization"], "PASS")
+
 
 if __name__ == "__main__":
     unittest.main()

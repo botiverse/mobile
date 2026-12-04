@@ -414,6 +414,51 @@ def _validate_segments(segments: Any) -> list[str]:
     return errors
 
 
+_UNOPTIMIZED_BUILD_MARKERS: tuple[str, ...] = (
+    "debug",
+    "non-r8",
+    "non_r8",
+    "no-r8",
+    "no_r8",
+    "unoptimized",
+)
+
+
+def unoptimized_build_reason(row: Mapping[str, Any]) -> str | None:
+    """Return a human-readable rejection reason if ``row`` is from a Debug/non-R8 build.
+
+    Enforces SOP §6.2 #10 (`#proj-mobile:#552`): performance captures and ``rc-gate``
+    verdicts only accept Release/R8-optimized builds (``android-alpha.yml`` with
+    ``optimized=true`` / Release APK on Android; ``ios-simulator-app.yml`` with
+    ``configuration=Release`` / Release IPA on iOS).
+    """
+    build_type = row.get("build_type")
+    if isinstance(build_type, str):
+        bt_lower = build_type.lower()
+        for marker in _UNOPTIMIZED_BUILD_MARKERS:
+            if marker in bt_lower:
+                return (
+                    f"build_type must not be a debug/non-R8 build (got {build_type!r}); "
+                    "use a Release/R8-optimized build"
+                )
+    extra = row.get("extra")
+    if isinstance(extra, Mapping):
+        for cfg_key in ("configuration", "build_configuration"):
+            cfg_val = extra.get(cfg_key)
+            if isinstance(cfg_val, str) and "debug" in cfg_val.lower():
+                return (
+                    f"extra.{cfg_key} must not be a debug build (got {cfg_val!r}); "
+                    "use configuration=Release"
+                )
+        for opt_key in ("optimized", "r8_enabled"):
+            if extra.get(opt_key) is False:
+                return (
+                    f"extra.{opt_key} is False (non-R8/unoptimized debug build); "
+                    "use an R8/Release-optimized build"
+                )
+    return None
+
+
 def _validate_common(row: Mapping[str, Any]) -> list[str]:
     errors: list[str] = []
 
@@ -426,11 +471,9 @@ def _validate_common(row: Mapping[str, Any]) -> list[str]:
     if isinstance(taken_at, str) and taken_at.strip() and not is_valid_utc_iso(taken_at):
         errors.append(f"taken_at must be ISO-8601 UTC ending with 'Z', got {taken_at!r}")
 
-    build_type = row.get("build_type")
-    if isinstance(build_type, str) and "debug" in build_type.lower():
-        errors.append(
-            f"build_type must not be a debug build (got {build_type!r}); use a release/profileable build"
-        )
+    unopt_reason = unoptimized_build_reason(row)
+    if unopt_reason is not None:
+        errors.append(unopt_reason)
 
     run_kind = row.get("run_kind")
     if isinstance(run_kind, str) and run_kind not in VALID_RUN_KINDS:
