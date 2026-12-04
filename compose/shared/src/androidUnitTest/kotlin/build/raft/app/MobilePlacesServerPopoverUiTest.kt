@@ -25,6 +25,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
@@ -695,8 +696,19 @@ class MobilePlacesServerPopoverUiTest {
                     .getUnclippedBoundsInRoot()
             val listHeight = serverListBounds.height
             assertTrue(
-                listHeight <= 310.dp,
-                "Expected server switcher list to cap around 5 rows instead of stretching full-screen, got $listHeight",
+                listHeight in 220.dp..260.dp,
+                "Expected server switcher list with 12 servers to cap at ~4.5 rows (~238dp), got $listHeight",
+            )
+            val row4SlugBounds = onNodeWithText("/server-4", useUnmergedTree = true).getUnclippedBoundsInRoot()
+            val row5NameBounds = onNodeWithText("Server 5", useUnmergedTree = true).getUnclippedBoundsInRoot()
+            val row5SlugBounds = onNodeWithText("/server-5", useUnmergedTree = true).getUnclippedBoundsInRoot()
+            assertTrue(
+                row4SlugBounds.bottom <= serverListBounds.bottom + 0.5.dp,
+                "Expected 4th server row fully inside list viewport: row4Slug=$row4SlugBounds list=$serverListBounds",
+            )
+            assertTrue(
+                row5NameBounds.top < serverListBounds.bottom && row5SlugBounds.bottom > serverListBounds.bottom,
+                "Expected 5th server row half-clipped as a scroll cue: row5Name=$row5NameBounds row5Slug=$row5SlugBounds list=$serverListBounds",
             )
             assertTrue(
                 serverListBounds.bottom < placesGridBounds.top,
@@ -918,7 +930,9 @@ class MobilePlacesServerPopoverUiTest {
                 RaftMobileBuiltInPlaceIds.map(RaftRailPlace::builtIn) +
                     listOf(RaftRailPlace.app(stampApp), RaftRailPlace.app(vaultApp)),
             )
-            var placeTabCount by mutableStateOf(3)
+            // With artifacts OFF and 5 tabs on the bar, 2 built-ins (computers, apps) overflow,
+            // leaving 2 open slots in the single 4-tile row for Stamp and Vault.
+            var placeTabCount by mutableStateOf(5)
             val openedApps = mutableListOf<RaftRailPlaceApp>()
             val atomicSaves = mutableListOf<Pair<List<String>, Int>>()
             var enterEditCalls = 0
@@ -930,7 +944,7 @@ class MobilePlacesServerPopoverUiTest {
                     appShellDynamicPhoneTabKeys(
                         enabled = true,
                         mobilePlaces = places,
-                        artifactsEnabled = true,
+                        artifactsEnabled = false,
                         isGuest = false,
                         maxPlaceTabs = placeTabCount,
                         appsEnabled = true,
@@ -951,11 +965,12 @@ class MobilePlacesServerPopoverUiTest {
                                 mobilePlacesConfig =
                                     RaftServerMenuMobilePlacesConfig(
                                         mobilePlaces = places,
-                                        artifactsEnabled = true,
+                                        artifactsEnabled = false,
                                         isGuest = false,
                                         appsEnabled = true,
                                         resolveAppIconUrl = { it },
                                         tabBarPlaceCount = placeTabCount,
+                                        maxTabBarPlaceCount = AppShellPhoneAndroidMaxPlaceTabs,
                                         phoneTabKeys = tabKeys,
                                         onPickAppPlace = { openedApps += it },
                                         onSaveOrder = {},
@@ -983,7 +998,7 @@ class MobilePlacesServerPopoverUiTest {
 
             waitForIdle()
             onNodeWithTag(RaftMobilePlacesPopoverTags.PLACES_GRID, useUnmergedTree = true).assertIsDisplayed()
-            // Installed Apps render with their names and zero badge/dot (contentDescription has no ", Needs attention").
+            // Installed Apps filling open slots in the 1-row grid render with their names and zero badge/dot.
             onNodeWithTag(RaftMobilePlacesPopoverTags.gridPlaceTile("app:$stampId"), useUnmergedTree = true).assertIsDisplayed()
             onNodeWithTag(RaftMobilePlacesPopoverTags.gridPlaceTile("app:$vaultId"), useUnmergedTree = true).assertIsDisplayed()
             onNodeWithContentDescription("Stamp").assertIsDisplayed()
@@ -1007,20 +1022,24 @@ class MobilePlacesServerPopoverUiTest {
             onNodeWithTag(RaftMobilePlacesPopoverTags.moreTile("app:$stampId"), useUnmergedTree = true).assertIsDisplayed()
             onNodeWithTag(RaftMobilePlacesPopoverTags.moreTile("app:$vaultId"), useUnmergedTree = true).assertIsDisplayed()
 
-            // Tap + on Stamp: grows Tab bar 3 -> 4 and commits BOTH mobilePlaces and mobileBarCount in one callback.
+            // Shrink Tab bar 5 -> 4, then tap + on Stamp: grows Tab bar 4 -> 5 and commits BOTH mobilePlaces and mobileBarCount in one callback.
+            onNodeWithTag(RaftMobilePlacesPopoverTags.removeBadge("members"), useUnmergedTree = true).performClick()
+            waitForIdle()
+            assertEquals(4, atomicSaves.last().second)
+
             onNodeWithTag(RaftMobilePlacesPopoverTags.addBadge("app:$stampId"), useUnmergedTree = true).performClick()
             waitForIdle()
-            assertEquals(1, atomicSaves.size)
-            assertEquals(4, atomicSaves.last().second)
-            assertEquals(listOf("chat", "activity", "tasks", "app:$stampId"), atomicSaves.last().first.take(4))
+            assertEquals(2, atomicSaves.size)
+            assertEquals(5, atomicSaves.last().second)
+            assertEquals(listOf("chat", "activity", "tasks", "search", "app:$stampId"), atomicSaves.last().first.take(5))
             onNodeWithTag(RaftMobilePlacesPopoverTags.tabTile("app:$stampId"), useUnmergedTree = true).assertIsDisplayed()
 
-            // Tap − on Stamp: shrinks Tab bar 4 -> 3 and moves Stamp to More[0] in one atomic commit.
+            // Tap − on Stamp: shrinks Tab bar 5 -> 4 and moves Stamp to More[0] in one atomic commit.
             onNodeWithTag(RaftMobilePlacesPopoverTags.removeBadge("app:$stampId"), useUnmergedTree = true).performClick()
             waitForIdle()
-            assertEquals(2, atomicSaves.size)
-            assertEquals(3, atomicSaves.last().second)
-            assertEquals("app:$stampId", atomicSaves.last().first[3])
+            assertEquals(3, atomicSaves.size)
+            assertEquals(4, atomicSaves.last().second)
+            assertEquals("app:$stampId", atomicSaves.last().first[4])
             onNodeWithTag(RaftMobilePlacesPopoverTags.moreTile("app:$stampId"), useUnmergedTree = true).assertIsDisplayed()
 
             // Uninstall Vault on server -> Vault disappears cleanly without leaving gaps.
@@ -1731,5 +1750,412 @@ class MobilePlacesServerPopoverUiTest {
                 ),
                 recordedBarCounts,
             )
+        }
+
+    private fun sampleInstalledApps(count: Int): List<RaftRailPlaceApp> =
+        (1..count).map { index ->
+            val suffix = index.toString().padStart(12, '0')
+            RaftRailPlaceApp(
+                clientId = "00000000-0000-4000-8000-$suffix",
+                name = "App $index",
+                iconUrl = null,
+                homepageUrl = "https://app$index.example.test",
+            )
+        }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w360dp-h640dp-xxhdpi")
+    fun twoServersWithTwentyAppsOnSmallPhoneShowsTwoFullRowsSingleRowGridAndKeepsAppsInEditMode() =
+        runRobolectricComposeUiTest {
+            val installedApps = sampleInstalledApps(20)
+            val places = RaftMobileBuiltInPlaceIds.map(RaftRailPlace::builtIn) + installedApps.map(RaftRailPlace::app)
+            val twoServers =
+                listOf(
+                    RaftServerSwitcherItem(id = "s1", name = "Botiverse", slug = "botiverse", activityUnreadCount = 0L),
+                    RaftServerSwitcherItem(id = "s2", name = "Open Agent Runtime", slug = "oar", activityUnreadCount = 3L),
+                )
+            val twoServerModel =
+                RaftServerMenuModel(
+                    servers = twoServers,
+                    currentServer = twoServers.first(),
+                    attentionEntries = emptySet(),
+                )
+            val state = RaftMobileNavServerPopoverState().apply { show() }
+            val tabKeys =
+                appShellDynamicPhoneTabKeys(
+                    enabled = true,
+                    mobilePlaces = places,
+                    artifactsEnabled = true,
+                    isGuest = false,
+                    maxPlaceTabs = AppShellPhoneDefaultPlaceTabs,
+                    appsEnabled = true,
+                )
+
+            setContent {
+                val pager = remember { object : Pager() {}.apply { pageData = PageData(JSONObject()) } }
+                CompositionLocalProvider(LocalActivity provides RaftPageActivity(pager)) {
+                    RaftDesignSystemTheme {
+                        Box(Modifier.fillMaxSize()) {
+                            RaftAppServerMenuOverlay(
+                                model = twoServerModel,
+                                state = state,
+                                anchor = RaftServerMenuAnchor.BottomBar,
+                                onPick = {},
+                                prefersChineseCommunity = false,
+                                onCreateServerClick = {},
+                                onInviteHumanClick = {},
+                                topInset = 24.dp,
+                                screenHeight = 640.dp,
+                                entries = emptyList(),
+                                mobilePlacesConfig =
+                                    RaftServerMenuMobilePlacesConfig(
+                                        mobilePlaces = places,
+                                        artifactsEnabled = true,
+                                        isGuest = false,
+                                        appsEnabled = true,
+                                        resolveAppIconUrl = { it },
+                                        tabBarPlaceCount = AppShellPhoneDefaultPlaceTabs,
+                                        phoneTabKeys = tabKeys,
+                                        onSaveOrder = {},
+                                        onResetToDefault = {},
+                                    ),
+                            )
+                        }
+                    }
+                }
+            }
+
+            waitForIdle()
+            val serverListBounds =
+                onNodeWithTag(RaftMobilePlacesPopoverTags.SERVER_LIST, useUnmergedTree = true)
+                    .assertIsDisplayed()
+                    .getUnclippedBoundsInRoot()
+            val row1Name = onNodeWithText("Botiverse", useUnmergedTree = true).assertIsDisplayed().getUnclippedBoundsInRoot()
+            val row2Name = onNodeWithText("Open Agent Runtime", useUnmergedTree = true).assertIsDisplayed().getUnclippedBoundsInRoot()
+            val row2Slug = onNodeWithText("/oar", useUnmergedTree = true).assertIsDisplayed().getUnclippedBoundsInRoot()
+            assertTrue(
+                serverListBounds.top >= 31.5.dp,
+                "Popover top must stop below status bar (24dp + 8dp gap), got $serverListBounds",
+            )
+            assertTrue(
+                row1Name.top >= serverListBounds.top && row2Name.top >= row1Name.bottom && row2Slug.bottom <= serverListBounds.bottom + 0.5.dp,
+                "Both server rows must render completely unclipped: row1=$row1Name row2=$row2Name/$row2Slug list=$serverListBounds",
+            )
+            assertTrue(
+                serverListBounds.height in 104.dp..124.dp,
+                "Expected exact 2-row natural height (~112dp), got ${serverListBounds.height}",
+            )
+
+            // Places grid shows exactly 1 row of 4 built-in places, never tiling the 20 installed Apps.
+            val gridTileKeys = listOf("artifacts", "members", "computers", "apps")
+            val gridTileBounds =
+                gridTileKeys.map { key ->
+                    onNodeWithTag(RaftMobilePlacesPopoverTags.gridPlaceTile(key), useUnmergedTree = true)
+                        .assertIsDisplayed()
+                        .getUnclippedBoundsInRoot()
+                }
+            val firstTop = gridTileBounds.first().top
+            gridTileBounds.forEachIndexed { idx, bounds ->
+                assertTrue(
+                    abs((bounds.top - firstTop).value) <= 1f,
+                    "All 4 places grid tiles must sit on a single row: ${gridTileKeys[idx]}=$bounds firstTop=$firstTop",
+                )
+            }
+            installedApps.forEach { app ->
+                assertEquals(
+                    0,
+                    onAllNodesWithTag(RaftMobilePlacesPopoverTags.gridPlaceTile("app:${app.clientId}"), useUnmergedTree = true)
+                        .fetchSemanticsNodes()
+                        .size,
+                    "Installed App ${app.name} must not tile in popover places grid when 4 built-ins occupy the row",
+                )
+            }
+
+            // Opening Edit navigation bar keeps all 20 installed Apps pickable in EDIT_MORE_GRID.
+            onNodeWithTag(RaftMobilePlacesPopoverTags.EDIT_BUTTON, useUnmergedTree = true).performClick()
+            waitForIdle()
+            onNodeWithTag(RaftMobilePlacesPopoverTags.EDIT_SURFACE, useUnmergedTree = true).assertIsDisplayed()
+            assertEquals(
+                1,
+                onAllNodesWithTag(RaftMobilePlacesPopoverTags.moreTile("app:${installedApps.first().clientId}"), useUnmergedTree = true)
+                    .fetchSemanticsNodes()
+                    .size,
+            )
+            assertEquals(
+                1,
+                onAllNodesWithTag(RaftMobilePlacesPopoverTags.moreTile("app:${installedApps.last().clientId}"), useUnmergedTree = true)
+                    .fetchSemanticsNodes()
+                    .size,
+            )
+        }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w360dp-h640dp-xxhdpi")
+    fun fiveServersWithTwentyAppsOnSmallPhoneShowsAllFiveRowsUnclipped() =
+        runRobolectricComposeUiTest {
+            val installedApps = sampleInstalledApps(20)
+            val places = RaftMobileBuiltInPlaceIds.map(RaftRailPlace::builtIn) + installedApps.map(RaftRailPlace::app)
+            val fiveServers =
+                (1..5).map { idx ->
+                    RaftServerSwitcherItem(id = "s$idx", name = "Server $idx", slug = "server-$idx")
+                }
+            val fiveModel =
+                RaftServerMenuModel(
+                    servers = fiveServers,
+                    currentServer = fiveServers.first(),
+                    attentionEntries = emptySet(),
+                )
+            val state = RaftMobileNavServerPopoverState().apply { show() }
+            val tabKeys =
+                appShellDynamicPhoneTabKeys(
+                    enabled = true,
+                    mobilePlaces = places,
+                    artifactsEnabled = true,
+                    isGuest = false,
+                    maxPlaceTabs = AppShellPhoneDefaultPlaceTabs,
+                    appsEnabled = true,
+                )
+
+            setContent {
+                val pager = remember { object : Pager() {}.apply { pageData = PageData(JSONObject()) } }
+                CompositionLocalProvider(LocalActivity provides RaftPageActivity(pager)) {
+                    RaftDesignSystemTheme {
+                        Box(Modifier.fillMaxSize()) {
+                            RaftAppServerMenuOverlay(
+                                model = fiveModel,
+                                state = state,
+                                anchor = RaftServerMenuAnchor.BottomBar,
+                                onPick = {},
+                                prefersChineseCommunity = false,
+                                onCreateServerClick = {},
+                                onInviteHumanClick = {},
+                                topInset = 24.dp,
+                                screenHeight = 640.dp,
+                                entries = emptyList(),
+                                mobilePlacesConfig =
+                                    RaftServerMenuMobilePlacesConfig(
+                                        mobilePlaces = places,
+                                        artifactsEnabled = true,
+                                        isGuest = false,
+                                        appsEnabled = true,
+                                        resolveAppIconUrl = { it },
+                                        tabBarPlaceCount = AppShellPhoneDefaultPlaceTabs,
+                                        phoneTabKeys = tabKeys,
+                                        onSaveOrder = {},
+                                        onResetToDefault = {},
+                                    ),
+                            )
+                        }
+                    }
+                }
+            }
+
+            waitForIdle()
+            val serverListBounds =
+                onNodeWithTag(RaftMobilePlacesPopoverTags.SERVER_LIST, useUnmergedTree = true)
+                    .assertIsDisplayed()
+                    .getUnclippedBoundsInRoot()
+            val row5Slug = onNodeWithText("/server-5", useUnmergedTree = true).assertIsDisplayed().getUnclippedBoundsInRoot()
+            assertTrue(
+                serverListBounds.top >= 31.5.dp,
+                "Popover top must stop below status bar, got $serverListBounds",
+            )
+            assertTrue(
+                row5Slug.bottom <= serverListBounds.bottom + 0.5.dp,
+                "5-server list must show all 5 rows unclipped without internal scroll: row5Slug=$row5Slug list=$serverListBounds",
+            )
+            assertTrue(
+                serverListBounds.height >= 260.dp,
+                "Expected natural 5-row height (~268dp), got ${serverListBounds.height}",
+            )
+        }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w360dp-h640dp-xxhdpi")
+    fun eightServersWithTwentyAppsOnSmallPhoneShowsFourAndHalfRowsScrollCueBelowStatusBar() =
+        runRobolectricComposeUiTest {
+            val installedApps = sampleInstalledApps(20)
+            val places = RaftMobileBuiltInPlaceIds.map(RaftRailPlace::builtIn) + installedApps.map(RaftRailPlace::app)
+            val eightServers =
+                (1..8).map { idx ->
+                    RaftServerSwitcherItem(
+                        id = "s$idx",
+                        name = "Server $idx",
+                        slug = "server-$idx",
+                        activityUnreadCount = if (idx == 2) 3L else 0L,
+                    )
+                }
+            val eightModel =
+                RaftServerMenuModel(
+                    servers = eightServers,
+                    currentServer = eightServers.first(),
+                    attentionEntries = emptySet(),
+                )
+            val state = RaftMobileNavServerPopoverState().apply { show() }
+            val tabKeys =
+                appShellDynamicPhoneTabKeys(
+                    enabled = true,
+                    mobilePlaces = places,
+                    artifactsEnabled = true,
+                    isGuest = false,
+                    maxPlaceTabs = AppShellPhoneDefaultPlaceTabs,
+                    appsEnabled = true,
+                )
+
+            setContent {
+                val pager = remember { object : Pager() {}.apply { pageData = PageData(JSONObject()) } }
+                CompositionLocalProvider(LocalActivity provides RaftPageActivity(pager)) {
+                    RaftDesignSystemTheme {
+                        Box(Modifier.fillMaxSize()) {
+                            RaftAppServerMenuOverlay(
+                                model = eightModel,
+                                state = state,
+                                anchor = RaftServerMenuAnchor.BottomBar,
+                                onPick = {},
+                                prefersChineseCommunity = false,
+                                onCreateServerClick = {},
+                                onInviteHumanClick = {},
+                                topInset = 24.dp,
+                                screenHeight = 640.dp,
+                                entries = emptyList(),
+                                mobilePlacesConfig =
+                                    RaftServerMenuMobilePlacesConfig(
+                                        mobilePlaces = places,
+                                        artifactsEnabled = true,
+                                        isGuest = false,
+                                        appsEnabled = true,
+                                        resolveAppIconUrl = { it },
+                                        tabBarPlaceCount = AppShellPhoneDefaultPlaceTabs,
+                                        phoneTabKeys = tabKeys,
+                                        onSaveOrder = {},
+                                        onResetToDefault = {},
+                                    ),
+                            )
+                        }
+                    }
+                }
+            }
+
+            waitForIdle()
+            val serverListBounds =
+                onNodeWithTag(RaftMobilePlacesPopoverTags.SERVER_LIST, useUnmergedTree = true)
+                    .assertIsDisplayed()
+                    .getUnclippedBoundsInRoot()
+            val actionGroupBounds =
+                onNodeWithTag(RaftMobilePlacesPopoverTags.ACTION_GROUP, useUnmergedTree = true)
+                    .assertIsDisplayed()
+                    .getUnclippedBoundsInRoot()
+            val placesGridBounds =
+                onNodeWithTag(RaftMobilePlacesPopoverTags.PLACES_GRID, useUnmergedTree = true)
+                    .assertIsDisplayed()
+                    .getUnclippedBoundsInRoot()
+
+            assertTrue(
+                serverListBounds.top >= 31.5.dp,
+                "Popover top must stop below status bar, got $serverListBounds",
+            )
+            assertTrue(
+                serverListBounds.height in 226.dp..250.dp,
+                "Expected 8-server list viewport height ~4.5 rows (~238dp), got ${serverListBounds.height}",
+            )
+            val row4Slug = onNodeWithText("/server-4", useUnmergedTree = true).getUnclippedBoundsInRoot()
+            val row5Name = onNodeWithText("Server 5", useUnmergedTree = true).getUnclippedBoundsInRoot()
+            val row5Slug = onNodeWithText("/server-5", useUnmergedTree = true).getUnclippedBoundsInRoot()
+            assertTrue(
+                row4Slug.bottom <= serverListBounds.bottom + 0.5.dp,
+                "Rows 1..4 must fit fully inside SERVER_LIST: row4Slug=$row4Slug list=$serverListBounds",
+            )
+            assertTrue(
+                row5Name.top < serverListBounds.bottom && row5Slug.bottom > serverListBounds.bottom,
+                "Row 5 must be half-visible as scroll cue: row5Name=$row5Name row5Slug=$row5Slug list=$serverListBounds",
+            )
+            assertTrue(
+                serverListBounds.bottom < actionGroupBounds.top && actionGroupBounds.bottom < placesGridBounds.top,
+                "Expected server list -> actions -> places grid cleanly stacked",
+            )
+
+            // Rows 6..8 are scrollable inside SERVER_LIST.
+            onNodeWithText("Server 8", useUnmergedTree = true).performScrollTo().assertIsDisplayed()
+        }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w360dp-h460dp-xxhdpi")
+    fun shortViewportScrollsWholePanelWithoutCrushingFiveServerRows() =
+        runRobolectricComposeUiTest {
+            val installedApps = sampleInstalledApps(20)
+            val places = RaftMobileBuiltInPlaceIds.map(RaftRailPlace::builtIn) + installedApps.map(RaftRailPlace::app)
+            val fiveServers =
+                (1..5).map { idx ->
+                    RaftServerSwitcherItem(id = "s$idx", name = "Server $idx", slug = "server-$idx")
+                }
+            val fiveModel =
+                RaftServerMenuModel(
+                    servers = fiveServers,
+                    currentServer = fiveServers.first(),
+                    attentionEntries = emptySet(),
+                )
+            val state = RaftMobileNavServerPopoverState().apply { show() }
+            val tabKeys =
+                appShellDynamicPhoneTabKeys(
+                    enabled = true,
+                    mobilePlaces = places,
+                    artifactsEnabled = true,
+                    isGuest = false,
+                    maxPlaceTabs = AppShellPhoneDefaultPlaceTabs,
+                    appsEnabled = true,
+                )
+
+            setContent {
+                val pager = remember { object : Pager() {}.apply { pageData = PageData(JSONObject()) } }
+                CompositionLocalProvider(LocalActivity provides RaftPageActivity(pager)) {
+                    RaftDesignSystemTheme {
+                        Box(Modifier.fillMaxSize()) {
+                            RaftAppServerMenuOverlay(
+                                model = fiveModel,
+                                state = state,
+                                anchor = RaftServerMenuAnchor.BottomBar,
+                                onPick = {},
+                                prefersChineseCommunity = false,
+                                onCreateServerClick = {},
+                                onInviteHumanClick = {},
+                                topInset = 24.dp,
+                                screenHeight = 460.dp,
+                                entries = emptyList(),
+                                mobilePlacesConfig =
+                                    RaftServerMenuMobilePlacesConfig(
+                                        mobilePlaces = places,
+                                        artifactsEnabled = true,
+                                        isGuest = false,
+                                        appsEnabled = true,
+                                        resolveAppIconUrl = { it },
+                                        tabBarPlaceCount = AppShellPhoneDefaultPlaceTabs,
+                                        phoneTabKeys = tabKeys,
+                                        onSaveOrder = {},
+                                        onResetToDefault = {},
+                                    ),
+                            )
+                        }
+                    }
+                }
+            }
+
+            waitForIdle()
+            val serverListBounds =
+                onNodeWithTag(RaftMobilePlacesPopoverTags.SERVER_LIST, useUnmergedTree = true)
+                    .assertIsDisplayed()
+                    .getUnclippedBoundsInRoot()
+            val row5Slug = onNodeWithText("/server-5", useUnmergedTree = true).getUnclippedBoundsInRoot()
+            assertTrue(
+                serverListBounds.top >= 31.5.dp,
+                "Short viewport popover must stop below status bar (24dp + 8dp), got $serverListBounds",
+            )
+            assertTrue(
+                serverListBounds.height >= 260.dp && row5Slug.bottom <= serverListBounds.bottom + 0.5.dp,
+                "5-server list must never be crushed in a short viewport: list=$serverListBounds row5Slug=$row5Slug",
+            )
+            // Whole panel scrolls as one piece so the places grid at the bottom stays reachable.
+            onNodeWithTag(RaftMobilePlacesPopoverTags.PLACES_GRID, useUnmergedTree = true)
+                .performScrollTo()
+                .assertIsDisplayed()
         }
 }

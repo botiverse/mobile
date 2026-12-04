@@ -33,6 +33,7 @@ import build.raft.app.shell.appShellTabBarPlacesEnabled
 import build.raft.app.shell.appShellTabHistoryRoots
 import build.raft.app.shell.MobilePhoneTabCountRecord
 import build.raft.app.shell.MobilePhoneTabCountStore
+import build.raft.app.shell.MobilePlacesEditState
 import build.raft.app.shell.buildMobileAppPlacesByKey
 import build.raft.app.shell.commitMobilePlacesEdit
 import build.raft.app.shell.decodeMobilePhoneTabCountRecord
@@ -1961,11 +1962,39 @@ class RaftMobileRailPlacesTest {
                 artifacts = true,
                 appsEnabled = true,
             )
+        // With 5 built-in overflow places (search..apps), third-party Apps are NOT tiled past 4;
+        // Vault remains reachable via the built-in Apps tile and Edit navigation bar.
         assertEquals(
-            listOf("search", "artifacts", "members", "computers", "apps", "app:$vaultId"),
+            listOf("search", "artifacts", "members", "computers", "apps"),
             step2Popover.map { it.placeKey },
         )
-        assertEquals(vaultApp, assertIs<RaftMobilePopoverPlaceItem.App>(step2Popover.last()).app)
+        assertTrue(step2Popover.none { it is RaftMobilePopoverPlaceItem.App })
+
+        // When fewer than 4 built-ins overflow (e.g. 5-tab bar without artifacts -> computers + apps),
+        // Vault fills an open slot in that single row of 4.
+        val fiveTabsNoArtifacts =
+            appShellDynamicPhoneTabKeys(
+                enabled = true,
+                mobilePlaces = orderedWithApps,
+                artifactsEnabled = false,
+                isGuest = false,
+                maxPlaceTabs = 5,
+                appsEnabled = true,
+            )
+        val popoverWithOpenSlot =
+            appShellMobileServerPopoverPlaces(
+                mobilePlaces = orderedWithApps,
+                phoneTabKeys = fiveTabsNoArtifacts,
+                wide = false,
+                guest = false,
+                artifacts = false,
+                appsEnabled = true,
+            )
+        assertEquals(
+            listOf("members", "computers", "apps", "app:$vaultId"),
+            popoverWithOpenSlot.map { it.placeKey },
+        )
+        assertEquals(vaultApp, assertIs<RaftMobilePopoverPlaceItem.App>(popoverWithOpenSlot.last()).app)
 
         // When Stamp is uninstalled on the server, trailing places shift up cleanly with zero gaps.
         val afterUninstall = orderedWithApps.filterNot { it.key == "app:$stampId" }
@@ -2097,6 +2126,149 @@ class RaftMobileRailPlacesTest {
         assertEquals(4, appShellPhoneMaxPlaceTabs(isAndroid = true, allowAndroidFivePlaces = false))
         assertEquals(4, appShellPhoneMaxPlaceTabs(isAndroid = false, allowAndroidFivePlaces = true))
         assertEquals(4, appShellPhoneMaxPlaceTabs(isAndroid = false, allowAndroidFivePlaces = false))
+    }
+
+    @Test
+    fun serverPopoverCapsThirdPartyAppsToRemainingSlotsInSingleRowOfFourWhileEditModeKeepsAllApps() {
+        val twentyApps =
+            (1..20).map { index ->
+                val suffix = index.toString().padStart(12, '0')
+                RaftRailPlaceApp(
+                    clientId = "00000000-0000-4000-8000-$suffix",
+                    name = "App $index",
+                    iconUrl = null,
+                    homepageUrl = "https://app$index.example.test",
+                )
+            }
+        val placesWithTwentyApps =
+            RaftMobileBuiltInPlaceIds.map(RaftRailPlace::builtIn) + twentyApps.map(RaftRailPlace::app)
+
+        // Default 4-tab bar + artifacts ON: 4 overflow built-ins fill the 1 row of 4 -> 0 Apps tiled.
+        val defaultFourTabs =
+            appShellDynamicPhoneTabKeys(
+                enabled = true,
+                mobilePlaces = placesWithTwentyApps,
+                artifactsEnabled = true,
+                isGuest = false,
+                maxPlaceTabs = 4,
+                appsEnabled = true,
+            )
+        val defaultPopover =
+            appShellMobileServerPopoverPlaces(
+                mobilePlaces = placesWithTwentyApps,
+                phoneTabKeys = defaultFourTabs,
+                wide = false,
+                guest = false,
+                artifacts = true,
+                appsEnabled = true,
+            )
+        assertEquals(listOf("artifacts", "members", "computers", "apps"), defaultPopover.map { it.placeKey })
+
+        // Default 4-tab bar + artifacts OFF: 3 built-ins overflow -> at most 1 App fills the 4th slot.
+        val noArtifactsPopover =
+            appShellMobileServerPopoverPlaces(
+                mobilePlaces = placesWithTwentyApps,
+                phoneTabKeys = defaultFourTabs,
+                wide = false,
+                guest = false,
+                artifacts = false,
+                appsEnabled = true,
+            )
+        assertEquals(
+            listOf("members", "computers", "apps", "app:${twentyApps[0].clientId}"),
+            noArtifactsPopover.map { it.placeKey },
+        )
+
+        // Android 5-tab bar + artifacts OFF: 2 built-ins overflow -> at most 2 Apps fill remaining slots (4 total).
+        val fiveTabsNoArtifacts =
+            appShellDynamicPhoneTabKeys(
+                enabled = true,
+                mobilePlaces = placesWithTwentyApps,
+                artifactsEnabled = false,
+                isGuest = false,
+                maxPlaceTabs = 5,
+                appsEnabled = true,
+            )
+        val fiveTabsPopover =
+            appShellMobileServerPopoverPlaces(
+                mobilePlaces = placesWithTwentyApps,
+                phoneTabKeys = fiveTabsNoArtifacts,
+                wide = false,
+                guest = false,
+                artifacts = false,
+                appsEnabled = true,
+            )
+        assertEquals(
+            listOf("computers", "apps", "app:${twentyApps[0].clientId}", "app:${twentyApps[1].clientId}"),
+            fiveTabsPopover.map { it.placeKey },
+        )
+
+        // Interleaved custom order preserves user placement while still capping Apps to remaining slots.
+        val customInterleaved =
+            listOf(
+                RaftRailPlace.builtIn("chat"),
+                RaftRailPlace.builtIn("activity"),
+                RaftRailPlace.builtIn("tasks"),
+                RaftRailPlace.builtIn("search"),
+                RaftRailPlace.builtIn("members"),
+                RaftRailPlace.app(twentyApps[3]),
+                RaftRailPlace.builtIn("computers"),
+                RaftRailPlace.app(twentyApps[7]),
+                RaftRailPlace.builtIn("apps"),
+                RaftRailPlace.app(twentyApps[9]),
+            )
+        val customPopover =
+            appShellMobileServerPopoverPlaces(
+                mobilePlaces = customInterleaved,
+                phoneTabKeys = fiveTabsNoArtifacts,
+                wide = false,
+                guest = false,
+                artifacts = false,
+                appsEnabled = true,
+            )
+        assertEquals(
+            listOf("app:${twentyApps[3].clientId}", "computers", "app:${twentyApps[7].clientId}", "apps"),
+            customPopover.map { it.placeKey },
+        )
+
+        // Shrunk 1-tab bar keeps all 7 overflow built-ins reachable while tiling 0 Apps.
+        val oneTab =
+            appShellDynamicPhoneTabKeys(
+                enabled = true,
+                mobilePlaces = placesWithTwentyApps,
+                artifactsEnabled = true,
+                isGuest = false,
+                maxPlaceTabs = 1,
+                appsEnabled = true,
+            )
+        val oneTabPopover =
+            appShellMobileServerPopoverPlaces(
+                mobilePlaces = placesWithTwentyApps,
+                phoneTabKeys = oneTab,
+                wide = false,
+                guest = false,
+                artifacts = true,
+                appsEnabled = true,
+            )
+        assertEquals(
+            listOf("activity", "tasks", "search", "artifacts", "members", "computers", "apps"),
+            oneTabPopover.map { it.placeKey },
+        )
+
+        // Edit navigation bar still exposes all 20 installed Apps in More so users can add any App to the bar.
+        val editState =
+            MobilePlacesEditState.fromMobilePlaces(
+                mobilePlaces = placesWithTwentyApps,
+                artifactsEnabled = true,
+                isGuest = false,
+                maxTabBarCount = 4,
+                tabBarCount = 4,
+                appsEnabled = true,
+            )
+        assertEquals(24, editState.moreIds.size)
+        twentyApps.forEach { app ->
+            assertTrue("app:${app.clientId}" in editState.moreIds, "Expected ${app.name} in Edit More grid")
+        }
     }
 
     private data class RecordedMobilePlacesSave(

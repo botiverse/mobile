@@ -166,8 +166,22 @@ internal fun RaftAppServerTab(
 /** The server panel's width under the wide top bar (web AppTopBar's server menu, `w-64`). */
 internal val RaftServerMenuTopBarWidth = 256.dp
 
-/** Maximum server rows shown without scrolling in the phone server popover when `tab_bar_places_v0` is active. */
+/** Maximum server rows shown without internal scrolling in the phone server popover. */
 internal const val RaftServerMenuMaxVisibleServers: Int = 5
+
+/**
+ * Visible server rows shown when the phone server list scrolls (`servers.size > 5`):
+ * 4 full rows plus half of the 5th row as a scroll cue.
+ */
+internal const val RaftServerMenuScrolledVisibleRows: Float = 4.5f
+
+/**
+ * Viewport max height for the scrollable phone server list (`servers.size > RaftServerMenuMaxVisibleServers`):
+ * top list padding (`4.dp`) plus [RaftServerMenuScrolledVisibleRows] (4.5) server rows, so rows 1..4
+ * sit completely in view and the 5th row is half-visible as a scroll cue.
+ */
+internal fun raftServerMenuScrolledListMaxHeight(rowHeight: Dp): Dp =
+    4.dp + rowHeight * RaftServerMenuScrolledVisibleRows
 
 /** Where the server popover rises from. */
 internal enum class RaftServerMenuAnchor {
@@ -284,9 +298,10 @@ internal fun RaftAppServerMenuOverlay(
             RaftServerMenuEntry.Apps to stringResource(Res.string.tab_apps),
             RaftServerMenuEntry.Settings to stringResource(Res.string.tab_settings),
         )
+    val isPhoneBottomBar = anchor == RaftServerMenuAnchor.BottomBar
     val maxHeightFraction =
-        if (activeMobilePlaces != null) {
-            RaftMobileNavDefaults.ServerPopoverExpandedMaxHeightFraction
+        if (isPhoneBottomBar) {
+            1f
         } else {
             RaftMobileNavDefaults.ServerPopoverMaxHeightFraction
         }
@@ -314,6 +329,7 @@ internal fun RaftAppServerMenuOverlay(
                             .then(if (anchor != RaftServerMenuAnchor.BottomBar) Modifier.width(RaftServerMenuTopBarWidth) else Modifier)
                             .raftFloatingContentClickTarget(),
                     paneTitle = if (editMode) editNavBarLabel else panelTitle,
+                    preserveListNaturalHeight = isPhoneBottomBar,
                 ) {
                     if (activeMobilePlaces != null && editMode) {
                         val editState =
@@ -360,19 +376,30 @@ internal fun RaftAppServerMenuOverlay(
                             resolveAppIconUrl = activeMobilePlaces.resolveAppIconUrl,
                         )
                     } else {
+                        val serverListScrollable = !isPhoneBottomBar || model.servers.size > RaftServerMenuMaxVisibleServers
                         val serverListModifier =
-                            if (activeMobilePlaces != null) {
-                                val density = LocalDensity.current
-                                val nameStyle = RaftTheme.typography.callout
-                                val slugStyle = RaftTheme.typography.monoMeta
-                                val twoLineRowHeight =
-                                    maxOf(
-                                        36.dp,
-                                        with(density) { nameStyle.lineHeight.toDp() + slugStyle.lineHeight.toDp() } + 16.dp,
-                                    )
-                                Modifier
-                                    .testTag(RaftMobilePlacesPopoverTags.SERVER_LIST)
-                                    .heightIn(max = twoLineRowHeight * RaftServerMenuMaxVisibleServers + 8.dp)
+                            if (isPhoneBottomBar) {
+                                val baseModifier =
+                                    if (activeMobilePlaces != null) {
+                                        Modifier.testTag(RaftMobilePlacesPopoverTags.SERVER_LIST)
+                                    } else {
+                                        Modifier
+                                    }
+                                if (serverListScrollable) {
+                                    val density = LocalDensity.current
+                                    val optionHeight = RaftTheme.sizes.optionHeight
+                                    val nameStyle = RaftTheme.typography.callout
+                                    val slugStyle = RaftTheme.typography.monoMeta
+                                    val nameLineHeight = with(density) { nameStyle.lineHeight.toDp() }
+                                    val slugLineHeight = with(density) { slugStyle.lineHeight.toDp() }
+                                    val verticalInset = ((optionHeight - nameLineHeight) / 2).coerceAtLeast(0.dp)
+                                    val twoLineRowHeight = maxOf(optionHeight, verticalInset * 2 + nameLineHeight + slugLineHeight)
+                                    val serverRowHeight =
+                                        if (model.servers.any { it.slug.isNotBlank() }) twoLineRowHeight else optionHeight
+                                    baseModifier.heightIn(max = raftServerMenuScrolledListMaxHeight(serverRowHeight))
+                                } else {
+                                    baseModifier
+                                }
                             } else {
                                 Modifier
                             }
@@ -380,6 +407,7 @@ internal fun RaftAppServerMenuOverlay(
                             modifier = serverListModifier,
                             reorderState = reorderState.takeIf { reorderable },
                             enabled = !switchPending,
+                            scrollable = serverListScrollable,
                         ) {
                             // The rows follow the reorder state's order (the lifted row's slot while
                             // dragging); keyed, so a row keeps its gesture as it moves.
