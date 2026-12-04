@@ -34,6 +34,7 @@ import build.raft.app.network.sync.MessagePreviewSource
 import build.raft.app.network.sync.MessageRefV2
 import build.raft.app.network.sync.MessageSyncScopeChangeEvent
 import build.raft.app.network.sync.MessageSyncScopeChangeReason
+import build.raft.app.network.sync.ReplyMembershipV2
 import build.raft.app.network.sync.ReplyScopeRefV2
 import build.raft.app.network.sync.SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID
 import build.raft.app.network.sync.SqlDelightCanonicalMessageV2Store
@@ -175,6 +176,11 @@ class MessageSyncEnginePhase2aTest {
                     replyScope = ReplyScopeRefV2(serverId, threadId),
                     parentTopLevelScope = TopLevelScopeRefV2.Channel(serverId, parentChannelId),
                     rootMessageRef = MessageRefV2(serverId, parentMessageId),
+                ),
+            replyMembership =
+                ReplyMembershipV2(
+                    root = MessageRefV2(serverId, parentMessageId),
+                    parentScope = ReplyScopeRefV2(serverId, threadId),
                 ),
         )
 
@@ -647,6 +653,7 @@ class MessageSyncEnginePhase2aTest {
                             isUnifiedMessageStoreEnabled = { true },
                         ),
                     scope = coro1,
+                    diagnosticsLogger = logs::add,
                 )
             try {
                 threadStore.accept(SharedThreadIntent.Start(RaftThreadScreenPayload(instanceId = "ch-1", sourceThreadId = "channel-1", status = "loading")))
@@ -764,6 +771,7 @@ class MessageSyncEnginePhase2aTest {
                         isUnifiedMessageStoreEnabled = { true },
                     ),
                 scope = coro,
+                diagnosticsLogger = logs::add,
             )
         try {
             threadStore.accept(SharedThreadIntent.Start(RaftThreadScreenPayload(instanceId = "ch-1", sourceThreadId = "channel-1", status = "loading")))
@@ -835,6 +843,7 @@ class MessageSyncEnginePhase2aTest {
                         isUnifiedMessageStoreEnabled = { true },
                     ),
                 scope = coroOn,
+                diagnosticsLogger = logsOn::add,
             )
         try {
             storeOn.accept(SharedThreadIntent.Start(RaftThreadScreenPayload(instanceId = "ch-1", sourceThreadId = "channel-1", status = "loading")))
