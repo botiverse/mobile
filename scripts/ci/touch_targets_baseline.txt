@@ -2,5 +2,4 @@
 # scripts/ci/check_touch_targets.py (#proj-mobile:#547). `<count> <path>`.
 # TODO(#proj-mobile:#546 Batch 3): widen them (raftClickable / a DS control / raftTouchTarget) or
 # mark `// touch-target: <reason>`, then regenerate: python3 scripts/ci/check_touch_targets.py --write-baseline
-# Total: 2 site(s) in 1 file(s).
-2 compose/shared/src/commonMain/kotlin/build/raft/app/files/RaftFilePreview.kt
+# Total: 0 site(s) in 0 file(s).
