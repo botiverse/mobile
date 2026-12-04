@@ -88,9 +88,12 @@ internal data class RaftCopyableElement(
     val onClickLabel: String?,
     val onClick: (() -> Unit)?,
 ) : ModifierNodeElement<RaftCopyableNode>() {
-    override fun create() = RaftCopyableNode(this)
+    override fun create() = RaftCopyableNode(this).also { RaftModifierCounters.created(RaftModifierCounters.Component.Copyable) }
 
-    override fun update(node: RaftCopyableNode) = node.update(this)
+    override fun update(node: RaftCopyableNode) {
+        RaftModifierCounters.updated(RaftModifierCounters.Component.Copyable)
+        node.update(this)
+    }
 
     override fun InspectorInfo.inspectableProperties() {
         name = "raftCopyable"

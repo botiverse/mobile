@@ -198,9 +198,12 @@ private data class RaftScrollbarElement(
     val railBottom: Dp,
     val hideDelayMillis: Long,
 ) : ModifierNodeElement<RaftScrollbarNode>() {
-    override fun create() = RaftScrollbarNode(this)
+    override fun create() = RaftScrollbarNode(this).also { RaftModifierCounters.created(RaftModifierCounters.Component.Scrollbar) }
 
-    override fun update(node: RaftScrollbarNode) = node.update(this)
+    override fun update(node: RaftScrollbarNode) {
+        RaftModifierCounters.updated(RaftModifierCounters.Component.Scrollbar)
+        node.update(this)
+    }
 
     override fun InspectorInfo.inspectableProperties() {
         name = "raftScrollbar"

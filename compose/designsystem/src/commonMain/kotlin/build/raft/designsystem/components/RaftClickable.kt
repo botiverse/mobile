@@ -153,9 +153,12 @@ internal data class RaftClickableFocusRingElement(
     val shape: Shape,
     val enabled: Boolean,
 ) : ModifierNodeElement<RaftClickableFocusRingNode>() {
-    override fun create() = RaftClickableFocusRingNode(shape, enabled)
+    override fun create() = RaftClickableFocusRingNode(shape, enabled).also { RaftModifierCounters.created(RaftModifierCounters.Component.ClickableFocusRing) }
 
-    override fun update(node: RaftClickableFocusRingNode) = node.update(shape, enabled)
+    override fun update(node: RaftClickableFocusRingNode) {
+        RaftModifierCounters.updated(RaftModifierCounters.Component.ClickableFocusRing)
+        node.update(shape, enabled)
+    }
 
     override fun InspectorInfo.inspectableProperties() {
         name = "raftClickableFocusRing"
@@ -251,9 +254,12 @@ internal data class RaftClickableElement(
     val pressing: Boolean,
     val touchTargetOptOut: String?,
 ) : ModifierNodeElement<RaftClickableNode>() {
-    override fun create() = RaftClickableNode(this)
+    override fun create() = RaftClickableNode(this).also { RaftModifierCounters.created(RaftModifierCounters.Component.Clickable) }
 
-    override fun update(node: RaftClickableNode) = node.update(this)
+    override fun update(node: RaftClickableNode) {
+        RaftModifierCounters.updated(RaftModifierCounters.Component.Clickable)
+        node.update(this)
+    }
 
     override fun InspectorInfo.inspectableProperties() {
         name = "raftClickable"

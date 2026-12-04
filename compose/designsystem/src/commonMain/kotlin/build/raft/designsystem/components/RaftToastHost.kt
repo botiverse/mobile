@@ -483,9 +483,12 @@ private data class RaftToastAvoidElement(
     val enabled: Boolean,
     val keyboardPx: () -> Float,
 ) : ModifierNodeElement<RaftToastAvoidNode>() {
-    override fun create() = RaftToastAvoidNode(enabled, keyboardPx)
+    override fun create() = RaftToastAvoidNode(enabled, keyboardPx).also { RaftModifierCounters.created(RaftModifierCounters.Component.ToastAvoid) }
 
-    override fun update(node: RaftToastAvoidNode) = node.update(enabled, keyboardPx)
+    override fun update(node: RaftToastAvoidNode) {
+        RaftModifierCounters.updated(RaftModifierCounters.Component.ToastAvoid)
+        node.update(enabled, keyboardPx)
+    }
 
     override fun InspectorInfo.inspectableProperties() {
         name = "raftToastAvoid"
