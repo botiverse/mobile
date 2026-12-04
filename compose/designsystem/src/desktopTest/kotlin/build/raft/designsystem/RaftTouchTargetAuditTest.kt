@@ -3,6 +3,8 @@ package build.raft.designsystem
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -23,6 +25,7 @@ import build.raft.designsystem.components.RaftIconButton
 import build.raft.designsystem.components.RaftIconButtonSize
 import build.raft.designsystem.components.RaftMessageForwardedBundleAttachment
 import build.raft.designsystem.components.RaftMessageForwardedBundleAttachments
+import build.raft.designsystem.components.raftClickable
 import build.raft.designsystem.theme.RaftAppearance
 import build.raft.designsystem.theme.RaftPointerInput
 import build.raft.designsystem.theme.RaftTheme
@@ -81,6 +84,12 @@ class RaftTouchTargetAuditTest {
     @Test
     fun mdButtonReaches44() =
         assertReaches44("md button", 32f) { onClick -> RaftButton(text = "Retry", onClick = onClick) }
+
+    @Test
+    fun smallRaftClickableReaches44AndClicksOnce() =
+        assertReaches44("24dp raftClickable", 24f) { onClick ->
+            Box(Modifier.size(24.dp).raftClickable(onClick = onClick, shape = CircleShape))
+        }
 
     @Test
     fun stackedChipsTakeTheirOwnTaps() =

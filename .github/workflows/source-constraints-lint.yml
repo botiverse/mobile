@@ -59,6 +59,10 @@ on:
       # raftClickable / DS components (#proj-mobile:#539; Kotlin sources are covered by compose/**/src above).
       - "scripts/ci/check_ds_bypass.py"
       - "scripts/ci/ds_bypass_baseline.txt"
+      # check_touch_targets.py: a tap on an element under 44dp widens (raftTouchTarget / raftClickable /
+      # a DS control) or says why (#proj-mobile:#547; Kotlin sources are covered by compose/**/src above).
+      - "scripts/ci/check_touch_targets.py"
+      - "scripts/ci/touch_targets_baseline.txt"
       # objc_entry_points.py --check: the iOS framework's Objective-C export list must name every
       # Kotlin API the Swift/Objective-C app uses (Kotlin sources are covered by compose/**/src above).
       - "compose/iosApp/**/*.swift"
@@ -140,6 +144,16 @@ jobs:
 
       - name: Enforce design-system bypass check
         run: python3 scripts/ci/check_ds_bypass.py
+
+      # Touch targets: a clickable / selectable / toggleable / tap on an element sized under 44dp
+      # with a literal also widens (raftTouchTarget, raftTouchReachArea) or is marked
+      # `// touch-target: <reason>`; raftClickable widens by itself. Older sites are counted in
+      # touch_targets_baseline.txt (#proj-mobile:#547).
+      - name: Self-test touch target check
+        run: python3 scripts/ci/check_touch_targets.py --self-test
+
+      - name: Enforce touch target check
+        run: python3 scripts/ci/check_touch_targets.py
 
       # compose/shared/build.gradle.kts exports to Objective-C only what this list names
       # (objcExportEntryPointsPath, #wg-mobile-sync:#220). A Swift change that starts using new Kotlin

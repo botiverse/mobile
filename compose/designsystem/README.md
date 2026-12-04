@@ -465,7 +465,10 @@ Internal modifiers every component draws its states with; none takes layout room
   ambient indication and no layout room. Not for scrims, tap sinks, drags, message rows or
   hidden shortcuts that show no press. Outside the design system, CI
   (`scripts/ci/check_ds_bypass.py`) refuses `LocalHapticFeedback` / `performHapticFeedback` and a
-  custom `indication =`: use this, a DS component, or `RaftHaptics`.
+  custom `indication =`: use this, a DS component, or `RaftHaptics`. Under 44dp it takes taps
+  up to 44dp round it (`raftTouchTarget`, layout and look unchanged); `touchTargetOptOut =
+  "<reason>"` drops the widening. CI (`scripts/ci/check_touch_targets.py`) refuses a raw tap
+  on an element sized under 44dp that neither widens nor says why (`// touch-target: <reason>`).
 - `Modifier.raftPointerHoverPosition { offset -> }`: where that same kind of pointer hovers
   (local px; null when it leaves), never touch. For parts of one element that hover one at a
   time, such as the links in a markdown paragraph (underlined in full colour under the pointer).
