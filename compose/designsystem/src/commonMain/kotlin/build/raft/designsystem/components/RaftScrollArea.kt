@@ -5,10 +5,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.composed
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -17,14 +14,27 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.node.CompositionLocalConsumerModifierNode
+import androidx.compose.ui.node.DelegatingNode
+import androidx.compose.ui.node.DrawModifierNode
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.ObserverModifierNode
+import androidx.compose.ui.node.currentValueOf
+import androidx.compose.ui.node.invalidateDraw
+import androidx.compose.ui.node.observeReads
+import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import build.raft.designsystem.theme.LocalRaftColors
+import build.raft.designsystem.theme.LocalRaftPointerInput
 import build.raft.designsystem.theme.RaftPointerInput
-import build.raft.designsystem.theme.RaftTheme
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /**
  * raft-ui 0.60 ScrollArea's `trigger` (raft-design #952): when the overlay scrollbar shows.
@@ -144,15 +154,16 @@ fun Modifier.raftScrollbar(
     railBottom: Dp = 0.dp,
     hideDelayMillis: Long = RaftScrollbarDefaults.HideDelayMillis,
 ): Modifier =
-    raftScrollbarImpl(
-        scrolling = { state.isScrollInProgress },
-        extent = { viewport -> if (state.maxValue <= 0 || state.maxValue == Int.MAX_VALUE) null else (viewport + state.maxValue) to state.value.toFloat() },
-        trigger = trigger,
-        barSize = size,
-        railTop = railTop,
-        railBottom = railBottom,
-        hideDelayMillis = hideDelayMillis,
-    )
+    this then
+        RaftScrollbarElement(
+            scrollState = state,
+            lazyState = null,
+            trigger = trigger,
+            barSize = size,
+            railTop = railTop,
+            railBottom = railBottom,
+            hideDelayMillis = hideDelayMillis,
+        )
 
 /** [raftScrollbar] over a `LazyColumn` of [state] (its modifier); the length is estimated ([raftLazyScrollExtent]). */
 fun Modifier.raftScrollbar(
@@ -163,65 +174,166 @@ fun Modifier.raftScrollbar(
     railBottom: Dp = 0.dp,
     hideDelayMillis: Long = RaftScrollbarDefaults.HideDelayMillis,
 ): Modifier =
-    raftScrollbarImpl(
-        scrolling = { state.isScrollInProgress },
-        extent = { _ ->
-            if (!state.canScrollForward && !state.canScrollBackward) null else state.extent()
-        },
-        trigger = trigger,
-        barSize = size,
-        railTop = railTop,
-        railBottom = railBottom,
-        hideDelayMillis = hideDelayMillis,
-    )
+    this then
+        RaftScrollbarElement(
+            scrollState = null,
+            lazyState = state,
+            trigger = trigger,
+            barSize = size,
+            railTop = railTop,
+            railBottom = railBottom,
+            hideDelayMillis = hideDelayMillis,
+        )
 
-private fun Modifier.raftScrollbarImpl(
-    scrolling: () -> Boolean,
-    extent: (viewport: Float) -> Pair<Float, Float>?,
-    trigger: RaftScrollbarTrigger,
-    barSize: RaftScrollbarSize,
-    railTop: Dp,
-    railBottom: Dp,
-    hideDelayMillis: Long,
-): Modifier =
-    composed {
-        val hoverSource = remember { MutableInteractionSource() }
-        val hovered = raftIsHovered(hoverSource)
-        val pointerFine = RaftTheme.pointerInput == RaftPointerInput.Fine
-        val visible =
-            when (trigger) {
-                RaftScrollbarTrigger.None -> true
-                RaftScrollbarTrigger.Scroll -> scrolling()
-                RaftScrollbarTrigger.Hover -> scrolling() || (pointerFine && hovered)
-            }
-        val alpha = remember { Animatable(if (trigger == RaftScrollbarTrigger.None) 1f else 0f) }
-        LaunchedEffect(visible) {
-            if (visible) {
-                alpha.animateTo(1f, tween(RaftScrollbarDefaults.FadeInMillis))
-            } else {
-                delay(hideDelayMillis)
-                alpha.animateTo(0f, tween(RaftScrollbarDefaults.FadeOutMillis))
+/**
+ * [raftScrollbar] as a Modifier.Node (#proj-mobile:#547): equal for the same state and options,
+ * so a recomposition leaves it alone. Exactly one of [scrollState] and [lazyState] is set.
+ */
+private data class RaftScrollbarElement(
+    val scrollState: ScrollState?,
+    val lazyState: LazyListState?,
+    val trigger: RaftScrollbarTrigger,
+    val barSize: RaftScrollbarSize,
+    val railTop: Dp,
+    val railBottom: Dp,
+    val hideDelayMillis: Long,
+) : ModifierNodeElement<RaftScrollbarNode>() {
+    override fun create() = RaftScrollbarNode(this)
+
+    override fun update(node: RaftScrollbarNode) = node.update(this)
+
+    override fun InspectorInfo.inspectableProperties() {
+        name = "raftScrollbar"
+        properties["trigger"] = trigger
+        properties["size"] = barSize
+    }
+
+    fun scrolling(): Boolean = scrollState?.isScrollInProgress ?: lazyState?.isScrollInProgress ?: false
+
+    fun extent(viewport: Float): Pair<Float, Float>? {
+        scrollState?.let { state ->
+            return if (state.maxValue <= 0 || state.maxValue == Int.MAX_VALUE) null else (viewport + state.maxValue) to state.value.toFloat()
+        }
+        val state = lazyState ?: return null
+        return if (!state.canScrollForward && !state.canScrollBackward) null else state.extent()
+    }
+}
+
+/**
+ * Shows the thumb while the area scrolls, or (with [RaftScrollbarTrigger.Hover]) while a mouse,
+ * trackpad or pen is over it under a fine pointer: fades in over 120ms, and out over 400ms after
+ * [RaftScrollbarElement.hideDelayMillis]. The thumb and its alpha are read at draw time.
+ */
+private class RaftScrollbarNode(private var args: RaftScrollbarElement) :
+    DelegatingNode(),
+    DrawModifierNode,
+    CompositionLocalConsumerModifierNode,
+    ObserverModifierNode {
+    private val hoverSource = MutableInteractionSource()
+    private var hoverNode: RaftPointerHoverNode? =
+        if (args.trigger == RaftScrollbarTrigger.Hover) delegate(RaftPointerHoverNode(hoverSource, enabled = true)) else null
+    private var hovered = false
+    private var pointerFine = false
+    private var visible: Boolean? = null
+    private val alpha = Animatable(if (args.trigger == RaftScrollbarTrigger.None) 1f else 0f)
+    private var fade: Job? = null
+
+    fun update(args: RaftScrollbarElement) {
+        val old = this.args
+        this.args = args
+        if (old.trigger != args.trigger) {
+            val wantsHover = args.trigger == RaftScrollbarTrigger.Hover
+            val hover = hoverNode
+            if (wantsHover && hover == null) {
+                hoverNode = delegate(RaftPointerHoverNode(hoverSource, enabled = true))
+            } else if (!wantsHover && hover != null) {
+                undelegate(hover)
+                hoverNode = null
             }
         }
-        val ink = RaftTheme.colors.foreground
-        this
-            .then(if (trigger == RaftScrollbarTrigger.Hover) Modifier.raftPointerHover(hoverSource) else Modifier)
-            .drawWithContent {
-                drawContent()
-                val a = alpha.value
-                if (a <= 0f) return@drawWithContent
-                val (content, scroll) = extent(size.height) ?: return@drawWithContent
-                drawRaftThumb(
-                    content = content,
-                    scroll = scroll,
-                    thickness = barSize.thickness.toPx(),
-                    radius = barSize.hoverThickness.toPx() / 2f,
-                    railTop = railTop.toPx(),
-                    railBottom = railBottom.toPx(),
-                    color = ink.copy(alpha = ink.alpha * RaftScrollbarDefaults.ThumbAlpha * a),
-                )
+        if (isAttached) reevaluate()
+        invalidateDraw()
+    }
+
+    override fun onAttach() {
+        // raftIsHovered on the node's own source.
+        coroutineScope.launch {
+            val enters = mutableListOf<RaftPointerHoverInteraction.Enter>()
+            hoverSource.interactions.collect { interaction ->
+                when (interaction) {
+                    is RaftPointerHoverInteraction.Enter -> enters += interaction
+                    is RaftPointerHoverInteraction.Exit -> enters -= interaction.enter
+                }
+                val now = enters.isNotEmpty()
+                if (now != hovered) {
+                    hovered = now
+                    reevaluate()
+                }
+            }
+        }
+        reevaluate()
+    }
+
+    override fun onDetach() {
+        hovered = false
+        visible = null
+        fade = null
+    }
+
+    override fun onObservedReadsChanged() = reevaluate()
+
+    /** Whether the thumb shows now; a change starts the fade (the composed version's LaunchedEffect(visible)). */
+    private fun reevaluate() {
+        var show = false
+        pointerFine = readPointerFine()
+        val fine = pointerFine
+        observeReads {
+            show =
+                when (args.trigger) {
+                    RaftScrollbarTrigger.None -> true
+                    RaftScrollbarTrigger.Scroll -> args.scrolling()
+                    RaftScrollbarTrigger.Hover -> args.scrolling() || (fine && hovered)
+                }
+        }
+        if (show == visible) return
+        visible = show
+        fade?.cancel()
+        val hideDelay = args.hideDelayMillis
+        fade =
+            coroutineScope.launch {
+                if (show) {
+                    alpha.animateTo(1f, tween(RaftScrollbarDefaults.FadeInMillis))
+                } else {
+                    delay(hideDelay)
+                    alpha.animateTo(0f, tween(RaftScrollbarDefaults.FadeOutMillis))
+                }
             }
     }
+
+    private fun readPointerFine(): Boolean =
+        (currentValueOf(LocalRaftPointerInput) ?: RaftPointerInput.Touch) == RaftPointerInput.Fine
+
+    override fun ContentDrawScope.draw() {
+        // LocalRaftPointerInput is static, so observeReads misses a change; a change redraws this
+        // node (it reads locals), and the fade re-decides after the frame.
+        if (readPointerFine() != pointerFine) coroutineScope.launch { reevaluate() }
+        drawContent()
+        val a = alpha.value
+        if (a <= 0f) return
+        val (content, scroll) = args.extent(size.height) ?: return
+        val ink = currentValueOf(LocalRaftColors).foreground
+        val barSize = args.barSize
+        drawRaftThumb(
+            content = content,
+            scroll = scroll,
+            thickness = barSize.thickness.toPx(),
+            radius = barSize.hoverThickness.toPx() / 2f,
+            railTop = args.railTop.toPx(),
+            railBottom = args.railBottom.toPx(),
+            color = ink.copy(alpha = ink.alpha * RaftScrollbarDefaults.ThumbAlpha * a),
+        )
+    }
+}
 
 private fun DrawScope.drawRaftThumb(
     content: Float,
