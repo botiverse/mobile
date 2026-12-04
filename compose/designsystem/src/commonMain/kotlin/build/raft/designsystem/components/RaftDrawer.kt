@@ -49,6 +49,8 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
+import build.raft.designsystem.gesture.RaftAnchoredDragFlingVelocity
+import build.raft.designsystem.gesture.raftAnchoredDragTarget
 import build.raft.designsystem.motion.RaftMotion
 import build.raft.designsystem.motion.rememberRaftReducedMotion
 import build.raft.designsystem.theme.LocalRaftContentColor
@@ -86,8 +88,11 @@ import kotlinx.coroutines.launch
  * up on the body raises the sheet; at the list's top a drag down lowers or closes it). The surface
  * is as tall as it shows, from the lowest detent up; dragged below the lowest it keeps that height
  * and moves down. The scrim fades as it is dragged below the lowest detent
- * (`--drawer-swipe-progress`). Settling takes the drawer's slide (240ms, `ease-slide`; at once with
- * reduced motion), and no detent change vibrates. The sheet still keeps a close control, Back or a
+ * (`--drawer-swipe-progress`). Where a release goes is the anchored drag primitive's choice
+ * ([raftAnchoredDragTarget]: the release velocity picks the detent), but settling there takes the
+ * drawer's slide (240ms, `ease-slide`; at once with reduced motion), not the primitive's spring:
+ * raft-ui's drawer settles between snap points with that transition (drawer.recipe.ts
+ * `duration-240 ease-(--drawer-ease)`), and a spring would part the two. No detent change vibrates. The sheet still keeps a close control, Back or a
  * button, never only the gesture (Drawer Accessibility); Back that steps back inside the content
  * (a sub-page) is the content's own back handler, composed in the drawer.
  *
@@ -359,26 +364,30 @@ fun rememberRaftDrawerState(
 
 /**
  * Where a drawer released with [extent] px showing goes, as an index into [stops] (the detents'
- * heights, lowest first), or -1 to close: a fling faster than [flingPx] px/s goes to the next stop
- * in its direction (down from the lowest detent: closed); a slower release to the nearest of
- * closed and the stops (so it closes once dragged more than half of the lowest detent down).
+ * heights, lowest first), or -1 to close. The anchored drag primitive's choice
+ * ([raftAnchoredDragTarget], #proj-mobile:#540) over closed (0) and the stops: a fling at least
+ * [flingPx] px/s fast goes to the next stop in its direction (down from the lowest detent: closed;
+ * from within [RaftDrawerFlingLeavesDetentPx] of a detent, the one after it); a slower release to
+ * the nearest of closed and the stops (so it closes once dragged more than half of the lowest
+ * detent down).
  */
 internal fun raftDrawerSettle(
     extent: Float,
     velocityDown: Float,
     stops: List<Float>,
     flingPx: Float,
-): Int {
-    // Closed is the stop at 0, before the detents.
-    val all = listOf(0f) + stops
-    val index =
-        when {
-            velocityDown > flingPx -> all.indexOfLast { it < extent - 1f }.coerceAtLeast(0)
-            velocityDown < -flingPx -> all.indexOfFirst { it > extent + 1f }.let { if (it < 0) all.lastIndex else it }
-            else -> all.indices.minBy { abs(all[it] - extent) }
-        }
-    return index - 1
-}
+): Int =
+    // Closed is the anchor at 0, before the detents; the primitive measures velocity up (taller).
+    raftAnchoredDragTarget(
+        offset = extent,
+        velocity = -velocityDown,
+        anchors = listOf(0f) + stops,
+        flingVelocityPx = flingPx,
+        flingLeavesAnchorPx = RaftDrawerFlingLeavesDetentPx,
+    ) - 1
+
+/** A fling released this close to a detent (px) leaves it for the next one rather than staying. */
+private const val RaftDrawerFlingLeavesDetentPx = 1f
 
 /**
  * Marks a part of a [RaftDrawer]'s content as a place to drag the sheet from (its head; the grab
@@ -471,9 +480,6 @@ fun RaftDrawerSurface(
     content: @Composable ColumnScope.() -> Unit,
 ) = RaftDrawerSurfaceImpl(modifier, clearNavigationBar = false, fill = fill, state = null, onDismissRequest = {}, content = content)
 
-/** The fling speed past which a released drawer goes on to the next detent. */
-private val RaftDrawerFlingVelocity = 400.dp
-
 @Composable
 internal fun RaftDrawerSurfaceImpl(
     modifier: Modifier,
@@ -486,7 +492,7 @@ internal fun RaftDrawerSurfaceImpl(
     val colors = RaftTheme.colors
     val fillColor: Color = if (fill == RaftDrawerFill.Canvas) colors.layerCanvas else colors.layerPopover
     val dismiss by rememberUpdatedState(onDismissRequest)
-    val flingPx = with(LocalDensity.current) { RaftDrawerFlingVelocity.toPx() }
+    val flingPx = with(LocalDensity.current) { RaftAnchoredDragFlingVelocity.toPx() }
     val navigationBarInsets = rememberRaftStableWindowInsets(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))
     val dragArea =
         if (state == null) {

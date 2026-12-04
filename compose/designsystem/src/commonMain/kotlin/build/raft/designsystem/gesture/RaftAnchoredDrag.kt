@@ -41,19 +41,37 @@ val RaftAnchoredDragFlingVelocity: Dp = 400.dp
  * Compose's `AnchoredDraggable` and UIKit's paging decide the same way. A component whose release
  * has its own rule (a swipe that acts past 60%) decides itself and calls
  * [RaftAnchoredDragState.animateTo].
+ *
+ * [flingLeavesAnchorPx] is for a drag that rests on an anchor and is flicked from there: null (a
+ * row) keeps a fling released on an anchor there; a distance (a drawer's detents, 1px) sends a fling
+ * released within it of an anchor on to the next anchor strictly beyond, so a flick from a detent
+ * steps to the next one even when the finger barely moved the sheet.
  */
 fun raftAnchoredDragTarget(
     offset: Float,
     velocity: Float,
     anchors: List<Float>,
     flingVelocityPx: Float,
+    flingLeavesAnchorPx: Float? = null,
 ): Int {
     require(anchors.isNotEmpty()) { "An anchored drag has at least one anchor" }
     if (abs(velocity) >= flingVelocityPx && velocity != 0f) {
         return if (velocity > 0f) {
-            anchors.indexOfFirst { it >= offset }.let { if (it < 0) anchors.lastIndex else it }
+            val next =
+                if (flingLeavesAnchorPx == null) {
+                    anchors.indexOfFirst { it >= offset }
+                } else {
+                    anchors.indexOfFirst { it > offset + flingLeavesAnchorPx }
+                }
+            if (next < 0) anchors.lastIndex else next
         } else {
-            anchors.indexOfLast { it <= offset }.let { if (it < 0) 0 else it }
+            val next =
+                if (flingLeavesAnchorPx == null) {
+                    anchors.indexOfLast { it <= offset }
+                } else {
+                    anchors.indexOfLast { it < offset - flingLeavesAnchorPx }
+                }
+            if (next < 0) 0 else next
         }
     }
     return anchors.indices.minBy { abs(anchors[it] - offset) }

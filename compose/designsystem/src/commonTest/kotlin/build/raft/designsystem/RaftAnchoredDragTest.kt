@@ -74,6 +74,21 @@ class RaftAnchoredDragTest {
     }
 
     @Test
+    fun aFlingCanLeaveTheAnchorItIsReleasedOn() {
+        // Without a leave distance a fling released on an anchor stays there; with one, it goes on.
+        assertEquals(1, raftAnchoredDragTarget(offset = 0f, velocity = 900f, anchors = anchors, flingVelocityPx = fling))
+        assertEquals(2, raftAnchoredDragTarget(offset = 0f, velocity = 900f, anchors = anchors, flingVelocityPx = fling, flingLeavesAnchorPx = 1f))
+        assertEquals(0, raftAnchoredDragTarget(offset = 0.5f, velocity = -900f, anchors = anchors, flingVelocityPx = fling, flingLeavesAnchorPx = 1f))
+        // Beyond the leave distance the anchor ahead is still ahead.
+        assertEquals(1, raftAnchoredDragTarget(offset = -2f, velocity = 900f, anchors = anchors, flingVelocityPx = fling, flingLeavesAnchorPx = 1f))
+        // Past the last anchor that way: the last one.
+        assertEquals(2, raftAnchoredDragTarget(offset = 144f, velocity = 900f, anchors = anchors, flingVelocityPx = fling, flingLeavesAnchorPx = 1f))
+        assertEquals(0, raftAnchoredDragTarget(offset = -72f, velocity = -900f, anchors = anchors, flingVelocityPx = fling, flingLeavesAnchorPx = 1f))
+        // A slow release ignores it: the nearest.
+        assertEquals(1, raftAnchoredDragTarget(offset = 0f, velocity = 100f, anchors = anchors, flingVelocityPx = fling, flingLeavesAnchorPx = 1f))
+    }
+
+    @Test
     fun oneAnchorIsAlwaysTheTarget() {
         assertEquals(0, raftAnchoredDragTarget(offset = 50f, velocity = -900f, anchors = listOf(0f), flingVelocityPx = fling))
     }
