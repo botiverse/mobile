@@ -1,6 +1,8 @@
 package build.raft.app.members
 
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import build.raft.app.resources.*
+import build.raft.designsystem.components.raftTouchTarget
 import build.raft.app.runtimeLabelWithStatus
 import build.raft.app.thread.localizedLabel
 import build.raft.app.traceId
@@ -995,14 +997,22 @@ internal fun MembersServerRoleEditor(
         verticalArrangement = Arrangement.spacedBy(RaftAppSpacing.Xs)
     ) {
         val roleChipShape = RoundedCornerShape(RaftAppRadius.Chip)
+        val roleChipInteractionSource = remember { MutableInteractionSource() }
         Row(
             modifier = Modifier
                 .widthIn(min = 160.dp)
                 .height(33.dp)
+                .raftTouchTarget(enabled = enabled, interactionSource = roleChipInteractionSource, onClick = onToggle)
                 // Web InlineBadgeEditor with the roles' `default` soft badge: the fill-muted wash, no border.
                 .clip(roleChipShape)
                 .background(RaftColor.FillMuted, roleChipShape)
-                .raftClickable(onClick = onToggle, enabled = enabled, shape = roleChipShape)
+                .raftClickable(
+                    onClick = onToggle,
+                    enabled = enabled,
+                    role = Role.Button,
+                    shape = roleChipShape,
+                    interactionSource = roleChipInteractionSource,
+                )
                 .padding(horizontal = RaftAppSpacing.Sm, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(RaftAppSpacing.Xs),
             verticalAlignment = Alignment.CenterVertically

@@ -1,6 +1,8 @@
 package build.raft.app.members
 
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.ui.platform.testTag
+import build.raft.designsystem.components.raftTouchTarget
 import build.raft.designsystem.components.RaftTextFieldDefaults
 import build.raft.app.data.AgentBlockedState
 import build.raft.app.agents.AgentVoiceSection
@@ -451,10 +453,17 @@ private fun MembersProfileIconAction(
     contentDescription: String,
     onClick: () -> Unit
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
     Box(
         modifier = Modifier
             .size(18.dp)
-            .raftClickable(onClick = onClick, shape = RoundedCornerShape(RaftAppRadius.Chip))
+            .raftTouchTarget(enabled = true, interactionSource = interactionSource, onClick = onClick)
+            .raftClickable(
+                onClick = onClick,
+                role = Role.Button,
+                shape = RoundedCornerShape(RaftAppRadius.Chip),
+                interactionSource = interactionSource,
+            )
             .semantics { this.contentDescription = contentDescription },
         contentAlignment = Alignment.Center
     ) {
@@ -2579,10 +2588,17 @@ internal fun MembersProfilePencilButton(
     modifier: Modifier = Modifier,
     contentDescription: String? = null
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
     Box(
         modifier = modifier
             .size(18.dp)
-            .raftClickable(onClick = onClick, shape = RoundedCornerShape(RaftAppRadius.Chip))
+            .raftTouchTarget(enabled = true, interactionSource = interactionSource, onClick = onClick)
+            .raftClickable(
+                onClick = onClick,
+                role = Role.Button,
+                shape = RoundedCornerShape(RaftAppRadius.Chip),
+                interactionSource = interactionSource,
+            )
             .then(
                 if (contentDescription != null) {
                     Modifier.semantics { this.contentDescription = contentDescription }
