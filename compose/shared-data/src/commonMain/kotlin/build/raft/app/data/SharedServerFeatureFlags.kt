@@ -94,9 +94,17 @@ const val THREAD_MARKDOWN_SINGLE_PARAGRAPH_LIGHT_FEATURE_FLAG_KEY: String =
 /**
  * Keys that are ON unless the server explicitly decides otherwise (artin 2026-10-10: DoH defaults on,
  * the server can push it off). For these keys "no decision" reads ON: no evaluation yet, an evaluate
- * failure or malformed body, no stored last-known value, the key missing from the response, or the
- * server reporting `missing_flag` (no flag row exists). Every other server reason (`kill_switch`,
- * `flag_disabled`, any rule, `default`) is an explicit decision and is followed as sent.
+ * failure or malformed body, no stored last-known value, the key omitted from a sparse
+ * `GET /api/client-config` snapshot or missing from a legacy `/evaluate` response, or the server
+ * reporting `missing_flag` (no flag row exists). Every explicit server `false` (`flags[key] = false`
+ * in `/api/client-config`, or `kill_switch` / `flag_disabled` / rule / `default` in `/evaluate`)
+ * turns the flag OFF immediately.
+ *
+ * Hard rules (`#raft-feature-flag:#53`):
+ * - (a) A shipped client default is immutable: never flip an existing key's client default; create a
+ *   new key instead.
+ * - (b) Every key in this set MUST match `feature_flags.client_default_on = true` in `botiverse/slock`
+ *   1:1 (enforced by CI source constraints and unit tests).
  */
 // runtime_form_v2_web (default on from 2026-10-21) is no longer read: runtime form v2 is the only form
 // (task #8, retire runtime form v1), so the server flag row can go once no client reads it.
@@ -667,6 +675,15 @@ val REGISTERED_TRACE_SAMPLE_FEATURE_FLAG_KEYS: List<String> = (
  */
 const val FEATURE_FLAG_PLATFORM_MOBILE: String = "mobile"
 
+/** Authenticated client-config snapshot path (`GET /api/client-config`, `#raft-feature-flag:#53`). */
+@RaftCoreInternalApi const val CLIENT_CONFIG_PATH: String = "client-config"
+
+/** Expected `schemaVersion` of `GET /api/client-config`. */
+@RaftCoreInternalApi const val CLIENT_CONFIG_SCHEMA_VERSION: Int = 1
+
+private const val HEADER_IF_NONE_MATCH: String = "If-None-Match"
+private const val HEADER_ETAG: String = "ETag"
+
 private val featureFlagsJson = Json {
     ignoreUnknownKeys = true
     encodeDefaults = true
@@ -711,6 +728,33 @@ private data class FeatureFlagEvaluateResponseBody(
     val evaluations: List<FeatureFlagEvaluation> = emptyList(),
 )
 
+/**
+ * Sparse client-config snapshot returned by `GET /api/client-config` (`botiverse/slock#18238`):
+ * - Normal flags (`client_default_on = false`): present in [flags] as `true` when ON, omitted when OFF.
+ * - Client-default-on flags (`client_default_on = true`): omitted when ON, present in [flags] as `false` when killed/disabled.
+ * - [variants]: non-null variant strings for configured flags.
+ * - [traceSample]: resolved numeric trace sampling rates keyed directly by trace name (e.g. `"mobile.thread_open"`).
+ */
+@Serializable
+private data class ClientConfigSnapshotDto(
+    val schemaVersion: Int,
+    val configVersion: Long? = null,
+    val platform: String? = null,
+    val serverId: String? = null,
+    val flags: Map<String, Boolean?> = emptyMap(),
+    val variants: Map<String, String?> = emptyMap(),
+    val traceSample: Map<String, Double?> = emptyMap(),
+)
+
+/** Extracts the HTTP `ETag` response header (case-insensitive), or `null` when absent/blank. */
+@RaftCoreInternalApi fun HomeNetworkResponse.responseEtagOrNull(): String? =
+    responseHeaders.entries
+        .firstOrNull { (name, _) -> name.equals(HEADER_ETAG, ignoreCase = true) }
+        ?.value
+        ?.firstOrNull { it.isNotBlank() }
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() }
+
 /** A resolved per-server feature-flag snapshot. `resolved=false` = not yet fetched (all keys default off). */
 data class ServerFeatureFlagSnapshot(
     val serverId: ServerId?,
@@ -723,6 +767,13 @@ data class ServerFeatureFlagSnapshot(
      * from "flag off" ([traceSampleEvaluations]).
      */
     val reasons: Map<String, String> = emptyMap(),
+    /**
+     * Server-resolved trace sampling rates from `GET /api/client-config`'s `traceSample` map,
+     * keyed by trace name (e.g. `"mobile.thread_open"` -> `0.1`). Empty for legacy `/evaluate` snapshots.
+     */
+    val traceSampleRates: Map<String, Double> = emptyMap(),
+    /** True when this snapshot was hydrated from `GET /api/client-config` (includes flags, variants, and trace sampling). */
+    val fromClientConfig: Boolean = false,
 ) {
     fun isEnabled(key: String): Boolean = values[key] == true
     fun variant(key: String): String? = variants[key]
@@ -740,12 +791,72 @@ const val FEATURE_FLAG_EVALUATE_MAX_BATCH_SIZE: Int = 50
 
 interface RaftFeatureFlagsApi {
     suspend fun evaluate(serverId: ServerId, keys: List<String>): HomeNetworkResponse
+
+    /**
+     * Fetches the authenticated client-config snapshot (`GET /api/client-config`) for [serverId]
+     * (or user-scoped only when `null`), passing `If-None-Match` when [ifNoneMatch] is non-blank.
+     *
+     * Defaults to `404` so legacy test fakes that only override [evaluate] transparently exercise
+     * the `/api/feature-flags/evaluate` fallback path.
+     */
+    suspend fun fetchClientConfig(
+        serverId: ServerId?,
+        ifNoneMatch: String? = null,
+    ): HomeNetworkResponse = HomeNetworkResponse(code = 404, bodyText = null)
 }
 
 @RaftCoreInternalApi class RaftFeatureFlagsNetworkApi(
     private val networkClient: RaftNetworkClient,
     private val clientContext: () -> FeatureFlagClientContext = ::currentFeatureFlagClientContext,
 ) : RaftFeatureFlagsApi {
+    override suspend fun fetchClientConfig(
+        serverId: ServerId?,
+        ifNoneMatch: String?,
+    ): HomeNetworkResponse {
+        val client = clientContext()
+        val normalizedServerId = serverId?.value?.trim()?.takeIf { it.isNotEmpty() }
+        val query =
+            buildList {
+                add("platform" to FEATURE_FLAG_PLATFORM_MOBILE)
+                if (normalizedServerId != null) {
+                    add("serverId" to normalizedServerId)
+                }
+                client.os.trim().takeIf { it.isNotEmpty() }?.let { add("clientOs" to it) }
+                client.buildNumber?.trim()?.takeIf { it.isNotEmpty() }?.let { add("clientBuild" to it) }
+                client.buildType?.trim()?.takeIf { it.isNotEmpty() }?.let { add("clientBuildType" to it) }
+            }
+        val etag = ifNoneMatch?.trim()?.takeIf { it.isNotEmpty() }
+        val headers = if (etag != null) mapOf(HEADER_IF_NONE_MATCH to etag) else emptyMap()
+        if (normalizedServerId == null) {
+            return networkClient.requestAccountScoped(
+                priority = DataRequestPriority.Background,
+                path = CLIENT_CONFIG_PATH,
+                method = "GET",
+                query = query,
+                headers = headers,
+            )
+        }
+        val targetServer = ServerId(normalizedServerId)
+        return if (headers.isEmpty()) {
+            networkClient.request(
+                priority = DataRequestPriority.Background,
+                path = CLIENT_CONFIG_PATH,
+                method = "GET",
+                query = query,
+                serverIdOverride = targetServer,
+            )
+        } else {
+            networkClient.requestWithHeaders(
+                priority = DataRequestPriority.Background,
+                path = CLIENT_CONFIG_PATH,
+                headers = headers,
+                method = "GET",
+                query = query,
+                serverIdOverride = targetServer,
+            )
+        }
+    }
+
     override suspend fun evaluate(serverId: ServerId, keys: List<String>): HomeNetworkResponse {
         val distinctKeys = keys.distinct()
         if (distinctKeys.isEmpty()) {
@@ -836,6 +947,13 @@ class SharedServerFeatureFlags(
     // Kept last so existing trailing-lambda constructions keep binding here.
     private val onEvaluation: ((ServerId, String, Boolean, String?, String?, String?, Long) -> Unit)? = null,
 ) {
+    @Volatile
+    private var enableClientConfig: Boolean = true
+
+    private fun disableClientConfigForChildStore() {
+        enableClientConfig = false
+    }
+
     private val traceSampleStore: SharedServerFeatureFlags? =
         if (traceSampleKeys.isEmpty()) {
             null
@@ -846,7 +964,7 @@ class SharedServerFeatureFlags(
                 diagnosticsLogger = diagnosticsLogger,
                 clientDefaultOnKeys = emptySet(),
                 traceSampleKeys = emptyList(),
-            )
+            ).apply { disableClientConfigForChildStore() }
         }
     private val dictationCoreLegacyStore: SharedServerFeatureFlags? =
         if (traceSampleKeys.isEmpty()) {
@@ -859,12 +977,16 @@ class SharedServerFeatureFlags(
                 diagnosticOverride = diagnosticOverride,
                 clientDefaultOnKeys = emptySet(),
                 traceSampleKeys = emptyList(),
-            )
+            ).apply { disableClientConfigForChildStore() }
         }
     private val stateLock = SynchronizedObject()
     private var clearEpoch: Long = 0L
     private val nextRequestGenerationByServer = mutableMapOf<String, Long>()
     private val acceptedGenerationByServer = mutableMapOf<String, Long>()
+    /** Servers that answered `404` on `GET /api/client-config` and fall back to legacy `POST /evaluate`. Under [stateLock]. */
+    private val clientConfigUnsupportedServers = mutableSetOf<String>()
+    /** Latest accepted `GET /api/client-config` `ETag` per server for conditional `If-None-Match`. Under [stateLock]. */
+    private val clientConfigEtagByServer = mutableMapOf<String, String>()
     /**
      * Feature flags are read by more than one startup owner (the selected-server
      * collector and the Home admission host).  Keep the transport request
@@ -872,6 +994,7 @@ class SharedServerFeatureFlags(
      * other caller with a second request or a permanently unresolved gate.
      */
     private val inFlightByServer = mutableMapOf<String, InFlightFeatureFlagRequest>()
+    private val inFlightClientConfigByServer = mutableMapOf<String, InFlightClientConfigRequest>()
     private val requestScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     // Written under [stateLock], read via isEnabled on the UI thread. @Volatile + copy-on-write lets reads
@@ -943,16 +1066,20 @@ class SharedServerFeatureFlags(
     fun clearAll() {
         traceSampleStore?.clearAll()
         dictationCoreLegacyStore?.clearAll()
-        val cancelledFlights: List<Pair<InFlightFeatureFlagRequest, Job?>> =
-            synchronized(stateLock) {
-                clearEpoch += 1L
-                snapshots = emptyMap()
-                settledWithoutSnapshot.clear()
-                loggedLastKnownUses.clear()
-                nextRequestGenerationByServer.clear()
-                acceptedGenerationByServer.clear()
-                val flights = inFlightByServer.values.toList()
-                inFlightByServer.clear()
+        var cancelledFlights: List<Pair<InFlightFeatureFlagRequest, Job?>> = emptyList()
+        var cancelledClientConfigFlights: List<Pair<InFlightClientConfigRequest, Job?>> = emptyList()
+        synchronized(stateLock) {
+            clearEpoch += 1L
+            snapshots = emptyMap()
+            settledWithoutSnapshot.clear()
+            loggedLastKnownUses.clear()
+            nextRequestGenerationByServer.clear()
+            acceptedGenerationByServer.clear()
+            clientConfigUnsupportedServers.clear()
+            clientConfigEtagByServer.clear()
+            val flights = inFlightByServer.values.toList()
+            inFlightByServer.clear()
+            cancelledFlights =
                 flights.map { flight ->
                     val job = flight.ownerJob
                     if (job == null) {
@@ -960,14 +1087,28 @@ class SharedServerFeatureFlags(
                     }
                     flight to job
                 }
-            }
-        if (cancelledFlights.isNotEmpty()) {
+            val ccFlights = inFlightClientConfigByServer.values.toList()
+            inFlightClientConfigByServer.clear()
+            cancelledClientConfigFlights =
+                ccFlights.map { flight ->
+                    val job = flight.ownerJob
+                    if (job == null) {
+                        flight.cancelWhenStarted = true
+                    }
+                    flight to job
+                }
+        }
+        if (cancelledFlights.isNotEmpty() || cancelledClientConfigFlights.isNotEmpty()) {
             val cause = CancellationException("feature_flags_cleared")
             for ((flight, jobToCancel) in cancelledFlights) {
                 jobToCancel?.cancel(cause)
                 // Always cancel flight.result directly: if ownerJob was still LAZY/unstarted or
                 // had not yet entered its try/catch on Dispatchers.Default, cancelling ownerJob
                 // alone would never run the catch block and awaiters would hang forever.
+                flight.result.cancel(cause)
+            }
+            for ((flight, jobToCancel) in cancelledClientConfigFlights) {
+                jobToCancel?.cancel(cause)
                 flight.result.cancel(cause)
             }
         }
@@ -988,30 +1129,50 @@ class SharedServerFeatureFlags(
         serverId?.let { snapshots[it.value] } ?: ServerFeatureFlagSnapshot.Unresolved
 
     /**
-     * Evaluates [traceSampleKeys] for [serverId] in an independent request isolated from product
-     * feature flags. Failures or latency here never affect product flag snapshots or bump
-     * [snapshotRevision].
+     * Evaluates trace sampling for [serverId]. When the server supports `GET /api/client-config`,
+     * reuses the already-resolved snapshot (or coalesces with any in-flight `GET /api/client-config`
+     * request) so product flags and trace sampling share a single HTTP call. On older servers
+     * returning `404`, falls back to the isolated legacy [traceSampleStore] batch.
      */
     suspend fun prefetchTraceSampling(
         serverId: ServerId,
         evaluationContext: String? = null,
         forceRefresh: Boolean = false,
-    ): ServerFeatureFlagSnapshot =
-        traceSampleStore?.prefetch(
+    ): ServerFeatureFlagSnapshot {
+        if (enableClientConfig && !isClientConfigUnsupported(serverId)) {
+            if (!forceRefresh) {
+                val cached = snapshots[serverId.value]
+                if (cached != null && cached.resolved && cached.fromClientConfig) {
+                    return cached
+                }
+            }
+            when (val outcome = fetchClientConfigShared(serverId, evaluationContext, forceRefresh)) {
+                is ClientConfigFetchOutcome.Success -> return outcome.snapshot
+                ClientConfigFetchOutcome.NotSupported -> Unit // Fall through to legacy traceSampleStore.
+                is ClientConfigFetchOutcome.Failed,
+                ClientConfigFetchOutcome.Fenced,
+                -> return traceSampleSnapshotFor(serverId)
+                is ClientConfigFetchOutcome.Threw -> throw outcome.error
+            }
+        }
+        return traceSampleStore?.prefetch(
             serverId = serverId,
             evaluationContext = evaluationContext,
             forceRefresh = forceRefresh,
         ) ?: ServerFeatureFlagSnapshot.Unresolved
+    }
 
     /**
-     * Latest trace-sampling snapshot for [serverId]. Prefers the dedicated trace-sampling store;
-     * falls back to [snapshotFor] only when a caller explicitly evaluated `trace_sample*` keys on
-     * the primary store.
+     * Latest trace-sampling snapshot for [serverId]. Prefers a resolved `GET /api/client-config`
+     * snapshot (which already carries `traceSample`), then the dedicated legacy trace-sampling
+     * store, falling back to [snapshotFor] when a caller explicitly evaluated `trace_sample*` keys
+     * on the primary store.
      */
     fun traceSampleSnapshotFor(serverId: ServerId?): ServerFeatureFlagSnapshot {
+        val primary = snapshotFor(serverId)
+        if (primary.resolved && primary.fromClientConfig) return primary
         val dedicated = traceSampleStore?.snapshotFor(serverId)
         if (dedicated != null && dedicated.resolved) return dedicated
-        val primary = snapshotFor(serverId)
         return if (
             primary.resolved &&
             primary.reasons.keys.any { it == TRACE_SAMPLE_FLAG_PREFIX || it.startsWith("$TRACE_SAMPLE_FLAG_PREFIX.") }
@@ -1144,15 +1305,32 @@ class SharedServerFeatureFlags(
         isEnabled(serverId, VOICE_DICTATION_V1_FEATURE_FLAG_KEY)
 
     /**
-     * Evaluates [MOBILE_DICTATION_CORE_LEGACY_FEATURE_FLAG_KEY] lazily in its own 1-key store
-     * without affecting the primary 50-key product batch.
+     * Evaluates [MOBILE_DICTATION_CORE_LEGACY_FEATURE_FLAG_KEY]. When the server already answered
+     * `GET /api/client-config`, reuses that snapshot with zero additional HTTP requests; on older
+     * servers returning `404`, falls back to the lazy 1-key [dictationCoreLegacyStore].
      */
     @RaftCoreInternalApi suspend fun prefetchVoiceDictationCoreLegacy(
         serverId: ServerId,
         evaluationContext: String? = null,
         forceRefresh: Boolean = false,
-    ): ServerFeatureFlagSnapshot =
-        dictationCoreLegacyStore?.prefetch(
+    ): ServerFeatureFlagSnapshot {
+        if (enableClientConfig && !isClientConfigUnsupported(serverId)) {
+            if (!forceRefresh) {
+                val cached = snapshots[serverId.value]
+                if (cached != null && cached.resolved && cached.fromClientConfig) {
+                    return cached
+                }
+            }
+            when (val outcome = fetchClientConfigShared(serverId, evaluationContext, forceRefresh)) {
+                is ClientConfigFetchOutcome.Success -> return outcome.snapshot
+                ClientConfigFetchOutcome.NotSupported -> Unit // Fall through to legacy 1-key store.
+                is ClientConfigFetchOutcome.Failed,
+                ClientConfigFetchOutcome.Fenced,
+                -> return snapshotFor(serverId)
+                is ClientConfigFetchOutcome.Threw -> throw outcome.error
+            }
+        }
+        return dictationCoreLegacyStore?.prefetch(
             serverId = serverId,
             evaluationContext = evaluationContext,
             forceRefresh = forceRefresh,
@@ -1161,6 +1339,7 @@ class SharedServerFeatureFlags(
                 snapshotRevisionState.value = featureFlagSnapshotRevision.incrementAndGet()
             }
         } ?: ServerFeatureFlagSnapshot.Unresolved
+    }
 
     /**
      * One-release rollback switch for `:dictation-core`: default OFF (uses [build.raft.dictation.core.DictationEngine]).
@@ -1341,8 +1520,419 @@ class SharedServerFeatureFlags(
     private fun applyDiagnosticOverride(serverId: ServerId?, key: String, serverEffective: Boolean): Boolean =
         diagnosticOverride?.finalEffective(serverId, key, serverEffective) ?: serverEffective
 
-    /** Evaluate the registered flags for [serverId] and cache the snapshot. Returns the resolved snapshot. */
+    private fun isClientConfigUnsupported(serverId: ServerId): Boolean =
+        synchronized(stateLock) { serverId.value in clientConfigUnsupportedServers }
+
+    /**
+     * Evaluates the registered flags for [serverId] and caches the snapshot. Prefers the single-shot
+     * `GET /api/client-config` endpoint (with `If-None-Match` / `304 Not Modified`), seamlessly
+     * falling back to batched `POST /api/feature-flags/evaluate` when an older server returns `404`.
+     */
     suspend fun prefetch(
+        serverId: ServerId,
+        evaluationContext: String? = null,
+        forceRefresh: Boolean = false,
+    ): ServerFeatureFlagSnapshot {
+        if (enableClientConfig && !isClientConfigUnsupported(serverId)) {
+            when (val outcome = fetchClientConfigShared(serverId, evaluationContext, forceRefresh)) {
+                is ClientConfigFetchOutcome.Success -> return outcome.snapshot
+                ClientConfigFetchOutcome.NotSupported -> Unit // Fall through to legacy POST /evaluate.
+                is ClientConfigFetchOutcome.Failed -> {
+                    markAttemptSettledWithoutSnapshot(serverId, outcome.clearEpoch)
+                    return snapshotFor(serverId)
+                }
+                ClientConfigFetchOutcome.Fenced -> return snapshotFor(serverId)
+                is ClientConfigFetchOutcome.Threw -> {
+                    markAttemptSettledWithoutSnapshot(serverId, outcome.clearEpoch)
+                    throw outcome.error
+                }
+            }
+        }
+        return prefetchLegacyEvaluate(serverId, evaluationContext, forceRefresh)
+    }
+
+    private suspend fun fetchClientConfigShared(
+        serverId: ServerId,
+        evaluationContext: String?,
+        forceRefresh: Boolean,
+    ): ClientConfigFetchOutcome {
+        if (forceRefresh) {
+            return fetchClientConfigUnshared(serverId, evaluationContext)
+        }
+        val selection = synchronized(stateLock) {
+            val current = inFlightClientConfigByServer[serverId.value]
+            if (current != null && !current.result.isCompleted) {
+                if (current.evaluationContext == null && evaluationContext != null) {
+                    current.evaluationContext = evaluationContext
+                }
+                current.waiters += 1
+                ClientConfigFlightSelection.Join(current)
+            } else {
+                val created =
+                    InFlightClientConfigRequest(
+                        result = CompletableDeferred(),
+                        waiters = 1,
+                        evaluationContext = evaluationContext,
+                    )
+                inFlightClientConfigByServer[serverId.value] = created
+                ClientConfigFlightSelection.Owner(created)
+            }
+        }
+        val flight = selection.flight
+
+        if (selection is ClientConfigFlightSelection.Owner) {
+            val ownerJob =
+                requestScope.launch(start = CoroutineStart.LAZY) {
+                    try {
+                        val context = synchronized(stateLock) { flight.evaluationContext }
+                        val outcome =
+                            fetchClientConfigUnshared(
+                                serverId = serverId,
+                                evaluationContext = context,
+                                shouldPublish = {
+                                    synchronized(stateLock) {
+                                        flight.waiters > 0 && inFlightClientConfigByServer[serverId.value] === flight
+                                    }
+                                },
+                            )
+                        flight.result.complete(outcome)
+                    } catch (cancellation: CancellationException) {
+                        flight.result.cancel(cancellation)
+                    } catch (error: Throwable) {
+                        flight.result.completeExceptionally(error)
+                    } finally {
+                        synchronized(stateLock) {
+                            if (inFlightClientConfigByServer[serverId.value] === flight) {
+                                inFlightClientConfigByServer.remove(serverId.value)
+                            }
+                        }
+                    }
+                }
+            ownerJob.invokeOnCompletion { cause ->
+                if (!flight.result.isCompleted) {
+                    flight.result.cancel(
+                        cause as? CancellationException ?: CancellationException("feature_flags_owner_completed"),
+                    )
+                }
+            }
+            val cancelImmediately =
+                synchronized(stateLock) {
+                    flight.ownerJob = ownerJob
+                    if (flight.cancelWhenStarted) {
+                        true
+                    } else {
+                        ownerJob.start()
+                        false
+                    }
+                }
+            if (cancelImmediately) {
+                val cause = CancellationException("feature_flags_cancelled_before_start")
+                ownerJob.cancel(cause)
+                flight.result.cancel(cause)
+            }
+        } else {
+            diagnosticsLogger?.invoke("feature_flags client_config_join server=${serverId.value}")
+        }
+
+        return try {
+            flight.result.await()
+        } finally {
+            synchronized(stateLock) {
+                flight.waiters = (flight.waiters - 1).coerceAtLeast(0)
+                if (
+                    flight.waiters == 0 &&
+                    !flight.result.isCompleted &&
+                    inFlightClientConfigByServer[serverId.value] === flight
+                ) {
+                    inFlightClientConfigByServer.remove(serverId.value)
+                    flight.ownerJob?.cancel() ?: run { flight.cancelWhenStarted = true }
+                }
+            }
+        }
+    }
+
+    private suspend fun fetchClientConfigUnshared(
+        serverId: ServerId,
+        evaluationContext: String?,
+        shouldPublish: () -> Boolean = { true },
+    ): ClientConfigFetchOutcome {
+        val globalRequestGeneration = featureFlagRequestGeneration.incrementAndGet()
+        val lastKnownScope = lastKnown?.scopeFor(serverId)
+        val appBuild = runCatching { currentFeatureFlagClientContext().buildNumber.orEmpty() }.getOrDefault("")
+        var requestGeneration = 0L
+        var requestClearEpoch = 0L
+        var inMemoryEtag: String? = null
+        var inMemorySnapshot: ServerFeatureFlagSnapshot? = null
+        synchronized(stateLock) {
+            requestGeneration =
+                (nextRequestGenerationByServer[serverId.value] ?: 0L).plus(1L).also { next ->
+                    nextRequestGenerationByServer[serverId.value] = next
+                }
+            requestClearEpoch = clearEpoch
+            inMemoryEtag = clientConfigEtagByServer[serverId.value]
+            inMemorySnapshot = snapshots[serverId.value]?.takeIf { it.resolved && it.fromClientConfig }
+        }
+        val persistedCandidate =
+            if (inMemorySnapshot == null && lastKnown != null && lastKnownScope != null) {
+                lastKnown.readClientConfigCache(lastKnownScope, appBuild)
+            } else {
+                null
+            }
+        val candidateEtag = if (inMemorySnapshot != null) inMemoryEtag else persistedCandidate?.etag
+        val response =
+            try {
+                api.fetchClientConfig(serverId = serverId, ifNoneMatch = candidateEtag)
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (error: Throwable) {
+                return ClientConfigFetchOutcome.Threw(requestClearEpoch, error)
+            }
+        currentCoroutineContext().ensureActive()
+
+        if (response.code == 404) {
+            synchronized(stateLock) {
+                if (clearEpoch == requestClearEpoch) {
+                    clientConfigUnsupportedServers.add(serverId.value)
+                }
+            }
+            diagnosticsLogger?.invoke("feature_flags client_config_fallback_404 server=${serverId.value}")
+            return ClientConfigFetchOutcome.NotSupported
+        }
+
+        if (response.code == 304) {
+            val responseEtag = response.responseEtagOrNull() ?: candidateEtag
+            val cachedInMemory = inMemorySnapshot
+            if (cachedInMemory != null) {
+                val resolvedSnapshot =
+                    synchronized(stateLock) {
+                        if (clearEpoch != requestClearEpoch || !shouldPublish()) return@synchronized null
+                        val latestAcceptedGeneration = acceptedGenerationByServer[serverId.value] ?: 0L
+                        if (requestGeneration >= latestAcceptedGeneration) {
+                            acceptedGenerationByServer[serverId.value] = requestGeneration
+                            if (responseEtag != null) {
+                                clientConfigEtagByServer[serverId.value] = responseEtag
+                            }
+                            settledWithoutSnapshot.remove(serverId.value)
+                            snapshots[serverId.value] ?: cachedInMemory
+                        } else {
+                            snapshots[serverId.value] ?: cachedInMemory
+                        }
+                    } ?: return ClientConfigFetchOutcome.Fenced
+                return ClientConfigFetchOutcome.Success(resolvedSnapshot)
+            }
+            val persisted = persistedCandidate
+            if (persisted != null) {
+                val hydrated =
+                    buildClientConfigSnapshot(
+                        serverId = serverId,
+                        flags = persisted.flags,
+                        variants = persisted.variants,
+                        traceSample = persisted.traceSample,
+                    )
+                val accepted =
+                    synchronized(stateLock) {
+                        if (clearEpoch != requestClearEpoch || !shouldPublish()) return@synchronized null
+                        val latestAcceptedGeneration = acceptedGenerationByServer[serverId.value] ?: 0L
+                        if (requestGeneration < latestAcceptedGeneration) {
+                            false
+                        } else {
+                            acceptedGenerationByServer[serverId.value] = requestGeneration
+                            snapshots = snapshots + (serverId.value to hydrated)
+                            if (responseEtag != null) {
+                                clientConfigEtagByServer[serverId.value] = responseEtag
+                            }
+                            settledWithoutSnapshot.remove(serverId.value)
+                            snapshotRevisionState.value = featureFlagSnapshotRevision.incrementAndGet()
+                            true
+                        }
+                    } ?: return ClientConfigFetchOutcome.Fenced
+                if (synchronized(stateLock) { clearEpoch != requestClearEpoch }) return ClientConfigFetchOutcome.Fenced
+                if (accepted && lastKnown != null && lastKnownScope != null) {
+                    lastKnown.writeIfCurrent(lastKnownScope, hydrated.values, hydrated.variants)
+                    if (responseEtag != null && responseEtag != persisted.etag) {
+                        lastKnown.writeClientConfigCacheIfCurrent(
+                            scope = lastKnownScope,
+                            appBuild = appBuild,
+                            entry = persisted.copy(etag = responseEtag),
+                        )
+                    }
+                }
+                if (synchronized(stateLock) { clearEpoch != requestClearEpoch }) return ClientConfigFetchOutcome.Fenced
+                notifyClientConfigEvaluations(
+                    serverId = serverId,
+                    snapshot = hydrated,
+                    evaluationContext = evaluationContext,
+                    globalRequestGeneration = globalRequestGeneration,
+                )
+                return ClientConfigFetchOutcome.Success(if (accepted) hydrated else snapshotFor(serverId))
+            }
+            synchronized(stateLock) {
+                if (clearEpoch == requestClearEpoch) {
+                    clientConfigEtagByServer.remove(serverId.value)
+                }
+            }
+            diagnosticsLogger?.invoke("feature_flags client_config_304_without_cache server=${serverId.value}")
+            return ClientConfigFetchOutcome.Failed(requestClearEpoch)
+        }
+
+        val body = response.bodyText
+        if (!response.isSuccessful || body == null) {
+            diagnosticsLogger?.invoke("feature_flags client_config_failed server=${serverId.value} code=${response.code}")
+            return ClientConfigFetchOutcome.Failed(requestClearEpoch)
+        }
+        val decoded =
+            try {
+                featureFlagsJson.decodeFromString<ClientConfigSnapshotDto>(body)
+            } catch (_: SerializationException) {
+                diagnosticsLogger?.invoke("feature_flags client_config_malformed server=${serverId.value}")
+                return ClientConfigFetchOutcome.Failed(requestClearEpoch)
+            }
+        if (
+            decoded.schemaVersion != CLIENT_CONFIG_SCHEMA_VERSION ||
+            (decoded.serverId != null && decoded.serverId != serverId.value)
+        ) {
+            diagnosticsLogger?.invoke(
+                "feature_flags client_config_contract_mismatch server=${serverId.value} " +
+                    "schemaVersion=${decoded.schemaVersion}"
+            )
+            return ClientConfigFetchOutcome.Failed(requestClearEpoch)
+        }
+        val sparseFlags =
+            decoded.flags.entries
+                .mapNotNull { (key, value) -> value?.let { key to it } }
+                .toMap()
+        val sparseVariants =
+            decoded.variants.entries
+                .mapNotNull { (key, value) -> value?.trim()?.takeIf { it.isNotEmpty() }?.let { key to it } }
+                .toMap()
+        val sparseTraceSample =
+            decoded.traceSample.entries
+                .mapNotNull { (traceName, rate) -> rate?.takeIf { it.isFinite() && it in 0.0..1.0 }?.let { traceName to it } }
+                .toMap()
+        val snapshot =
+            buildClientConfigSnapshot(
+                serverId = serverId,
+                flags = sparseFlags,
+                variants = sparseVariants,
+                traceSample = sparseTraceSample,
+            )
+        val responseEtag = response.responseEtagOrNull()
+        val accepted =
+            synchronized(stateLock) {
+                if (clearEpoch != requestClearEpoch || !shouldPublish()) return@synchronized null
+                val latestAcceptedGeneration = acceptedGenerationByServer[serverId.value] ?: 0L
+                if (requestGeneration < latestAcceptedGeneration) {
+                    false
+                } else {
+                    acceptedGenerationByServer[serverId.value] = requestGeneration
+                    snapshots = snapshots + (serverId.value to snapshot)
+                    if (responseEtag != null) {
+                        clientConfigEtagByServer[serverId.value] = responseEtag
+                    } else {
+                        clientConfigEtagByServer.remove(serverId.value)
+                    }
+                    settledWithoutSnapshot.remove(serverId.value)
+                    snapshotRevisionState.value = featureFlagSnapshotRevision.incrementAndGet()
+                    true
+                }
+            } ?: return ClientConfigFetchOutcome.Fenced
+        if (synchronized(stateLock) { clearEpoch != requestClearEpoch }) return ClientConfigFetchOutcome.Fenced
+        if (accepted && lastKnown != null) {
+            val stored =
+                lastKnownScope?.let { scope ->
+                    lastKnown.writeIfCurrent(scope, snapshot.values, snapshot.variants)
+                } == true
+            if (responseEtag != null && lastKnownScope != null) {
+                lastKnown.writeClientConfigCacheIfCurrent(
+                    scope = lastKnownScope,
+                    appBuild = appBuild,
+                    entry =
+                        CachedClientConfigSnapshot(
+                            etag = responseEtag,
+                            flags = sparseFlags,
+                            variants = sparseVariants,
+                            traceSample = sparseTraceSample,
+                        ),
+                )
+            }
+            val persistedKeys = snapshot.values.keys.filter { it in lastKnown.keys }
+            if (persistedKeys.isNotEmpty()) {
+                diagnosticsLogger?.invoke(
+                    "feature_flags last_known_${if (stored) "stored" else "skipped"} server=${serverId.value} " +
+                        persistedKeys.joinToString(" ") { "$it=${snapshot.values[it] == true}" }
+                )
+            }
+        }
+        if (synchronized(stateLock) { clearEpoch != requestClearEpoch }) return ClientConfigFetchOutcome.Fenced
+        notifyClientConfigEvaluations(
+            serverId = serverId,
+            snapshot = snapshot,
+            evaluationContext = evaluationContext,
+            globalRequestGeneration = globalRequestGeneration,
+        )
+        if (!accepted) {
+            diagnosticsLogger?.invoke(
+                "feature_flags client_config_stale_ignored server=${serverId.value} generation=$requestGeneration"
+            )
+            return ClientConfigFetchOutcome.Success(snapshotFor(serverId))
+        }
+        return ClientConfigFetchOutcome.Success(snapshot)
+    }
+
+    private fun buildClientConfigSnapshot(
+        serverId: ServerId,
+        flags: Map<String, Boolean>,
+        variants: Map<String, String>,
+        traceSample: Map<String, Double>,
+    ): ServerFeatureFlagSnapshot {
+        val values = linkedMapOf<String, Boolean>()
+        for (key in keys) {
+            values[key] = key in clientDefaultOnKeys
+        }
+        for (key in clientDefaultOnKeys) {
+            values[key] = true
+        }
+        for ((key, enabled) in flags) {
+            values[key] = enabled
+        }
+        return ServerFeatureFlagSnapshot(
+            serverId = serverId,
+            resolved = true,
+            values = values.toMap(),
+            variants = variants,
+            traceSampleRates = traceSample,
+            fromClientConfig = true,
+        )
+    }
+
+    private fun notifyClientConfigEvaluations(
+        serverId: ServerId,
+        snapshot: ServerFeatureFlagSnapshot,
+        evaluationContext: String?,
+        globalRequestGeneration: Long,
+    ) {
+        val observer = onEvaluation ?: return
+        for ((key, enabled) in snapshot.values) {
+            runCatching {
+                observer.invoke(
+                    serverId,
+                    key,
+                    enabled,
+                    null,
+                    snapshot.variants[key],
+                    evaluationContext,
+                    globalRequestGeneration,
+                )
+            }.onFailure { error ->
+                diagnosticsLogger?.invoke(
+                    "feature_flags evaluation_observer_failed server=${serverId.value} " +
+                        "key=$key reason=${error::class.simpleName ?: "unknown"}"
+                )
+            }
+        }
+    }
+
+    private suspend fun prefetchLegacyEvaluate(
         serverId: ServerId,
         evaluationContext: String? = null,
         forceRefresh: Boolean = false,
@@ -1572,6 +2162,30 @@ class SharedServerFeatureFlags(
             return snapshotFor(serverId)
         }
         return snapshot
+    }
+
+    private sealed interface ClientConfigFetchOutcome {
+        data class Success(val snapshot: ServerFeatureFlagSnapshot) : ClientConfigFetchOutcome
+        data object NotSupported : ClientConfigFetchOutcome
+        data class Failed(val clearEpoch: Long) : ClientConfigFetchOutcome
+        data object Fenced : ClientConfigFetchOutcome
+        data class Threw(val clearEpoch: Long, val error: Throwable) : ClientConfigFetchOutcome
+    }
+
+    private class InFlightClientConfigRequest(
+        val result: CompletableDeferred<ClientConfigFetchOutcome>,
+        var waiters: Int,
+        var evaluationContext: String?,
+        var ownerJob: Job? = null,
+        var cancelWhenStarted: Boolean = false,
+    )
+
+    private sealed interface ClientConfigFlightSelection {
+        val flight: InFlightClientConfigRequest
+
+        data class Owner(override val flight: InFlightClientConfigRequest) : ClientConfigFlightSelection
+
+        data class Join(override val flight: InFlightClientConfigRequest) : ClientConfigFlightSelection
     }
 
     private class InFlightFeatureFlagRequest(

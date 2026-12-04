@@ -44,6 +44,9 @@ fun traceSampleKeys(traceName: String): List<String> {
     return keys
 }
 
+/** Synthetic evaluation reason for rates supplied directly by `GET /api/client-config`'s `traceSample` map. */
+@RaftCoreInternalApi const val FEATURE_FLAG_REASON_CLIENT_CONFIG: String = "client_config"
+
 private val TraceSampleRatePattern = Regex("""^(?:0(?:\.[0-9]+)?|1(?:\.0+)?|\.[0-9]+)$""")
 
 /** A variant as a rate in [0, 1]; null when it is not one ("10%", "0.l", "1e-1", "1.5", ""). */
@@ -52,6 +55,34 @@ fun parseTraceSampleRate(variant: String?): Double? {
     if (!TraceSampleRatePattern.matches(trimmed)) return null
     val rate = trimmed.toDoubleOrNull() ?: return null
     return rate.takeIf { it.isFinite() && it >= 0.0 && it <= 1.0 }
+}
+
+/**
+ * Formats a validated numeric sampling rate in `[0.0, 1.0]` as a plain decimal variant accepted by
+ * [parseTraceSampleRate], avoiding scientific notation (`1.0E-5`) produced by `Double.toString()`.
+ */
+internal fun formatTraceSampleRateVariant(rate: Double): String {
+    if (rate <= 0.0) return "0"
+    if (rate >= 1.0) return "1"
+    val raw = rate.toString()
+    if (TraceSampleRatePattern.matches(raw)) return raw
+    val eIndex = raw.indexOfAny(charArrayOf('e', 'E'))
+    if (eIndex < 0) return raw
+    val mantissa = raw.substring(0, eIndex).trimStart('+')
+    val exponent = raw.substring(eIndex + 1).toIntOrNull() ?: return raw
+    if (exponent >= 0) return raw
+    val dotIndex = mantissa.indexOf('.')
+    val digits = if (dotIndex >= 0) mantissa.removeRange(dotIndex, dotIndex + 1) else mantissa
+    val leadingDigits = if (dotIndex >= 0) dotIndex else mantissa.length
+    val shift = -exponent - leadingDigits
+    val decimal =
+        if (shift >= 0) {
+            "0." + "0".repeat(shift) + digits
+        } else {
+            val split = -shift
+            digits.substring(0, split) + "." + digits.substring(split)
+        }
+    return decimal.trimEnd('0').trimEnd('.')
 }
 
 /**
@@ -77,13 +108,37 @@ fun traceSampled(rate: Double, random: () -> Double = { Random.nextDouble() }): 
     rate >= 1.0 || (rate > 0.0 && random() < rate)
 
 /**
- * The evaluate answers a snapshot holds for [traceName]'s keys. The snapshot keeps a trimmed variant
- * only for an enabled flag ([ServerFeatureFlagSnapshot.variants]); a disabled flag reads 0 either
- * way, so only one case differs from the web: a whitespace-only variant reads as "no variant" (1).
- * An unresolved snapshot holds none, so the App default applies.
+ * The evaluate answers a snapshot holds for [traceName]'s keys. When the snapshot came from
+ * `GET /api/client-config`, [ServerFeatureFlagSnapshot.traceSampleRates] already holds the
+ * server-resolved numeric rate for [traceName]; otherwise the snapshot's legacy `/evaluate`
+ * `reasons` / `values` / `variants` maps decide. An unresolved snapshot holds none, so the App
+ * default applies.
  */
 fun ServerFeatureFlagSnapshot.traceSampleEvaluations(traceName: String): List<TraceSampleEvaluation> {
     if (!resolved) return emptyList()
+    val directRate = traceSampleRates[traceName]?.takeIf { it.isFinite() && it in 0.0..1.0 }
+    if (directRate != null) {
+        val exactKey = "$TRACE_SAMPLE_FLAG_PREFIX.$traceName"
+        return if (directRate <= 0.0) {
+            listOf(
+                TraceSampleEvaluation(
+                    key = exactKey,
+                    enabled = false,
+                    reason = FEATURE_FLAG_REASON_CLIENT_CONFIG,
+                    variant = null,
+                )
+            )
+        } else {
+            listOf(
+                TraceSampleEvaluation(
+                    key = exactKey,
+                    enabled = true,
+                    reason = FEATURE_FLAG_REASON_CLIENT_CONFIG,
+                    variant = formatTraceSampleRateVariant(directRate),
+                )
+            )
+        }
+    }
     return traceSampleKeys(traceName).mapNotNull { key ->
         val reason = reasons[key] ?: return@mapNotNull null
         TraceSampleEvaluation(key = key, enabled = values[key] == true, reason = reason, variant = variants[key])
