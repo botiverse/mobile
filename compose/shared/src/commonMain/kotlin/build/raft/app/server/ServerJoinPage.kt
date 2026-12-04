@@ -76,6 +76,7 @@ private const val SERVER_JOIN_TOKEN = "serverJoinToken"
 
 internal const val ServerJoinPageTag = "server-join-page"
 internal const val ServerJoinButtonTag = "server-join-button"
+internal const val ServerJoinRetryButtonTag = "server-join-retry-button"
 internal const val ServerJoinErrorTag = "server-join-error"
 
 /** Identity only (the Route / PageData rule): the link's token; the page reads the invite itself. */
@@ -126,6 +127,11 @@ internal enum class ServerJoinFailure {
     HumanSeatLimit,
     DeploymentUserLimit,
 }
+
+internal fun ServerJoinView.Failed.isRetryable(): Boolean =
+    fallback == ServerJoinFailure.FailedToLoad ||
+        fallback == ServerJoinFailure.FailedToAccept ||
+        fallback == ServerJoinFailure.TooManyAttempts
 
 internal fun resolveServerJoinInfoRefusal(refusal: ServerJoinRefusal): ServerJoinView.Failed {
     if (refusal.status <= 0) {
@@ -223,20 +229,27 @@ private fun ServerJoinScreen() {
     val scope = rememberCoroutineScope()
     var view by remember(token) { mutableStateOf<ServerJoinView>(ServerJoinView.Loading) }
     var toldOwners by remember(token) { mutableStateOf(false) }
+    var infoLoadAttempt by remember(token) { mutableStateOf(0) }
+    var lastReadyInfo by remember(token) { mutableStateOf<ServerJoinInviteInfo?>(null) }
 
-    LaunchedEffect(token) {
+    LaunchedEffect(token, infoLoadAttempt) {
         if (token == null) {
             view = ServerJoinView.Failed(ServerJoinFailure.InvalidOrExpired)
             return@LaunchedEffect
         }
+        view = ServerJoinView.Loading
         val result = api.info(token)
-        view =
+        val resolvedView =
             when (val answer = (result as? DataResult.Content)?.data) {
-                is ServerJoinAnswer.Ok -> ServerJoinView.Ready(answer.value)
+                is ServerJoinAnswer.Ok -> {
+                    lastReadyInfo = answer.value
+                    ServerJoinView.Ready(answer.value)
+                }
                 is ServerJoinAnswer.Refused -> resolveServerJoinInfoRefusal(answer.refusal)
                 null -> ServerJoinView.Failed(ServerJoinFailure.FailedToLoad, traceId = result.traceIdOrNull())
             }
-        bridge.log("server_join_info result=${view::class.simpleName}")
+        view = resolvedView
+        bridge.log("server_join_info result=${resolvedView::class.simpleName}")
     }
     // The page says a full link's owners were told: tell them, once (web useTellOwnersSeatsFull).
     val readyInfo = (view as? ServerJoinView.Ready)?.info
@@ -321,7 +334,11 @@ private fun ServerJoinScreen() {
                 is ServerJoinAnswer.Refused -> {
                     val refusal = answer.refusal
                     bridge.log("server_join_accept result=refused status=${refusal.status} agreement=${refusal.agreement != null}")
-                    view = resolveServerJoinAcceptRefusal(info, refusal)
+                    val nextView = resolveServerJoinAcceptRefusal(info, refusal)
+                    if (nextView is ServerJoinView.Ready) {
+                        lastReadyInfo = nextView.info
+                    }
+                    view = nextView
                 }
                 null -> {
                     bridge.log("server_join_accept result=error")
@@ -331,10 +348,21 @@ private fun ServerJoinScreen() {
         }
     }
 
+    fun retry() {
+        val current = view as? ServerJoinView.Failed ?: return
+        if (!current.isRetryable() || token == null) return
+        val retryInfo = lastReadyInfo
+        if (current.fallback == ServerJoinFailure.FailedToAccept && retryInfo != null) {
+            join(retryInfo)
+        } else {
+            infoLoadAttempt += 1
+        }
+    }
+
     RaftDesignSystemTheme {
         Column(Modifier.fillMaxSize().background(RaftTheme.colors.layerCanvas).testTag(ServerJoinPageTag)) {
             RaftTopPageHeader(title = "", onBack = router::closePage, backgroundColor = RaftColor.SurfaceWhite)
-            ServerJoinContent(view = view, onJoin = ::join, onClose = router::closePage)
+            ServerJoinContent(view = view, onJoin = ::join, onClose = router::closePage, onRetry = ::retry)
         }
     }
 }
@@ -377,7 +405,12 @@ internal fun resolveServerJoinPostAcceptPlan(
 
 /** The page's content for [view] (the page and UI tests compose it the same way). */
 @Composable
-internal fun ServerJoinContent(view: ServerJoinView, onJoin: (ServerJoinInviteInfo) -> Unit, onClose: () -> Unit) {
+internal fun ServerJoinContent(
+    view: ServerJoinView,
+    onJoin: (ServerJoinInviteInfo) -> Unit,
+    onClose: () -> Unit,
+    onRetry: (() -> Unit)? = null,
+) {
     when (view) {
         ServerJoinView.Loading ->
             ServerJoinFrame(stringResource(Res.string.server_join_loading_title), null) {
@@ -393,6 +426,13 @@ internal fun ServerJoinContent(view: ServerJoinView, onJoin: (ServerJoinInviteIn
                         modifier = Modifier.fillMaxWidth(),
                     )
                     RaftTraceIdNote(view.traceId)
+                }
+                if (view.isRetryable() && onRetry != null) {
+                    ServerJoinWideButton(
+                        stringResource(Res.string.common_retry),
+                        onClick = onRetry,
+                        modifier = Modifier.testTag(ServerJoinRetryButtonTag),
+                    )
                 }
                 ServerJoinWideButton(stringResource(Res.string.server_join_go_to_raft), variant = RaftButtonVariant.Default, onClick = onClose)
             }

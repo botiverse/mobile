@@ -480,4 +480,52 @@ class SharedTasksQueryStoreTest {
         runCurrent()
         assertEquals(5, store.state.value.scopeCounts()[TasksPageScope.All])
     }
+
+    @Test
+    fun bulkAndLargeBatchProjectionsDoNotTriggerCountsRefreshStorm() = runTest {
+        val repository =
+            FakeTasksQueryRepository(
+                page = { TasksPageResult.Page(listOf(task("a"), task("b")), null) },
+                counts = { ServerTaskCountsResult.Counts(FakeTasksQueryRepository.zeroCounts(mapOf(TaskStatus.Todo to 2))) },
+            )
+        val store =
+            SharedTasksQueryStore(
+                scope = backgroundScope,
+                repository = repository,
+                serverId = { ServerId(TasksQueryTestFixtures.ServerUuid) },
+                viewerId = { ViewerId },
+                preferences = InMemoryTasksPageQueryPreferences(savedScope = TasksPageScope.All),
+                nowEpochMillis = { 1_794_000_000_000L + testScheduler.currentTime },
+            )
+        store.start()
+        runCurrent()
+        store.onProjection(listOf(task("a"), task("b")), bulk = false)
+        val countsAfterStart = repository.countCalls.size
+
+        // Bulk list read landing (e.g. SharedTasksStore refresh/loadMore) patches rows without re-reading counts.
+        store.onProjection(
+            listOf(task("a", title = "Patched", revision = 2), task("b"), task("c")),
+            bulk = true,
+        )
+        advanceTimeBy(SharedTasksQueryStore.CountsRefreshMinIntervalMs + 1_000L)
+        runCurrent()
+        assertEquals("Patched", store.state.value.tasks["a"]?.title)
+        assertEquals(countsAfterStart, repository.countCalls.size, "bulk projection must not refetch counts")
+
+        // Large batch (> LiveBatchLimit, e.g. page rows echoed back from shared projection) also skips counts refetch.
+        val largeBatch = (1..25).map { idx -> task("batch-$idx") }
+        store.onProjection(listOf(task("a", title = "Patched", revision = 2), task("b"), task("c")) + largeBatch, bulk = false)
+        advanceTimeBy(SharedTasksQueryStore.CountsRefreshMinIntervalMs + 1_000L)
+        runCurrent()
+        assertEquals(countsAfterStart, repository.countCalls.size, "large batch projection must not refetch counts")
+
+        // Genuine live single-task edit still refreshes counts.
+        store.onProjection(
+            listOf(task("a", title = "Live edit", revision = 3), task("b"), task("c")) + largeBatch,
+            bulk = false,
+        )
+        advanceTimeBy(SharedTasksQueryStore.CountsRefreshMinIntervalMs + 1_000L)
+        runCurrent()
+        assertTrue(repository.countCalls.size > countsAfterStart, "live edit must still refresh counts")
+    }
 }

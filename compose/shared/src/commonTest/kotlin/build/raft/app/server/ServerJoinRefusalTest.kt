@@ -6,7 +6,9 @@ import build.raft.app.data.ServerJoinRefusal
 import build.raft.app.data.parseSharedServerJoinRefusal
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class ServerJoinRefusalTest {
     private val sampleInfo =
@@ -216,5 +218,15 @@ class ServerJoinRefusalTest {
             )
         assertEquals("agreement_required", requiredViaErrorCode.code)
         assertEquals("agr-4", requiredViaErrorCode.agreement?.id)
+    }
+
+    @Test
+    fun failedViewsExposeRetryOnlyForRecoverableFailures() {
+        assertTrue(ServerJoinView.Failed(ServerJoinFailure.FailedToLoad).isRetryable())
+        assertTrue(ServerJoinView.Failed(ServerJoinFailure.FailedToAccept).isRetryable())
+        assertTrue(ServerJoinView.Failed(ServerJoinFailure.TooManyAttempts).isRetryable())
+        assertFalse(ServerJoinView.Failed(ServerJoinFailure.InvalidOrExpired).isRetryable())
+        assertFalse(ServerJoinView.Failed(ServerJoinFailure.HumanSeatLimit).isRetryable())
+        assertFalse(ServerJoinView.Failed(ServerJoinFailure.DeploymentUserLimit).isRetryable())
     }
 }

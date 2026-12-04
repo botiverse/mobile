@@ -42,23 +42,25 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.width
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.invisibleToUser
@@ -68,6 +70,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.traversalIndex
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 import build.raft.app.HomeServerDrawerCommandPhase
 import build.raft.app.HomeServerDrawerCommandState
 import build.raft.app.HomeServerDrawerHostedPanel
@@ -182,15 +185,16 @@ internal fun AppShellServerDrawerHost(
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val drawerWidth = homeServerDrawerWidth(maxWidth = maxWidth, maxHeight = maxHeight)
+        val drawerWidthPx = with(LocalDensity.current) { drawerWidth.toPx() }
         val drawerState =
             rememberRaftMoveableDrawerState(
                 initiallyOpen = false,
                 drawerWidth = drawerWidth
             )
-        val scrimWidth = (maxWidth - drawerWidth * drawerState.progress).coerceAtLeast(0.dp)
+        val isDrawerVisible by remember(drawerState) { derivedStateOf { drawerState.progress > 0.01f } }
         // The drawer slides the shell (and its Compose bar) aside; the iOS system tab bar stays
         // put above the page, so it hides while any of the drawer shows.
-        RaftNativeTabBarCover(active = drawerState.progress > 0.01f)
+        RaftNativeTabBarCover(active = isDrawerVisible)
         var commandState by remember(drawerState) { mutableStateOf(HomeServerDrawerCommandState()) }
         val pointerPolicy = commandState.pointerPolicy(projection.commandIntent)
         val openGestureAdmission =
@@ -335,7 +339,7 @@ internal fun AppShellServerDrawerHost(
                 },
                 content = {
                     val contentAccessibilityModifier =
-                        if (drawerState.progress > 0.01f) {
+                        if (isDrawerVisible) {
                             Modifier.clearAndSetSemantics { invisibleToUser() }
                         } else {
                             Modifier
@@ -375,14 +379,31 @@ internal fun AppShellServerDrawerHost(
                     }
                 }
             )
-            if (drawerState.progress > 0.01f) {
+            if (isDrawerVisible) {
                 Box(
                     modifier =
                         Modifier
                             .align(Alignment.CenterEnd)
                             .fillMaxHeight()
-                            .width(scrimWidth)
-                            .background(Color.Black.copy(alpha = 0.28f * drawerState.progress)) // raft-color: drawer dimming scrim, black in both modes
+                            .layout { measurable, constraints ->
+                                val scrimPx =
+                                    if (constraints.hasBoundedWidth) {
+                                        (constraints.maxWidth - (drawerWidthPx * drawerState.progress).roundToInt())
+                                            .coerceIn(0, constraints.maxWidth)
+                                    } else {
+                                        0
+                                    }
+                                val placeable = measurable.measure(constraints.copy(minWidth = scrimPx, maxWidth = scrimPx))
+                                layout(placeable.width, placeable.height) {
+                                    placeable.place(0, 0)
+                                }
+                            }
+                            .drawBehind {
+                                val alpha = 0.28f * drawerState.progress
+                                if (alpha > 0f) {
+                                    drawRect(Color.Black.copy(alpha = alpha)) // raft-color: drawer dimming scrim, black in both modes
+                                }
+                            }
                             .semantics {
                                 contentDescription = dismissLabel
                                 traversalIndex = 1f

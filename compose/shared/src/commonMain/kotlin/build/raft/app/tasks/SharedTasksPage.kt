@@ -697,17 +697,41 @@ private fun SharedTasksLoadedBodyContent(
     var presentationState by remember(viewModeRepository, folds) { mutableStateOf(initialPresentationState) }
     // Web canWriteTasksInChannel (slock #15155): task writes only where the reader may write the channel.
     val canWriteTaskChannel = LocalTaskChannelWriteCheck.current
-    val sortedContent = remember(content) {
-        content.copy(tasks = content.tasks.sortedByTaskDisplayOrder())
-    }
-    val visibleContent = remember(sortedContent, state.selectedFilter, presentationState, identityOptions) {
-        sortedContent.visibleContent(
-            selectedFilter = state.selectedFilter,
-            presentationState = presentationState,
-            showChannelFilter = showChannelFilter,
-            identityOptions = identityOptions
-        )
-    }
+    val useServerQuery = query != null
+    val sharedIdentityOptions =
+        remember(identityOptions) {
+            identityOptions
+                .distinctBy { it.tasksIdentityFilterId() }
+                .sortedWith(compareBy({ it.displayName.lowercase() }, { it.tasksIdentityFilterId() }))
+        }
+    val sortedContent =
+        remember(content, useServerQuery) {
+            // Server-query mode renders server-sorted lanes directly; skip O(N log N) client sort on large servers.
+            if (useServerQuery) content else content.copy(tasks = content.tasks.sortedByTaskDisplayOrder())
+        }
+    val visibleContent =
+        remember(sortedContent, state.selectedFilter, presentationState, sharedIdentityOptions, showChannelFilter, useServerQuery) {
+            if (useServerQuery) {
+                TasksVisibleContent(
+                    channelOptions = emptyList(),
+                    selectedChannelNames = emptySet(),
+                    creatorOptions = sharedIdentityOptions,
+                    selectedCreatorIds = emptySet(),
+                    assigneeOptions = sharedIdentityOptions,
+                    selectedAssigneeIds = emptySet(),
+                    channelScopedContent = sortedContent,
+                    filteredContent = sortedContent,
+                    filteredTasks = emptyList(),
+                )
+            } else {
+                sortedContent.visibleContent(
+                    selectedFilter = state.selectedFilter,
+                    presentationState = presentationState,
+                    showChannelFilter = showChannelFilter,
+                    identityOptions = sharedIdentityOptions
+                )
+            }
+        }
     val resolvedViewerUserId = viewerUserId ?: query?.state?.viewerId
     val resolvedViewerIdentityId = resolvedViewerUserId?.trim()?.takeIf { it.isNotBlank() }?.let { "user:$it" }
     val availableChannelIds = remember(visibleContent.channelOptions) {
@@ -753,15 +777,19 @@ private fun SharedTasksLoadedBodyContent(
     // (you can't drop a task into a column that doesn't exist), except In Review
     // (retired by task v2): only while a pre-v2 task is still in it. renderLimit = 0 means
     // "include all tasks per column" — pagination would be a separate feature.
-    val boardColumns = remember(visibleContent.filteredContent) {
-        visibleContent.filteredContent.boardColumns(renderLimit = 0)
+    val boardColumns = remember(visibleContent.filteredContent, useServerQuery) {
+        if (useServerQuery) emptyList() else visibleContent.filteredContent.boardColumns(renderLimit = 0)
     }
     // For list mode we hide totally-empty status groups; otherwise the screen looks
     // like a wall of "No X tasks" headers.
     // Beside a conversation (no page header) Backlog waits after the active groups.
     val listColumns =
-        remember(boardColumns, showHeader) {
-            boardColumns.filter { it.totalCount > 0 }.let { columns -> if (showHeader) columns else columns.inConversationSectionOrder() }
+        remember(boardColumns, showHeader, useServerQuery) {
+            if (useServerQuery) {
+                emptyList()
+            } else {
+                boardColumns.filter { it.totalCount > 0 }.let { columns -> if (showHeader) columns else columns.inConversationSectionOrder() }
+            }
         }
     val collapsedStatuses = presentationState.collapsedStatuses
     // A column or section folded or opened by hand stays so on the page's server (web
@@ -1038,6 +1066,7 @@ private fun SharedTasksLoadedBodyContent(
         }
     val channelFilterOptions =
         remember(
+            useServerQuery,
             visibleContent.channelOptions,
             content.tasks,
             dmPeerNamesByChannelId,
@@ -1050,16 +1079,23 @@ private fun SharedTasksLoadedBodyContent(
             loungesEnabled,
             knownLounges,
         ) {
-            val dmTaskByChannelName =
-                content.tasks
-                    .filter { parseConversationKindOrNull(it.channelType) == ConversationKind.DirectMessage && !it.channelName.isNullOrBlank() }
-                    .associateBy { it.channelName!! }
-            val taskByChannelName =
-                content.tasks
-                    .filter { !it.channelName.isNullOrBlank() }
-                    .associateBy { it.channelName!! }
+            if (useServerQuery) {
+                return@remember emptyList<RaftFilterOption>()
+            }
+            val dmTaskByChannelName = LinkedHashMap<String, TaskSummary>()
+            val taskByChannelName = LinkedHashMap<String, TaskSummary>()
+            for (task in content.tasks) {
+                val chName = task.channelName
+                if (!chName.isNullOrBlank()) {
+                    taskByChannelName[chName] = task
+                    if (parseConversationKindOrNull(task.channelType) == ConversationKind.DirectMessage) {
+                        dmTaskByChannelName[chName] = task
+                    }
+                }
+            }
             val knownLoungeByChannelId = knownLounges.associateBy { it.channelId.value }
             val membersById = identityOptions.associateBy { it.id.value }
+            val agentIdentityOptions = identityOptions.filter { it.kind == MemberKind.Agent }
             val channels = mutableListOf<RaftFilterOption>()
             val dms = mutableListOf<RaftFilterOption>()
             val rawLounges = mutableListOf<Triple<String, String?, String>>()
@@ -1089,7 +1125,7 @@ private fun SharedTasksLoadedBodyContent(
                     val projection =
                         channelId?.let { conversationDirectory.resolve(it) }?.takeIf { serverId == null || it.serverId == serverId }
                     val heldLounge = channelId?.let { knownLoungeByChannelId[it] }
-                    val slugMatch = loungeSlugAgent(name, identityOptions)
+                    val slugMatch = loungeSlugAgent(name, agentIdentityOptions)
                     val loungeAgentId =
                         heldLounge?.agentId?.takeIf { it.isNotBlank() }
                             ?: projection?.loungeAgentId?.takeIf { it.isNotBlank() }
@@ -1190,10 +1226,12 @@ private fun SharedTasksLoadedBodyContent(
             val unassignedLabel = stringResource(Res.string.tasks_assignee_unassigned)
             val needle = assigneeMenuSearch.trim().lowercase()
             val people =
-                visibleContent.assigneeOptions
-                    .filter { it.kind != MemberKind.System }
-                    .filter { needle.isEmpty() || it.displayName.lowercase().contains(needle) }
-                    .sortedWith(compareByDescending<MemberProfile> { it.kind == MemberKind.Human }.thenBy { it.displayName.lowercase() })
+                remember(visibleContent.assigneeOptions, needle) {
+                    visibleContent.assigneeOptions
+                        .filter { it.kind != MemberKind.System }
+                        .filter { needle.isEmpty() || it.displayName.lowercase().contains(needle) }
+                        .sortedWith(compareByDescending<MemberProfile> { it.kind == MemberKind.Human }.thenBy { it.displayName.lowercase() })
+                }
             val selectedId = task.assignee?.tasksIdentityFilterId() ?: TasksUnassignedAssigneeFilterId
             RaftFilterPicker(
                 title = stringResource(Res.string.tasks_filter_assignee),
