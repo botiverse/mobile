@@ -87,6 +87,8 @@ SEGMENT_UNIT_SUFFIXES: tuple[str, ...] = ("_ms", "_mb", "_count", "_dp", "_ratio
 
 FIXED_BUDGET_120HZ_MS: float = 1000.0 / 120.0
 FIXED_BUDGET_60HZ_MS: float = 1000.0 / 60.0
+SEVERE_SLOW_FRAME_MS: float = 100.0
+FROZEN_FRAME_MS: float = 700.0
 
 FIXED_BUDGET_SLOW_FRAME_COUNT_KEYS: tuple[str, ...] = (
     "slow_frames_gt_8_3ms_count",
@@ -101,6 +103,22 @@ FIXED_BUDGET_SLOW_FRAME_SEGMENT_KEYS: tuple[str, ...] = (
     "slow_frames_gt_8_3ms_ratio",
     "slow_frames_gt_16_7ms_count",
     "slow_frames_gt_16_7ms_ratio",
+)
+
+FROZEN_FRAME_COUNT_KEYS: tuple[str, ...] = (
+    "slow_frames_gt_100ms_count",
+    "frozen_frames_gt_700ms_count",
+)
+FROZEN_FRAME_RATIO_KEYS: tuple[str, ...] = ("frozen_frames_gt_700ms_ratio",)
+FROZEN_FRAME_SEGMENT_KEYS: tuple[str, ...] = (
+    "slow_frames_gt_100ms_count",
+    "frozen_frames_gt_700ms_count",
+    "frozen_frames_gt_700ms_ratio",
+)
+
+HTTP_FANOUT_SEGMENT_KEYS: tuple[str, ...] = (
+    "http_request_count",
+    "http_duplicate_request_count",
 )
 
 FORBIDDEN_COHORT_KEYS: tuple[str, ...] = (
@@ -493,7 +511,7 @@ def _validate_common(row: Mapping[str, Any]) -> list[str]:
 
     segments = row.get("segments")
     if isinstance(segments, Mapping):
-        for key in FIXED_BUDGET_SLOW_FRAME_COUNT_KEYS:
+        for key in FIXED_BUDGET_SLOW_FRAME_COUNT_KEYS + FROZEN_FRAME_COUNT_KEYS:
             if key in segments and segments[key] is not None:
                 cval = segments[key]
                 if not _is_int(cval) or cval < 0:
@@ -505,7 +523,7 @@ def _validate_common(row: Mapping[str, Any]) -> list[str]:
                         )
                     elif cval > samples:
                         errors.append(f"segments.{key} ({cval}) must be <= samples ({samples})")
-        for key in FIXED_BUDGET_SLOW_FRAME_RATIO_KEYS:
+        for key in FIXED_BUDGET_SLOW_FRAME_RATIO_KEYS + FROZEN_FRAME_RATIO_KEYS:
             if key in segments and segments[key] is not None:
                 rval = segments[key]
                 if not _is_number(rval) or not (0.0 <= float(rval) <= 1.0):
@@ -514,19 +532,38 @@ def _validate_common(row: Mapping[str, Any]) -> list[str]:
                     errors.append(
                         f"segments.{key} must be omitted when samples == 0 (never 0), got {rval!r}"
                     )
-        c8 = segments.get("slow_frames_gt_8_3ms_count")
-        c16 = segments.get("slow_frames_gt_16_7ms_count")
-        if _is_int(c8) and _is_int(c16) and c16 > c8:
+        count_chain = (
+            ("slow_frames_gt_8_3ms_count", segments.get("slow_frames_gt_8_3ms_count")),
+            ("slow_frames_gt_16_7ms_count", segments.get("slow_frames_gt_16_7ms_count")),
+            ("slow_frames_gt_100ms_count", segments.get("slow_frames_gt_100ms_count")),
+            ("frozen_frames_gt_700ms_count", segments.get("frozen_frames_gt_700ms_count")),
+        )
+        present_counts = [(k, v) for k, v in count_chain if _is_int(v)]
+        for (k_lo, v_lo), (k_hi, v_hi) in zip(present_counts, present_counts[1:]):
+            if v_hi > v_lo:
+                errors.append(f"segments.{k_hi} ({v_hi}) must be <= segments.{k_lo} ({v_lo})")
+        ratio_chain = (
+            ("slow_frames_gt_8_3ms_ratio", segments.get("slow_frames_gt_8_3ms_ratio")),
+            ("slow_frames_gt_16_7ms_ratio", segments.get("slow_frames_gt_16_7ms_ratio")),
+            ("frozen_frames_gt_700ms_ratio", segments.get("frozen_frames_gt_700ms_ratio")),
+        )
+        present_ratios = [(k, float(v)) for k, v in ratio_chain if _is_number(v)]
+        for (k_lo, v_lo), (k_hi, v_hi) in zip(present_ratios, present_ratios[1:]):
+            if v_hi > v_lo + 1e-6:
+                errors.append(
+                    f"segments.{k_hi} ({segments[k_hi]}) must be <= segments.{k_lo} ({segments[k_lo]})"
+                )
+        for key in HTTP_FANOUT_SEGMENT_KEYS:
+            if key in segments and segments[key] is not None:
+                hval = segments[key]
+                if not _is_int(hval) or hval < 0:
+                    errors.append(f"segments.{key} must be a non-negative integer, got {hval!r}")
+        h_total = segments.get("http_request_count")
+        h_dup = segments.get("http_duplicate_request_count")
+        if _is_int(h_total) and _is_int(h_dup) and h_dup > h_total:
             errors.append(
-                f"segments.slow_frames_gt_16_7ms_count ({c16}) must be <= "
-                f"segments.slow_frames_gt_8_3ms_count ({c8})"
-            )
-        r8 = segments.get("slow_frames_gt_8_3ms_ratio")
-        r16 = segments.get("slow_frames_gt_16_7ms_ratio")
-        if _is_number(r8) and _is_number(r16) and float(r16) > float(r8) + 1e-6:
-            errors.append(
-                f"segments.slow_frames_gt_16_7ms_ratio ({r16}) must be <= "
-                f"segments.slow_frames_gt_8_3ms_ratio ({r8})"
+                f"segments.http_duplicate_request_count ({h_dup}) must be <= "
+                f"segments.http_request_count ({h_total})"
             )
 
     verdict = row.get("verdict")

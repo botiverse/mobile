@@ -23,7 +23,10 @@ from scripts.mobile_perf import (  # noqa: E402
     FIXED_BUDGET_60HZ_MS,
     FIXED_BUDGET_120HZ_MS,
     FIXED_BUDGET_SLOW_FRAME_SEGMENT_KEYS,
+    FROZEN_FRAME_SEGMENT_KEYS,
+    HTTP_FANOUT_SEGMENT_KEYS,
     LARGE_SERVER_FIXTURE_TAG,
+    MIN_HARDWARE_REFRESH_HZ,
     MOBILE_DIAGNOSE_RUNS_COLUMNS,
     MOBILE_RUNS_COLUMNS,
     SCENARIOS,
@@ -402,9 +405,103 @@ class TestSchemaContract(unittest.TestCase):
         self.assertTrue(any("slow_frames_gt_8_3ms_count" in e and "samples == 0" in e for e in zero_errs))
         self.assertTrue(any("slow_frames_gt_8_3ms_ratio" in e and "samples == 0" in e for e in zero_errs))
 
+    def test_validates_frozen_frame_and_http_fanout_segment_invariants(self) -> None:
+        ok_row = _make_ab_row(
+            samples=100,
+            segments={
+                "frame_count": 100,
+                "slow_frames_gt_8_3ms_count": 40,
+                "slow_frames_gt_8_3ms_ratio": 0.4,
+                "slow_frames_gt_16_7ms_count": 15,
+                "slow_frames_gt_16_7ms_ratio": 0.15,
+                "slow_frames_gt_100ms_count": 3,
+                "frozen_frames_gt_700ms_count": 1,
+                "frozen_frames_gt_700ms_ratio": 0.01,
+                "http_request_count": 11,
+                "http_duplicate_request_count": 3,
+            },
+        )
+        self.assertEqual(validate_run_row(ok_row), [])
+
+        # Monotonicity: frozen > 100ms, 100ms > 16.7ms, frozen > 8.3ms (transitive), frozen_ratio > 16.7ms_ratio.
+        self.assertTrue(
+            any(
+                "frozen_frames_gt_700ms_count" in e
+                for e in validate_run_row(
+                    _make_ab_row(
+                        samples=100,
+                        segments={"slow_frames_gt_100ms_count": 1, "frozen_frames_gt_700ms_count": 2},
+                    )
+                )
+            )
+        )
+        self.assertTrue(
+            any(
+                "slow_frames_gt_100ms_count" in e
+                for e in validate_run_row(
+                    _make_ab_row(
+                        samples=100,
+                        segments={"slow_frames_gt_16_7ms_count": 2, "slow_frames_gt_100ms_count": 3},
+                    )
+                )
+            )
+        )
+        self.assertTrue(
+            any(
+                "frozen_frames_gt_700ms_count" in e
+                for e in validate_run_row(
+                    _make_ab_row(
+                        samples=100,
+                        segments={"slow_frames_gt_8_3ms_count": 1, "frozen_frames_gt_700ms_count": 2},
+                    )
+                )
+            )
+        )
+        self.assertTrue(
+            any(
+                "frozen_frames_gt_700ms_ratio" in e
+                for e in validate_run_row(
+                    _make_ab_row(
+                        samples=100,
+                        segments={"slow_frames_gt_16_7ms_ratio": 0.05, "frozen_frames_gt_700ms_ratio": 0.1},
+                    )
+                )
+            )
+        )
+        # Zero-sample row must omit frozen frame keys.
+        zero_frozen = _make_ab_row(
+            samples=0,
+            valid=False,
+            segments={"frozen_frames_gt_700ms_count": 0, "frozen_frames_gt_700ms_ratio": 0.0},
+        )
+        zf_errs = validate_run_row(zero_frozen)
+        self.assertTrue(any("frozen_frames_gt_700ms_count" in e and "samples == 0" in e for e in zf_errs))
+        self.assertTrue(any("frozen_frames_gt_700ms_ratio" in e and "samples == 0" in e for e in zf_errs))
+
+        # HTTP fan-out: dup > total or negative rejected.
+        self.assertTrue(
+            any(
+                "http_duplicate_request_count" in e
+                for e in validate_run_row(
+                    _make_ab_row(
+                        samples=50,
+                        segments={"http_request_count": 4, "http_duplicate_request_count": 5},
+                    )
+                )
+            )
+        )
+        self.assertTrue(
+            any(
+                "http_request_count" in e
+                for e in validate_run_row(
+                    _make_ab_row(samples=50, segments={"http_request_count": -1})
+                )
+            )
+        )
+
 
 class TestScenariosRegistry(unittest.TestCase):
-    def test_eight_registered_scenarios_on_mobile_bench_v1(self) -> None:
+    def test_thirteen_registered_scenarios_core_and_large_server(self) -> None:
         expected_segments = {
             "cold_start": (
                 "process_init_ms",
@@ -465,27 +562,77 @@ class TestScenariosRegistry(unittest.TestCase):
                 "pss_mb",
                 "frame_count",
             ),
+            "tasks_tab_open_and_filter": (
+                "ui_thread_ms",
+                "recompose_ms",
+                "render_thread_or_metal_ms",
+                "frame_count",
+            ),
+            "server_drawer_swipe": (
+                "ui_thread_ms",
+                "recompose_ms",
+                "render_thread_or_metal_ms",
+                "frame_count",
+            ),
+            "activity_scroll_and_swipe": (
+                "ui_thread_ms",
+                "recompose_ms",
+                "render_thread_or_metal_ms",
+                "frame_count",
+            ),
+            "global_search_typeahead": (
+                "network_ms",
+                "recompose_layout_ms",
+                "frame_count",
+            ),
+            "members_directory_and_detail_push": (
+                "network_ms",
+                "recompose_layout_ms",
+                "frame_count",
+            ),
+        }
+        large_server_scenarios = {
+            "tasks_tab_open_and_filter",
+            "server_drawer_swipe",
+            "activity_scroll_and_swipe",
+            "global_search_typeahead",
+            "members_directory_and_detail_push",
         }
         self.assertEqual(set(SCENARIOS.keys()), set(expected_segments.keys()))
         for spec in scenarios.list_scenarios():
-            self.assertEqual(spec.fixture_tag, "mobile-bench-v1")
+            expected_fixture = LARGE_SERVER_FIXTURE_TAG if spec.name in large_server_scenarios else "mobile-bench-v1"
+            self.assertEqual(spec.fixture_tag, expected_fixture)
             self.assertTrue(spec.online_events)
             self.assertIn(spec.primary_kpi, MOBILE_RUNS_COLUMNS)
             self.assertIn(spec.ios_primary_kpi, MOBILE_RUNS_COLUMNS)
             self.assertIn(spec.calibration_metric, MOBILE_RUNS_COLUMNS)
             self.assertIn(spec.ios_calibration_metric, MOBILE_RUNS_COLUMNS)
             self.assertEqual(spec.required_segments, expected_segments[spec.name])
-            for fb_key in FIXED_BUDGET_SLOW_FRAME_SEGMENT_KEYS:
-                self.assertIn(fb_key, spec.optional_segments)
+            for opt_key in FIXED_BUDGET_SLOW_FRAME_SEGMENT_KEYS + FROZEN_FRAME_SEGMENT_KEYS + HTTP_FANOUT_SEGMENT_KEYS:
+                self.assertIn(opt_key, spec.optional_segments)
             for seg in spec.required_segments + spec.optional_segments:
                 self.assertTrue(seg.endswith(SEGMENT_UNIT_SUFFIXES), f"{spec.name}: {seg}")
 
-        # Per-scenario calibration configs: 6 latency_ms + 2 slow_frames (thread_scroll_ime & thread_reply_ime_toggle).
+        # Per-scenario calibration configs: latency_ms vs slow_frames.
         self.assertEqual(scenarios.get_calibration_config("cold_start"), ("latency_ms", "ttfd_ms"))
         self.assertEqual(scenarios.get_calibration_config("cold_start", project="raft-ios"), ("latency_ms", "ttfd_ms"))
-        for sc_name in ("channel_switch", "composer_first_char", "webview_open", "thread_open", "foreground_resume"):
+        for sc_name in (
+            "channel_switch",
+            "composer_first_char",
+            "webview_open",
+            "thread_open",
+            "foreground_resume",
+            "global_search_typeahead",
+            "members_directory_and_detail_push",
+        ):
             self.assertEqual(scenarios.get_calibration_config(sc_name), ("latency_ms", "duration_ms"))
-        for sc_name in ("thread_scroll_ime", "thread_reply_ime_toggle"):
+        for sc_name in (
+            "thread_scroll_ime",
+            "thread_reply_ime_toggle",
+            "tasks_tab_open_and_filter",
+            "server_drawer_swipe",
+            "activity_scroll_and_swipe",
+        ):
             self.assertEqual(
                 scenarios.get_calibration_config(sc_name, project="raft-android"),
                 ("slow_frames", "slow_frame_ratio"),
@@ -2692,8 +2839,11 @@ class TestCliEndToEnd(unittest.TestCase):
         code, stdout, _ = self._run_cli(["scenarios", "--json"])
         self.assertEqual(code, 0)
         parsed = json.loads(stdout)
-        self.assertEqual(len(parsed), 8)
-        self.assertIn("thread_reply_ime_toggle", [item["name"] for item in parsed])
+        self.assertEqual(len(parsed), 13)
+        names = [item["name"] for item in parsed]
+        self.assertIn("thread_reply_ime_toggle", names)
+        self.assertIn("tasks_tab_open_and_filter", names)
+        self.assertIn("server_drawer_swipe", names)
 
         code, cfg_out, _ = self._run_cli(["parse-android", "--emit-perfetto-config"])
         self.assertEqual(code, 0)
@@ -3423,6 +3573,231 @@ class TestRcGate(unittest.TestCase):
         data_rows = [line for line in md.splitlines() if line.startswith("| raft-android")]
         self.assertEqual(len(data_rows), 1)
         self.assertIn("`` a\\|b `c` ``", data_rows[0])
+
+    def test_non_hardware_display_guard_frozen_frames_hitch_and_http_fanout(self) -> None:
+        # 1. Refresh rate guard: <55Hz -> non_hardware (qualifies_for_rc_signoff=False), 59.94Hz -> 60hz.
+        self.assertEqual(MIN_HARDWARE_REFRESH_HZ, 55.0)
+        self.assertEqual(thresholds_for_refresh_hz(15.0).tier, "non_hardware")
+        self.assertFalse(thresholds_for_refresh_hz(15.0).qualifies_for_rc_signoff)
+        self.assertEqual(thresholds_for_refresh_hz(30.0).tier, "non_hardware")
+        self.assertEqual(thresholds_for_refresh_hz(59.94).tier, "60hz")
+        self.assertTrue(thresholds_for_refresh_hz(59.94).qualifies_for_rc_signoff)
+
+        # 15Hz SwiftShader run with 266ms push longest frame must NOT emit bogus 60Hz FAIL;
+        # instead returns INCONCLUSIVE and CLI exits 1 so it can never sign off an RC.
+        row_15hz = self._make_rc_row(
+            run_id="sw-15hz",
+            refresh_hz=15.0,
+            longest_ms=266.0,
+            jank_ratio=0.55,
+            slow_8_3=None,
+            slow_16_7=0.90,
+        )
+        row_15hz["segments"]["http_request_count"] = 11  # type: ignore[index]
+        row_15hz["segments"]["http_duplicate_request_count"] = 2  # type: ignore[index]
+        rep_15 = evaluate_rc_gate([row_15hz], require_large_fixture=True)
+        self.assertEqual(rep_15["status"], "INCONCLUSIVE")
+        g15 = rep_15["groups"][0]
+        self.assertEqual(g15["refresh_tier"], "non_hardware")
+        self.assertFalse(g15["qualifies_for_rc_signoff"])
+        self.assertEqual(g15["checks"]["display_refresh_hz"], "INCONCLUSIVE")
+        self.assertEqual(g15["checks"]["nav_transition_push_longest_frame_max_ms"], "SKIP")
+        self.assertEqual(g15["checks"]["nav_transition_push_jank_ratio"], "SKIP")
+        self.assertEqual(g15["metrics"]["http_request_count_max"], 11)
+        self.assertEqual(g15["metrics"]["http_duplicate_request_count_max"], 2)
+        md_15 = format_rc_gate_markdown(rep_15)
+        self.assertIn("### Mobile RC Performance Gate: **INCONCLUSIVE**", md_15)
+        self.assertIn("n/a <55Hz", md_15)
+        self.assertIn("11 HTTP (2 dup)", md_15)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p15 = Path(tmp) / "sw15.jsonl"
+            write_jsonl(p15, [row_15hz], kind="run")
+            c_15, out_15, _ = self._run_cli(["rc-gate", str(p15)])
+            self.assertEqual(c_15, 1)
+            self.assertIn("**INCONCLUSIVE**", out_15)
+
+        # Even on 15Hz, missing push metrics or require_large_fixture failure still FAILS closed.
+        bad_15 = self._make_rc_row(
+            run_id="sw-bad",
+            refresh_hz=15.0,
+            fixture_tag="mobile-bench-v1",
+            longest_ms=None,
+            jank_ratio=None,
+        )
+        self.assertEqual(evaluate_rc_gate([bad_15], require_large_fixture=True)["status"], "FAIL")
+
+        # 2. Android Vitals frozen_frames_gt_700ms_count gate on hardware display.
+        zero_frozen = self._make_rc_row(run_id="fz-0", refresh_hz=120.0, longest_ms=22.0, jank_ratio=0.05)
+        zero_frozen["segments"]["frozen_frames_gt_700ms_count"] = 0  # type: ignore[index]
+        rep_fz0 = evaluate_rc_gate([zero_frozen])
+        self.assertEqual(rep_fz0["status"], "PASS")
+        self.assertEqual(rep_fz0["groups"][0]["checks"]["frozen_frames_gt_700ms_count"], "PASS")
+
+        one_frozen = self._make_rc_row(run_id="fz-1", refresh_hz=120.0, longest_ms=22.0, jank_ratio=0.05)
+        one_frozen["segments"]["frozen_frames_gt_700ms_count"] = 1  # type: ignore[index]
+        rep_fz1 = evaluate_rc_gate([one_frozen])
+        self.assertEqual(rep_fz1["status"], "FAIL")
+        self.assertEqual(rep_fz1["groups"][0]["checks"]["frozen_frames_gt_700ms_count"], "FAIL")
+        self.assertIn("1 frozen (>700ms)", format_rc_gate_markdown(rep_fz1))
+
+        # 3. Apple HIG ProMotion hitch_ms_per_s gate (<5 PASS, 5-10 WARN, >10 FAIL).
+        ios_ok = self._make_rc_row(run_id="ios-ok", project="raft-ios", refresh_hz=120.0, longest_ms=24.0, jank_ratio=0.05)
+        ios_ok["hitch_ms_per_s"] = 3.2
+        self.assertEqual(evaluate_rc_gate([ios_ok])["status"], "PASS")
+
+        ios_warn = self._make_rc_row(run_id="ios-w", project="raft-ios", refresh_hz=120.0, longest_ms=24.0, jank_ratio=0.05)
+        ios_warn["hitch_ms_per_s"] = 7.5
+        rep_iw = evaluate_rc_gate([ios_warn])
+        self.assertEqual(rep_iw["status"], "WARN")
+        self.assertEqual(rep_iw["groups"][0]["checks"]["hitch_ms_per_s"], "WARN")
+
+        ios_fail = self._make_rc_row(run_id="ios-f", project="raft-ios", refresh_hz=120.0, longest_ms=24.0, jank_ratio=0.05)
+        ios_fail["hitch_ms_per_s"] = 12.4
+        rep_if = evaluate_rc_gate([ios_fail])
+        self.assertEqual(rep_if["status"], "FAIL")
+        self.assertEqual(rep_if["groups"][0]["checks"]["hitch_ms_per_s"], "FAIL")
+        self.assertIn("12.4 ms/s (≤10)", format_rc_gate_markdown(rep_if))
+
+        # 4. Android & iOS parsers emit frozen/severe frames and HTTP fan-out segments cleanly.
+        perfetto_csv = "dur_ms,expected_dur_ms,is_jank\n7.0,8.33,0\n12.0,8.33,1\n140.0,8.33,1\n760.0,8.33,1\n"
+        http_logcat = (
+            "12-04 04:00:01.000 D SlockSharedNetwork: slock_http_execute_start path=https://api.raft.build/api/tasks/server?limit=50 method=GET priority=Visible\n"
+            "12-04 04:00:01.100 D SlockSharedNetwork: slock_http_execute_start path=https://api.raft.build/api/tasks/server?offset=50 method=GET priority=Visible\n"
+            "12-04 04:00:01.200 D SlockSharedNetwork: slock_http_execute_start path=https://api.raft.build/api/tasks/server/counts method=GET priority=Visible\n"
+            '{"tag":"SlockSharedNetwork","message":"slock_http_execute_start path=https://api.raft.build/api/tasks/server/counts method=GET"}\n'
+            "12-04 04:00:01.300 D SlockPerf: note=slock_http_execute_start_ignored duration_ms=120\n"
+        )
+        and_run, _ = android_perfetto.parse_android_capture(
+            run_id="and-vitals-1",
+            commit_sha="0123456789abcdef0123456789abcdef01234567",
+            app_version="1.35.0",
+            app_build="13500001",
+            build_type="release-profileable",
+            scenario="tasks_tab_open_and_filter",
+            device_id="dev-1",
+            device_model="Pixel 9",
+            os_version="android-15",
+            refresh_hz=120.0,
+            fixture_tag=LARGE_SERVER_FIXTURE_TAG,
+            perfetto_frame_timeline=perfetto_csv,
+            logcat_text=http_logcat,
+            taken_at="2026-12-04T04:00:05Z",
+        )
+        self.assertEqual(validate_run_row(and_run), [])
+        self.assertEqual(and_run["segments"]["slow_frames_gt_100ms_count"], 2)
+        self.assertEqual(and_run["segments"]["frozen_frames_gt_700ms_count"], 1)
+        self.assertAlmostEqual(and_run["segments"]["frozen_frames_gt_700ms_ratio"], 0.25, places=6)
+        self.assertEqual(and_run["segments"]["http_request_count"], 4)
+        self.assertEqual(and_run["segments"]["http_duplicate_request_count"], 2)
+
+        # gfxinfo HISTOGRAM summary fallback also computes >=100ms & >=700ms (AOSP lower-bound buckets,
+        # where 700ms= covers [700ms, 750ms) and 100ms= covers >=100ms).
+        gfx_hist = (
+            "Total frames rendered: 100\n"
+            "Janky frames: 10 (10.00%)\n"
+            "50th percentile: 8ms\n"
+            "95th percentile: 40ms\n"
+            "99th percentile: 150ms\n"
+            "HISTOGRAM: 5ms=80 16ms=10 25ms=6 100ms=1 150ms=1 700ms=1 750ms=1\n"
+        )
+        gfx_parsed = android_perfetto.parse_dumpsys_gfxinfo_framestats(gfx_hist, refresh_hz=60.0)
+        self.assertEqual(gfx_parsed["slow_frames_gt_100ms_count"], 4)
+        self.assertEqual(gfx_parsed["frozen_frames_gt_700ms_count"], 2)
+        self.assertAlmostEqual(gfx_parsed["frozen_frames_gt_700ms_ratio"], 0.02, places=6)
+
+        # Root URL normalization (with/without trailing slash) + new scenario duration extraction.
+        root_http_logcat = (
+            "12-04 04:00:01.000 D SlockSharedNetwork: slock_http_execute_start path=https://api.raft.build method=GET\n"
+            "12-04 04:00:01.100 D SlockSharedNetwork: slock_http_execute_start path=https://api.raft.build/?a=1 method=GET\n"
+            "12-04 04:00:01.200 D SlockPerf: phase=global_search_typeahead durationMs=185\n"
+        )
+        search_parsed = android_perfetto.parse_android_logcat(root_http_logcat)
+        self.assertEqual(search_parsed["segments"]["http_request_count"], 2)
+        self.assertEqual(search_parsed["segments"]["http_duplicate_request_count"], 1)
+        self.assertAlmostEqual(search_parsed["duration_ms"], 185.0, places=2)
+
+        # members_directory_and_detail_push falls back to nav_transition_duration_p50_ms on both platforms.
+        nav_push_log = (
+            "12-04 04:00:01.000 D SlockNavTransitionFrames: nav_transition_frames kind=PUSH outcome=complete "
+            "from=members to=member_detail firstFrameMs=12 durationMs=290 frames=18 jankFrames=1 longestFrameMs=24 p95FrameMs=18\n"
+        )
+        and_mem_run, _ = android_perfetto.parse_android_capture(
+            run_id="and-mem-1",
+            commit_sha="0123456789abcdef0123456789abcdef01234567",
+            app_version="1.35.0",
+            app_build="13500001",
+            build_type="release-profileable",
+            scenario="members_directory_and_detail_push",
+            device_id="dev-1",
+            device_model="Pixel 9",
+            os_version="android-15",
+            refresh_hz=120.0,
+            fixture_tag=LARGE_SERVER_FIXTURE_TAG,
+            perfetto_frame_timeline=perfetto_csv,
+            logcat_text=nav_push_log,
+            taken_at="2026-12-04T04:00:05Z",
+        )
+        self.assertAlmostEqual(and_mem_run["duration_ms"], 290.0, places=2)
+
+        # rc_gate rejects dup > total, dup without total, double-bad single run counts once, and bad slow_100.
+        bad_http_dup = self._make_rc_row(run_id="h-dup")
+        bad_http_dup["segments"]["http_request_count"] = 2  # type: ignore[index]
+        bad_http_dup["segments"]["http_duplicate_request_count"] = 5  # type: ignore[index]
+        self.assertEqual(evaluate_rc_gate([bad_http_dup])["status"], "FAIL")
+
+        bad_http_orphan = self._make_rc_row(run_id="h-orp")
+        bad_http_orphan["segments"]["http_duplicate_request_count"] = 1  # type: ignore[index]
+        self.assertEqual(evaluate_rc_gate([bad_http_orphan])["status"], "FAIL")
+
+        bad_http_both = self._make_rc_row(run_id="h-both")
+        bad_http_both["segments"]["http_request_count"] = -1  # type: ignore[index]
+        bad_http_both["segments"]["http_duplicate_request_count"] = -2  # type: ignore[index]
+        rep_both = evaluate_rc_gate([bad_http_both])
+        self.assertEqual(rep_both["status"], "FAIL")
+        self.assertTrue(any("1 run(s) had invalid HTTP fan-out" in r for r in rep_both["groups"][0]["reasons"]))
+
+        bad_sev100 = self._make_rc_row(run_id="s-100")
+        bad_sev100["segments"]["slow_frames_gt_100ms_count"] = -1  # type: ignore[index]
+        self.assertEqual(evaluate_rc_gate([bad_sev100])["status"], "FAIL")
+
+        # iOS xctrace per-frame XML + app log HTTP fan-out + signpost duration for new scenario.
+        ios_frames_xml = (
+            "<trace-query-result><node><row><frame-duration fmt='7.5 ms'>7500000</frame-duration></row>"
+            "<row><frame-duration fmt='120.0 ms'>120000000</frame-duration></row>"
+            "<row><frame-duration fmt='740.0 ms'>740000000</frame-duration></row></node></trace-query-result>"
+        )
+        ios_signpost_xml = (
+            "<trace-query-result><node><row>"
+            "<signpost-name>global_search_typeahead</signpost-name>"
+            "<duration fmt='175.0 ms'>175000000</duration>"
+            "</row></node></trace-query-result>"
+        )
+        ios_run, _ = ios_xctrace.parse_xctrace_exports(
+            run_id="ios-vitals-1",
+            commit_sha="0123456789abcdef0123456789abcdef01234567",
+            app_version="1.35.0",
+            app_build="13500001",
+            build_type="release-dsym",
+            scenario="global_search_typeahead",
+            device_id="iphone-16",
+            device_model="iPhone 16 Pro",
+            os_version="ios-18.1",
+            refresh_hz=120.0,
+            fixture_tag=LARGE_SERVER_FIXTURE_TAG,
+            window_ms=4000.0,
+            hitches_xml=ios_frames_xml,
+            signpost_xml=ios_signpost_xml,
+            app_log_text=http_logcat,
+            taken_at="2026-12-04T04:00:05Z",
+        )
+        self.assertEqual(validate_run_row(ios_run), [])
+        self.assertAlmostEqual(ios_run["duration_ms"], 175.0, places=2)
+        self.assertEqual(ios_run["segments"]["slow_frames_gt_100ms_count"], 2)
+        self.assertEqual(ios_run["segments"]["frozen_frames_gt_700ms_count"], 1)
+        self.assertAlmostEqual(ios_run["segments"]["frozen_frames_gt_700ms_ratio"], 1 / 3, places=5)
+        self.assertEqual(ios_run["segments"]["http_request_count"], 4)
+        self.assertEqual(ios_run["segments"]["http_duplicate_request_count"], 2)
 
 
 if __name__ == "__main__":

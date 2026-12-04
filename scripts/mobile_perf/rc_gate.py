@@ -28,6 +28,7 @@ from .ab_verdict import classify_thermal_status
 from .scenarios import LARGE_SERVER_FIXTURE_TAG
 
 RC_GATE_DEFAULT_SCENARIOS: tuple[str, ...] = ("thread_open", "channel_switch")
+MIN_HARDWARE_REFRESH_HZ: float = 55.0
 HIGH_REFRESH_MIN_HZ: float = 90.0
 
 HIGH_HZ_LONGEST_FRAME_WARN_MS: float = 33.0
@@ -38,6 +39,8 @@ STD_HZ_LONGEST_FRAME_FAIL_MS: float = 66.0
 PUSH_JANK_RATIO_WARN: float = 0.15
 PUSH_JANK_RATIO_FAIL: float = 0.25
 SLOW_FRAME_RATIO_REGRESSION_WARN_DELTA: float = 0.05
+APPLE_HIG_HITCH_WARN_MS_PER_S: float = 5.0
+APPLE_HIG_HITCH_FAIL_MS_PER_S: float = 10.0
 _FLOAT_EPSILON: float = 1e-9
 
 
@@ -52,6 +55,7 @@ class RcGateThresholds:
     jank_ratio_fail: float
     slow_frame_segment_key: str
     slow_frame_regression_warn_delta: float = SLOW_FRAME_RATIO_REGRESSION_WARN_DELTA
+    qualifies_for_rc_signoff: bool = True
 
 
 HIGH_HZ_THRESHOLDS = RcGateThresholds(
@@ -61,6 +65,7 @@ HIGH_HZ_THRESHOLDS = RcGateThresholds(
     jank_ratio_warn=PUSH_JANK_RATIO_WARN,
     jank_ratio_fail=PUSH_JANK_RATIO_FAIL,
     slow_frame_segment_key="slow_frames_gt_8_3ms_ratio",
+    qualifies_for_rc_signoff=True,
 )
 
 STD_HZ_THRESHOLDS = RcGateThresholds(
@@ -70,6 +75,17 @@ STD_HZ_THRESHOLDS = RcGateThresholds(
     jank_ratio_warn=PUSH_JANK_RATIO_WARN,
     jank_ratio_fail=PUSH_JANK_RATIO_FAIL,
     slow_frame_segment_key="slow_frames_gt_16_7ms_ratio",
+    qualifies_for_rc_signoff=True,
+)
+
+NON_HARDWARE_THRESHOLDS = RcGateThresholds(
+    tier="non_hardware",
+    longest_frame_warn_ms=STD_HZ_LONGEST_FRAME_WARN_MS,
+    longest_frame_fail_ms=STD_HZ_LONGEST_FRAME_FAIL_MS,
+    jank_ratio_warn=PUSH_JANK_RATIO_WARN,
+    jank_ratio_fail=PUSH_JANK_RATIO_FAIL,
+    slow_frame_segment_key="slow_frames_gt_16_7ms_ratio",
+    qualifies_for_rc_signoff=False,
 )
 
 
@@ -129,16 +145,43 @@ def _extract_unit_ratio(row: Mapping[str, Any], key: str) -> tuple[str, float | 
     return "ok", val
 
 
+def _extract_non_negative_int(row: Mapping[str, Any], key: str) -> tuple[str, int | None]:
+    """Return ``("ok", int)`` >= 0, ``("missing", None)``, or ``("invalid", None)``."""
+    present, raw = _raw_segment_value(row, key)
+    if not present:
+        return "missing", None
+    if isinstance(raw, bool) or not isinstance(raw, int) or raw < 0:
+        return "invalid", None
+    return "ok", raw
+
+
+def _extract_non_negative_top_level(row: Mapping[str, Any], key: str) -> tuple[str, float | None]:
+    """Return ``("ok", float)`` >= 0, ``("missing", None)``, or ``("invalid", None)``."""
+    if key not in row or row.get(key) is None:
+        return "missing", None
+    val = _finite_float(row.get(key))
+    if val is None or val < 0.0:
+        return "invalid", None
+    return "ok", val
+
+
 def thresholds_for_refresh_hz(refresh_hz: float) -> RcGateThresholds:
-    """Return the RC gate thresholds for a capture's display refresh rate."""
+    """Return the RC gate thresholds for a capture's display refresh rate.
+
+    Displays below ``MIN_HARDWARE_REFRESH_HZ`` (55Hz, e.g. 15Hz/30Hz cloud
+    software renderers) map to ``NON_HARDWARE_THRESHOLDS`` so they are never
+    misleadingly judged against 60Hz hardware ceilings.
+    """
     hz = _finite_float(refresh_hz)
     if hz is None or hz <= 0.0:
         raise ValueError(f"refresh_hz must be a finite positive number, got {refresh_hz!r}")
+    if hz < MIN_HARDWARE_REFRESH_HZ:
+        return NON_HARDWARE_THRESHOLDS
     return HIGH_HZ_THRESHOLDS if hz >= HIGH_REFRESH_MIN_HZ else STD_HZ_THRESHOLDS
 
 
 def _severity_rank(status: str) -> int:
-    return {"PASS": 0, "WARN": 1, "FAIL": 2}.get(status, 2)
+    return {"SKIP": 0, "PASS": 0, "WARN": 1, "INCONCLUSIVE": 2, "FAIL": 3}.get(status, 3)
 
 
 def _worst_status(*statuses: str) -> str:
@@ -209,8 +252,9 @@ def evaluate_rc_gate(
     """Evaluate RC pre-release performance gate across ``mobile_runs`` rows.
 
     Returns a JSON-serializable report with top-level ``status`` (``PASS`` /
-    ``WARN`` / ``FAIL``), per-group evaluations keyed by ``(project, scenario,
-    refresh_tier)``, thermal/hygiene metadata, and actionable ``reasons``.
+    ``WARN`` / ``INCONCLUSIVE`` / ``FAIL``), per-group evaluations keyed by
+    ``(project, scenario, refresh_tier)``, thermal/hygiene metadata, and
+    actionable ``reasons``.
     """
     if isinstance(min_runs, bool) or not isinstance(min_runs, int) or min_runs < 1:
         raise ValueError(f"min_runs must be an integer >= 1, got {min_runs!r}")
@@ -284,7 +328,13 @@ def evaluate_rc_gate(
         project, scenario, tier = key
         present_scenarios_by_project.setdefault(project, set()).add(scenario)
         g_rows = grouped_rows[key]
-        thresh = HIGH_HZ_THRESHOLDS if tier == "high_hz" else STD_HZ_THRESHOLDS
+        thresh = (
+            HIGH_HZ_THRESHOLDS
+            if tier == "high_hz"
+            else STD_HZ_THRESHOLDS
+            if tier == "60hz"
+            else NON_HARDWARE_THRESHOLDS
+        )
         refresh_rates = sorted({round(float(r["refresh_hz"]), 2) for r in g_rows})
         fixtures = sorted({_clean_str(r.get("fixture_tag"), fallback="unknown") for r in g_rows})
         versions = sorted(
@@ -300,6 +350,15 @@ def evaluate_rc_gate(
         jank_invalid = 0
         slow_vals: list[float] = []
         slow_invalid = 0
+        frozen_vals: list[int] = []
+        frozen_invalid = 0
+        severe_100_vals: list[int] = []
+        severe_100_invalid = 0
+        hitch_vals: list[float] = []
+        hitch_invalid = 0
+        http_req_vals: list[int] = []
+        http_dup_vals: list[int] = []
+        http_invalid = 0
 
         for r in g_rows:
             l_state, l_val = _extract_positive_ms(r, "nav_transition_push_longest_frame_max_ms")
@@ -320,6 +379,40 @@ def evaluate_rc_gate(
             elif s_state == "invalid":
                 slow_invalid += 1
 
+            f_state, f_val = _extract_non_negative_int(r, "frozen_frames_gt_700ms_count")
+            if f_state == "ok" and f_val is not None:
+                frozen_vals.append(f_val)
+            elif f_state == "invalid":
+                frozen_invalid += 1
+
+            sev_state, sev_val = _extract_non_negative_int(r, "slow_frames_gt_100ms_count")
+            if sev_state == "ok" and sev_val is not None:
+                severe_100_vals.append(sev_val)
+            elif sev_state == "invalid":
+                severe_100_invalid += 1
+
+            h_state, h_val = _extract_non_negative_top_level(r, "hitch_ms_per_s")
+            if h_state == "ok" and h_val is not None:
+                hitch_vals.append(h_val)
+            elif h_state == "invalid":
+                hitch_invalid += 1
+
+            hr_state, hr_val = _extract_non_negative_int(r, "http_request_count")
+            hd_state, hd_val = _extract_non_negative_int(r, "http_duplicate_request_count")
+            row_http_invalid = (
+                hr_state == "invalid"
+                or hd_state == "invalid"
+                or (hr_state == "ok" and hd_state == "ok" and hr_val is not None and hd_val is not None and hd_val > hr_val)
+                or (hr_state == "missing" and hd_state == "ok" and hd_val is not None and hd_val > 0)
+            )
+            if row_http_invalid:
+                http_invalid += 1
+            else:
+                if hr_state == "ok" and hr_val is not None:
+                    http_req_vals.append(hr_val)
+                if hd_state == "ok" and hd_val is not None:
+                    http_dup_vals.append(hd_val)
+
         longest_max = max(longest_vals) if longest_vals else None
         longest_median = _median(longest_vals)
         jank_max = max(jank_vals) if jank_vals else None
@@ -327,9 +420,28 @@ def evaluate_rc_gate(
         slow_median = _median(slow_vals)
         base_slow = baseline_slow_medians.get(key)
         slow_delta = (slow_median - base_slow) if (slow_median is not None and base_slow is not None) else None
+        frozen_max = max(frozen_vals) if frozen_vals else None
+        frozen_total = sum(frozen_vals) if frozen_vals else None
+        severe_100_max = max(severe_100_vals) if severe_100_vals else None
+        hitch_max = max(hitch_vals) if hitch_vals else None
+        hitch_median = _median(hitch_vals)
+        http_req_max = max(http_req_vals) if http_req_vals else None
+        http_req_median = _median([float(v) for v in http_req_vals]) if http_req_vals else None
+        http_dup_max = max(http_dup_vals) if http_dup_vals else None
 
         group_reasons: list[str] = []
         checks: dict[str, str] = {}
+        is_hardware_display = thresh.qualifies_for_rc_signoff
+
+        if not is_hardware_display:
+            hz_str = "/".join(
+                f"{int(round(h))}Hz" if float(h).is_integer() else f"{h:g}Hz" for h in refresh_rates
+            )
+            checks["display_refresh_hz"] = "INCONCLUSIVE"
+            group_reasons.append(
+                f"non-hardware display refresh rate ({hz_str} < {MIN_HARDWARE_REFRESH_HZ:.0f}Hz); "
+                "absolute 60/120Hz RC thresholds are inconclusive — re-run on a >=60Hz device or simulator"
+            )
 
         if len(g_rows) < min_runs:
             checks["sample_count"] = "FAIL"
@@ -351,6 +463,8 @@ def evaluate_rc_gate(
                 f"insufficient runs with segments.nav_transition_push_longest_frame_max_ms: "
                 f"{len(longest_vals)} < min_runs={min_runs}"
             )
+        elif not is_hardware_display:
+            checks["nav_transition_push_longest_frame_max_ms"] = "SKIP"
         elif longest_max > thresh.longest_frame_fail_ms + _FLOAT_EPSILON:
             checks["nav_transition_push_longest_frame_max_ms"] = "FAIL"
             group_reasons.append(
@@ -378,6 +492,8 @@ def evaluate_rc_gate(
                 f"insufficient runs with segments.nav_transition_push_jank_ratio: "
                 f"{len(jank_vals)} < min_runs={min_runs}"
             )
+        elif not is_hardware_display:
+            checks["nav_transition_push_jank_ratio"] = "SKIP"
         elif jank_max > thresh.jank_ratio_fail + _FLOAT_EPSILON:
             checks["nav_transition_push_jank_ratio"] = "FAIL"
             group_reasons.append(
@@ -396,6 +512,8 @@ def evaluate_rc_gate(
             group_reasons.append(
                 f"{slow_invalid} run(s) had out-of-range segments.{thresh.slow_frame_segment_key} (expected [0, 1])"
             )
+        elif not is_hardware_display:
+            checks[thresh.slow_frame_segment_key] = "SKIP"
         elif slow_delta is not None and slow_delta > delta_limit + _FLOAT_EPSILON:
             checks[thresh.slow_frame_segment_key] = "WARN"
             group_reasons.append(
@@ -411,6 +529,56 @@ def evaluate_rc_gate(
         else:
             checks[thresh.slow_frame_segment_key] = "WARN"
             group_reasons.append(f"missing trend metric segments.{thresh.slow_frame_segment_key}")
+
+        if frozen_invalid > 0:
+            checks["frozen_frames_gt_700ms_count"] = "FAIL"
+            group_reasons.append(
+                f"{frozen_invalid} run(s) had invalid segments.frozen_frames_gt_700ms_count (expected integer >= 0)"
+            )
+        elif frozen_total is not None:
+            if not is_hardware_display:
+                checks["frozen_frames_gt_700ms_count"] = "SKIP"
+            elif frozen_total > 0:
+                checks["frozen_frames_gt_700ms_count"] = "FAIL"
+                group_reasons.append(
+                    f"Android Vitals frozen frames (>700ms): {frozen_total} frame(s) across {len(frozen_vals)} run(s) "
+                    f"(max {frozen_max}/run; gate requires 0)"
+                )
+            else:
+                checks["frozen_frames_gt_700ms_count"] = "PASS"
+
+        if hitch_invalid > 0:
+            checks["hitch_ms_per_s"] = "FAIL"
+            group_reasons.append(
+                f"{hitch_invalid} run(s) had invalid hitch_ms_per_s (expected finite number >= 0)"
+            )
+        elif hitch_max is not None:
+            if not is_hardware_display:
+                checks["hitch_ms_per_s"] = "SKIP"
+            elif hitch_max > APPLE_HIG_HITCH_FAIL_MS_PER_S + _FLOAT_EPSILON:
+                checks["hitch_ms_per_s"] = "FAIL"
+                group_reasons.append(
+                    f"Apple HIG hitch rate {hitch_max:.2f} ms/s > fail threshold {APPLE_HIG_HITCH_FAIL_MS_PER_S:.1f} ms/s"
+                )
+            elif hitch_max > APPLE_HIG_HITCH_WARN_MS_PER_S + _FLOAT_EPSILON:
+                checks["hitch_ms_per_s"] = "WARN"
+                group_reasons.append(
+                    f"Apple HIG hitch rate {hitch_max:.2f} ms/s > warn threshold {APPLE_HIG_HITCH_WARN_MS_PER_S:.1f} ms/s"
+                )
+            else:
+                checks["hitch_ms_per_s"] = "PASS"
+
+        if severe_100_invalid > 0:
+            checks["slow_frames_gt_100ms_count"] = "FAIL"
+            group_reasons.append(
+                f"{severe_100_invalid} run(s) had invalid segments.slow_frames_gt_100ms_count (expected integer >= 0)"
+            )
+
+        if http_invalid > 0:
+            checks["http_fanout"] = "FAIL"
+            group_reasons.append(
+                f"{http_invalid} run(s) had invalid HTTP fan-out segment count (expected integer >= 0 with dup <= total)"
+            )
 
         non_large_fixtures = [f for f in fixtures if f != LARGE_SERVER_FIXTURE_TAG]
         if non_large_fixtures:
@@ -433,6 +601,7 @@ def evaluate_rc_gate(
                 "project": project,
                 "scenario": scenario,
                 "refresh_tier": tier,
+                "qualifies_for_rc_signoff": is_hardware_display,
                 "refresh_hz_values": refresh_rates,
                 "fixture_tags": fixtures,
                 "app_versions": versions,
@@ -444,12 +613,15 @@ def evaluate_rc_gate(
                 "status": group_status,
                 "checks": checks,
                 "thresholds": {
+                    "min_hardware_refresh_hz": MIN_HARDWARE_REFRESH_HZ,
                     "longest_frame_warn_ms": thresh.longest_frame_warn_ms,
                     "longest_frame_fail_ms": thresh.longest_frame_fail_ms,
                     "jank_ratio_warn": thresh.jank_ratio_warn,
                     "jank_ratio_fail": thresh.jank_ratio_fail,
                     "slow_frame_segment_key": thresh.slow_frame_segment_key,
                     "slow_frame_regression_warn_delta": delta_limit,
+                    "hitch_warn_ms_per_s": APPLE_HIG_HITCH_WARN_MS_PER_S,
+                    "hitch_fail_ms_per_s": APPLE_HIG_HITCH_FAIL_MS_PER_S,
                 },
                 "metrics": {
                     "nav_transition_push_longest_frame_max_ms": round(longest_max, 3)
@@ -469,6 +641,14 @@ def evaluate_rc_gate(
                     f"delta_{thresh.slow_frame_segment_key}": round(slow_delta, 6)
                     if slow_delta is not None
                     else None,
+                    "slow_frames_gt_100ms_count_max": severe_100_max,
+                    "frozen_frames_gt_700ms_count_max": frozen_max,
+                    "frozen_frames_gt_700ms_count_total": frozen_total,
+                    "hitch_ms_per_s_max": round(hitch_max, 3) if hitch_max is not None else None,
+                    "hitch_ms_per_s_median": round(hitch_median, 3) if hitch_median is not None else None,
+                    "http_request_count_max": http_req_max,
+                    "http_request_count_median": round(http_req_median, 2) if http_req_median is not None else None,
+                    "http_duplicate_request_count_max": http_dup_max,
                 },
                 "reasons": group_reasons,
             }
@@ -556,13 +736,14 @@ def format_rc_gate_markdown(report: Mapping[str, Any]) -> str:
     lines = [
         f"### Mobile RC Performance Gate: **{status}**",
         "",
-        "| Platform | Scenario | Hz Tier | Fixture | Runs | Push Longest Frame (max) | Push Jank Ratio (max) | Fixed-Budget Slow Frames | Verdict |",
-        "| --- | --- | --- | --- | ---: | ---: | ---: | --- | --- |",
+        "| Platform | Scenario | Hz Tier | Fixture | Runs | Push Longest Frame (max) | Push Jank Ratio (max) | Fixed-Budget Slow Frames | Vitals / Hitch | Verdict |",
+        "| --- | --- | --- | --- | ---: | ---: | ---: | --- | --- | --- |",
     ]
     groups = report.get("groups") or []
     for g in groups:
         metrics = g["metrics"]
         thresh = g["thresholds"]
+        is_hw = g.get("qualifies_for_rc_signoff", True)
         slow_key = thresh["slow_frame_segment_key"]
         slow_label = ">8.3ms" if "8_3ms" in slow_key else ">16.7ms"
         slow_val = metrics.get(slow_key)
@@ -578,20 +759,44 @@ def format_rc_gate_markdown(report: Mapping[str, Any]) -> str:
         hz_cell = _md_escape_cell(f"{g['refresh_tier']} ({hz_vals}Hz)")
         fixture_joined = ", ".join(f for f in (g.get("fixture_tags") or []) if str(f).strip())
         fixture_cell = _md_code(fixture_joined)
-        longest_cell = (
-            f"{_fmt_ms(metrics['nav_transition_push_longest_frame_max_ms'])} "
-            f"(≤{thresh['longest_frame_fail_ms']:.0f}ms)"
-        )
-        jank_cell = (
-            f"{_fmt_pct(metrics['nav_transition_push_jank_ratio_max'])} "
-            f"(≤{thresh['jank_ratio_fail'] * 100.0:.0f}%)"
-        )
+        if is_hw:
+            longest_cell = (
+                f"{_fmt_ms(metrics['nav_transition_push_longest_frame_max_ms'])} "
+                f"(≤{thresh['longest_frame_fail_ms']:.0f}ms)"
+            )
+            jank_cell = (
+                f"{_fmt_pct(metrics['nav_transition_push_jank_ratio_max'])} "
+                f"(≤{thresh['jank_ratio_fail'] * 100.0:.0f}%)"
+            )
+        else:
+            longest_cell = f"{_fmt_ms(metrics['nav_transition_push_longest_frame_max_ms'])} (n/a <55Hz)"
+            jank_cell = f"{_fmt_pct(metrics['nav_transition_push_jank_ratio_max'])} (n/a <55Hz)"
+
+        vitals_parts: list[str] = []
+        frozen_total = metrics.get("frozen_frames_gt_700ms_count_total")
+        if frozen_total is not None:
+            frozen_suffix = "" if is_hw else " (n/a <55Hz)"
+            vitals_parts.append(f"{frozen_total} frozen (>700ms){frozen_suffix}")
+        hitch_max = metrics.get("hitch_ms_per_s_max")
+        if hitch_max is not None:
+            hitch_limit = thresh.get("hitch_fail_ms_per_s", APPLE_HIG_HITCH_FAIL_MS_PER_S)
+            suffix = f"(≤{hitch_limit:.0f})" if is_hw else "(n/a <55Hz)"
+            vitals_parts.append(f"{hitch_max:.1f} ms/s {suffix}")
+        http_max = metrics.get("http_request_count_max")
+        http_dup = metrics.get("http_duplicate_request_count_max")
+        if http_max is not None:
+            dup_suffix = f" ({http_dup} dup)" if http_dup else ""
+            vitals_parts.append(f"{http_max} HTTP{dup_suffix}")
+        elif http_dup is not None:
+            vitals_parts.append(f"{http_dup} dup HTTP")
+        vitals_cell = _md_escape_cell("; ".join(vitals_parts)) if vitals_parts else "—"
+
         lines.append(
             f"| {_md_escape_cell(str(g['project']))} | {_md_code(str(g['scenario']))} | {hz_cell} | {fixture_cell} | "
-            f"{g['run_count']} | {longest_cell} | {jank_cell} | {slow_cell} | **{_md_escape_cell(str(g['status']))}** |"
+            f"{g['run_count']} | {longest_cell} | {jank_cell} | {slow_cell} | {vitals_cell} | **{_md_escape_cell(str(g['status']))}** |"
         )
     if not groups:
-        lines.append("| — | — | — | — | 0 | — | — | — | **FAIL** |")
+        lines.append("| — | — | — | — | 0 | — | — | — | — | **FAIL** |")
 
     notes: list[str] = []
     for reason in report.get("reasons") or []:
