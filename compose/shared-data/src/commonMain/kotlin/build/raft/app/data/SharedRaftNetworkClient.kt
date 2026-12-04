@@ -80,13 +80,28 @@ import kotlin.time.TimeSource
     // Hands 6134cf15: every `GET auth/me` of one session shares one request. Production wiring passes
     // [RaftAuthMeSingleFlight.Process] so the app's clients, the auth restore and the prewarm share it.
     private val authMeFlight: RaftAuthMeSingleFlight = RaftAuthMeSingleFlight(),
+    // #proj-deploy:#50: process-level service notice fed by 503 primary_unavailable and successful responses.
+    private val serviceNoticeStore: ServiceNoticeStore? = null,
+    private val primaryRetrySleep: suspend (Long) -> Unit = { kotlinx.coroutines.delay(it) },
+    private val primaryRetryRandom: () -> Double = { kotlin.random.Random.nextDouble() },
 ) : RaftNetworkClient, AuthorityBoundRaftNetworkClient, ProgressiveAttachmentNetworkClient {
     override fun currentApiBaseUrl(): String = currentBaseUrl()
 
     private fun authMiddleware(authBaseUrl: String = currentBaseUrl()): RaftNetworkAuthMiddleware =
         RaftNetworkAuthMiddleware(
             sessionStore = sessionStore,
-            authApi = RaftAuthApiClient(SharedRaftAuthTransport(authBaseUrl, executor, warningLogger)),
+            authApi =
+                RaftAuthApiClient(
+                    SharedRaftAuthTransport(
+                        baseUrlProvider = { authBaseUrl },
+                        executor = executor,
+                        warningLogger = warningLogger,
+                        serviceNoticeStore = serviceNoticeStore,
+                        primaryRetrySleep = primaryRetrySleep,
+                        primaryRetryRandom = primaryRetryRandom,
+                        nowMillis = nowMillis,
+                    )
+                ),
             logger = warningLogger,
             warningLogger = warningLogger,
             criticalLogger = criticalWarningLogger,
@@ -94,6 +109,27 @@ import kotlin.time.TimeSource
             environmentIdProvider = { currentBaseUrl() },
             accessTokenClock = accessTokenClock,
             nowMillis = nowMillis,
+        )
+
+    /**
+     * Single lightweight recovery probe (`GET /servers`, account-scoped, no retry loop) used by
+     * [ServiceNoticeStore] while the global primary-unavailable banner is shown (`#proj-deploy:#50`).
+     */
+    @RaftCoreInternalApi suspend fun probePrimaryServers(): HomeNetworkResponse =
+        sendRequest(
+            priority = DataRequestPriority.Background,
+            path = PRIMARY_PROBE_PATH,
+            method = "GET",
+            query = emptyList(),
+            serverIdOverride = null,
+            capturedServerScope = null,
+            bodyText = null,
+            expectedAuthority = null,
+            extraHeaders = emptyMap(),
+            totalTimeoutMillis = null,
+            perAttemptTimeoutMillis = null,
+            includeServerId = false,
+            isPrimaryProbe = true,
         )
 
     override suspend fun request(
@@ -328,6 +364,82 @@ import kotlin.time.TimeSource
     }
 
     private suspend fun sendRequest(
+        priority: DataRequestPriority,
+        path: String,
+        method: String,
+        query: List<Pair<String, String>>,
+        serverIdOverride: ServerId?,
+        capturedServerScope: RaftCapturedServerScope?,
+        bodyText: String?,
+        expectedAuthority: RaftExpectedAuthBinding?,
+        extraHeaders: Map<String, String>,
+        totalTimeoutMillis: Long?,
+        perAttemptTimeoutMillis: Long? = null,
+        includeServerId: Boolean = true,
+        isPrimaryProbe: Boolean = false,
+    ): HomeNetworkResponse {
+        val repeatableRead = !isPrimaryProbe && isRepeatableHttpMethod(method) && bodyText == null
+        val normalizedPath = path.networkDiagnosticsPath()
+        var retryState = PrimaryReadRetryState()
+        while (true) {
+            val response =
+                sendRequestOnce(
+                    priority = priority,
+                    path = path,
+                    method = method,
+                    query = query,
+                    serverIdOverride = serverIdOverride,
+                    capturedServerScope = capturedServerScope,
+                    bodyText = bodyText,
+                    expectedAuthority = expectedAuthority,
+                    extraHeaders = extraHeaders,
+                    totalTimeoutMillis = totalTimeoutMillis,
+                    perAttemptTimeoutMillis = perAttemptTimeoutMillis,
+                    includeServerId = includeServerId,
+                )
+            val primaryInfo = response.primaryUnavailableInfo()
+            if (primaryInfo != null) {
+                if (!primaryInfo.isReplicaConflict) {
+                    serviceNoticeStore?.notePrimaryUnavailable(
+                        parseRetryAfterMillis(response.responseHeaders, nowMillis)
+                    )
+                }
+                if (repeatableRead) {
+                    val delayMillis =
+                        primaryReadRetryDelayMillis(
+                            statusCode = response.code,
+                            errorBodyText = response.errorBodyText,
+                            responseHeaders = response.responseHeaders,
+                            state = retryState,
+                            bodyText = response.bodyText,
+                            random = primaryRetryRandom,
+                            nowEpochMillis = nowMillis,
+                        )
+                    if (delayMillis != null) {
+                        retryState =
+                            PrimaryReadRetryState(
+                                retries = retryState.retries + 1,
+                                waitedMillis = retryState.waitedMillis + delayMillis,
+                            )
+                        warningLogger(
+                            "primary_unavailable_read_retry path=$normalizedPath method=${method.uppercase()} " +
+                                "replicaConflict=${primaryInfo.isReplicaConflict} retry=${retryState.retries} " +
+                                "delayMs=$delayMillis"
+                        )
+                        primaryRetrySleep(delayMillis)
+                        continue
+                    }
+                }
+                return response
+            }
+            if (response.isSuccessful) {
+                serviceNoticeStore?.noteServiceAnswered()
+            }
+            return response
+        }
+    }
+
+    private suspend fun sendRequestOnce(
         priority: DataRequestPriority,
         path: String,
         method: String,
@@ -1557,15 +1669,21 @@ class SharedRaftAuthTransport @RaftCoreInternalApi constructor(
     // [RaftAuthMeSingleFlight.Process], so the restore's `auth/me` shares one request with every
     // other reader in the process. Test doubles built on an explicit executor keep their own.
     private val authMeFlight: RaftAuthMeSingleFlight = RaftAuthMeSingleFlight(),
+    private val serviceNoticeStore: ServiceNoticeStore? = null,
+    private val primaryRetrySleep: suspend (Long) -> Unit = { kotlinx.coroutines.delay(it) },
+    private val primaryRetryRandom: () -> Double = { kotlin.random.Random.nextDouble() },
+    private val nowMillis: () -> Long = { ProcessRaftDatetimeFoundationOwner.nowEpochMillis() },
 ) : RaftAuthTransport {
     @RaftCoreInternalApi constructor(
         baseUrlProvider: () -> String,
-        warningLogger: (String) -> Unit = {}
+        warningLogger: (String) -> Unit = {},
+        serviceNoticeStore: ServiceNoticeStore? = null,
     ) : this(
         baseUrlProvider = baseUrlProvider,
         executor = createPlatformRaftHttpExecutor(warningLogger),
         warningLogger = warningLogger,
         authMeFlight = RaftAuthMeSingleFlight.Process,
+        serviceNoticeStore = serviceNoticeStore,
     )
 
     @RaftCoreInternalApi constructor(
@@ -1722,8 +1840,68 @@ class SharedRaftAuthTransport @RaftCoreInternalApi constructor(
         bodyText: String? = null,
         extraHeaders: Map<String, String> = emptyMap(),
     ): AuthNetworkResponse {
-        val startedAt = TimeSource.Monotonic.markNow()
         val normalizedMethod = method.uppercase()
+        val repeatableRead = isRepeatableHttpMethod(normalizedMethod) && bodyText == null
+        var retryState = PrimaryReadRetryState()
+        while (true) {
+            val response =
+                requestOnce(
+                    path = path,
+                    normalizedMethod = normalizedMethod,
+                    authorization = authorization,
+                    bodyText = bodyText,
+                    extraHeaders = extraHeaders,
+                )
+            val primaryInfo = response.primaryUnavailableInfo()
+            if (primaryInfo != null) {
+                if (!primaryInfo.isReplicaConflict) {
+                    serviceNoticeStore?.notePrimaryUnavailable(
+                        parseRetryAfterMillis(response.responseHeaders, nowMillis)
+                    )
+                }
+                if (repeatableRead) {
+                    val delayMillis =
+                        primaryReadRetryDelayMillis(
+                            statusCode = response.code,
+                            errorBodyText = response.errorBodyText,
+                            responseHeaders = response.responseHeaders,
+                            state = retryState,
+                            bodyText = response.bodyText,
+                            random = primaryRetryRandom,
+                            nowEpochMillis = nowMillis,
+                        )
+                    if (delayMillis != null) {
+                        retryState =
+                            PrimaryReadRetryState(
+                                retries = retryState.retries + 1,
+                                waitedMillis = retryState.waitedMillis + delayMillis,
+                            )
+                        warningLogger(
+                            "primary_unavailable_auth_read_retry path=$path method=$normalizedMethod " +
+                                "replicaConflict=${primaryInfo.isReplicaConflict} retry=${retryState.retries} " +
+                                "delayMs=$delayMillis"
+                        )
+                        primaryRetrySleep(delayMillis)
+                        continue
+                    }
+                }
+                return response
+            }
+            if (response.isSuccessful) {
+                serviceNoticeStore?.noteServiceAnswered()
+            }
+            return response
+        }
+    }
+
+    private suspend fun requestOnce(
+        path: String,
+        normalizedMethod: String,
+        authorization: String? = null,
+        bodyText: String? = null,
+        extraHeaders: Map<String, String> = emptyMap(),
+    ): AuthNetworkResponse {
+        val startedAt = TimeSource.Monotonic.markNow()
         val requestBytes = (bodyText?.encodeToByteArray()?.size ?: 0).toLong()
         warningLogger(
             "slock_auth_transport_start path=$path method=$normalizedMethod " +

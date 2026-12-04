@@ -8088,4 +8088,9 @@
     <string name="preserved_outbox_relogin_message">Tienes %1$s mensaje(s) sin enviar guardados antes de cerrar sesión. ¿Quieres enviarlos ahora o descartarlos?</string>
     <string name="preserved_outbox_relogin_send">Enviar</string>
     <string name="preserved_outbox_relogin_discard">Descartar</string>
+    <string name="service_notice_primary_unavailable">Raft no está disponible temporalmente y se está recuperando. Lo que has escrito se conserva.</string>
+    <string name="service_notice_write_unconfirmed">No se pudo confirmar que se guardó. Compruébalo y vuelve a intentarlo en un momento.</string>
+    <string name="service_notice_revoke_unconfirmed">No se pudo confirmar la revocación. Compruébalo y vuelve a intentarlo cuando el servicio se restablezca.</string>
+    <string name="service_notice_sign_out_unconfirmed">No se pudo confirmar que se cerró la sesión. Compruébalo y vuelve a intentarlo cuando el servicio se restablezca.</string>
+    <string name="service_notice_signed_out_server_unconfirmed">Se cerró la sesión en este dispositivo. El servidor aún no lo ha confirmado; se reintentará automáticamente cuando el servicio se restablezca.</string>
 </resources>

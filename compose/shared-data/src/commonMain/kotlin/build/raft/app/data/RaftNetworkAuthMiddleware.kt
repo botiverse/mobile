@@ -402,7 +402,8 @@ private fun authorityChangedResponse(): HomeNetworkResponse =
     HomeNetworkResponse(code = 409, bodyText = null, errorBodyText = AUTHORITY_CHANGED_ERROR)
 
 private fun HomeNetworkResponse.requiresTokenRefresh(): Boolean =
-    code == 401 || errorBodyText.isExpiredTokenText()
+    !isPrimaryUnavailableResponse(code, errorBodyText, bodyText) &&
+        (code == 401 || errorBodyText.isExpiredTokenText())
 
 private fun String?.isExpiredTokenText(): Boolean {
     val normalized = this?.lowercase().orEmpty()
@@ -426,5 +427,10 @@ private fun AuthApiResult.Failure.toNetworkResponse(): HomeNetworkResponse =
         code = code,
         bodyText = null,
         errorBodyText = errorBodyText,
-        responseHeaders = traceId?.let { mapOf("X-Trace-Id" to listOf(it)) } ?: emptyMap(),
+        responseHeaders =
+            if (responseHeaders.isNotEmpty()) {
+                responseHeaders
+            } else {
+                traceId?.let { mapOf("X-Trace-Id" to listOf(it)) } ?: emptyMap()
+            },
     )

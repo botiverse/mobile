@@ -8089,4 +8089,9 @@
     <string name="preserved_outbox_relogin_message">退出登录前还有 %1$s 条未发送的消息保存在本机。要现在发送还是丢弃？</string>
     <string name="preserved_outbox_relogin_send">发送</string>
     <string name="preserved_outbox_relogin_discard">丢弃</string>
+    <string name="service_notice_primary_unavailable">Raft 暂时不可用，正在恢复。你的输入会保留。</string>
+    <string name="service_notice_write_unconfirmed">暂时没能确认是否保存，请稍后核对再试。</string>
+    <string name="service_notice_revoke_unconfirmed">没能确认已撤销，恢复后请核对并重试。</string>
+    <string name="service_notice_sign_out_unconfirmed">未能确认已退出，恢复后请核对并重试。</string>
+    <string name="service_notice_signed_out_server_unconfirmed">已在这台设备上退出。服务端尚未确认，恢复后会自动重试。</string>
 </resources>

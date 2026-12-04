@@ -453,7 +453,14 @@ private fun SettingsSignOutDeviceDialog(
             }
             if (dialog.failed) {
                 RaftBanner(
-                    description = stringResource(Res.string.settings_signed_in_devices_failed),
+                    description =
+                        stringResource(
+                            if (dialog.signOutUnconfirmed) {
+                                Res.string.service_notice_sign_out_unconfirmed
+                            } else {
+                                Res.string.settings_signed_in_devices_failed
+                            }
+                        ),
                     status = RaftBannerStatus.Warning,
                     size = RaftBannerSize.Sm
                 )

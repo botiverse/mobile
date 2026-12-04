@@ -8088,4 +8088,9 @@
     <string name="preserved_outbox_relogin_message">У вас есть неотправленные сообщения (%1$s), сохранённые до выхода. Отправить их сейчас или удалить?</string>
     <string name="preserved_outbox_relogin_send">Отправить</string>
     <string name="preserved_outbox_relogin_discard">Удалить</string>
+    <string name="service_notice_primary_unavailable">Raft временно недоступен и восстанавливается. Введённый текст сохранится.</string>
+    <string name="service_notice_write_unconfirmed">Не удалось подтвердить сохранение. Проверьте и повторите чуть позже.</string>
+    <string name="service_notice_revoke_unconfirmed">Не удалось подтвердить отзыв. Проверьте и повторите, когда сервис восстановится.</string>
+    <string name="service_notice_sign_out_unconfirmed">Не удалось подтвердить выход. Проверьте и повторите, когда сервис восстановится.</string>
+    <string name="service_notice_signed_out_server_unconfirmed">Вы вышли на этом устройстве. Сервер ещё не подтвердил выход; повторим автоматически, когда сервис восстановится.</string>
 </resources>
