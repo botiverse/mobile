@@ -613,8 +613,18 @@ class VersionedBadgeEngine(
                 )
             }
 
+            val hasIncomingReadSeq = term.readSeq > 0L
+            val nextSnapshotReadSeq =
+                if (hasIncomingReadSeq) {
+                    term.readSeq
+                } else {
+                    existing?.lastSnapshotReadSeq ?: 0L
+                }
             val regressed =
-                existing != null && existing.lastSnapshotReadSeq > 0L && term.readSeq < existing.lastSnapshotReadSeq
+                hasIncomingReadSeq &&
+                    existing != null &&
+                    existing.lastSnapshotReadSeq > 0L &&
+                    term.readSeq < existing.lastSnapshotReadSeq
             if (regressed) {
                 readSeqRegressedCount += 1
             }
@@ -629,7 +639,7 @@ class VersionedBadgeEngine(
                 ServerBadgeState(
                     effectiveCount = nextCount,
                     serverComputedAt = term.computedAt,
-                    lastSnapshotReadSeq = term.readSeq,
+                    lastSnapshotReadSeq = nextSnapshotReadSeq,
                     localReadSeq = existing?.localReadSeq ?: 0L,
                     hold = nextHold,
                 )
