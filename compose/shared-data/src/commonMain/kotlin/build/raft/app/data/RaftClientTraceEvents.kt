@@ -1238,6 +1238,7 @@ object RaftClientTraceEvents {
         RaftBadgeTelemetry.onSignedOut()
         RaftBackgroundKillTelemetry.onSignedOut()
         RaftVersionedBadgeStore.onSignedOut()
+        RaftComputerVersionNoticeTrace.resetShown()
     }
 
     /** [sessionAccount]: the user id of the session [networkClient] authenticates with (null signed out). */
@@ -1344,6 +1345,18 @@ object RaftClientTraceEvents {
             serverId = serverId,
             name = VoiceDictationSessionEventName,
             attrs = voiceDictationSessionTraceAttrs(summary = summary),
+        )
+    }
+
+    /** #proj-raft-computer:#148 (web slock #18135): `slock.computer.version_notice`. */
+    @RaftCoreInternalApi fun emitComputerVersionNotice(
+        serverId: String,
+        attrs: JsonObject,
+    ) {
+        sender.emit(
+            serverId = serverId,
+            name = RaftComputerVersionNoticeTraceName,
+            attrs = attrs,
         )
     }
 }

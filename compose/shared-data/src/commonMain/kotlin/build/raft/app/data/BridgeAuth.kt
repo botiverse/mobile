@@ -81,6 +81,14 @@ class SettingsHandsFeedbackSubmission(
         host.toast(copiedMessage)
     }
 
+    fun tryBridgeCopyToClipboard(content: String): Boolean {
+        val trimmed = content.trim()
+        if (trimmed.isEmpty()) return false
+        val copied = runCatching { host.copyToPasteboard(trimmed) }.isSuccess
+        if (copied) runCatching { host.toast(copiedMessage) }
+        return copied
+    }
+
     fun bridgeToast(content: String) {
         host.toast(content)
     }
