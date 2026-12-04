@@ -1994,13 +1994,13 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
     ): SharedServerMemberStatusSnapshot {
         val cleanServerId = serverId?.value.normalizedServerMembersId()?.let(::ServerId)
         val presenceOwnerSnapshot =
-            cleanServerId?.let(::presenceOwner)?.let(presenceRegistry::currentOwnerSnapshot)
+            cleanServerId?.let { presenceOwner(it) }?.let(presenceRegistry::currentOwnerSnapshot)
                 ?: ProcessPresenceOwnerSnapshot(emptyMap(), transport = null)
         return SharedServerMemberStatusSnapshot(
             state = _state.value,
             channelMembersOwner = cleanServerId?.let(::currentChannelMembersOwner),
             presenceOwnerSnapshot = presenceOwnerSnapshot,
-            viewerServerRole = cleanServerId?.let(::viewerServerRole),
+            viewerServerRole = cleanServerId?.let { viewerServerRole(it) },
         )
     }
 
