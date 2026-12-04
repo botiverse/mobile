@@ -8088,4 +8088,9 @@
     <string name="preserved_outbox_relogin_message">登出前還有 %1$s 則未傳送的訊息儲存在本機。要現在傳送還是捨棄？</string>
     <string name="preserved_outbox_relogin_send">傳送</string>
     <string name="preserved_outbox_relogin_discard">捨棄</string>
+    <string name="service_notice_primary_unavailable">Raft 暫時無法使用，正在恢復。你的輸入會保留。</string>
+    <string name="service_notice_write_unconfirmed">暫時無法確認是否已儲存，請稍後核對再試。</string>
+    <string name="service_notice_revoke_unconfirmed">無法確認是否已撤銷，恢復後請核對並重試。</string>
+    <string name="service_notice_sign_out_unconfirmed">未能確認已登出，恢復後請核對並重試。</string>
+    <string name="service_notice_signed_out_server_unconfirmed">已在這台裝置上登出。伺服器尚未確認，恢復後會自動重試。</string>
 </resources>

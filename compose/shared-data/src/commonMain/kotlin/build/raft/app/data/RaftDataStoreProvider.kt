@@ -13,6 +13,7 @@ import kotlin.concurrent.Volatile
 @RaftCoreInternalApi interface RaftDataStoreProvider {
     val authStore: KeyValueAuthSessionStore
     val networkClient: RaftNetworkClient
+    val serviceNoticeStore: ServiceNoticeStore
     val serverFeatureFlags: SharedServerFeatureFlags
     val avatarCacheRuntime: RaftAvatarCacheRuntime
     val apiEnvironmentStore: SharedApiEnvironmentStore

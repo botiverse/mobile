@@ -32,6 +32,8 @@ private val ThreadFailureReasonCoreJson = Json {
     throwable.message?.takeIf { it.isNotBlank() }
 
 @RaftCoreInternalApi fun threadSendShouldSilentlyRetry(errorCode: String?, httpCode: Int? = null): Boolean {
+    // 503 primary_unavailable: never blind-retry writes during a primary database outage (#proj-deploy:#50).
+    if (errorCode?.trim().equals(build.raft.app.data.PRIMARY_UNAVAILABLE_CODE, ignoreCase = true)) return false
     if (httpCode == 408 || httpCode == 429 || httpCode in 500..599) return true
     return when (errorCode?.trim()) {
         "thread_send_timeout",

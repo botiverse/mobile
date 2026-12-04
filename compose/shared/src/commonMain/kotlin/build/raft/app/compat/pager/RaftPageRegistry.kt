@@ -112,7 +112,12 @@ object RaftPageRegistry {
     fun install() {
         raftInstallImageLoader()
         RaftCmpRouter.installPageProvider(RaftPageProvider { pageName -> content(pageName) })
-        RaftCmpRouter.installOverlayProvider(RaftOverlayProvider { RaftScreenshotFeedbackRootOverlay() })
+        RaftCmpRouter.installOverlayProvider(
+            RaftOverlayProvider {
+                RaftScreenshotFeedbackRootOverlay()
+                build.raft.app.shell.RaftServiceNoticeRootOverlay()
+            }
+        )
         RaftPageRouteIdentities.install(RaftPageRouteIdentity(::raftPageRouteIdentity)) { line -> raftLogInfo("RaftPageOpenGuard", line) }
     }
 }

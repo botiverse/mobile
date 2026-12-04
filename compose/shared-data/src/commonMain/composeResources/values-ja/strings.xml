@@ -8089,4 +8089,9 @@
     <string name="preserved_outbox_relogin_message">ログアウト前に保存された未送信のメッセージが %1$s 件あります。今すぐ送信しますか、それとも破棄しますか？</string>
     <string name="preserved_outbox_relogin_send">送信</string>
     <string name="preserved_outbox_relogin_discard">破棄</string>
+    <string name="service_notice_primary_unavailable">Raft は一時的に利用できません。復旧中です。入力した内容は保持されます。</string>
+    <string name="service_notice_write_unconfirmed">保存されたか確認できませんでした。確認してから、少し待ってもう一度お試しください。</string>
+    <string name="service_notice_revoke_unconfirmed">取り消されたか確認できませんでした。復旧後に確認して、もう一度お試しください。</string>
+    <string name="service_notice_sign_out_unconfirmed">ログアウトできたか確認できませんでした。復旧後に確認して、もう一度お試しください。</string>
+    <string name="service_notice_signed_out_server_unconfirmed">このデバイスからログアウトしました。サーバーではまだ確認できていません。復旧後に自動で再試行します。</string>
 </resources>

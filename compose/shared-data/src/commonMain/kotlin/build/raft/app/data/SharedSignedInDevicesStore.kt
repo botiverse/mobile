@@ -33,6 +33,8 @@ import kotlinx.coroutines.launch
     val submitting: Boolean = false,
     /** The last try failed: "Couldn't sign out. Try again." in the dialog. */
     val failed: Boolean = false,
+    /** The last try hit `503 primary_unavailable`: sign-out could not be confirmed (`#proj-deploy:#50`). */
+    val signOutUnconfirmed: Boolean = false,
 ) {
     val leftovers: Boolean get() = target == SignedInDevicesSignOutTarget.Leftovers
     val hasChoice: Boolean get() = !leftovers && reach.any
@@ -129,7 +131,10 @@ private sealed interface SignedInDevicesSendOutcome {
     data object Abandoned : SignedInDevicesSendOutcome
     /** Can't verify? › Sign it out now with your password. */
     data object SignOutInstead : SignedInDevicesSendOutcome
-    data class Failed(val serverCode: String?) : SignedInDevicesSendOutcome
+    data class Failed(
+        val serverCode: String?,
+        val primaryUnavailable: Boolean = false,
+    ) : SignedInDevicesSendOutcome
 }
 
 /**
@@ -276,7 +281,7 @@ private sealed interface SignedInDevicesSendOutcome {
     private fun confirm() {
         val dialog = mutableState.value.signOut ?: return
         if (dialog.submitting || commitJob?.isActive == true) return
-        update { it.copy(signOut = dialog.copy(submitting = true, failed = false)) }
+        update { it.copy(signOut = dialog.copy(submitting = true, failed = false, signOutUnconfirmed = false)) }
         commitJob =
             scope.launch {
                 val first = send(dialog.target, dialog.reasonToSend)
@@ -301,7 +306,16 @@ private sealed interface SignedInDevicesSendOutcome {
                             update { it.copy(signOut = null) }
                             refresh()
                         } else {
-                            update { state -> state.copy(signOut = state.signOut?.copy(submitting = false, failed = true)) }
+                            update { state ->
+                                state.copy(
+                                    signOut =
+                                        state.signOut?.copy(
+                                            submitting = false,
+                                            failed = true,
+                                            signOutUnconfirmed = outcome.primaryUnavailable,
+                                        )
+                                )
+                            }
                         }
                     // Closed the password or "Verify it's you": nothing happened; the choice stays open.
                     SignedInDevicesSendOutcome.Abandoned,
@@ -405,7 +419,13 @@ private sealed interface SignedInDevicesSendOutcome {
             is SecondFactorStepUpSigningOutOutcome.Completed ->
                 when (val result = outcome.result) {
                     is DataResult.Content -> ProofOutcome.Done(result.data)
-                    else -> ProofOutcome.Other(SignedInDevicesSendOutcome.Failed(result.serverCode()))
+                    else ->
+                        ProofOutcome.Other(
+                            SignedInDevicesSendOutcome.Failed(
+                                serverCode = result.serverCode(),
+                                primaryUnavailable = (result as? DataResult.Error)?.error?.isPrimaryUnavailableError() == true,
+                            )
+                        )
                 }
             SecondFactorStepUpSigningOutOutcome.Cancelled -> ProofOutcome.Other(SignedInDevicesSendOutcome.Abandoned)
             SecondFactorStepUpSigningOutOutcome.SignOutInstead -> ProofOutcome.Other(SignedInDevicesSendOutcome.SignOutInstead)

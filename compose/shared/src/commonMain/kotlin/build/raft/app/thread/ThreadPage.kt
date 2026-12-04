@@ -3901,6 +3901,7 @@ private fun SharedThreadRouteContentContent(
             threadMembersServerId = threadMembersServerId,
             coroutineScope = coroutineScope,
             haptics = routeHaptics,
+            writeUnconfirmedLabel = userFacingErrorLabels.forReason(ThreadUserFacingErrorReason.WriteUnconfirmed),
         )
     val threadRoutePendingSender = buildThreadRoutePendingSender()
     fun sendPendingLocalMessage(
