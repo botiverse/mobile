@@ -40,6 +40,7 @@ import androidx.compose.foundation.rememberScrollState
 import build.raft.designsystem.components.RaftHoverTier
 import build.raft.designsystem.components.raftPointerHover
 import build.raft.designsystem.components.raftStateOverlay
+import build.raft.designsystem.components.raftTouchTarget
 import build.raft.designsystem.components.rememberRaftStateOverlay
 import build.raft.designsystem.components.raftCopyable
 import build.raft.designsystem.components.RaftButtonVariant
@@ -6463,6 +6464,7 @@ internal fun RaftFilePreviewPenWidthChoice(
                 .size(28.dp)
                 .raftPointerHover(source, enabled)
                 .raftStateOverlay(overlay, CircleShape)
+                .raftTouchTarget(enabled = enabled, interactionSource = source, onClick = onClick)
                 .selectable(
                     selected = selected,
                     interactionSource = source,
@@ -6506,6 +6508,7 @@ internal fun RaftFilePreviewColorSwatch(
                 .size(28.dp)
                 .raftPointerHover(source, enabled)
                 .raftStateOverlay(overlay, CircleShape)
+                .raftTouchTarget(enabled = enabled, interactionSource = source, onClick = onClick)
                 .selectable(
                     selected = selected,
                     interactionSource = source,
