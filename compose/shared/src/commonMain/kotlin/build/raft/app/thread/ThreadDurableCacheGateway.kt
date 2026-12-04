@@ -6,6 +6,7 @@ import build.raft.app.ReplyCacheProvenance
 import build.raft.app.ReplyResolutionScope
 import build.raft.app.ThreadRouteIdentity
 import build.raft.app.data.RaftHiddenHistoryStore
+import build.raft.app.data.RaftStoreThreading
 import build.raft.app.data.RawMessagePage
 import build.raft.app.durableMessagePartitionOrNull
 import build.raft.app.get
@@ -90,8 +91,9 @@ internal class ThreadDurableCacheGateway(
 
     /** Phase 2c: the durable write revision of [provenance]'s partition, read BEFORE a page fetch (`revAtRequest`). */
     internal suspend fun durableLocalRevOrNull(provenance: ReplyCacheProvenance): Long? {
+        val extender = durablePageExtender ?: return null
         val partition = provenance.durableMessagePartitionOrNull(SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID) ?: return null
-        return durablePageExtender?.currentLocalRev(partition)
+        return RaftStoreThreading.runOffStoreDispatcher { extender.currentLocalRev(partition) }
     }
 
     /**
@@ -123,7 +125,9 @@ internal class ThreadDurableCacheGateway(
             context.provenance.durableMessagePartitionOrNull(SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID)
                 ?: return null
         if (!isCurrentReplyCacheProvenance(context.provenance)) return null
-        return loader.beginEnter(partition, channelId, (admission as? DurableScopeAdmission.ReplyThread)?.parent)
+        return RaftStoreThreading.runOffStoreDispatcher {
+            loader.beginEnter(partition, channelId, (admission as? DurableScopeAdmission.ReplyThread)?.parent)
+        }
     }
 
     /** Phase 2b: whether a durable page writer is wired (the write-through is attempted at all). */
@@ -136,7 +140,7 @@ internal class ThreadDurableCacheGateway(
             context.provenance.durableMessagePartitionOrNull(SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID)
                 ?: return null
         if (!isCurrentReplyCacheProvenance(context.provenance)) return null
-        return loader.requestStamp(partition)
+        return RaftStoreThreading.runOffStoreDispatcher { loader.requestStamp(partition) }
     }
 
     /**
@@ -156,27 +160,29 @@ internal class ThreadDurableCacheGateway(
         replyParent: ThreadDurableReplyParent? = null,
     ) {
         val loader = enteredScopeSnapshotLoader ?: return
-        val stillCurrent = { isCurrentReplyCacheProvenance(context.provenance) }
-        val effective =
-            ticket ?: run {
-                // Never read at write time: the stamp must predate the request (see above).
-                if (stamp == null) return
-                if (!routeIdentity.canRenderTimelineCandidates) return
-                val admission = durableScopeAdmission(routeIdentity, replyParent) ?: return
-                val partition =
-                    context.provenance.durableMessagePartitionOrNull(SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID)
-                        ?: return
-                if (stamp.partition != partition) return
-                if (!stillCurrent()) return
-                loader.beginEnter(
-                    partition,
-                    page.channelId,
-                    (admission as? DurableScopeAdmission.ReplyThread)?.parent,
-                    registerBaseline = false,
-                    stamp = stamp,
-                ) ?: return
-            }
-        loader.persistEnteredPage(effective, page, stillCurrent)
+        RaftStoreThreading.runOffStoreDispatcher {
+            val stillCurrent = { isCurrentReplyCacheProvenance(context.provenance) }
+            val effective =
+                ticket ?: run {
+                    // Never read at write time: the stamp must predate the request (see above).
+                    if (stamp == null) return@runOffStoreDispatcher
+                    if (!routeIdentity.canRenderTimelineCandidates) return@runOffStoreDispatcher
+                    val admission = durableScopeAdmission(routeIdentity, replyParent) ?: return@runOffStoreDispatcher
+                    val partition =
+                        context.provenance.durableMessagePartitionOrNull(SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID)
+                            ?: return@runOffStoreDispatcher
+                    if (stamp.partition != partition) return@runOffStoreDispatcher
+                    if (!stillCurrent()) return@runOffStoreDispatcher
+                    loader.beginEnter(
+                        partition,
+                        page.channelId,
+                        (admission as? DurableScopeAdmission.ReplyThread)?.parent,
+                        registerBaseline = false,
+                        stamp = stamp,
+                    ) ?: return@runOffStoreDispatcher
+                }
+            loader.persistEnteredPage(effective, page, stillCurrent)
+        }
     }
 
     /** Phase 2b: [ticket]'s request produced no page to write. */
@@ -232,20 +238,22 @@ internal class ThreadDurableCacheGateway(
             context.provenance.durableMessagePartitionOrNull(SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID)
                 ?: return false
         if (!isCurrentReplyCacheProvenance(context.provenance)) return false
-        extender.extendWithAdjacentPage(
-            partition = partition,
-            channelId = channelId,
-            direction = direction,
-            anchorSeq = anchorSeq,
-            rawMessages = rawPage.messages,
-            requestedLimit = rawPage.requestedLimit,
-            replyParent = (admission as? DurableScopeAdmission.ReplyThread)?.parent,
-            requestHeadEpoch = headEpochAtRequest,
-            messageWindow = rawPage.messageWindow,
-            historyLimited = rawPage.historyLimited,
-            revAtRequest = revAtRequest,
-            replyCountByParentId = rawPage.replyCountsByParentId,
-        ) { isCurrentReplyCacheProvenance(context.provenance) }
+        RaftStoreThreading.runOffStoreDispatcher {
+            extender.extendWithAdjacentPage(
+                partition = partition,
+                channelId = channelId,
+                direction = direction,
+                anchorSeq = anchorSeq,
+                rawMessages = rawPage.messages,
+                requestedLimit = rawPage.requestedLimit,
+                replyParent = (admission as? DurableScopeAdmission.ReplyThread)?.parent,
+                requestHeadEpoch = headEpochAtRequest,
+                messageWindow = rawPage.messageWindow,
+                historyLimited = rawPage.historyLimited,
+                revAtRequest = revAtRequest,
+                replyCountByParentId = rawPage.replyCountsByParentId,
+            ) { isCurrentReplyCacheProvenance(context.provenance) }
+        }
         return true
     }
 
@@ -283,19 +291,21 @@ internal class ThreadDurableCacheGateway(
         val targetParent = response.threadParentChannelId?.let { parentChannelId ->
             response.threadRootMessageId?.let { root -> ThreadDurableReplyParent(parentChannelId, root) }
         }
-        extender.persistContextPage(
-            partition = partition,
-            channelId = response.channelId,
-            anchorMessageId = response.targetMessageId ?: page.anchorMessageId,
-            rawMessages = page.rawPage.messages,
-            hasOlder = page.hasOlder,
-            hasNewer = page.hasNewer,
-            replyParent = targetParent ?: routeParent?.takeIf { response.channelId == channelId },
-            requestHeadEpoch = page.headEpochAtRequest,
-            historyLimited = page.rawPage.historyLimited,
-            revAtRequest = page.revAtRequest,
-            replyCountByParentId = page.rawPage.replyCountsByParentId,
-        ) { isCurrentReplyCacheProvenance(page.context.provenance) }
+        RaftStoreThreading.runOffStoreDispatcher {
+            extender.persistContextPage(
+                partition = partition,
+                channelId = response.channelId,
+                anchorMessageId = response.targetMessageId ?: page.anchorMessageId,
+                rawMessages = page.rawPage.messages,
+                hasOlder = page.hasOlder,
+                hasNewer = page.hasNewer,
+                replyParent = targetParent ?: routeParent?.takeIf { response.channelId == channelId },
+                requestHeadEpoch = page.headEpochAtRequest,
+                historyLimited = page.rawPage.historyLimited,
+                revAtRequest = page.revAtRequest,
+                replyCountByParentId = page.rawPage.replyCountsByParentId,
+            ) { isCurrentReplyCacheProvenance(page.context.provenance) }
+        }
         return true
     }
 
@@ -339,19 +349,21 @@ internal class ThreadDurableCacheGateway(
             context.provenance.durableMessagePartitionOrNull(SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID)
                 ?: return false
         if (!isCurrentReplyCacheProvenance(context.provenance)) return false
-        extender.applyLatestPageAfterBaseline(
-            partition = partition,
-            channelId = channelId,
-            rawMessages = rawPage.messages,
-            requestedLimit = rawPage.requestedLimit,
-            replyParent = (admission as? DurableScopeAdmission.ReplyThread)?.parent,
-            // The writer uses it only for this exact partition + top-level channel.
-            baseline = baseline,
-            messageWindow = rawPage.messageWindow,
-            historyLimited = rawPage.historyLimited,
-            requestHeadEpoch = headEpochAtRequest,
-            revAtRequest = revAtRequest,
-        ) { isCurrentReplyCacheProvenance(context.provenance) }
+        RaftStoreThreading.runOffStoreDispatcher {
+            extender.applyLatestPageAfterBaseline(
+                partition = partition,
+                channelId = channelId,
+                rawMessages = rawPage.messages,
+                requestedLimit = rawPage.requestedLimit,
+                replyParent = (admission as? DurableScopeAdmission.ReplyThread)?.parent,
+                // The writer uses it only for this exact partition + top-level channel.
+                baseline = baseline,
+                messageWindow = rawPage.messageWindow,
+                historyLimited = rawPage.historyLimited,
+                requestHeadEpoch = headEpochAtRequest,
+                revAtRequest = revAtRequest,
+            ) { isCurrentReplyCacheProvenance(context.provenance) }
+        }
         return true
     }
 
@@ -372,7 +384,7 @@ internal class ThreadDurableCacheGateway(
         val partition =
             resolution.provenance.durableMessagePartitionOrNull(SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID)
                 ?: return null
-        return extender.currentLocalRev(partition)
+        return RaftStoreThreading.runOffStoreDispatcher { extender.currentLocalRev(partition) }
     }
 
     internal suspend fun beginDurableLatestPageBaselineIfCurrent(
@@ -388,11 +400,13 @@ internal class ThreadDurableCacheGateway(
             resolution.provenance.durableMessagePartitionOrNull(SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID)
                 ?: return null
         if (!isCurrentReplyCacheProvenance(resolution.provenance)) return null
-        return extender.beginLatestPageBaseline(
-            partition,
-            channelId,
-            (admission as? DurableScopeAdmission.ReplyThread)?.parent,
-        )
+        return RaftStoreThreading.runOffStoreDispatcher {
+            extender.beginLatestPageBaseline(
+                partition,
+                channelId,
+                (admission as? DurableScopeAdmission.ReplyThread)?.parent,
+            )
+        }
     }
 
     /**
@@ -433,7 +447,7 @@ internal class ThreadDurableCacheGateway(
     ): Map<String, RaftCachedThreadReplyWindow> {
         val cache = durableLastKnownReader?.replyWindowCache ?: return emptyMap()
         if (!isCurrentReplyCacheProvenance(context.provenance)) return emptyMap()
-        val windows = cache.load(page)
+        val windows = RaftStoreThreading.runOffStoreDispatcher { cache.load(page) }
         if (!isCurrentReplyCacheProvenance(context.provenance)) return emptyMap()
         return windows
     }
@@ -500,38 +514,40 @@ internal class ThreadDurableCacheGateway(
             return null
         }
         val unifiedEnabled = isUnifiedMessageStoreEnabled(partition.serverId)
-        val canonicalResult =
-            readCanonicalDurableLastKnownResultIfCurrent(
-                reader = reader,
-                routePayload = routePayload,
-                routeIdentity = routeIdentity,
-                admission = admission,
-                allowedScopeKinds = allowedScopeKinds,
-                channelId = channelId,
-                partition = partition,
-                context = context,
-                allowNewestFallbackForMissingAnchor = allowNewestFallbackForMissingAnchor,
+        return RaftStoreThreading.runOffStoreDispatcher {
+            val canonicalResult =
+                readCanonicalDurableLastKnownResultIfCurrent(
+                    reader = reader,
+                    routePayload = routePayload,
+                    routeIdentity = routeIdentity,
+                    admission = admission,
+                    allowedScopeKinds = allowedScopeKinds,
+                    channelId = channelId,
+                    partition = partition,
+                    context = context,
+                    allowNewestFallbackForMissingAnchor = allowNewestFallbackForMissingAnchor,
+                )
+            if (!unifiedEnabled) {
+                return@runOffStoreDispatcher canonicalResult
+            }
+            val unifiedPayload =
+                applyUnifiedLocalThreadOpen(
+                    routePayload = routePayload,
+                    baseDurablePayload = canonicalResult?.payload,
+                    reader = reader,
+                    partition = partition,
+                    threadChannelId = channelId,
+                    currentUserId = context.provenance.principalId,
+                    unifiedMessageStoreEnabled = true,
+                    fallbackKnownReplyCount = fallbackKnownReplyCount,
+                    diagnostics = diagnosticsLogger,
+                ) ?: return@runOffStoreDispatcher null
+            if (!isCurrentReplyCacheProvenance(context.provenance)) return@runOffStoreDispatcher null
+            SharedThreadDurableLastKnownResult(
+                payload = unifiedPayload,
+                scope = canonicalResult?.scope,
             )
-        if (!unifiedEnabled) {
-            return canonicalResult
         }
-        val unifiedPayload =
-            applyUnifiedLocalThreadOpen(
-                routePayload = routePayload,
-                baseDurablePayload = canonicalResult?.payload,
-                reader = reader,
-                partition = partition,
-                threadChannelId = channelId,
-                currentUserId = context.provenance.principalId,
-                unifiedMessageStoreEnabled = true,
-                fallbackKnownReplyCount = fallbackKnownReplyCount,
-                diagnostics = diagnosticsLogger,
-            ) ?: return null
-        if (!isCurrentReplyCacheProvenance(context.provenance)) return null
-        return SharedThreadDurableLastKnownResult(
-            payload = unifiedPayload,
-            scope = canonicalResult?.scope,
-        )
     }
 
     private suspend fun readCanonicalDurableLastKnownResultIfCurrent(
@@ -767,94 +783,96 @@ internal class ThreadDurableCacheGateway(
                 beforeSeq = beforeSeq,
                 limit = pageSize,
             )
-        val timelinePage =
-            when (admission) {
-                DurableScopeAdmission.TopLevel ->
-                    reader.readTimeline(partition, channelId, timelineAnchor, touchUserAccess = false)
-                is DurableScopeAdmission.ReplyThread ->
-                    reader.readReplyThreadTimeline(partition, channelId, admission.parent, timelineAnchor, touchUserAccess = false)
+        return RaftStoreThreading.runOffStoreDispatcher {
+            val timelinePage =
+                when (admission) {
+                    DurableScopeAdmission.TopLevel ->
+                        reader.readTimeline(partition, channelId, timelineAnchor, touchUserAccess = false)
+                    is DurableScopeAdmission.ReplyThread ->
+                        reader.readReplyThreadTimeline(partition, channelId, admission.parent, timelineAnchor, touchUserAccess = false)
+                }
+            if (timelinePage != null) {
+                if (!isCurrentReplyCacheProvenance(context.provenance)) return@runOffStoreDispatcher refuse("identity_changed")
+                if (timelinePage.scope.scopeKind !in allowedScopeKinds) return@runOffStoreDispatcher refuse("surface_mismatch")
+                if (!timelinePage.insideProvenSegment) return@runOffStoreDispatcher refuse("segment_edge")
+                val messages =
+                    timelinePage.envelopes.mapNotNull { envelope ->
+                        envelope.toThreadMessageItem(
+                            currentUserId = context.provenance.principalId,
+                            diagnostics = diagnosticsLogger,
+                        )
+                    }.sortedByThreadTimeline()
+                if (messages.isEmpty()) {
+                    if (timelinePage.envelopes.isEmpty() && timelinePage.insideProvenSegment && timelinePage.reachesOldest) {
+                        diagnosticsLogger(
+                            "thread_durable_older_page threadId=$channelId served=0 reason=proven_reached_oldest " +
+                                "beforeSeq=$beforeSeq scopeKind=${timelinePage.scope.scopeKind}"
+                        )
+                        return@runOffStoreDispatcher SharedThreadDurableOlderPage(
+                            messages = emptyList(),
+                            pageSize = pageSize,
+                            canLoadMoreBefore = false,
+                            reachedOldest = true,
+                            hasOlderStored = false,
+                            insideProvenSegment = true,
+                            scope = timelinePage.scope,
+                        )
+                    }
+                    return@runOffStoreDispatcher refuse(if (timelinePage.reachesOldest) "exhausted_at_oldest" else "exhausted")
+                }
+                val canLoadMoreBefore = timelinePage.hasOlderStored || !timelinePage.reachesOldest
+                diagnosticsLogger(
+                    "thread_durable_older_page threadId=$channelId served=${messages.size} reason=" +
+                        (if (timelinePage.hasOlderStored) "more_stored" else if (timelinePage.reachesOldest) "reached_oldest" else "window_end") +
+                        " beforeSeq=$beforeSeq canLoadMoreBefore=$canLoadMoreBefore scopeKind=${timelinePage.scope.scopeKind}"
+                )
+                return@runOffStoreDispatcher SharedThreadDurableOlderPage(
+                    messages = messages,
+                    pageSize = pageSize,
+                    canLoadMoreBefore = canLoadMoreBefore,
+                    reachedOldest = !canLoadMoreBefore,
+                    hasOlderStored = timelinePage.hasOlderStored,
+                    insideProvenSegment = timelinePage.insideProvenSegment,
+                    scope = timelinePage.scope,
+                )
             }
-        if (timelinePage != null) {
-            if (!isCurrentReplyCacheProvenance(context.provenance)) return refuse("identity_changed")
-            if (timelinePage.scope.scopeKind !in allowedScopeKinds) return refuse("surface_mismatch")
-            if (!timelinePage.insideProvenSegment) return refuse("segment_edge")
+            if (reader.supportsTimelineReads) return@runOffStoreDispatcher refuse("no_frame")
+            if (!allowLegacyStandIn) return@runOffStoreDispatcher refuse("no_timeline_reader")
+            val page =
+                when (admission) {
+                    DurableScopeAdmission.TopLevel -> reader.readBefore(partition, channelId, beforeSeq, pageSize)
+                    is DurableScopeAdmission.ReplyThread ->
+                        reader.readReplyThreadBefore(partition, channelId, admission.parent, beforeSeq, pageSize)
+                } ?: return@runOffStoreDispatcher refuse("no_frame")
+            if (!isCurrentReplyCacheProvenance(context.provenance)) return@runOffStoreDispatcher refuse("identity_changed")
+            if (page.scope.scopeKind !in allowedScopeKinds) return@runOffStoreDispatcher refuse("surface_mismatch")
             val messages =
-                timelinePage.envelopes.mapNotNull { envelope ->
+                page.envelopes.mapNotNull { envelope ->
                     envelope.toThreadMessageItem(
                         currentUserId = context.provenance.principalId,
                         diagnostics = diagnosticsLogger,
                     )
                 }.sortedByThreadTimeline()
             if (messages.isEmpty()) {
-                if (timelinePage.envelopes.isEmpty() && timelinePage.insideProvenSegment && timelinePage.reachesOldest) {
-                    diagnosticsLogger(
-                        "thread_durable_older_page threadId=$channelId served=0 reason=proven_reached_oldest " +
-                            "beforeSeq=$beforeSeq scopeKind=${timelinePage.scope.scopeKind}"
-                    )
-                    return SharedThreadDurableOlderPage(
-                        messages = emptyList(),
-                        pageSize = pageSize,
-                        canLoadMoreBefore = false,
-                        reachedOldest = true,
-                        hasOlderStored = false,
-                        insideProvenSegment = true,
-                        scope = timelinePage.scope,
-                    )
-                }
-                return refuse(if (timelinePage.reachesOldest) "exhausted_at_oldest" else "exhausted")
+                return@runOffStoreDispatcher refuse(if (page.hasLoadedOldest) "exhausted_at_oldest" else "exhausted")
             }
-            val canLoadMoreBefore = timelinePage.hasOlderStored || !timelinePage.reachesOldest
+            // More stored below this page ⇒ keep paging from disk; window exhausted but it does not reach
+            // the channel's start ⇒ keep paging open for an online retry; otherwise this is the beginning.
+            val canLoadMoreBefore = page.hasOlderStored || !page.hasLoadedOldest
             diagnosticsLogger(
                 "thread_durable_older_page threadId=$channelId served=${messages.size} reason=" +
-                    (if (timelinePage.hasOlderStored) "more_stored" else if (timelinePage.reachesOldest) "reached_oldest" else "window_end") +
-                    " beforeSeq=$beforeSeq canLoadMoreBefore=$canLoadMoreBefore scopeKind=${timelinePage.scope.scopeKind}"
+                    (if (page.hasOlderStored) "more_stored" else if (page.hasLoadedOldest) "reached_oldest" else "window_end") +
+                    " beforeSeq=$beforeSeq canLoadMoreBefore=$canLoadMoreBefore scopeKind=${page.scope.scopeKind}"
             )
-            return SharedThreadDurableOlderPage(
+            SharedThreadDurableOlderPage(
                 messages = messages,
                 pageSize = pageSize,
                 canLoadMoreBefore = canLoadMoreBefore,
                 reachedOldest = !canLoadMoreBefore,
-                hasOlderStored = timelinePage.hasOlderStored,
-                insideProvenSegment = timelinePage.insideProvenSegment,
-                scope = timelinePage.scope,
+                hasOlderStored = page.hasOlderStored,
+                insideProvenSegment = true,
             )
         }
-        if (reader.supportsTimelineReads) return refuse("no_frame")
-        if (!allowLegacyStandIn) return refuse("no_timeline_reader")
-        val page =
-            when (admission) {
-                DurableScopeAdmission.TopLevel -> reader.readBefore(partition, channelId, beforeSeq, pageSize)
-                is DurableScopeAdmission.ReplyThread ->
-                    reader.readReplyThreadBefore(partition, channelId, admission.parent, beforeSeq, pageSize)
-            } ?: return refuse("no_frame")
-        if (!isCurrentReplyCacheProvenance(context.provenance)) return refuse("identity_changed")
-        if (page.scope.scopeKind !in allowedScopeKinds) return refuse("surface_mismatch")
-        val messages =
-            page.envelopes.mapNotNull { envelope ->
-                envelope.toThreadMessageItem(
-                    currentUserId = context.provenance.principalId,
-                    diagnostics = diagnosticsLogger,
-                )
-            }.sortedByThreadTimeline()
-        if (messages.isEmpty()) {
-            return refuse(if (page.hasLoadedOldest) "exhausted_at_oldest" else "exhausted")
-        }
-        // More stored below this page ⇒ keep paging from disk; window exhausted but it does not reach
-        // the channel's start ⇒ keep paging open for an online retry; otherwise this is the beginning.
-        val canLoadMoreBefore = page.hasOlderStored || !page.hasLoadedOldest
-        diagnosticsLogger(
-            "thread_durable_older_page threadId=$channelId served=${messages.size} reason=" +
-                (if (page.hasOlderStored) "more_stored" else if (page.hasLoadedOldest) "reached_oldest" else "window_end") +
-                " beforeSeq=$beforeSeq canLoadMoreBefore=$canLoadMoreBefore scopeKind=${page.scope.scopeKind}"
-        )
-        return SharedThreadDurableOlderPage(
-            messages = messages,
-            pageSize = pageSize,
-            canLoadMoreBefore = canLoadMoreBefore,
-            reachedOldest = !canLoadMoreBefore,
-            hasOlderStored = page.hasOlderStored,
-            insideProvenSegment = true,
-        )
     }
 
     /**
@@ -896,42 +914,44 @@ internal class ThreadDurableCacheGateway(
                 afterSeq = afterSeq,
                 limit = pageSize,
             )
-        val timelinePage =
-            when (admission) {
-                DurableScopeAdmission.TopLevel ->
-                    reader.readTimeline(partition, channelId, timelineAnchor, touchUserAccess = false)
-                is DurableScopeAdmission.ReplyThread ->
-                    reader.readReplyThreadTimeline(partition, channelId, admission.parent, timelineAnchor, touchUserAccess = false)
-            } ?: return refuse("no_timeline_reader")
-        if (!isCurrentReplyCacheProvenance(context.provenance)) return refuse("identity_changed")
-        if (timelinePage.scope.scopeKind !in allowedScopeKinds) return refuse("surface_mismatch")
-        if (!timelinePage.insideProvenSegment) return refuse("segment_edge")
-        val messages =
-            timelinePage.envelopes.mapNotNull { envelope ->
-                envelope.toThreadMessageItem(
-                    currentUserId = context.provenance.principalId,
-                    diagnostics = diagnosticsLogger,
-                )
-            }.sortedByThreadTimeline()
-        if (messages.isEmpty()) {
-            // Unlike `reachesOldest` (history start is immutable), `reachesHead` only records that
-            // highSeq was head when last verified. Online callers always fall through to the network
-            // when no newer messages exist locally so server messages posted since then are never hidden.
-            return refuse(if (timelinePage.reachesHead) "exhausted_at_head" else "exhausted")
+        return RaftStoreThreading.runOffStoreDispatcher {
+            val timelinePage =
+                when (admission) {
+                    DurableScopeAdmission.TopLevel ->
+                        reader.readTimeline(partition, channelId, timelineAnchor, touchUserAccess = false)
+                    is DurableScopeAdmission.ReplyThread ->
+                        reader.readReplyThreadTimeline(partition, channelId, admission.parent, timelineAnchor, touchUserAccess = false)
+                } ?: return@runOffStoreDispatcher refuse("no_timeline_reader")
+            if (!isCurrentReplyCacheProvenance(context.provenance)) return@runOffStoreDispatcher refuse("identity_changed")
+            if (timelinePage.scope.scopeKind !in allowedScopeKinds) return@runOffStoreDispatcher refuse("surface_mismatch")
+            if (!timelinePage.insideProvenSegment) return@runOffStoreDispatcher refuse("segment_edge")
+            val messages =
+                timelinePage.envelopes.mapNotNull { envelope ->
+                    envelope.toThreadMessageItem(
+                        currentUserId = context.provenance.principalId,
+                        diagnostics = diagnosticsLogger,
+                    )
+                }.sortedByThreadTimeline()
+            if (messages.isEmpty()) {
+                // Unlike `reachesOldest` (history start is immutable), `reachesHead` only records that
+                // highSeq was head when last verified. Online callers always fall through to the network
+                // when no newer messages exist locally so server messages posted since then are never hidden.
+                return@runOffStoreDispatcher refuse(if (timelinePage.reachesHead) "exhausted_at_head" else "exhausted")
+            }
+            diagnosticsLogger(
+                "thread_durable_newer_page threadId=$channelId served=${messages.size} afterSeq=$afterSeq " +
+                    "hasNewerStored=${timelinePage.hasNewerStored} scopeKind=${timelinePage.scope.scopeKind}"
+            )
+            SharedThreadDurableNewerPage(
+                messages = messages,
+                pageSize = pageSize,
+                canLoadMoreAfter = true,
+                reachedHead = timelinePage.reachesHead,
+                hasNewerStored = timelinePage.hasNewerStored,
+                insideProvenSegment = timelinePage.insideProvenSegment,
+                scope = timelinePage.scope,
+            )
         }
-        diagnosticsLogger(
-            "thread_durable_newer_page threadId=$channelId served=${messages.size} afterSeq=$afterSeq " +
-                "hasNewerStored=${timelinePage.hasNewerStored} scopeKind=${timelinePage.scope.scopeKind}"
-        )
-        return SharedThreadDurableNewerPage(
-            messages = messages,
-            pageSize = pageSize,
-            canLoadMoreAfter = true,
-            reachedHead = timelinePage.reachesHead,
-            hasNewerStored = timelinePage.hasNewerStored,
-            insideProvenSegment = timelinePage.insideProvenSegment,
-            scope = timelinePage.scope,
-        )
     }
 
     /**
@@ -957,7 +977,9 @@ internal class ThreadDurableCacheGateway(
             expectedProvenance.durableMessagePartitionOrNull(SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID)
                 ?: return true
         try {
-            evictor.evictConversation(partition, threadId)
+            RaftStoreThreading.runOffStoreDispatcher {
+                evictor.evictConversation(partition, threadId)
+            }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Throwable) {
@@ -1011,18 +1033,20 @@ internal class ThreadDurableCacheGateway(
             context.provenance.durableMessagePartitionOrNull(SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID)
                 ?: return skip("no_partition")
         if (!isCurrentReplyCacheProvenance(context.provenance)) return skip("identity_changed")
-        loader.persistReplyThreadPrewarmPage(
-            partition = partition,
-            threadChannelId = threadChannelId,
-            replyParent = admission.parent,
-            rawMessages = rawPage.messages,
-            requestedLimit = rawPage.requestedLimit,
-            expectedCommitGeneration = expectedCommitGeneration,
-            messageWindow = rawPage.messageWindow,
-            historyLimited = rawPage.historyLimited,
-            requestHeadEpoch = headEpochAtRequest,
-            revAtRequest = revAtRequest,
-        ) { isCurrentReplyCacheProvenance(context.provenance) }
+        RaftStoreThreading.runOffStoreDispatcher {
+            loader.persistReplyThreadPrewarmPage(
+                partition = partition,
+                threadChannelId = threadChannelId,
+                replyParent = admission.parent,
+                rawMessages = rawPage.messages,
+                requestedLimit = rawPage.requestedLimit,
+                expectedCommitGeneration = expectedCommitGeneration,
+                messageWindow = rawPage.messageWindow,
+                historyLimited = rawPage.historyLimited,
+                requestHeadEpoch = headEpochAtRequest,
+                revAtRequest = revAtRequest,
+            ) { isCurrentReplyCacheProvenance(context.provenance) }
+        }
     }
 
     /**

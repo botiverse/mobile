@@ -48,6 +48,21 @@ object RaftStoreThreading {
     val isOnStoreDispatcher: Boolean
         get() = RaftStoreConfinement.isConfined()
 
+    /** True while the current thread is the platform UI/main thread (or simulated as one in tests). */
+    val isOnMainThread: Boolean
+        get() = isPlatformMainThread() || RaftStoreConfinement.isSimulatedMainThread()
+
+    @Volatile
+    private var blockingIoDispatcherOverride: CoroutineDispatcher? = null
+
+    private val blockingIoDispatcher: CoroutineDispatcher
+        get() = blockingIoDispatcherOverride ?: RaftBlockingIoDispatcher
+
+    /** Test-only hook: routes [runOffStoreDispatcher] offloads onto [dispatcher] instead of the production IO pool. */
+    fun installBlockingIoDispatcherForTest(dispatcher: CoroutineDispatcher?) {
+        blockingIoDispatcherOverride = dispatcher
+    }
+
     /**
      * Debug-only write guard. Null (the default, and always in release) disables checking entirely,
      * so production pays one null check per write. Read from any thread; set only through
@@ -94,12 +109,18 @@ object RaftStoreThreading {
     }
 
     /**
-     * Runs [block] off the store dispatcher: on the parallel default pool when called from a store
-     * task, in place otherwise (so callers already off it keep their thread, e.g. an enclosing
-     * SQLite transaction's connection-pinned thread).
+     * Runs blocking work (SQLite reads/writes, disk I/O) off both the store dispatcher and the
+     * platform UI/main thread: switches to the blocking IO pool when called from either, and runs
+     * in place otherwise (so callers already on a background worker — including nested calls inside
+     * an enclosing SQLite transaction's connection-pinned thread — keep their thread without
+     * deadlocking or hopping).
      */
     suspend fun <T> runOffStoreDispatcher(block: suspend () -> T): T =
-        if (RaftStoreConfinement.isConfined()) withContext(Dispatchers.Default) { block() } else block()
+        if (isOnStoreDispatcher || isOnMainThread) {
+            withContext(blockingIoDispatcher) { block() }
+        } else {
+            block()
+        }
 }
 
 @RaftCoreInternalApi
@@ -193,8 +214,37 @@ private class RaftStoreConfinedDispatcher(
 }
 
 /**
+ * Test-only dispatcher wrapper that marks tasks running on [delegate] as executing on the platform
+ * UI/main thread ([RaftStoreThreading.isOnMainThread]), so common tests can verify off-main-thread
+ * offloading without platform loopers.
+ */
+@RaftCoreInternalApi
+fun raftSimulatedMainThreadDispatcherForTest(delegate: CoroutineDispatcher): CoroutineDispatcher =
+    RaftSimulatedMainThreadDispatcher(delegate)
+
+private class RaftSimulatedMainThreadDispatcher(
+    private val delegate: CoroutineDispatcher,
+) : CoroutineDispatcher() {
+    override fun isDispatchNeeded(context: CoroutineContext): Boolean =
+        !RaftStoreConfinement.isSimulatedMainThread() || delegate.isDispatchNeeded(context)
+
+    override fun dispatch(context: CoroutineContext, block: Runnable) {
+        delegate.dispatch(context, Runnable {
+            RaftStoreConfinement.enterSimulatedMainThread()
+            try {
+                block.run()
+            } finally {
+                RaftStoreConfinement.exitSimulatedMainThread()
+            }
+        })
+    }
+
+    override fun toString(): String = "SimulatedMainThreadDispatcher"
+}
+
+/**
  * Per-thread confinement depth (JVM `ThreadLocal`, Kotlin/Native `@ThreadLocal`). Internal: only
- * [RaftStoreConfinedDispatcher] may enter/exit, so no other code can mark itself as confined.
+ * [RaftStoreConfinedDispatcher] and [RaftSimulatedMainThreadDispatcher] may enter/exit.
  */
 internal expect object RaftStoreConfinement {
     fun enter()
@@ -203,5 +253,17 @@ internal expect object RaftStoreConfinement {
 
     fun isConfined(): Boolean
 
+    fun enterSimulatedMainThread()
+
+    fun exitSimulatedMainThread()
+
+    fun isSimulatedMainThread(): Boolean
+
     fun currentThreadLabel(): String
 }
+
+/** True when the calling thread is the platform UI/main thread (Android main Looper, iOS main thread, Desktop EDT). */
+internal expect fun isPlatformMainThread(): Boolean
+
+/** Platform blocking IO pool used by [RaftStoreThreading.runOffStoreDispatcher]. */
+internal expect val RaftBlockingIoDispatcher: CoroutineDispatcher

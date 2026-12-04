@@ -30,8 +30,8 @@ import kotlinx.coroutines.runBlocking
     private val database: RaftDatabase = RaftDatabase(driver)
     val queries: RaftDatabaseQueries = database.raftDatabaseQueries
 
-    // Driver calls block the calling thread; a store task reaching them is moved off the store
-    // dispatcher first so SQLite never stalls process-wide store writes.
+    // Driver calls block the calling thread; a store task or main-thread caller reaching them is
+    // moved off the store/UI thread first so SQLite never stalls UI frames or process-wide store writes.
     suspend fun execute(sql: String, bindArgs: List<RelationalValue> = emptyList()): Unit = RaftStoreThreading.runOffStoreDispatcher {
         driver.execute(
             identifier = null,
