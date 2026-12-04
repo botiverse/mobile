@@ -1030,6 +1030,7 @@ internal fun mcpScreenErrorMessage(error: ScreenError): String =
         McpAppErrorCode.ConnectionRequestInvalid -> stringResource(Res.string.thread_action_card_mcp_error_connection_request_invalid)
         McpAppErrorCode.HeaderNamesUnset -> stringResource(Res.string.thread_action_card_mcp_error_header_names_unset)
         McpAppErrorCode.OAuthUnsafeUrl -> stringResource(Res.string.thread_action_card_mcp_error_oauth_unsafe_url)
+        McpAppErrorCode.LegacyWriteRetired -> stringResource(Res.string.thread_action_card_mcp_model_legacy_retired)
         McpAppErrorCode.Forbidden -> stringResource(Res.string.thread_action_card_mcp_error_forbidden)
         McpAppErrorCode.Generic ->
             error.serverMessage?.takeIf { it.isNotBlank() }

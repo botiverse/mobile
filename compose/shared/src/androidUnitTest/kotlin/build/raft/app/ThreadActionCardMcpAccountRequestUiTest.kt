@@ -49,10 +49,13 @@ import build.raft.app.thread.ThreadActionCardMcpAccountRequestConfirmBodyTag
 import build.raft.app.thread.ThreadActionCardMcpAccountRequestConfirmSheetTag
 import build.raft.app.thread.ThreadActionCardMcpAccountRequestErrorTag
 import build.raft.app.thread.ThreadActionCardMcpAccountRequestLineTag
+import build.raft.app.thread.ThreadActionCardMcpAccountRequestNotGivenTag
 import build.raft.app.thread.ThreadActionCardMcpAccountRequestNotNowTag
 import build.raft.app.thread.ThreadActionCardMcpAccountRequestStopAskingTag
 import build.raft.app.thread.ThreadActionCardMcpAccountRequestUndoTag
 import build.raft.app.thread.ThreadActionCardMcpAccountRequestUseTag
+import build.raft.app.thread.ThreadActionCardMcpModelCardSeamOpenTag
+import build.raft.app.thread.ThreadActionCardMcpModelCardSeamTag
 import build.raft.app.thread.ThreadActionCardNameLookup
 import build.raft.app.thread.ThreadActionCardSpecHost
 import build.raft.app.thread.ThreadActionCardSpecState
@@ -263,6 +266,8 @@ class ThreadActionCardMcpAccountRequestUiTest {
         viewerUserId: String,
         host: FakeAccountRequestHost,
         blockedReason: ThreadActionCardBlockedReason? = null,
+        mcpAccountModelEnabled: Boolean = false,
+        onOpenMcpAppAccounts: (String?) -> Unit = {},
         onOpenInWeb: () -> Unit = {},
         onToast: (String) -> Unit = {},
     ) {
@@ -278,6 +283,8 @@ class ThreadActionCardMcpAccountRequestUiTest {
                 state = MutableStateFlow(ThreadActionCardSpecState()),
                 viewerUserId = viewerUserId,
                 evaluateCardAccess = { blockedReason },
+                mcpAccountModelEnabled = mcpAccountModelEnabled,
+                onOpenMcpAppAccounts = onOpenMcpAppAccounts,
                 mcpConnectCardHost = host,
                 openInWeb = { onOpenInWeb() },
                 onShowToast = onToast,
@@ -609,5 +616,109 @@ class ThreadActionCardMcpAccountRequestUiTest {
         waitForIdle()
         onNodeWithTag(ThreadActionCardMcpAccountRequestUseTag).assertDoesNotExist()
         onNodeWithTag(ThreadActionCardMcpAccountRequestNotNowTag).assertDoesNotExist()
+    }
+
+    @Test
+    fun notGivenFromDirectPressShowsNeutralNoteAndClearsOnNextPress() = runRobolectricComposeUiTest {
+        var nextReason = "uses_another_personal_account"
+        val host =
+            FakeAccountRequestHost(
+                onGet = { McpAccountRequestCallResult.Success(McpAccountRequestView(ownSubject, null, null, stopAsking = false)) },
+                onUse = { _, _, _ ->
+                    McpAccountRequestCallResult.Success(McpAccountRequestUseOutcome.NotGiven(ownSubject, nextReason))
+                },
+            )
+        renderAccountRequestCard(accountRequestCard(), viewerUserId = avaUserId, host = host)
+
+        onNodeWithTag(ThreadActionCardMcpAccountRequestUseTag).performClick()
+        waitForIdle()
+
+        onNodeWithTag(ThreadActionCardMcpAccountRequestErrorTag).assertDoesNotExist()
+        onNodeWithTag(ThreadActionCardMcpAccountRequestNotGivenTag).assertExists()
+        onNodeWithText("Scout already uses another member’s own account. To give it yours, that member, an admin or Scout’s creator takes it back first.")
+            .assertExists()
+        onNodeWithTag(ThreadActionCardMcpAccountRequestUseTag).assertIsEnabled()
+        onNodeWithTag(ThreadActionCardMcpAccountRequestNotNowTag).assertIsEnabled()
+
+        nextReason = "excluded_by_admin"
+        onNodeWithTag(ThreadActionCardMcpAccountRequestUseTag).performClick()
+        waitForIdle()
+        onNodeWithText("An admin excluded Scout from this App.").assertExists()
+
+        nextReason = "unknown_future_reason"
+        onNodeWithTag(ThreadActionCardMcpAccountRequestUseTag).performClick()
+        waitForIdle()
+        onNodeWithText("Your account wasn’t given to Scout.").assertExists()
+
+        // Pressing Not now clears the neutral note while waiting for Undo.
+        onNodeWithTag(ThreadActionCardMcpAccountRequestNotNowTag).performClick()
+        waitForIdle()
+        onNodeWithTag(ThreadActionCardMcpAccountRequestNotGivenTag).assertDoesNotExist()
+        onNodeWithTag(ThreadActionCardMcpAccountRequestUndoTag).performClick()
+        waitForIdle()
+        onNodeWithTag(ThreadActionCardMcpAccountRequestNotGivenTag).assertDoesNotExist()
+    }
+
+    @Test
+    fun notGivenFromConfirmSheetClosesSheetAndShowsNoteOnOpenCard() = runRobolectricComposeUiTest {
+        val host =
+            FakeAccountRequestHost(
+                onGet = { McpAccountRequestCallResult.Success(McpAccountRequestView(otherSubject, null, null, stopAsking = false)) },
+                onUse = { _, connectionId, _ ->
+                    if (connectionId == null) {
+                        McpAccountRequestCallResult.Success(
+                            McpAccountRequestUseOutcome.Confirm(
+                                subject = otherSubject,
+                                accounts = listOf(avaPersonal, avaWork),
+                                toolCount = 4,
+                            )
+                        )
+                    } else {
+                        McpAccountRequestCallResult.Success(
+                            McpAccountRequestUseOutcome.NotGiven(otherSubject, "app_off_for_agent")
+                        )
+                    }
+                },
+            )
+        renderAccountRequestCard(accountRequestCard(), viewerUserId = avaUserId, host = host)
+
+        onNodeWithTag(ThreadActionCardMcpAccountRequestUseTag).performClick()
+        waitForIdle()
+        onNodeWithTag(ThreadActionCardMcpAccountRequestConfirmSheetTag).assertExists()
+
+        onNodeWithTag(threadActionCardMcpAccountRequestAccountTag(avaPersonal.connectionId)).performClick()
+        waitForIdle()
+        onNode(
+            hasText("Use my account") and
+                hasClickAction() and
+                hasAnyAncestor(hasTestTag(ThreadActionCardMcpAccountRequestConfirmSheetTag))
+        ).performClick()
+        waitForIdle()
+
+        onNodeWithTag(ThreadActionCardMcpAccountRequestConfirmSheetTag).assertDoesNotExist()
+        onNodeWithTag(ThreadActionCardMcpAccountRequestErrorTag).assertDoesNotExist()
+        onNodeWithTag(ThreadActionCardMcpAccountRequestNotGivenTag).assertExists()
+        onNodeWithText("Scout doesn’t have this App turned on.").assertExists()
+    }
+
+    @Test
+    fun mcpAccountModelReplacesAddressedRequestCardWithRetiredSeam() = runRobolectricComposeUiTest {
+        val openedApps = mutableListOf<String?>()
+        val host = FakeAccountRequestHost()
+        renderAccountRequestCard(
+            card = accountRequestCard(),
+            viewerUserId = avaUserId,
+            host = host,
+            mcpAccountModelEnabled = true,
+            onOpenMcpAppAccounts = { openedApps += it },
+        )
+
+        assertEquals(0, host.getCalls)
+        onNodeWithTag(ThreadActionCardMcpAccountRequestUseTag).assertDoesNotExist()
+        onNodeWithTag(ThreadActionCardMcpAccountRequestNotNowTag).assertDoesNotExist()
+        onNodeWithTag(ThreadActionCardMcpModelCardSeamTag).assertExists()
+        onNodeWithTag(ThreadActionCardMcpModelCardSeamOpenTag).performClick()
+        waitForIdle()
+        assertEquals(listOf<String?>("app-notion"), openedApps)
     }
 }

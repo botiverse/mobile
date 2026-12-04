@@ -8095,4 +8095,20 @@
     <string name="service_notice_revoke_unconfirmed">No se pudo confirmar la revocación. Compruébalo y vuelve a intentarlo cuando el servicio se restablezca.</string>
     <string name="service_notice_sign_out_unconfirmed">No se pudo confirmar que se cerró la sesión. Compruébalo y vuelve a intentarlo cuando el servicio se restablezca.</string>
     <string name="service_notice_signed_out_server_unconfirmed">Se cerró la sesión en este dispositivo. El servidor aún no lo ha confirmado; se reintentará automáticamente cuando el servicio se restablezca.</string>
+    <string name="thread_action_card_mcp_account_request_not_given_uses_another_personal">%1$s ya usa la cuenta propia de otro miembro. Para darle la tuya, ese miembro, un administrador o quien creó a %1$s tiene que retirársela primero.</string>
+    <string name="thread_action_card_mcp_account_request_not_given_app_off_for_agent">%1$s no tiene esta app activada.</string>
+    <string name="thread_action_card_mcp_account_request_not_given_excluded_by_admin">Un administrador excluyó a %1$s de esta app.</string>
+    <string name="thread_action_card_mcp_account_request_not_given_other">No se le dio tu cuenta a %1$s.</string>
+    <string name="member_mcp_model_agent_app_uses_shared">Usa la cuenta compartida</string>
+    <string name="member_mcp_model_agent_app_uses_mine">Usa mi cuenta</string>
+    <string name="member_mcp_model_agent_app_uses_owner">Usa la cuenta de %1$s</string>
+    <string name="member_mcp_model_agent_app_excluded">No puede usarla: excluido</string>
+    <string name="member_mcp_model_agent_app_off">Desactivada</string>
+    <string name="member_mcp_model_agent_app_no_account">No puede usarla: sin cuenta</string>
+    <string name="member_mcp_model_agent_app_disabled">No puede usarla: App desactivada</string>
+    <string name="member_mcp_model_agent_app_unavailable">No puede usarla</string>
+    <string name="member_mcp_model_agent_app_no_sign_in">No necesita iniciar sesión</string>
+    <string name="member_mcp_model_agent_app_open">Cuentas de %1$s</string>
+    <string name="member_mcp_model_agent_app_switch">%1$s puede usar %2$s</string>
+    <string name="member_mcp_model_save_failed">No se pudo guardar. Inténtalo de nuevo.</string>
 </resources>

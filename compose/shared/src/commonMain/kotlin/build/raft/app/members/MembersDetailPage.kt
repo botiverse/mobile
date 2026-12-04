@@ -1549,17 +1549,29 @@ internal fun MemberDetailPageContent(
                                     mcpApps =
                                         remember(
                                             provider.managedMcpConnectApiClient,
+                                            provider.serverFeatureFlags,
+                                            serverFeatureFlagRevision,
                                             current.currentUserId,
                                             current.server.id,
                                             current.accessMode.allowsPrivateAgentSurfaces,
                                         ) {
                                             val mcpApiClient = provider.managedMcpConnectApiClient
                                             if (current.accessMode.allowsPrivateAgentSurfaces && mcpApiClient != null) {
+                                                val mcpAccountModelEnabled =
+                                                    provider.serverFeatureFlags?.isMcpAccountModelEnabled(current.server.id) == true
                                                 ProductionMembersAgentMcpAppsHost(
                                                     apiClient = mcpApiClient,
                                                     viewerUserId = current.currentUserId,
+                                                    mcpAccountModelEnabled = mcpAccountModelEnabled,
                                                     serverIdOverride = current.server.id,
                                                     onOpenUrl = { url -> bridge.openUrl(url, inBrowser = true) },
+                                                    onOpenMcpAppAccounts = { appId, accountParam ->
+                                                        pager.openSettingsMarketplacePage(
+                                                            storeScope = provider.storeScope,
+                                                            mcpAppId = appId,
+                                                            mcpAccountParam = accountParam,
+                                                        )
+                                                    },
                                                     onShowUndoToast = { message, undoLabel, onUndo ->
                                                         bridge.toastWithAction(
                                                             content = message,

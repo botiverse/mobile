@@ -2,6 +2,11 @@ package build.raft.app
 
 import build.raft.app.data.DataResult
 import build.raft.app.data.HomeNetworkResponse
+import build.raft.app.data.MCP_ACCOUNT_MODEL_OFF_CODE
+import build.raft.app.data.MCP_AGENT_NOT_FOUND_CODE
+import build.raft.app.data.MCP_EXCLUSION_FORBIDDEN_CODE
+import build.raft.app.data.MCP_EXCLUSION_NOT_FOUND_CODE
+import build.raft.app.data.MCP_LEGACY_WRITE_RETIRED_CODE
 import build.raft.app.data.McpAccountKind
 import build.raft.app.data.McpAccountOption
 import build.raft.app.data.McpAgentAccountBlock
@@ -11,6 +16,7 @@ import build.raft.app.data.McpAgentAppRowState
 import build.raft.app.data.McpAgentConnectionMode
 import build.raft.app.data.McpAgentConnectionStatus
 import build.raft.app.data.McpAgentGrantKind
+import build.raft.app.data.McpAppErrorCode
 import build.raft.app.data.McpConnectionAuthKind
 import build.raft.app.data.McpConnectionAuthorizationApp
 import build.raft.app.data.McpConnectionAuthorizationOptions
@@ -20,17 +26,29 @@ import build.raft.app.data.McpConnectionCandidate
 import build.raft.app.data.McpConnectionStatus
 import build.raft.app.data.McpConnectionViewerRole
 import build.raft.app.data.McpCurrentAccountSummary
+import build.raft.app.data.McpExclusionSetBy
+import build.raft.app.data.McpModelAgentApp
+import build.raft.app.data.McpModelAgentAppStatus
+import build.raft.app.data.McpModelAgentUses
+import build.raft.app.data.McpModelGivenAgentBlock
 import build.raft.app.data.McpPersonalAccountOptions
 import build.raft.app.data.McpSharedAccountOption
 import build.raft.app.data.McpSharedAccountOptions
 import build.raft.app.data.RaftManagedMcpConnectApi
 import build.raft.app.data.RaftManagedMcpConnectApiClient
+import build.raft.app.data.ScreenError
 import build.raft.app.data.buildMcpAgentAssignmentBody
+import build.raft.app.data.isMcpAccountModelOff
+import build.raft.app.data.isMcpExclusionStale
+import build.raft.app.data.isMcpLegacyWriteRetired
 import build.raft.app.data.mcpAgentAccountAfterSignIn
 import build.raft.app.data.mcpAgentAccountBlock
 import build.raft.app.data.mcpAgentAccountModel
 import build.raft.app.data.mcpAgentAccountSteps
 import build.raft.app.data.mcpAgentLegacyConnectionInitialChoice
+import build.raft.app.data.mcpAppErrorCode
+import build.raft.app.data.mcpModelGivenAgentBlock
+import build.raft.app.data.parseMcpModelAgentApps
 import build.raft.app.data.rowState
 import build.raft.app.data.runMcpAgentAccountSteps
 import build.raft.app.model.ServerId
@@ -374,6 +392,145 @@ class McpAgentAccountChoicesTest {
                 "GET /mcp/agents/$agentId",
                 """PUT /mcp/agents/$agentId/assignments/mcp-1 {"connectionId":null,"enabled":true}""",
                 "DELETE /mcp/connections/p-deleted/agents/$agentId",
+            ),
+            calls,
+        )
+    }
+
+    @Test
+    fun mcpAccountModelAgentAppsParserExclusionsAndErrorPredicatesMatchServerContract() = runTest {
+        val calls = mutableListOf<String>()
+        var nextModelAppsResponse =
+            HomeNetworkResponse(
+                code = 200,
+                bodyText =
+                    """
+                    [
+                      {
+                        "appId": "app-shared",
+                        "app": { "id": "app-shared", "name": "Linear", "logoUrl": "https://cdn.example/linear.png" },
+                        "uses": { "kind": "shared", "legacyPin": true },
+                        "status": "ready",
+                        "excluded": false,
+                        "setBy": null,
+                        "canExclude": true,
+                        "canUnexclude": false
+                      },
+                      {
+                        "appId": "app-personal",
+                        "app": { "id": "app-personal", "name": "Notion", "logoUrl": null },
+                        "uses": { "kind": "personal", "accountId": "acc-1", "ownerUserId": "u-bob", "ownerDisplayName": "Bob" },
+                        "status": "needs_sign_in",
+                        "excluded": false,
+                        "setBy": null,
+                        "canExclude": false,
+                        "canUnexclude": false
+                      },
+                      {
+                        "appId": "app-excluded",
+                        "app": { "id": "app-excluded", "name": "GitHub", "logoUrl": null },
+                        "uses": { "kind": "none", "reason": "excluded", "setBy": "creator" },
+                        "status": "none",
+                        "excluded": true,
+                        "setBy": "admin",
+                        "canExclude": false,
+                        "canUnexclude": false
+                      },
+                      {
+                        "appId": "app-nosignin",
+                        "app": { "id": "app-nosignin", "name": "Docs", "logoUrl": null },
+                        "uses": { "kind": "no_sign_in" },
+                        "status": "ready"
+                      },
+                      {
+                        "appId": "app-future",
+                        "app": { "id": "app-future", "name": "Future", "logoUrl": null },
+                        "uses": { "kind": "service_identity" },
+                        "status": "ready"
+                      }
+                    ]
+                    """.trimIndent(),
+            )
+        val transport =
+            object : RaftManagedMcpConnectApi {
+                override suspend fun getConnectionAuthorization(appId: String, agentId: String, serverIdOverride: ServerId?) =
+                    HomeNetworkResponse(501, null)
+
+                override suspend fun addConnectionAgent(connectionId: String, agentId: String, serverIdOverride: ServerId?) =
+                    HomeNetworkResponse(501, null)
+
+                override suspend fun putAgentAssignment(agentId: String, appId: String, body: String, serverIdOverride: ServerId?) =
+                    HomeNetworkResponse(501, null)
+
+                override suspend fun startConnectionOAuth(appId: String, body: String, serverIdOverride: ServerId?) =
+                    HomeNetworkResponse(501, null)
+
+                override suspend fun pollOAuthAttempt(attemptId: String, serverIdOverride: ServerId?) =
+                    HomeNetworkResponse(501, null)
+
+                override suspend fun getAgentMcpModelApps(agentId: String, serverIdOverride: ServerId?): HomeNetworkResponse {
+                    calls += "GET /mcp/agents/$agentId/apps"
+                    return nextModelAppsResponse
+                }
+
+                override suspend fun putMcpModelAgentExclusion(appId: String, agentId: String, serverIdOverride: ServerId?): HomeNetworkResponse {
+                    calls += "PUT /mcp/apps/$appId/exclusions/$agentId"
+                    return HomeNetworkResponse(200, """{"agentId":"$agentId","excluded":true,"setBy":"creator","canExclude":false,"canUnexclude":true}""")
+                }
+
+                override suspend fun deleteMcpModelAgentExclusion(appId: String, agentId: String, serverIdOverride: ServerId?): HomeNetworkResponse {
+                    calls += "DELETE /mcp/apps/$appId/exclusions/$agentId"
+                    return HomeNetworkResponse(403, """{"error":"Admin exclusion","code":"$MCP_EXCLUSION_FORBIDDEN_CODE"}""")
+                }
+            }
+        val client = RaftManagedMcpConnectApiClient(transport)
+        val loaded = assertIs<DataResult.Content<List<McpModelAgentApp>>>(client.getAgentMcpModelApps(agentId)).data
+        assertEquals(5, loaded.size)
+        assertEquals(McpModelAgentUses.Shared(legacyPin = true), loaded[0].uses)
+        assertEquals("shared", loaded[0].accountParam)
+        assertTrue(loaded[0].canExclude)
+        assertFalse(loaded[0].isExcluded)
+
+        assertEquals(McpModelAgentUses.Personal("acc-1", "u-bob", "Bob"), loaded[1].uses)
+        assertEquals("acc-1", loaded[1].accountParam)
+        assertEquals(McpModelAgentAppStatus.NeedsSignIn, loaded[1].status)
+
+        // Top-level `setBy` takes precedence over `uses.setBy` (`slock#18150`).
+        assertTrue(loaded[2].isExcluded)
+        assertEquals(McpExclusionSetBy.Admin, loaded[2].effectiveSetBy)
+        assertNull(loaded[2].accountParam)
+
+        assertEquals(McpModelAgentUses.NoSignIn, loaded[3].uses)
+        assertEquals(McpModelAgentUses.Unknown("service_identity"), loaded[4].uses)
+
+        assertIs<DataResult.Content<Unit>>(client.excludeAgentFromMcpApp("app-shared", agentId))
+        val staleDelete = assertIs<DataResult.Error>(client.unexcludeAgentFromMcpApp("app-excluded", agentId))
+        assertTrue(staleDelete.error.isMcpExclusionStale())
+
+        nextModelAppsResponse = HomeNetworkResponse(404, """{"error":"off","code":"$MCP_ACCOUNT_MODEL_OFF_CODE"}""")
+        val modelOff = assertIs<DataResult.Error>(client.getAgentMcpModelApps(agentId))
+        assertTrue(modelOff.error.isMcpAccountModelOff())
+
+        assertTrue(ScreenError(code = "http_409", serverCode = MCP_LEGACY_WRITE_RETIRED_CODE).isMcpLegacyWriteRetired())
+        assertEquals(McpAppErrorCode.LegacyWriteRetired, ScreenError(code = "http_409", serverCode = MCP_LEGACY_WRITE_RETIRED_CODE).mcpAppErrorCode())
+        assertTrue(ScreenError(code = "http_404", serverCode = MCP_AGENT_NOT_FOUND_CODE).isMcpExclusionStale())
+        assertTrue(ScreenError(code = "http_404", serverCode = MCP_EXCLUSION_NOT_FOUND_CODE).isMcpExclusionStale())
+        assertFalse(ScreenError(code = "http_500", serverCode = "internal_error").isMcpExclusionStale())
+
+        // Given-agent block classification (`slock#18187`).
+        assertNull(mcpModelGivenAgentBlock("active"))
+        assertEquals(McpModelGivenAgentBlock.Admin, mcpModelGivenAgentBlock("disabled_by_admin"))
+        assertEquals(McpModelGivenAgentBlock.Creator, mcpModelGivenAgentBlock("disabled_by_creator"))
+        assertEquals(McpModelGivenAgentBlock.Other, mcpModelGivenAgentBlock("future_status"))
+        assertEquals(McpModelGivenAgentBlock.Other, mcpModelGivenAgentBlock(null))
+        assertNull(parseMcpModelAgentApps("{}"))
+
+        assertEquals(
+            listOf(
+                "GET /mcp/agents/$agentId/apps",
+                "PUT /mcp/apps/app-shared/exclusions/$agentId",
+                "DELETE /mcp/apps/app-excluded/exclusions/$agentId",
+                "GET /mcp/agents/$agentId/apps",
             ),
             calls,
         )

@@ -20,12 +20,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import build.raft.app.RaftAppSpacing
 import build.raft.app.RaftTraceIdNote
 import build.raft.app.data.DataResult
+import build.raft.app.data.MCP_ACCOUNT_MODEL_OFF_CODE
 import build.raft.app.data.McpAccountKind
 import build.raft.app.data.McpAgentAccountBlock
 import build.raft.app.data.McpAgentAccountChoice
@@ -40,6 +44,10 @@ import build.raft.app.data.McpConnectionAuthKind
 import build.raft.app.data.McpConnectionAuthorizationView
 import build.raft.app.data.McpConnectionStatus
 import build.raft.app.data.McpCurrentAccountSummary
+import build.raft.app.data.McpExclusionSetBy
+import build.raft.app.data.McpModelAgentApp
+import build.raft.app.data.McpModelAgentAppStatus
+import build.raft.app.data.McpModelAgentUses
 import build.raft.app.data.McpOAuthAttemptResult
 import build.raft.app.data.McpOAuthAttemptStatus
 import build.raft.app.data.McpOAuthSignInIntent
@@ -47,6 +55,7 @@ import build.raft.app.data.McpOAuthStartRequest
 import build.raft.app.data.McpOAuthStartResult
 import build.raft.app.data.RaftManagedMcpConnectApiClient
 import build.raft.app.data.ScreenError
+import build.raft.app.data.isMcpExclusionStale
 import build.raft.app.data.mcpAgentAccountAfterSignIn
 import build.raft.app.data.mcpAgentAccountBlock
 import build.raft.app.data.mcpAgentAccountModel
@@ -63,7 +72,9 @@ import build.raft.app.model.ServerId
 import build.raft.app.resources.*
 import build.raft.app.thread.MCP_OAUTH_POLL_INTERVAL_MILLIS
 import build.raft.app.thread.MCP_OAUTH_POLL_TIMEOUT_MILLIS
+import build.raft.app.thread.RaftConnectedAppLogo
 import build.raft.app.traceId
+import build.raft.designsystem.components.RaftAvatarSize
 import build.raft.designsystem.components.RaftBadge
 import build.raft.designsystem.components.RaftBadgeAppearance
 import build.raft.designsystem.components.RaftBadgeVariant
@@ -75,8 +86,14 @@ import build.raft.designsystem.components.RaftButtonSize
 import build.raft.designsystem.components.RaftButtonVariant
 import build.raft.designsystem.components.RaftDialog
 import build.raft.designsystem.components.RaftDialogSize
+import build.raft.designsystem.components.RaftIconButton
+import build.raft.designsystem.components.RaftIconButtonSize
+import build.raft.designsystem.components.RaftListRow
+import build.raft.designsystem.components.RaftListRowChevron
+import build.raft.designsystem.components.RaftListRowVariant
 import build.raft.designsystem.components.RaftRadioGroup
 import build.raft.designsystem.components.RaftRadioRow
+import build.raft.designsystem.components.RaftSwitch
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
 import kotlinx.coroutines.delay
@@ -115,11 +132,33 @@ internal fun membersAgentMcpChoiceTag(key: String): String = "mcp-agent-account-
 
 internal fun membersAgentMcpReasonTag(key: String): String = "mcp-agent-account-reason-$key"
 
-/** Collaborator backing MCP App list, revoke/restore, and account/connection drawer writes. */
+internal const val MembersAgentMcpModelLoadFailedTag: String = "mcp-model-agent-apps-load-failed"
+internal const val MembersAgentMcpModelRetryTag: String = "mcp-model-agent-apps-retry"
+
+internal fun membersAgentMcpModelRowTag(appId: String): String = "mcp-model-agent-app-$appId"
+
+internal fun membersAgentMcpModelSwitchTag(appId: String): String = "mcp-model-agent-app-switch-$appId"
+
+internal fun membersAgentMcpModelOpenTag(appId: String): String = "mcp-model-agent-app-open-$appId"
+
+internal fun membersAgentMcpModelFailedTag(appId: String): String = "mcp-model-agent-app-failed-$appId"
+
+/** Collaborator backing MCP App list, revoke/restore, account/connection drawer, and `mcp_account_model` rows. */
 internal interface MembersAgentMcpAppsHost {
     val viewerUserId: String?
 
+    /** Server flag `mcp_account_model`: uses `/mcp/agents/:id/apps` + per-Agent exclusion toggles. */
+    val mcpAccountModelEnabled: Boolean get() = false
+
     suspend fun loadAgentMcpApps(agentId: MemberId): DataResult<List<McpAgentAppView>>
+
+    suspend fun loadAgentMcpModelApps(agentId: MemberId): DataResult<List<McpModelAgentApp>> =
+        DataResult.Error(ScreenError(code = "http_404", serverCode = MCP_ACCOUNT_MODEL_OFF_CODE))
+
+    suspend fun setMcpModelAgentExcluded(appId: String, agentId: MemberId, excluded: Boolean): DataResult<Unit> =
+        DataResult.Error(ScreenError(code = "http_501"))
+
+    fun openMcpAppAccounts(appId: String, accountParam: String?) = Unit
 
     suspend fun setMcpAppEnabled(agentId: MemberId, appId: String, enabled: Boolean): DataResult<Unit>
 
@@ -144,12 +183,26 @@ internal interface MembersAgentMcpAppsHost {
 internal class ProductionMembersAgentMcpAppsHost(
     private val apiClient: RaftManagedMcpConnectApiClient,
     override val viewerUserId: String?,
+    override val mcpAccountModelEnabled: Boolean = false,
     private val serverIdOverride: ServerId? = null,
     private val onOpenUrl: (String) -> Unit,
+    private val onOpenMcpAppAccounts: (appId: String, accountParam: String?) -> Unit = { _, _ -> },
     private val onShowUndoToast: (message: String, undoLabel: String, onUndo: () -> Unit) -> Unit,
 ) : MembersAgentMcpAppsHost {
     override suspend fun loadAgentMcpApps(agentId: MemberId): DataResult<List<McpAgentAppView>> =
         apiClient.getAgentMcpApps(agentId.value, serverIdOverride = serverIdOverride)
+
+    override suspend fun loadAgentMcpModelApps(agentId: MemberId): DataResult<List<McpModelAgentApp>> =
+        apiClient.getAgentMcpModelApps(agentId.value, serverIdOverride = serverIdOverride)
+
+    override suspend fun setMcpModelAgentExcluded(appId: String, agentId: MemberId, excluded: Boolean): DataResult<Unit> =
+        if (excluded) {
+            apiClient.excludeAgentFromMcpApp(appId = appId, agentId = agentId.value, serverIdOverride = serverIdOverride)
+        } else {
+            apiClient.unexcludeAgentFromMcpApp(appId = appId, agentId = agentId.value, serverIdOverride = serverIdOverride)
+        }
+
+    override fun openMcpAppAccounts(appId: String, accountParam: String?) = onOpenMcpAppAccounts(appId, accountParam)
 
     override suspend fun setMcpAppEnabled(agentId: MemberId, appId: String, enabled: Boolean): DataResult<Unit> =
         apiClient.updateAgentAssignment(
@@ -202,6 +255,219 @@ internal class ProductionMembersAgentMcpAppsHost(
     override fun showRevokedUndoToast(message: String, undoLabel: String, onUndo: () -> Unit) =
         onShowUndoToast(message, undoLabel, onUndo)
 }
+
+/**
+ * One MCP App row on the Agent profile's Apps tab under `mcp_account_model` (`slock#18150`
+ * `McpModelAgentAppRows.tsx`): App logo + name, which account the Agent uses (with expired warning
+ * when `needs_sign_in`), chevron linking to App details › Accounts at that account row, and an
+ * exclusion switch only where the server allows (`canExclude` while on, `canUnexclude` while off).
+ */
+@Composable
+internal fun MembersAgentMcpModelAppRow(
+    app: McpModelAgentApp,
+    agentId: MemberId,
+    agentName: String,
+    viewerUserId: String?,
+    host: MembersAgentMcpAppsHost,
+    onReload: suspend () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val currentHost by rememberUpdatedState(host)
+    val currentOnReload by rememberUpdatedState(onReload)
+    val effectiveAgentName =
+        agentName.trim().takeIf { it.isNotEmpty() }
+            ?: stringResource(Res.string.member_mcp_accounts_this_agent)
+    val line = mcpModelAgentAppLineText(app = app, agentName = effectiveAgentName, viewerUserId = viewerUserId)
+    val on = !app.isExcluded
+    val switchable = if (on) app.canExclude else app.canUnexclude
+
+    var pending by remember(agentId, app.appId) { mutableStateOf<Boolean?>(null) }
+    var failed by remember(agentId, app.appId) { mutableStateOf(false) }
+    var failedTraceId by remember(agentId, app.appId) { mutableStateOf<String?>(null) }
+
+    val openLabel = stringResource(Res.string.member_mcp_model_agent_app_open, app.app.name)
+    val switchLabel = stringResource(Res.string.member_mcp_model_agent_app_switch, effectiveAgentName, app.app.name)
+    val expiredLabel = stringResource(Res.string.member_mcp_status_sign_in_expired)
+    val warningColor = RaftTheme.colors.warningStrong
+
+    val description =
+        line?.let { base ->
+            buildAnnotatedString {
+                append(base)
+                if (app.status == McpModelAgentAppStatus.NeedsSignIn) {
+                    append(" · ")
+                    withStyle(SpanStyle(color = warningColor)) {
+                        append(expiredLabel)
+                    }
+                }
+            }
+        }
+
+    fun toggleExcluded(nextOn: Boolean) {
+        if (pending != null) return
+        pending = nextOn
+        failed = false
+        failedTraceId = null
+        scope.launch {
+            try {
+                when (val result = currentHost.setMcpModelAgentExcluded(app.appId, agentId, excluded = !nextOn)) {
+                    is DataResult.Content -> currentOnReload()
+                    is DataResult.Error -> {
+                        if (result.error.isMcpExclusionStale()) {
+                            currentOnReload()
+                        } else {
+                            failed = true
+                            failedTraceId = result.error.traceId
+                        }
+                    }
+                    is DataResult.NoPermission -> {
+                        failed = true
+                        failedTraceId = result.blocker.traceId
+                    }
+                    is DataResult.Empty -> {
+                        failed = true
+                        failedTraceId = null
+                    }
+                }
+            } finally {
+                pending = null
+            }
+        }
+    }
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        RaftListRow(
+            title = app.app.name,
+            modifier = Modifier.testTag(membersAgentMcpModelRowTag(app.appId)),
+            onClick =
+                if (!switchable) {
+                    { currentHost.openMcpAppAccounts(app.appId, app.accountParam) }
+                } else {
+                    null
+                },
+            variant = RaftListRowVariant.Plain,
+            richDescription = description,
+            wrapDescription = true,
+            leading = {
+                RaftConnectedAppLogo(
+                    name = app.app.name,
+                    logoUrl = app.app.logoUrl,
+                    size = RaftAvatarSize.Xs,
+                )
+            },
+            trailing = {
+                if (switchable) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RaftSwitch(
+                            checked = pending ?: on,
+                            onCheckedChange = ::toggleExcluded,
+                            enabled = pending == null,
+                            label = switchLabel,
+                            modifier = Modifier.testTag(membersAgentMcpModelSwitchTag(app.appId)),
+                        )
+                        RaftIconButton(
+                            onClick = { currentHost.openMcpAppAccounts(app.appId, app.accountParam) },
+                            tooltip = openLabel,
+                            variant = RaftButtonVariant.Ghost,
+                            size = RaftIconButtonSize.Md,
+                            modifier = Modifier.testTag(membersAgentMcpModelOpenTag(app.appId)),
+                        ) {
+                            RaftListRowChevron()
+                        }
+                    }
+                } else {
+                    RaftListRowChevron()
+                }
+            },
+        )
+        if (failed) {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(start = 52.dp, end = 16.dp, bottom = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                RaftText(
+                    text = stringResource(Res.string.member_mcp_model_save_failed),
+                    style = RaftTheme.typography.footnote,
+                    color = RaftTheme.colors.dangerStrong,
+                    modifier = Modifier.testTag(membersAgentMcpModelFailedTag(app.appId)),
+                )
+                RaftTraceIdNote(failedTraceId)
+            }
+        }
+    }
+}
+
+/** Inline failure row when the first `GET /mcp/agents/:id/apps` load fails (`slock#18150`). */
+@Composable
+internal fun MembersAgentMcpModelLoadFailedRow(
+    traceId: String?,
+    onRetry: () -> Unit,
+) {
+    Column(modifier = Modifier.fillMaxWidth().testTag(MembersAgentMcpModelLoadFailedTag)) {
+        RaftListRow(
+            title = stringResource(Res.string.member_mcp_load_failed),
+            variant = RaftListRowVariant.Plain,
+            titleMaxLines = 3,
+            trailing = {
+                RaftButton(
+                    text = stringResource(Res.string.common_retry),
+                    onClick = onRetry,
+                    variant = RaftButtonVariant.Default,
+                    size = RaftButtonSize.Md,
+                    modifier = Modifier.testTag(MembersAgentMcpModelRetryTag),
+                )
+            },
+        )
+        if (!traceId.isNullOrBlank()) {
+            Column(modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 10.dp)) {
+                RaftTraceIdNote(traceId)
+            }
+        }
+    }
+}
+
+@Composable
+internal fun mcpModelAgentAppLineText(
+    app: McpModelAgentApp,
+    agentName: String,
+    viewerUserId: String?,
+): String? =
+    when (val uses = app.uses) {
+        is McpModelAgentUses.Shared ->
+            stringResource(Res.string.member_mcp_model_agent_app_uses_shared)
+        is McpModelAgentUses.Personal ->
+            if (viewerUserId != null && uses.ownerUserId == viewerUserId) {
+                stringResource(Res.string.member_mcp_model_agent_app_uses_mine)
+            } else {
+                val owner =
+                    uses.ownerDisplayName?.trim()?.takeIf { it.isNotEmpty() }
+                        ?: stringResource(Res.string.agent_context_view_former_member)
+                stringResource(Res.string.member_mcp_model_agent_app_uses_owner, owner)
+            }
+        is McpModelAgentUses.None -> {
+            val setBy = app.effectiveSetBy
+            when {
+                uses.reason == "excluded" && setBy == McpExclusionSetBy.Creator ->
+                    stringResource(Res.string.member_mcp_model_agent_app_off)
+                uses.reason == "excluded" && setBy == McpExclusionSetBy.Admin && !app.canUnexclude ->
+                    stringResource(Res.string.thread_action_card_mcp_account_request_not_given_excluded_by_admin, agentName)
+                uses.reason == "excluded" ->
+                    stringResource(Res.string.member_mcp_model_agent_app_excluded)
+                uses.reason == "no_shared_account" ->
+                    stringResource(Res.string.member_mcp_model_agent_app_no_account)
+                uses.reason == "app_disabled" ->
+                    stringResource(Res.string.member_mcp_model_agent_app_disabled)
+                else ->
+                    stringResource(Res.string.member_mcp_model_agent_app_unavailable)
+            }
+        }
+        McpModelAgentUses.NoSignIn ->
+            stringResource(Res.string.member_mcp_model_agent_app_no_sign_in)
+        is McpModelAgentUses.Unknown -> null
+    }
 
 /**
  * One MCP App row inside the Agent profile's Apps section (v33 D2 `agent-penny`, `#wg-apps-ux:#45`,
@@ -1303,6 +1569,7 @@ internal fun mcpDrawerErrorText(error: McpDrawerActionError): String =
                 McpAppErrorCode.ConnectionRequestInvalid -> stringResource(Res.string.thread_action_card_mcp_error_connection_request_invalid)
                 McpAppErrorCode.HeaderNamesUnset -> stringResource(Res.string.thread_action_card_mcp_error_header_names_unset)
                 McpAppErrorCode.OAuthUnsafeUrl -> stringResource(Res.string.thread_action_card_mcp_error_oauth_unsafe_url)
+                McpAppErrorCode.LegacyWriteRetired -> stringResource(Res.string.thread_action_card_mcp_model_legacy_retired)
                 McpAppErrorCode.Forbidden -> stringResource(Res.string.thread_action_card_mcp_error_forbidden)
                 McpAppErrorCode.Generic ->
                     err.serverMessage?.takeIf { it.isNotBlank() }

@@ -435,7 +435,7 @@ internal fun rememberThreadRouteActionCards(
                 evaluateCardAccess = evaluateCardAccess,
                 mcpAccountModelEnabled = mcpAccountModelEnabled,
                 onOpenMcpAppAccounts = { appId ->
-                    pager.openSettingsMarketplacePage(storeScope = storeScope, installedAppId = appId)
+                    pager.openSettingsMarketplacePage(storeScope = storeScope, mcpAppId = appId)
                 },
                 mcpConnectCardHost = mcpConnectCardHost,
                 coroutineScope = coroutineScope,
