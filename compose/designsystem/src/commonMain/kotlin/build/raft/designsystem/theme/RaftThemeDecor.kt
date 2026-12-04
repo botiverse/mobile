@@ -5,17 +5,18 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.node.CompositionLocalConsumerModifierNode
 import androidx.compose.ui.node.DrawModifierNode
 import androidx.compose.ui.node.ModifierNodeElement
 import androidx.compose.ui.node.currentValueOf
 import androidx.compose.ui.platform.InspectorInfo
-import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.isSpecified
 import androidx.compose.ui.unit.max
+import build.raft.designsystem.components.RaftModifierCounters
 import build.raft.designsystem.tokens.RaftPixelArt
 import build.raft.designsystem.tokens.RaftThemeDecorArt
 import build.raft.designsystem.tokens.RaftThemeId
@@ -141,9 +142,10 @@ private data class RaftThemeDecorElement(
     val windowWidth: Dp,
     val topEndOffset: (artWidth: Dp) -> Dp?,
 ) : ModifierNodeElement<RaftThemeDecorNode>() {
-    override fun create() = RaftThemeDecorNode(slot, windowWidth, topEndOffset)
+    override fun create() = RaftThemeDecorNode(slot, windowWidth, topEndOffset).also { RaftModifierCounters.created(RaftModifierCounters.Component.ThemeDecor) }
 
     override fun update(node: RaftThemeDecorNode) {
+        RaftModifierCounters.updated(RaftModifierCounters.Component.ThemeDecor)
         node.slot = slot
         node.windowWidth = windowWidth
         node.topEndOffset = topEndOffset

@@ -69,9 +69,12 @@ private data class RaftSafeAreaElement(
     val sides: WindowInsetsSides,
     val pad: Boolean,
 ) : ModifierNodeElement<RaftSafeAreaNode>() {
-    override fun create() = RaftSafeAreaNode(sides, pad)
+    override fun create() = RaftSafeAreaNode(sides, pad).also { RaftModifierCounters.created(RaftModifierCounters.Component.SafeArea) }
 
-    override fun update(node: RaftSafeAreaNode) = node.update(sides, pad)
+    override fun update(node: RaftSafeAreaNode) {
+        RaftModifierCounters.updated(RaftModifierCounters.Component.SafeArea)
+        node.update(sides, pad)
+    }
 
     override fun InspectorInfo.inspectableProperties() {
         name = if (pad) "raftSafeAreaHorizontalPadding" else "raftConsumeSafeAreaHorizontal"

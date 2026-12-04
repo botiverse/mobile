@@ -255,9 +255,10 @@ internal data class RaftCoverStateOverlayElement(
     val shape: Shape,
     val onTop: Boolean,
 ) : ModifierNodeElement<RaftCoverStateOverlayNode>() {
-    override fun create() = RaftCoverStateOverlayNode(shape, onTop)
+    override fun create() = RaftCoverStateOverlayNode(shape, onTop).also { RaftModifierCounters.created(RaftModifierCounters.Component.CoverStateOverlay) }
 
     override fun update(node: RaftCoverStateOverlayNode) {
+        RaftModifierCounters.updated(RaftModifierCounters.Component.CoverStateOverlay)
         node.shape = shape
         node.onTop = onTop
         node.invalidateDraw()
@@ -319,9 +320,12 @@ private data class RaftPointerHoverElement(
     val interactionSource: MutableInteractionSource,
     val enabled: Boolean,
 ) : ModifierNodeElement<RaftPointerHoverNode>() {
-    override fun create() = RaftPointerHoverNode(interactionSource, enabled)
+    override fun create() = RaftPointerHoverNode(interactionSource, enabled).also { RaftModifierCounters.created(RaftModifierCounters.Component.PointerHover) }
 
-    override fun update(node: RaftPointerHoverNode) = node.update(interactionSource, enabled)
+    override fun update(node: RaftPointerHoverNode) {
+        RaftModifierCounters.updated(RaftModifierCounters.Component.PointerHover)
+        node.update(interactionSource, enabled)
+    }
 }
 
 internal class RaftPointerHoverNode(
@@ -376,9 +380,12 @@ private data class RaftPointerHoverPositionElement(
     val enabled: Boolean,
     val onHover: (Offset?) -> Unit,
 ) : ModifierNodeElement<RaftPointerHoverPositionNode>() {
-    override fun create() = RaftPointerHoverPositionNode(enabled, onHover)
+    override fun create() = RaftPointerHoverPositionNode(enabled, onHover).also { RaftModifierCounters.created(RaftModifierCounters.Component.PointerHoverPosition) }
 
-    override fun update(node: RaftPointerHoverPositionNode) = node.update(enabled, onHover)
+    override fun update(node: RaftPointerHoverPositionNode) {
+        RaftModifierCounters.updated(RaftModifierCounters.Component.PointerHoverPosition)
+        node.update(enabled, onHover)
+    }
 }
 
 private class RaftPointerHoverPositionNode(

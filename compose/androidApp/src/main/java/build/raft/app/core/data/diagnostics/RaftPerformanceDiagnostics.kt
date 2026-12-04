@@ -9,6 +9,7 @@ import android.view.Window
 import androidx.metrics.performance.JankStats
 import androidx.metrics.performance.PerformanceMetricsState
 import build.raft.app.BuildConfig
+import build.raft.designsystem.components.RaftModifierCounters
 import java.util.IdentityHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -41,6 +42,9 @@ object RaftPerformanceDiagnostics {
     fun install(window: Window) {
         if (windowTrackings.containsKey(window)) return
         RaftPerformanceTraceRing.configure(BuildConfig.PERFORMANCE_TRACE_RING_ENABLED)
+        // The DS node counters go with the trace ring (perf builds, including release-profileable):
+        // off, each DS modifier element pays one flag read.
+        RaftModifierCounters.enabled = RaftPerformanceTraceRing.isEnabled()
         if (!RaftPerformanceTraceRing.isEnabled()) {
             windowTrackings[window] = WindowTracking(jankStats = null, frameMetricsListener = null)
             RaftAppLog.d(Tag, "performance_tracking_disabled windows=${windowTrackings.size}")
@@ -95,6 +99,7 @@ object RaftPerformanceDiagnostics {
     @Synchronized
     fun uninstall(window: Window) {
         val tracking = windowTrackings.remove(window) ?: return
+        logDsNodeCounters(route.get())
         tracking.jankStats?.isTrackingEnabled = false
         tracking.frameMetricsListener?.let { listener ->
             runCatching { window.removeOnFrameMetricsAvailableListener(listener) }
@@ -107,7 +112,9 @@ object RaftPerformanceDiagnostics {
 
     fun updateRoute(view: View, nextRoute: String) {
         val sanitized = nextRoute.takeIf { it.isNotBlank() } ?: "unknown"
-        if (route.getAndSet(sanitized) != sanitized) {
+        val previous = route.getAndSet(sanitized)
+        if (previous != sanitized) {
+            logDsNodeCounters(previous)
             RaftAppLog.d(
                     Tag,
                     "route route=$sanitized operation=${operation.get()} " +
@@ -117,6 +124,18 @@ object RaftPerformanceDiagnostics {
         runCatching {
             PerformanceMetricsState.getHolderForHierarchy(view).state?.putState("route", sanitized)
         }
+    }
+
+    /**
+     * The design system's modifier node work since the counters were turned on (cumulative: diff
+     * two lines for a span), as `ds_nodes route=<route left> ds_node_updates_count=…
+     * ds_node_creates_count=…`, then one `ds_node component=<modifier> creates=… updates=…` per
+     * modifier that did any (#proj-mobile:#548).
+     */
+    private fun logDsNodeCounters(routeName: String) {
+        if (!RaftModifierCounters.enabled) return
+        RaftAppLog.d(Tag, "ds_nodes route=$routeName ${RaftModifierCounters.summaryLine()}")
+        RaftModifierCounters.componentLines().forEach { RaftAppLog.d(Tag, "ds_node $it") }
     }
 
     fun updateOperation(view: View, nextOperation: String) {

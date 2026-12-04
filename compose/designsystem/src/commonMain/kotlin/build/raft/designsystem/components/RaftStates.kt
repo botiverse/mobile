@@ -695,9 +695,10 @@ private data class RaftTouchTargetElement(
     val expandStart: Boolean,
     val reach: RaftTouchReach?,
 ) : ModifierNodeElement<RaftTouchTargetNode>() {
-    override fun create() = RaftTouchTargetNode(minSize, enabled, interactionSource, onClick, onLongClick, expandStart, reach)
+    override fun create() = RaftTouchTargetNode(minSize, enabled, interactionSource, onClick, onLongClick, expandStart, reach).also { RaftModifierCounters.created(RaftModifierCounters.Component.TouchTarget) }
 
     override fun update(node: RaftTouchTargetNode) {
+        RaftModifierCounters.updated(RaftModifierCounters.Component.TouchTarget)
         node.minSize = minSize
         node.enabled = enabled
         node.interactionSource = interactionSource
