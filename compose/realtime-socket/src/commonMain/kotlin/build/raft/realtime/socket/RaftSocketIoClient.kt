@@ -197,7 +197,8 @@ class RaftSocketIoClient(
         return true
     }
 
-    internal fun reconnectDelay(failures: Int): Long = config.reconnect.delayMillis(failures, random)
+    internal fun reconnectDelay(failures: Int, retryAfterMillis: Long? = null): Long =
+        config.reconnect.delayMillis(failures, random, retryAfterMillis)
 
     internal val connectTimeoutMillis: Long get() = config.connectTimeoutMillis
 
@@ -270,7 +271,7 @@ class RaftSocketIoClient(
                 if (immediateRetry) {
                     0L
                 } else {
-                    reconnectDelay(engineFailures).also { engineFailures += 1 }
+                    reconnectDelay(engineFailures, outcome.retryAfterMillis).also { engineFailures += 1 }
                 }
             immediateRetry = false
             log(
@@ -312,6 +313,21 @@ class RaftSocketIoClient(
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (error: Throwable) {
+                val rejection = error.findWebSocketUpgradeRejection()
+                if (rejection != null) {
+                    val reason =
+                        when {
+                            rejection.isServerBusy -> RaftSocketDisconnectReason.ServerBusy
+                            rejection.isServerDraining -> RaftSocketDisconnectReason.ServerDraining
+                            else -> RaftSocketDisconnectReason.TransportError
+                        }
+                    log(
+                        "realtime_socket_connect_failed reason=${reason.token} status=${rejection.statusCode} " +
+                            "slockReason=${rejection.slockReason.orEmpty().token()} " +
+                            "retryAfterMs=${rejection.retryAfterMillis ?: -1L} generation=$generation",
+                    )
+                    return EngineOutcome(reason, opened = false, retryAfterMillis = rejection.retryAfterMillis)
+                }
                 log("realtime_socket_connect_failed reason=transport_error error=${error::class.simpleName} generation=$generation")
                 return EngineOutcome(RaftSocketDisconnectReason.TransportError, opened = false)
             }
@@ -524,7 +540,11 @@ class RaftSocketIoClient(
         class Binary(val bytes: ByteArray) : Outgoing
     }
 
-    private class EngineOutcome(val reason: RaftSocketDisconnectReason, val opened: Boolean)
+    private class EngineOutcome(
+        val reason: RaftSocketDisconnectReason,
+        val opened: Boolean,
+        val retryAfterMillis: Long? = null,
+    )
 
     companion object {
         /** The ack wait iOS used for `sync:horizon` (Socket.IO-Client-Swift `timingOut(after: 10)`). */

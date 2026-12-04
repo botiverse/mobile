@@ -72,6 +72,7 @@ class SharedHomeStoreMultiServerBadgeTest {
     private fun TestScope.createStore(
         api: ScriptedMultiServerHomeApi,
         session: StoredAuthSession = multiServerSession(),
+        socketDownForMillis: (serverId: String) -> Long? = { null },
     ): SharedHomeStore {
         val authStore = InMemoryRaftAuthSessionStore(session)
         return SharedHomeStore(
@@ -102,7 +103,40 @@ class SharedHomeStoreMultiServerBadgeTest {
                 ),
             scope = backgroundScope,
             nowMillis = { testScheduler.currentTime },
+            socketDownForMillis = socketDownForMillis,
         )
+    }
+
+    @Test
+    fun warmForegroundHiddenServerUnreadSummarySkipsWhileSocketDownUnderThreeMinutesAndRunsPastValve() = runTest {
+        var downForMs: Long? = 20_000L
+        val api = ScriptedMultiServerHomeApi()
+        val store = createStore(api, socketDownForMillis = { downForMs })
+        val appForeground = MutableStateFlow(true)
+        store.followAppLifecycle(appForeground)
+
+        store.accept(SharedHomeIntent.Start)
+        store.accept(SharedHomeIntent.SetSurfaceVisible(false))
+        runCurrent()
+        val summaryBefore = api.summaryReads
+
+        // Socket down < 3 min: warm foreground return skips /servers/unread-summary.
+        appForeground.value = false
+        runCurrent()
+        appForeground.value = true
+        store.requestHiddenServerActivityUnreadRefreshIfMultiServer()
+        runCurrent()
+        advanceTimeBy(HOME_HIDDEN_SERVER_UNREAD_REFRESH_MIN_INTERVAL_MS + 100L)
+        runCurrent()
+        assertEquals(summaryBefore, api.summaryReads, "cross-server unread summary skips while socket is down < 3 min")
+
+        // Past 3-minute safety valve: warm foreground return reads /servers/unread-summary normally.
+        downForMs = build.raft.app.data.realtime.SOCKET_DOWN_REREAD_AFTER_MILLIS
+        appForeground.value = false
+        runCurrent()
+        appForeground.value = true
+        runCurrent()
+        assertEquals(summaryBefore + 1, api.summaryReads, "past 3 min safety valve cross-server unread summary runs")
     }
 
     @Test

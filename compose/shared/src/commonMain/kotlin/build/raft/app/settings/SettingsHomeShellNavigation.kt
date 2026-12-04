@@ -24,8 +24,10 @@ import build.raft.app.data.SharedHomeState
 import build.raft.app.data.RAFT_FRESHNESS_CONNECTED_FOREGROUND_SKIP_MILLIS
 import build.raft.app.data.RaftShellStoreScope
 import build.raft.app.data.StoredAuthSession
+import build.raft.app.data.realtime.ProcessRaftSocketDowntime
 import build.raft.app.data.realtime.RaftRealtimeConnectionCauses
 import build.raft.app.data.realtime.RaftRealtimeNotifyContract
+import build.raft.app.data.realtime.shouldRereadWithSocketDown
 import build.raft.app.homeSecondaryDestinationKeys
 import build.raft.app.iconName
 import build.raft.app.members.iconName
@@ -728,6 +730,7 @@ internal class AppShellVisibleRefreshGate(
     private val staleRefreshMillis: Long = AppShellResumeStaleRefreshMillis,
     private val connectedForegroundSkipMillis: Long = RAFT_FRESHNESS_CONNECTED_FOREGROUND_SKIP_MILLIS,
     private val liveConnectionToken: (serverId: String) -> Long? = RaftRealtimeConnectionCauses::liveConnectionToken,
+    private val socketDownForMillis: (serverId: String) -> Long? = ProcessRaftSocketDowntime::downForMillis,
 ) {
     private var lastRefreshAtMillis: Long? = null
     private var lastRefreshServerId: String? = null
@@ -793,6 +796,14 @@ internal class AppShellVisibleRefreshGate(
             return false
         }
         val normalizedServerId = serverId?.trim()?.takeIf { it.isNotEmpty() }
+        if (
+            signal == AppShellVisibleRefreshSignal.Lifecycle &&
+            normalizedServerId != null &&
+            !shouldRereadWithSocketDown(socketDownForMillis(normalizedServerId))
+        ) {
+            lastDecisionCause = "socket_down"
+            return false
+        }
         val now = nowEpochMillis()
         val lastRefreshAt = lastRefreshAtMillis
         // raft-design freshness.md (#1411, #proj-mobile:#198): a foreground return while the server's

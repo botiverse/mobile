@@ -81,6 +81,8 @@ class RaftKmpRealtimeSocket @RaftCoreInternalApi constructor(
     dispatcher: CoroutineDispatcher,
     private val refreshWaitMillis: Long,
     health: RaftRealtimeSocketHealthSink = RaftRealtimeSessionHealth,
+    downtime: RaftSocketDowntimeSink = ProcessRaftSocketDowntime,
+    private val preserveDowntimeOnClose: Boolean = false,
 ) {
     /** Host constructor: production connector (Darwin on iOS, OkHttp on JVM) on its own serial thread. */
     constructor(
@@ -103,6 +105,8 @@ class RaftKmpRealtimeSocket @RaftCoreInternalApi constructor(
         parentScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
         dispatcher = Dispatchers.Default.limitedParallelism(1),
         refreshWaitMillis = DEFAULT_REFRESH_WAIT_MILLIS,
+        downtime = ProcessRaftSocketDowntime,
+        preserveDowntimeOnClose = true,
     )
 
     @Volatile private var token: String = token
@@ -110,7 +114,7 @@ class RaftKmpRealtimeSocket @RaftCoreInternalApi constructor(
     @Volatile private var closed = false
     private val pendingIncomingAcks = linkedMapOf<Long, RaftSocketIncomingAck>()
     private val healthProbe = RaftRealtimeSocketHealthProbe(serverId, health)
-    private val drops = RaftRealtimeDropTracker(serverId)
+    private val drops = RaftRealtimeDropTracker(serverId, downtime = downtime)
 
     private val client =
         RaftSocketIoClient(
@@ -141,7 +145,10 @@ class RaftKmpRealtimeSocket @RaftCoreInternalApi constructor(
             ),
         )
 
-    fun connect() = socket.connect()
+    fun connect() {
+        if (!closed) drops.onConnectRequested()
+        socket.connect()
+    }
 
     /** The token for the next attempt; also ends a pending post-rejection wait. */
     fun updateToken(token: String) {
@@ -189,12 +196,16 @@ class RaftKmpRealtimeSocket @RaftCoreInternalApi constructor(
     /** Leaves the server and releases everything; the object is unusable afterwards. */
     fun close() {
         closed = true
-        drops.onClosed()
+        drops.onClosed(preserveDowntime = preserveDowntimeOnClose)
         socket.disconnect()
         client.close()
     }
 
     private inner class Listener : RaftSocketIoListener {
+        override fun onConnecting(attempt: Int) {
+            if (!closed) drops.onConnecting()
+        }
+
         override fun onConnected(connection: RaftSocketConnection) {
             pendingIncomingAcks.clear()
             if (!closed) drops.onConnected(connection)
@@ -218,6 +229,7 @@ class RaftKmpRealtimeSocket @RaftCoreInternalApi constructor(
         }
 
         override fun onReconnectScheduled(attempt: Int, delayMillis: Long, reason: RaftSocketDisconnectReason) {
+            if (!closed) drops.onReconnectScheduled()
             listener.onReconnectScheduled(attempt, delayMillis, reason.token)
         }
     }

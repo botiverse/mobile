@@ -1,7 +1,8 @@
 package build.raft.app.data
 
 import build.raft.app.RaftCoreInternalApi
-
+import build.raft.app.data.realtime.ProcessRaftSocketDowntime
+import build.raft.app.data.realtime.shouldRereadWithSocketDown
 import build.raft.app.model.ServerId
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -36,6 +37,7 @@ class SharedForegroundReconciler @RaftCoreInternalApi constructor(
     private val coalesceWindowMs: Long = FOREGROUND_RECONCILE_COALESCE_MS,
     private val timeSource: TimeSource = TimeSource.Monotonic,
     private val diagnosticsLogger: (String) -> Unit = {},
+    private val socketDownForMillis: (serverId: String) -> Long? = ProcessRaftSocketDowntime::downForMillis,
 ) {
     private val mutex = Mutex()
     private var lastRefreshServerId: String? = null
@@ -97,6 +99,14 @@ class SharedForegroundReconciler @RaftCoreInternalApi constructor(
     fun onForeground(reason: String) {
         scope.launch {
             val serverId = currentServerId(reason) ?: return@launch
+            val downForMillis = socketDownForMillis(serverId)
+            if (!shouldRereadWithSocketDown(downForMillis)) {
+                diagnosticsLogger(
+                    "foreground_reconcile_skip reason=$reason serverId=$serverId " +
+                        "cause=socket_down downForMs=$downForMillis"
+                )
+                return@launch
+            }
             val shouldRefresh =
                 mutex.withLock {
                     val mark = lastRefreshMark

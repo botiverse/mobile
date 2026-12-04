@@ -1346,6 +1346,7 @@ internal fun AppShellAppPermissionUpdatesEffect(
     canManageIntegrations: Boolean,
     pageVisibleTick: Int,
 ) {
+    val latestServerId = rememberUpdatedState(serverId)
     LaunchedEffect(store, serverId, canManageIntegrations) {
         store.load(serverId = serverId, canManageIntegrations = canManageIntegrations)
     }
@@ -1360,8 +1361,11 @@ internal fun AppShellAppPermissionUpdatesEffect(
                 build.raft.app.data.RaftFreshnessTrigger.Reconnect ->
                     event.serverId?.let(store::refresh)
                 build.raft.app.data.RaftFreshnessTrigger.Foreground,
-                build.raft.app.data.RaftFreshnessTrigger.NetworkRestored ->
-                    store.refresh()
+                build.raft.app.data.RaftFreshnessTrigger.NetworkRestored -> {
+                    if (build.raft.app.data.realtime.ProcessRaftSocketDowntime.shouldReread(latestServerId.value)) {
+                        store.refresh()
+                    }
+                }
             }
         }
     }
@@ -1416,7 +1420,9 @@ internal fun AppShellFollowedTaskUnreadEffect(
                 build.raft.app.data.RaftFreshnessTrigger.Foreground,
                 build.raft.app.data.RaftFreshnessTrigger.NetworkRestored -> {
                     latestServerId.value?.let { activeServerId ->
-                        store.refresh(activeServerId, reason = build.raft.app.data.InboxFetchReason.Visibility)
+                        if (build.raft.app.data.realtime.ProcessRaftSocketDowntime.shouldReread(activeServerId)) {
+                            store.refresh(activeServerId, reason = build.raft.app.data.InboxFetchReason.Visibility)
+                        }
                     }
                 }
             }

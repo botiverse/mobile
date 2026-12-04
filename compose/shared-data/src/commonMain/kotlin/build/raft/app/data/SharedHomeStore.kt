@@ -16,6 +16,8 @@ import build.raft.app.data.realtime.PerReceiverStateScope
 import build.raft.app.data.realtime.PerReceiverStateVersionStore
 import build.raft.app.data.realtime.PerReceiverReadStateCheckpoint
 import build.raft.app.data.realtime.PerReceiverReadStateFactResult
+import build.raft.app.data.realtime.ProcessRaftSocketDowntime
+import build.raft.app.data.realtime.shouldRereadWithSocketDown
 import build.raft.app.network.sync.ReadStateSyncApplyResult
 import build.raft.app.network.sync.ReadStateSyncEvent
 import build.raft.app.network.sync.ReadStateSyncState
@@ -248,6 +250,7 @@ private data class HomeNotificationAuthority(
      * channels are evicted BEFORE anything cached can be displayed.
      */
     private val shouldSuppressCachedPersistRestore: ((accountId: String, serverId: String) -> Boolean)? = null,
+    private val socketDownForMillis: (serverId: String) -> Long? = ProcessRaftSocketDowntime::downForMillis,
 ) : SharedConversationIdentityProvider {
     private val _state = raftStoreState(SharedHomeState(), "SharedHomeStore")
     val state: StateFlow<SharedHomeState> = _state.asStateFlow()
@@ -1727,6 +1730,12 @@ private data class HomeNotificationAuthority(
         if (homeSurfaceVisible) return
         val content = _state.value.content as? SharedHomeContentState.Content ?: return
         if (content.session.servers.size <= 1) return
+        val serverId = content.baseSnapshot.server.id.value
+        val downForMillis = socketDownForMillis(serverId)
+        if (!shouldRereadWithSocketDown(downForMillis)) {
+            diagnosticsLogger("home_hidden_server_unread_skip serverId=$serverId reason=socket_down downForMs=$downForMillis")
+            return
+        }
         // Warm foreground return can trigger both `followAppLifecycle` and `SharedHomeShellStore`'s
         // foreground refresh within the same resume tick; skip queuing a redundant trailing fetch
         // when a hidden summary refresh just started.

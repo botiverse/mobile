@@ -3,7 +3,9 @@ package build.raft.app.thread
 import build.raft.app.data.RAFT_FRESHNESS_CONNECTED_FOREGROUND_SKIP_MILLIS
 import build.raft.app.data.RaftFreshnessTrigger
 import build.raft.app.data.raftForegroundGateNowMillis
+import build.raft.app.data.realtime.ProcessRaftSocketDowntime
 import build.raft.app.data.realtime.RaftRealtimeConnectionCauses
+import build.raft.app.data.realtime.shouldRereadWithSocketDown
 import build.raft.app.messages
 import build.raft.app.model.formatRaftTimestampLabel
 import build.raft.app.thread.toRaftTimeCapabilities
@@ -813,6 +815,7 @@ internal class ThreadVisibleResumeGate(
     private val nowMillis: () -> Long = ::raftForegroundGateNowMillis,
     private val connectedForegroundSkipMillis: Long = RAFT_FRESHNESS_CONNECTED_FOREGROUND_SKIP_MILLIS,
     private val liveConnectionToken: (serverId: String) -> Long? = RaftRealtimeConnectionCauses::liveConnectionToken,
+    private val socketDownForMillis: (serverId: String) -> Long? = ProcessRaftSocketDowntime::downForMillis,
 ) {
     // Snapshot state: a pending resume must itself re-trigger the drain effect,
     // because the lifecycle listener can latch it after `active` already
@@ -838,6 +841,7 @@ internal class ThreadVisibleResumeGate(
             return null
         }
         pendingVisibleResume = false
+        if (shouldSkipSocketDown(serverId)) return null
         if (shouldSkipConnectedForeground(serverId)) return null
         recordFreshCheck(serverId)
         return threadVisibleResumePlan(routeActive = true)
@@ -846,12 +850,18 @@ internal class ThreadVisibleResumeGate(
     fun onRouteBecameVisible(serverId: String? = null): ThreadVisibleResumePlan? {
         if (!pendingVisibleResume) return null
         pendingVisibleResume = false
+        if (shouldSkipSocketDown(serverId)) return null
         if (shouldSkipConnectedForeground(serverId)) return null
         recordFreshCheck(serverId)
         return ThreadVisibleResumePlan(
             refreshVisibleConversation = true,
             rejoinVisibleRooms = true
         )
+    }
+
+    private fun shouldSkipSocketDown(serverId: String?): Boolean {
+        val normalizedServerId = serverId?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+        return !shouldRereadWithSocketDown(socketDownForMillis(normalizedServerId))
     }
 
     private fun shouldSkipConnectedForeground(serverId: String?): Boolean {
