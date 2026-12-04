@@ -138,6 +138,8 @@ import kotlinx.coroutines.launch
     val status: AgentWorkersLoadStatus = AgentWorkersLoadStatus.Loading,
     /** Live rows from the latest read, excluding Workers already stopped locally since that read. */
     val workers: List<AgentWorkerRow> = emptyList(),
+    /** Computer CPU summary from the latest `known` workers snapshot (`slock#18270` / `#18277`). */
+    val computer: AgentWorkersComputerSnapshot? = null,
     /** Worker launches of the last 7 days from `GET /api/agents/:id/workers/recent?days=7`. */
     val recentWorkers: List<AgentRecentWorkerRow> = emptyList(),
     /** True while an initial recent-workers load is in flight (prevents empty-state flash). */
@@ -453,6 +455,7 @@ import kotlinx.coroutines.launch
                                         enabled = true,
                                         status = AgentWorkersLoadStatus.Known,
                                         workers = rawWorkers,
+                                        computer = snapshot.computer,
                                         refreshing = false,
                                         readAtMillis = completedAtMillis,
                                         receivedAtMillis = receivedAtMillis,
@@ -471,6 +474,7 @@ import kotlinx.coroutines.launch
                                         enabled = true,
                                         status = AgentWorkersLoadStatus.Unknown,
                                         workers = emptyList(),
+                                        computer = null,
                                         refreshing = false,
                                         readAtMillis = completedAtMillis,
                                         receivedAtMillis = null,
@@ -493,6 +497,7 @@ import kotlinx.coroutines.launch
                                 enabled = true,
                                 status = AgentWorkersLoadStatus.Unknown,
                                 workers = emptyList(),
+                                computer = null,
                                 refreshing = false,
                                 readAtMillis = completedAtMillis,
                                 receivedAtMillis = null,

@@ -30,8 +30,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import build.raft.app.ActivityRowTime
 import build.raft.app.RaftContentLucideIcon
@@ -731,6 +734,33 @@ private fun MembersAgentWorkerRow(
             null
         }
     val facts = listOfNotNull(conversationPart, postsInPart, row.model, durationPart, progressPart).joinToString(" · ")
+    val observed = membersAgentWorkerObservedLine(row = row, stale = stale, nowMillis = nowMillis, readAtMillis = readAtMillis)
+    val richFacts =
+        if (observed != null) {
+            buildAnnotatedString {
+                append(facts)
+                append("\n")
+                val out = observed.outputText
+                val act = observed.actionText
+                if (out != null) {
+                    if (observed.outputWarning) {
+                        withStyle(SpanStyle(color = colors.warningStrong, fontWeight = FontWeight.SemiBold)) {
+                            append(out)
+                        }
+                    } else {
+                        append(out)
+                    }
+                }
+                if (out != null && act != null) {
+                    append(" · ")
+                }
+                if (act != null) {
+                    append(act)
+                }
+            }
+        } else {
+            null
+        }
     val blockedReason =
         when {
             computerOffline -> stringResource(Res.string.agent_stop_turn_computer_offline)
@@ -751,9 +781,10 @@ private fun MembersAgentWorkerRow(
         modifier = Modifier.testTag(membersAgentWorkerRowTag(row.worker)),
         onClick = openClick,
         divider = divider,
-        description = facts,
+        description = if (richFacts == null) facts else null,
+        richDescription = richFacts,
         wrapDescription = true,
-        descriptionMaxLines = 3,
+        descriptionMaxLines = if (richFacts != null) 5 else 3,
         leading = { RaftContentLucideIcon(RaftLucideIconName.Bot, size = 20.dp) },
         subtitleContent =
             if (mark != null && markText != null) {

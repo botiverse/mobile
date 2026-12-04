@@ -327,6 +327,15 @@ internal fun resolveAgentReadinessCopySpec(
                 actor = actor,
                 code = primary.code,
             )
+        COMPUTER_FEATURE_TOO_OLD_CODE ->
+            AgentReadinessCopySpec(
+                light = light,
+                title = AgentReadinessTextSpec(res = Res.string.agent_readiness_computer_feature_too_old_title),
+                scope = scope,
+                detail = AgentReadinessTextSpec(res = Res.string.agent_readiness_computer_feature_too_old_title),
+                actor = actor,
+                code = primary.code,
+            )
         "runtime_missing" ->
             AgentReadinessCopySpec(
                 light = light,
@@ -385,7 +394,29 @@ internal fun formatAgentReadinessDisplayCopy(
             ?: defaultNowMillis()
     val spec = resolveAgentReadinessCopySpec(readiness, fallbackRuntimeId, nowMillis)
     val title = spec.title.localized()
-    val detail = spec.detail.localized()
+    val detail =
+        if (spec.code == COMPUTER_FEATURE_TOO_OLD_CODE && readiness.primary != null) {
+            val primary = readiness.primary!!
+            val params = parseComputerFeatureTooOldParams(primary, fallbackRuntimeId)
+            localizedComputerFeatureTooOldDetail(
+                behaviour =
+                    if (primary.behaviour == "advisory") {
+                        ComputerFeatureTooOldBehaviour.Advisory
+                    } else {
+                        ComputerFeatureTooOldBehaviour.Blocked
+                    },
+                params = params,
+                computerName = null,
+                resolution =
+                    if (params.managedByDesktop) {
+                        ComputerFeatureUpgradeResolution.ManagedByDesktop
+                    } else {
+                        ComputerFeatureUpgradeResolution.OpenComputer
+                    },
+            )
+        } else {
+            spec.detail.localized()
+        }
     val rawActor = spec.actor?.localized()
     val actor =
         if (rawActor != null && spec.wrapActorInSentence) {

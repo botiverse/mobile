@@ -23,6 +23,7 @@ val AGENT_READINESS_KNOWN_CODES: Set<String> =
         "computer_restarting",
         "computer_updating",
         "computer_too_old",
+        "computer_feature_too_old",
         "runtime_missing",
         "verification_required",
         "model_unavailable",
@@ -55,6 +56,10 @@ data class AgentReadinessFact(
     val until: Long? = null,
     val managedByDesktop: Boolean? = null,
     val model: String? = null,
+    val featureKind: String? = null,
+    val runtime: String? = null,
+    val minVersion: String? = null,
+    val currentVersion: String? = null,
 )
 
 /**
@@ -114,6 +119,12 @@ fun AgentReadiness?.attentionReadinessOrNull(): AgentReadiness? {
  */
 fun AgentReadiness?.isModelUnavailableAdvisory(): Boolean =
     this != null && state == "advisory" && primary?.code == "model_unavailable"
+
+fun AgentReadiness?.isComputerFeatureTooOldBlocked(): Boolean =
+    this != null && state == "blocked" && primary?.code == "computer_feature_too_old"
+
+fun AgentReadiness?.isComputerFeatureTooOldAdvisory(): Boolean =
+    this != null && state == "advisory" && primary?.code == "computer_feature_too_old"
 
 /** True when [AgentReadiness.primary] names a provider quota/rate-limit wait. */
 fun AgentReadiness.isLimitWait(): Boolean =

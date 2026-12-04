@@ -445,6 +445,33 @@ internal fun raftFormatReadiness(
                 link = null,
             )
         }
+        COMPUTER_FEATURE_TOO_OLD_CODE -> {
+            val params = parseComputerFeatureTooOldParams(primary, runtimeId)
+            val detail =
+                localizedComputerFeatureTooOldDetail(
+                    behaviour =
+                        if (primary.behaviour == ComputerReadinessBehaviour.Advisory) {
+                            ComputerFeatureTooOldBehaviour.Advisory
+                        } else {
+                            ComputerFeatureTooOldBehaviour.Blocked
+                        },
+                    params = params,
+                    computerName = null,
+                    resolution =
+                        if (params.managedByDesktop) {
+                            ComputerFeatureUpgradeResolution.ManagedByDesktop
+                        } else {
+                            ComputerFeatureUpgradeResolution.OpenComputer
+                        },
+                )
+            RaftReadinessCopy(
+                title = stringResource(Res.string.agent_readiness_computer_feature_too_old_title),
+                scope = scope,
+                detail = detail,
+                actor = actor,
+                link = null,
+            )
+        }
         "runtime_missing" ->
             RaftReadinessCopy(
                 title = stringResource(Res.string.settings_computers_readiness_runtime_missing_title, runtime),

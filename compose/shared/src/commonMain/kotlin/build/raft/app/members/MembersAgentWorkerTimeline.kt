@@ -177,6 +177,8 @@ internal fun MembersAgentWorkerTimelineDetail(
     onOpenMessage: (messageId: String) -> Unit,
     modifier: Modifier = Modifier,
     bottomSafeArea: Dp = 0.dp,
+    readAtMillis: Long = nowMillis,
+    computer: build.raft.app.data.AgentWorkersComputerSnapshot? = null,
 ) {
     val colors = RaftTheme.colors
     val typography = RaftTheme.typography
@@ -340,11 +342,28 @@ internal fun MembersAgentWorkerTimelineDetail(
                 AgentWorkerTimelineLoadStatus.Idle,
                 AgentWorkerTimelineLoadStatus.Loading,
                 AgentWorkerTimelineLoadStatus.Loaded -> {
+                    val observedSummary =
+                        if (live != null) {
+                            resolveAgentWorkerObservedSummary(
+                                row = live,
+                                stale = stale,
+                                nowMillis = effectiveNowMillis,
+                                readAtMillis = readAtMillis,
+                            )
+                        } else {
+                            null
+                        }
+                    val observedOutput = observedSummary?.output
+                    val processText = live?.let { membersAgentWorkerProcessText(it) }
+                    val computerText = if (live != null && computer != null) membersAgentWorkerComputerText(computer) else null
                     val hasFacts =
                         conversationSummary != null ||
                             !model.isNullOrBlank() ||
                             !startedAt.isNullOrBlank() ||
                             heldMs != null ||
+                            observedOutput != null ||
+                            computerText != null ||
+                            processText != null ||
                             reason != null
                     LazyColumn(
                         modifier = Modifier
@@ -395,6 +414,43 @@ internal fun MembersAgentWorkerTimelineDetail(
                                             Item(
                                                 term = stringResource(Res.string.member_activity_workers_detail_time),
                                                 value = timeParts,
+                                            )
+                                        }
+                                        if (observedOutput != null) {
+                                            val outputText = membersWorkerObservedOutputText(observedOutput)
+                                            Item(
+                                                term = stringResource(Res.string.member_activity_workers_detail_output),
+                                            ) {
+                                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                    RaftText(
+                                                        text = outputText,
+                                                        style =
+                                                            if (observedOutput.warning) {
+                                                                typography.callout.copy(fontWeight = FontWeight.SemiBold)
+                                                            } else {
+                                                                typography.callout
+                                                            },
+                                                        color = if (observedOutput.warning) colors.warningStrong else colors.foreground,
+                                                    )
+                                                    RaftText(
+                                                        text = stringResource(Res.string.member_activity_workers_detail_output_note),
+                                                        style = typography.caption,
+                                                        color = colors.foregroundHint,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        if (computerText != null) {
+                                            Item(
+                                                term = stringResource(Res.string.member_activity_workers_detail_computer),
+                                                value = computerText,
+                                            )
+                                        }
+                                        if (processText != null) {
+                                            Item(
+                                                term = stringResource(Res.string.member_activity_workers_detail_process),
+                                                value = processText,
+                                                mono = true,
                                             )
                                         }
                                         if (reason != null) {
@@ -513,7 +569,7 @@ private fun MembersAgentWorkerTimelineEventRow(
     val colors = RaftTheme.colors
     val typography = RaftTheme.typography
     val titleText = membersWorkerTimelineEventTitle(item, parentHandle, worker)
-    val detailParts = membersWorkerTimelineEventDetailParts(item)
+    val detailParts = membersWorkerTimelineEventDetailParts(item, parentHandle)
     val linkMessageId = item.data.viewableMessageIdOrNull()
     val clockText = formatRaftTimestampClockWithSeconds(item.occurredAt, timeContext).uppercase()
 
@@ -602,6 +658,7 @@ private fun AgentWorkerTimelineEventData.viewableMessageIdOrNull(): String? =
         is AgentWorkerTimelineEventData.Reported,
         is AgentWorkerTimelineEventData.Quiet,
         is AgentWorkerTimelineEventData.Active,
+        is AgentWorkerTimelineEventData.NoOutput,
         is AgentWorkerTimelineEventData.Ended -> null
     }
 
@@ -663,6 +720,8 @@ private fun membersWorkerTimelineEventTitle(
             stringResource(Res.string.member_activity_workers_event_quiet, membersWorkerSpanText(item.elapsedMs ?: 0L))
         is AgentWorkerTimelineEventData.Active ->
             stringResource(Res.string.member_activity_workers_event_active, membersWorkerSpanText(item.elapsedMs ?: 0L))
+        is AgentWorkerTimelineEventData.NoOutput ->
+            stringResource(Res.string.member_activity_workers_event_no_output, membersWorkerSpanText(item.elapsedMs ?: 0L))
         is AgentWorkerTimelineEventData.HumanWaiting ->
             stringResource(
                 Res.string.member_activity_workers_event_human_waiting,
@@ -730,6 +789,7 @@ private fun membersWorkerTimelineEventTitle(
 @Composable
 private fun membersWorkerTimelineEventDetailParts(
     item: AgentWorkerTimelineDisplayItem,
+    parentHandle: String,
 ): List<String> =
     when (val data = item.data) {
         is AgentWorkerTimelineEventData.HandedOut ->
@@ -792,6 +852,14 @@ private fun membersWorkerTimelineEventDetailParts(
                 }
             )
         is AgentWorkerTimelineEventData.Active -> emptyList()
+        is AgentWorkerTimelineEventData.NoOutput ->
+            buildList {
+                val toolName = data.tool
+                if (!toolName.isNullOrBlank()) {
+                    add(stringResource(Res.string.member_activity_workers_event_quiet_tool, toolName))
+                }
+                add(stringResource(Res.string.member_activity_workers_event_no_output_told, parentHandle))
+            }
         is AgentWorkerTimelineEventData.HumanWaiting -> emptyList()
         is AgentWorkerTimelineEventData.HandedToParent -> emptyList()
         is AgentWorkerTimelineEventData.HumanSettled -> emptyList()

@@ -61,6 +61,7 @@ import build.raft.app.data.runtimeform.v2.RuntimeFormV2FieldKind
 import build.raft.app.data.runtimeform.v2.RuntimeFormV2Loaded
 import build.raft.app.data.runtimeform.v2.RuntimeFormV2Source
 import build.raft.app.data.runtimeform.v2.RuntimeFormV2SourceStatus
+import build.raft.app.model.RUNTIME_MODELS
 import build.raft.app.data.runtimeform.v2.RuntimeFormV2UnavailableChoice
 import build.raft.app.data.runtimeform.v2.RuntimeFormV2Values
 import build.raft.app.data.runtimeform.v2.booleanValue
@@ -245,9 +246,19 @@ private const val RUNTIME_CHOICE_CONNECTION_PREFIX = "connection:"
 internal fun runtimeFormV2ListedOption(
     option: RuntimeFormV2Choice,
     group: String?,
-    showsIdentifiers: Boolean
+    showsIdentifiers: Boolean,
+    computerRequirementLabel: String? = null,
+    metaJoin: (description: String, requirement: String) -> String = { description, requirement -> "$description · $requirement" },
 ): RaftComboboxOption<String> {
-    val description = option.description?.takeIf { it.isNotBlank() && !it.equals(option.label, ignoreCase = true) }
+    val rawDescription = option.description?.takeIf { it.isNotBlank() && !it.equals(option.label, ignoreCase = true) }
+    val description =
+        when {
+            rawDescription != null && !computerRequirementLabel.isNullOrBlank() ->
+                metaJoin(rawDescription, computerRequirementLabel)
+            rawDescription != null -> rawDescription
+            !computerRequirementLabel.isNullOrBlank() -> computerRequirementLabel
+            else -> null
+        }
     val described = description != null
     return RaftComboboxOption(
         value = option.value,
@@ -258,6 +269,87 @@ internal fun runtimeFormV2ListedOption(
         identifier = if (showsIdentifiers && !described) runtimeChoiceIdentifier(option.value, option.label) else null,
         keywords = runtimeFormV2ChoiceSearchKeywords(option, description)
     )
+}
+
+private val BUILTIN_MODELS_BY_PROVIDER: Map<String, Set<String>> by lazy {
+    RUNTIME_MODELS["builtin"]
+        .orEmpty()
+        .groupBy { it.id.substringBefore("/") }
+        .mapValues { (_, models) -> models.mapTo(mutableSetOf()) { it.id } }
+}
+
+internal fun serverListedBuiltInModelId(providerId: String?, modelText: String): String? {
+    val trimmed = modelText.trim()
+    if (trimmed.isEmpty()) return null
+    val providerKey = providerId?.trim()?.takeIf { it.isNotEmpty() }
+    if (providerKey != null) {
+        val models = BUILTIN_MODELS_BY_PROVIDER[providerKey] ?: return null
+        if (trimmed in models) return trimmed
+        val prefixed = "$providerKey/$trimmed"
+        if (prefixed in models) return prefixed
+        return null
+    }
+    val slash = trimmed.indexOf('/')
+    if (slash > 0) {
+        val inferredProvider = trimmed.substring(0, slash)
+        val models = BUILTIN_MODELS_BY_PROVIDER[inferredProvider] ?: return null
+        if (trimmed in models) return trimmed
+    }
+    return null
+}
+
+private fun sourceHasLiveBuiltInModels(source: RuntimeFormV2Source?): Boolean {
+    if (source == null || source.status != "live") return false
+    if (!source.options.isNullOrEmpty()) return true
+    return source.optionsByValue?.values?.any { it.isNotEmpty() } == true
+}
+
+/**
+ * Pure parity with `RuntimeFormV2FieldControl.tsx` (`slock#18264`):
+ * - Advisory: Antigravity explicit model on Computer < 1.25.8 (saving stays allowed).
+ * - Blocked (editing only): Built-in server-listed model absent from this Computer's live catalog.
+ */
+internal fun resolveModelPickerComputerFeatureGap(
+    fieldKey: String,
+    runtimeId: String?,
+    currentModel: String,
+    computerVersion: String?,
+    editing: Boolean,
+    providerId: String?,
+    source: RuntimeFormV2Source?,
+    listedChoices: List<RuntimeFormV2Choice>,
+): ModelPickerComputerFeatureGap? {
+    if (fieldKey != "model" || runtimeId.isNullOrBlank()) return null
+    val trimmed = currentModel.trim()
+    if (trimmed.isEmpty()) return null
+    val staticGap =
+        staticComputerFeatureRequirementForAgent(
+            runtime = runtimeId,
+            model = trimmed,
+            computerVersion = computerVersion,
+        )
+    if (staticGap != null) {
+        return ModelPickerComputerFeatureGap(
+            behaviour = ComputerFeatureTooOldBehaviour.Advisory,
+            runtime = runtimeId,
+            model = trimmed,
+            minVersion = staticGap.minVersion,
+            currentVersion = staticGap.currentVersion,
+        )
+    }
+    if (editing && runtimeId == "builtin" && sourceHasLiveBuiltInModels(source)) {
+        val listedId = serverListedBuiltInModelId(providerId, trimmed)
+        if (listedId != null && listedChoices.none { it.value == trimmed || it.value == listedId }) {
+            return ModelPickerComputerFeatureGap(
+                behaviour = ComputerFeatureTooOldBehaviour.Blocked,
+                runtime = "builtin",
+                model = listedId,
+                minVersion = null,
+                currentVersion = raftNormalizeComputerReleaseVersion(computerVersion),
+            )
+        }
+    }
+    return null
 }
 
 /**
@@ -533,10 +625,29 @@ private fun RuntimeFormV2FieldRow(
                     val unavailableSelected =
                         if (unlisted) unavailableChoices.firstOrNull { it.value == current.trim() } else null
                     val effectiveRuntimeId = loaded.form.runtimeId.ifBlank { upgradeTarget?.runtimeId.orEmpty() }
+                    val computerVersion = upgradeTarget?.computerVersion
                     val runtimeName = effectiveRuntimeId.takeIf { it.isNotBlank() }?.let { observeAgentRuntimeDisplayName(it) }.orEmpty()
                     val unavailableReasons =
                         unavailableChoices.associate { entry ->
                             entry.value to runtimeFormV2UnavailableReasonText(entry, runtimeName)
+                        }
+                    val metaJoinTemplate =
+                        stringResource(Res.string.runtime_form_v2_model_option_meta_join, "\uE001", "\uE002")
+                    val computerRequirementLabels =
+                        if (field.key == "model" && effectiveRuntimeId.isNotBlank()) {
+                            choices.options.mapNotNull { option ->
+                                val minVersion =
+                                    staticComputerModelOptionMinVersion(
+                                        runtime = effectiveRuntimeId,
+                                        modelOptionValue = option.value,
+                                        computerVersion = computerVersion,
+                                    )
+                                minVersion?.let {
+                                    option.value to stringResource(Res.string.runtime_form_v2_model_option_requires_computer_version, it)
+                                }
+                            }.toMap()
+                        } else {
+                            emptyMap()
                         }
                     // Web draws a searchable list (RuntimeChoiceCombobox) for these, each row with its id under the name.
                     val showsIdentifiers = runtimeFormV2ShowsChoiceIdentifiers(field, choices)
@@ -548,7 +659,11 @@ private fun RuntimeFormV2FieldRow(
                                 runtimeFormV2ListedOption(
                                     option = option,
                                     group = option.group?.takeIf { grouped }?.let { if (it == "saved") savedGroupLabel else directGroupLabel },
-                                    showsIdentifiers = showsIdentifiers
+                                    showsIdentifiers = showsIdentifiers,
+                                    computerRequirementLabel = computerRequirementLabels[option.value],
+                                    metaJoin = { desc, req ->
+                                        metaJoinTemplate.replace("\uE001", desc).replace("\uE002", req)
+                                    },
                                 )
                             )
                         }
@@ -585,7 +700,19 @@ private fun RuntimeFormV2FieldRow(
                         } else {
                             null
                         }
-                    val hasBelowStatusLine = (sourceStatus != null || modelUpgradeHint != null) && field.optionSourceId != null
+                    val computerFeatureGap =
+                        resolveModelPickerComputerFeatureGap(
+                            fieldKey = field.key,
+                            runtimeId = effectiveRuntimeId.ifBlank { null },
+                            currentModel = current,
+                            computerVersion = computerVersion,
+                            editing = editing,
+                            providerId = values.text("providerId").takeIf { it.isNotEmpty() },
+                            source = field.optionSourceId?.let { loaded.sources[it] },
+                            listedChoices = choices.options,
+                        )
+                    val hasSourceStatusLine = (sourceStatus != null || modelUpgradeHint != null) && field.optionSourceId != null
+                    val hasBelowStatusLine = hasSourceStatusLine || computerFeatureGap != null
                     // Re-probe: selects that read a machine option source pin "Refresh list" at the bottom of
                     // the combobox dropdown (v5 unified refresh UX, botiverse/slock #17086).
                     val refreshableSource = runtimeFormV2RefreshableSource(field, sourceRefresh)
@@ -707,7 +834,7 @@ private fun RuntimeFormV2FieldRow(
                             }
                             // `choice.labels` descriptions are the list rows' second line only: web shows none under
                             // the closed field.
-                            if (hasBelowStatusLine) {
+                            if (hasSourceStatusLine) {
                                 RuntimeFormV2SourceStatusLine(
                                     fieldKey = field.key,
                                     status = sourceStatus,
@@ -723,6 +850,13 @@ private fun RuntimeFormV2FieldRow(
                                     } else {
                                         null
                                     }
+                                )
+                            }
+                            if (computerFeatureGap != null) {
+                                RuntimeFormV2ComputerUpgradeLine(
+                                    serverId = upgradeTarget?.serverId,
+                                    machineId = upgradeTarget?.machineId,
+                                    gap = computerFeatureGap,
                                 )
                             }
                             if (refreshableSource != null && sourceRefresh != null && refreshableSource in sourceRefresh.failed) {

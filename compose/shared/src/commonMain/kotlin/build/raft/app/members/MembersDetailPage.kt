@@ -1083,8 +1083,19 @@ internal fun MemberDetailPageContent(
                 openUrl = { url -> bridge.openUrl(url, inBrowser = true) },
             )
         }
+    val computerUpgradeHost =
+        remember(bridge, provider.storeScope, provider.computersStore) {
+            val sharedStores = build.raft.app.data.RaftSharedStoreRegistry.get(bridge)
+            build.raft.app.StoreComputerFeatureUpgradeHost(
+                computersStore = provider.computersStore,
+                computersApiClient =
+                    build.raft.app.data.RaftComputersApiClient(
+                        build.raft.app.data.RaftComputersNetworkApi(sharedStores.networkClient(provider.storeScope))
+                    ),
+            )
+        }
     val runtimeAccountUsageAccess =
-        remember(provider.runtimeAccountUsageStore, provider.computersStore, runtimeAccountUsageOwner, statusLookupServerId, runtimeAccountUsageOwnerTracker, runtimeAccountUsageViewer, runtimeAuthHost) {
+        remember(provider.runtimeAccountUsageStore, provider.computersStore, runtimeAccountUsageOwner, statusLookupServerId, runtimeAccountUsageOwnerTracker, runtimeAccountUsageViewer, runtimeAuthHost, computerUpgradeHost) {
             provider.runtimeAccountUsageStore?.let { store ->
                 MembersRuntimeAccountUsageAccess(
                     store = store,
@@ -1096,6 +1107,7 @@ internal fun MemberDetailPageContent(
                     auth = runtimeAuthHost,
                     serverFeatureFlags = provider.serverFeatureFlags,
                     computersStateFlow = provider.computersStore.state,
+                    computerUpgrade = computerUpgradeHost,
                 )
             }
         }

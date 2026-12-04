@@ -16,6 +16,8 @@ package build.raft.app
     val description: String? = null,
     /** Server `runtimeVersions`: runtime id -> detected CLI version (botiverse/slock #17086). */
     val runtimeVersions: Map<String, String> = emptyMap(),
+    /** Raft Computer version (`computerVersion`, falling back to `daemonVersion`; botiverse/slock #18264). */
+    val computerVersion: String? = null,
 )
 
 @RaftCoreInternalApi data class SharedCreateAgentRuntimeModelOption(

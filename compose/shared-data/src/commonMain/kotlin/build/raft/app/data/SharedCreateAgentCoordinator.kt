@@ -123,6 +123,7 @@ import build.raft.app.model.canonicalizeRuntimeModelPresentation
                         usageFactsKnown = true,
                         description = m.description,
                         runtimeVersions = m.runtimeVersions,
+                        computerVersion = m.computerVersion ?: m.daemonVersion,
                     )
                 }
                 DataResult.Content(opts)
