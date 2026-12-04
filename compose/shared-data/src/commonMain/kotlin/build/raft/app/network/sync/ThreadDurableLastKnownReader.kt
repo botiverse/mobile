@@ -251,6 +251,33 @@ import kotlinx.coroutines.CancellationException
      * the access write asynchronously off-Main after provenance/surface checks pass.
      */
     suspend fun touchUserAccess(scope: SyncScopeKey) {}
+
+    /**
+     * Unified Message Sync Engine Phase 2a: reactive scope observer backed by the SQLite store's
+     * invalidation bus (`null` for minimal test fakes without an invalidation bus).
+     */
+    val scopeObserver: MessageSyncScopeObserver?
+        get() = null
+
+    /**
+     * Unified Message Sync Engine Phase 2a: reads proven contiguous segments for [channelId] within
+     * [allowedScopeKinds] so `:message-sync-core`'s gap planner can short-circuit covered fetches.
+     */
+    suspend fun readSegments(
+        partition: DurablePartitionKey,
+        channelId: SyncScopeId,
+        allowedScopeKinds: Set<String>,
+    ): List<CanonicalMessageV2Segment> = emptyList()
+
+    /**
+     * Unified Message Sync Engine Phase 2a: reads the persisted `latestSeq` for [channelId] within
+     * [allowedScopeKinds] so `loadNewer` keeps `hasPendingNewerHint` truthful.
+     */
+    suspend fun readLatestStoredSeq(
+        partition: DurablePartitionKey,
+        channelId: SyncScopeId,
+        allowedScopeKinds: Set<String>,
+    ): Long? = null
 }
 
 private fun ThreadDurableLastKnownFrame.olderPage(beforeSeq: Long, limit: Int): ThreadDurableOlderPage {
@@ -312,6 +339,15 @@ const val CANONICAL_MESSAGE_V2_TASK_SCOPE_KIND: String = "task"
     private val previewKnownReplyCountFallback: ((SyncScopeKey) -> Int?)? = null,
 ) : ThreadDurableLastKnownReader {
     override val supportsTimelineReads: Boolean = true
+
+    override val scopeObserver: MessageSyncScopeObserver? =
+        store.scopeInvalidationBus?.let { bus ->
+            MessageSyncScopeObserver(
+                store = store,
+                invalidationBus = bus,
+                previewKnownReplyCountFallback = previewKnownReplyCountFallback,
+            )
+        }
 
     override suspend fun read(partition: DurablePartitionKey, channelId: SyncScopeId): ThreadDurableLastKnownFrame? =
         readScope(partition, channelId, CANONICAL_MESSAGE_V2_TOP_LEVEL_SCOPE_KINDS)
@@ -450,6 +486,36 @@ const val CANONICAL_MESSAGE_V2_TASK_SCOPE_KIND: String = "task"
 
     override suspend fun touchUserAccess(scope: SyncScopeKey) {
         touchUserAccessBestEffort(scope)
+    }
+
+    override suspend fun readSegments(
+        partition: DurablePartitionKey,
+        channelId: SyncScopeId,
+        allowedScopeKinds: Set<String>,
+    ): List<CanonicalMessageV2Segment> {
+        val scope = resolveScope(partition, channelId, allowedScopeKinds) ?: return emptyList()
+        return try {
+            store.readSegments(scope)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: CanonicalMessageV2ScopePoisoned) {
+            emptyList()
+        }
+    }
+
+    override suspend fun readLatestStoredSeq(
+        partition: DurablePartitionKey,
+        channelId: SyncScopeId,
+        allowedScopeKinds: Set<String>,
+    ): Long? {
+        val scope = resolveScope(partition, channelId, allowedScopeKinds) ?: return null
+        return try {
+            store.readCursor(scope)?.latestSeq
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: CanonicalMessageV2ScopePoisoned) {
+            null
+        }
     }
 
     private suspend fun resolveScope(

@@ -862,6 +862,29 @@ WHERE serverId = ?
   AND subjectId = ?
   AND overlayKind = ?;
 
+selectHiddenForMeMessageIdsInScope:
+SELECT subjectId
+FROM messageViewerOverlayEntity
+WHERE serverId = ?
+  AND environmentId = ?
+  AND principalId = ?
+  AND consumerId = ?
+  AND scopeKind = ?
+  AND scopeId = ?
+  AND subjectKind = 'message'
+  AND overlayKind = 'hidden_for_me';
+
+countHiddenForMeOverlayInPartition:
+SELECT COUNT(*)
+FROM messageViewerOverlayEntity
+WHERE serverId = ?
+  AND environmentId = ?
+  AND principalId = ?
+  AND consumerId = ?
+  AND subjectKind = 'message'
+  AND subjectId = ?
+  AND overlayKind = 'hidden_for_me';
+
 insertMessageViewerOverlay:
 INSERT INTO messageViewerOverlayEntity(
   environmentId,

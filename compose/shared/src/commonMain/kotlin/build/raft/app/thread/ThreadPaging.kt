@@ -11,6 +11,8 @@ import build.raft.app.get
 import build.raft.app.messages
 import build.raft.app.network.sync.ThreadDurablePageDirection
 import build.raft.app.resolveThreadRouteIdentity
+import build.raft.messagesync.core.ScopeGapFetchPlan
+import build.raft.messagesync.core.ViewportGapRequest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -158,6 +160,46 @@ internal class ThreadPaging(
                     LocalOlderPageResult.Dropped -> return
                     LocalOlderPageResult.NotServed -> Unit
                 }
+            }
+            // Unified Message Sync Engine Phase 2a (behind mobile_unified_message_store_v0):
+            // consult :message-sync-core's gap planner before issuing a network fetch. When a
+            // proven local segment already reaches oldest (and !historyLimited), skip the
+            // redundant network request cleanly.
+            val gapContext = dataSource.captureReplyCacheProducerContext()
+            val gapPlan =
+                gapContext?.let { context ->
+                    dataSource.planUnifiedScopeGapFetchIfCurrent(
+                        routePayload = existing,
+                        routeIdentity = existing.resolveThreadRouteIdentity(),
+                        context = context,
+                        request = ViewportGapRequest.Older(oldestLoadedSeq = beforeSeq),
+                    )
+                }
+            if (gapPlan is ScopeGapFetchPlan.CoveredLocally) {
+                var closedLocally = false
+                reducePayloadPatch { currentPayload ->
+                    closedLocally = false
+                    if (
+                        !staleTokenStillCurrent(staleToken, "thread_page", "unified_older_covered", existing, currentPayload) ||
+                        !routeStillCurrent(existing, "thread_page", "unified_older_covered", currentPayload)
+                    ) {
+                        return@reducePayloadPatch currentPayload
+                    }
+                    closedLocally = true
+                    currentPayload.copy(
+                        canLoadMoreBefore = false,
+                        durableReachedOldest = true,
+                        durableHasOlderStored = false,
+                        olderMessagesStatus = "idle",
+                    )
+                }
+                if (closedLocally) {
+                    diagnosticsLogger?.invoke(
+                        "unified_gap_covered_locally direction=older threadId=${existing.sourceThreadId.orEmpty()} beforeSeq=$beforeSeq"
+                    )
+                    settled = true
+                }
+                return
             }
             val result = dataSource.fetchOlderThreadPayload(existing, beforeSeq)
             val latest = currentState().payload
@@ -325,6 +367,18 @@ internal class ThreadPaging(
             return if (closed) LocalOlderPageResult.Applied else LocalOlderPageResult.Dropped
         }
         if (!page.insideProvenSegment) return LocalOlderPageResult.NotServed
+        if (!existing.mainLoadFailed && page.messages.isEmpty() && dataSource.isUnifiedMessageStoreEnabledFor(context.provenance.serverId)) {
+            val plan =
+                dataSource.planUnifiedScopeGapFetchIfCurrent(
+                    routePayload = existing,
+                    routeIdentity = existing.resolveThreadRouteIdentity(),
+                    context = context,
+                    request = ViewportGapRequest.Older(oldestLoadedSeq = beforeSeq),
+                )
+            if (plan !is ScopeGapFetchPlan.CoveredLocally) {
+                return LocalOlderPageResult.NotServed
+            }
+        }
         var applied = false
         reducePayloadPatch { currentPayload ->
             applied = false
@@ -365,6 +419,11 @@ internal class ThreadPaging(
             }
         }
         if (applied) {
+            if (page.messages.isEmpty() && dataSource.isUnifiedMessageStoreEnabledFor(context.provenance.serverId)) {
+                diagnosticsLogger?.invoke(
+                    "unified_gap_covered_locally direction=older threadId=${existing.sourceThreadId.orEmpty()} beforeSeq=$beforeSeq"
+                )
+            }
             page.scope?.let { readScope ->
                 scope.launch { dataSource.touchDurableUserAccess(readScope) }
             }
@@ -400,6 +459,18 @@ internal class ThreadPaging(
                 replyParent = existing.durableReplyParentOrNull(),
             ) ?: return LocalOlderPageResult.NotServed
         if (!page.insideProvenSegment) return LocalOlderPageResult.NotServed
+        if (page.messages.isEmpty() && dataSource.isUnifiedMessageStoreEnabledFor(context.provenance.serverId)) {
+            val plan =
+                dataSource.planUnifiedScopeGapFetchIfCurrent(
+                    routePayload = existing,
+                    routeIdentity = existing.resolveThreadRouteIdentity(),
+                    context = context,
+                    request = ViewportGapRequest.Older(oldestLoadedSeq = beforeSeq),
+                )
+            if (plan !is ScopeGapFetchPlan.CoveredLocally) {
+                return LocalOlderPageResult.NotServed
+            }
+        }
         var applied = false
         var committedForCache: RaftThreadScreenPayload? = null
         reducePayloadPatch(cachePayload = false) { currentPayload ->
@@ -442,6 +513,11 @@ internal class ThreadPaging(
                 .preserveStableTimelineFrom(currentPayload)
         }
         if (applied) {
+            if (page.messages.isEmpty() && dataSource.isUnifiedMessageStoreEnabledFor(context.provenance.serverId)) {
+                diagnosticsLogger?.invoke(
+                    "unified_gap_covered_locally direction=older threadId=${existing.sourceThreadId.orEmpty()} beforeSeq=$beforeSeq"
+                )
+            }
             page.scope?.let { readScope ->
                 scope.launch { dataSource.touchDurableUserAccess(readScope) }
             }

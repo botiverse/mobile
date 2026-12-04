@@ -19,6 +19,8 @@ import build.raft.app.model.ChannelId
 import build.raft.app.network.sync.CanonicalMessageV2EnterBaseline
 import build.raft.app.network.sync.ThreadDurablePageDirection
 import build.raft.app.resolveThreadRouteIdentity
+import build.raft.messagesync.core.ScopeGapFetchPlan
+import build.raft.messagesync.core.ViewportGapRequest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -100,6 +102,12 @@ internal class ThreadRealtimeGapRecovery(
         private set
     private var resumeCatchUpGeneration: Long = 0L
     private var nextLoadNewerId: Long = 0L
+    /** Unified Message Sync Engine Phase 2a: tracks a known newer tail seq when detached by a large realtime gap. */
+    private var detachedTailNewerHintSeq: Long? = null
+
+    fun resetNewerHint() {
+        detachedTailNewerHintSeq = null
+    }
 
     /** The store's route stale token, read at each use. */
     private val routeStaleToken: MviStaleToken
@@ -205,6 +213,8 @@ internal class ThreadRealtimeGapRecovery(
         try {
             val localContext = dataSource.captureReplyCacheProducerContext()
             val expectedOwnerScopeId = visiblePayloadOwnerScopeId
+            val unifiedEnabled =
+                localContext != null && dataSource.isUnifiedMessageStoreEnabledFor(localContext.provenance.serverId)
             val localNewerPage =
                 localContext?.let { context ->
                     dataSource.durableNewerPageIfCurrent(
@@ -215,7 +225,82 @@ internal class ThreadRealtimeGapRecovery(
                         replyParent = initial.durableReplyParentOrNull(),
                     )
                 }?.takeIf { it.insideProvenSegment }
-            if (localNewerPage != null) {
+            val activePendingTarget =
+                realtimeGapRecoveryMutex.withLock {
+                    loadNewerState?.takeIf { state -> state.id == loadId }?.pendingTargetSeq
+                }
+            val hasRealtimeNewerHint =
+                (activePendingTarget != null && activePendingTarget > afterSeq) ||
+                    (detachedTailNewerHintSeq != null && detachedTailNewerHintSeq!! > afterSeq) ||
+                    initial.durableHasNewerStored
+            val unifiedNewerGapPlan =
+                if (unifiedEnabled && (localNewerPage == null || localNewerPage.messages.isEmpty())) {
+                    dataSource.planUnifiedScopeGapFetchIfCurrent(
+                        routePayload = initial,
+                        routeIdentity = initial.resolveThreadRouteIdentity(),
+                        context = localContext!!,
+                        request = ViewportGapRequest.Newer(newestLoadedSeq = afterSeq),
+                        hasPendingNewerHint = hasRealtimeNewerHint,
+                    )
+                } else {
+                    null
+                }
+            if (unifiedNewerGapPlan is ScopeGapFetchPlan.CoveredLocally && !initial.mainLoadFailed) {
+                var fallThroughForRealtimeHint = false
+                realtimeGapRecoveryMutex.withLock {
+                    val active =
+                        loadNewerState
+                            ?.takeIf { state -> state.id == loadId }
+                            ?: return@withLock
+                    val currentPayload = currentState().payload
+                    val pendingTarget = active.pendingTargetSeq
+                    if (pendingTarget != null && pendingTarget > afterSeq) {
+                        // A realtime hint arrived while we planned: let network fetch run below.
+                        fallThroughForRealtimeHint = true
+                        return@withLock
+                    }
+                    if (
+                        !staleTokenStillCurrent(staleToken, "thread_page", "unified_newer_covered", initial, currentPayload) ||
+                        !routeStillCurrent(initial, "thread_page", "unified_newer_covered", currentPayload)
+                    ) {
+                        loadNewerState = null
+                        return@withLock
+                    }
+                    var applied = false
+                    reducePayloadPatch(cachePayload = !currentPayload.durableLastKnown) { latestPayload ->
+                        applied = false
+                        if (
+                            !staleTokenStillCurrent(staleToken, "thread_page", "unified_newer_covered_apply", initial, latestPayload) ||
+                            !routeStillCurrent(initial, "thread_page", "unified_newer_covered_apply", latestPayload)
+                        ) {
+                            return@reducePayloadPatch latestPayload
+                        }
+                        applied = true
+                        latestPayload.copy(
+                            canLoadMoreAfter = false,
+                            durableHasNewerStored = false,
+                            newerMessagesStatus = "idle",
+                        )
+                    }
+                    if (applied) {
+                        detachedTailNewerHintSeq = null
+                        diagnosticsLogger?.invoke(
+                            "unified_gap_covered_locally direction=newer threadId=${initial.sourceThreadId.orEmpty()} afterSeq=$afterSeq"
+                        )
+                        outcome = ThreadNewerPageLoadOutcome.Empty
+                    }
+                    loadNewerState = null
+                }
+                if (!fallThroughForRealtimeHint) {
+                    return outcome
+                }
+            }
+            val serveLocalNewerPage =
+                localNewerPage?.takeIf { page ->
+                    !unifiedEnabled || page.messages.isNotEmpty() || !hasRealtimeNewerHint
+                }
+            if (serveLocalNewerPage != null) {
+                val localNewerPage = serveLocalNewerPage
                 realtimeGapRecoveryMutex.withLock {
                     val active =
                         loadNewerState
@@ -892,6 +977,7 @@ internal class ThreadRealtimeGapRecovery(
                         val next =
                             when (decision) {
                                 GapCatchUpDecision.MergeAtNewestEdge -> {
+                                    detachedTailNewerHintSeq = null
                                     val merged =
                                         currentPayload
                                             .mergePagedMessages(
@@ -906,6 +992,7 @@ internal class ThreadRealtimeGapRecovery(
                                     )
                                 }
                                 GapCatchUpDecision.ReplaceWithLatestPage -> {
+                                    detachedTailNewerHintSeq = null
                                     // Messages that reached this timeline by realtime WHILE the request
                                     // was in flight (not on screen when it was made, not on the page)
                                     // are newer than the page snapshot: keep them on top of it.
@@ -932,11 +1019,16 @@ internal class ThreadRealtimeGapRecovery(
                                         .withRouteContext(initial)
                                         .preserveStableTimelineFrom(currentPayload)
                                 }
-                                GapCatchUpDecision.DetachFromTail ->
+                                GapCatchUpDecision.DetachFromTail -> {
+                                    val observedHeadSeq =
+                                        pageMessages.mapNotNull { it.seq }.maxOrNull()
+                                            ?: ((requestPayload.messages.mapNotNull { it.seq }.maxOrNull() ?: 0L) + 1L)
+                                    detachedTailNewerHintSeq = maxOf(detachedTailNewerHintSeq ?: 0L, observedHeadSeq)
                                     currentPayload.copy(
                                         canLoadMoreAfter = true,
                                         newerMessagesStatus = "idle",
                                     )
+                                }
                             }
                         val selected =
                             (if (next.durableLastKnown) next else dataSource.cacheCanonicalPayload(next, visiblePayloadOwnerScopeId))
