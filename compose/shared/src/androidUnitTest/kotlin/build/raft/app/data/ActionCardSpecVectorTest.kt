@@ -39,7 +39,7 @@ class ActionCardSpecVectorTest {
         assertTrue(ActionCardSpecIntent.McpAccountConnect.capability !in RAFT_APP_ACTION_CARD_CAPABILITIES)
         val mcpCase = vector.getValue("cards").jsonArray.map { it.jsonObject }.single { it.string("name") == "open_mcp_account_connect" }
         val mcpParsed = checkNotNull(parseActionCardSpec(mcpCase.getValue("card")))
-        val mcpStrippedForApp = stripActionCardSpec(mcpParsed, RAFT_APP_ACTION_CARD_CAPABILITIES)?.toJsonObject()
+        val mcpStrippedForApp = stripActionCardSpec(mcpParsed, RAFT_APP_ACTION_CARD_CAPABILITIES)?.toJsonObject() ?: JsonNull
         assertEquals(mcpCase.getValue("strip").jsonObject.getValue("no_intents"), mcpStrippedForApp)
     }
 
