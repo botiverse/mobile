@@ -358,6 +358,8 @@ internal fun ThreadMigrateAgentBatchActionDialogContent(
     }
 
     val moves = view?.items.orEmpty()
+    // Stop only keeps LATER moves from starting: with none left waiting, it would do nothing.
+    val canStop = state == "running" && moves.any { it.state == "pending" }
     val title =
         stringResource(
             if (pending) Res.string.agent_migration_batch_title_confirm else Res.string.agent_migration_batch_title_progress,
@@ -373,7 +375,7 @@ internal fun ThreadMigrateAgentBatchActionDialogContent(
                 } else {
                     stringResource(Res.string.agent_migration_batch_confirm_other, moves.size)
                 }
-            state == "running" ->
+            canStop ->
                 stringResource(
                     if (busy == AgentMigrationBatchBusy.Stop) {
                         Res.string.agent_migration_batch_stopping
@@ -386,12 +388,12 @@ internal fun ThreadMigrateAgentBatchActionDialogContent(
     val commitEnabled =
         when {
             pending -> canConfirm
-            state == "running" -> busy == null
+            canStop -> busy == null
             else -> false
         }
     val commitLoading =
         (pending && busy == AgentMigrationBatchBusy.Confirm) ||
-            (state == "running" && busy == AgentMigrationBatchBusy.Stop)
+            (canStop && busy == AgentMigrationBatchBusy.Stop)
     val withdrawLink =
         if (pending && !shownExpired && isAdminOrOwner) {
             RaftDialogSheetLink(
@@ -423,7 +425,7 @@ internal fun ThreadMigrateAgentBatchActionDialogContent(
             onCommit = {
                 when {
                     pending -> onConfirm()
-                    state == "running" -> onStop()
+                    canStop -> onStop()
                 }
             },
             modifier = Modifier.testTag("agent-migration-batch-dialog"),
@@ -634,7 +636,7 @@ internal fun ThreadMigrateAgentBatchActionDialogContent(
                     }
                 }
 
-                if (state == "running") {
+                if (canStop) {
                     RaftText(
                         text = stringResource(Res.string.agent_migration_batch_stop_note),
                         style = typography.callout,

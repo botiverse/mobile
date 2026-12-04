@@ -3358,6 +3358,7 @@ private fun RaftSettingsComputerDetailScreen(pager: Pager, target: RaftComputerP
                 },
                 othersAgentsRepository = othersAgentsRepository,
                 workerV1Enabled = workerV1Enabled,
+                onCopyCommand = environment.settingsCapabilities::tryBridgeCopyToClipboard,
             )
         }
         }
@@ -3441,6 +3442,8 @@ internal fun RaftSettingsComputerDetailContent(
     othersAgentsRepository: ComputerOthersAgentsRepository? = null,
     /** Whether `worker_v1` is enabled for this server (`#wg-mobile-sync:#284`); gates Runtimes for Workers. */
     workerV1Enabled: Boolean = false,
+    /** Copies a Computer command directly and reports whether the clipboard write succeeded. */
+    onCopyCommand: ((String) -> Boolean)? = null,
 ) {
     build.raft.app.data.EnsureServerModelLabelCatalog(serverId)
     Box(Modifier.fillMaxSize().background(RaftTheme.colors.layerCanvas)) {
@@ -3494,6 +3497,7 @@ internal fun RaftSettingsComputerDetailContent(
                     onRescanRuntimes = onRescanRuntimes,
                     othersAgentsRepository = othersAgentsRepository,
                     workerV1Enabled = workerV1Enabled,
+                    onCopyCommand = onCopyCommand,
                 )
         }
     }
@@ -3526,6 +3530,7 @@ private fun RaftComputerDetailBody(
     onRescanRuntimes: (suspend () -> ComputerRuntimeRescanResult)? = null,
     othersAgentsRepository: ComputerOthersAgentsRepository? = null,
     workerV1Enabled: Boolean = false,
+    onCopyCommand: ((String) -> Boolean)? = null,
 ) {
     val computer = model.computer
     val snapshot = model.snapshot
@@ -3558,6 +3563,18 @@ private fun RaftComputerDetailBody(
     }
     val nowMillis = currentRaftTimeContextProvider?.current?.nowEpochMillis ?: defaultNowMillis()
     val upgrade = raftComputerUpgradeModel(snapshot.computer, computerControl, nowMillis)
+    val copyCommand: (String) -> Boolean =
+        onCopyCommand ?: { command ->
+            val trimmed = command.trim()
+            if (trimmed.isEmpty()) {
+                false
+            } else {
+                runCatching {
+                    onIntent(SharedSettingsIntent.CopyComputerCommand(trimmed))
+                    true
+                }.getOrDefault(false)
+            }
+        }
     val controls =
         RaftComputerControlsContext(
             computer = snapshot.computer,
@@ -3567,9 +3584,11 @@ private fun RaftComputerDetailBody(
             commandContext = snapshot.commandContext,
             onRestart = { actionConfirm = RaftComputerActionConfirm.Restart(machineId) },
             onUpgrade = { version -> actionConfirm = RaftComputerActionConfirm.Upgrade(machineId, version) },
-            onCopy = { command -> onIntent(SharedSettingsIntent.CopyComputerCommand(command)) },
+            onCopy = { command -> copyCommand(command) },
             onOpenInstallGuide = { onIntent(SharedSettingsIntent.OpenComputerInstallGuide) },
             assignedAgentCount = model.assignedAgentCount,
+            serverId = serverId,
+            onCopyResult = copyCommand,
         )
     // The agents' live state (the members store), for their rows and the bulk toolbar.
     val agentLive =

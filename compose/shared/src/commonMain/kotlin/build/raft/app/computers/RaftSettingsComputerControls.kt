@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -19,6 +20,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import build.raft.app.data.ComputerVersionNoticeAction
+import build.raft.app.data.ComputerVersionNoticeContext
+import build.raft.app.data.RaftComputerVersionNoticeTrace
 import build.raft.app.data.SettingsComputerCommandContext
 import build.raft.app.data.SettingsComputerReleaseNotesSnapshot
 import build.raft.app.data.SettingsComputerRestartProgress
@@ -65,6 +69,18 @@ internal class RaftComputerControlsContext(
     val onCopy: (String) -> Unit,
     val onOpenInstallGuide: () -> Unit,
     val assignedAgentCount: Int = computer.agentCount,
+    val serverId: String? = null,
+    val onCopyResult: (String) -> Boolean = { command ->
+        val trimmed = command.trim()
+        if (trimmed.isEmpty()) {
+            false
+        } else {
+            runCatching {
+                onCopy(trimmed)
+                true
+            }.getOrDefault(false)
+        }
+    },
 ) {
     val platform: RaftComputerCommandPlatform = raftComputerCommandPlatform(computer.platform)
 
@@ -137,6 +153,7 @@ internal fun RaftComputerCommandLine(
     label: String? = null,
     copyLabel: String = stringResource(Res.string.settings_computers_copy_command),
     modifier: Modifier = Modifier,
+    copyButtonTestTag: String? = null,
 ) {
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         if (label != null) RaftComputerStepLabel(label)
@@ -146,6 +163,7 @@ internal fun RaftComputerCommandLine(
                 RaftIconButton(
                     onClick = { onCopy(command) },
                     tooltip = copyLabel,
+                    modifier = if (copyButtonTestTag != null) Modifier.testTag(copyButtonTestTag) else Modifier,
                     variant = RaftButtonVariant.Ghost,
                     size = RaftIconButtonSize.Md,
                 ) {
@@ -173,20 +191,33 @@ internal fun RaftComputerManualInstallCommands(
     onCopy: (String) -> Unit,
     onOpenInstallGuide: () -> Unit,
     modifier: Modifier = Modifier,
+    copyButtonTestTag: String? = null,
+    docsTestTag: String? = null,
 ) {
     Column(modifier.fillMaxWidth().padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (commands != null) {
             val oneLine = commands.installAndSetup.takeIf { platform == RaftComputerCommandPlatform.MacLinux }
             if (oneLine != null) {
-                RaftComputerCommandLine(oneLine, onCopy)
+                RaftComputerCommandLine(oneLine, onCopy, copyButtonTestTag = copyButtonTestTag)
             } else {
-                RaftComputerCommandLine(commands.install, onCopy, label = stringResource(Res.string.settings_computers_install_step))
-                RaftComputerCommandLine(commands.setup, onCopy, label = stringResource(Res.string.settings_computers_setup_step))
+                RaftComputerCommandLine(
+                    commands.install,
+                    onCopy,
+                    label = stringResource(Res.string.settings_computers_install_step),
+                    copyButtonTestTag = copyButtonTestTag?.let { "$it-install" },
+                )
+                RaftComputerCommandLine(
+                    commands.setup,
+                    onCopy,
+                    label = stringResource(Res.string.settings_computers_setup_step),
+                    copyButtonTestTag = copyButtonTestTag?.let { "$it-setup" },
+                )
             }
         }
         RaftTextLink(
             text = stringResource(Res.string.settings_computers_install_guide),
             onClick = onOpenInstallGuide,
+            modifier = if (docsTestTag != null) Modifier.testTag(docsTestTag) else Modifier,
             variant = RaftTextLinkVariant.Strong,
             style = RaftTheme.typography.footnote,
         )
@@ -223,11 +254,30 @@ internal fun RaftComputerReleaseNotesLink(notes: SettingsComputerReleaseNotesSna
 /**
  * Web `ComputerVersionNotice`: the always-on warning when the Computer is below the version floor,
  * with the card's one-click upgrade (only when the card offers it) or the manual install.
+ *
+ * The reinstall notice reports itself (`slock.computer.version_notice`, `#proj-raft-computer:#148`,
+ * web `slock #18135`): `shown` once per session per Computer, and each successful copy of its
+ * install command or open of its install guide.
  */
 @Composable
 internal fun RaftComputerVersionNotice(context: RaftComputerControlsContext) {
     val tier = context.upgrade.tier as? RaftComputerVersionTier.Notice ?: return
     val computerVersion = raftNoticeComputerVersion(context.computer, tier)
+    val reinstall = tier.reinstall
+    val reason = tier.reason
+    val traceContext =
+        remember(context.computer.id, computerVersion, reason, context.canManage) {
+            ComputerVersionNoticeContext(
+                machineId = context.computer.id,
+                computerVersion = computerVersion,
+                reason = reason,
+                canManage = context.canManage,
+            )
+        }
+    LaunchedEffect(reinstall, context.serverId, traceContext) {
+        if (!reinstall) return@LaunchedEffect
+        RaftComputerVersionNoticeTrace.reportShown(context.serverId, traceContext)
+    }
     val date = tier.enforcedAt?.let { raftRelativeTimestampLabel(it) }?.takeIf { it.isNotBlank() }
     val unknown = tier.reason == "computer_version_unknown"
     val title =
@@ -282,11 +332,31 @@ internal fun RaftComputerVersionNotice(context: RaftComputerControlsContext) {
         )
         if (context.canManage && (tier.reinstall || context.upgrade.card is RaftComputerCardState.ManualUpgrade)) {
             RaftComputerManualInstallCommands(
-                context.commands,
-                context.platform,
-                context.onCopy,
-                context.onOpenInstallGuide,
+                commands = context.commands,
+                platform = context.platform,
+                onCopy = { command ->
+                    val copied = context.onCopyResult(command)
+                    if (reinstall && copied) {
+                        RaftComputerVersionNoticeTrace.reportAction(
+                            context.serverId,
+                            traceContext,
+                            ComputerVersionNoticeAction.CopyCommand,
+                        )
+                    }
+                },
+                onOpenInstallGuide = {
+                    val opened = runCatching { context.onOpenInstallGuide() }.isSuccess
+                    if (reinstall && opened) {
+                        RaftComputerVersionNoticeTrace.reportAction(
+                            context.serverId,
+                            traceContext,
+                            ComputerVersionNoticeAction.InstallGuide,
+                        )
+                    }
+                },
                 modifier = Modifier.testTag("computer-version-notice-reinstall"),
+                copyButtonTestTag = "computer-version-notice-reinstall-copy",
+                docsTestTag = "computer-version-notice-reinstall-docs",
             )
         }
     }

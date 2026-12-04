@@ -138,7 +138,9 @@ class ThreadMigrateAgentBatchUiTest {
             precheck = precheck,
         )
 
-    private fun runningView(): AgentMigrationBatchView =
+    private fun runningView(
+        itemStates: List<String> = listOf("running", "pending"),
+    ): AgentMigrationBatchView =
         AgentMigrationBatchView(
             batch =
                 AgentMigrationBatchSummary(
@@ -149,15 +151,15 @@ class ThreadMigrateAgentBatchUiTest {
                     confirmedAt = "2026-11-30T11:56:00Z",
                 ),
             items =
-                listOf(
+                itemStates.mapIndexed { index, itemState ->
                     AgentMigrationBatchItem(
-                        index = 0,
-                        agentId = "agent-alpha",
+                        index = index,
+                        agentId = if (index == 0) "agent-alpha" else "agent-beta-$index",
                         sourceMachineId = "mac-old",
                         targetMachineId = "mac-new",
-                        state = "running",
-                    ),
-                ),
+                        state = itemState,
+                    )
+                },
             precheck = null,
         )
 
@@ -330,9 +332,63 @@ class ThreadMigrateAgentBatchUiTest {
         assertEquals(listOf("sha256-abc"), api.confirmedManifests)
         onNodeWithText("Batch migration").assertExists()
         onNodeWithText("Running").assertExists()
+        onNodeWithText("Stopping lets the move running now finish; nothing after it starts.").assertExists()
         onNodeWithText("Stop after this move").assertIsEnabled().performClick()
         waitForIdle()
         assertEquals(1, api.stopCalls)
+    }
+
+    @Test
+    fun runningBatchOnLastMoveHidesStopButtonAndStopNote() = runRobolectricComposeUiTest {
+        val api = FakeBatchApi(currentView = runningView(itemStates = listOf("succeeded", "running")))
+        setContent {
+            RaftTheme(appearance = RaftAppearance.Light) {
+                ThreadMigrateAgentBatchActionDialogContent(
+                    batchId = "batch-1",
+                    revision = 1,
+                    api = api,
+                    isAdminOrOwner = true,
+                    resolveAgentName = { if (it == "agent-alpha") "Alpha" else "Beta" },
+                    resolveComputerName = { if (it == "mac-old") "Birch" else "Alder" },
+                    onDismiss = {},
+                    formatTimestamp = { "12:00" },
+                    nowMillis = { 1_764_500_000_000L },
+                )
+            }
+        }
+
+        waitForIdle()
+        onNodeWithText("Batch migration").assertExists()
+        onNodeWithText("Running").assertExists()
+        onNodeWithText("Moved").assertExists()
+        onNodeWithText("Stop after this move").assertDoesNotExist()
+        onNodeWithText("Stopping lets the move running now finish; nothing after it starts.").assertDoesNotExist()
+    }
+
+    @Test
+    fun runningSingleMoveBatchWithNoQueuedMovesHidesStopButtonAndStopNote() = runRobolectricComposeUiTest {
+        val api = FakeBatchApi(currentView = runningView(itemStates = listOf("running")))
+        setContent {
+            RaftTheme(appearance = RaftAppearance.Light) {
+                ThreadMigrateAgentBatchActionDialogContent(
+                    batchId = "batch-1",
+                    revision = 1,
+                    api = api,
+                    isAdminOrOwner = true,
+                    resolveAgentName = { "Alpha" },
+                    resolveComputerName = { if (it == "mac-old") "Birch" else "Alder" },
+                    onDismiss = {},
+                    formatTimestamp = { "12:00" },
+                    nowMillis = { 1_764_500_000_000L },
+                )
+            }
+        }
+
+        waitForIdle()
+        onNodeWithText("Batch migration").assertExists()
+        onNodeWithText("Running").assertExists()
+        onNodeWithText("Stop after this move").assertDoesNotExist()
+        onNodeWithText("Stopping lets the move running now finish; nothing after it starts.").assertDoesNotExist()
     }
 
     @Test
