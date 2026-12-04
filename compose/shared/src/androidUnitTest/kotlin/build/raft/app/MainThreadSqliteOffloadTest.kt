@@ -122,7 +122,7 @@ class MainThreadSqliteOffloadTest {
                     )
                 val resource =
                     offlineCache.resource(
-                        RaftOfflineResourceSpec(
+                        RaftOfflineResourceSpec<String, String>(
                             name = "main_thread_offload_test",
                             version = 1,
                             serializer = String.serializer(),
