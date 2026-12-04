@@ -671,16 +671,21 @@ private object RaftMobileNavServerPopoverListId
  * footer actions) and, last and nearest the thumb (stdrc 10-22),
  * [RaftMobileNavServerPopoverDestinations]; those stay in view.
  *
- * The list never gets less than one whole server row (two lines, the name over the
- * `/slug`): raft-ui's list is `min-h-0 flex-1` and can be squeezed to a sliver under the
- * footer and five pages on a short phone, which hid the current server (Lagoon, mobile
- * #4500). For that row the popover goes past its 60% up to the room there is; when even that
- * does not fit, the parts after the list give way: the whole popover scrolls.
+ * By default ([preserveListNaturalHeight] = false), the list never gets less than one whole server
+ * row (two lines, the name over the `/slug`): for that row the popover goes past its 60% up to the
+ * room there is; when even that does not fit, the parts after the list give way and the whole
+ * popover scrolls.
+ *
+ * When [preserveListNaturalHeight] is true, the list is never compressed by the popover height cap
+ * (callers bound a scrollable list with a finite `heightIn(max = ...)` or pass `scrollable = false`
+ * for short lists); if the combined popover exceeds the available height below the top safe area,
+ * the whole popover scrolls as one piece.
  */
 @Composable
 fun RaftMobileNavServerPopoverContent(
     modifier: Modifier = Modifier,
     paneTitle: String? = null,
+    preserveListNaturalHeight: Boolean = false,
     content: @Composable RaftMobileNavServerPopoverContentScope.() -> Unit,
 ) {
     val density = LocalDensity.current
@@ -713,7 +718,7 @@ fun RaftMobileNavServerPopoverContent(
                 val rest = others.values.sumOf { it.height }
                 val listPlaceable =
                     list?.measure(
-                        if (cap == Constraints.Infinity) {
+                        if (preserveListNaturalHeight || cap == Constraints.Infinity) {
                             loose
                         } else {
                             // The room left, but never less than one whole server row.
@@ -742,14 +747,30 @@ fun RaftMobileNavServerPopoverContent(
  * lifted row near the list's edge scrolls it. While [enabled] is false (a server switch is
  * pending; web ServerSwitcherMenu `hostedSwitchPending`) the list sits at 60% — pass
  * `enabled = false` to its rows too, so they take no tap or drag.
+ *
+ * Pass [scrollable] = false for short server lists (1–5 servers on phone) that follow their exact
+ * natural row height without internal scrolling so the outer popover can scroll as one piece if
+ * the viewport is tight.
  */
 @Composable
 fun RaftMobileNavServerPopoverContentScope.RaftMobileNavServerPopoverList(
     modifier: Modifier = Modifier,
     reorderState: RaftReorderState? = null,
     enabled: Boolean = true,
+    scrollable: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    if (!scrollable) {
+        Column(
+            modifier
+                .layoutId(RaftMobileNavServerPopoverListId)
+                .fillMaxWidth()
+                .alpha(if (enabled) 1f else RaftMobileNavDefaults.ServerPopoverPendingAlpha)
+                .padding(4.dp),
+            content = content,
+        )
+        return
+    }
     val scroll = rememberScrollState()
     val inset = with(LocalDensity.current) { 4.dp.roundToPx() }
     val reveal = remember(scroll, inset) { RaftMobileNavServerListReveal(scroll, inset) }

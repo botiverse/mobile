@@ -2,6 +2,7 @@ package build.raft.designsystem
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -14,6 +15,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performTouchInput
@@ -21,8 +23,15 @@ import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.requestFocus
 import androidx.compose.ui.test.runComposeUiTest
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.height
 import build.raft.designsystem.components.RaftMobileNavDefaults
+import build.raft.designsystem.components.RaftMobileNavServerPopover
+import build.raft.designsystem.components.RaftMobileNavServerPopoverContent
+import build.raft.designsystem.components.RaftMobileNavServerPopoverGroup
 import build.raft.designsystem.components.RaftMobileNavServerPopoverItem
+import build.raft.designsystem.components.RaftMobileNavServerPopoverList
+import build.raft.designsystem.components.RaftMobileNavServerPopoverRow
+import build.raft.designsystem.components.RaftMobileNavServerPopoverSeparator
 import build.raft.designsystem.components.RaftMobileNavServerPopoverState
 import build.raft.designsystem.theme.RaftAppearance
 import build.raft.designsystem.theme.RaftTheme
@@ -111,5 +120,90 @@ class RaftMobileNavServerTabTest {
             tab.performTouchInput { up() }
             waitForIdle()
             assertTrue(state.open, "a hold over the open panel left it open")
+        }
+
+    @Test
+    fun preserveListNaturalHeightKeepsUnscrolledRowsIntactInShortViewport() =
+        runComposeUiTest {
+            val state = RaftMobileNavServerPopoverState().apply { show() }
+            setContent(
+                themed {
+                    Box(Modifier.size(360.dp, 260.dp)) {
+                        RaftMobileNavServerPopover(state = state, topInset = 24.dp, maxHeightFraction = 1f) {
+                            RaftMobileNavServerPopoverContent(
+                                modifier = Modifier.testTag("popover-surface"),
+                                preserveListNaturalHeight = true,
+                            ) {
+                                RaftMobileNavServerPopoverList(
+                                    modifier = Modifier.testTag("server-list"),
+                                    scrollable = false,
+                                ) {
+                                    RaftMobileNavServerPopoverRow(
+                                        label = "Botiverse",
+                                        description = "/botiverse",
+                                        onClick = {},
+                                        current = true,
+                                        modifier = Modifier.testTag("row-1"),
+                                    )
+                                    RaftMobileNavServerPopoverRow(
+                                        label = "Open Agent Runtime",
+                                        description = "/oar",
+                                        onClick = {},
+                                        modifier = Modifier.testTag("row-2"),
+                                    )
+                                }
+                                RaftMobileNavServerPopoverSeparator()
+                                RaftMobileNavServerPopoverGroup {
+                                    repeat(4) { idx ->
+                                        RaftMobileNavServerPopoverRow(label = "Action $idx", onClick = {})
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+            )
+            waitForIdle()
+            val surface = onNodeWithTag("popover-surface").getUnclippedBoundsInRoot()
+            val list = onNodeWithTag("server-list").getUnclippedBoundsInRoot()
+            val row2 = onNodeWithTag("row-2").getUnclippedBoundsInRoot()
+            assertTrue(surface.top >= 31.5.dp, "Popover top must clear topInset + gap, got $surface")
+            assertTrue(row2.bottom <= list.bottom + 0.5.dp, "Two-server list must not clip row 2, got row2=$row2 list=$list")
+            assertTrue(list.height >= 96.dp, "Two two-line server rows must keep natural height, got ${list.height}")
+        }
+
+    @Test
+    fun preserveListNaturalHeightSupportsBoundedScrollableList() =
+        runComposeUiTest {
+            val state = RaftMobileNavServerPopoverState().apply { show() }
+            setContent(
+                themed {
+                    Box(Modifier.size(360.dp, 640.dp)) {
+                        RaftMobileNavServerPopover(state = state, topInset = 24.dp, maxHeightFraction = 1f) {
+                            RaftMobileNavServerPopoverContent(preserveListNaturalHeight = true) {
+                                RaftMobileNavServerPopoverList(
+                                    modifier = Modifier.testTag("scrolled-list").heightIn(max = 220.dp),
+                                    scrollable = true,
+                                ) {
+                                    repeat(8) { idx ->
+                                        RaftMobileNavServerPopoverRow(
+                                            label = "Server ${idx + 1}",
+                                            description = "/server-${idx + 1}",
+                                            onClick = {},
+                                            current = idx == 0,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+            )
+            waitForIdle()
+            val scrolledList = onNodeWithTag("scrolled-list").getUnclippedBoundsInRoot()
+            assertTrue(
+                scrolledList.height in 219.dp..221.dp,
+                "Expected scrollable list to cap cleanly at 220dp, got ${scrolledList.height}",
+            )
         }
 }

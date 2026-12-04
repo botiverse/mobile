@@ -886,11 +886,13 @@ internal sealed interface RaftMobilePopoverPlaceItem {
 /**
  * Server popover overflow places grid items when `tab_bar_places_v0` is ON:
  * - On wide layouts (`wide == true`), returns empty.
- * - On phones, lists ONLY the visible places NOT currently on [phoneTabKeys], in exact
- *   [mobilePlaces] order.
+ * - On phones, always includes every visible built-in place NOT currently on [phoneTabKeys], in
+ *   exact [mobilePlaces] order (built-ins have no other entry point when the user shrinks the bar).
  * - When [appsEnabled] is false (or for guests), skips `app:` entries (Step 1 parity).
- * - When [appsEnabled] is true (`tab_bar_places_v0 && tab_bar_apps_v0`) and `!guest`, includes
- *   usable installed App places (`app:<clientId>`) interleaved in server order.
+ * - When [appsEnabled] is true (`tab_bar_places_v0 && tab_bar_apps_v0`) and `!guest`, third-party
+ *   App places fill ONLY remaining slots in a single row of [AppShellPhoneMoreGridColumns] (4)
+ *   tiles so installed Apps never tile into multiple rows or squeeze the server list; all remaining
+ *   Apps are reached through the built-in Apps tile (and remain pickable in Edit navigation bar).
  * - Settings lives in the popover action rows above the grid, never inside the places grid.
  */
 internal fun appShellMobileServerPopoverPlaces(
@@ -903,26 +905,46 @@ internal fun appShellMobileServerPopoverPlaces(
 ): List<RaftMobilePopoverPlaceItem> {
     if (wide) return emptyList()
     val onBarPlaceKeys = phoneTabKeys.mapNotNull(::raftMobilePlaceKeyForShellTab).toSet()
-    return appShellVisibleMobilePlaces(
-        mobilePlaces = mobilePlaces,
-        artifactsEnabled = artifacts,
-        isGuest = guest,
-        appsEnabled = appsEnabled,
-    )
-        .filter { it.key !in onBarPlaceKeys }
-        .mapNotNull { place ->
-            when {
-                place.isBuiltIn ->
-                    raftServerMenuEntryForMobilePlace(place.key)?.let { entry ->
-                        RaftMobilePopoverPlaceItem.BuiltIn(placeKey = place.key, entry = entry)
-                    }
-                place.isApp ->
-                    place.app?.let { app ->
-                        RaftMobilePopoverPlaceItem.App(placeKey = place.key, app = app)
-                    }
-                else -> null
+    val overflow =
+        appShellVisibleMobilePlaces(
+            mobilePlaces = mobilePlaces,
+            artifactsEnabled = artifacts,
+            isGuest = guest,
+            appsEnabled = appsEnabled,
+        )
+            .filter { it.key !in onBarPlaceKeys }
+            .mapNotNull { place ->
+                when {
+                    place.isBuiltIn ->
+                        raftServerMenuEntryForMobilePlace(place.key)?.let { entry ->
+                            RaftMobilePopoverPlaceItem.BuiltIn(placeKey = place.key, entry = entry)
+                        }
+                    place.isApp ->
+                        place.app?.let { app ->
+                            RaftMobilePopoverPlaceItem.App(placeKey = place.key, app = app)
+                        }
+                    else -> null
+                }
+            }
+    val builtInCount = overflow.count { it is RaftMobilePopoverPlaceItem.BuiltIn }
+    val remainingSlotsForApps = (AppShellPhoneMoreGridColumns - builtInCount).coerceAtLeast(0)
+    if (remainingSlotsForApps == 0) {
+        return overflow.filterIsInstance<RaftMobilePopoverPlaceItem.BuiltIn>()
+    }
+    var keptApps = 0
+    return overflow.filter { item ->
+        when (item) {
+            is RaftMobilePopoverPlaceItem.BuiltIn -> true
+            is RaftMobilePopoverPlaceItem.App -> {
+                if (keptApps < remainingSlotsForApps) {
+                    keptApps += 1
+                    true
+                } else {
+                    false
+                }
             }
         }
+    }
 }
 
 /**
