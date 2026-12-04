@@ -8,6 +8,7 @@ import build.raft.app.compat.pager.RaftPageRegistry
 import build.raft.app.image.RaftImageHost
 import build.raft.app.image.RaftManagedImageRead
 import build.raft.app.image.RaftManagedImageReader
+import build.raft.designsystem.components.RaftModifierCounters
 import build.raft.designsystem.theme.RaftPointerInputState
 import kotlin.experimental.ExperimentalNativeApi
 import kotlin.native.ReportUnhandledExceptionHook
@@ -220,6 +221,30 @@ object RaftIosHostHooks {
         )
     }
 
+    /**
+     * Turns the design system's modifier node counters ([RaftModifierCounters]) on for the rest of
+     * the process. The iOS host calls it when the launch asked for the performance trace
+     * (`RaftIosPerformanceTraceSwitch`), as Android turns them on with its performance trace ring;
+     * off, each DS modifier element pays one flag read. Main thread only.
+     */
+    fun enableDsNodeCounters() {
+        RaftModifierCounters.enabled = true
+    }
+
+    /**
+     * The `SlockPerf` lines for the design system's modifier node work since the counters were
+     * turned on, for [route] (the route being left), or none while they are off. The same lines
+     * Android's `RaftPerformanceDiagnostics` logs (#proj-mobile:#548). Main thread only.
+     */
+    fun dsNodeCounterLines(route: String): List<String> {
+        if (!RaftModifierCounters.enabled) return emptyList()
+        return raftDsNodeCounterLines(
+            route = route,
+            summaryLine = RaftModifierCounters.summaryLine(),
+            componentLines = RaftModifierCounters.componentLines(),
+        )
+    }
+
     /** Main thread only. Idempotent. */
     fun install(
         managedImages: RaftIosManagedImageStore?,
@@ -265,6 +290,21 @@ object RaftIosHostHooks {
         }
     }
 }
+
+/**
+ * The DS node counter lines (cumulative: diff two snapshots for a span): `ds_nodes route=<route left>
+ * ds_node_updates_count=… ds_node_creates_count=…`, then one `ds_node component=<modifier>
+ * creates=… updates=…` per modifier that did any work.
+ */
+internal fun raftDsNodeCounterLines(
+    route: String,
+    summaryLine: String,
+    componentLines: List<String>,
+): List<String> =
+    buildList {
+        add("ds_nodes route=$route $summaryLine")
+        componentLines.forEach { add("ds_node $it") }
+    }
 
 /**
  * Records every Kotlin unhandled exception through [sink], then hands it to the previously
