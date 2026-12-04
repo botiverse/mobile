@@ -96,6 +96,8 @@ internal fun applyUnifiedScopeProjectionToPayload(
                     ?.takeIf { it.envelope.fact.id == targetParentId }
                     ?.envelope
                     ?.toThreadMessageItem(currentUserId = currentUserId, diagnostics = diagnostics)
+            val matchingParentPreview =
+                projection.parentPreview?.takeIf { it.preview.id == targetParentId }
             when {
                 projection.parentHiddenForMe -> {
                     val base = currentPayload.originMessage ?: projectedCanonicalParent
@@ -132,10 +134,9 @@ internal fun applyUnifiedScopeProjectionToPayload(
                     }
                 }
 
-                currentPayload.originMessage == null &&
-                    projection.parentPreview?.preview?.id == targetParentId -> {
+                currentPayload.originMessage == null && matchingParentPreview != null -> {
                     val stub =
-                        projection.parentPreview.preview.toUnifiedPreviewThreadMessageItem(
+                        matchingParentPreview.preview.toUnifiedPreviewThreadMessageItem(
                             currentUserId = currentUserId,
                         )
                     if (stub != null) {
