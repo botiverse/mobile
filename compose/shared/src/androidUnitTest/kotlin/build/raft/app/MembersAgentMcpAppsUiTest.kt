@@ -27,6 +27,8 @@ import build.raft.app.data.AgentDetailSnapshot
 import build.raft.app.data.AgentDetailSummary
 import build.raft.app.data.DataResult
 import build.raft.app.data.EmptyReason
+import build.raft.app.data.MCP_ACCOUNT_MODEL_OFF_CODE
+import build.raft.app.data.MCP_EXCLUSION_FORBIDDEN_CODE
 import build.raft.app.data.McpAccountKind
 import build.raft.app.data.McpAccountOption
 import build.raft.app.data.McpAgentAccountStep
@@ -44,6 +46,11 @@ import build.raft.app.data.McpConnectionCandidate
 import build.raft.app.data.McpConnectionStatus
 import build.raft.app.data.McpConnectionViewerRole
 import build.raft.app.data.McpCurrentAccountSummary
+import build.raft.app.data.McpExclusionSetBy
+import build.raft.app.data.McpModelAgentApp
+import build.raft.app.data.McpModelAgentAppRef
+import build.raft.app.data.McpModelAgentAppStatus
+import build.raft.app.data.McpModelAgentUses
 import build.raft.app.data.McpOAuthAttemptResult
 import build.raft.app.data.McpOAuthAttemptStatus
 import build.raft.app.data.McpOAuthStartResult
@@ -55,11 +62,14 @@ import build.raft.app.members.MembersAgentAppAccessBinding
 import build.raft.app.members.MembersAgentAppsSubtitleTag
 import build.raft.app.members.MembersAgentAppsTab
 import build.raft.app.members.MembersAgentAppsTitleTag
+import build.raft.app.members.MembersAgentGrantAccessButtonTag
 import build.raft.app.members.MembersAgentMcpAppsHost
 import build.raft.app.members.MembersAgentMcpDialogAdminsPinTag
 import build.raft.app.members.MembersAgentMcpDialogCurrentTag
 import build.raft.app.members.MembersAgentMcpDialogOwnerOnlyTag
 import build.raft.app.members.MembersAgentMcpDialogSaveTag
+import build.raft.app.members.MembersAgentMcpModelLoadFailedTag
+import build.raft.app.members.MembersAgentMcpModelRetryTag
 import build.raft.app.members.MembersAgentMcpRevokeConfirmTag
 import build.raft.app.members.MembersAgentMcpRevokeErrorTag
 import build.raft.app.members.membersAgentAppAccountLineTag
@@ -70,6 +80,10 @@ import build.raft.app.members.membersAgentAppRowNameTag
 import build.raft.app.members.membersAgentAppRowTag
 import build.raft.app.members.membersAgentMcpChangeTag
 import build.raft.app.members.membersAgentMcpChoiceTag
+import build.raft.app.members.membersAgentMcpModelFailedTag
+import build.raft.app.members.membersAgentMcpModelOpenTag
+import build.raft.app.members.membersAgentMcpModelRowTag
+import build.raft.app.members.membersAgentMcpModelSwitchTag
 import build.raft.app.members.membersAgentMcpReasonTag
 import build.raft.app.members.membersAgentMcpRevokeTag
 import build.raft.app.members.membersAgentMcpRowTag
@@ -121,15 +135,41 @@ class MembersAgentMcpAppsUiTest {
 
     private class FakeMcpAppsHost(
         override val viewerUserId: String? = "u-ada",
-        var apps: List<McpAgentAppView>,
+        override val mcpAccountModelEnabled: Boolean = false,
+        var apps: List<McpAgentAppView> = emptyList(),
+        var modelAppsResult: () -> DataResult<List<McpModelAgentApp>> = {
+            DataResult.Error(ScreenError(code = "http_404", serverCode = MCP_ACCOUNT_MODEL_OFF_CODE))
+        },
+        var nextExclusionResults: ArrayDeque<DataResult<Unit>> = ArrayDeque(),
         var authView: McpConnectionAuthorizationView? = null,
         var nextRevokeResults: ArrayDeque<DataResult<Unit>> = ArrayDeque(),
     ) : MembersAgentMcpAppsHost {
+        var legacyLoadCalls = 0
+        var modelLoadCalls = 0
+        val exclusionCalls = mutableListOf<Triple<String, String, Boolean>>()
+        val openedAccounts = mutableListOf<Pair<String, String?>>()
         val enabledCalls = mutableListOf<Triple<String, String, Boolean>>()
         val stepCalls = mutableListOf<List<McpAgentAccountStep>>()
         var undoToastCount = 0
 
-        override suspend fun loadAgentMcpApps(agentId: MemberId): DataResult<List<McpAgentAppView>> = DataResult.Content(apps)
+        override suspend fun loadAgentMcpApps(agentId: MemberId): DataResult<List<McpAgentAppView>> {
+            legacyLoadCalls += 1
+            return DataResult.Content(apps)
+        }
+
+        override suspend fun loadAgentMcpModelApps(agentId: MemberId): DataResult<List<McpModelAgentApp>> {
+            modelLoadCalls += 1
+            return modelAppsResult()
+        }
+
+        override suspend fun setMcpModelAgentExcluded(appId: String, agentId: MemberId, excluded: Boolean): DataResult<Unit> {
+            exclusionCalls += Triple(appId, agentId.value, excluded)
+            return nextExclusionResults.removeFirstOrNull() ?: DataResult.Content(Unit)
+        }
+
+        override fun openMcpAppAccounts(appId: String, accountParam: String?) {
+            openedAccounts += appId to accountParam
+        }
 
         override suspend fun setMcpAppEnabled(agentId: MemberId, appId: String, enabled: Boolean): DataResult<Unit> {
             enabledCalls += Triple(agentId.value, appId, enabled)
@@ -587,5 +627,250 @@ class MembersAgentMcpAppsUiTest {
             .performScrollTo()
             .assertIsDisplayed()
             .assert(hasAnyDescendant(hasText("Turned off")))
+    }
+
+    @Test
+    fun mcpAccountModelRendersAccountRowsSwitchExclusionsAndDeepLinks() = runRobolectricComposeUiTest {
+        var modelApps =
+            listOf(
+                McpModelAgentApp(
+                    appId = "app-linear",
+                    app = McpModelAgentAppRef("app-linear", "Linear", null),
+                    uses = McpModelAgentUses.Shared(legacyPin = true),
+                    status = McpModelAgentAppStatus.Ready,
+                    excluded = false,
+                    canExclude = true,
+                    canUnexclude = false,
+                ),
+                McpModelAgentApp(
+                    appId = "app-notion",
+                    app = McpModelAgentAppRef("app-notion", "Notion", null),
+                    uses = McpModelAgentUses.Personal("acc-mine", viewerId, "Ada"),
+                    status = McpModelAgentAppStatus.Ready,
+                ),
+                McpModelAgentApp(
+                    appId = "app-github",
+                    app = McpModelAgentAppRef("app-github", "GitHub", null),
+                    uses = McpModelAgentUses.Personal("acc-bob", "u-bob", "Bob"),
+                    status = McpModelAgentAppStatus.NeedsSignIn,
+                ),
+                McpModelAgentApp(
+                    appId = "app-creator-off",
+                    app = McpModelAgentAppRef("app-creator-off", "Figma", null),
+                    uses = McpModelAgentUses.None(reason = "excluded", setBy = McpExclusionSetBy.Creator),
+                    status = McpModelAgentAppStatus.None,
+                    excluded = true,
+                    setBy = McpExclusionSetBy.Creator,
+                    canExclude = false,
+                    canUnexclude = true,
+                ),
+                McpModelAgentApp(
+                    appId = "app-admin-off",
+                    app = McpModelAgentAppRef("app-admin-off", "Jira", null),
+                    uses = McpModelAgentUses.None(reason = "excluded", setBy = McpExclusionSetBy.Admin),
+                    status = McpModelAgentAppStatus.None,
+                    excluded = true,
+                    setBy = McpExclusionSetBy.Admin,
+                    canExclude = false,
+                    canUnexclude = false,
+                ),
+                McpModelAgentApp(
+                    appId = "app-disabled",
+                    app = McpModelAgentAppRef("app-disabled", "Sentry", null),
+                    uses = McpModelAgentUses.None(reason = "app_disabled"),
+                    status = McpModelAgentAppStatus.None,
+                ),
+                McpModelAgentApp(
+                    appId = "app-nosignin",
+                    app = McpModelAgentAppRef("app-nosignin", "Docs", null),
+                    uses = McpModelAgentUses.NoSignIn,
+                    status = McpModelAgentAppStatus.Ready,
+                ),
+            )
+        val host =
+            FakeMcpAppsHost(
+                viewerUserId = viewerId,
+                mcpAccountModelEnabled = true,
+                modelAppsResult = { DataResult.Content(modelApps) },
+                nextExclusionResults =
+                    ArrayDeque(
+                        listOf(
+                            // 1st toggle: succeeds -> re-read shows creator off
+                            DataResult.Content(Unit),
+                            // 2nd toggle: stale 403 -> silent re-read, no inline error
+                            DataResult.Error(ScreenError(code = "http_403", serverCode = MCP_EXCLUSION_FORBIDDEN_CODE)),
+                            // 3rd toggle: 500 -> inline save failed message
+                            DataResult.Error(ScreenError(code = "http_500", traceId = "tr-excl-500")),
+                        )
+                    ),
+            )
+
+        val store = revokeStore()
+        setContent {
+            RaftTheme(appearance = RaftAppearance.Light) {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    MembersAgentAppsTab(
+                        agentId = agentId,
+                        detail = detailSnapshot(),
+                        timeContext = timeContext,
+                        onOpenUrl = {},
+                        appEventsLoader = null,
+                        appEventLoader = null,
+                        appAccess = MembersAgentAppAccessBinding(store = store, canManage = { true }, mcpApps = host),
+                    )
+                }
+            }
+        }
+        waitForIdle()
+
+        // Never calls legacy GET /mcp/agents/:id; hides Grant access when there is no ordinary loader.
+        assertEquals(0, host.legacyLoadCalls)
+        assertEquals(1, host.modelLoadCalls)
+        onNodeWithTag(MembersAgentGrantAccessButtonTag).assertDoesNotExist()
+
+        onNodeWithTag(membersAgentMcpModelRowTag("app-linear")).performScrollTo().assertTextContains("On the shared account", substring = true)
+        onNodeWithTag(membersAgentMcpModelRowTag("app-notion")).performScrollTo().assertTextContains("On my account", substring = true)
+        onNodeWithTag(membersAgentMcpModelRowTag("app-github")).performScrollTo().assertTextContains("On Bob's account · Sign-in expired", substring = true)
+        onNodeWithTag(membersAgentMcpModelRowTag("app-creator-off")).performScrollTo().assertTextContains("Turned off", substring = true)
+        onNodeWithTag(membersAgentMcpModelRowTag("app-admin-off")).performScrollTo().assertTextContains("An admin excluded Penny from this App.", substring = true)
+        onNodeWithTag(membersAgentMcpModelSwitchTag("app-admin-off")).assertDoesNotExist()
+        onNodeWithTag(membersAgentMcpModelRowTag("app-disabled")).performScrollTo().assertTextContains("Can't use: App turned off", substring = true)
+        onNodeWithTag(membersAgentMcpModelRowTag("app-nosignin")).performScrollTo().assertTextContains("No sign-in needed", substring = true)
+
+        // Non-switchable row tap opens App accounts with exact mcp_account param.
+        onNodeWithTag(membersAgentMcpModelRowTag("app-notion")).performScrollTo().performClick()
+        waitForIdle()
+        // Switchable row chevron tap opens App accounts with shared param.
+        onNodeWithTag(membersAgentMcpModelOpenTag("app-linear")).performScrollTo().performClick()
+        waitForIdle()
+        assertEquals(listOf("app-notion" to "acc-mine", "app-linear" to "shared"), host.openedAccounts)
+
+        // Toggle Linear OFF -> PUT exclusion + re-read.
+        modelApps =
+            modelApps.map { app ->
+                if (app.appId == "app-linear") {
+                    app.copy(
+                        uses = McpModelAgentUses.None("excluded", McpExclusionSetBy.Creator),
+                        excluded = true,
+                        setBy = McpExclusionSetBy.Creator,
+                        canExclude = false,
+                        canUnexclude = true,
+                    )
+                } else {
+                    app
+                }
+            }
+        onNodeWithTag(membersAgentMcpModelSwitchTag("app-linear")).performScrollTo().performClick()
+        waitForIdle()
+        assertEquals(listOf(Triple("app-linear", agentId.value, true)), host.exclusionCalls)
+        assertEquals(2, host.modelLoadCalls)
+        onNodeWithTag(membersAgentMcpModelRowTag("app-linear")).performScrollTo().assertTextContains("Turned off", substring = true)
+
+        // Toggle Figma ON with stale 403 -> silent re-read, no error line shown.
+        onNodeWithTag(membersAgentMcpModelSwitchTag("app-creator-off")).performScrollTo().performClick()
+        waitForIdle()
+        assertEquals(3, host.modelLoadCalls)
+        onNodeWithTag(membersAgentMcpModelFailedTag("app-creator-off")).assertDoesNotExist()
+
+        // Toggle Figma ON with 500 -> inline save-failed message shown.
+        onNodeWithTag(membersAgentMcpModelSwitchTag("app-creator-off")).performScrollTo().performClick()
+        waitForIdle()
+        onNodeWithTag(membersAgentMcpModelFailedTag("app-creator-off")).performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun mcpAccountModelFallsBackToLegacyRowsOn404ModelOff() = runRobolectricComposeUiTest {
+        val legacyApp =
+            McpAgentAppView(
+                id = "mcp-notion",
+                name = "Notion",
+                authKind = McpConnectionAuthKind.OAuth,
+                agentConnection =
+                    McpAgentAppConnectionView(
+                        mode = McpAgentConnectionMode.Default,
+                        status = McpAgentConnectionStatus.Ready,
+                        grant = McpAgentGrantKind.Automatic,
+                        account = McpCurrentAccountSummary(McpAccountKind.Shared, "s-1", "Team", "team@acme.com"),
+                    ),
+            )
+        val host =
+            FakeMcpAppsHost(
+                viewerUserId = viewerId,
+                mcpAccountModelEnabled = true,
+                apps = listOf(legacyApp),
+                modelAppsResult = { DataResult.Error(ScreenError(code = "http_404", serverCode = MCP_ACCOUNT_MODEL_OFF_CODE)) },
+            )
+
+        val store = revokeStore()
+        setContent {
+            RaftTheme(appearance = RaftAppearance.Light) {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    MembersAgentAppsTab(
+                        agentId = agentId,
+                        detail = detailSnapshot(),
+                        timeContext = timeContext,
+                        onOpenUrl = {},
+                        appEventsLoader = null,
+                        appEventLoader = null,
+                        appAccess = MembersAgentAppAccessBinding(store = store, canManage = { true }, mcpApps = host),
+                    )
+                }
+            }
+        }
+        waitForIdle()
+
+        assertEquals(1, host.modelLoadCalls)
+        assertEquals(1, host.legacyLoadCalls)
+        onNodeWithTag(membersAgentMcpRowTag("mcp-notion")).performScrollTo().assertIsDisplayed()
+        onNodeWithTag(MembersAgentGrantAccessButtonTag).assertExists()
+    }
+
+    @Test
+    fun mcpAccountModelLoadErrorShowsInlineRetryRow() = runRobolectricComposeUiTest {
+        var shouldFail = true
+        val loadedRow =
+            McpModelAgentApp(
+                appId = "app-linear",
+                app = McpModelAgentAppRef("app-linear", "Linear", null),
+                uses = McpModelAgentUses.Shared(),
+                status = McpModelAgentAppStatus.Ready,
+            )
+        val host =
+            FakeMcpAppsHost(
+                viewerUserId = viewerId,
+                mcpAccountModelEnabled = true,
+                modelAppsResult = {
+                    if (shouldFail) {
+                        DataResult.Error(ScreenError(code = "http_500", traceId = "tr-load-500"))
+                    } else {
+                        DataResult.Content(listOf(loadedRow))
+                    }
+                },
+            )
+
+        val store = revokeStore()
+        setContent {
+            RaftTheme(appearance = RaftAppearance.Light) {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    MembersAgentAppsTab(
+                        agentId = agentId,
+                        detail = detailSnapshot(),
+                        timeContext = timeContext,
+                        onOpenUrl = {},
+                        appEventsLoader = null,
+                        appEventLoader = null,
+                        appAccess = MembersAgentAppAccessBinding(store = store, canManage = { false }, mcpApps = host),
+                    )
+                }
+            }
+        }
+        waitForIdle()
+
+        onNodeWithTag(MembersAgentMcpModelLoadFailedTag).performScrollTo().assertIsDisplayed()
+        shouldFail = false
+        onNodeWithTag(MembersAgentMcpModelRetryTag).performScrollTo().performClick()
+        waitForIdle()
+        onNodeWithTag(MembersAgentMcpModelLoadFailedTag).assertDoesNotExist()
+        onNodeWithTag(membersAgentMcpModelRowTag("app-linear")).performScrollTo().assertIsDisplayed()
     }
 }

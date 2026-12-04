@@ -8094,4 +8094,20 @@
     <string name="service_notice_revoke_unconfirmed">取り消されたか確認できませんでした。復旧後に確認して、もう一度お試しください。</string>
     <string name="service_notice_sign_out_unconfirmed">ログアウトできたか確認できませんでした。復旧後に確認して、もう一度お試しください。</string>
     <string name="service_notice_signed_out_server_unconfirmed">このデバイスからログアウトしました。サーバーではまだ確認できていません。復旧後に自動で再試行します。</string>
+    <string name="thread_action_card_mcp_account_request_not_given_uses_another_personal">%1$s はすでに別のメンバーの個人アカウントを使っています。あなたのアカウントにするには、まずそのメンバー、管理者、または %1$s の作成者が取り戻す必要があります。</string>
+    <string name="thread_action_card_mcp_account_request_not_given_app_off_for_agent">%1$s ではこのアプリがオンになっていません。</string>
+    <string name="thread_action_card_mcp_account_request_not_given_excluded_by_admin">管理者が %1$s をこのアプリから除外しました。</string>
+    <string name="thread_action_card_mcp_account_request_not_given_other">%1$s にあなたのアカウントは提供されませんでした。</string>
+    <string name="member_mcp_model_agent_app_uses_shared">共有アカウントを使用</string>
+    <string name="member_mcp_model_agent_app_uses_mine">自分のアカウントを使用</string>
+    <string name="member_mcp_model_agent_app_uses_owner">%1$s のアカウントを使用</string>
+    <string name="member_mcp_model_agent_app_excluded">使えません：除外されています</string>
+    <string name="member_mcp_model_agent_app_off">オフ</string>
+    <string name="member_mcp_model_agent_app_no_account">使えません：アカウントがありません</string>
+    <string name="member_mcp_model_agent_app_disabled">使えません：App はオフです</string>
+    <string name="member_mcp_model_agent_app_unavailable">使えません</string>
+    <string name="member_mcp_model_agent_app_no_sign_in">ログイン不要</string>
+    <string name="member_mcp_model_agent_app_open">%1$s のアカウント</string>
+    <string name="member_mcp_model_agent_app_switch">%1$s は %2$s を使える</string>
+    <string name="member_mcp_model_save_failed">保存できませんでした。もう一度お試しください。</string>
 </resources>

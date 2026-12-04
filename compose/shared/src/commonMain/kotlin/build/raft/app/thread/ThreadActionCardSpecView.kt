@@ -378,7 +378,7 @@ internal fun ThreadActionCardSpecView(
         }
     val isPreparedRequest = effectiveCard.isPreparedRequestAction
     val isQuestion = effectiveCard.type.equals(QuestionAskActionCardType, ignoreCase = true)
-    val isMcpAccountRequest = effectiveCard.isMcpAccountRequestAction
+    val isMcpAccountRequest = !host.mcpAccountModelEnabled && effectiveCard.isMcpAccountRequestAction
     val preparedRequestForOther = isPreparedRequest && !effectiveCard.preparedRequestAddressedToViewer(host.viewerUserId)
     val questionForOther = isQuestion && !effectiveCard.questionAsksViewer(host.viewerUserId)
     val mcpAccountRequestForOther = isMcpAccountRequest && !effectiveCard.mcpAccountRequestAsksViewer(host.viewerUserId)
@@ -531,6 +531,7 @@ internal fun ThreadActionCardSpecView(
             submitScope = host.coroutineScope,
             onOpenInWeb = { host.openInWeb(messageId) },
             onShowToast = host.onShowToast,
+            mcpAccountModelEnabled = host.mcpAccountModelEnabled,
         )
     val isBatchExecuted = effectiveCard.isAgentMigrateBatchAction() && effectiveCard.isExecuted
     val batchRunning = isBatchExecuted && effectiveCard.resultBatchState == "running"

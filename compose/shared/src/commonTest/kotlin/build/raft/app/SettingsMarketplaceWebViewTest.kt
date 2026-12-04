@@ -38,6 +38,33 @@ class SettingsMarketplaceWebViewTest {
     }
 
     @Test
+    fun marketplaceUrlCarriesMcpAppAndAccountQueryWhenProvided() {
+        val session = marketplaceSession()
+
+        assertEquals(
+            "https://app.raft.build/s/workspace/apps?embed=raft-settings-v1&shell=host&hostOpen=app&mcp_app=mcp-linear",
+            settingsMarketplaceWebViewUrl("https://app.raft.build/", session, mcpAppId = "mcp-linear")
+        )
+        assertEquals(
+            "https://app.raft.build/s/workspace/apps?embed=raft-settings-v1&shell=host&hostOpen=app&mcp_app=mcp-linear&mcp_account=shared",
+            settingsMarketplaceWebViewUrl("https://app.raft.build/", session, mcpAppId = "mcp-linear", mcpAccountParam = "shared")
+        )
+        assertEquals(
+            "https://app.raft.build/s/workspace/apps?embed=raft-settings-v1&shell=host&hostOpen=app&mcp_app=mcp%2F1&mcp_account=acc%2F2%26x%3D1",
+            settingsMarketplaceWebViewUrl("https://app.raft.build/", session, mcpAppId = " mcp/1 ", mcpAccountParam = " acc/2&x=1 ")
+        )
+        // mcp_account is omitted when mcp_app is blank or null.
+        assertEquals(
+            "https://app.raft.build/s/workspace/apps?embed=raft-settings-v1&shell=host&hostOpen=app",
+            settingsMarketplaceWebViewUrl("https://app.raft.build/", session, mcpAppId = "   ", mcpAccountParam = "shared")
+        )
+        val spec = settingsMarketplaceWebViewSpec(mcpAppId = "mcp-linear", mcpAccountParam = "shared")
+        assertTrue(spec.lockToWebOrigin)
+        assertTrue(spec.opensAppEntries)
+        assertTrue(spec.headerFollowsDocumentTitle)
+    }
+
+    @Test
     fun marketplaceSpecLocksMainFrameToRaftWebOriginAndEnablesAppEntriesOnlyThere() {
         assertTrue(settingsMarketplaceWebViewSpec.lockToWebOrigin)
         assertTrue(settingsMarketplaceWebViewSpec.opensAppEntries)

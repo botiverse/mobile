@@ -8093,4 +8093,20 @@
     <string name="service_notice_revoke_unconfirmed">Не удалось подтвердить отзыв. Проверьте и повторите, когда сервис восстановится.</string>
     <string name="service_notice_sign_out_unconfirmed">Не удалось подтвердить выход. Проверьте и повторите, когда сервис восстановится.</string>
     <string name="service_notice_signed_out_server_unconfirmed">Вы вышли на этом устройстве. Сервер ещё не подтвердил выход; повторим автоматически, когда сервис восстановится.</string>
+    <string name="thread_action_card_mcp_account_request_not_given_uses_another_personal">Агент %1$s уже использует личный аккаунт другого участника. Чтобы передать ему ваш, этот участник, администратор или создатель агента %1$s должен сначала забрать тот аккаунт.</string>
+    <string name="thread_action_card_mcp_account_request_not_given_app_off_for_agent">У агента %1$s это приложение не включено.</string>
+    <string name="thread_action_card_mcp_account_request_not_given_excluded_by_admin">Администратор исключил агента %1$s из этого приложения.</string>
+    <string name="thread_action_card_mcp_account_request_not_given_other">Ваш аккаунт не был передан агенту %1$s.</string>
+    <string name="member_mcp_model_agent_app_uses_shared">Использует общий аккаунт</string>
+    <string name="member_mcp_model_agent_app_uses_mine">Использует мой аккаунт</string>
+    <string name="member_mcp_model_agent_app_uses_owner">Использует аккаунт %1$s</string>
+    <string name="member_mcp_model_agent_app_excluded">Недоступно: исключён</string>
+    <string name="member_mcp_model_agent_app_off">Выключено</string>
+    <string name="member_mcp_model_agent_app_no_account">Недоступно: нет аккаунта</string>
+    <string name="member_mcp_model_agent_app_disabled">Недоступно: приложение выключено</string>
+    <string name="member_mcp_model_agent_app_unavailable">Недоступно</string>
+    <string name="member_mcp_model_agent_app_no_sign_in">Вход не нужен</string>
+    <string name="member_mcp_model_agent_app_open">Аккаунты %1$s</string>
+    <string name="member_mcp_model_agent_app_switch">%1$s может использовать %2$s</string>
+    <string name="member_mcp_model_save_failed">Не удалось сохранить. Попробуйте ещё раз.</string>
 </resources>

@@ -670,6 +670,7 @@ fun RaftMessageActionCardWaitingOn(
 fun RaftMessageActionCardActions(
     modifier: Modifier = Modifier,
     note: String? = null,
+    noteModifier: Modifier = Modifier,
     content: @Composable RowScope.() -> Unit,
 ) {
     val colors = RaftTheme.colors
@@ -677,7 +678,7 @@ fun RaftMessageActionCardActions(
         if (note != null) {
             RaftText(
                 note,
-                Modifier.fillMaxWidth(),
+                noteModifier.fillMaxWidth(),
                 style = RaftTheme.typography.footnote,
                 color = colors.foregroundMuted,
             )

@@ -8093,4 +8093,20 @@
     <string name="service_notice_revoke_unconfirmed">취소되었는지 확인하지 못했습니다. 복구된 뒤 확인하고 다시 시도하세요.</string>
     <string name="service_notice_sign_out_unconfirmed">로그아웃되었는지 확인하지 못했습니다. 복구된 뒤 확인하고 다시 시도하세요.</string>
     <string name="service_notice_signed_out_server_unconfirmed">이 기기에서 로그아웃했습니다. 서버에서 아직 확인되지 않았으며, 복구되면 자동으로 다시 시도합니다.</string>
+    <string name="thread_action_card_mcp_account_request_not_given_uses_another_personal">%1$s은(는) 이미 다른 멤버의 개인 계정을 쓰고 있어요. 내 계정으로 바꾸려면 먼저 그 멤버, 관리자 또는 %1$s을(를) 만든 사람이 회수해야 해요.</string>
+    <string name="thread_action_card_mcp_account_request_not_given_app_off_for_agent">%1$s에게 이 앱이 켜져 있지 않아요.</string>
+    <string name="thread_action_card_mcp_account_request_not_given_excluded_by_admin">관리자가 %1$s을(를) 이 앱에서 제외했어요.</string>
+    <string name="thread_action_card_mcp_account_request_not_given_other">%1$s에게 내 계정을 주지 않았어요.</string>
+    <string name="member_mcp_model_agent_app_uses_shared">공유 계정 사용</string>
+    <string name="member_mcp_model_agent_app_uses_mine">내 계정 사용</string>
+    <string name="member_mcp_model_agent_app_uses_owner">%1$s의 계정 사용</string>
+    <string name="member_mcp_model_agent_app_excluded">쓸 수 없어요: 제외됨</string>
+    <string name="member_mcp_model_agent_app_off">꺼짐</string>
+    <string name="member_mcp_model_agent_app_no_account">쓸 수 없어요: 계정 없음</string>
+    <string name="member_mcp_model_agent_app_disabled">쓸 수 없어요: App이 꺼져 있어요</string>
+    <string name="member_mcp_model_agent_app_unavailable">쓸 수 없어요</string>
+    <string name="member_mcp_model_agent_app_no_sign_in">로그인 필요 없음</string>
+    <string name="member_mcp_model_agent_app_open">%1$s 계정</string>
+    <string name="member_mcp_model_agent_app_switch">%1$s이(가) %2$s을(를) 쓸 수 있음</string>
+    <string name="member_mcp_model_save_failed">저장하지 못했어요. 다시 시도해 주세요.</string>
 </resources>
