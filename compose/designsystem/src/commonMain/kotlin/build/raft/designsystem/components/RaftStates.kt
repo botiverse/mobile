@@ -713,7 +713,7 @@ private data class RaftTouchTargetElement(
  * control joined to a neighbour on its start edge (the dismiss of a jump pill) must not
  * take that neighbour's taps.
  */
-private class RaftTouchTargetNode(
+internal class RaftTouchTargetNode(
     var minSize: Dp,
     var enabled: Boolean,
     var interactionSource: MutableInteractionSource,

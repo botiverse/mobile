@@ -11,7 +11,6 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.composed
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -22,7 +21,13 @@ import androidx.compose.ui.input.pointer.PointerEvent
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerType
+import androidx.compose.ui.graphics.drawscope.ContentDrawScope
+import androidx.compose.ui.node.CompositionLocalConsumerModifierNode
+import androidx.compose.ui.node.DrawModifierNode
 import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.currentValueOf
+import androidx.compose.ui.node.invalidateDraw
+import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.node.PointerInputModifierNode
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
@@ -230,10 +235,7 @@ fun ProvideRaftCoverStateOverlay(overlay: State<Color>, content: @Composable () 
  * should stay untinted belong in a sibling drawn after the cover. Outside a card: nothing.
  */
 fun Modifier.raftCoverStateOverlay(shape: Shape = RectangleShape): Modifier =
-    composed {
-        val overlay = LocalRaftCoverStateOverlay.current
-        if (overlay == null) Modifier else Modifier.raftStateOverlayOnTop(overlay, shape)
-    }
+    this then RaftCoverStateOverlayElement(shape, onTop = true)
 
 /**
  * The card's hover and press overlay ([LocalRaftCoverStateOverlay]) laid BEHIND this element's
@@ -243,10 +245,48 @@ fun Modifier.raftCoverStateOverlay(shape: Shape = RectangleShape): Modifier =
  * nothing.
  */
 fun Modifier.raftCoverStateOverlayBehind(shape: Shape = RectangleShape): Modifier =
-    composed {
-        val overlay = LocalRaftCoverStateOverlay.current
-        if (overlay == null) Modifier else Modifier.raftStateOverlay(overlay, shape)
+    this then RaftCoverStateOverlayElement(shape, onTop = false)
+
+/**
+ * [raftCoverStateOverlay] ([onTop]) and [raftCoverStateOverlayBehind] as a Modifier.Node: reads
+ * [LocalRaftCoverStateOverlay] and the overlay's colour at draw time (#proj-mobile:#547).
+ */
+internal data class RaftCoverStateOverlayElement(
+    val shape: Shape,
+    val onTop: Boolean,
+) : ModifierNodeElement<RaftCoverStateOverlayNode>() {
+    override fun create() = RaftCoverStateOverlayNode(shape, onTop)
+
+    override fun update(node: RaftCoverStateOverlayNode) {
+        node.shape = shape
+        node.onTop = onTop
+        node.invalidateDraw()
     }
+
+    override fun InspectorInfo.inspectableProperties() {
+        name = if (onTop) "raftCoverStateOverlay" else "raftCoverStateOverlayBehind"
+        properties["shape"] = shape
+    }
+}
+
+internal class RaftCoverStateOverlayNode(
+    var shape: Shape,
+    var onTop: Boolean,
+) : Modifier.Node(), DrawModifierNode, CompositionLocalConsumerModifierNode {
+    private val outline = RaftOutlineCache()
+
+    override fun ContentDrawScope.draw() {
+        val overlay = currentValueOf(LocalRaftCoverStateOverlay)
+        if (overlay == null) {
+            drawContent()
+            return
+        }
+        if (onTop) drawContent()
+        val color = overlay.value
+        if (color.alpha > 0f) drawOutline(outline.of(shape, this), color)
+        if (!onTop) drawContent()
+    }
+}
 
 /**
  * A hover from a pointer that hovers without pressing (see [raftPointerHover]). Its own
@@ -284,7 +324,7 @@ private data class RaftPointerHoverElement(
     override fun update(node: RaftPointerHoverNode) = node.update(interactionSource, enabled)
 }
 
-private class RaftPointerHoverNode(
+internal class RaftPointerHoverNode(
     private var interactionSource: MutableInteractionSource,
     private var enabled: Boolean,
 ) : Modifier.Node(), PointerInputModifierNode {
