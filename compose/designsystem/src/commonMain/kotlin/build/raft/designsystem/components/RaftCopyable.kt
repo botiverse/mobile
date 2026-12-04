@@ -12,6 +12,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.SuspendingPointerInputModifierNode
 import androidx.compose.ui.node.CompositionLocalConsumerModifierNode
+import androidx.compose.ui.node.DelegatableNode
 import androidx.compose.ui.node.DelegatingNode
 import androidx.compose.ui.node.ModifierNodeElement
 import androidx.compose.ui.node.ObserverModifierNode
@@ -118,9 +119,9 @@ internal class RaftCopyableNode(private var args: RaftCopyableElement) : Delegat
 
     private val semantics = delegate(CopySemanticsNode())
     private var gestureIsClick = args.onClick != null
-    private var gestures: Modifier.Node = delegate(gestureNode())
+    private var gestures: DelegatableNode = delegate(gestureNode())
 
-    private fun gestureNode(): Modifier.Node {
+    private fun gestureNode(): DelegatableNode {
         val onClick = args.onClick ?: return longPressNode()
         return clickElement(onClick).create()
     }
@@ -138,7 +139,7 @@ internal class RaftCopyableNode(private var args: RaftCopyableElement) : Delegat
 
     // Consumes nothing until the press turns long, so a tap still reaches a clickable parent (a
     // whole tappable row). Screen readers get the Copy custom action ([CopySemanticsNode]).
-    private fun longPressNode(): Modifier.Node =
+    private fun longPressNode(): DelegatableNode =
         SuspendingPointerInputModifierNode {
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false)
@@ -160,7 +161,7 @@ internal class RaftCopyableNode(private var args: RaftCopyableElement) : Delegat
             gestureIsClick = isClick
             gestures = delegate(gestureNode())
         } else if (args.onClick != null) {
-            clickElement(args.onClick).update(gestures)
+            clickElement(args.onClick).update(gestures.node)
         }
     }
 
@@ -173,7 +174,7 @@ internal class RaftCopyableNode(private var args: RaftCopyableElement) : Delegat
     /** The click was built before the node could read [LocalRaftStrings]: give it the real "Copy". */
     private fun refreshClickLabel() {
         val onClick = args.onClick ?: return
-        if (isAttached) clickElement(onClick).update(gestures)
+        if (isAttached) clickElement(onClick).update(gestures.node)
     }
 
     private fun copy() {
