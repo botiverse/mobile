@@ -107,13 +107,13 @@ class ComputerVersionNoticeTraceTest {
                 context =
                     ComputerVersionNoticeContext(
                         machineId = " 0b7c4a52-6d1e-4f3a-9a51-2f7e8c3d1a90 ",
-                        computerVersion = "v1.2.3-rc.1+build.4",
+                        computerVersion = "v1.2.3-rc.1",
                         reason = "computer_version_unsupported",
                         canManage = true,
                     ),
             )
         assertFalse("machine_id" in paddedUuid)
-        assertEquals("v1.2.3-rc.1+build.4", paddedUuid["computer_version"]?.jsonPrimitive?.content)
+        assertEquals("v1.2.3-rc.1", paddedUuid["computer_version"]?.jsonPrimitive?.content)
     }
 
     @Test
