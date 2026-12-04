@@ -15,10 +15,11 @@ import math
 import re
 import subprocess
 import xml.etree.ElementTree as ET
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from .ab_verdict import is_thermal_throttled
 from .scenarios import DEFAULT_FIXTURE_TAG
@@ -26,7 +27,10 @@ from .schema import (
     FIXED_BUDGET_60HZ_MS,
     FIXED_BUDGET_120HZ_MS,
     FIXED_BUDGET_SLOW_FRAME_SEGMENT_KEYS,
+    FROZEN_FRAME_MS,
+    FROZEN_FRAME_SEGMENT_KEYS,
     SEGMENT_UNIT_SUFFIXES,
+    SEVERE_SLOW_FRAME_MS,
     TOOL_VERSION,
     make_diagnose_row,
     make_run_row,
@@ -401,6 +405,9 @@ def parse_xctrace_hitches_xml(
             "slow_frames_gt_8_3ms_ratio": None,
             "slow_frames_gt_16_7ms_count": None,
             "slow_frames_gt_16_7ms_ratio": None,
+            "slow_frames_gt_100ms_count": None,
+            "frozen_frames_gt_700ms_count": None,
+            "frozen_frames_gt_700ms_ratio": None,
             "fixed_budget_slow_frames_source": None,
             "frame_p50_ms": None,
             "frame_p95_ms": None,
@@ -458,6 +465,8 @@ def parse_xctrace_hitches_xml(
         slow_count = sum(1 for d in sorted_frames if d > budget_ms + 1e-6)
         slow_8_3_count = sum(1 for d in sorted_frames if d > FIXED_BUDGET_120HZ_MS + 1e-6)
         slow_16_7_count = sum(1 for d in sorted_frames if d > FIXED_BUDGET_60HZ_MS + 1e-6)
+        slow_100_count = sum(1 for d in sorted_frames if d > SEVERE_SLOW_FRAME_MS + 1e-6)
+        frozen_700_count = sum(1 for d in sorted_frames if d > FROZEN_FRAME_MS + 1e-6)
         return {
             "hitch_count": hitch_count,
             "total_hitch_ms": round(total_hitch_ms, 3),
@@ -469,6 +478,9 @@ def parse_xctrace_hitches_xml(
             "slow_frames_gt_8_3ms_ratio": round(slow_8_3_count / frame_count_n, 6),
             "slow_frames_gt_16_7ms_count": slow_16_7_count,
             "slow_frames_gt_16_7ms_ratio": round(slow_16_7_count / frame_count_n, 6),
+            "slow_frames_gt_100ms_count": slow_100_count,
+            "frozen_frames_gt_700ms_count": frozen_700_count,
+            "frozen_frames_gt_700ms_ratio": round(frozen_700_count / frame_count_n, 6),
             "fixed_budget_slow_frames_source": "xctrace_frame_duration",
             "frame_p50_ms": round(_percentile(sorted_frames, 50.0), 3),
             "frame_p95_ms": round(_percentile(sorted_frames, 95.0), 3),
@@ -489,6 +501,9 @@ def parse_xctrace_hitches_xml(
         "slow_frames_gt_8_3ms_ratio": None,
         "slow_frames_gt_16_7ms_count": None,
         "slow_frames_gt_16_7ms_ratio": None,
+        "slow_frames_gt_100ms_count": None,
+        "frozen_frames_gt_700ms_count": None,
+        "frozen_frames_gt_700ms_ratio": None,
         "fixed_budget_slow_frames_source": None,
         "frame_p50_ms": None,
         "frame_p95_ms": None,
@@ -688,6 +703,23 @@ def _coerce_num(raw: str) -> Any:
         return cleaned
 
 
+def _normalize_http_endpoint(raw_path: Any, raw_method: Any = None) -> tuple[str, str]:
+    method = str(raw_method).strip().upper() if raw_method is not None and str(raw_method).strip() else "GET"
+    if raw_path is None:
+        return method, "<unknown>"
+    text = str(raw_path).strip()
+    if not text:
+        return method, "<unknown>"
+    parsed = urlsplit(text)
+    if parsed.scheme and parsed.netloc:
+        path = parsed.path or "/"
+    else:
+        path = parsed.path or text.split("#", 1)[0].split("?", 1)[0]
+    if len(path) > 1:
+        path = path.rstrip("/")
+    return method, path or "/"
+
+
 def _extract_markers_from_text_lines(lines: Sequence[str]) -> dict[str, Any]:
     segments: dict[str, Any] = {}
     duration_ms: float | None = None
@@ -720,7 +752,9 @@ def _extract_markers_from_text_lines(lines: Sequence[str]) -> dict[str, Any]:
     nav_push_p95_frame_ms_list: list[float] = []
     nav_push_ratio_frames = 0
     nav_push_ratio_jank = 0
+    http_request_counts: Counter[tuple[str, str]] = Counter()
     nav_transition_event_re = re.compile(r"(?:^|[\s:])nav_transition_frames(?:\s|$)")
+    http_start_event_re = re.compile(r"(?:^|[\s:])slock_http_execute_start(?:\s|$)")
 
     for raw_line in lines:
         line = raw_line.strip()
@@ -885,6 +919,9 @@ def _extract_markers_from_text_lines(lines: Sequence[str]) -> dict[str, Any]:
                         nav_push_ratio_frames += raw_frames
                         nav_push_ratio_jank += bounded_jank
 
+        elif http_start_event_re.search(line):
+            http_request_counts[_normalize_http_endpoint(kv.get("path"), kv.get("method"))] += 1
+
         else:
             if "reading_anchor" in line and "reading_anchor_attempt_count" not in kv:
                 attempt = kv.get("attempt") or kv.get("owner_attempt")
@@ -960,6 +997,11 @@ def _extract_markers_from_text_lines(lines: Sequence[str]) -> dict[str, Any]:
         segments["nav_transition_push_frame_p95_max_ms"] = round(max(nav_push_p95_frame_ms_list), 3)
     if nav_push_ratio_frames > 0:
         segments["nav_transition_push_jank_ratio"] = round(nav_push_ratio_jank / nav_push_ratio_frames, 6)
+    if http_request_counts:
+        total_http = sum(http_request_counts.values())
+        dup_http = sum(cnt - 1 for cnt in http_request_counts.values() if cnt > 1)
+        segments["http_request_count"] = total_http
+        segments["http_duplicate_request_count"] = dup_http
 
     return {
         "duration_ms": duration_ms,
@@ -1009,6 +1051,11 @@ def parse_ios_signpost_or_log_markers(
                     "webview_open",
                     "foreground_resume",
                     "thread_reply_ime_toggle",
+                    "tasks_tab_open_and_filter",
+                    "server_drawer_swipe",
+                    "activity_scroll_and_swipe",
+                    "global_search_typeahead",
+                    "members_directory_and_detail_push",
                 ):
                     duration_ms = round(dur_ms, 3)
                 elif name in ("cold_start", "ttfd"):
@@ -1183,7 +1230,7 @@ def parse_xctrace_exports(
     segments: dict[str, Any] = dict(markers["segments"])
     if samples > 0:
         segments.setdefault("frame_count", samples)
-        for key in FIXED_BUDGET_SLOW_FRAME_SEGMENT_KEYS:
+        for key in FIXED_BUDGET_SLOW_FRAME_SEGMENT_KEYS + FROZEN_FRAME_SEGMENT_KEYS:
             val = hitches.get(key)
             if val is not None:
                 segments[key] = val
@@ -1203,7 +1250,7 @@ def parse_xctrace_exports(
         resolved_duration_ms = float(segments["ime_animation_elapsed_p50_ms"])
     elif (
         resolved_duration_ms is None
-        and scenario == "channel_switch"
+        and scenario in ("channel_switch", "members_directory_and_detail_push")
         and isinstance(segments.get("nav_transition_duration_p50_ms"), (int, float))
         and not isinstance(segments.get("nav_transition_duration_p50_ms"), bool)
         and math.isfinite(float(segments["nav_transition_duration_p50_ms"]))

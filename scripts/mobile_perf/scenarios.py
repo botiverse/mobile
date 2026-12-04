@@ -1,17 +1,25 @@
-"""Registry of canonical mobile performance scenarios on fixture ``mobile-bench-v1``."""
+"""Registry of canonical mobile performance scenarios (core ``mobile-bench-v1`` + large-server ``mobile-bench-large-v1``)."""
 
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 from typing import Any
 
-from .schema import FIXED_BUDGET_SLOW_FRAME_SEGMENT_KEYS
+from .schema import (
+    FIXED_BUDGET_SLOW_FRAME_SEGMENT_KEYS,
+    FROZEN_FRAME_SEGMENT_KEYS,
+    HTTP_FANOUT_SEGMENT_KEYS,
+)
 
 DEFAULT_FIXTURE_TAG = "mobile-bench-v1"
 LARGE_SERVER_FIXTURE_TAG = "mobile-bench-large-v1"
 ANDROID_PACKAGE = "build.raft.app"
 IOS_BUNDLE_ID = "build.raft.app"
 VALID_CALIBRATION_MODES: frozenset[str] = frozenset({"latency_ms", "slow_frames"})
+
+_COMMON_OPTIONAL_SEGMENTS: tuple[str, ...] = (
+    FIXED_BUDGET_SLOW_FRAME_SEGMENT_KEYS + FROZEN_FRAME_SEGMENT_KEYS + HTTP_FANOUT_SEGMENT_KEYS
+)
 
 _IME_ANIMATION_OPTIONAL_SEGMENTS: tuple[str, ...] = (
     "compose_recomp_count",
@@ -85,7 +93,7 @@ SCENARIOS: dict[str, ScenarioSpec] = {
             "auth_bootstrap_ms",
             "first_feed_render_ms",
         ),
-        optional_segments=("frame_count", "ttid_ms") + FIXED_BUDGET_SLOW_FRAME_SEGMENT_KEYS,
+        optional_segments=("frame_count", "ttid_ms") + _COMMON_OPTIONAL_SEGMENTS,
         default_warm_state="cold",
         calibration_mode="latency_ms",
         calibration_metric="ttfd_ms",
@@ -127,7 +135,7 @@ SCENARIOS: dict[str, ScenarioSpec] = {
             "frame_count",
         ),
         optional_segments=(
-            FIXED_BUDGET_SLOW_FRAME_SEGMENT_KEYS
+            _COMMON_OPTIONAL_SEGMENTS
             + ("compose_recomp_count",)
             + _NAV_TRANSITION_OPTIONAL_SEGMENTS
         ),
@@ -170,7 +178,7 @@ SCENARIOS: dict[str, ScenarioSpec] = {
             "ime_settle_ms",
             "frame_count",
         ),
-        optional_segments=FIXED_BUDGET_SLOW_FRAME_SEGMENT_KEYS + _IME_ANIMATION_OPTIONAL_SEGMENTS,
+        optional_segments=_COMMON_OPTIONAL_SEGMENTS + _IME_ANIMATION_OPTIONAL_SEGMENTS,
         default_warm_state="profile_warm",
         calibration_mode="slow_frames",
         calibration_metric="slow_frame_ratio",
@@ -217,7 +225,7 @@ SCENARIOS: dict[str, ScenarioSpec] = {
             "ime_settle_ms",
             "frame_count",
         ),
-        optional_segments=FIXED_BUDGET_SLOW_FRAME_SEGMENT_KEYS + _IME_ANIMATION_OPTIONAL_SEGMENTS,
+        optional_segments=_COMMON_OPTIONAL_SEGMENTS + _IME_ANIMATION_OPTIONAL_SEGMENTS,
         default_warm_state="profile_warm",
         calibration_mode="slow_frames",
         calibration_metric="slow_frame_ratio",
@@ -265,7 +273,7 @@ SCENARIOS: dict[str, ScenarioSpec] = {
             "draw_ms",
             "frame_count",
         ),
-        optional_segments=FIXED_BUDGET_SLOW_FRAME_SEGMENT_KEYS + ("compose_recomp_count",),
+        optional_segments=_COMMON_OPTIONAL_SEGMENTS + ("compose_recomp_count",),
         default_warm_state="profile_warm",
         calibration_mode="latency_ms",
         calibration_metric="duration_ms",
@@ -306,7 +314,7 @@ SCENARIOS: dict[str, ScenarioSpec] = {
             "network_ms",
             "first_paint_ms",
         ),
-        optional_segments=("frame_count",) + FIXED_BUDGET_SLOW_FRAME_SEGMENT_KEYS,
+        optional_segments=("frame_count",) + _COMMON_OPTIONAL_SEGMENTS,
         default_warm_state="profile_warm",
         calibration_mode="latency_ms",
         calibration_metric="duration_ms",
@@ -353,7 +361,7 @@ SCENARIOS: dict[str, ScenarioSpec] = {
             "stable_ms",
             "compose_recomp_count",
         )
-        + FIXED_BUDGET_SLOW_FRAME_SEGMENT_KEYS
+        + _COMMON_OPTIONAL_SEGMENTS
         + _NAV_TRANSITION_OPTIONAL_SEGMENTS,
         default_warm_state="profile_warm",
         calibration_mode="latency_ms",
@@ -396,7 +404,7 @@ SCENARIOS: dict[str, ScenarioSpec] = {
             "pss_mb",
             "frame_count",
         ),
-        optional_segments=FIXED_BUDGET_SLOW_FRAME_SEGMENT_KEYS,
+        optional_segments=_COMMON_OPTIONAL_SEGMENTS,
         default_warm_state="profile_warm",
         calibration_mode="latency_ms",
         calibration_metric="duration_ms",
@@ -421,6 +429,220 @@ SCENARIOS: dict[str, ScenarioSpec] = {
             "calibration_metric": "duration_ms",
         },
     ),
+    "tasks_tab_open_and_filter": ScenarioSpec(
+        name="tasks_tab_open_and_filter",
+        online_events=("mobile.frames.tasks_scroll", "mobile.tasks.open"),
+        description=(
+            "Switch to Tasks tab, apply status/assignee filters, and fling-scroll across "
+            "3,000+ tasks on mobile-bench-large-v1."
+        ),
+        fixture_tag=LARGE_SERVER_FIXTURE_TAG,
+        primary_kpi="frame_p95_ms",
+        ios_primary_kpi="hitch_ms_per_s",
+        secondary_kpis=("duration_ms", "frame_p50_ms", "frame_p99_ms", "slow_frame_ratio", "hitch_ms_per_s"),
+        required_segments=(
+            "ui_thread_ms",
+            "recompose_ms",
+            "render_thread_or_metal_ms",
+            "frame_count",
+        ),
+        optional_segments=_COMMON_OPTIONAL_SEGMENTS + ("compose_recomp_count",) + _NAV_TRANSITION_OPTIONAL_SEGMENTS,
+        default_warm_state="profile_warm",
+        calibration_mode="slow_frames",
+        calibration_metric="slow_frame_ratio",
+        ios_calibration_metric="hitch_ms_per_s",
+        android_capture={
+            "package": ANDROID_PACKAGE,
+            "duration_ms": 10000,
+            "force_stop": False,
+            "gfxinfo_reset": True,
+            "swipe_count": 6,
+            "perfetto_categories": ("gfx", "view", "binder_driver", "am", "wm"),
+            "logcat_filter": "SlockPerf|SlockSharedNetwork|slock_http_execute_start|tasks_tab|bottom_tab_tasks",
+            "calibration_mode": "slow_frames",
+            "calibration_metric": "slow_frame_ratio",
+        },
+        ios_capture={
+            "bundle_id": IOS_BUNDLE_ID,
+            "duration_ms": 10000,
+            "cold_launch": False,
+            "swipe_count": 6,
+            "xctrace_templates": ("Animation Hitches", "Metal System Trace", "Time Profiler"),
+            "signpost_subsystem": "build.raft.app.perf",
+            "calibration_mode": "slow_frames",
+            "calibration_metric": "hitch_ms_per_s",
+        },
+    ),
+    "server_drawer_swipe": ScenarioSpec(
+        name="server_drawer_swipe",
+        online_events=("mobile.frames.drawer_swipe",),
+        description=(
+            "Repeated edge-swipe open/close of the server/channel drawer across 20+ channels "
+            "on mobile-bench-large-v1."
+        ),
+        fixture_tag=LARGE_SERVER_FIXTURE_TAG,
+        primary_kpi="frame_p95_ms",
+        ios_primary_kpi="hitch_ms_per_s",
+        secondary_kpis=("frame_p50_ms", "frame_p99_ms", "slow_frame_ratio", "hitch_ms_per_s"),
+        required_segments=(
+            "ui_thread_ms",
+            "recompose_ms",
+            "render_thread_or_metal_ms",
+            "frame_count",
+        ),
+        optional_segments=_COMMON_OPTIONAL_SEGMENTS + ("compose_recomp_count",),
+        default_warm_state="profile_warm",
+        calibration_mode="slow_frames",
+        calibration_metric="slow_frame_ratio",
+        ios_calibration_metric="hitch_ms_per_s",
+        android_capture={
+            "package": ANDROID_PACKAGE,
+            "duration_ms": 8000,
+            "force_stop": False,
+            "gfxinfo_reset": True,
+            "swipe_count": 8,
+            "perfetto_categories": ("gfx", "view", "binder_driver", "am", "wm"),
+            "logcat_filter": "SlockPerf|server_drawer",
+            "calibration_mode": "slow_frames",
+            "calibration_metric": "slow_frame_ratio",
+        },
+        ios_capture={
+            "bundle_id": IOS_BUNDLE_ID,
+            "duration_ms": 8000,
+            "cold_launch": False,
+            "swipe_count": 8,
+            "xctrace_templates": ("Animation Hitches", "Metal System Trace", "Time Profiler"),
+            "signpost_subsystem": "build.raft.app.perf",
+            "calibration_mode": "slow_frames",
+            "calibration_metric": "hitch_ms_per_s",
+        },
+    ),
+    "activity_scroll_and_swipe": ScenarioSpec(
+        name="activity_scroll_and_swipe",
+        online_events=("mobile.frames.activity_scroll",),
+        description=(
+            "Open Activity inbox, fling-scroll unread items, and perform swipe gestures "
+            "on mobile-bench-large-v1."
+        ),
+        fixture_tag=LARGE_SERVER_FIXTURE_TAG,
+        primary_kpi="frame_p95_ms",
+        ios_primary_kpi="hitch_ms_per_s",
+        secondary_kpis=("duration_ms", "frame_p50_ms", "frame_p99_ms", "slow_frame_ratio", "hitch_ms_per_s"),
+        required_segments=(
+            "ui_thread_ms",
+            "recompose_ms",
+            "render_thread_or_metal_ms",
+            "frame_count",
+        ),
+        optional_segments=_COMMON_OPTIONAL_SEGMENTS + ("compose_recomp_count",),
+        default_warm_state="profile_warm",
+        calibration_mode="slow_frames",
+        calibration_metric="slow_frame_ratio",
+        ios_calibration_metric="hitch_ms_per_s",
+        android_capture={
+            "package": ANDROID_PACKAGE,
+            "duration_ms": 10000,
+            "force_stop": False,
+            "gfxinfo_reset": True,
+            "swipe_count": 6,
+            "perfetto_categories": ("gfx", "view", "binder_driver", "am", "wm"),
+            "logcat_filter": "SlockPerf|SlockSharedNetwork|slock_http_execute_start|bottom_tab_activity",
+            "calibration_mode": "slow_frames",
+            "calibration_metric": "slow_frame_ratio",
+        },
+        ios_capture={
+            "bundle_id": IOS_BUNDLE_ID,
+            "duration_ms": 10000,
+            "cold_launch": False,
+            "swipe_count": 6,
+            "xctrace_templates": ("Animation Hitches", "Metal System Trace", "Time Profiler"),
+            "signpost_subsystem": "build.raft.app.perf",
+            "calibration_mode": "slow_frames",
+            "calibration_metric": "hitch_ms_per_s",
+        },
+    ),
+    "global_search_typeahead": ScenarioSpec(
+        name="global_search_typeahead",
+        online_events=("mobile.search.typeahead",),
+        description=(
+            "Open global Search and type progressive query prefixes across messages and tasks "
+            "on mobile-bench-large-v1."
+        ),
+        fixture_tag=LARGE_SERVER_FIXTURE_TAG,
+        primary_kpi="duration_ms",
+        ios_primary_kpi="duration_ms",
+        secondary_kpis=("frame_p95_ms", "frame_p99_ms", "slow_frame_ratio", "hitch_ms_per_s"),
+        required_segments=(
+            "network_ms",
+            "recompose_layout_ms",
+            "frame_count",
+        ),
+        optional_segments=_COMMON_OPTIONAL_SEGMENTS + ("compose_recomp_count",) + _NAV_TRANSITION_OPTIONAL_SEGMENTS,
+        default_warm_state="profile_warm",
+        calibration_mode="latency_ms",
+        calibration_metric="duration_ms",
+        ios_calibration_metric="duration_ms",
+        android_capture={
+            "package": ANDROID_PACKAGE,
+            "duration_ms": 8000,
+            "force_stop": False,
+            "gfxinfo_reset": True,
+            "perfetto_categories": ("gfx", "view", "binder_driver", "am", "wm"),
+            "logcat_filter": "SlockPerf|SlockSharedNetwork|slock_http_execute_start|SlockKuiklyVerify|search",
+            "calibration_mode": "latency_ms",
+            "calibration_metric": "duration_ms",
+        },
+        ios_capture={
+            "bundle_id": IOS_BUNDLE_ID,
+            "duration_ms": 8000,
+            "cold_launch": False,
+            "xctrace_templates": ("Animation Hitches", "Time Profiler"),
+            "signpost_subsystem": "build.raft.app.perf",
+            "calibration_mode": "latency_ms",
+            "calibration_metric": "duration_ms",
+        },
+    ),
+    "members_directory_and_detail_push": ScenarioSpec(
+        name="members_directory_and_detail_push",
+        online_events=("mobile.frames.nav_transition", "mobile.members.detail_open"),
+        description=(
+            "Open Members directory and push into human/agent detail profiles on mobile-bench-large-v1, "
+            "tracking push transition frames and HTTP fan-out."
+        ),
+        fixture_tag=LARGE_SERVER_FIXTURE_TAG,
+        primary_kpi="duration_ms",
+        ios_primary_kpi="duration_ms",
+        secondary_kpis=("frame_p95_ms", "frame_p99_ms", "slow_frame_ratio", "hitch_ms_per_s"),
+        required_segments=(
+            "network_ms",
+            "recompose_layout_ms",
+            "frame_count",
+        ),
+        optional_segments=_COMMON_OPTIONAL_SEGMENTS + ("compose_recomp_count",) + _NAV_TRANSITION_OPTIONAL_SEGMENTS,
+        default_warm_state="profile_warm",
+        calibration_mode="latency_ms",
+        calibration_metric="duration_ms",
+        ios_calibration_metric="duration_ms",
+        android_capture={
+            "package": ANDROID_PACKAGE,
+            "duration_ms": 8000,
+            "force_stop": False,
+            "gfxinfo_reset": True,
+            "perfetto_categories": ("gfx", "view", "binder_driver", "am", "wm"),
+            "logcat_filter": "SlockPerf|SlockNavTransitionFrames|nav_transition_frames|SlockSharedNetwork|slock_http_execute_start",
+            "calibration_mode": "latency_ms",
+            "calibration_metric": "duration_ms",
+        },
+        ios_capture={
+            "bundle_id": IOS_BUNDLE_ID,
+            "duration_ms": 8000,
+            "cold_launch": False,
+            "xctrace_templates": ("Animation Hitches", "Time Profiler"),
+            "signpost_subsystem": "build.raft.app.perf",
+            "calibration_mode": "latency_ms",
+            "calibration_metric": "duration_ms",
+        },
+    ),
 }
 
 SCENARIO_NAMES: tuple[str, ...] = tuple(SCENARIOS.keys())
@@ -436,7 +658,7 @@ def get_scenario(name: str) -> ScenarioSpec:
 
 
 def list_scenarios() -> list[ScenarioSpec]:
-    """Return all registered first-batch scenarios in canonical order."""
+    """Return all registered scenarios in canonical order."""
     return [SCENARIOS[name] for name in SCENARIO_NAMES]
 
 
