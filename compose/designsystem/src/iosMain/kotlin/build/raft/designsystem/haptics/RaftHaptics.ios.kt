@@ -2,6 +2,7 @@ package build.raft.designsystem.haptics
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.ui.node.CompositionLocalConsumerModifierNode
 import platform.UIKit.UIImpactFeedbackGenerator
 import platform.UIKit.UIImpactFeedbackStyle
 import platform.UIKit.UINotificationFeedbackGenerator
@@ -10,6 +11,8 @@ import platform.UIKit.UISelectionFeedbackGenerator
 
 @Composable
 actual fun rememberRaftHaptics(): RaftHaptics = remember { RaftIosHaptics() }
+
+internal actual fun CompositionLocalConsumerModifierNode.raftNodeHaptics(): RaftHaptics = RaftIosHaptics()
 
 private class RaftIosHaptics : RaftHaptics {
     private val medium = UIImpactFeedbackGenerator(style = UIImpactFeedbackStyle.UIImpactFeedbackStyleMedium)

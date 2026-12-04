@@ -1,6 +1,7 @@
 package build.raft.designsystem.haptics
 
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.node.CompositionLocalConsumerModifierNode
 
 /**
  * The app's haptics (#proj-mobile task #50, artin: as Telegram does). Only the moment something
@@ -35,6 +36,13 @@ interface RaftHaptics {
 /** The platform's [RaftHaptics] for the view this is composed in. */
 @Composable
 expect fun rememberRaftHaptics(): RaftHaptics
+
+/**
+ * [rememberRaftHaptics] for a `Modifier.Node` (`raftClickable`, `raftCopyable`): the platform's
+ * haptics for the view the attached node lives in. Call it only while the node is attached (at a
+ * click), and keep the result no longer than the node stays attached.
+ */
+internal expect fun CompositionLocalConsumerModifierNode.raftNodeHaptics(): RaftHaptics
 
 /**
  * Whether a [build.raft.designsystem.components.RaftSwitch] ticks as it toggles: on iOS only, as the
