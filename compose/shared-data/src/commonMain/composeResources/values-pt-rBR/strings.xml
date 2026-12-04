@@ -4418,8 +4418,6 @@
     <string name="settings_public_visibility_description">Qualquer pessoa pode ler os canais listados abaixo, sem fazer login nem receber convite.</string>
     <string name="settings_public_visibility_public_url">Página pública</string>
     <string name="settings_public_visibility_copy_url">Copiar</string>
-    <string name="settings_public_visibility_allow_search">Permitir mecanismos de busca</string>
-    <string name="settings_public_visibility_allow_search_description">Mecanismos de busca podem mostrar nos resultados os canais visíveis para qualquer pessoa e as threads deles. Ao desativar, isso deixa de acontecer, mas resultados já indexados podem levar um tempo para sumir. Os canais continuam públicos.</string>
     <string name="settings_public_visibility_channel_list_label">Canais visíveis para qualquer pessoa</string>
     <string name="settings_public_visibility_empty_channels">Nenhum canal está marcado como visível para convidados no momento.</string>
     <string name="settings_public_visibility_confirm_title">Tornar este servidor público?</string>
@@ -4429,7 +4427,6 @@
     <string name="settings_public_visibility_confirm_saving">Tornando público…</string>
     <string name="settings_public_visibility_failed_load">Não foi possível carregar as configurações de acesso público</string>
     <string name="settings_public_visibility_failed_update">Não foi possível atualizar o acesso público</string>
-    <string name="settings_public_visibility_failed_search_update">Não foi possível atualizar o acesso de mecanismos de busca</string>
     <string name="channel_public_page_readable">Qualquer pessoa pode ler este canal na página pública</string>
     <string name="channel_external_members">Canal externo</string>
     <string name="channel_external_members_private">Canal externo privado</string>

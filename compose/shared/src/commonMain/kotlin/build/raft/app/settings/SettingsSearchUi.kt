@@ -164,6 +164,11 @@ internal val RaftSettingsSearchCopies: Map<String, RaftSettingsSearchCopy> =
                 Res.string.settings_notifications_followed_thread_replies_detail,
                 Res.string.settings_notifications_content_section,
             ),
+        "voice-dictation-personal-dictionary" to
+            RaftSettingsSearchCopy(
+                Res.string.settings_voice_dictionary_title,
+                Res.string.settings_voice_dictionary_description,
+            ),
         "theme" to RaftSettingsSearchCopy(Res.string.settings_theme_group_mode, Res.string.settings_appearance_theme_description),
         "server-theme" to
             RaftSettingsSearchCopy(Res.string.settings_theme_title, Res.string.settings_server_theme_description),

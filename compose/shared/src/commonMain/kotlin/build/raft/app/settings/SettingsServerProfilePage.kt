@@ -96,11 +96,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.Text
 import androidx.compose.ui.Alignment
@@ -984,7 +982,6 @@ private fun SettingsServerPublicAccessCard(
             detail = stringResource(Res.string.settings_public_visibility_description),
             checked = state.visibilityChecked,
             enabled = state.visibilitySwitchEnabled,
-            nested = false,
             onToggle = { onIntent(ServerPublicVisibilityIntent.VisibilityToggled(!state.visibilityChecked)) }
         )
         if (publicUrl != null) {
@@ -1011,14 +1008,6 @@ private fun SettingsServerPublicAccessCard(
                 }
             }
         }
-        SettingsPublicAccessSwitchRow(
-            title = stringResource(Res.string.settings_public_visibility_allow_search),
-            detail = stringResource(Res.string.settings_public_visibility_allow_search_description),
-            checked = state.searchChecked,
-            enabled = state.subSwitchesEnabled,
-            nested = true,
-            onToggle = { onIntent(ServerPublicVisibilityIntent.SearchToggled(!state.searchChecked)) }
-        )
         RaftSeparator()
         Text(
             stringResource(Res.string.settings_public_visibility_channel_list_label),
@@ -1084,7 +1073,6 @@ private fun ServerPublicVisibilityErrorKind.fallbackMessage(): StringResource =
     when (this) {
         ServerPublicVisibilityErrorKind.Load -> Res.string.settings_public_visibility_failed_load
         ServerPublicVisibilityErrorKind.Update -> Res.string.settings_public_visibility_failed_update
-        ServerPublicVisibilityErrorKind.SearchUpdate -> Res.string.settings_public_visibility_failed_search_update
     }
 
 @Composable
@@ -1093,38 +1081,22 @@ private fun SettingsPublicAccessSwitchRow(
     detail: String,
     checked: Boolean,
     enabled: Boolean,
-    nested: Boolean,
     onToggle: () -> Unit
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .toggleable(value = checked, enabled = enabled, role = Role.Switch) { onToggle() }
+                .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        if (nested) {
-            // Second level (web: indented with a guide line under the main switch).
-            Box(
-                Modifier
-                    .padding(start = 4.dp, end = 14.dp)
-                    .width(RaftStroke.Strong)
-                    .heightIn(min = 40.dp)
-                    .background(RaftTheme.colors.lineHairline)
-            )
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(title, style = RaftType.Button.copy(color = RaftColor.TextBlack), color = RaftColor.TextBlack)
+            SettingsFormDetailText(detail)
         }
-        Row(
-            modifier =
-                Modifier
-                    .weight(1f)
-                    .toggleable(value = checked, enabled = enabled, role = Role.Switch) { onToggle() }
-                    .padding(vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(title, style = RaftType.Button.copy(color = RaftColor.TextBlack), color = RaftColor.TextBlack)
-                SettingsFormDetailText(detail)
-            }
-            RaftSwitch(checked = checked, onCheckedChange = null, enabled = enabled)
-        }
+        RaftSwitch(checked = checked, onCheckedChange = null, enabled = enabled)
     }
 }
 

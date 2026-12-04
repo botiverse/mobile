@@ -32,11 +32,9 @@ class ServerPublicVisibilityStoreTest {
     ) : ServerPublicVisibilityRepository {
         val loads = mutableListOf<ServerId>()
         val visibilityWrites = mutableListOf<Boolean>()
-        val searchWrites = mutableListOf<Boolean>()
         var visibilityResult: (Boolean) -> ServerPublicMutationResult<ServerPublicVisibilityUpdate> = { visible ->
-            ServerPublicMutationResult.Success(ServerPublicVisibilityUpdate(publiclyVisible = visible, publicSearchEnabled = true))
+            ServerPublicMutationResult.Success(ServerPublicVisibilityUpdate(publiclyVisible = visible))
         }
-        var searchResult: (Boolean) -> ServerPublicMutationResult<Boolean> = { ServerPublicMutationResult.Success(it) }
         var mutationGate: CompletableDeferred<Unit>? = null
 
         override suspend fun load(serverId: ServerId): ServerPublicVisibilityLoadResult {
@@ -48,12 +46,6 @@ class ServerPublicVisibilityStoreTest {
             visibilityWrites += publiclyVisible
             mutationGate?.await()
             return visibilityResult(publiclyVisible)
-        }
-
-        override suspend fun setPublicSearchEnabled(serverId: ServerId, publicSearchEnabled: Boolean): ServerPublicMutationResult<Boolean> {
-            searchWrites += publicSearchEnabled
-            mutationGate?.await()
-            return searchResult(publicSearchEnabled)
         }
     }
 
@@ -109,24 +101,20 @@ class ServerPublicVisibilityStoreTest {
     }
 
     @Test
-    fun searchWritesPatchOnlyItsSliceAndReportItsOwnError() {
-        val repository = FakeRepository(loadResult = loaded(readback(publiclyVisible = true, publicSearchEnabled = true)))
+    fun visibilityFailureKeepsPreviousStateAndReportsUpdateError() {
+        val repository = FakeRepository(loadResult = loaded(readback(publiclyVisible = true)))
         val store = startedStore(repository)
 
-        store.dispatch(ServerPublicVisibilityIntent.SearchToggled(checked = false))
-        assertEquals(listOf(false), repository.searchWrites)
-        assertFalse(store.state.value.searchChecked)
-        assertTrue(store.state.value.visibilityChecked)
+        repository.visibilityResult = { ServerPublicMutationResult.Failed(code = 409, serverMessage = "Not allowed") }
+        store.dispatch(ServerPublicVisibilityIntent.VisibilityToggled(checked = false))
 
-        repository.searchResult = { ServerPublicMutationResult.Failed(code = 409, serverMessage = "Not public") }
-        store.dispatch(ServerPublicVisibilityIntent.SearchToggled(checked = true))
-        assertEquals(listOf(false, true), repository.searchWrites)
-        assertFalse(store.state.value.searchChecked, "failure keeps the previous state")
-        assertEquals(ServerPublicVisibilityError(ServerPublicVisibilityErrorKind.SearchUpdate, "Not public"), store.state.value.error)
+        assertEquals(listOf(false), repository.visibilityWrites)
+        assertTrue(store.state.value.visibilityChecked, "failure keeps the previous state")
+        assertEquals(ServerPublicVisibilityError(ServerPublicVisibilityErrorKind.Update, "Not allowed"), store.state.value.error)
     }
 
     @Test
-    fun savingDisablesEverySwitchAndALateAnswerForAPreviousServerIsDropped() = runBlocking {
+    fun savingDisablesTheSwitchAndALateAnswerForAPreviousServerIsDropped() = runBlocking {
         val repository = FakeRepository(loadResult = loaded(readback(publiclyVisible = true)))
         val store = startedStore(repository)
         val gate = CompletableDeferred<Unit>()
@@ -135,7 +123,6 @@ class ServerPublicVisibilityStoreTest {
         store.dispatch(ServerPublicVisibilityIntent.VisibilityToggled(checked = false))
         assertTrue(store.state.value.saving)
         assertFalse(store.state.value.visibilitySwitchEnabled)
-        assertFalse(store.state.value.subSwitchesEnabled)
 
         repository.loadResult = loaded(readback(publiclyVisible = true, slug = "other"))
         store.dispatch(ServerPublicVisibilityIntent.Start(serverId = "server-2", role = "owner"))
@@ -151,11 +138,9 @@ class ServerPublicVisibilityStoreTest {
     private companion object {
         fun readback(
             publiclyVisible: Boolean = false,
-            publicSearchEnabled: Boolean = true,
             slug: String = "acme",
         ) = ServerPublicVisibilityReadback(
             publiclyVisible = publiclyVisible,
-            publicSearchEnabled = publicSearchEnabled,
             slug = slug,
             exposedChannels = listOf(ServerPublicExposedChannel("c-1", "announcements", null)),
         )

@@ -71,6 +71,7 @@ private val Account = on(SettingsDestinationAccount)
 private val LanguageRegion = on(SettingsNativeDetailPage.LanguageRegion.key)
 private val Appearance = on(SettingsNativeDetailPage.Appearance.key)
 private val Notifications = on(SettingsNativeDetailPage.Notifications.key)
+private val VoiceDictation = on(SettingsNativeDetailPage.VoiceDictation.key)
 private val Theme = on(SettingsNativeDetailPage.Theme.key)
 private val ServerNotifications = on(SettingsNativeDetailPage.ServerNotifications.key)
 private val AppAuthorizations = on(SettingsDestinationAppAuthorizations)
@@ -240,6 +241,23 @@ internal val RaftSettingsSearchEntries: List<RaftSettingsSearchEntry> =
             ),
             Notifications,
             shown = { it.followedThreadReplies },
+        ),
+        // Settings › Voice dictation › Personal dictionary (slock #17802, ebe70821). Visible while
+        // the Voice dictation row is in the list (dictionary flag on or account has saved entries).
+        RaftSettingsSearchEntry(
+            "voice-dictation-personal-dictionary",
+            "voice-dictation",
+            mapOf(
+                "en" to listOf("dictionary", "vocabulary", "hotwords", "custom words", "voice dictation"),
+                "zh-cn" to listOf("个人词典", "热词", "词条", "语音输入", "语音听写"),
+                "zh-tw" to listOf("個人詞典", "詞條", "語音輸入"),
+                "ja" to listOf("個人辞書", "単語", "音声入力"),
+                "ko" to listOf("개인 사전", "단어", "음성 입력"),
+                "es" to listOf("diccionario personal", "vocabulario", "dictado por voz"),
+                "pt-br" to listOf("dicionário pessoal", "vocabulário", "ditado por voz"),
+                "ru" to listOf("личный словарь", "словарь", "голосовой ввод"),
+            ),
+            VoiceDictation,
         ),
         RaftSettingsSearchEntry(
             "theme",

@@ -7,62 +7,53 @@ import kotlinx.serialization.json.Json
 /*
  * Owner-only "Public access" server settings (public server phase 1).
  *
- * Contract source: botiverse/slock@9df0d1b3f packages/server/src/routes/servers.ts:4524-4740.
+ * Contract source: botiverse/slock@16aff9f5c (`slock#18178`) packages/server/src/routes/servers.ts.
  * Every route answers 403 for a non-owner and 404 while the `public_server_v0` gate (evaluated
  * server-side with platform "web") is off for the server. Web UI reference:
- * packages/web/src/components/settings/SettingsPanel.tsx:2069-2436 (PublicVisibilitySection).
+ * packages/web/src/features/settings/server/PublicVisibilitySection.tsx.
+ * Search-engine indexing (`publicSearchEnabled`, `PATCH /servers/:id/public-search`) was retired
+ * in botiverse/slock#18178; all wire DTO fields carry defaults so omitted future fields never fail
+ * deserialization.
  */
 
 private val serverPublicVisibilityJson = Json {
     ignoreUnknownKeys = true
     encodeDefaults = true
+    coerceInputValues = true
 }
 
 /**
- * `GET /api/servers/:id/public-visibility` (servers.ts:4535-4587).
+ * `GET /api/servers/:id/public-visibility` (servers.ts).
  * `exposedChannels` is the exact set that becomes world-readable: non-deleted, non-archived
  * `type = "channel"` rows with `guestVisible = true`, ordered by name.
  */
 @Serializable
 data class ServerPublicVisibilityWireDto(
-    val publiclyVisible: Boolean,
-    val publicSearchEnabled: Boolean,
-    val slug: String,
+    val publiclyVisible: Boolean? = null,
+    val slug: String = "",
     val exposedChannels: List<ServerPublicExposedChannelWireDto> = emptyList(),
 )
 
-/** One `exposedChannels` row: `{ id, name, description }` (servers.ts:4566-4576); description is nullable. */
+/** One `exposedChannels` row: `{ id, name, description }`; description is nullable. */
 @Serializable
 data class ServerPublicExposedChannelWireDto(
-    val id: String,
-    val name: String,
+    val id: String = "",
+    val name: String = "",
     val description: String? = null,
 )
 
 /**
- * `PATCH /api/servers/:id/public-visibility` response: the updated
- * `{ publiclyVisible, publicSearchEnabled }`. Public Guest join was retired (botiverse/slock
- * #13829): the server no longer sends `publicGuestJoinEnabled`.
+ * `PATCH /api/servers/:id/public-visibility` response: `{ publiclyVisible }`.
+ * Public Guest join was retired in botiverse/slock#13829 and search-engine indexing in #18178.
  */
 @Serializable
 data class ServerPublicVisibilityUpdateWireDto(
-    val publiclyVisible: Boolean,
-    val publicSearchEnabled: Boolean? = null,
-)
-
-/** `PATCH /api/servers/:id/public-search` response `{ publicSearchEnabled }` (servers.ts:4646-4691). */
-@Serializable
-data class ServerPublicSearchUpdateWireDto(
-    val publicSearchEnabled: Boolean,
+    val publiclyVisible: Boolean? = null,
 )
 
 /** Request body for `PATCH /servers/:id/public-visibility` (`publiclyVisible` must be a boolean). */
 @Serializable
 data class ServerPublicVisibilityPatchBody(val publiclyVisible: Boolean)
-
-/** Request body for `PATCH /servers/:id/public-search`. */
-@Serializable
-data class ServerPublicSearchPatchBody(val publicSearchEnabled: Boolean)
 
 @Serializable
 private data class ServerPublicVisibilityErrorBody(val error: String? = null)
@@ -75,14 +66,12 @@ data class ServerPublicExposedChannel(
 
 data class ServerPublicVisibilityReadback(
     val publiclyVisible: Boolean,
-    val publicSearchEnabled: Boolean,
     val slug: String,
     val exposedChannels: List<ServerPublicExposedChannel>,
 )
 
 data class ServerPublicVisibilityUpdate(
     val publiclyVisible: Boolean,
-    val publicSearchEnabled: Boolean?,
 )
 
 fun encodeServerPublicVisibilityPatchBody(publiclyVisible: Boolean): String =
@@ -91,42 +80,33 @@ fun encodeServerPublicVisibilityPatchBody(publiclyVisible: Boolean): String =
         ServerPublicVisibilityPatchBody(publiclyVisible),
     )
 
-fun encodeServerPublicSearchPatchBody(publicSearchEnabled: Boolean): String =
-    serverPublicVisibilityJson.encodeToString(
-        ServerPublicSearchPatchBody.serializer(),
-        ServerPublicSearchPatchBody(publicSearchEnabled),
-    )
-
 fun parseSharedServerPublicVisibility(bodyText: String): ServerPublicVisibilityReadback? =
     runCatching {
         val wire = serverPublicVisibilityJson.decodeFromString(ServerPublicVisibilityWireDto.serializer(), bodyText)
+        val publiclyVisible = wire.publiclyVisible ?: return@runCatching null
         ServerPublicVisibilityReadback(
-            publiclyVisible = wire.publiclyVisible,
-            publicSearchEnabled = wire.publicSearchEnabled,
+            publiclyVisible = publiclyVisible,
             slug = wire.slug,
             exposedChannels =
-                wire.exposedChannels.map { channel ->
-                    ServerPublicExposedChannel(
-                        id = channel.id,
-                        name = channel.name,
-                        description = channel.description?.takeIf { it.isNotBlank() },
-                    )
-                },
+                wire.exposedChannels
+                    .filter { it.id.isNotBlank() || it.name.isNotBlank() }
+                    .map { channel ->
+                        ServerPublicExposedChannel(
+                            id = channel.id,
+                            name = channel.name,
+                            description = channel.description?.takeIf { it.isNotBlank() },
+                        )
+                    },
         )
     }.getOrNull()
 
 fun parseSharedServerPublicVisibilityUpdate(bodyText: String): ServerPublicVisibilityUpdate? =
     runCatching {
         val wire = serverPublicVisibilityJson.decodeFromString(ServerPublicVisibilityUpdateWireDto.serializer(), bodyText)
+        val publiclyVisible = wire.publiclyVisible ?: return@runCatching null
         ServerPublicVisibilityUpdate(
-            publiclyVisible = wire.publiclyVisible,
-            publicSearchEnabled = wire.publicSearchEnabled,
+            publiclyVisible = publiclyVisible,
         )
-    }.getOrNull()
-
-fun parseSharedServerPublicSearchUpdate(bodyText: String): Boolean? =
-    runCatching {
-        serverPublicVisibilityJson.decodeFromString(ServerPublicSearchUpdateWireDto.serializer(), bodyText).publicSearchEnabled
     }.getOrNull()
 
 /** The server's `{ error }` text, which web shows in preference to its localized fallback. */
@@ -163,8 +143,6 @@ interface ServerPublicVisibilityRepository {
     suspend fun load(serverId: ServerId): ServerPublicVisibilityLoadResult
 
     suspend fun setPubliclyVisible(serverId: ServerId, publiclyVisible: Boolean): ServerPublicMutationResult<ServerPublicVisibilityUpdate>
-
-    suspend fun setPublicSearchEnabled(serverId: ServerId, publicSearchEnabled: Boolean): ServerPublicMutationResult<Boolean>
 }
 
 class NetworkServerPublicVisibilityRepository(
@@ -198,17 +176,6 @@ class NetworkServerPublicVisibilityRepository(
             path = "servers/${serverId.value}/public-visibility",
             bodyText = encodeServerPublicVisibilityPatchBody(publiclyVisible),
             parse = ::parseSharedServerPublicVisibilityUpdate,
-        )
-
-    override suspend fun setPublicSearchEnabled(
-        serverId: ServerId,
-        publicSearchEnabled: Boolean,
-    ): ServerPublicMutationResult<Boolean> =
-        patch(
-            serverId = serverId,
-            path = "servers/${serverId.value}/public-search",
-            bodyText = encodeServerPublicSearchPatchBody(publicSearchEnabled),
-            parse = ::parseSharedServerPublicSearchUpdate,
         )
 
     private suspend fun <T> patch(

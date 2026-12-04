@@ -36,7 +36,7 @@ internal enum class ServerPublicVisibilityAvailability {
     LoadFailed,
 }
 
-internal enum class ServerPublicVisibilityErrorKind { Load, Update, SearchUpdate }
+internal enum class ServerPublicVisibilityErrorKind { Load, Update }
 
 internal data class ServerPublicVisibilityError(
     val kind: ServerPublicVisibilityErrorKind,
@@ -68,14 +68,6 @@ internal data class ServerPublicVisibilityState(
     val visibilitySwitchEnabled: Boolean
         get() = !loading && !saving && readback != null
 
-    /** Sub-switches additionally require a public server: `|| !readback.publiclyVisible`. */
-    val subSwitchesEnabled: Boolean
-        get() = visibilitySwitchEnabled && readback?.publiclyVisible == true
-
-    /** `checked={readback?.publiclyVisible === true && readback.publicSearchEnabled}`. */
-    val searchChecked: Boolean
-        get() = readback?.publiclyVisible == true && readback.publicSearchEnabled
-
     /**
      * `${shareableWebOrigin()}/s/${slug}` while public. The caller passes the active Developer
      * environment web URL (AGENTS.md Environment Web Link URL Rule) and reuses the same value for
@@ -99,8 +91,6 @@ internal sealed interface ServerPublicVisibilityIntent {
     data object ConfirmMakePublic : ServerPublicVisibilityIntent
 
     data object DismissConfirm : ServerPublicVisibilityIntent
-
-    data class SearchToggled(val checked: Boolean) : ServerPublicVisibilityIntent
 }
 
 internal class ServerPublicVisibilityStore(
@@ -138,11 +128,6 @@ internal class ServerPublicVisibilityStore(
             ServerPublicVisibilityIntent.DismissConfirm -> {
                 val current = mutableState.value
                 if (current.confirmOpen && !current.saving) mutableState.value = current.copy(confirmOpen = false)
-            }
-            is ServerPublicVisibilityIntent.SearchToggled -> {
-                val current = mutableState.value
-                if (!current.subSwitchesEnabled || current.searchChecked == intent.checked) return
-                updateSearch(intent.checked)
             }
         }
     }
@@ -205,14 +190,6 @@ internal class ServerPublicVisibilityStore(
                 )
             },
             afterSuccess = { runCatchingPreservingCancellation { refreshServerList() } },
-        )
-    }
-
-    private fun updateSearch(enabled: Boolean) {
-        launchMutation(
-            errorKind = ServerPublicVisibilityErrorKind.SearchUpdate,
-            request = { serverId -> repository.setPublicSearchEnabled(serverId, enabled) },
-            onSuccess = { state, value -> state.copy(readback = state.readback?.copy(publicSearchEnabled = value)) },
         )
     }
 

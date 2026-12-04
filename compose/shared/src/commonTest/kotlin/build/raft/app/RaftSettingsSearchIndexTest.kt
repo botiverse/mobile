@@ -28,7 +28,7 @@ import kotlin.test.assertTrue
  * the app's pages have, and each person finds only what their list and pages show them.
  */
 class RaftSettingsSearchIndexTest {
-    /** settingsSearch.v1.json's ids at b36482a1 (plus 9b284c6d's notification-followed-thread-replies), in its order. */
+    /** settingsSearch.v1.json's ids at b36482a1 (plus 9b284c6d's notification-followed-thread-replies and ebe70821's voice-dictation entries), in its order. */
     private val webIds =
         listOf(
             "display-name", "username", "email", "password", "passkeys", "two-step", "sign-out", "delete-account",
@@ -36,6 +36,7 @@ class RaftSettingsSearchIndexTest {
             "live-agent-activity", "show-agent-model", "show-sender-description", "hide-empty-sidebar-sections", "send-with",
             "push-notifications", "pause-notifications", "quiet-hours", "notification-preview", "notification-sound",
             "notification-followed-thread-replies",
+            "voice-dictation-microphone", "voice-dictation-personal-dictionary",
             "theme", "server-theme", "mute-server", "app-authorizations", "server-name", "public-access", "leave-server", "plan",
             "invite-links", "single-sign-on", "member-permissions", "ai-providers", "desktop-app",
         )
@@ -55,13 +56,31 @@ class RaftSettingsSearchIndexTest {
         val ids = RaftSettingsSearchEntries.map { it.id }
         assertEquals(ids.distinct(), ids)
         assertEquals(webIds.filter { it in ids }, ids)
-        // The app has no Providers page and no About › Desktop app card.
-        assertEquals(setOf("ai-providers", "desktop-app"), webIds.toSet() - ids.toSet())
+        // The app has no microphone selector card, no Providers page, and no About › Desktop app card.
+        assertEquals(setOf("voice-dictation-microphone", "ai-providers", "desktop-app"), webIds.toSet() - ids.toSet())
         assertEquals(ids.toSet(), RaftSettingsSearchCopies.keys)
         RaftSettingsSearchEntries.forEach { entry ->
             assertTrue(entry.aliases["en"].orEmpty().isNotEmpty(), entry.id)
             entry.aliases.values.flatten().forEach { word -> assertEquals(word.trim(), word, entry.id) }
         }
+    }
+
+    @Test
+    fun voiceDictationPersonalDictionaryFollowsVoiceDictationRowVisibility() {
+        assertFalse("voice-dictation-personal-dictionary" in ids(RaftSettingsSearchContext(phoneRows, role = "member")))
+        val rowsWithDictation =
+            settingsHomeRowKeys(
+                hasThemeServer = true,
+                voiceDictation = true,
+                releaseNotes = true,
+                serverPanelPages = true,
+            )
+        assertTrue("voice-dictation-personal-dictionary" in ids(RaftSettingsSearchContext(rowsWithDictation, role = "member")))
+        val entry = RaftSettingsSearchEntries.first { it.id == "voice-dictation-personal-dictionary" }
+        assertTrue("dictionary" in entry.aliases["en"].orEmpty())
+        assertTrue("个人词典" in entry.aliases["zh-cn"].orEmpty())
+        assertTrue("個人詞典" in entry.aliases["zh-tw"].orEmpty())
+        assertTrue("個人辞書" in entry.aliases["ja"].orEmpty())
     }
 
     @Test

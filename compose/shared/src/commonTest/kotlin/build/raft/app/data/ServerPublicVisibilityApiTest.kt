@@ -16,7 +16,7 @@ import kotlin.test.assertTrue
 
 /**
  * Owner "Public access" routes (botiverse/slock packages/server/src/routes/servers.ts
- * `/:id/public-visibility` and `/:id/public-search`).
+ * `/:id/public-visibility`; `/:id/public-search` and `publicSearchEnabled` retired in #18178).
  */
 class ServerPublicVisibilityApiTest {
     private data class RecordedRequest(
@@ -55,12 +55,13 @@ class ServerPublicVisibilityApiTest {
     private val visibilityPath = "servers/${serverId.value}/public-visibility"
 
     /**
-     * Shape of the GET's `res.json({ publiclyVisible, publicSearchEnabled, slug, exposedChannels })`
-     * (botiverse/slock release/v1.28.0 servers.ts; `publicGuestJoinEnabled` retired in #13829).
+     * Shape of the GET's `res.json({ publiclyVisible, slug, exposedChannels })`
+     * (botiverse/slock #18178; `publicGuestJoinEnabled` retired in #13829 and
+     * `publicSearchEnabled` retired in #18178).
      */
     private val canonicalReadback =
         """
-        {"publiclyVisible":false,"publicSearchEnabled":true,"slug":"acme",
+        {"publiclyVisible":false,"slug":"acme",
          "exposedChannels":[
            {"id":"c-1","name":"announcements","description":"Product news"},
            {"id":"c-2","name":"general","description":null}
@@ -78,7 +79,6 @@ class ServerPublicVisibilityApiTest {
         )
 
         assertFalse(loaded.readback.publiclyVisible)
-        assertTrue(loaded.readback.publicSearchEnabled)
         assertEquals("acme", loaded.readback.slug)
         assertEquals(
             listOf(ServerPublicExposedChannel("c-1", "announcements", "Product news"), ServerPublicExposedChannel("c-2", "general", null)),
@@ -106,11 +106,10 @@ class ServerPublicVisibilityApiTest {
     }
 
     @Test
-    fun patchRoutesSendNamedBooleanBodiesAndParseTheirResponses() = runBlocking {
+    fun patchRouteSendsNamedBooleanBodyAndParsesResponse() = runBlocking {
         val client = RecordingPublicVisibilityNetworkClient(
             mapOf(
-                "PATCH $visibilityPath" to HomeNetworkResponse(200, """{"publiclyVisible":false,"publicSearchEnabled":true}"""),
-                "PATCH servers/${serverId.value}/public-search" to HomeNetworkResponse(200, """{"publicSearchEnabled":false}"""),
+                "PATCH $visibilityPath" to HomeNetworkResponse(200, """{"publiclyVisible":false}"""),
             )
         )
         val repository = NetworkServerPublicVisibilityRepository(client)
@@ -118,15 +117,11 @@ class ServerPublicVisibilityApiTest {
         val visibility = assertIs<ServerPublicMutationResult.Success<ServerPublicVisibilityUpdate>>(
             repository.setPubliclyVisible(serverId, publiclyVisible = false)
         ).value
-        assertEquals(ServerPublicVisibilityUpdate(publiclyVisible = false, publicSearchEnabled = true), visibility)
-        assertEquals(ServerPublicMutationResult.Success(false), repository.setPublicSearchEnabled(serverId, publicSearchEnabled = false))
+        assertEquals(ServerPublicVisibilityUpdate(publiclyVisible = false), visibility)
 
         val patches = client.requests.filter { it.method == "PATCH" }
         assertEquals(
-            listOf(
-                visibilityPath to ("publiclyVisible" to false),
-                "servers/${serverId.value}/public-search" to ("publicSearchEnabled" to false),
-            ),
+            listOf(visibilityPath to ("publiclyVisible" to false)),
             patches.map { request ->
                 val field = request.body!!.entries.single()
                 request.path to (field.key to field.value.jsonPrimitive.boolean)
@@ -139,23 +134,54 @@ class ServerPublicVisibilityApiTest {
     fun patchFailureKeepsTheStatusAndServerMessage() = runBlocking {
         val client = RecordingPublicVisibilityNetworkClient(
             mapOf(
-                "PATCH servers/${serverId.value}/public-search" to
-                    HomeNetworkResponse(409, """{"error":"Public access must be enabled first"}"""),
+                "PATCH $visibilityPath" to
+                    HomeNetworkResponse(409, """{"error":"Server cannot be made public"}"""),
             )
         )
 
         val failed = assertIs<ServerPublicMutationResult.Failed>(
-            NetworkServerPublicVisibilityRepository(client).setPublicSearchEnabled(serverId, publicSearchEnabled = true)
+            NetworkServerPublicVisibilityRepository(client).setPubliclyVisible(serverId, publiclyVisible = true)
         )
 
         assertEquals(409, failed.code)
-        assertEquals("Public access must be enabled first", failed.serverMessage)
+        assertEquals("Server cannot be made public", failed.serverMessage)
     }
 
     @Test
-    fun readbackParserRejectsPayloadsMissingRequiredFields() {
-        assertNull(parseSharedServerPublicVisibility("""{"publiclyVisible":true,"slug":"acme","exposedChannels":[]}"""))
-        assertNull(parseSharedServerPublicVisibilityUpdate("""{"publicSearchEnabled":true}"""))
+    fun readbackAndUpdateParsersTolerateOmittedSecondaryAndUnknownFieldsAndRejectMissingCoreFlag() {
+        // Legacy / transitional server responses that still include retired fields parse cleanly.
+        assertEquals(
+            ServerPublicVisibilityReadback(publiclyVisible = true, slug = "acme", exposedChannels = emptyList()),
+            parseSharedServerPublicVisibility("""{"publiclyVisible":true,"publicSearchEnabled":false,"slug":"acme","exposedChannels":[]}"""),
+        )
+        assertEquals(
+            ServerPublicVisibilityUpdate(publiclyVisible = true),
+            parseSharedServerPublicVisibilityUpdate("""{"publiclyVisible":true,"publicSearchEnabled":false}"""),
+        )
+        // Secondary fields default safely when omitted; empty channel entries are dropped.
+        assertEquals(
+            ServerPublicVisibilityReadback(publiclyVisible = true, slug = "", exposedChannels = emptyList()),
+            parseSharedServerPublicVisibility("""{"publiclyVisible":true}"""),
+        )
+        assertEquals(
+            ServerPublicVisibilityReadback(
+                publiclyVisible = true,
+                slug = "",
+                exposedChannels = listOf(ServerPublicExposedChannel(id = "c-1", name = "general", description = null)),
+            ),
+            parseSharedServerPublicVisibility("""{"publiclyVisible":true,"exposedChannels":[{},{"id":"c-1","name":"general"}]}"""),
+        )
+        // Missing/null core publiclyVisible flag or malformed payloads fail safely to null instead of flipping false.
+        assertNull(parseSharedServerPublicVisibility("""{}"""))
+        assertNull(parseSharedServerPublicVisibility("""{"error":"unexpected"}"""))
+        assertNull(parseSharedServerPublicVisibility("""{"publiclyVisible":null,"slug":"acme"}"""))
+        assertNull(parseSharedServerPublicVisibility("not json"))
+        assertNull(parseSharedServerPublicVisibility("[]"))
+        assertNull(parseSharedServerPublicVisibilityUpdate("""{}"""))
+        assertNull(parseSharedServerPublicVisibilityUpdate("""{"error":"unexpected"}"""))
+        assertNull(parseSharedServerPublicVisibilityUpdate("""{"publiclyVisible":null}"""))
+        assertNull(parseSharedServerPublicVisibilityUpdate("not json"))
+        assertNull(parseSharedServerPublicVisibilityUpdate("[]"))
         assertNull(parseSharedServerPublicVisibilityErrorText("""{"error":"   "}"""))
     }
 }

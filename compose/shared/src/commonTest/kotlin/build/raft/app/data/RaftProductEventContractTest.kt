@@ -40,11 +40,11 @@ class RaftProductEventContractTest {
                 "home", "more", "thread", "task", "conversation_search",
                 "assistant", "apps", "artifacts",
             )
-        /** `SETTINGS_PAGE_TABS` & `activity_item_open.item_kind` @ [PinnedSettingsAndActivitySlockSha]. */
-        const val PinnedSettingsAndActivitySlockSha = "f398772e5493e92e2aefb7890519ed3e46c47925"
+        /** `SETTINGS_PAGE_TABS` (+ `voice-dictation` from slock #17796 @ 2f3ffd082) & `activity_item_open.item_kind` @ [PinnedSettingsAndActivitySlockSha]. */
+        const val PinnedSettingsAndActivitySlockSha = "2f3ffd082"
         val SettingsPageTabs =
             listOf(
-                "account", "language-region", "appearance", "theme", "notifications", "server", "server-notifications",
+                "account", "language-region", "appearance", "theme", "notifications", "voice-dictation", "server", "server-notifications",
                 "billing", "administration", "im-bridges", "integrations", "authorized-accounts", "labs", "mcp",
                 "providers", "about", "feedback",
             ) + listOf("mobile", "storage")

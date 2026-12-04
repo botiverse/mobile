@@ -57,6 +57,7 @@ class RaftProductPageRoutesTest {
         assertEquals(view(RaftPageRoute.Saved), appShellRailInlineProductPageView(AppShellRailSavedKey))
         assertNull(appShellRailInlineProductPageView(null))
         assertEquals(RaftSettingsTab.Theme, SettingsNativeDetailPage.Theme.productSettingsTab())
+        assertEquals(RaftSettingsTab.VoiceDictation, SettingsNativeDetailPage.VoiceDictation.productSettingsTab())
         assertEquals(RaftSettingsTab.ServerNotifications, SettingsNativeDetailPage.ServerNotifications.productSettingsTab())
         assertEquals(
             view(RaftPageRoute.Settings, RaftSettingsTab.AuthorizedAccounts),
