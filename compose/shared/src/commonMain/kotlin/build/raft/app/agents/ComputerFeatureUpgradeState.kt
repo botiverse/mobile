@@ -67,7 +67,7 @@ internal fun parseComputerFeatureTooOldParams(
     val runtime = fact.runtime?.trim()?.takeIf { it.isNotEmpty() } ?: fallbackRuntimeId?.trim().orEmpty()
     val model =
         fact.model?.trim()?.takeIf { it.isNotEmpty() }
-            ?: fact.resourceModel?.trim()?.takeIf { it.isNotEmpty() }
+            ?: fact.resource?.takeIf { it.kind == "model" }?.model?.trim()?.takeIf { it.isNotEmpty() }
     val minVersion = fact.minVersion?.trim()?.takeIf { it.isNotEmpty() }
     val currentVersion = fact.currentVersion?.trim()?.takeIf { it.isNotEmpty() }
     return ComputerFeatureTooOldParams(
