@@ -51,7 +51,11 @@ internal class RaftSkiaAnimatedImageDecoder(
         RaftSkiaAnimatedImage.createOrNull(bytes)?.let { image ->
             return DecodeResult(image = image, isSampled = false)
         }
-        return SkiaImageDecoder(ImageSource(Buffer().write(bytes), options.fileSystem), options).decode()
+        val fallbackSource = ImageSource(Buffer().write(bytes), options.fileSystem)
+        if (raftShouldUseIosImageIoDecoder(mimeType = null, headerBytes = bytes)) {
+            return RaftIosImageIoDecoder(fallbackSource, options).decode()
+        }
+        return SkiaImageDecoder(fallbackSource, options).decode()
     }
 
     class Factory : Decoder.Factory {

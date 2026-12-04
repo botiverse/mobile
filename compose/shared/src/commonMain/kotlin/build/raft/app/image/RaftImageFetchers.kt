@@ -79,6 +79,9 @@ internal fun raftImageMimeTypeForPath(path: String): String? =
         "webp" -> "image/webp"
         "gif" -> "image/gif"
         "heic" -> "image/heic"
+        "heif" -> "image/heif"
+        "avif" -> "image/avif"
+        "tif", "tiff" -> "image/tiff"
         else -> null
     }
 

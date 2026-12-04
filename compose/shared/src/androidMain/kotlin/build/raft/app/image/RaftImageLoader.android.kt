@@ -2,6 +2,7 @@ package build.raft.app.image
 
 import coil3.ImageLoader
 import coil3.PlatformContext
+import coil3.decode.Decoder
 import coil3.request.allowHardware
 import coil3.serviceLoaderEnabled
 import kotlinx.coroutines.Dispatchers
@@ -30,3 +31,5 @@ internal actual fun ImageLoader.Builder.raftPlatformImageLoaderDefaults(): Image
     allowHardware(false).serviceLoaderEnabled(false)
 
 internal actual val raftPlatformMaxDisplayBitmapEdgePx: Int? = null
+
+internal actual fun raftPlatformRasterImageDecoderFactory(): Decoder.Factory? = null
