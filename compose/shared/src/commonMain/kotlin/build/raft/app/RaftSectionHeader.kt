@@ -71,6 +71,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -348,6 +349,7 @@ internal fun RaftTopPageHeader(
                         Modifier
                     }
                 val shownSubtitle = subtitle?.takeIf { it.isNotBlank() }
+                val titleHeadingModifier = if (title.isNotBlank()) Modifier.semantics { heading() } else Modifier
                 if (subtitleInline && shownSubtitle != null) {
                     Row(
                         modifier = Modifier.raftSlot("panel-header-content").weight(1f).then(titleTapModifier),
@@ -356,7 +358,7 @@ internal fun RaftTopPageHeader(
                         // The title is measured first and keeps its room; the meta takes what is left.
                         Text(
                             text = title,
-                            modifier = Modifier.raftSlot("panel-title").alignByBaseline().raftCopyable(titleCopyText),
+                            modifier = Modifier.raftSlot("panel-title").alignByBaseline().then(titleHeadingModifier).raftCopyable(titleCopyText),
                             style = titleStyle,
                             color = RaftColor.TextBlack,
                             maxLines = 1,
@@ -379,7 +381,7 @@ internal fun RaftTopPageHeader(
                     ) {
                         Text(
                             text = title,
-                            modifier = Modifier.raftSlot("panel-title").raftCopyable(titleCopyText),
+                            modifier = Modifier.raftSlot("panel-title").then(titleHeadingModifier).raftCopyable(titleCopyText),
                             style = titleStyle,
                             color = RaftColor.TextBlack,
                             maxLines = 1,

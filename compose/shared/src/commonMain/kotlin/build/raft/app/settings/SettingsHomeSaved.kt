@@ -238,7 +238,7 @@ internal fun SharedHomeSavedPanel(
                 ) {
                     val hasSavedRows = projectedItems.isNotEmpty()
                     if (state.noPermissionCode != null || (state.errorCode != null && !hasSavedRows)) {
-                        item {
+                        item(key = "saved-status", contentType = "status") {
                             SharedHomePanelStatus(
                                 errorCode = state.errorCode,
                                 noPermissionCode = state.noPermissionCode,
@@ -249,11 +249,15 @@ internal fun SharedHomeSavedPanel(
                             )
                         }
                     } else if (state.empty || (state.loaded && projectedItems.isEmpty())) {
-                        item {
+                        item(key = "saved-empty", contentType = "empty") {
                             SharedHomeSavedEmptyState()
                         }
                     }
-                    items(projectedItems.size, key = { index -> "saved-${projectedItems[index].key}" }) { index ->
+                    items(
+                        projectedItems.size,
+                        key = { index -> "saved-${projectedItems[index].key}" },
+                        contentType = { "saved_card" },
+                    ) { index ->
                         val item = projectedItems[index]
                         SharedHomeSavedResultCard(
                             item = item,
@@ -272,7 +276,7 @@ internal fun SharedHomeSavedPanel(
                         )
                     }
                     if (state.hasMore) {
-                        item(key = "saved-load-more-sentinel") {
+                        item(key = "saved-load-more-sentinel", contentType = "load_more_sentinel") {
                             // web SavedPanel: an infinite-scroll sentinel (min 40dp, 12dp padding), not a
                             // button. Composing it means the list end is near, so the next page loads; a
                             // failed page keeps an explicit retry.
@@ -303,7 +307,7 @@ internal fun SharedHomeSavedPanel(
                             }
                         }
                     }
-                    item {
+                    item(key = "saved-bottom-spacer", contentType = "spacer") {
                         Spacer(Modifier.height(bottomContentPadding))
                     }
                 }
