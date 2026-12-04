@@ -657,8 +657,9 @@ fun RaftButton(
     interactionSource: MutableInteractionSource? = null,
     trailingText: String? = null,
     /**
-     * Touches up to 44dp round a button shorter than that count (raft-ui `after:` hit inset), with
-     * no change to layout: a 32dp button standing alone where a finger aims at it (a sheet's head).
+     * Touches up to 44dp round the button count (raft-ui `after:` hit inset), with no change to
+     * layout. A button shorter than 44dp (`md`, the frame's 36) widens whatever this says; true
+     * also widens a desktop-sized one.
      */
     widenTouchTarget: Boolean = false,
 ) {
@@ -687,7 +688,8 @@ fun RaftButton(
         loading = loading,
         loadingLabel = loadingLabel,
         interactionSource = interactionSource,
-        widenTouchTarget = widenTouchTarget,
+        // A button under 44dp (md 32, the frame's 36) always takes touches up to 44 (#proj-mobile:#547).
+        widenTouchTarget = widenTouchTarget || metrics.height < RaftTouchTargetSize,
         // `lg` rounds at `--control-radius` (10, 8 under a fine pointer); `md` and `xl` keep `radius-control`.
         cornerRadius = if (size == RaftButtonSize.Lg) controls.controlRadius else null,
     ) {
@@ -914,7 +916,8 @@ fun RaftIconToggleButton(
             loading = false,
             loadingLabel = "",
             interactionSource = interactionSource,
-            widenTouchTarget = size.inline || size.boxIn(controls, bar) < RaftIconButtonSize.Md.box,
+            // Under 44dp the touch target widens to 44 (raft-ui's `::after`), layout unchanged (#proj-mobile:#547).
+            widenTouchTarget = size.inline || size.boxIn(controls, bar) < RaftTouchTargetSize,
             chipRadius = size.inline,
             cornerRadius = size.radiusIn(controls, bar),
         ) {
@@ -1010,7 +1013,9 @@ internal fun RaftSizedIconButton(
             interactionSource = interactionSource,
             onLongClick = onLongClick,
             onLongClickLabel = longClickLabel,
-            widenTouchTarget = box < RaftIconButtonSize.Md.box,
+            // Under 44dp (md 32, the frame's 36, a wide window's 36dp bar buttons such as Back) the
+            // touch target widens to 44, layout unchanged (#proj-mobile:#547; was only under 32).
+            widenTouchTarget = box < RaftTouchTargetSize,
             open = open,
             chipRadius = chipRadius,
             hitOverhang = pointerHitSize?.let { ((it - box) / 2).coerceAtLeast(0.dp) } ?: 0.dp,

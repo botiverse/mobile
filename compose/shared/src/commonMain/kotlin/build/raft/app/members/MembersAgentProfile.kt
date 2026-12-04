@@ -464,6 +464,7 @@ private fun MembersProfileIconAction(
                 role = Role.Button,
                 shape = RoundedCornerShape(RaftAppRadius.Chip),
                 interactionSource = interactionSource,
+                touchTargetOptOut = "explicit raftTouchTarget above",
             )
             .semantics { this.contentDescription = contentDescription },
         contentAlignment = Alignment.Center
@@ -2613,6 +2614,7 @@ internal fun MembersProfilePencilButton(
                 role = Role.Button,
                 shape = RoundedCornerShape(RaftAppRadius.Chip),
                 interactionSource = interactionSource,
+                touchTargetOptOut = "explicit raftTouchTarget above",
             )
             .then(
                 if (contentDescription != null) {

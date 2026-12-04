@@ -309,7 +309,7 @@ internal fun ThreadAssistantContextChip(
                         .semantics { contentDescription = remove }
                         .raftTouchTarget(enabled = true, interactionSource = source, onClick = onRemove)
                         .raftPointerHover(source)
-                        .raftClickable(onClick = onRemove, shape = CircleShape, tier = RaftHoverTier.Subtle, interactionSource = source)
+                        .raftClickable(onClick = onRemove, shape = CircleShape, tier = RaftHoverTier.Subtle, interactionSource = source, touchTargetOptOut = "explicit raftTouchTarget above")
                         .testTag(ThreadAssistantContextChipRemoveTestTag),
                     contentAlignment = Alignment.Center,
                 ) {

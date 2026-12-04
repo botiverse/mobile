@@ -235,6 +235,7 @@ private fun RaftLookFilterPopover(
                                 role = Role.Button,
                                 shape = RoundedCornerShape(RaftAppRadius.Control),
                                 interactionSource = clearInteractionSource,
+                                touchTargetOptOut = "explicit raftTouchTarget above",
                             )
                             .padding(horizontal = 8.dp),
                         contentAlignment = Alignment.Center

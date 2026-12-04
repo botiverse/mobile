@@ -7336,6 +7336,7 @@ private fun HomeServerDrawerPanel(
                                 shape = RoundedCornerShape(RaftAppRadius.Control),
                                 surface = RaftPressSurface.Frame,
                                 interactionSource = createServerInteractionSource,
+                                touchTargetOptOut = "explicit raftTouchTarget above",
                             )
                             .semantics { contentDescription = createServerLabel },
                     contentAlignment = Alignment.Center
