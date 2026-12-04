@@ -31,6 +31,9 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlin.concurrent.Volatile
 import kotlin.coroutines.coroutineContext
+import kotlin.time.Duration
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
 
 @RaftCoreInternalApi enum class SharedTasksDataStoreStatus {
     Idle,
@@ -924,6 +927,11 @@ private fun SharedTasksDataStoreState.removeTaskFromChannelState(
 
 private const val CountedReplyKeyLimit = 512
 
+private data class ExactChannelSnapshotFreshness(
+    val ownerIdentity: String?,
+    val mark: TimeMark,
+)
+
 @RaftCoreInternalApi class SharedTasksDataStore(
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob()),
     private val ownerIdentityProvider: (suspend () -> String?)? = null,
@@ -937,8 +945,11 @@ private const val CountedReplyKeyLimit = 512
     /** At most one mirror pass per this period (a burst of realtime frames is one write per list). */
     private val offlineWritePeriodMillis: Long = 1_000L,
     private val offlineLogger: (String) -> Unit = {},
+    private val timeSource: TimeSource = TimeSource.Monotonic,
 ) {
     private val state = MutableStateFlow(SharedTasksDataStoreState())
+    private val freshnessLock = SynchronizedObject()
+    private val exactChannelSnapshotMarks = mutableMapOf<SharedTasksChannelKey, ExactChannelSnapshotFreshness>()
 
     // The mirror's bookkeeping, guarded by [offlineLock]:
     // - the hash of each list as last stored (not the list: memory stays small);
@@ -1053,6 +1064,9 @@ private const val CountedReplyKeyLimit = 512
             }
             // A load already running for that server can no longer commit (its job is not current).
             loadsInFlight.keys.filter { it.serverId == normalizedServerId }.forEach(loadsInFlight::remove)
+            synchronized(freshnessLock) {
+                exactChannelSnapshotMarks.keys.removeAll { it.serverId == normalizedServerId }
+            }
             dropServerLocked(normalizedServerId)
         }
     }
@@ -1069,6 +1083,13 @@ private const val CountedReplyKeyLimit = 512
                 offlineBlockedLists += listKey
                 offlineReopenedLists -= listKey
                 persistedHashes -= listKey
+            }
+            if (scope is SharedTasksScope.Channel) {
+                scope.channelId.value.normalizedTasksStoreId()?.let { channelId ->
+                    synchronized(freshnessLock) {
+                        exactChannelSnapshotMarks.remove(SharedTasksChannelKey(normalizedServerId, channelId))
+                    }
+                }
             }
             state.update { current ->
                 when (scope) {
@@ -1165,6 +1186,7 @@ private const val CountedReplyKeyLimit = 512
         ownerGeneration += 1L
         loadsInFlight.values.forEach { it.cancel() }
         loadsInFlight.clear()
+        synchronized(freshnessLock) { exactChannelSnapshotMarks.clear() }
         state.value = SharedTasksDataStoreState()
     }
 
@@ -1391,6 +1413,7 @@ private const val CountedReplyKeyLimit = 512
                                     requestServerSnapshotRevision
                                 )
                                     ?: return@withLock result
+                            recordExactChannelSnapshotFresh(key.serverId, key.scope)
                             if (committed.tasks.isEmpty()) {
                                 DataResult.Empty(EmptyReason.NoTasks)
                             } else {
@@ -1406,6 +1429,7 @@ private const val CountedReplyKeyLimit = 512
                                     requestRevision,
                                     requestServerSnapshotRevision
                                 ) ?: return@withLock result
+                            recordExactChannelSnapshotFresh(key.serverId, key.scope)
                             if (committed.tasks.isEmpty()) result else DataResult.Content(committed)
                         }
                         is DataResult.Error -> result
@@ -1888,6 +1912,9 @@ private const val CountedReplyKeyLimit = 512
                         canonicalConflicts = current.canonicalConflicts.filterTo(mutableSetOf()) { it in routedTaskIds },
                     )
                 }
+                synchronized(freshnessLock) {
+                    exactChannelSnapshotMarks.remove(SharedTasksChannelKey(normalizedServerId, normalizedChannelId))
+                }
                 TasksOfflineOwner.fromOwnerIdentity(state.value.ownerIdentity)
             }
         val lists = offlineLists
@@ -1896,6 +1923,50 @@ private const val CountedReplyKeyLimit = 512
                 lists.remove(offlineOwner, normalizedServerId, channelScope)
             }
         }
+    }
+
+    private fun recordExactChannelSnapshotFresh(serverId: String, scope: SharedTasksScope) {
+        if (scope !is SharedTasksScope.Channel) return
+        val normalizedChannelId = scope.channelId.value.normalizedTasksStoreId() ?: return
+        val activeOwner = state.value.ownerIdentity
+        synchronized(freshnessLock) {
+            exactChannelSnapshotMarks[SharedTasksChannelKey(serverId, normalizedChannelId)] =
+                ExactChannelSnapshotFreshness(ownerIdentity = activeOwner, mark = timeSource.markNow())
+        }
+    }
+
+    /**
+     * True when an exact [SharedTasksScope.Channel] snapshot for ([serverId], [channelId]) was
+     * authoritatively loaded from the network within [maxAge] for the active owner and has no
+     * canonical conflicts requiring refetch. Offline-hydrated or server-derived projections
+     * return false.
+     */
+    fun isExactChannelSnapshotFresh(
+        serverId: String?,
+        channelId: ChannelId?,
+        maxAge: Duration,
+        expectedOwnerIdentity: String? = null,
+    ): Boolean {
+        if (!maxAge.isPositive()) return false
+        val normalizedServerId = serverId.normalizedTasksStoreId() ?: return false
+        val normalizedChannelId = channelId?.value.normalizedTasksStoreId() ?: return false
+        val current = state.value
+        val normalizedExpectedOwner =
+            if (ownerIdentityProvider != null) {
+                val owner = expectedOwnerIdentity?.trim()?.takeIf { it.isNotBlank() } ?: return false
+                if (!current.ownerIdentityBound || current.ownerIdentity != owner) return false
+                owner
+            } else {
+                null
+            }
+        val slice = current.selectChannelProjection(serverId = normalizedServerId, channelId = normalizedChannelId, channelName = null)
+        if (!slice.isExactScopeLoaded || slice.needsCanonicalRefetch) return false
+        val entry =
+            synchronized(freshnessLock) {
+                exactChannelSnapshotMarks[SharedTasksChannelKey(normalizedServerId, normalizedChannelId)]
+            } ?: return false
+        if (normalizedExpectedOwner != null && entry.ownerIdentity != normalizedExpectedOwner) return false
+        return entry.mark.elapsedNow() < maxAge
     }
 
     fun channelProjectionFlow(

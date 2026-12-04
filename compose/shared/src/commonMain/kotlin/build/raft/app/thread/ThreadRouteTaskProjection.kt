@@ -22,6 +22,15 @@ import build.raft.app.model.ServerId
 import build.raft.app.model.TaskStatus
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
+
+/**
+ * Skip redundant warm `GET /api/tasks/channel/:id` refetches when an authoritative channel
+ * snapshot was already loaded recently; live realtime events and incremental sync keep the
+ * projection current in between, and canonical conflicts bypass this window immediately.
+ */
+internal val THREAD_TASKS_PROJECTION_FRESH_WINDOW: Duration = 60.seconds
 
 /** What the page's task projection hands back to it: the collected slices and what it derives from them. */
 internal class ThreadRouteTaskProjection(
@@ -132,6 +141,20 @@ internal fun rememberThreadRouteTaskProjection(
             return@ThreadAfterMotionEffect
         }
         refreshedTaskProjectionChannelId = resolvedTaskChannelId.value
+        if (
+            sharedStore.isExactChannelSnapshotFresh(
+                serverId = serverId,
+                channelId = resolvedTaskChannelId,
+                maxAge = THREAD_TASKS_PROJECTION_FRESH_WINDOW,
+                expectedOwnerIdentity = taskProjectionOwnerIdentity,
+            )
+        ) {
+            bridge.log(
+                "thread_tasks_projection_refresh_skipped_fresh threadId=${payload.sourceThreadId.orEmpty()} " +
+                    "channelId=${resolvedTaskChannelId.value} tasks=${taskProjectionSlice.tasks.size}"
+            )
+            return@ThreadAfterMotionEffect
+        }
         bridge.log(
             "thread_tasks_projection_refresh_start threadId=${payload.sourceThreadId.orEmpty()} " +
                 "channelId=${resolvedTaskChannelId.value} status=${taskProjectionSlice.status.name} " +

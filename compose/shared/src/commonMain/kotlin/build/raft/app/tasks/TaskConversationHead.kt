@@ -9,7 +9,11 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.SuspendingPointerInputModifierNode
+import androidx.compose.ui.node.DelegatingNode
+import androidx.compose.ui.node.GlobalPositionAwareModifierNode
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.platform.InspectorInfo
 import build.raft.designsystem.components.RaftAvatarSize
 import build.raft.designsystem.components.RaftPullDownPanel
 import build.raft.designsystem.motion.RaftMotion
@@ -47,7 +51,6 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import build.raft.designsystem.components.raftTouchTarget
-import androidx.compose.ui.composed
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.geometry.Offset
@@ -1967,21 +1970,52 @@ internal fun taskHeadFirstRowInset(): Dp = if (RaftTheme.scale == RaftScale.Wide
  * bar's own tap toggles the head.
  */
 internal fun Modifier.taskHeadFloatOutsidePress(scrollState: TaskHeadScrollState): Modifier =
-    composed {
-        val coordinates = remember { arrayOfNulls<LayoutCoordinates>(1) }
-        onGloballyPositioned { coordinates[0] = it }
-            .pointerInput(scrollState) {
+    this then TaskHeadFloatOutsidePressElement(scrollState = scrollState)
+
+private data class TaskHeadFloatOutsidePressElement(
+    val scrollState: TaskHeadScrollState,
+) : ModifierNodeElement<TaskHeadFloatOutsidePressNode>() {
+    override fun create(): TaskHeadFloatOutsidePressNode = TaskHeadFloatOutsidePressNode(scrollState)
+
+    override fun update(node: TaskHeadFloatOutsidePressNode) {
+        node.scrollState = scrollState
+    }
+
+    override fun InspectorInfo.inspectableProperties() {
+        name = "taskHeadFloatOutsidePress"
+    }
+}
+
+private class TaskHeadFloatOutsidePressNode(
+    var scrollState: TaskHeadScrollState,
+) : DelegatingNode(), GlobalPositionAwareModifierNode {
+    private var layoutCoordinates: LayoutCoordinates? = null
+
+    init {
+        delegate(
+            SuspendingPointerInputModifierNode {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                    val layout = coordinates[0]?.takeIf { it.isAttached } ?: return@awaitEachGesture
-                    if (scrollState.floatOpen &&
-                        taskHeadFloatPressIsOutside(layout.localToRoot(down.position).y, scrollState.floatBottomInRootPx)
+                    val layout = layoutCoordinates?.takeIf { it.isAttached } ?: return@awaitEachGesture
+                    val current = scrollState
+                    if (current.floatOpen &&
+                        taskHeadFloatPressIsOutside(layout.localToRoot(down.position).y, current.floatBottomInRootPx)
                     ) {
-                        scrollState.closeFloat()
+                        current.closeFloat()
                     }
                 }
-            }
+            },
+        )
     }
+
+    override fun onGloballyPositioned(coordinates: LayoutCoordinates) {
+        layoutCoordinates = coordinates
+    }
+
+    override fun onDetach() {
+        layoutCoordinates = null
+    }
+}
 
 /** A press at [rootY] misses the pulled-down head whose bottom edge is at [floatBottomInRootPx]. */
 internal fun taskHeadFloatPressIsOutside(rootY: Float, floatBottomInRootPx: Float): Boolean = rootY > floatBottomInRootPx
