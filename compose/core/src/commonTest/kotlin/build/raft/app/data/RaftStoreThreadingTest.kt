@@ -6,6 +6,7 @@ import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Runnable
@@ -24,6 +25,7 @@ class RaftStoreThreadingTest {
     @AfterTest
     fun removeGuard() {
         RaftStoreThreading.installViolationHandler(null)
+        RaftStoreThreading.installBlockingIoDispatcherForTest(null)
     }
 
     @Test
@@ -63,12 +65,127 @@ class RaftStoreThreadingTest {
         assertFalse(RaftStoreThreading.isOnStoreDispatcher, "confinement ends with the worker")
     }
 
+    @Test
+    fun runOffStoreDispatcherOffloadsFromSimulatedMainThreadAndKeepsNestedCallsInPlace() {
+        val mainPool = ManualDispatcher()
+        val ioPool = ManualDispatcher()
+        RaftStoreThreading.installBlockingIoDispatcherForTest(ioPool)
+
+        val mainScope = CoroutineScope(raftSimulatedMainThreadDispatcherForTest(mainPool))
+        val trace = mutableListOf<String>()
+
+        mainScope.launch {
+            trace += "before main=${RaftStoreThreading.isOnMainThread}"
+            val result =
+                RaftStoreThreading.runOffStoreDispatcher {
+                    trace += "outer main=${RaftStoreThreading.isOnMainThread} store=${RaftStoreThreading.isOnStoreDispatcher}"
+                    // A nested call (e.g. a query inside an enclosing SQLite transaction) must stay
+                    // on the same background worker without queueing another dispatch.
+                    RaftStoreThreading.runOffStoreDispatcher {
+                        trace += "nested main=${RaftStoreThreading.isOnMainThread} store=${RaftStoreThreading.isOnStoreDispatcher}"
+                        "ok"
+                    }
+                }
+            trace += "after=$result main=${RaftStoreThreading.isOnMainThread}"
+        }
+
+        assertEquals(1, mainPool.queued)
+        assertEquals(0, ioPool.queued)
+        mainPool.runNext()
+
+        // Suspended at runOffStoreDispatcher: work is queued on ioPool, not executed on mainPool.
+        assertEquals(listOf("before main=true"), trace)
+        assertEquals(0, mainPool.queued)
+        assertEquals(1, ioPool.queued)
+
+        ioPool.runNext()
+
+        // Outer + nested ran in place on ioPool (only 1 ioPool dispatch total), then resumed on mainPool.
+        assertEquals(1, ioPool.dispatchCount, "nested runOffStoreDispatcher must stay in place")
+        assertEquals(0, ioPool.queued)
+        assertEquals(1, mainPool.queued)
+
+        mainPool.runNext()
+
+        assertEquals(
+            listOf(
+                "before main=true",
+                "outer main=false store=false",
+                "nested main=false store=false",
+                "after=ok main=true",
+            ),
+            trace,
+        )
+        assertFalse(RaftStoreThreading.isOnMainThread)
+    }
+
+    @Test
+    fun runOffStoreDispatcherOffloadsFromStoreDispatcherAndKeepsNestedCallsInPlace() {
+        val storePool = ManualDispatcher()
+        val ioPool = ManualDispatcher()
+        RaftStoreThreading.installBlockingIoDispatcherForTest(ioPool)
+
+        val storeScope = CoroutineScope(raftStoreConfinedDispatcher(storePool))
+        val trace = mutableListOf<String>()
+
+        storeScope.launch {
+            trace += "before store=${RaftStoreThreading.isOnStoreDispatcher}"
+            val result =
+                RaftStoreThreading.runOffStoreDispatcher {
+                    trace += "outer store=${RaftStoreThreading.isOnStoreDispatcher} main=${RaftStoreThreading.isOnMainThread}"
+                    RaftStoreThreading.runOffStoreDispatcher {
+                        trace += "nested store=${RaftStoreThreading.isOnStoreDispatcher}"
+                        42
+                    }
+                }
+            trace += "after=$result store=${RaftStoreThreading.isOnStoreDispatcher}"
+        }
+
+        storePool.runNext()
+        assertEquals(listOf("before store=true"), trace)
+        assertEquals(1, ioPool.queued)
+
+        ioPool.runNext()
+        assertEquals(1, ioPool.dispatchCount, "nested runOffStoreDispatcher must stay in place")
+        assertEquals(1, storePool.queued)
+
+        storePool.runNext()
+        assertEquals(
+            listOf(
+                "before store=true",
+                "outer store=false main=false",
+                "nested store=false",
+                "after=42 store=true",
+            ),
+            trace,
+        )
+        assertFalse(RaftStoreThreading.isOnStoreDispatcher)
+    }
+
+    @Test
+    fun runOffStoreDispatcherRunsInPlaceOnBackgroundWorker() = runTest {
+        val ioPool = ManualDispatcher()
+        RaftStoreThreading.installBlockingIoDispatcherForTest(ioPool)
+
+        assertFalse(RaftStoreThreading.isOnMainThread)
+        assertFalse(RaftStoreThreading.isOnStoreDispatcher)
+
+        val value = RaftStoreThreading.runOffStoreDispatcher { "inline" }
+
+        assertEquals("inline", value)
+        assertEquals(0, ioPool.dispatchCount, "background workers must not hop threads")
+        assertTrue(violations.isEmpty())
+    }
+
     private class ManualDispatcher : CoroutineDispatcher() {
         private val tasks = ArrayDeque<Runnable>()
 
         val queued: Int get() = tasks.size
+        var dispatchCount: Int = 0
+            private set
 
         override fun dispatch(context: CoroutineContext, block: Runnable) {
+            dispatchCount += 1
             tasks.addLast(block)
         }
 

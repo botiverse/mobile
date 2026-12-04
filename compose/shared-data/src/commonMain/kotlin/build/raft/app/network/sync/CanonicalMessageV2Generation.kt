@@ -4,6 +4,7 @@ import build.raft.app.RaftCoreInternalApi
 
 import build.raft.app.canonical.message.MessageAggregateField
 import build.raft.app.data.RaftSqlDatabase
+import build.raft.app.data.RaftStoreThreading
 import build.raft.app.shared.data.local.MessageEntity
 import build.raft.app.shared.data.local.MessagePreviewEntity
 import build.raft.app.shared.data.local.SelectCanonicalFactInScope
@@ -1605,18 +1606,20 @@ fun CanonicalMessageV2ScopePoisoned.diagnosticsLabel(): String = "fact=${factId.
 
     override suspend fun restore(scope: SyncScopeKey): RestoredCanonicalMessageV2Scope {
         requireV2Scope(scope)
-        val rows = database.queries.selectServerBackedMessagesForChannel(
-            environmentId = scope.environmentId,
-            serverId = scope.serverId,
-            principalId = scope.principalId,
-            consumerId = scope.consumerId,
-            scopeKind = scope.scopeKind,
-            channelId = scope.scopeId,
-        ).executeAsList()
-        val (envelopes, unknownFieldsByFactId) = decodeAndValidateStoredRows(scope, rows)
-        val cursor = selectCursor(scope)
-        if (envelopes.isNotEmpty() && cursor == null) throw CanonicalMessageV2ScopePoisoned(scope, poisonCause = "cursor_missing")
-        return RestoredCanonicalMessageV2Scope(envelopes = envelopes, cursor = cursor, unknownFieldsByFactId = unknownFieldsByFactId)
+        return RaftStoreThreading.runOffStoreDispatcher {
+            val rows = database.queries.selectServerBackedMessagesForChannel(
+                environmentId = scope.environmentId,
+                serverId = scope.serverId,
+                principalId = scope.principalId,
+                consumerId = scope.consumerId,
+                scopeKind = scope.scopeKind,
+                channelId = scope.scopeId,
+            ).executeAsList()
+            val (envelopes, unknownFieldsByFactId) = decodeAndValidateStoredRows(scope, rows)
+            val cursor = selectCursor(scope)
+            if (envelopes.isNotEmpty() && cursor == null) throw CanonicalMessageV2ScopePoisoned(scope, poisonCause = "cursor_missing")
+            RestoredCanonicalMessageV2Scope(envelopes = envelopes, cursor = cursor, unknownFieldsByFactId = unknownFieldsByFactId)
+        }
     }
 
     override suspend fun readFactsBefore(
@@ -1626,27 +1629,29 @@ fun CanonicalMessageV2ScopePoisoned.diagnosticsLabel(): String = "fact=${factId.
     ): CanonicalMessageV2BoundedFactsPage {
         requireV2Scope(scope)
         require(limit > 0) { "limit must be positive" }
-        val rows = database.queries.selectFactsInScopeBefore(
-            environmentId = scope.environmentId,
-            serverId = scope.serverId,
-            principalId = scope.principalId,
-            consumerId = scope.consumerId,
-            scopeKind = scope.scopeKind,
-            channelId = scope.scopeId,
-            seq = beforeSeq,
-            limit = limit.toLong() + 1L,
-        ).executeAsList()
-        val hasMoreStored = rows.size > limit
-        val pageRows = rows.take(limit).asReversed()
-        val (envelopes, unknownFieldsByFactId) = decodeAndValidateStoredRows(scope, pageRows)
-        if (envelopes.isNotEmpty() && selectCursor(scope) == null) {
-            throw CanonicalMessageV2ScopePoisoned(scope, poisonCause = "cursor_missing")
+        return RaftStoreThreading.runOffStoreDispatcher {
+            val rows = database.queries.selectFactsInScopeBefore(
+                environmentId = scope.environmentId,
+                serverId = scope.serverId,
+                principalId = scope.principalId,
+                consumerId = scope.consumerId,
+                scopeKind = scope.scopeKind,
+                channelId = scope.scopeId,
+                seq = beforeSeq,
+                limit = limit.toLong() + 1L,
+            ).executeAsList()
+            val hasMoreStored = rows.size > limit
+            val pageRows = rows.take(limit).asReversed()
+            val (envelopes, unknownFieldsByFactId) = decodeAndValidateStoredRows(scope, pageRows)
+            if (envelopes.isNotEmpty() && selectCursor(scope) == null) {
+                throw CanonicalMessageV2ScopePoisoned(scope, poisonCause = "cursor_missing")
+            }
+            CanonicalMessageV2BoundedFactsPage(
+                envelopes = envelopes,
+                hasMoreStored = hasMoreStored,
+                unknownFieldsByFactId = unknownFieldsByFactId,
+            )
         }
-        return CanonicalMessageV2BoundedFactsPage(
-            envelopes = envelopes,
-            hasMoreStored = hasMoreStored,
-            unknownFieldsByFactId = unknownFieldsByFactId,
-        )
     }
 
     override suspend fun readFactsAfter(
@@ -1656,27 +1661,29 @@ fun CanonicalMessageV2ScopePoisoned.diagnosticsLabel(): String = "fact=${factId.
     ): CanonicalMessageV2BoundedFactsPage {
         requireV2Scope(scope)
         require(limit > 0) { "limit must be positive" }
-        val rows = database.queries.selectFactsInScopeAfter(
-            environmentId = scope.environmentId,
-            serverId = scope.serverId,
-            principalId = scope.principalId,
-            consumerId = scope.consumerId,
-            scopeKind = scope.scopeKind,
-            channelId = scope.scopeId,
-            seq = afterSeq,
-            limit = limit.toLong() + 1L,
-        ).executeAsList()
-        val hasMoreStored = rows.size > limit
-        val pageRows = rows.take(limit)
-        val (envelopes, unknownFieldsByFactId) = decodeAndValidateStoredRows(scope, pageRows)
-        if (envelopes.isNotEmpty() && selectCursor(scope) == null) {
-            throw CanonicalMessageV2ScopePoisoned(scope, poisonCause = "cursor_missing")
+        return RaftStoreThreading.runOffStoreDispatcher {
+            val rows = database.queries.selectFactsInScopeAfter(
+                environmentId = scope.environmentId,
+                serverId = scope.serverId,
+                principalId = scope.principalId,
+                consumerId = scope.consumerId,
+                scopeKind = scope.scopeKind,
+                channelId = scope.scopeId,
+                seq = afterSeq,
+                limit = limit.toLong() + 1L,
+            ).executeAsList()
+            val hasMoreStored = rows.size > limit
+            val pageRows = rows.take(limit)
+            val (envelopes, unknownFieldsByFactId) = decodeAndValidateStoredRows(scope, pageRows)
+            if (envelopes.isNotEmpty() && selectCursor(scope) == null) {
+                throw CanonicalMessageV2ScopePoisoned(scope, poisonCause = "cursor_missing")
+            }
+            CanonicalMessageV2BoundedFactsPage(
+                envelopes = envelopes,
+                hasMoreStored = hasMoreStored,
+                unknownFieldsByFactId = unknownFieldsByFactId,
+            )
         }
-        return CanonicalMessageV2BoundedFactsPage(
-            envelopes = envelopes,
-            hasMoreStored = hasMoreStored,
-            unknownFieldsByFactId = unknownFieldsByFactId,
-        )
     }
 
     override suspend fun hasFactBefore(
@@ -1684,16 +1691,18 @@ fun CanonicalMessageV2ScopePoisoned.diagnosticsLabel(): String = "fact=${factId.
         beforeSeq: Long,
     ): Boolean {
         requireV2Scope(scope)
-        return database.queries.selectFactsInScopeBefore(
-            environmentId = scope.environmentId,
-            serverId = scope.serverId,
-            principalId = scope.principalId,
-            consumerId = scope.consumerId,
-            scopeKind = scope.scopeKind,
-            channelId = scope.scopeId,
-            seq = beforeSeq,
-            limit = 1L,
-        ).executeAsList().isNotEmpty()
+        return RaftStoreThreading.runOffStoreDispatcher {
+            database.queries.selectFactsInScopeBefore(
+                environmentId = scope.environmentId,
+                serverId = scope.serverId,
+                principalId = scope.principalId,
+                consumerId = scope.consumerId,
+                scopeKind = scope.scopeKind,
+                channelId = scope.scopeId,
+                seq = beforeSeq,
+                limit = 1L,
+            ).executeAsList().isNotEmpty()
+        }
     }
 
     override suspend fun hasFactAfter(
@@ -1701,16 +1710,18 @@ fun CanonicalMessageV2ScopePoisoned.diagnosticsLabel(): String = "fact=${factId.
         afterSeq: Long,
     ): Boolean {
         requireV2Scope(scope)
-        return database.queries.selectFactsInScopeAfter(
-            environmentId = scope.environmentId,
-            serverId = scope.serverId,
-            principalId = scope.principalId,
-            consumerId = scope.consumerId,
-            scopeKind = scope.scopeKind,
-            channelId = scope.scopeId,
-            seq = afterSeq,
-            limit = 1L,
-        ).executeAsList().isNotEmpty()
+        return RaftStoreThreading.runOffStoreDispatcher {
+            database.queries.selectFactsInScopeAfter(
+                environmentId = scope.environmentId,
+                serverId = scope.serverId,
+                principalId = scope.principalId,
+                consumerId = scope.consumerId,
+                scopeKind = scope.scopeKind,
+                channelId = scope.scopeId,
+                seq = afterSeq,
+                limit = 1L,
+            ).executeAsList().isNotEmpty()
+        }
     }
 
     override suspend fun highestFactSeqBefore(
@@ -1718,16 +1729,18 @@ fun CanonicalMessageV2ScopePoisoned.diagnosticsLabel(): String = "fact=${factId.
         beforeSeq: Long,
     ): Long? {
         requireV2Scope(scope)
-        return database.queries.selectFactsInScopeBefore(
-            environmentId = scope.environmentId,
-            serverId = scope.serverId,
-            principalId = scope.principalId,
-            consumerId = scope.consumerId,
-            scopeKind = scope.scopeKind,
-            channelId = scope.scopeId,
-            seq = beforeSeq,
-            limit = 1L,
-        ).executeAsOneOrNull()?.seq
+        return RaftStoreThreading.runOffStoreDispatcher {
+            database.queries.selectFactsInScopeBefore(
+                environmentId = scope.environmentId,
+                serverId = scope.serverId,
+                principalId = scope.principalId,
+                consumerId = scope.consumerId,
+                scopeKind = scope.scopeKind,
+                channelId = scope.scopeId,
+                seq = beforeSeq,
+                limit = 1L,
+            ).executeAsOneOrNull()?.seq
+        }
     }
 
     override suspend fun lowestFactSeqAfter(
@@ -1735,16 +1748,18 @@ fun CanonicalMessageV2ScopePoisoned.diagnosticsLabel(): String = "fact=${factId.
         afterSeq: Long,
     ): Long? {
         requireV2Scope(scope)
-        return database.queries.selectFactsInScopeAfter(
-            environmentId = scope.environmentId,
-            serverId = scope.serverId,
-            principalId = scope.principalId,
-            consumerId = scope.consumerId,
-            scopeKind = scope.scopeKind,
-            channelId = scope.scopeId,
-            seq = afterSeq,
-            limit = 1L,
-        ).executeAsOneOrNull()?.seq
+        return RaftStoreThreading.runOffStoreDispatcher {
+            database.queries.selectFactsInScopeAfter(
+                environmentId = scope.environmentId,
+                serverId = scope.serverId,
+                principalId = scope.principalId,
+                consumerId = scope.consumerId,
+                scopeKind = scope.scopeKind,
+                channelId = scope.scopeId,
+                seq = afterSeq,
+                limit = 1L,
+            ).executeAsOneOrNull()?.seq
+        }
     }
 
     override suspend fun locateFact(
@@ -1753,18 +1768,20 @@ fun CanonicalMessageV2ScopePoisoned.diagnosticsLabel(): String = "fact=${factId.
     ): List<CanonicalMessageV2FactLocation> {
         require(partition.consumerId == SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID)
         if (factId.isBlank() || factId != factId.trim()) return emptyList()
-        return database.queries.selectFactLocationById(
-            environmentId = partition.environmentId,
-            serverId = partition.serverId,
-            principalId = partition.principalId,
-            consumerId = partition.consumerId,
-            id = factId,
-        ).executeAsList().map { row ->
-            CanonicalMessageV2FactLocation(
-                scopeKind = row.scopeKind,
-                scopeId = row.channelId,
-                seq = row.seq,
-            )
+        return RaftStoreThreading.runOffStoreDispatcher {
+            database.queries.selectFactLocationById(
+                environmentId = partition.environmentId,
+                serverId = partition.serverId,
+                principalId = partition.principalId,
+                consumerId = partition.consumerId,
+                id = factId,
+            ).executeAsList().map { row ->
+                CanonicalMessageV2FactLocation(
+                    scopeKind = row.scopeKind,
+                    scopeId = row.channelId,
+                    seq = row.seq,
+                )
+            }
         }
     }
 
@@ -1774,16 +1791,18 @@ fun CanonicalMessageV2ScopePoisoned.diagnosticsLabel(): String = "fact=${factId.
     ): CanonicalMessageV2SingleFact? {
         requireV2Scope(scope)
         if (factId.isBlank() || factId != factId.trim()) return null
-        val row = selectStoredFactInsideTransaction(scope, factId) ?: return null
-        return runCatching {
-            val envelope = decodeStoredFact(scope, factId, row.canonicalFactJson)
-            val unknown = decodeUnknownFields(scope, factId, row.unknownFields)
-            CanonicalMessageV2SingleFact(
-                scope = scope,
-                envelope = envelope,
-                unknownFields = unknown,
-            )
-        }.getOrNull()
+        return RaftStoreThreading.runOffStoreDispatcher {
+            val row = selectStoredFactInsideTransaction(scope, factId) ?: return@runOffStoreDispatcher null
+            runCatching {
+                val envelope = decodeStoredFact(scope, factId, row.canonicalFactJson)
+                val unknown = decodeUnknownFields(scope, factId, row.unknownFields)
+                CanonicalMessageV2SingleFact(
+                    scope = scope,
+                    envelope = envelope,
+                    unknownFields = unknown,
+                )
+            }.getOrNull()
+        }
     }
 
     override suspend fun touchUserAccess(scope: SyncScopeKey) {
@@ -1837,20 +1856,22 @@ fun CanonicalMessageV2ScopePoisoned.diagnosticsLabel(): String = "fact=${factId.
 
     override suspend fun readCursor(scope: SyncScopeKey): PersistedCursor? {
         requireV2Scope(scope)
-        return selectCursor(scope)
+        return RaftStoreThreading.runOffStoreDispatcher { selectCursor(scope) }
     }
 
     override suspend fun containsFact(scope: SyncScopeKey, factId: String): Boolean {
         requireV2Scope(scope)
-        return database.queries.countCanonicalFactInScope(
-            id = factId,
-            environmentId = scope.environmentId,
-            serverId = scope.serverId,
-            principalId = scope.principalId,
-            consumerId = scope.consumerId,
-            scopeKind = scope.scopeKind,
-            channelId = scope.scopeId,
-        ).executeAsOne() == 1L
+        return RaftStoreThreading.runOffStoreDispatcher {
+            database.queries.countCanonicalFactInScope(
+                id = factId,
+                environmentId = scope.environmentId,
+                serverId = scope.serverId,
+                principalId = scope.principalId,
+                consumerId = scope.consumerId,
+                scopeKind = scope.scopeKind,
+                channelId = scope.scopeId,
+            ).executeAsOne() == 1L
+        }
     }
 
     private fun selectHeader(scope: SyncScopeKey): SyncCursorEntity? =
@@ -1919,12 +1940,12 @@ fun CanonicalMessageV2ScopePoisoned.diagnosticsLabel(): String = "fact=${factId.
 
     override suspend fun maxLocalRev(partition: DurablePartitionKey): Long {
         require(partition.consumerId == SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID)
-        return selectLocalRevInsideTransaction(partition)
+        return RaftStoreThreading.runOffStoreDispatcher { selectLocalRevInsideTransaction(partition) }
     }
 
     override suspend fun readSegments(scope: SyncScopeKey): List<CanonicalMessageV2Segment> {
         requireV2Scope(scope)
-        return selectSegmentsInsideTransaction(scope)
+        return RaftStoreThreading.runOffStoreDispatcher { selectSegmentsInsideTransaction(scope) }
     }
 
     private fun selectSegmentsInsideTransaction(scope: SyncScopeKey): List<CanonicalMessageV2Segment> =
@@ -2115,29 +2136,33 @@ fun CanonicalMessageV2ScopePoisoned.diagnosticsLabel(): String = "fact=${factId.
     override suspend fun baselinedScopeKinds(partition: DurablePartitionKey, scopeId: SyncScopeId): List<String> {
         require(partition.consumerId == SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID)
         requireOpaqueDurableIdentity("scopeId", scopeId)
-        return database.queries.selectSyncCursorScopeKindsForScopeId(
-            environmentId = partition.environmentId,
-            serverId = partition.serverId,
-            principalId = partition.principalId,
-            consumerId = partition.consumerId,
-            scopeId = scopeId,
-        ).executeAsList()
+        return RaftStoreThreading.runOffStoreDispatcher {
+            database.queries.selectSyncCursorScopeKindsForScopeId(
+                environmentId = partition.environmentId,
+                serverId = partition.serverId,
+                principalId = partition.principalId,
+                consumerId = partition.consumerId,
+                scopeId = scopeId,
+            ).executeAsList()
+        }
     }
 
     override suspend fun knownPartitions(): List<DurablePartitionKey> =
-        database.queries.selectCanonicalMessageV2Partitions(
-            consumerId = SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID,
-            consumerId_ = SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID,
-            consumerId__ = SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID,
-            consumerId___ = SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID,
-            consumerId____ = SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID,
-        ).executeAsList().map { row ->
-            DurablePartitionKey(
-                environmentId = row.environmentId,
-                serverId = row.serverId,
-                principalId = row.principalId,
-                consumerId = row.consumerId,
-            )
+        RaftStoreThreading.runOffStoreDispatcher {
+            database.queries.selectCanonicalMessageV2Partitions(
+                consumerId = SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID,
+                consumerId_ = SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID,
+                consumerId__ = SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID,
+                consumerId___ = SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID,
+                consumerId____ = SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID,
+            ).executeAsList().map { row ->
+                DurablePartitionKey(
+                    environmentId = row.environmentId,
+                    serverId = row.serverId,
+                    principalId = row.principalId,
+                    consumerId = row.consumerId,
+                )
+            }
         }
 
     override suspend fun upsertPreviews(
@@ -2306,14 +2331,16 @@ fun CanonicalMessageV2ScopePoisoned.diagnosticsLabel(): String = "fact=${factId.
 
     override suspend fun readPreviews(scope: SyncScopeKey): List<MessagePreviewRecord> {
         requireV2Scope(scope)
-        return database.queries.selectMessagePreviewsForScope(
-            environmentId = scope.environmentId,
-            serverId = scope.serverId,
-            principalId = scope.principalId,
-            consumerId = scope.consumerId,
-            scopeKind = scope.scopeKind,
-            scopeId = scope.scopeId,
-        ).executeAsList().map { it.toRecord() }
+        return RaftStoreThreading.runOffStoreDispatcher {
+            database.queries.selectMessagePreviewsForScope(
+                environmentId = scope.environmentId,
+                serverId = scope.serverId,
+                principalId = scope.principalId,
+                consumerId = scope.consumerId,
+                scopeKind = scope.scopeKind,
+                scopeId = scope.scopeId,
+            ).executeAsList().map { it.toRecord() }
+        }
     }
 
     override suspend fun readPreviewById(
@@ -2322,24 +2349,26 @@ fun CanonicalMessageV2ScopePoisoned.diagnosticsLabel(): String = "fact=${factId.
     ): List<ScopedMessagePreviewCandidate> {
         require(partition.consumerId == SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID)
         if (messageId.isBlank() || messageId != messageId.trim()) return emptyList()
-        return database.queries.selectMessagePreviewByIdInPartition(
-            environmentId = partition.environmentId,
-            serverId = partition.serverId,
-            principalId = partition.principalId,
-            consumerId = partition.consumerId,
-            id = messageId,
-        ).executeAsList().map { row ->
-            ScopedMessagePreviewCandidate(
-                scopeKind = row.scopeKind,
-                scopeId = row.scopeId,
-                preview = row.toRecord(),
-            )
+        return RaftStoreThreading.runOffStoreDispatcher {
+            database.queries.selectMessagePreviewByIdInPartition(
+                environmentId = partition.environmentId,
+                serverId = partition.serverId,
+                principalId = partition.principalId,
+                consumerId = partition.consumerId,
+                id = messageId,
+            ).executeAsList().map { row ->
+                ScopedMessagePreviewCandidate(
+                    scopeKind = row.scopeKind,
+                    scopeId = row.scopeId,
+                    preview = row.toRecord(),
+                )
+            }
         }
     }
 
     override suspend fun readKnownReplyCount(scope: SyncScopeKey): Int? {
         requireV2Scope(scope)
-        return selectHeader(scope)?.knownReplyCount?.toInt()
+        return RaftStoreThreading.runOffStoreDispatcher { selectHeader(scope)?.knownReplyCount?.toInt() }
     }
 
     override suspend fun reconcileServerVisibleScopes(
@@ -2491,14 +2520,16 @@ fun CanonicalMessageV2ScopePoisoned.diagnosticsLabel(): String = "fact=${factId.
 
     override suspend fun readHiddenForMeMessageIds(scope: SyncScopeKey): Set<String> {
         requireV2Scope(scope)
-        return database.queries.selectHiddenForMeMessageIdsInScope(
-            serverId = scope.serverId,
-            environmentId = scope.environmentId,
-            principalId = scope.principalId,
-            consumerId = scope.consumerId,
-            scopeKind = scope.scopeKind,
-            scopeId = scope.scopeId,
-        ).executeAsList().toSet()
+        return RaftStoreThreading.runOffStoreDispatcher {
+            database.queries.selectHiddenForMeMessageIdsInScope(
+                serverId = scope.serverId,
+                environmentId = scope.environmentId,
+                principalId = scope.principalId,
+                consumerId = scope.consumerId,
+                scopeKind = scope.scopeKind,
+                scopeId = scope.scopeId,
+            ).executeAsList().toSet()
+        }
     }
 
     override suspend fun isMessageHiddenForMeInPartition(
@@ -2507,13 +2538,15 @@ fun CanonicalMessageV2ScopePoisoned.diagnosticsLabel(): String = "fact=${factId.
     ): Boolean {
         require(partition.consumerId == SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID)
         val cleanId = messageId.trim().takeIf { it.isNotEmpty() } ?: return false
-        return database.queries.countHiddenForMeOverlayInPartition(
-            serverId = partition.serverId,
-            environmentId = partition.environmentId,
-            principalId = partition.principalId,
-            consumerId = partition.consumerId,
-            subjectId = cleanId,
-        ).executeAsOne() > 0L
+        return RaftStoreThreading.runOffStoreDispatcher {
+            database.queries.countHiddenForMeOverlayInPartition(
+                serverId = partition.serverId,
+                environmentId = partition.environmentId,
+                principalId = partition.principalId,
+                consumerId = partition.consumerId,
+                subjectId = cleanId,
+            ).executeAsOne() > 0L
+        }
     }
 
     private fun upsertPreviewRowInsideTransaction(scope: SyncScopeKey, preview: MessagePreviewRecord) {

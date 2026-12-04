@@ -3,6 +3,7 @@ package build.raft.app.network.sync
 import build.raft.app.RaftCoreInternalApi
 
 import build.raft.app.data.RaftSqlDatabase
+import build.raft.app.data.RaftStoreThreading
 
 enum class ReadStateV1CommitMode {
     Snapshot,
@@ -112,14 +113,16 @@ private object ReadStateV1GrantRevoked : RuntimeException()
     }
 
     override suspend fun restore(scope: ReadStateV1Scope): ReadStateV1Fact? =
-        database.queries.selectSyncReadStateFact(
-            serverId = scope.serverId,
-            principalId = scope.principalId,
-            consumerId = scope.consumerId,
-            channelId = scope.channelId,
-        ).executeAsOneOrNull()?.let { row ->
-            validateStored(scope, row.readStateVersion, row.maxReadSeq)
-            ReadStateV1Fact(row.channelId, row.readStateVersion, row.maxReadSeq)
+        RaftStoreThreading.runOffStoreDispatcher {
+            database.queries.selectSyncReadStateFact(
+                serverId = scope.serverId,
+                principalId = scope.principalId,
+                consumerId = scope.consumerId,
+                channelId = scope.channelId,
+            ).executeAsOneOrNull()?.let { row ->
+                validateStored(scope, row.readStateVersion, row.maxReadSeq)
+                ReadStateV1Fact(row.channelId, row.readStateVersion, row.maxReadSeq)
+            }
         }
 
     private fun validateStored(scope: ReadStateV1Scope, version: Long, maxReadSeq: Long) {

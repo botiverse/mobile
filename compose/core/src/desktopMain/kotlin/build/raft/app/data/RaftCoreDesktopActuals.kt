@@ -12,3 +12,6 @@ actual fun currentSystemLanguageTag(): String? = Locale.getDefault().toLanguageT
 
 @RaftCoreInternalApi
 actual suspend fun raftSetIosRemoteNotificationsEnabled(enabled: Boolean) = Unit
+
+internal actual fun isPlatformMainThread(): Boolean =
+    Thread.currentThread().name.startsWith("AWT-EventQueue-")
