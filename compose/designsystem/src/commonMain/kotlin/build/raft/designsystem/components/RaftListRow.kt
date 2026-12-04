@@ -342,7 +342,7 @@ fun RaftListRow(
     // raft-ui 0.112.1 (#1588): a finger's press shows on touch-down, not after the tap timeout.
     var touchPressed by remember { mutableStateOf(false) }
     val inks = raftListRowInks(tone, enabled, colors, risk, interactive)
-    val source = interactionSource ?: remember { MutableInteractionSource() }
+    val source = interactionSource ?: remember { RaftDirectInteractionSource() }
     // Hover lays the subtle tier, press the medium tier; a selected, disabled or display-only
     // row takes neither. An open menu keeps the hover fill (`fill-row-open` = `fill-subtle`), also
     // while the finger that opened it is still down (`not-data-popup-open:data-pressing`).

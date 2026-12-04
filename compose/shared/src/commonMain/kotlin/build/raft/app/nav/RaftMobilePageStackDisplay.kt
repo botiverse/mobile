@@ -29,6 +29,7 @@ import androidx.navigation3.ui.NavDisplay
 import build.raft.app.shell.RAFT_OPEN_WITHOUT_ANIMATION
 import build.raft.app.compat.ui.RaftProvidePageActive
 import build.raft.app.compat.ui.RaftProvideStackPageHostImeInsets
+import build.raft.app.RaftProvidePixelAvatarData
 import build.raft.app.resources.RaftProvideResourceEnvironment
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -96,6 +97,7 @@ fun RaftMobilePageStackDisplay(
     // per-string collectAsState coroutines; the Android host stack wraps this in
     // RaftReactionAtlasProvider so bitmap decoding stays out of headless navigation tests.
     RaftProvideResourceEnvironment {
+    RaftProvidePixelAvatarData {
     Box(Modifier.fillMaxSize()) {
         NavDisplay(
             backStack = stack.pages,
@@ -135,6 +137,7 @@ fun RaftMobilePageStackDisplay(
         // After NavDisplay: its back handler registers first, and this reads the target scene's
         // RaftMobileStackMotion.rootShown of this same composition.
         RaftMobileStackRootPage(stack, motion, Modifier.zIndex(-1f), pageContent)
+    }
     }
     }
 }

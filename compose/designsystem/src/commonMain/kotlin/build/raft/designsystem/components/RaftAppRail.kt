@@ -502,7 +502,7 @@ private fun RaftAppRailItemBox(
 ) {
     val colors = RaftTheme.colors
     val metrics = LocalRaftAppRailMetrics.current
-    val source = remember { MutableInteractionSource() }
+    val source = remember { RaftDirectInteractionSource() }
     // `hover:bg-fill-frame-medium`, and the same on press; the selected sticker takes neither.
     // Remembered here, outside the tooltip branch, so flipping `enabled` keeps the state.
     val overlay =

@@ -329,7 +329,7 @@ fun RaftTab(
     icon: (@Composable () -> Unit)? = null,
     interactionSource: MutableInteractionSource? = null,
 ) {
-    val source = interactionSource ?: remember { MutableInteractionSource() }
+    val source = interactionSource ?: remember { RaftDirectInteractionSource() }
     val variant = LocalRaftTabsVariant.current
     val select = Modifier.selectable(selected, source, indication = null, enabled = enabled, role = Role.Tab, onClick = onClick)
     val target = if (variant == RaftTabsVariant.Default) Modifier.raftTouchTarget(enabled, source, onClick) else Modifier
@@ -813,7 +813,7 @@ fun RaftSegment(
     iconsOnlyIcon: (@Composable () -> Unit)? = null,
     interactionSource: MutableInteractionSource? = null,
 ) {
-    val source = interactionSource ?: remember { MutableInteractionSource() }
+    val source = interactionSource ?: remember { RaftDirectInteractionSource() }
     val track = LocalRaftSegmentTrackScroll.current
     // Kept in view with the track's 3dp inset round it, as at rest; again once the track
     // starts to scroll (`[overflowing, value]`).
@@ -909,7 +909,7 @@ fun RaftToggleGroupItem(
     icon: (@Composable () -> Unit)? = null,
     interactionSource: MutableInteractionSource? = null,
 ) {
-    val source = interactionSource ?: remember { MutableInteractionSource() }
+    val source = interactionSource ?: remember { RaftDirectInteractionSource() }
     RaftStickerItem(
         text,
         pressed,

@@ -17,7 +17,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.clickable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
@@ -220,7 +219,7 @@ private fun RaftTimelineFoldText(
         modifier.then(
             if (long) {
                 Modifier
-                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, role = Role.Button) { open = !open }
+                    .clickable(interactionSource = remember { RaftDirectInteractionSource() }, indication = null, role = Role.Button) { open = !open }
                     .semantics { if (open) collapse { open = false; true } else expand { open = true; true } }
             } else {
                 Modifier

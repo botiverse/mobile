@@ -3,7 +3,6 @@ package build.raft.designsystem.components
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -170,7 +169,7 @@ fun RaftMessageImageFrame(
     val colors = RaftTheme.colors
     val radius = if (single) RaftRadius.Container else RaftRadius.Control
     val shape = RoundedCornerShape(radius)
-    val source = remember { MutableInteractionSource() }
+    val source = remember { RaftDirectInteractionSource() }
     // `transition-colors duration-75 hover:bg-ink-8`, and the same on press.
     val overlay = rememberRaftStateOverlay(source, RaftHoverTier.Media, enabled = onClick != null)
     val isFocused = raftIsFocused(source)

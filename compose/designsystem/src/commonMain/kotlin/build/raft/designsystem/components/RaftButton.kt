@@ -371,7 +371,7 @@ internal fun RaftButtonBox(
     circleRadius: Dp? = null,
     content: @Composable () -> Unit,
 ) {
-    val source = interactionSource ?: remember { MutableInteractionSource() }
+    val source = interactionSource ?: remember { RaftDirectInteractionSource() }
     val active = enabled && !loading
     // raft-ui shows the same overlay on `hover:` and `active:`.
     val isPressed = raftIsPressed(source)

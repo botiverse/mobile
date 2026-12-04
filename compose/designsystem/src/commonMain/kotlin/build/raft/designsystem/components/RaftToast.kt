@@ -1,7 +1,6 @@
 package build.raft.designsystem.components
 
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -138,7 +137,7 @@ fun RaftToast(
                 }
             }
             if (hasAction) {
-                val source = remember { MutableInteractionSource() }
+                val source = remember { RaftDirectInteractionSource() }
                 // `not-disabled:hover:underline`: clickable text, underlined under a mouse or
                 // trackpad, and while pressed (touch has no hover); none at rest.
                 val isPressed = raftIsPressed(source)

@@ -348,7 +348,7 @@ private fun raftBadgeButtonModifiers(
     enabled: Boolean,
     interactionSource: MutableInteractionSource?,
 ): RaftBadgeButtonModifiers {
-    val source = interactionSource ?: remember { MutableInteractionSource() }
+    val source = interactionSource ?: remember { RaftDirectInteractionSource() }
     // `enabled:hover:overlay-sticker-medium` (solid), `overlay-medium` (soft),
     // `bg-fill-medium` (outline), the same on `active:`.
     val overlay =

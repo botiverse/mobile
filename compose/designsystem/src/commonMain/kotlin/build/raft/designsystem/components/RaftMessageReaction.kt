@@ -96,7 +96,7 @@ fun RaftMessageReaction(
     interactionSource: MutableInteractionSource? = null,
 ) {
     val colors = RaftTheme.colors
-    val source = interactionSource ?: remember { MutableInteractionSource() }
+    val source = interactionSource ?: remember { RaftDirectInteractionSource() }
     val pressed = raftIsPressed(source)
     val hovered = raftIsHovered(source)
     val focused = raftIsFocused(source)
@@ -181,7 +181,7 @@ fun RaftMessageReactionAdd(
     interactionSource: MutableInteractionSource? = null,
 ) {
     val colors = RaftTheme.colors
-    val source = interactionSource ?: remember { MutableInteractionSource() }
+    val source = interactionSource ?: remember { RaftDirectInteractionSource() }
     val pressed = raftIsPressed(source)
     val hovered = raftIsHovered(source)
     val focused = raftIsFocused(source)
@@ -227,7 +227,7 @@ fun RaftMessageSavedIndicator(
     interactionSource: MutableInteractionSource? = null,
 ) {
     val colors = RaftTheme.colors
-    val source = interactionSource ?: remember { MutableInteractionSource() }
+    val source = interactionSource ?: remember { RaftDirectInteractionSource() }
     val pressed = raftIsPressed(source)
     val hovered = raftIsHovered(source)
     val focused = raftIsFocused(source)

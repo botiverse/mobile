@@ -258,7 +258,7 @@ fun RaftMessageListJumpPillDismiss(
     modifier: Modifier = Modifier,
     interactionSource: MutableInteractionSource? = null,
 ) {
-    val source = interactionSource ?: remember { MutableInteractionSource() }
+    val source = interactionSource ?: remember { RaftDirectInteractionSource() }
     val base = raftButtonLook(RaftButtonVariant.Default, enabled = true, frameless = false, colors = RaftTheme.colors)
     val isPressed = raftIsPressed(source)
     val isHovered = raftIsHovered(source)

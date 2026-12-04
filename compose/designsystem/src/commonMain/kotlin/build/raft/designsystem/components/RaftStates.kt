@@ -3,6 +3,8 @@ package build.raft.designsystem.components
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.FocusInteraction
+import androidx.compose.foundation.interaction.Interaction
 import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
@@ -10,11 +12,14 @@ import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.CacheDrawScope
@@ -61,6 +66,7 @@ import kotlin.time.TimeSource
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -113,42 +119,150 @@ internal val LocalRaftHoveredPreview = staticCompositionLocalOf { false }
 internal const val RaftPressMinimumMillis = 120L
 
 /**
+ * A [MutableInteractionSource] that delivers interactions synchronously to registered listeners
+ * without spawning per-widget `SharedFlow.collect` coroutines (#proj-mobile:#553).
+ *
+ * The standard `MutableInteractionSource` backing `Flow` is allocated lazily only when an external
+ * caller actually accesses [interactions], keeping idle widgets at zero coroutines and zero
+ * `MutableSharedFlow` allocations.
+ */
+@Stable
+internal class RaftDirectInteractionSource : MutableInteractionSource {
+    private val listeners = ArrayList<(Interaction) -> Unit>(2)
+    private var backing: MutableInteractionSource? = null
+
+    internal val hasBackingFlow: Boolean
+        get() = backing != null
+
+    override val interactions: Flow<Interaction>
+        get() = (backing ?: MutableInteractionSource().also { backing = it }).interactions
+
+    fun addListener(listener: (Interaction) -> Unit): () -> Unit {
+        listeners.add(listener)
+        var removed = false
+        return {
+            if (!removed) {
+                removed = true
+                listeners.remove(listener)
+            }
+        }
+    }
+
+    private fun dispatch(interaction: Interaction) {
+        when (listeners.size) {
+            0 -> return
+            1 -> listeners[0](interaction)
+            else -> {
+                val snapshot = listeners.toTypedArray()
+                for (i in snapshot.indices) {
+                    snapshot[i](interaction)
+                }
+            }
+        }
+    }
+
+    override suspend fun emit(interaction: Interaction) {
+        dispatch(interaction)
+        backing?.emit(interaction)
+    }
+
+    override fun tryEmit(interaction: Interaction): Boolean {
+        dispatch(interaction)
+        return backing?.tryEmit(interaction) ?: true
+    }
+}
+
+/**
  * Pressed from [interactionSource] (shown for at least [RaftPressMinimumMillis] once a press
  * starts; a press cancelled by a scroll ends at once), or forced by [LocalRaftPressedPreview].
  */
 @Composable
 internal fun raftIsPressed(interactionSource: InteractionSource): Boolean {
     val shown = remember(interactionSource) { mutableStateOf(false) }
-    LaunchedEffect(interactionSource) {
-        coroutineScope {
+    if (interactionSource is RaftDirectInteractionSource) {
+        val scope = rememberCoroutineScope()
+        DisposableEffect(interactionSource) {
             val presses = mutableListOf<PressInteraction.Press>()
             var since = TimeSource.Monotonic.markNow()
             var ending: Job? = null
-            interactionSource.interactions.collect { interaction ->
-                when (interaction) {
-                    is PressInteraction.Press -> {
-                        presses += interaction
-                        ending?.cancel()
-                        if (!shown.value) {
-                            shown.value = true
-                            since = TimeSource.Monotonic.markNow()
+            shown.value = false
+            val unsubscribe =
+                interactionSource.addListener { interaction ->
+                    when (interaction) {
+                        is PressInteraction.Press -> {
+                            presses += interaction
+                            ending?.cancel()
+                            ending = null
+                            if (!shown.value) {
+                                shown.value = true
+                                since = TimeSource.Monotonic.markNow()
+                            }
                         }
-                    }
-                    is PressInteraction.Release -> {
-                        presses -= interaction.press
-                        if (presses.isEmpty()) {
-                            val left = RaftPressMinimumMillis - since.elapsedNow().inWholeMilliseconds
-                            ending = launch {
-                                if (left > 0) delay(left)
+                        is PressInteraction.Release -> {
+                            presses -= interaction.press
+                            if (presses.isEmpty()) {
+                                val left = RaftPressMinimumMillis - since.elapsedNow().inWholeMilliseconds
+                                ending?.cancel()
+                                if (left > 0) {
+                                    ending =
+                                        scope.launch {
+                                            delay(left)
+                                            shown.value = false
+                                        }
+                                } else {
+                                    ending = null
+                                    shown.value = false
+                                }
+                            }
+                        }
+                        is PressInteraction.Cancel -> {
+                            presses -= interaction.press
+                            if (presses.isEmpty()) {
+                                ending?.cancel()
+                                ending = null
                                 shown.value = false
                             }
                         }
                     }
-                    is PressInteraction.Cancel -> {
-                        presses -= interaction.press
-                        if (presses.isEmpty()) {
+                }
+            onDispose {
+                unsubscribe()
+                ending?.cancel()
+                shown.value = false
+            }
+        }
+    } else {
+        LaunchedEffect(interactionSource) {
+            coroutineScope {
+                val presses = mutableListOf<PressInteraction.Press>()
+                var since = TimeSource.Monotonic.markNow()
+                var ending: Job? = null
+                interactionSource.interactions.collect { interaction ->
+                    when (interaction) {
+                        is PressInteraction.Press -> {
+                            presses += interaction
                             ending?.cancel()
-                            shown.value = false
+                            if (!shown.value) {
+                                shown.value = true
+                                since = TimeSource.Monotonic.markNow()
+                            }
+                        }
+                        is PressInteraction.Release -> {
+                            presses -= interaction.press
+                            if (presses.isEmpty()) {
+                                val left = RaftPressMinimumMillis - since.elapsedNow().inWholeMilliseconds
+                                ending = launch {
+                                    if (left > 0) delay(left)
+                                    shown.value = false
+                                }
+                            }
+                        }
+                        is PressInteraction.Cancel -> {
+                            presses -= interaction.press
+                            if (presses.isEmpty()) {
+                                ending?.cancel()
+                                shown.value = false
+                            }
                         }
                     }
                 }
@@ -170,18 +284,67 @@ internal fun raftIsPressed(interactionSource: InteractionSource): Boolean {
 @Composable
 internal fun raftIsHovered(interactionSource: InteractionSource): Boolean {
     val hovered = remember(interactionSource) { mutableStateOf(false) }
-    LaunchedEffect(interactionSource) {
-        val enters = mutableListOf<RaftPointerHoverInteraction.Enter>()
-        interactionSource.interactions.collect { interaction ->
-            when (interaction) {
-                is RaftPointerHoverInteraction.Enter -> enters += interaction
-                is RaftPointerHoverInteraction.Exit -> enters -= interaction.enter
+    if (interactionSource is RaftDirectInteractionSource) {
+        DisposableEffect(interactionSource) {
+            val enters = mutableListOf<RaftPointerHoverInteraction.Enter>()
+            hovered.value = false
+            val unsubscribe =
+                interactionSource.addListener { interaction ->
+                    when (interaction) {
+                        is RaftPointerHoverInteraction.Enter -> enters += interaction
+                        is RaftPointerHoverInteraction.Exit -> enters -= interaction.enter
+                    }
+                    hovered.value = enters.isNotEmpty()
+                }
+            onDispose {
+                unsubscribe()
+                hovered.value = false
             }
-            hovered.value = enters.isNotEmpty()
+        }
+    } else {
+        LaunchedEffect(interactionSource) {
+            val enters = mutableListOf<RaftPointerHoverInteraction.Enter>()
+            interactionSource.interactions.collect { interaction ->
+                when (interaction) {
+                    is RaftPointerHoverInteraction.Enter -> enters += interaction
+                    is RaftPointerHoverInteraction.Exit -> enters -= interaction.enter
+                }
+                hovered.value = enters.isNotEmpty()
+            }
         }
     }
     val preview = LocalRaftHoveredPreview.current
     return hovered.value || preview
+}
+
+/**
+ * Observes [FocusInteraction.Focus] / [FocusInteraction.Unfocus] on [interactionSource].
+ * Uses synchronous listener dispatch when [interactionSource] is a [RaftDirectInteractionSource]
+ * (zero coroutines) and falls back to [collectIsFocusedAsState] otherwise.
+ */
+@Composable
+internal fun raftObserveFocused(interactionSource: InteractionSource): Boolean {
+    if (interactionSource is RaftDirectInteractionSource) {
+        val focused = remember(interactionSource) { mutableStateOf(false) }
+        DisposableEffect(interactionSource) {
+            val focuses = mutableListOf<FocusInteraction.Focus>()
+            focused.value = false
+            val unsubscribe =
+                interactionSource.addListener { interaction ->
+                    when (interaction) {
+                        is FocusInteraction.Focus -> focuses += interaction
+                        is FocusInteraction.Unfocus -> focuses -= interaction.focus
+                    }
+                    focused.value = focuses.isNotEmpty()
+                }
+            onDispose {
+                unsubscribe()
+                focused.value = false
+            }
+        }
+        return focused.value
+    }
+    return interactionSource.collectIsFocusedAsState().value
 }
 
 /**
@@ -191,7 +354,7 @@ internal fun raftIsHovered(interactionSource: InteractionSource): Boolean {
  */
 @Composable
 internal fun raftIsFocused(interactionSource: InteractionSource): Boolean {
-    val focused = interactionSource.collectIsFocusedAsState().value
+    val focused = raftObserveFocused(interactionSource)
     val preview = LocalRaftFocusedPreview.current
     return focused || preview
 }
@@ -204,9 +367,10 @@ internal fun raftIsFocused(interactionSource: InteractionSource): Boolean {
  */
 @Composable
 internal fun raftIsFocusVisible(interactionSource: InteractionSource): Boolean {
-    val focused = interactionSource.collectIsFocusedAsState().value
+    val focused = raftObserveFocused(interactionSource)
     val keyboard = LocalInputModeManager.current.inputMode == InputMode.Keyboard
-    return (focused && keyboard) || LocalRaftFocusedPreview.current
+    val preview = LocalRaftFocusedPreview.current
+    return (focused && keyboard) || preview
 }
 
 /**

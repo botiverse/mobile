@@ -1944,7 +1944,11 @@ private object RaftMarkdownTextProvider : TextProvider {
         val bodySelection = LocalRaftMarkdownLinkDragSelection.current
         // ...and once the selection is gone, the tint it held drops (the pointer may have left).
         val holdsSelection = bodySelection?.holdsSelection == true
-        LaunchedEffect(holdsSelection) { if (!holdsSelection) hoveredLink = null }
+        if (holdsSelection) {
+            DisposableEffect(Unit) {
+                onDispose { if (hoveredLink != null) hoveredLink = null }
+            }
+        }
         val hoverModifier =
             if (inlineDecorations.underlines.isEmpty()) {
                 Modifier
@@ -3036,7 +3040,7 @@ fun RaftMarkdownBody(
     val mentionReadStates = if (hasMentionReadActions) LocalRaftMarkdownMentionReadStates.current else null
     val currentMentionReadStates by rememberUpdatedState(mentionReadStates)
     if (performanceKey != null) {
-        LaunchedEffect(performanceKey, parserContent, highlightedMentions, richTextDocument, inlineContentScope) {
+        DisposableEffect(performanceKey, parserContent, highlightedMentions, richTextDocument, inlineContentScope) {
             performanceLogger(
                 "thread_markdown_body key=$performanceKey contentLength=${content.length} " +
                     "parserHash=${parserContent.hashCode().toString(16)} highlighted=${highlightedMentions.size} " +
@@ -3044,6 +3048,7 @@ fun RaftMarkdownBody(
                     "inlineCode=${richTextDocument.inlineTokens.count { it.kind == RaftRichTextInlineKind.InlineCode }} " +
                     "scope=${inlineContentScope.orEmpty()}"
             )
+            onDispose {}
         }
     }
     if (performanceKey != null) {
@@ -3623,8 +3628,8 @@ private fun RaftMarkdownCodeBlockContent(
     val pager = LocalActivity.current.getPager() as Pager
     val bridge = remember { Utils.bridgeModule(pager.pagerId) }
     var copied by remember { mutableStateOf(false) }
-    LaunchedEffect(copied) {
-        if (copied) {
+    if (copied) {
+        LaunchedEffect(Unit) {
             delay(1500)
             copied = false
         }

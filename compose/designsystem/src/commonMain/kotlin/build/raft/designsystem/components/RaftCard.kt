@@ -156,7 +156,7 @@ fun RaftCard(
     val shape = RoundedCornerShape(look.radius)
     val clickable = onClick != null
     val link = variant != RaftCardVariant.Option
-    val source = interactionSource ?: remember { MutableInteractionSource() }
+    val source = interactionSource ?: remember { RaftDirectInteractionSource() }
     val isPressed = raftIsPressed(source)
     val pressed = clickable && enabled && isPressed
     val isFocused = raftIsFocused(source)

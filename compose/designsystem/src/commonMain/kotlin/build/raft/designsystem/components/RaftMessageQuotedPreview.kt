@@ -3,7 +3,6 @@ package build.raft.designsystem.components
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -86,7 +85,7 @@ private fun QuotedPreviewShell(
 ) {
     val colors = RaftTheme.colors
     val shape = RoundedCornerShape(RaftRadius.Container)
-    val source = remember { MutableInteractionSource() }
+    val source = remember { RaftDirectInteractionSource() }
     // web PreviewShell: `hover:overlay-subtle active:overlay-medium` (a card people read).
     val overlay = rememberRaftStateOverlay(source, RaftHoverTier.Subtle, enabled = onClick != null)
     val isFocused = raftIsFocused(source)

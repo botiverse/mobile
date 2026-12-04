@@ -3,7 +3,6 @@ package build.raft.designsystem.components
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ScrollState
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
@@ -232,9 +231,10 @@ private class RaftScrollbarNode(private var args: RaftScrollbarElement) :
     DrawModifierNode,
     CompositionLocalConsumerModifierNode,
     ObserverModifierNode {
-    private val hoverSource = MutableInteractionSource()
+    private val hoverSource = RaftDirectInteractionSource()
     private var hoverNode: RaftPointerHoverNode? =
         if (args.trigger == RaftScrollbarTrigger.Hover) delegate(RaftPointerHoverNode(hoverSource, enabled = true)) else null
+    private var hoverUnsubscribe: (() -> Unit)? = null
     private var hovered = false
     private var pointerFine = false
     private var visible: Boolean? = null
@@ -259,10 +259,11 @@ private class RaftScrollbarNode(private var args: RaftScrollbarElement) :
     }
 
     override fun onAttach() {
-        // raftIsHovered on the node's own source.
-        coroutineScope.launch {
-            val enters = mutableListOf<RaftPointerHoverInteraction.Enter>()
-            hoverSource.interactions.collect { interaction ->
+        // raftIsHovered on the node's own source without an idle SharedFlow.collect coroutine.
+        val enters = mutableListOf<RaftPointerHoverInteraction.Enter>()
+        hoverUnsubscribe?.invoke()
+        hoverUnsubscribe =
+            hoverSource.addListener { interaction ->
                 when (interaction) {
                     is RaftPointerHoverInteraction.Enter -> enters += interaction
                     is RaftPointerHoverInteraction.Exit -> enters -= interaction.enter
@@ -273,11 +274,12 @@ private class RaftScrollbarNode(private var args: RaftScrollbarElement) :
                     reevaluate()
                 }
             }
-        }
         reevaluate()
     }
 
     override fun onDetach() {
+        hoverUnsubscribe?.invoke()
+        hoverUnsubscribe = null
         hovered = false
         visible = null
         fade = null

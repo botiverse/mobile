@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.FlowRowScope
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -75,7 +74,7 @@ fun RaftMessageEmbed(
 ) {
     val colors = RaftTheme.colors
     val shape = RoundedCornerShape(RaftRadius.Container)
-    val source = remember { MutableInteractionSource() }
+    val source = remember { RaftDirectInteractionSource() }
     val overlay = rememberRaftStateOverlay(source, RaftHoverTier.Subtle, enabled = onClick != null)
     // Read unconditionally: remembered interaction state behind `&&` changes slots when onClick flips.
     val isFocused = raftIsFocused(source)

@@ -181,7 +181,7 @@ fun RaftTextLink(
     /** It takes someone to another site: it ends in the ↗ mark ([RaftTextLinkExternalMark]). */
     leavesRaft: Boolean = false,
 ) {
-    val source = interactionSource ?: remember { MutableInteractionSource() }
+    val source = interactionSource ?: remember { RaftDirectInteractionSource() }
     val colors = RaftTheme.colors
     val isPressed = raftIsPressed(source)
     val isHovered = raftIsHovered(source)
@@ -322,7 +322,7 @@ internal fun RaftLinkedText(
     onTextLayout: ((TextLayoutResult) -> Unit)?,
 ) {
     val colors = RaftTheme.colors
-    val sources = remember(links.size) { List(links.size) { MutableInteractionSource() } }
+    val sources = remember(links.size) { List(links.size) { RaftDirectInteractionSource() } }
     val looks = ArrayList<RaftTextLinkLook>(links.size)
     val focused = ArrayList<Boolean>(links.size)
     links.forEachIndexed { i, link ->

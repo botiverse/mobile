@@ -107,7 +107,7 @@ fun RaftTaskCompactRow(
 ) {
     val colors = RaftTheme.colors
     val typography = RaftTheme.typography
-    val source = interactionSource ?: remember { MutableInteractionSource() }
+    val source = interactionSource ?: remember { RaftDirectInteractionSource() }
     // A readable row (task-card.recipe.ts): `hover:overlay-subtle active:overlay-medium`.
     val overlay = rememberRaftStateOverlay(source, RaftHoverTier.Subtle)
     val focused = raftIsFocused(source)

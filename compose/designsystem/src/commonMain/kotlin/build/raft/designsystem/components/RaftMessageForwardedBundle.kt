@@ -3,7 +3,6 @@ package build.raft.designsystem.components
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -197,7 +196,7 @@ private fun ForwardedSource(source: String, onOpenSource: (() -> Unit)?, onClick
         RaftText(source, style = typography.caption, color = colors.foregroundHint, maxLines = 1, overflow = TextOverflow.Ellipsis)
         return
     }
-    val interaction = remember { MutableInteractionSource() }
+    val interaction = remember { RaftDirectInteractionSource() }
     val isPressed = raftIsPressed(interaction)
     val isHovered = raftIsHovered(interaction)
     // `hover:text-foreground hover:underline`; touch takes the look on press.
@@ -224,7 +223,7 @@ private fun ForwardedSource(source: String, onOpenSource: (() -> Unit)?, onClick
 @Composable
 private fun ForwardedFooterAction(label: String, onClick: (() -> Unit)?) {
     val colors = RaftTheme.colors
-    val interaction = remember { MutableInteractionSource() }
+    val interaction = remember { RaftDirectInteractionSource() }
     val isPressed = raftIsPressed(interaction)
     val isHovered = raftIsHovered(interaction)
     // `hover:underline`; touch takes the look on press.
@@ -423,7 +422,7 @@ fun RaftMessageForwardedBundleAttachment(
     val colors = RaftTheme.colors
     val typography = RaftTheme.typography
     val shape = RoundedCornerShape(RaftRadius.Chip)
-    val interaction = remember { MutableInteractionSource() }
+    val interaction = remember { RaftDirectInteractionSource() }
     // `interactive`: `hover:overlay-medium active:overlay-medium`.
     val overlay = rememberRaftStateOverlay(interaction, RaftHoverTier.Medium, enabled = onClick != null)
     Row(

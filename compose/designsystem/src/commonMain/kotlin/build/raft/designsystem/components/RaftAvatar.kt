@@ -289,7 +289,7 @@ fun RaftAvatarEmpty(
     interactionSource: MutableInteractionSource? = null,
 ) {
     val colors = RaftTheme.colors
-    val source = interactionSource ?: remember { MutableInteractionSource() }
+    val source = interactionSource ?: remember { RaftDirectInteractionSource() }
     // `enabled:hover:bg-fill-medium enabled:active:bg-fill-medium`.
     val overlay = rememberRaftStateOverlay(source, RaftHoverTier.Medium, enabled = onClick != null && enabled)
     val edge = if (enabled) colors.foregroundHint else colors.lineHairline

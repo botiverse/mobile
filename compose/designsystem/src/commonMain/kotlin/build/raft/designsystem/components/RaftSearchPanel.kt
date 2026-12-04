@@ -377,7 +377,7 @@ fun RaftSearchResultRow(
     trailing: (@Composable () -> Unit)? = null,
     title: @Composable () -> Unit,
 ) {
-    val source = remember { MutableInteractionSource() }
+    val source = remember { RaftDirectInteractionSource() }
     val pressed = raftIsPressed(source)
     val pressFill = RaftTheme.colors.fillCellPress
     val pointer = RaftTheme.pointerInput

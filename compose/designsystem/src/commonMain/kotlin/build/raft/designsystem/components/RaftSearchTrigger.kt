@@ -74,7 +74,7 @@ fun RaftSearchTrigger(
     interactionSource: MutableInteractionSource? = null,
 ) {
     val colors = RaftTheme.colors
-    val source = interactionSource ?: remember { MutableInteractionSource() }
+    val source = interactionSource ?: remember { RaftDirectInteractionSource() }
     val pressed = raftIsPressed(source)
     val focused = raftIsFocused(source)
     val shape = RoundedCornerShape(RaftRadius.Control)

@@ -2,7 +2,6 @@ package build.raft.designsystem.components
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -122,7 +121,7 @@ fun RaftModeBar(
 internal fun RaftHudTextAction(label: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val colors = RaftTheme.colors
     val ink = colors.foregroundOnHud
-    val source = remember { MutableInteractionSource() }
+    val source = remember { RaftDirectInteractionSource() }
     val pressed = raftIsPressed(source)
     val hovered = raftIsHovered(source)
     val focused = raftIsFocused(source)
