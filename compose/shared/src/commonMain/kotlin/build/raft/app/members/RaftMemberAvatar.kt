@@ -74,17 +74,34 @@ internal fun raftMemberAvatarWireValue(
 internal val LocalRaftJointActorSurface = staticCompositionLocalOf { false }
 
 /**
- * The member directory for [serverId]: the app's shared members store unless [serverMembersStore]
- * is given. Empty (nothing resolves; carried value and kind default still apply) without a store or
- * a server.
+ * The member directory for [serverId], reading the app's shared members store from
+ * [RaftSharedStoreRegistry]. Empty (nothing resolves; carried value and kind default still apply)
+ * without a store or a server.
  */
 @Composable
 internal fun rememberRaftMemberAvatarResolver(
     serverId: String?,
-    serverMembersStore: SharedServerMembersStore? = null,
+): RaftMemberAvatarResolver {
+    val store = remember { RaftSharedStoreRegistry.currentOrNull()?.serverMembersStore }
+    return rememberRaftMemberAvatarResolver(
+        serverId = serverId,
+        serverMembersStore = store,
+    )
+}
+
+/**
+ * The member directory for [serverId] backed explicitly by [serverMembersStore]. When the caller
+ * explicitly passes `null`, this returns [EmptyRaftMemberAvatarResolver] instead of falling back
+ * to [RaftSharedStoreRegistry], keeping isolated surfaces/fixtures without a live members roster
+ * from showing permanent pending placeholders.
+ */
+@Composable
+internal fun rememberRaftMemberAvatarResolver(
+    serverId: String?,
+    serverMembersStore: SharedServerMembersStore?,
     diagnosticsLogger: (String) -> Unit = {},
 ): RaftMemberAvatarResolver {
-    val store = serverMembersStore ?: remember { RaftSharedStoreRegistry.currentOrNull()?.serverMembersStore }
+    val store = serverMembersStore
     val cleanServerId = remember(serverId) { serverId?.trim()?.takeIf { it.isNotBlank() }?.let(::ServerId) }
     if (store == null || cleanServerId == null) return EmptyRaftMemberAvatarResolver
     // Hoist store StateFlow collection once per screen/resolver owner (#proj-mobile:#553) so every

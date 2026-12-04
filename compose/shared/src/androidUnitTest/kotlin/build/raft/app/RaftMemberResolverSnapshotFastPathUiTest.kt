@@ -495,6 +495,35 @@ class RaftMemberResolverSnapshotFastPathUiTest {
             assertEquals(0, statusFlowCalls)
         }
 
+    @Test
+    fun explicitNullMembersStoreDoesNotFallBackToProcessRegistryOrMarkAgentPending() =
+        runComposeUiTest {
+            var resolved: RaftMemberAvatarResolver? = null
+            var agentPending: Boolean? = null
+
+            setContent {
+                val resolver =
+                    rememberRaftMemberAvatarResolver(
+                        serverId = SERVER_ID,
+                        serverMembersStore = null,
+                    )
+                val pending =
+                    rememberRaftMemberAvatarPending(
+                        memberAvatarResolver = resolver,
+                        kind = MemberKind.Agent,
+                        memberId = LOCAL_AGENT_ID,
+                    )
+                SideEffect {
+                    resolved = resolver
+                    agentPending = pending
+                }
+            }
+
+            waitForIdle()
+            assertEquals(EmptyRaftMemberAvatarResolver, resolved)
+            assertEquals(false, agentPending)
+        }
+
     private companion object {
         const val SERVER_ID = "server-553"
         const val LOCAL_AGENT_ID = "agent-553"
