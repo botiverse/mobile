@@ -76,6 +76,7 @@ import build.raft.designsystem.components.RaftMessageImageGallery
 import build.raft.designsystem.components.raftClickable
 import build.raft.designsystem.theme.LocalRaftColors
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.text.font.FontWeight
@@ -261,11 +262,17 @@ internal fun ThreadImageAttachmentContent(
 ) {
     val fallbackHost = LocalThreadInlineImageFallbackHost.current
     val fallbackFailed = fallbackHost != null && attachment.id in fallbackHost.state.failedAttachmentIds
+    val fallbackRefreshing = fallbackHost != null && attachment.id in fallbackHost.state.refreshingAttachmentIds
+    val fallbackAttempt = fallbackHost?.state?.resolutionAttempts?.get(attachment.id) ?: 0
     val fallbackUrl =
-        fallbackHost?.state?.resolvedUrls?.get(attachment.id)
-            ?: remember(attachment.id, fallbackHost?.peekCachedUrl, fallbackFailed) {
-                if (fallbackFailed) null else fallbackHost?.peekCachedUrl?.invoke(attachment.id)?.trim()?.takeIf { it.isNotEmpty() }
-            }
+        when {
+            fallbackFailed || fallbackRefreshing -> null
+            else ->
+                fallbackHost?.state?.resolvedUrls?.get(attachment.id)
+                    ?: remember(attachment.id, fallbackHost?.peekCachedUrl, fallbackFailed, fallbackRefreshing) {
+                        fallbackHost?.peekCachedUrl?.invoke(attachment.id)?.trim()?.takeIf { it.isNotEmpty() }
+                    }
+        }
     // An image this device just uploaded renders from its local copy (by attachment id), so the
     // canonical message neither re-downloads it nor asks for the signed inline URL. A GIF / WebP
     // moves to its server thumbnail once the message has one, to play it (see below).
@@ -281,7 +288,7 @@ internal fun ThreadImageAttachmentContent(
             mayAnimate = mayAnimate
         )
     val fallbackHostAvailable = fallbackHost != null
-    val shouldRequestRemoteFallback = sourcePlan.requestRemoteFallback && !fallbackFailed
+    val shouldRequestRemoteFallback = sourcePlan.requestRemoteFallback && !fallbackFailed && !fallbackRefreshing
     LaunchedEffect(attachment.id, shouldRequestRemoteFallback, fallbackHostAvailable) {
         if (fallbackHostAvailable && shouldRequestRemoteFallback) {
             fallbackHost?.requestFallback?.invoke(attachment.id)
@@ -290,12 +297,18 @@ internal fun ThreadImageAttachmentContent(
     // Every source the surface will try (it moves to the fallback after the first fails); the
     // image has failed once each has errored.
     val sourceCount = listOfNotNull(sourcePlan.source, sourcePlan.fallbackSource).distinct().size
-    var failedSources by remember(sourcePlan.source, sourcePlan.fallbackSource) { mutableIntStateOf(0) }
+    val reloadKey =
+        if (sourcePlan.fallbackSource != null && sourcePlan.fallbackSource == fallbackUrl) {
+            fallbackAttempt
+        } else {
+            0
+        }
+    var failedSources by remember(sourcePlan.source, sourcePlan.fallbackSource, reloadKey) { mutableIntStateOf(0) }
     val failed =
         threadInlineImageShowsFailure(
             sourceCount = sourceCount,
             failedSources = failedSources,
-            awaitingRemoteFallback = shouldRequestRemoteFallback && fallbackHostAvailable
+            awaitingRemoteFallback = (shouldRequestRemoteFallback || fallbackRefreshing) && fallbackHostAvailable
         )
     // A GIF's thumbnail is an animated WebP (slock #16159): it plays as the web's <img> does, but
     // only while the tile is on screen and its page is the one shown (not a kept-alive tab or a
@@ -338,27 +351,39 @@ internal fun ThreadImageAttachmentContent(
         animateSource = animates,
         animationActive = onScreen && pageActive && !shareCaptureActive,
         fallbackCacheKey = fallbackCacheKey,
+        reloadKey = reloadKey,
         onImageStateChange = { state ->
             if (state is AsyncImagePainter.State.Error) {
-                failedSources += 1
-                if (fallbackUrl == null) {
-                    fallbackHost?.requestFallback?.invoke(attachment.id)
-                } else {
-                    val failedData = state.result.request.data.toString().trim()
-                    if (failedData == fallbackUrl.trim() || sourcePlan.source == null) {
-                        fallbackHost?.onFallbackError?.invoke(attachment.id, fallbackUrl)
+                val failedData = state.result.request.data.toString().trim()
+                val shouldRefetchSignedFallback =
+                    shouldRefetchInlineSignedImageUrlOnError(
+                        sourcePlan = sourcePlan,
+                        fallbackUrl = fallbackUrl,
+                        failedData = failedData,
+                    )
+                val startedRefetch =
+                    if (shouldRefetchSignedFallback && fallbackUrl != null) {
+                        fallbackHost?.onFallbackError?.invoke(attachment.id, fallbackUrl) == true
+                    } else {
+                        false
                     }
+                if (!startedRefetch) {
+                    failedSources += 1
                 }
             }
         }
     )
     if (failed) {
         val retryAction =
-            fallbackHost?.retryFallback?.let { retry ->
-                {
-                    failedSources = 0
-                    retry(attachment.id)
+            if (!sourcePlan.sourceIsThumbnail) {
+                fallbackHost?.retryFallback?.let { retry ->
+                    {
+                        failedSources = 0
+                        retry(attachment.id)
+                    }
                 }
+            } else {
+                null
             }
         ThreadImageAttachmentFailedPlaceholder(onRetry = retryAction)
     }
@@ -374,6 +399,8 @@ internal fun threadInlineImageShowsFailure(sourceCount: Int, failedSources: Int,
         else -> failedSources >= sourceCount
     }
 
+internal const val ThreadInlineImageFailedPlaceholderTestTag = "thread-inline-image-failed-placeholder"
+
 /**
  * Web GalleryImageItem `gallery-image-placeholder`: an image that fails to load keeps its tile,
  * `bg-fill-muted` with a 20dp ImageOff in `foreground-hint`, never a broken-image glyph.
@@ -386,6 +413,7 @@ private fun ThreadImageAttachmentFailedPlaceholder(
         modifier =
             Modifier
                 .fillMaxSize()
+                .testTag(ThreadInlineImageFailedPlaceholderTestTag)
                 .background(RaftColor.FillMuted)
                 .then(
                     if (onRetry != null) {
