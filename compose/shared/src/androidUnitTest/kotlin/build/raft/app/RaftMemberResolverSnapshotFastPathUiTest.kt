@@ -15,6 +15,7 @@ import build.raft.app.data.RaftModelLabelCatalogs
 import build.raft.app.data.ResolvedActor
 import build.raft.app.data.ServerModelLabelCatalog
 import build.raft.app.data.SharedServerMembersStore
+import build.raft.app.members.EmptyRaftMemberAvatarResolver
 import build.raft.app.members.LocalRaftMemberAppBotResolver
 import build.raft.app.members.RaftAppBotIdentity
 import build.raft.app.members.RaftMemberAppBotResolver
@@ -493,6 +494,35 @@ class RaftMemberResolverSnapshotFastPathUiTest {
             assertNotNull(observedModelLabel)
             assertEquals(0, appBotFlowCalls)
             assertEquals(0, statusFlowCalls)
+        }
+
+    @Test
+    fun explicitNullMembersStoreDoesNotFallBackToProcessRegistryOrMarkAgentPending() =
+        runRobolectricComposeUiTest {
+            var resolved: RaftMemberAvatarResolver? = null
+            var agentPending: Boolean? = null
+
+            setContent {
+                val resolver =
+                    rememberRaftMemberAvatarResolver(
+                        serverId = SERVER_ID,
+                        serverMembersStore = null,
+                    )
+                val pending =
+                    rememberRaftMemberAvatarPending(
+                        memberAvatarResolver = resolver,
+                        kind = MemberKind.Agent,
+                        memberId = LOCAL_AGENT_ID,
+                    )
+                SideEffect {
+                    resolved = resolver
+                    agentPending = pending
+                }
+            }
+
+            waitForIdle()
+            assertEquals(EmptyRaftMemberAvatarResolver, resolved)
+            assertEquals(false, agentPending)
         }
 
     private companion object {
