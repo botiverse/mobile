@@ -15,13 +15,17 @@ import io
 import json
 import math
 import re
-from collections import Counter
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
 
 from .ab_verdict import is_thermal_throttled
+from .log_markers import (
+    HTTP_START_EVENT_RE,
+    DsRecompAccumulator,
+    HttpFanoutAccumulator,
+    StoreThreadingAccumulator,
+)
 from .scenarios import ANDROID_PACKAGE, DEFAULT_FIXTURE_TAG
 from .schema import (
     FIXED_BUDGET_60HZ_MS,
@@ -1076,23 +1080,6 @@ def _parse_kv_pairs(line: str) -> dict[str, Any]:
     return out
 
 
-def _normalize_http_endpoint(raw_path: Any, raw_method: Any = None) -> tuple[str, str]:
-    method = str(raw_method).strip().upper() if raw_method is not None and str(raw_method).strip() else "GET"
-    if raw_path is None:
-        return method, "<unknown>"
-    text = str(raw_path).strip()
-    if not text:
-        return method, "<unknown>"
-    parsed = urlsplit(text)
-    if parsed.scheme and parsed.netloc:
-        path = parsed.path or "/"
-    else:
-        path = parsed.path or text.split("#", 1)[0].split("?", 1)[0]
-    if len(path) > 1:
-        path = path.rstrip("/")
-    return method, path or "/"
-
-
 def parse_android_logcat(text: str, *, package: str = ANDROID_PACKAGE) -> dict[str, Any]:
     """Parse Raft Android perf logcat markers into top-level metrics and unit-suffixed segments.
 
@@ -1141,10 +1128,12 @@ def parse_android_logcat(text: str, *, package: str = ANDROID_PACKAGE) -> dict[s
     nav_push_p95_frame_ms_list: list[float] = []
     nav_push_ratio_frames = 0
     nav_push_ratio_jank = 0
-    http_request_counts: Counter[tuple[str, str]] = Counter()
+    http_acc = HttpFanoutAccumulator()
+    store_acc = StoreThreadingAccumulator()
+    ds_recomp_acc = DsRecompAccumulator()
 
     if not text:
-        return {"duration_ms": None, "ttfd_ms": None, "segments": {}}
+        return {"duration_ms": None, "ttfd_ms": None, "segments": {}, "extra": {}}
 
     pkg_escaped = re.escape(package)
     displayed_re = re.compile(
@@ -1154,7 +1143,6 @@ def parse_android_logcat(text: str, *, package: str = ANDROID_PACKAGE) -> dict[s
         rf"\bFully\s+drawn\s+{pkg_escaped}/\S+(?:\s+for\s+user\s+\d+)?:\s*\+(?:(\d+)s)?(\d+)ms"
     )
     nav_transition_event_re = re.compile(r"(?:^|[\s:])nav_transition_frames(?:\s|$)")
-    http_start_event_re = re.compile(r"(?:^|[\s:])slock_http_execute_start(?:\s|$)")
 
     for raw_line in text.splitlines():
         line = raw_line
@@ -1340,64 +1328,70 @@ def parse_android_logcat(text: str, *, package: str = ANDROID_PACKAGE) -> dict[s
                         nav_push_ratio_frames += raw_frames
                         nav_push_ratio_jank += bounded_jank
 
-        elif http_start_event_re.search(line):
-            http_request_counts[_normalize_http_endpoint(kv.get("path"), kv.get("method"))] += 1
+        elif HTTP_START_EVENT_RE.search(line):
+            http_acc.observe(kv.get("path"), kv.get("method"))
 
-        elif any(tag in line for tag in ("SlockPerf", "SLOCK_PERF_MARKER", "mobile_perf", "reading_anchor")):
-            if "jank_frame" in line:
-                jank_log_count += 1
-            if "reading_anchor" in line and "reading_anchor_attempt_count" not in kv:
-                attempt = kv.get("attempt") or kv.get("owner_attempt")
-                if isinstance(attempt, int) and not isinstance(attempt, bool) and attempt > 0:
-                    reading_anchor_attempts = max(reading_anchor_attempts, attempt)
-                elif kv.get("cause") == "reading_anchor" or "reading_anchor_attempt" in line:
-                    reading_anchor_attempts += 1
+        elif store_acc.observe_line(line, kv):
+            pass
 
-            # Extract top-level latency hints and valid unit-suffixed segments.
-            if "duration_ms" in kv and isinstance(kv["duration_ms"], (int, float)) and not isinstance(kv["duration_ms"], bool) and float(kv["duration_ms"]) > 0:
-                if duration_ms is None:
-                    duration_ms = float(kv["duration_ms"])
-            elif "durationMs" in kv and isinstance(kv["durationMs"], (int, float)) and not isinstance(kv["durationMs"], bool) and float(kv["durationMs"]) > 0:
-                phase = str(kv.get("phase") or kv.get("operation") or "")
-                if (
-                    phase
-                    in (
-                        "thread_open",
-                        "channel_switch",
-                        "composer_first_char",
-                        "webview_open",
-                        "foreground_resume",
-                        "thread_reply_ime_toggle",
-                        "tasks_tab_open_and_filter",
-                        "server_drawer_swipe",
-                        "activity_scroll_and_swipe",
-                        "global_search_typeahead",
-                        "members_directory_and_detail_push",
-                    )
-                    or "operation_finish" in line
-                    or "operation_slow" in line
-                ):
+        else:
+            ds_recomp_acc.observe_line(line, kv)
+            if any(tag in line for tag in ("SlockPerf", "SLOCK_PERF_MARKER", "mobile_perf", "reading_anchor")):
+                if "jank_frame" in line:
+                    jank_log_count += 1
+                if "reading_anchor" in line and "reading_anchor_attempt_count" not in kv:
+                    attempt = kv.get("attempt") or kv.get("owner_attempt")
+                    if isinstance(attempt, int) and not isinstance(attempt, bool) and attempt > 0:
+                        reading_anchor_attempts = max(reading_anchor_attempts, attempt)
+                    elif kv.get("cause") == "reading_anchor" or "reading_anchor_attempt" in line:
+                        reading_anchor_attempts += 1
+
+                # Extract top-level latency hints and valid unit-suffixed segments.
+                if "duration_ms" in kv and isinstance(kv["duration_ms"], (int, float)) and not isinstance(kv["duration_ms"], bool) and float(kv["duration_ms"]) > 0:
                     if duration_ms is None:
-                        duration_ms = float(kv["durationMs"])
-                if phase.startswith("bottom_tab_"):
-                    segments["recompose_layout_ms"] = float(kv["durationMs"])
+                        duration_ms = float(kv["duration_ms"])
+                elif "durationMs" in kv and isinstance(kv["durationMs"], (int, float)) and not isinstance(kv["durationMs"], bool) and float(kv["durationMs"]) > 0:
+                    phase = str(kv.get("phase") or kv.get("operation") or "")
+                    if (
+                        phase
+                        in (
+                            "thread_open",
+                            "channel_switch",
+                            "composer_first_char",
+                            "webview_open",
+                            "foreground_resume",
+                            "thread_reply_ime_toggle",
+                            "tasks_tab_open_and_filter",
+                            "server_drawer_swipe",
+                            "activity_scroll_and_swipe",
+                            "global_search_typeahead",
+                            "members_directory_and_detail_push",
+                            "ds_list_scroll",
+                        )
+                        or "operation_finish" in line
+                        or "operation_slow" in line
+                    ):
+                        if duration_ms is None:
+                            duration_ms = float(kv["durationMs"])
+                    if phase.startswith("bottom_tab_"):
+                        segments["recompose_layout_ms"] = float(kv["durationMs"])
 
-            if "ttfd_ms" in kv and isinstance(kv["ttfd_ms"], (int, float)) and not isinstance(kv["ttfd_ms"], bool) and float(kv["ttfd_ms"]) > 0:
-                explicit_ttfd_ms = float(kv["ttfd_ms"])
+                if "ttfd_ms" in kv and isinstance(kv["ttfd_ms"], (int, float)) and not isinstance(kv["ttfd_ms"], bool) and float(kv["ttfd_ms"]) > 0:
+                    explicit_ttfd_ms = float(kv["ttfd_ms"])
 
-            if (
-                "first_feed_render_ms" in kv
-                and isinstance(kv["first_feed_render_ms"], (int, float))
-                and not isinstance(kv["first_feed_render_ms"], bool)
-                and float(kv["first_feed_render_ms"]) > 0
-            ):
-                first_feed_render_ttfd_ms = float(kv["first_feed_render_ms"])
+                if (
+                    "first_feed_render_ms" in kv
+                    and isinstance(kv["first_feed_render_ms"], (int, float))
+                    and not isinstance(kv["first_feed_render_ms"], bool)
+                    and float(kv["first_feed_render_ms"]) > 0
+                ):
+                    first_feed_render_ttfd_ms = float(kv["first_feed_render_ms"])
 
-            for key, val in kv.items():
-                if key in ("duration_ms", "ttfd_ms"):
-                    continue
-                if isinstance(val, (int, float)) and not isinstance(val, bool) and key.endswith(SEGMENT_UNIT_SUFFIXES):
-                    segments[key] = val
+                for key, val in kv.items():
+                    if key in ("duration_ms", "ttfd_ms"):
+                        continue
+                    if isinstance(val, (int, float)) and not isinstance(val, bool) and key.endswith(SEGMENT_UNIT_SUFFIXES):
+                        segments[key] = val
 
     if reading_anchor_attempts > 0 and "reading_anchor_attempt_count" not in segments:
         segments["reading_anchor_attempt_count"] = reading_anchor_attempts
@@ -1455,11 +1449,18 @@ def parse_android_logcat(text: str, *, package: str = ANDROID_PACKAGE) -> dict[s
         segments["nav_transition_push_frame_p95_max_ms"] = round(max(nav_push_p95_frame_ms_list), 3)
     if nav_push_ratio_frames > 0:
         segments["nav_transition_push_jank_ratio"] = round(nav_push_ratio_jank / nav_push_ratio_frames, 6)
-    if http_request_counts:
-        total_http = sum(http_request_counts.values())
-        dup_http = sum(cnt - 1 for cnt in http_request_counts.values() if cnt > 1)
-        segments["http_request_count"] = total_http
-        segments["http_duplicate_request_count"] = dup_http
+    segments.update(http_acc.to_segments())
+    segments.update(store_acc.to_segments())
+    segments.update(ds_recomp_acc.to_segments())
+
+    log_extra: dict[str, Any] = {}
+    log_extra.update(http_acc.to_extra())
+    store_violations = store_acc.to_extra()
+    if store_violations:
+        log_extra["store_threading_violations"] = store_violations
+    ds_recomp_components = ds_recomp_acc.to_extra()
+    if ds_recomp_components:
+        log_extra["ds_recomp_by_component"] = ds_recomp_components
 
     ttfd_ms = (
         fully_drawn_ms
@@ -1473,6 +1474,7 @@ def parse_android_logcat(text: str, *, package: str = ANDROID_PACKAGE) -> dict[s
         "duration_ms": duration_ms,
         "ttfd_ms": ttfd_ms,
         "segments": segments,
+        "extra": log_extra,
     }
 
 
@@ -1720,6 +1722,11 @@ def parse_android_capture(
         **common,
     )
 
+    diagnose_extra = dict(extra_dict)
+    for k, v in (logcat_parsed.get("extra") or {}).items():
+        diagnose_extra.setdefault(k, v)
+    diagnose_common = {**common, "extra": diagnose_extra}
+
     diagnose_row = make_diagnose_row(
         run_id=diagnose_run_id or f"{run_id}-diag",
         window_ms=resolved_window_ms if (resolved_window_ms is not None and resolved_window_ms > 0) else None,
@@ -1732,7 +1739,7 @@ def parse_android_capture(
         top_hotspots=perfetto_metrics["top_hotspots"],
         trace_sha256=trace_sha256,
         trace_link=trace_link,
-        **common,
+        **diagnose_common,
     )
 
     run_errors = validate_run_row(run_row)
