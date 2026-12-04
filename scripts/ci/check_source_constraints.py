@@ -2046,6 +2046,190 @@ def run(root: Path) -> None:
         {name: text for name, text in prod_kotlin.items() if name.startswith(PULL_REFRESH_SCAN_PREFIX)}
     )
     check_client_default_on_feature_flags_guard(read(SHARED_SERVER_FEATURE_FLAGS_FILE))
+    check_compose_perf_guardrails(
+        {
+            name: text
+            for name, text in prod_kotlin.items()
+            if name.startswith(COMPOSE_PERF_SHARED_PREFIX)
+        }
+    )
+
+
+COMPOSE_PERF_SHARED_PREFIX = "compose/shared/src/commonMain/kotlin/"
+
+# Ceiling ratchet (#proj-mobile:#548): legacy Modifier.composed sites in compose/shared/src/commonMain.
+# Counts may decrease to 0 as sites migrate to Modifier.Node; adding any new site fails CI unless
+# explicitly marked `// composed-ok: <reason>`.
+COMPOSE_PERF_LEGACY_COMPOSED_CEILINGS: dict[str, int] = {
+    "compose/shared/src/commonMain/kotlin/build/raft/app/RaftViewCapture.kt": 1,
+    "compose/shared/src/commonMain/kotlin/build/raft/app/compat/ui/RaftUiCompat.kt": 1,
+    "compose/shared/src/commonMain/kotlin/build/raft/app/tasks/TaskConversationHead.kt": 1,
+    "compose/shared/src/commonMain/kotlin/build/raft/app/thread/ThreadMessageInlineControls.kt": 1,
+    "compose/shared/src/commonMain/kotlin/build/raft/app/thread/ThreadOriginalPullDown.kt": 1,
+}
+
+# Ceiling ratchet (#proj-mobile:#548): legacy unkeyed LazyColumn/LazyRow items(...) sites in
+# compose/shared/src/commonMain. Counts may decrease to 0; adding any new unkeyed items(...)
+# call fails CI unless explicitly marked `// unkeyed-items: <reason>`.
+COMPOSE_PERF_LEGACY_UNKEYED_ITEMS_CEILINGS: dict[str, int] = {
+    "compose/shared/src/commonMain/kotlin/build/raft/app/tasks/SharedTasksPage.kt": 2,
+}
+
+_MODIFIER_COMPOSED_CALL_RE = re.compile(r"(?<![A-Za-z0-9_])composed\s*(?:\(|\{)")
+_LAZY_ITEMS_CALL_RE = re.compile(r"(?<![A-Za-z0-9_.])(items|itemsIndexed)\s*\(")
+_LAZY_KEY_ARG_RE = re.compile(r"(?<![A-Za-z0-9_])key\s*=")
+_COMPOSED_OK_RE = re.compile(r"//\s*composed-ok:\s*\S")
+_UNKEYED_ITEMS_OK_RE = re.compile(r"//\s*unkeyed-items:\s*\S")
+
+
+def _strip_kotlin_comments_and_strings(text: str) -> str:
+    """Strip Kotlin comments (including nested /* */) and string literals while keeping newlines."""
+    out = list(text)
+    n = len(text)
+    i = 0
+    while i < n:
+        if text.startswith("//", i):
+            stop = text.find("\n", i)
+            stop = n if stop < 0 else stop
+            for k in range(i, stop):
+                out[k] = " "
+            i = stop
+        elif text.startswith("/*", i):
+            depth = 1
+            out[i] = " "
+            out[i + 1] = " "
+            i += 2
+            while i < n and depth > 0:
+                if text.startswith("/*", i):
+                    depth += 1
+                    out[i] = " "
+                    out[i + 1] = " "
+                    i += 2
+                elif text.startswith("*/", i):
+                    depth -= 1
+                    out[i] = " "
+                    out[i + 1] = " "
+                    i += 2
+                else:
+                    if out[i] != "\n":
+                        out[i] = " "
+                    i += 1
+        elif text.startswith('"""', i):
+            for k in range(i, min(i + 3, n)):
+                out[k] = " "
+            i += 3
+            while i < n and not text.startswith('"""', i):
+                if out[i] != "\n":
+                    out[i] = " "
+                i += 1
+            for k in range(i, min(i + 3, n)):
+                out[k] = " "
+            i = min(i + 3, n)
+        elif text[i] == '"':
+            out[i] = " "
+            i += 1
+            while i < n and text[i] != '"':
+                if text[i] == "\\" and i + 1 < n:
+                    if out[i] != "\n":
+                        out[i] = " "
+                    if out[i + 1] != "\n":
+                        out[i + 1] = " "
+                    i += 2
+                else:
+                    if out[i] != "\n":
+                        out[i] = " "
+                    i += 1
+            if i < n:
+                out[i] = " "
+                i += 1
+        else:
+            i += 1
+    return "".join(out)
+
+
+def _has_line_escape_comment(raw_lines: list[str], line_no: int, pattern: re.Pattern[str]) -> bool:
+    idx = line_no - 1
+    if 0 <= idx < len(raw_lines) and pattern.search(raw_lines[idx]):
+        return True
+    if 0 <= idx - 1 < len(raw_lines) and pattern.search(raw_lines[idx - 1]):
+        return True
+    return False
+
+
+def check_compose_perf_guardrails(
+    shared_common_main_sources: dict[str, str],
+    composed_ceilings: dict[str, int] = COMPOSE_PERF_LEGACY_COMPOSED_CEILINGS,
+    unkeyed_items_ceilings: dict[str, int] = COMPOSE_PERF_LEGACY_UNKEYED_ITEMS_CEILINGS,
+) -> None:
+    """Enforce Compose performance guardrails on compose/shared/src/commonMain (#proj-mobile:#548).
+
+    1. No new `Modifier.composed { ... }` calls (use `Modifier.Node` / `ModifierNodeElement`,
+       or mark genuinely unavoidable sites `// composed-ok: <reason>`).
+    2. No new unkeyed `LazyColumn`/`LazyRow` `items(...)` / `itemsIndexed(...)` calls (always
+       supply a stable `key = { ... }`, or mark fixed static lists `// unkeyed-items: <reason>`).
+    """
+    if not shared_common_main_sources:
+        raise Violation(
+            "check_compose_perf_guardrails: scanned zero compose/shared/src/commonMain files (fail-closed)"
+        )
+
+    violations: list[str] = []
+    for path, raw in sorted(shared_common_main_sources.items()):
+        cleaned = _strip_kotlin_comments_and_strings(raw)
+        raw_lines = raw.splitlines()
+
+        composed_lines: list[int] = []
+        for match in _MODIFIER_COMPOSED_CALL_RE.finditer(cleaned):
+            prefix = cleaned[max(0, match.start() - 12) : match.start()]
+            if re.search(r"\bfun\s+$", prefix):
+                continue
+            ln = cleaned.count("\n", 0, match.start()) + 1
+            if _has_line_escape_comment(raw_lines, ln, _COMPOSED_OK_RE):
+                continue
+            composed_lines.append(ln)
+        allowed_composed = composed_ceilings.get(path, 0)
+        if len(composed_lines) > allowed_composed:
+            violations.append(
+                f"{path}:{composed_lines}: found {len(composed_lines)} Modifier.composed site(s) "
+                f"(ceiling {allowed_composed}); migrate to Modifier.Node or add `// composed-ok: <reason>`"
+            )
+
+        unkeyed_lines: list[int] = []
+        for match in _LAZY_ITEMS_CALL_RE.finditer(cleaned):
+            prefix = cleaned[max(0, match.start() - 12) : match.start()]
+            if re.search(r"\bfun\s+$", prefix):
+                continue
+            start = match.end()
+            depth = 1
+            j = start
+            while j < len(cleaned) and depth > 0 and j - start < 800:
+                if cleaned[j] == "(":
+                    depth += 1
+                elif cleaned[j] == ")":
+                    depth -= 1
+                j += 1
+            if depth != 0:
+                continue
+            args = cleaned[start : j - 1]
+            if re.fullmatch(r"\s*\d+\s*", args):
+                continue
+            if _LAZY_KEY_ARG_RE.search(args):
+                continue
+            ln = cleaned.count("\n", 0, match.start()) + 1
+            if _has_line_escape_comment(raw_lines, ln, _UNKEYED_ITEMS_OK_RE):
+                continue
+            unkeyed_lines.append(ln)
+        allowed_unkeyed = unkeyed_items_ceilings.get(path, 0)
+        if len(unkeyed_lines) > allowed_unkeyed:
+            violations.append(
+                f"{path}:{unkeyed_lines}: found {len(unkeyed_lines)} unkeyed Lazy items() call(s) "
+                f"(ceiling {allowed_unkeyed}); pass `key = {{ ... }}` or add `// unkeyed-items: <reason>`"
+            )
+
+    if violations:
+        raise Violation(
+            "Compose perf guardrail violation (#proj-mobile:#548):\n  - " + "\n  - ".join(violations)
+        )
 
 
 def self_test() -> None:
@@ -2882,6 +3066,66 @@ com.apple.SignInWithApple = {
                 f"self-test: client_default_on guard accepted {bad_default_on_src!r}"
             )
 
+    # Self-test #proj-mobile:#548 Compose performance guardrails (Modifier.composed + unkeyed Lazy items).
+    good_perf_sources = {
+        "compose/shared/src/commonMain/kotlin/build/raft/app/GoodList.kt": (
+            "// Comment mentioning composed { and items(rows) must be ignored.\n"
+            "/* Nested /* composed { items(x) */ comment */\n"
+            'val doc = """composed { items(x) }"""\n'
+            "fun render(rows: List<String>) {\n"
+            "    items(rows, key = { it }) { Text(it) }\n"
+            "    itemsIndexed(rows, key = { _, r -> r }) { _, r -> Text(r) }\n"
+            "    items(3) { ShimmerRow() }\n"
+            "    // unkeyed-items: static 2-row footer\n"
+            "    items(rows.size) { idx -> Text(rows[idx]) }\n"
+            "}\n"
+            "// composed-ok: temporary platform bridge\n"
+            "fun Modifier.okMod() = composed { this }\n"
+        ),
+        "compose/shared/src/commonMain/kotlin/build/raft/app/LegacyFile.kt": (
+            "fun Modifier.legacy() = composed { this }\n"
+        ),
+    }
+    check_compose_perf_guardrails(
+        good_perf_sources,
+        composed_ceilings={"compose/shared/src/commonMain/kotlin/build/raft/app/LegacyFile.kt": 1},
+        unkeyed_items_ceilings={},
+    )
+    # Ratchet allows legacy files to drop down to 0 without failing CI.
+    check_compose_perf_guardrails(
+        {"compose/shared/src/commonMain/kotlin/build/raft/app/LegacyFile.kt": "fun clean() = Unit\n"},
+        composed_ceilings={"compose/shared/src/commonMain/kotlin/build/raft/app/LegacyFile.kt": 1},
+        unkeyed_items_ceilings={"compose/shared/src/commonMain/kotlin/build/raft/app/LegacyFile.kt": 2},
+    )
+    for bad_perf_sources in (
+        # New Modifier.composed outside ceiling
+        {"compose/shared/src/commonMain/kotlin/build/raft/app/Bad.kt": "fun Modifier.bad() = composed { this }\n"},
+        # New unkeyed Lazy items()
+        {"compose/shared/src/commonMain/kotlin/build/raft/app/Bad.kt": "fun list(xs: List<String>) { items(xs) { Text(it) } }\n"},
+        # New unkeyed itemsIndexed()
+        {"compose/shared/src/commonMain/kotlin/build/raft/app/Bad.kt": "fun list(xs: List<String>) { itemsIndexed(xs) { _, x -> Text(x) } }\n"},
+        # Exceeding legacy ceiling
+        {
+            "compose/shared/src/commonMain/kotlin/build/raft/app/LegacyFile.kt": (
+                "fun Modifier.a() = composed { this }\nfun Modifier.b() = composed { this }\n"
+            )
+        },
+        # Empty scan (fail-closed)
+        {},
+    ):
+        try:
+            check_compose_perf_guardrails(
+                bad_perf_sources,
+                composed_ceilings={"compose/shared/src/commonMain/kotlin/build/raft/app/LegacyFile.kt": 1},
+                unkeyed_items_ceilings={},
+            )
+        except Violation:
+            pass
+        else:
+            raise SystemExit(
+                f"self-test: compose perf guardrail accepted {bad_perf_sources!r}"
+            )
+
     print("check_source_constraints self-test passed")
 
 
@@ -2906,7 +3150,8 @@ def main(argv: list[str]) -> int:
         "#wg-mobile-feedback:#274 freshness by default, "
         "dm:@artin:#6 web-container security & module boundary invariants, "
         "#wg-mobile-feedback:#308 iOS WebView media capture TCC guard, "
-        "#proj-mobile:#388 no middle timeline gap rows, #proj-mobile:#386 no alpha-zero loading row & pull-refresh loading guards)"
+        "#proj-mobile:#388 no middle timeline gap rows, #proj-mobile:#386 no alpha-zero loading row & pull-refresh loading guards, "
+        "#proj-mobile:#548 Compose perf guardrails (no new Modifier.composed / unkeyed Lazy items))"
     )
     return 0
 
