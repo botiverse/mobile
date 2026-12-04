@@ -207,8 +207,8 @@ internal fun raftImageDiskEntryFresh(
 
 /**
  * The image format [bytes] start with (MIME type), or null when they are not a recognisable
- * image. Covers every format the Raft loader decodes: PNG, JPEG, GIF, WebP, BMP, ICO, HEIC/HEIF,
- * AVIF and SVG (text, optionally behind an XML prolog / BOM / comments).
+ * image. Covers every format the Raft loader decodes: PNG, JPEG, GIF, WebP, BMP, ICO, TIFF,
+ * HEIC/HEIF, AVIF and SVG (text, optionally behind an XML prolog / BOM / comments).
  */
 internal fun raftSniffImageMimeType(bytes: ByteArray): String? {
     fun at(index: Int): Int = if (index < bytes.size) bytes[index].toInt() and 0xFF else -1
@@ -221,11 +221,14 @@ internal fun raftSniffImageMimeType(bytes: ByteArray): String? {
         ascii(0, "RIFF") && ascii(8, "WEBP") -> "image/webp"
         ascii(0, "BM") && bytes.size > 14 -> "image/bmp"
         at(0) == 0 && at(1) == 0 && at(2) == 1 && at(3) == 0 -> "image/x-icon"
-        ascii(4, "ftyp") -> {
-            val brand = bytes.copyOfRange(8, minOf(bytes.size, 12)).decodeToString()
-            when {
-                brand.startsWith("avi") -> "image/avif"
-                brand in setOf("heic", "heix", "hevc", "hevx", "heim", "heis", "mif1", "msf1") -> "image/heic"
+        (at(0) == 0x49 && at(1) == 0x49 && at(2) == 0x2A && at(3) == 0x00) ||
+            (at(0) == 0x4D && at(1) == 0x4D && at(2) == 0x00 && at(3) == 0x2A) -> "image/tiff"
+        ascii(4, "ftyp") && bytes.size >= 12 -> {
+            val brand = bytes.copyOfRange(8, 12).decodeToString()
+            when (brand) {
+                "avif", "avis" -> "image/avif"
+                "heic", "heix", "hevc", "hevx", "heim", "heis", "hevm", "hevs" -> "image/heic"
+                "mif1", "msf1" -> "image/heif"
                 else -> null
             }
         }

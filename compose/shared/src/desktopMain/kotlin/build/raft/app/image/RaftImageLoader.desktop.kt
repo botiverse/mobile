@@ -38,5 +38,7 @@ internal const val RAFT_DESKTOP_MAX_BITMAP_EDGE_PX = 2048
 // TODO(desktop): animated GIF / WebP play as their first frame (iOS has a Skia codec player).
 internal actual fun raftPlatformAnimatedImageDecoderFactory(): Decoder.Factory? = null
 
+internal actual fun raftPlatformRasterImageDecoderFactory(): Decoder.Factory? = null
+
 @Composable
 internal actual fun RaftImageAnimationEffect(image: coil3.Image?, running: Boolean) = Unit

@@ -293,6 +293,8 @@ fun raftBuildImageLoader(context: PlatformContext): ImageLoader {
             // Ahead of the static decoders, but only for requests that opted in ([raftAnimatedImage]).
             raftPlatformAnimatedImageDecoderFactory()?.let { add(RaftAnimatedImageDecoderFactory(it)) }
             add(SvgDecoder.Factory())
+            // Platform raster decoder for formats Skia cannot decode on iOS (HEIC/HEIF/AVIF/TIFF).
+            raftPlatformRasterImageDecoderFactory()?.let { add(it) }
         }
         .build()
     raftBuiltImageLoader.value = loader
