@@ -108,6 +108,8 @@
     <string name="push_body_mcp_account_request_declined">%1$s запросил(а) доступ на сервере %2$s и пока не будет просить снова.</string>
     <string name="push_title_app_removed_by_maker">%1$s удалено разработчиком</string>
     <string name="push_body_app_removed_by_maker">У него больше нет доступа к этому серверу: входы, входы агентов и бот завершены.</string>
+    <string name="push_title_mcp_sign_in_again">Войдите в %1$s снова</string>
+    <string name="push_body_mcp_shared_sign_in_again">Агенты на %1$s не могут использовать %2$s, пока кто-нибудь не войдёт снова: вход был отклонён. Настройки › Приложения › %2$s.</string>
     <string name="notification_unread_general_channel_name">Непрочитанные сообщения</string>
     <string name="notification_unread_general_channel_description">Общие уведомления Raft о непрочитанных сообщениях.</string>
     <string name="notification_unread_channel_channel_name">Непрочитанные в каналах</string>

@@ -70,10 +70,12 @@ private val pushDeliveryStatusJson = Json {
     /** The OS notification permission: `granted`, `denied`, `provisional` or `unknown`. */
     val osPermission: String? = null,
     /**
-     * The newest preview localization key set this build ships (contract §3.1): 7 = every §1.5 key
+     * The newest preview localization key set this build ships (contract §3.1): 8 = every §1.5 key
      * through App permission update notices (slock #16546), Agent Lounge labels (slock #16691),
-     * and MCP App/account revoke & account-request decline notices (slock #17645, #17647),
-     * and App removed-by-its-maker notices (slock #17634). APNs then carries `loc-key`s only from that set; any other key arrives as plain English text.
+     * MCP App/account revoke & account-request decline notices (slock #17645, #17647),
+     * App removed-by-its-maker notices (slock #17634), and shared MCP connection sign-in-again
+     * notices (slock #18268). APNs then carries `loc-key`s only from that set; any other key
+     * arrives as plain English text.
      */
     val previewKeySet: Int? = null
 ) {
@@ -83,22 +85,24 @@ private val pushDeliveryStatusJson = Json {
 }
 
 /**
- * The preview key set (slock docs/contracts/notifications.md §3.1) the iOS app ships: 7 = every
+ * The preview key set (slock docs/contracts/notifications.md §3.1) the iOS app ships: 8 = every
  * redacted-preview key (`push.preview.*`), every banner key (`push.title.*`, `push.subtitle.*`,
  * `push.body.*`), the App permission update keys (slock #16546), the Agent Lounge label keys
- * (slock #16691), and the MCP App/account revoke & account-request decline keys (slock #17645,
- * #17647), and the App removed-by-its-maker keys (slock #17634), all in each Localizable.strings of the app. iOS has no service extension and shows an
- * unknown `loc-key` verbatim, so a newer set waits until its keys are in every catalog.
+ * (slock #16691), the MCP App/account revoke & account-request decline keys (slock #17645,
+ * #17647), the App removed-by-its-maker keys (slock #17634), and the shared MCP connection
+ * sign-in-again keys (slock #18268), all in each Localizable.strings of the app. iOS has no
+ * service extension and shows an unknown `loc-key` verbatim, so a newer set waits until its keys
+ * are in every catalog.
  */
-@RaftCoreInternalApi const val RAFT_PUSH_PREVIEW_KEY_SET = 7
+@RaftCoreInternalApi const val RAFT_PUSH_PREVIEW_KEY_SET = 8
 
 /**
- * The preview key set the Android app ships: 7 = set 6 plus the App removed-by-its-maker keys
- * (slock #17634), all in its string resources
+ * The preview key set the Android app ships: 8 = set 7 plus the shared MCP connection
+ * sign-in-again keys (slock #18268), all in its string resources
  * (AndroidPushCopyKeys, pinned to the slock catalogue by AndroidNotificationCopyVectorTest).
  * FCM then sends the plain title with the subtitle on its own.
  */
-const val RAFT_ANDROID_PUSH_PREVIEW_KEY_SET = 7
+const val RAFT_ANDROID_PUSH_PREVIEW_KEY_SET = 8
 
 /**
  * What the device reports with its registration (contract §3.1). [legacyPreviewMode] is set only

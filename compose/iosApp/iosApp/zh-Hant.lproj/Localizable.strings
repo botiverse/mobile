@@ -63,3 +63,5 @@
 "push.body.mcp_account_request_declined" = "%1$@ 在 %2$@ 請求過，暫時不會再問。";
 "push.title.app_removed_by_maker" = "%1$@ 已被 App 的開發者移除";
 "push.body.app_removed_by_maker" = "它已無法再存取此伺服器：它的登入、Agent 登入和 Bot 都已失效。";
+"push.title.mcp_sign_in_again" = "重新登入 %1$@";
+"push.body.mcp_shared_sign_in_again" = "%1$@ 上的 Agent 無法使用 %2$@，直到有人重新登入：它的登入已被拒絕。設定 › 應用程式 › %2$@。";

@@ -69,14 +69,14 @@ internal fun interface PushPreviewStrings {
 }
 
 /**
- * The banner copy keys of preview key set 7 (contract §1.5, slock `packages/shared/src/notificationCopy.ts`)
+ * The banner copy keys of preview key set 8 (contract §1.5, slock `packages/shared/src/notificationCopy.ts`)
  * and the string resource of each, `{0}` / `{1}` = `%1$s` / `%2$s`. Every key the server can send to a
  * registration of [build.raft.app.data.RAFT_ANDROID_PUSH_PREVIEW_KEY_SET] must be here (or in
  * [PushPreviewKeys]); AndroidNotificationCopyVectorTest pins the list to the slock catalogue.
  */
 internal object AndroidPushCopyKeys {
     /** The botiverse/slock commit whose notificationCopy.ts this table follows (scripts/check_notification_copy_vector.sh). */
-    const val SLOCK_SHA = "5bea677579e14888f2b3acc6d251e658cb58caf9"
+    const val SLOCK_SHA = "a65912223905a9b08eba12246d6cec603f666be5"
 
     /** key -> (string resource, number of positional args). */
     val resources: Map<String, Pair<Int, Int>> =
@@ -142,7 +142,10 @@ internal object AndroidPushCopyKeys {
             "push.body.mcp_account_request_declined" to (R.string.push_body_mcp_account_request_declined to 2),
             // App removed by its maker notice (key set 7, slock #17634).
             "push.title.app_removed_by_maker" to (R.string.push_title_app_removed_by_maker to 1),
-            "push.body.app_removed_by_maker" to (R.string.push_body_app_removed_by_maker to 0)
+            "push.body.app_removed_by_maker" to (R.string.push_body_app_removed_by_maker to 0),
+            // Shared MCP App connection needs signing in again notice (key set 8, slock #18268).
+            "push.title.mcp_sign_in_again" to (R.string.push_title_mcp_sign_in_again to 1),
+            "push.body.mcp_shared_sign_in_again" to (R.string.push_body_mcp_shared_sign_in_again to 2)
         )
 
     /** The generic task title: sender_only stands it in for a task title (content) this device redacts. */

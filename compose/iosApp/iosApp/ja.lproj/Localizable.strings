@@ -61,3 +61,5 @@
 "push.body.mcp_account_request_declined" = "%1$@ は %2$@ でリクエストしました。しばらくは再度依頼しません。";
 "push.title.app_removed_by_maker" = "%1$@ は作成者によって削除されました";
 "push.body.app_removed_by_maker" = "このサーバーへのアクセス権はなくなりました。ログイン、エージェントのログイン、ボットは終了しました。";
+"push.title.mcp_sign_in_again" = "%1$@ にもう一度ログイン";
+"push.body.mcp_shared_sign_in_again" = "%1$@ のエージェントは、誰かがもう一度ログインするまで %2$@ を使えません。ログインが拒否されました。設定 › アプリ › %2$@。";

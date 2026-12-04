@@ -64,3 +64,6 @@
 /* App removed by its maker notice (preview key set 7, slock #17634). */
 "push.title.app_removed_by_maker" = "%1$@ was removed by its maker";
 "push.body.app_removed_by_maker" = "It no longer has access to this server: its sign-ins, agent logins and bot have ended.";
+/* Shared MCP App connection needs signing in again notice (preview key set 8, slock #18268). */
+"push.title.mcp_sign_in_again" = "Sign in to %1$@ again";
+"push.body.mcp_shared_sign_in_again" = "Agents on %1$@ can’t use %2$@ until someone signs in again: its sign-in was rejected. Settings › Apps › %2$@.";

@@ -70,6 +70,8 @@
     <string name="push_body_mcp_account_request_declined">%1$s 在 %2$s 请求过，暂时不会再问。</string>
     <string name="push_title_app_removed_by_maker">%1$s 已被 App 的开发者移除</string>
     <string name="push_body_app_removed_by_maker">它已无法再访问此服务器：它的登录、Agent 登录和 Bot 都已失效。</string>
+    <string name="push_title_mcp_sign_in_again">重新登录 %1$s</string>
+    <string name="push_body_mcp_shared_sign_in_again">%1$s 上的 Agent 无法使用 %2$s，直到有人重新登录：它的登录已被拒绝。设置 › 应用 › %2$s。</string>
     <string name="notification_unread_dm_channel_description">未读私信通知。</string>
     <string name="notification_unread_dm_channel_name">私信</string>
     <string name="notification_unread_general_channel_description">Raft 的一般未读消息通知。</string>

@@ -224,6 +224,27 @@ class AndroidNotificationBannerCopyTest {
         )
     }
 
+    @Test
+    fun sharedMcpSignInAgainNoticeRendersFromKeySet8KeysWithRepeatedArg() {
+        val signInAgain =
+            build(
+                fcm(
+                    "category" to "system_notice",
+                    "title" to "fallback title",
+                    "body" to "fallback body",
+                    "titleKey" to "push.title.mcp_sign_in_again",
+                    "titleArgs" to """["Notion"]""",
+                    "bodyKey" to "push.body.mcp_shared_sign_in_again",
+                    "bodyArgs" to """["Acme","Notion"]"""
+                )
+            )
+        assertEquals("Sign in to Notion again", titleOf(signInAgain))
+        assertEquals(
+            "Agents on Acme can’t use Notion until someone signs in again: its sign-in was rejected. Settings › Apps › Notion.",
+            bodyOf(signInAgain)
+        )
+    }
+
     private fun baseFcm(): Map<String, String> =
         mapOf(
             "serverId" to "server-1",
