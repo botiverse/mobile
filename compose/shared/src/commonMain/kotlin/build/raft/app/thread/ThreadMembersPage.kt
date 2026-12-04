@@ -1877,12 +1877,12 @@ internal fun ThreadMembersPageContent(
         ) {
             // Web design v5.0 A4: the invites couldn't be read and none is listed.
             if (externalInvites?.loadFailedShown == true && !membersLoading) {
-                item(key = "external-invites:failed") {
+                item(key = "external-invites:failed", contentType = "invites_failed") {
                     ExternalInvitesLoadFailedBanner(externalInvites.state.loadFailure?.traceId, externalInvites.onRetry)
                 }
             }
             if (membersFailed) {
-                item {
+                item(key = "members:failed", contentType = "empty") {
                     ChannelMembersEmptyState(
                         icon = RaftLucideIconName.TriangleAlert,
                         title = stringResource(Res.string.common_error),
@@ -1891,9 +1891,9 @@ internal fun ThreadMembersPageContent(
                     )
                 }
             } else if (membersLoading) {
-                item { ChannelMembersLoading() }
+                item(key = "members:loading", contentType = "loading") { ChannelMembersLoading() }
             } else if (filteredMembers.isEmpty() && filteredExternal.isEmpty() && visibleInvites.isEmpty()) {
-                item {
+                item(key = "members:empty", contentType = "empty") {
                     val query = rosterQuery.text.trim()
                     val hasAnyRows = members.isNotEmpty() || externalMemberCount > 0 || externalInvites?.visibleInvites("")?.isNotEmpty() == true
                     if (query.isNotEmpty() && hasAnyRows) {
@@ -1911,14 +1911,18 @@ internal fun ThreadMembersPageContent(
             } else {
                 // Web design v5.0 A4: open external invites first, above Humans, for who can manage them.
                 if (externalInvites != null && visibleInvites.isNotEmpty()) {
-                    item(key = "section:external-invites") {
+                    item(key = "section:external-invites", contentType = "section_header") {
                         RaftSidebarSectionHeader(
                             title = stringResource(Res.string.channel_external_invite_invited), count = visibleInvites.size,
                             expanded = true, onExpandedChange = {},
                             countSeparator = " · ",
                         )
                     }
-                    items(visibleInvites.size, key = { "external-invite:${visibleInvites[it].id}" }) { index ->
+                    items(
+                        visibleInvites.size,
+                        key = { "external-invite:${visibleInvites[it].id}" },
+                        contentType = { "external_invite_row" },
+                    ) { index ->
                         val invite = visibleInvites[index]
                         ExternalInviteRow(
                             invite = invite,
@@ -1953,62 +1957,74 @@ internal fun ThreadMembersPageContent(
                                     ThreadMembersRosterGroup.ViewerServer -> onViewerServerExpandedChange
                                     ThreadMembersRosterGroup.OtherServers -> onOtherServersExpandedChange
                                 }
-                            item(key = section.key) {
+                            item(key = section.key, contentType = "section_header") {
                                 RaftSidebarSectionHeader(
                                     title = threadMembersRosterGroupTitle(section.group, viewerServerName), count = rows.size,
                                     expanded = expanded, onExpandedChange = onExpandedChange,
                                     countSeparator = " · ",
                                 )
                             }
-                            if (expanded) items(rows.size, key = { rows[it].memberKey }) { index ->
-                                ThreadMembersPagerRow(
-                                    member = rows[index],
-                                    divider = index > 0,
-                                    agentStatusResolver = agentStatusResolver,
-                                    memberAvatarResolver = memberAvatarResolver,
-                                    removing = removalGate.inFlight && removalGate.pending?.memberRowId == rows[index].id,
-                                    onOpen = onOpenMember,
-                                    onRemove = onRemoveMember,
-                                    roleChanging = roleChange.changingKey == rows[index].memberKey,
-                                    onRoleAction = onRoleAction,
-                                    alsoInSpokenAsSentence = groupedByViewerServer,
-                                    viewerIsGuest = viewerIsGuest,
-                                )
+                            if (expanded) {
+                                items(
+                                    rows.size,
+                                    key = { rows[it].memberKey },
+                                    contentType = { "member_row" },
+                                ) { index ->
+                                    ThreadMembersPagerRow(
+                                        member = rows[index],
+                                        divider = index > 0,
+                                        agentStatusResolver = agentStatusResolver,
+                                        memberAvatarResolver = memberAvatarResolver,
+                                        removing = removalGate.inFlight && removalGate.pending?.memberRowId == rows[index].id,
+                                        onOpen = onOpenMember,
+                                        onRemove = onRemoveMember,
+                                        roleChanging = roleChange.changingKey == rows[index].memberKey,
+                                        onRoleAction = onRoleAction,
+                                        alsoInSpokenAsSentence = groupedByViewerServer,
+                                        viewerIsGuest = viewerIsGuest,
+                                    )
+                                }
                             }
                         }
                         is ThreadMembersRosterSection.ExternalParticipants -> {
                             val participants = section.participants
-                            item(key = section.key) {
+                            item(key = section.key, contentType = "section_header") {
                                 RaftSidebarSectionHeader(
                                     title = stringResource(section.wording.participantsTitleResource()), count = participants.size,
                                     expanded = externalExpanded, onExpandedChange = onExternalExpandedChange,
                                     countSeparator = " · ",
                                 )
                             }
-                            if (externalExpanded) items(participants.size, key = { "external:${participants[it].id}" }) { index ->
-                                val member = participants[index]
-                                // SSOT audit: the live time context (as rememberRaftAgentStatusIndicatorState
-                                // reads it), so the lime/cyan boundary moves on its minute tick.
-                                val now = currentRaftTimeContextProvider?.current?.nowEpochMillis ?: defaultNowMillis()
-                                val handlesLine = member.handles.joinToString(" · ") { "@${it.removePrefix("@")}" }
-                                // Web ChannelMembers: the member's own provider's label (Slack, Feishu), else as sent.
-                                val providerLabel = rememberExternalProviderLabel(member.provider)
-                                ChannelMembersRow(
-                                    title = member.displayName,
-                                    subtitle = handlesLine,
-                                    avatarWireValue = member.avatarUrl, avatarLabel = member.avatarLabel,
-                                    avatarKind = RaftAvatarKind.Labeled,
-                                    cacheSubject = null, cacheServerId = null,
-                                    statusColor = member.lastSeenAt?.let { seen ->
-                                        if (isExternalAgentSeenOnline(seen, now)) RaftColor.AccentLime else RaftColor.AccentCyan
-                                    },
-                                    badges = listOfNotNull(
-                                        providerLabel?.let { ChannelMemberBadge(it, ChannelMemberBadgeKind.Provider) }
-                                    ),
-                                    divider = index > 0,
-                                    // A long press copies the handle line as shown ("@a", "@a · @b").
-                                    subtitleCopyText = handlesLine,
-                                )
+                            if (externalExpanded) {
+                                items(
+                                    participants.size,
+                                    key = { "external:${participants[it].id}" },
+                                    contentType = { "external_participant_row" },
+                                ) { index ->
+                                    val member = participants[index]
+                                    // SSOT audit: the live time context (as rememberRaftAgentStatusIndicatorState
+                                    // reads it), so the lime/cyan boundary moves on its minute tick.
+                                    val now = currentRaftTimeContextProvider?.current?.nowEpochMillis ?: defaultNowMillis()
+                                    val handlesLine = member.handles.joinToString(" · ") { "@${it.removePrefix("@")}" }
+                                    // Web ChannelMembers: the member's own provider's label (Slack, Feishu), else as sent.
+                                    val providerLabel = rememberExternalProviderLabel(member.provider)
+                                    ChannelMembersRow(
+                                        title = member.displayName,
+                                        subtitle = handlesLine,
+                                        avatarWireValue = member.avatarUrl, avatarLabel = member.avatarLabel,
+                                        avatarKind = RaftAvatarKind.Labeled,
+                                        cacheSubject = null, cacheServerId = null,
+                                        statusColor = member.lastSeenAt?.let { seen ->
+                                            if (isExternalAgentSeenOnline(seen, now)) RaftColor.AccentLime else RaftColor.AccentCyan
+                                        },
+                                        badges = listOfNotNull(
+                                            providerLabel?.let { ChannelMemberBadge(it, ChannelMemberBadgeKind.Provider) }
+                                        ),
+                                        divider = index > 0,
+                                        // A long press copies the handle line as shown ("@a", "@a · @b").
+                                        subtitleCopyText = handlesLine,
+                                    )
+                                }
                             }
                         }
                     }

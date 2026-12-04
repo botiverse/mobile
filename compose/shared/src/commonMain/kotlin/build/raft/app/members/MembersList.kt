@@ -490,14 +490,22 @@ internal fun MembersListContent(
                     .padding(horizontal = MembersListContainerInset),
             ) {
                 // `pt-2` with no head under the top bar.
-                item { Spacer(Modifier.height(if (underTopBar) RaftAppSpacing.Sm else RaftAppSpacing.Xs)) }
+                item(key = "members_top_spacer", contentType = "spacer") {
+                    Spacer(Modifier.height(if (underTopBar) RaftAppSpacing.Sm else RaftAppSpacing.Xs))
+                }
                 // The All tab heads each kind (Humans first, as on web) with a group heading, not a
                 // toggle (web MembersPage); a kind's own tab lists it bare.
                 if (showHumans && humans.isNotEmpty()) {
                     if (tab == MembersTab.All) {
-                        item("heading_humans") { MembersListGroupHeading(label = displayHumansLabel, count = humans.size) }
+                        item(key = "heading_humans", contentType = "group_heading") {
+                            MembersListGroupHeading(label = displayHumansLabel, count = humans.size)
+                        }
                     }
-                    items(humans.size, key = { "human_${humans[it].id.value}" }) { index ->
+                    items(
+                        humans.size,
+                        key = { "human_${humans[it].id.value}" },
+                        contentType = { "member_row" },
+                    ) { index ->
                         val member = humans[index]
                         MembersListActionRow(
                             member = member,
@@ -514,11 +522,17 @@ internal fun MembersListContent(
                 }
                 if (showAgents && agents.isNotEmpty()) {
                     if (tab == MembersTab.All) {
-                        item("heading_agents") { MembersListGroupHeading(label = displayAgentsLabel, count = agents.size) }
+                        item(key = "heading_agents", contentType = "group_heading") {
+                            MembersListGroupHeading(label = displayAgentsLabel, count = agents.size)
+                        }
                     }
                     // Grouping is the Agents tab's choice; the All tab lists them by name.
                     if ((tab != MembersTab.Agents || effectiveGrouping == MembersAgentsGrouping.None)) {
-                        items(agents.size, key = { "agent_${agents[it].id.value}" }) { index ->
+                        items(
+                            agents.size,
+                            key = { "agent_${agents[it].id.value}" },
+                            contentType = { "member_row" },
+                        ) { index ->
                             val member = agents[index]
                             MembersListActionRow(
                                 member = member,
@@ -542,7 +556,7 @@ internal fun MembersListContent(
                             noKnownCreatorLabel = noKnownCreatorGroupLabel,
                             creatorNameLookup = creatorNameLookup,
                         ).forEach { group ->
-                            item("group_${group.key}") {
+                            item(key = "group_${group.key}", contentType = "group_heading") {
                                 MembersListGroupHeading(
                                     label = group.label,
                                     count = group.members.size,
@@ -554,7 +568,11 @@ internal fun MembersListContent(
                                         },
                                 )
                             }
-                            items(group.members.size, key = { "agent_${group.members[it].id.value}" }) { index ->
+                            items(
+                                group.members.size,
+                                key = { "agent_${group.members[it].id.value}" },
+                                contentType = { "member_row" },
+                            ) { index ->
                                 val member = group.members[index]
                                 MembersListActionRow(
                                     member = member,
@@ -582,8 +600,14 @@ internal fun MembersListContent(
                             createAgentMachines.firstOrNull { it.id == machineId }?.name
                         }.forEach { group ->
                             // Web: a heading over each computer's agents, not a toggle.
-                            item("group_${group.key}") { MembersListGroupHeading(label = group.label, count = group.members.size) }
-                            items(group.members.size, key = { "agent_${group.members[it].id.value}" }) { index ->
+                            item(key = "group_${group.key}", contentType = "group_heading") {
+                                MembersListGroupHeading(label = group.label, count = group.members.size)
+                            }
+                            items(
+                                group.members.size,
+                                key = { "agent_${group.members[it].id.value}" },
+                                contentType = { "member_row" },
+                            ) { index ->
                                 val member = group.members[index]
                                 MembersListActionRow(
                                     member = member,
@@ -603,7 +627,7 @@ internal fun MembersListContent(
                 }
                 val nothingShown = (!showHumans || humans.isEmpty()) && (!showAgents || agents.isEmpty())
                 if (nothingShown && (membersQuery.isNotBlank() || membersLoaded)) {
-                    item {
+                    item(key = "members_empty", contentType = "empty") {
                         RaftText(
                             // Web `members.page.noMatches`, or `members.page.empty` with no search.
                             if (membersQuery.isNotBlank()) {
@@ -617,7 +641,9 @@ internal fun MembersListContent(
                         )
                     }
                 }
-                item { Spacer(Modifier.height(bottomContentPadding)) }
+                item(key = "members_bottom_spacer", contentType = "spacer") {
+                    Spacer(Modifier.height(bottomContentPadding))
+                }
             }
             }
         }
