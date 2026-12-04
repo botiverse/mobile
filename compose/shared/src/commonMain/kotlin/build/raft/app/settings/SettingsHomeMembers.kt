@@ -106,7 +106,7 @@ import build.raft.app.shell.openRaftPage
 import build.raft.app.openSettingsComputersPage
 import build.raft.app.raftLogWarn
 import build.raft.app.raftLogger
-import build.raft.app.raftScopedAgentStatusResolver
+import build.raft.app.rememberRaftScopedAgentStatusResolver
 import build.raft.app.shell.raftUnderAppShellTopBar
 import build.raft.app.rememberCreatedAgent
 import build.raft.app.members.rememberMembersRowActions
@@ -330,9 +330,7 @@ internal fun SharedMembersScreen(
                 onDetailOpenRequestHandled()
             }
             val agentStatusResolver =
-                remember(serverMembersStore, serverId) {
-                    raftScopedAgentStatusResolver(serverMembersStore, serverId)
-                }
+                rememberRaftScopedAgentStatusResolver(serverMembersStore, serverId)
             val computersSlice by computersStore
                 .computerPickerSliceFlow(serverId)
                 .collectAsState(SharedComputersPickerSlice())

@@ -238,10 +238,10 @@ internal fun appShellPhoneBottomTabs(
     membersLabel: String = "",
     computersLabel: String = "",
     appsLabel: String = "",
-    /** Usable App places indexed by canonical `app:<clientId>` key when `tab_bar_apps_v0` is ON. */
+    /** Usable App places indexed by canonical `app:<clientId>` key when `tab_bar_apps_v1` is ON. */
     appPlacesByKey: Map<String, RaftRailPlaceApp> = emptyMap(),
     resolveAppIconUrl: (String?) -> String? = { it },
-    /** Active top-level `app:<clientId>` tab key when `tab_bar_apps_v0` is ON, or null. */
+    /** Active top-level `app:<clientId>` tab key when `tab_bar_apps_v1` is ON, or null. */
     activeAppTabKey: String? = null,
     /** Clears tab selection on the phone bar (e.g. uninstalled active App empty state). */
     clearSelection: Boolean = false,

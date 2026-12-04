@@ -109,13 +109,13 @@ import build.raft.app.postChannelMemberRemovedToast
 import build.raft.app.postExternalInviteToasts
 import build.raft.app.raftAvatarKind
 import build.raft.app.shell.raftBottomSafeAreaPadding
-import build.raft.app.members.raftMemberAppBotResolver
+import build.raft.app.members.rememberRaftMemberAppBotResolver
 import build.raft.app.raftMemberAvatarCacheSubject
-import build.raft.app.members.raftMemberAvatarResolver
+import build.raft.app.members.rememberRaftMemberAvatarResolver
 import build.raft.app.shell.raftNativeNavBarPrimaryList
 import build.raft.app.members.raftOriginServerLogos
 import build.raft.app.members.raftOriginServerNames
-import build.raft.app.raftScopedAgentStatusResolver
+import build.raft.app.rememberRaftScopedAgentStatusResolver
 import build.raft.app.shell.raftShellStoreScope
 import build.raft.app.rememberAgentAttentionParts
 import build.raft.app.rememberAgentDeliveryHoldView
@@ -702,16 +702,13 @@ private fun ThreadMembersPageScreen() {
             localServerId = route.serverId.value
         )
     }
-    val agentStatusResolver = remember(serverMembersStore, route.serverId) {
-        raftScopedAgentStatusResolver(serverMembersStore, route.serverId.value)
-    }
-    val memberAvatarResolver = remember(serverMembersStore, route.serverId) {
-        raftMemberAvatarResolver(
-            serverMembersStore = serverMembersStore,
+    val agentStatusResolver = rememberRaftScopedAgentStatusResolver(serverMembersStore, route.serverId.value)
+    val memberAvatarResolver =
+        rememberRaftMemberAvatarResolver(
             serverId = route.serverId.value,
+            serverMembersStore = serverMembersStore,
             diagnosticsLogger = { message -> bridge.log("thread_members_pager_avatar $message") },
         )
-    }
     var rosterQuery by remember(route) { mutableStateOf(TextFieldValue()) }
     var humansExpanded by remember(route) { mutableStateOf(true) }
     var agentsExpanded by remember(route) { mutableStateOf(true) }
@@ -1200,9 +1197,7 @@ private fun ThreadMembersPageScreen() {
 
     // botiverse/slock #11273: App Bots in the roster and the Add Members panel carry the Bot
     // badge and no presence line.
-    val memberAppBotResolver = remember(serverMembersStore, route.serverId) {
-        raftMemberAppBotResolver(serverMembersStore, route.serverId.value)
-    }
+    val memberAppBotResolver = rememberRaftMemberAppBotResolver(serverMembersStore, route.serverId.value)
     val runtimeUsageAccess = rememberShellRuntimeAccountUsageAccess()
     CompositionLocalProvider(
         LocalMembersRuntimeAccountUsageAccess provides runtimeUsageAccess,

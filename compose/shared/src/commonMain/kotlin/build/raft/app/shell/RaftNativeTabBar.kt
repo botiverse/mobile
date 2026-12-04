@@ -362,7 +362,7 @@ internal fun RaftNativeTabBarPublisher(
     val avatarModel = avatarSource?.let { raftAvatarImageCandidates(it, apiBaseUrl).firstOrNull() }
     val avatarBitmap = rememberAsyncImageBitmap(avatarModel, RaftNativeTabBarAvatarDecodePx)
     val avatar = remember(avatarBitmap) { avatarBitmap?.let(::raftNativeTabBarAvatar) }
-    // Registered icons for third-party App tabs on the bottom bar (`tab_bar_apps_v0`), decoded via
+    // Registered icons for third-party App tabs on the bottom bar (`tab_bar_apps_v1`), decoded via
     // the shared image loader and bridged as ARGB bitmaps so iOS renders original-color logos.
     val appAvatars = LinkedHashMap<String, RaftNativeTabBarAvatar>()
     for (item in items) {

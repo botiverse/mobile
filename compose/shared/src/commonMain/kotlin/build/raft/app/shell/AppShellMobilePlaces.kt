@@ -36,7 +36,7 @@ import build.raft.app.data.SharedRailTabOrderIntent
 import build.raft.app.data.SharedRailTabOrderStore
 import build.raft.app.data.SharedServerFeatureFlags
 import build.raft.app.data.StoredAuthSession
-import build.raft.app.data.TAB_BAR_APPS_V0_FEATURE_FLAG_KEY
+import build.raft.app.data.TAB_BAR_APPS_V1_FEATURE_FLAG_KEY
 import build.raft.app.data.TAB_BAR_PLACES_V0_FEATURE_FLAG_KEY
 import build.raft.app.data.clampWireRaftMobileBarCount
 import build.raft.app.data.defaultNowMillis
@@ -623,7 +623,7 @@ internal fun appShellTabBarPlacesEnabled(
 
 /**
  * Whether third-party Apps in mobile navigation places are enabled for [serverId]
- * (`tab_bar_apps_v0`, `#proj-mobile:#455`).
+ * (`tab_bar_apps_v1`, `#proj-mobile:#455`, `#proj-workspace:#502`).
  *
  * - Two-flag gate: effective ONLY when `tab_bar_places_v0` is ALSO enabled on [serverId].
  * - ALWAYS false on Desktop Compose (`isDesktop == true`).
@@ -635,7 +635,7 @@ internal fun appShellTabBarAppsEnabled(
 ): Boolean {
     if (!appShellTabBarPlacesEnabled(flags, serverId, isDesktop = isDesktop)) return false
     val id = serverId?.trim()?.takeIf { it.isNotEmpty() } ?: return false
-    return flags.isEnabled(ServerId(id), TAB_BAR_APPS_V0_FEATURE_FLAG_KEY)
+    return flags.isEnabled(ServerId(id), TAB_BAR_APPS_V1_FEATURE_FLAG_KEY)
 }
 
 /**
@@ -697,7 +697,7 @@ internal fun appShellIsMobileBuiltInPlaceVisible(
 /**
  * Visible mobile places in server display order:
  * - Built-ins filtered by [artifactsEnabled] and [isGuest].
- * - When [appsEnabled] is true (`tab_bar_places_v0 && tab_bar_apps_v0`) and `!isGuest`, includes
+ * - When [appsEnabled] is true (`tab_bar_places_v0 && tab_bar_apps_v1`) and `!isGuest`, includes
  *   usable `RaftRailPlace.App` entries (`app:<clientId>`) in server order.
  * - When [appsEnabled] is false (or for guests), skips `app:` entries (Step 1 parity).
  * - Falls back to visible [RaftMobileBuiltInPlaceIds] when [mobilePlaces] is null or yields no
@@ -809,7 +809,7 @@ internal fun appShellDynamicPhoneTabKeys(
 /**
  * First (primary) top-level destination on the phone bottom bar: `"home"` when flag is OFF or
  * default order is active, otherwise the first place tab in [phoneTabKeys] (skipping `more`),
- * including an `app:<clientId>` tab when `tab_bar_apps_v0` is ON.
+ * including an `app:<clientId>` tab when `tab_bar_apps_v1` is ON.
  */
 internal fun appShellPhonePrimaryTabKey(phoneTabKeys: List<String> = AppShellPhoneBottomBarKeys): String =
     phoneTabKeys.firstOrNull { it != AppShellServerTabKey }
@@ -889,7 +889,7 @@ internal sealed interface RaftMobilePopoverPlaceItem {
  * - On phones, always includes every visible built-in place NOT currently on [phoneTabKeys], in
  *   exact [mobilePlaces] order (built-ins have no other entry point when the user shrinks the bar).
  * - When [appsEnabled] is false (or for guests), skips `app:` entries (Step 1 parity).
- * - When [appsEnabled] is true (`tab_bar_places_v0 && tab_bar_apps_v0`) and `!guest`, third-party
+ * - When [appsEnabled] is true (`tab_bar_places_v0 && tab_bar_apps_v1`) and `!guest`, third-party
  *   App places fill ONLY remaining slots in a single row of [AppShellPhoneMoreGridColumns] (4)
  *   tiles so installed Apps never tile into multiple rows or squeeze the server list; all remaining
  *   Apps are reached through the built-in Apps tile (and remain pickable in Edit navigation bar).
@@ -1238,7 +1238,7 @@ internal fun appShellOpenMobileAppPlace(
 
 /**
  * Handles tapping an `app:<clientId>` place key on the phone bottom bar, native tablet rail, or
- * Server tab hold-release when `tab_bar_apps_v0` is enabled. Returns true when the key matched a
+ * Server tab hold-release when `tab_bar_apps_v1` is enabled. Returns true when the key matched a
  * mobile App place (so the caller skips built-in tab selection).
  */
 internal fun appShellTryOpenMobileAppTab(
@@ -1272,7 +1272,7 @@ internal fun appShellTryOpenMobileAppTab(
  * Resolves the active navigation rail items:
  * - Native Android / iOS tablet & foldable with `tab_bar_places_v0` ON -> projects from `mobilePlaces`
  *   (including `search` in its slot so fold/unfold preserves positions 1..4, plus installed Apps
- *   when `tab_bar_apps_v0` is also ON).
+ *   when `tab_bar_apps_v1` is also ON).
  * - Desktop Compose (always) or Android / iOS with `tab_bar_places_v0` OFF -> keeps existing
  *   `rail_places_v0` / `railTabOrder` untouched.
  */

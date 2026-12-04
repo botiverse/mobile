@@ -55,9 +55,9 @@ import build.raft.app.model.ConversationKind
 import build.raft.app.model.ChannelId
 import build.raft.app.model.ServerId
 import build.raft.app.openPinnedMemberDirectMessage
-import build.raft.app.members.raftMemberAppBotResolver
-import build.raft.app.members.raftMemberAvatarResolver
-import build.raft.app.raftScopedAgentStatusResolver
+import build.raft.app.members.rememberRaftMemberAppBotResolver
+import build.raft.app.members.rememberRaftMemberAvatarResolver
+import build.raft.app.rememberRaftScopedAgentStatusResolver
 import build.raft.app.rememberHomeJointInvites
 import build.raft.app.rememberHomeSeatJoinBlocks
 import build.raft.app.rememberHomeSecondFactorRecovery
@@ -639,17 +639,14 @@ internal fun SharedHomeScreen(
                 }
             }
             val agentStatusResolver =
-                remember(serverMembersStore, snapshot.server.id.value) {
-                    raftScopedAgentStatusResolver(serverMembersStore, snapshot.server.id.value)
-                }
+                rememberRaftScopedAgentStatusResolver(serverMembersStore, snapshot.server.id.value)
             val memberAvatarResolver =
-                remember(serverMembersStore, snapshot.server.id.value) {
-                    raftMemberAvatarResolver(serverMembersStore, snapshot.server.id.value)
-                }
+                rememberRaftMemberAvatarResolver(
+                    serverId = snapshot.server.id.value,
+                    serverMembersStore = serverMembersStore,
+                )
             val memberAppBotResolver =
-                remember(serverMembersStore, snapshot.server.id.value) {
-                    raftMemberAppBotResolver(serverMembersStore, snapshot.server.id.value)
-                }
+                rememberRaftMemberAppBotResolver(serverMembersStore, snapshot.server.id.value)
             val pinnedMemberProfileResolver =
                 rememberPinnedMemberProfileResolver(
                     serverMembersStore = serverMembersStore,

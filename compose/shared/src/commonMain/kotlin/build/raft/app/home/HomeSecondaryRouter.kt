@@ -124,9 +124,8 @@ import build.raft.app.data.parseRaftHome
 import build.raft.app.data.raftSharedPreferenceStore
 import build.raft.app.data.toSharedConversationDirectoryState
 import build.raft.app.data.typedPinnedOrLegacy
-import build.raft.app.members.EmptyRaftMemberAvatarResolver
-import build.raft.app.members.raftMemberAppBotResolver
-import build.raft.app.members.raftMemberAvatarResolver
+import build.raft.app.members.rememberRaftMemberAppBotResolver
+import build.raft.app.members.rememberRaftMemberAvatarResolver
 import build.raft.app.model.ServerId
 import build.raft.app.model.RaftTimeContext
 import build.raft.app.model.RaftTimeFormat24Hour
@@ -1029,21 +1028,14 @@ private fun HomeSearchRouterContent(
             ?.id
             ?.value
     val agentStatusResolver =
-        remember(environment.serverMembersStore, searchServerId) {
-            raftScopedAgentStatusResolver(environment.serverMembersStore, searchServerId)
-        }
+        rememberRaftScopedAgentStatusResolver(environment.serverMembersStore, searchServerId)
     val memberAvatarResolver =
-        remember(environment.serverMembersStore, searchServerId) {
-            if (searchServerId.isNullOrBlank()) {
-                EmptyRaftMemberAvatarResolver
-            } else {
-                raftMemberAvatarResolver(environment.serverMembersStore, searchServerId)
-            }
-        }
+        rememberRaftMemberAvatarResolver(
+            serverId = searchServerId,
+            serverMembersStore = environment.serverMembersStore,
+        )
     val memberAppBotResolver =
-        remember(environment.serverMembersStore, searchServerId) {
-            raftMemberAppBotResolver(environment.serverMembersStore, searchServerId)
-        }
+        rememberRaftMemberAppBotResolver(environment.serverMembersStore, searchServerId)
     LaunchedEffect(environment.serverMembersStore, searchServerId) {
         val serverId = searchServerId?.trim()?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
         environment.serverMembersStore.refreshMembers(ServerId(serverId), DataRequestPriority.Background)
@@ -1475,13 +1467,10 @@ private fun HomeSavedRouterContent(
         environment.serverMembersStore.refreshMembers(ServerId(serverId), DataRequestPriority.Background)
     }
     val memberAvatarResolver =
-        remember(environment.serverMembersStore, savedServerId) {
-            if (savedServerId.isNullOrBlank()) {
-                EmptyRaftMemberAvatarResolver
-            } else {
-                raftMemberAvatarResolver(environment.serverMembersStore, savedServerId)
-            }
-        }
+        rememberRaftMemberAvatarResolver(
+            serverId = savedServerId,
+            serverMembersStore = environment.serverMembersStore,
+        )
     // t5/#419 A3: user-initiated opens resolve against the real directory + server id.
     val conversationDirectoryFlow =
         remember(environment.conversationIdentityProvider, savedServerId) {
@@ -1629,14 +1618,17 @@ private fun HomeDraftsRouterContent(
                 ?: flowOf(SharedConversationDirectoryState())
         }
     val conversationDirectory by conversationDirectoryFlow.collectAsState(SharedConversationDirectoryState())
+    val draftsMemberAvatarResolver =
+        rememberRaftMemberAvatarResolver(
+            serverId = serverId,
+            serverMembersStore = environment.serverMembersStore,
+        )
     val avatarSource =
-        remember(environment.serverMembersStore, serverId) {
-            ActivityAvatarSource(raftMemberAvatarResolver(environment.serverMembersStore, serverId), cacheServerId = serverId)
+        remember(draftsMemberAvatarResolver, serverId) {
+            ActivityAvatarSource(draftsMemberAvatarResolver, cacheServerId = serverId)
         }
     val agentStatusResolver =
-        remember(environment.serverMembersStore, serverId) {
-            raftScopedAgentStatusResolver(environment.serverMembersStore, serverId.orEmpty())
-        }
+        rememberRaftScopedAgentStatusResolver(environment.serverMembersStore, serverId.orEmpty())
     // drafts_page_viewed (web DraftsPanel): once per opening of the page, with how many drafts it
     // lists once Home has loaded and every draft is placed. No ids, text or lengths go out.
     val draftsPageViewSettled = directory != null && listing.settled && listing.recordsKnown

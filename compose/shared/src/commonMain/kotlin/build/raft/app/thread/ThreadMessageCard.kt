@@ -60,6 +60,7 @@ import build.raft.app.markdown.LocalRaftMarkdownCodeTapObserver
 import build.raft.app.markdown.ThreadMarkdownTag
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
@@ -1058,63 +1059,62 @@ private fun ThreadMessageCardContent(
             )
         }
     val quotedPermalinkTarget = initialQuotedPermalinkTarget
-    LaunchedEffect(
-        message.id,
-        message.body,
-        currentServerSlug,
-        quotedPermalinkLoader,
-        quotedPermalinkLookup,
-        initialQuotedPermalinkTarget,
-        initialQuotedPermalinkLookup,
-    ) {
-        val loader = quotedPermalinkLoader ?: return@LaunchedEffect
-        val target = initialQuotedPermalinkTarget
-        if (target == null) {
+    if (quotedPermalinkLoader != null && quotedPermalinkTarget == null && message.body.contains("http")) {
+        DisposableEffect(message.id, message.body, currentServerSlug) {
             // task #1153: quoted permalink cards used to fail silently. This
             // event only proves extraction returned null — it does not
             // distinguish "no quoted permalink" from external links, code /
             // Markdown links, or slug mismatch. serverSlug=null is a useful
             // signal, but a non-null slug does not prove a slug mismatch.
-            if (message.body.contains("http")) {
-                diagnosticsLogger(
-                    "thread_quoted_permalink_skip messageId=${message.id} " +
-                        "serverSlug=${currentServerSlug ?: "null"}"
-                )
-            }
-            return@LaunchedEffect
+            diagnosticsLogger(
+                "thread_quoted_permalink_skip messageId=${message.id} " +
+                    "serverSlug=${currentServerSlug ?: "null"}"
+            )
+            onDispose {}
         }
-        val cached =
-            if (initialQuotedPermalinkLookup != ThreadQuotedPermalinkCacheLookup.Miss) {
-                initialQuotedPermalinkLookup
-            } else {
-                quotedPermalinkLookup?.invoke(target) ?: ThreadQuotedPermalinkCacheLookup.Miss
+    }
+    if (
+        quotedPermalinkLoader != null &&
+        quotedPermalinkTarget != null &&
+        initialQuotedPermalinkLookup == ThreadQuotedPermalinkCacheLookup.Miss
+    ) {
+        LaunchedEffect(
+            message.id,
+            message.body,
+            currentServerSlug,
+            quotedPermalinkLoader,
+            quotedPermalinkLookup,
+            quotedPermalinkTarget,
+            initialQuotedPermalinkLookup,
+        ) {
+            val cached = quotedPermalinkLookup?.invoke(quotedPermalinkTarget) ?: ThreadQuotedPermalinkCacheLookup.Miss
+            when (cached) {
+                is ThreadQuotedPermalinkCacheLookup.Hit -> {
+                    quotedPermalinkState.value = cached.message.toQuotedPermalinkUiState()
+                    return@LaunchedEffect
+                }
+                is ThreadQuotedPermalinkCacheLookup.Older -> {
+                    quotedPermalinkState.value = ThreadQuotedPermalinkUiState.Older(cached.target)
+                    return@LaunchedEffect
+                }
+                ThreadQuotedPermalinkCacheLookup.KnownUnavailable -> {
+                    quotedPermalinkState.value = ThreadQuotedPermalinkUiState.Unavailable
+                    return@LaunchedEffect
+                }
+                ThreadQuotedPermalinkCacheLookup.Miss -> Unit
             }
-        when (cached) {
-            is ThreadQuotedPermalinkCacheLookup.Hit -> {
-                quotedPermalinkState.value = cached.message.toQuotedPermalinkUiState()
-                return@LaunchedEffect
+            if (quotedPermalinkState.value == null) {
+                quotedPermalinkState.value = ThreadQuotedPermalinkUiState.Loading
             }
-            is ThreadQuotedPermalinkCacheLookup.Older -> {
-                quotedPermalinkState.value = ThreadQuotedPermalinkUiState.Older(cached.target)
-                return@LaunchedEffect
-            }
-            ThreadQuotedPermalinkCacheLookup.KnownUnavailable -> {
-                quotedPermalinkState.value = ThreadQuotedPermalinkUiState.Unavailable
-                return@LaunchedEffect
-            }
-            ThreadQuotedPermalinkCacheLookup.Miss -> Unit
+            quotedPermalinkState.value =
+                try {
+                    quotedPermalinkLoader(quotedPermalinkTarget).toQuotedPermalinkUiState()
+                } catch (cancellation: kotlinx.coroutines.CancellationException) {
+                    throw cancellation
+                } catch (_: Throwable) {
+                    ThreadQuotedPermalinkUiState.Unavailable
+                }
         }
-        if (quotedPermalinkState.value == null) {
-            quotedPermalinkState.value = ThreadQuotedPermalinkUiState.Loading
-        }
-        quotedPermalinkState.value =
-            try {
-                loader(target).toQuotedPermalinkUiState()
-            } catch (cancellation: kotlinx.coroutines.CancellationException) {
-                throw cancellation
-            } catch (_: Throwable) {
-                ThreadQuotedPermalinkUiState.Unavailable
-            }
     }
     val jointAuthor =
         rememberRaftJointActor(
@@ -1144,12 +1144,13 @@ private fun ThreadMessageCardContent(
                 logger = diagnosticsLogger
             )
         }
-    LaunchedEffect(avatarDiagnostics, avatarWireValue) {
+    DisposableEffect(avatarDiagnostics, avatarWireValue) {
         avatarDiagnostics.logger(
             "thread_avatar_row messageHash=${avatarDiagnostics.messageHash} " +
                 "authorHash=${avatarDiagnostics.authorHash} " +
                 "source=${avatarWireValue.raftAvatarDiagnosticsSource()} authority=member_profile"
         )
+        onDispose {}
     }
     val authorGestureIdentity =
         remember(message.id, message.authorId, message.authorKind) {
@@ -2018,7 +2019,7 @@ private fun ThreadMessageCardContent(
                                                                     ).threadMarkdownRenderSignature()
                                                                 }
                                                             }
-                                                        LaunchedEffect(markdownRenderSignature) {
+                                                        DisposableEffect(markdownRenderSignature) {
                                                             diagnosticsLogger(
                                                                 "thread_markdown_row key=${messagePerformanceKey.orEmpty()} " +
                                                                     "message=${message.id.take(8)} bodyLen=${bodyForRender.length} " +
@@ -2026,6 +2027,7 @@ private fun ThreadMessageCardContent(
                                                                     "bodyHash=${bodyForRender.hashCode().toString(16)} " +
                                                                     "context=$markdownTagContextSignature"
                                                             )
+                                                            onDispose {}
                                                         }
                                                         key(markdownRenderSignature) {
                                                             // web MessageItem taskByNumber: the message's own

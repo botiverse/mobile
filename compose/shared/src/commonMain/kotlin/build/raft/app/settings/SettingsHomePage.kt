@@ -154,7 +154,7 @@ import build.raft.app.raftPlatformAppShellChildPagePrewarmMode
 import build.raft.app.raftPlatformAppShellTabFadeThrough
 import build.raft.app.raftPlatformIsAndroid
 import build.raft.app.raftPlatformShortcutsUseCommand
-import build.raft.app.raftScopedAgentStatusResolver
+import build.raft.app.rememberRaftScopedAgentStatusResolver
 import build.raft.app.raftSearchShortcut
 import build.raft.app.shell.raftServerMenuModel
 import build.raft.app.shell.raftShellStoreScope
@@ -1808,9 +1808,7 @@ private fun RaftAppShellReadyContent(
     val homePreviewServerId =
         selectedServerId?.trim()?.takeIf(String::isNotBlank) ?: homePreviewSession?.currentServerId
     val createChannelAgentStatusResolver =
-        remember(appShellServerMembersStore, readyServerId) {
-            raftScopedAgentStatusResolver(appShellServerMembersStore, readyServerId)
-        }
+        rememberRaftScopedAgentStatusResolver(appShellServerMembersStore, readyServerId)
     val appShellEnvironment = sharedStores.apiEnvironmentStore.current()
     // Mobile places read the server flags live (their own gates); the setup gate itself has no flag.
     val serverSetupFlagRevision by sharedStores.serverFeatureFlags.snapshotRevision.collectAsState()
@@ -5823,12 +5821,12 @@ private fun RaftAppShellReadyContent(
     // Who is working on this server (Live agent activity): the wide top bar and the Home bar read it.
     val latestThreadTimeContext by rememberUpdatedState(threadTimeContext)
     val workingNowSource =
-        remember(sharedStores, storeScope, readyServerId, appShellServerMembersStore) {
+        remember(sharedStores, storeScope, readyServerId, createChannelAgentStatusResolver) {
             readyServerId?.trim()?.takeIf(String::isNotBlank)?.let { serverId ->
                 RaftWorkingNowSource(
                     serverId = serverId,
                     items = sharedStores.liveAgentActivity(storeScope).workspaceItemsFlow(serverId),
-                    agentStatusResolver = raftScopedAgentStatusResolver(appShellServerMembersStore, serverId),
+                    agentStatusResolver = createChannelAgentStatusResolver,
                     subscriptions = sharedStores.agentActivitySubscriptions,
                     onOpenAgent = { agentId ->
                         val identity =

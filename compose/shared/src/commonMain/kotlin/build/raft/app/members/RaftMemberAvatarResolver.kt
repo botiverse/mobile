@@ -1,7 +1,9 @@
 package build.raft.app.members
 
 import build.raft.app.data.ActorResolveRef
+import build.raft.app.data.JointActorServerSnapshot
 import build.raft.app.data.ResolvedActor
+import build.raft.app.data.SharedServerMembersProfileSnapshot
 import build.raft.app.data.SharedServerMembersStore
 import build.raft.app.data.SharedServerMembersState
 import build.raft.app.model.MemberKind
@@ -12,7 +14,11 @@ import build.raft.app.model.resolveAvatarSlot
 import build.raft.app.raftAvatarDiagnosticsHash
 import build.raft.app.raftAvatarDiagnosticsSource
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -23,6 +29,82 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 
+/**
+ * Screen-level Compose Snapshot backing for [RaftMemberAvatarResolver] (#proj-mobile:#553).
+ * Reading [membersSnapshotState] and [jointSnapshotState] inside per-row `derivedStateOf` blocks
+ * avoids allocating per-row `StateFlow`/`combine` coroutines (and the iOS cancellation storm when
+ * LazyColumn deactivates cards).
+ */
+@Stable
+internal class RaftMemberAvatarSnapshotSource(
+    private val serverMembersStore: SharedServerMembersStore,
+    private val serverId: ServerId,
+    private val membersSnapshotState: State<SharedServerMembersProfileSnapshot>,
+    private val jointSnapshotState: State<JointActorServerSnapshot>?,
+) {
+    fun readAvatarWireValue(memberId: String?): String? {
+        // Subscribe this derivedStateOf to both hoisted snapshot States.
+        membersSnapshotState.value
+        val jointSnapshot = jointSnapshotState?.value
+        val resolution = serverMembersStore.currentAvatarMemberProfileResolution(serverId, memberId)
+        val cleanMemberId = memberId?.trim()?.takeIf { it.isNotEmpty() }
+        val cachedJoint =
+            if (!resolution.authoritative && cleanMemberId != null) {
+                jointSnapshot?.rows?.get(cleanMemberId)
+            } else {
+                null
+            }
+        return if (cachedJoint != null) {
+            cachedJoint.explicitAvatarWireValue()
+        } else {
+            resolution.resolvedAvatarWireValue()
+                ?: serverMembersStore.durableMemberAvatarWireValue(serverId, memberId)
+        }
+    }
+
+    fun readAgentPending(cleanMemberId: String, joint: Boolean): Boolean {
+        membersSnapshotState.value
+        val jointSnapshot = jointSnapshotState?.value
+        val resolution = serverMembersStore.currentAvatarMemberProfileResolution(serverId, cleanMemberId)
+        val cachedJoint = jointSnapshot?.rows?.get(cleanMemberId)
+        val knownAvatar =
+            resolution.authoritative ||
+                resolution.resolvedAvatarWireValue() != null ||
+                serverMembersStore.durableMemberAvatarWireValue(serverId, cleanMemberId) != null ||
+                cachedJoint != null
+        if (knownAvatar) return false
+        val rosterSettled = serverMembersStore.isServerRosterSettled(serverId)
+        val jointSettled =
+            !joint || (serverMembersStore.jointActors?.isSettled(serverId, MemberKind.Agent, cleanMemberId) ?: true)
+        return !(rosterSettled && jointSettled)
+    }
+
+    fun isKnownLocally(memberId: String?): Boolean {
+        membersSnapshotState.value
+        return serverMembersStore.currentAvatarMemberProfileResolution(serverId, memberId).authoritative
+    }
+
+    fun currentJointScopeKey(): Any? = jointSnapshotState?.value?.scopeKey
+
+    fun readJointActor(kind: MemberKind, cleanMemberId: String): ResolvedActor? {
+        membersSnapshotState.value
+        val jointSnapshot = jointSnapshotState?.value ?: return null
+        if (serverMembersStore.currentAvatarMemberProfileResolution(serverId, cleanMemberId).authoritative) {
+            return null
+        }
+        return jointSnapshot.rows[cleanMemberId]?.takeIf { it.kind == kind }
+    }
+
+    fun requestJointActor(kind: MemberKind, cleanMemberId: String) {
+        val jointActors = serverMembersStore.jointActors ?: return
+        if (serverMembersStore.currentAvatarMemberProfileResolution(serverId, cleanMemberId).authoritative) {
+            return
+        }
+        jointActors.request(serverId, listOf(ActorResolveRef(kind = kind, id = cleanMemberId)))
+    }
+}
+
+@Stable
 internal class RaftMemberAvatarResolver(
     private val currentAvatar: (String?) -> String?,
     private val avatarFlow: (String?) -> Flow<String?>,
@@ -35,6 +117,7 @@ internal class RaftMemberAvatarResolver(
     val jointSurface: Boolean = false,
     private val currentAgentPending: (String?, Boolean) -> Boolean = { _, _ -> false },
     private val agentPendingFlow: (String?, Boolean) -> Flow<Boolean> = { _, _ -> flowOf(false) },
+    internal val snapshotSource: RaftMemberAvatarSnapshotSource? = null,
 ) {
     fun current(memberId: String?): String? = currentAvatar(memberId)
 
@@ -60,6 +143,7 @@ internal class RaftMemberAvatarResolver(
                 jointSurface = joint,
                 currentAgentPending = currentAgentPending,
                 agentPendingFlow = agentPendingFlow,
+                snapshotSource = snapshotSource,
             )
         }
 
@@ -113,12 +197,14 @@ internal val EmptyRaftMemberAvatarResolver =
 internal fun raftMemberAvatarResolver(
     serverMembersStore: SharedServerMembersStore?,
     serverId: String?,
-    diagnosticsLogger: (String) -> Unit = {}
+    diagnosticsLogger: (String) -> Unit = {},
+    snapshotSource: RaftMemberAvatarSnapshotSource? = null,
 ): RaftMemberAvatarResolver {
     val cleanServerId = serverId?.trim()?.takeIf { it.isNotBlank() }?.let(::ServerId)
         ?: return EmptyRaftMemberAvatarResolver
     val jointActors = serverMembersStore?.jointActors
     return RaftMemberAvatarResolver(
+        snapshotSource = snapshotSource,
         currentJointActorRead = { kind, memberId ->
             jointActors
                 ?.takeIf { !serverMembersStore.currentAvatarMemberProfileResolution(cleanServerId, memberId).authoritative }
@@ -290,17 +376,35 @@ internal fun rememberRaftJointActor(
     memberId: String?,
     enabled: Boolean,
 ): ResolvedActor? {
+    if (!enabled) return null
+    if (memberAvatarResolver === EmptyRaftMemberAvatarResolver) return null
+    val ref = jointActorRefOrNull(kind, memberId) ?: return null
+    val snapshotSource = memberAvatarResolver.snapshotSource
+    if (snapshotSource != null) {
+        val knownLocally =
+            remember(snapshotSource, ref.id) {
+                derivedStateOf { snapshotSource.isKnownLocally(ref.id) }
+            }.value
+        if (knownLocally) return null
+        val scopeKey =
+            remember(snapshotSource) {
+                derivedStateOf { snapshotSource.currentJointScopeKey() }
+            }.value
+        if (scopeKey != null) {
+            DisposableEffect(snapshotSource, scopeKey, ref.kind, ref.id) {
+                snapshotSource.requestJointActor(ref.kind, ref.id)
+                onDispose {}
+            }
+        }
+        return remember(snapshotSource, ref.kind, ref.id) {
+            derivedStateOf { snapshotSource.readJointActor(ref.kind, ref.id) }
+        }.value
+    }
     // Keyed as a whole: `collectAsState` keeps its state across a new flow, so without the key the
     // first frame after the member changes would still paint the previous member's actor.
-    return key(memberAvatarResolver, kind, memberId, enabled) {
-        val actorFlow =
-            remember {
-                if (enabled) memberAvatarResolver.jointActor(kind, memberId) else flowOf(null)
-            }
-        val initial =
-            remember {
-                if (enabled) memberAvatarResolver.currentJointActor(kind, memberId) else null
-            }
+    return key(memberAvatarResolver, ref.kind, ref.id) {
+        val actorFlow = remember { memberAvatarResolver.jointActor(ref.kind, ref.id) }
+        val initial = remember { memberAvatarResolver.currentJointActor(ref.kind, ref.id) }
         actorFlow.collectAsState(initial).value
     }
 }
@@ -310,6 +414,13 @@ internal fun rememberRaftMemberAvatarWireValue(
     memberAvatarResolver: RaftMemberAvatarResolver,
     memberId: String?
 ): String? {
+    if (memberAvatarResolver === EmptyRaftMemberAvatarResolver) return null
+    val snapshotSource = memberAvatarResolver.snapshotSource
+    if (snapshotSource != null) {
+        return remember(snapshotSource, memberId) {
+            derivedStateOf { snapshotSource.readAvatarWireValue(memberId) }
+        }.value
+    }
     // Keyed as a whole: `collectAsState` keeps its state across a new flow, so without the key a row
     // whose sender changes (it moved to the top with a new message) painted the previous sender's face
     // for a frame.
@@ -332,7 +443,14 @@ internal fun rememberRaftMemberAvatarPending(
     jointSurface: Boolean = memberAvatarResolver.jointSurface,
 ): Boolean {
     if (kind != MemberKind.Agent) return false
+    if (memberAvatarResolver === EmptyRaftMemberAvatarResolver) return false
     val cleanId = memberId?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+    val snapshotSource = memberAvatarResolver.snapshotSource
+    if (snapshotSource != null) {
+        return remember(snapshotSource, cleanId, jointSurface) {
+            derivedStateOf { snapshotSource.readAgentPending(cleanId, jointSurface) }
+        }.value
+    }
     return key(memberAvatarResolver, cleanId, jointSurface) {
         val pendingFlow = remember { memberAvatarResolver.agentAvatarPendingFlow(cleanId, jointSurface) }
         val initialPending = remember { memberAvatarResolver.isAgentAvatarPending(cleanId, jointSurface) }

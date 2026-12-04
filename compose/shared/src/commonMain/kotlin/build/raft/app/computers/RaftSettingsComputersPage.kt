@@ -556,9 +556,7 @@ private fun RaftSettingsComputersScreen(pager: Pager, pageVisible: Boolean) {
         }.collectAsState(membersServerId?.let { environment.serverMembersStore.currentServerMembersEntry(it) })
     val agentsByMachine = remember(membersEntry?.members) { raftComputerAgentsByMachine(membersEntry?.members.orEmpty()) }
     val agentStatusResolver =
-        remember(environment.serverMembersStore, currentServerId) {
-            raftScopedAgentStatusResolver(environment.serverMembersStore, currentServerId)
-        }
+        rememberRaftScopedAgentStatusResolver(environment.serverMembersStore, currentServerId)
     // The connected computer's runtime chips, and the cards' runtime lines, name the current
     // server's runtimes.
     val runtimeCatalog =
@@ -3112,9 +3110,7 @@ private fun RaftSettingsComputerDetailScreen(pager: Pager, target: RaftComputerP
             ownerMembersServerId?.let { environment.serverMembersStore.serverMembersEntryFlow(it) } ?: kotlinx.coroutines.flow.flowOf(null)
         }.collectAsState(ownerMembersServerId?.let { environment.serverMembersStore.currentServerMembersEntry(it) })
     val agentStatusResolver =
-        remember(environment.serverMembersStore, currentServerId) {
-            raftScopedAgentStatusResolver(environment.serverMembersStore, currentServerId)
-        }
+        rememberRaftScopedAgentStatusResolver(environment.serverMembersStore, currentServerId)
     // The runtime chips name the runtimes of this computer's own server: its cached catalog on a
     // cold start, then the server's; never the catalog another server read last.
     val runtimeCatalog =

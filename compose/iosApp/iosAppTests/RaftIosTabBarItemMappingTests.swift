@@ -233,7 +233,7 @@ final class RaftIosTabBarItemMappingTests: XCTestCase {
         XCTAssertEqual(platters(in: tabBar, to: bar.window), before)
     }
 
-    // MARK: - Third-party App tabs (tab_bar_apps_v0)
+    // MARK: - Third-party App tabs (tab_bar_apps_v1)
 
     func testAppPlaceSpecSuppressesBadgesAndKeepsAppFlag() {
         let appSpec = RaftIosTabBarItemSpec(

@@ -1852,7 +1852,7 @@ class RaftMobileRailPlacesTest {
                                 bodyText =
                                     """{"evaluations":[""" +
                                         """{"key":"$TAB_BAR_PLACES_V0_FEATURE_FLAG_KEY","enabled":$placesOn},""" +
-                                        """{"key":"$TAB_BAR_APPS_V0_FEATURE_FLAG_KEY","enabled":$appsOn}""" +
+                                        """{"key":"$TAB_BAR_APPS_V1_FEATURE_FLAG_KEY","enabled":$appsOn}""" +
                                         """]}""",
                             )
                     }
@@ -1865,12 +1865,12 @@ class RaftMobileRailPlacesTest {
             assertFalse(appShellTabBarAppsEnabled(bothOn, "srv-1", isDesktop = true))
             assertFalse(appShellTabBarAppsEnabled(bothOn, "srv-other", isDesktop = false))
 
-            // tab_bar_apps_v0 ON without tab_bar_places_v0 -> stays disabled (two-flag gate invariant).
+            // tab_bar_apps_v1 ON without tab_bar_places_v0 -> stays disabled (two-flag gate invariant).
             val onlyApps = flagsWith(placesOn = false, appsOn = true)
             assertFalse(appShellTabBarPlacesEnabled(onlyApps, "srv-1", isDesktop = false))
             assertFalse(appShellTabBarAppsEnabled(onlyApps, "srv-1", isDesktop = false))
 
-            // tab_bar_places_v0 ON with tab_bar_apps_v0 OFF -> Step 1 only, apps disabled.
+            // tab_bar_places_v0 ON with tab_bar_apps_v1 OFF -> Step 1 only, apps disabled.
             val onlyPlaces = flagsWith(placesOn = true, appsOn = false)
             assertTrue(appShellTabBarPlacesEnabled(onlyPlaces, "srv-1", isDesktop = false))
             assertFalse(appShellTabBarAppsEnabled(onlyPlaces, "srv-1", isDesktop = false))

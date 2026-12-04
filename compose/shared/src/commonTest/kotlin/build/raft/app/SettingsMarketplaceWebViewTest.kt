@@ -20,20 +20,39 @@ class SettingsMarketplaceWebViewTest {
         val session = marketplaceSession()
 
         assertEquals(
-            "https://app.raft.build/s/workspace/apps?embed=raft-settings-v1&shell=host&hostOpen=app&installed_app=stamp-app",
-            settingsMarketplaceWebViewUrl("https://app.raft.build/", session, installedAppId = "stamp-app")
+            "https://app.raft.build/s/workspace/apps?embed=raft-settings-v1&shell=host&hostOpen=app&hostBar=apps&installed_app=stamp-app",
+            settingsMarketplaceWebViewUrl("https://app.raft.build/", session, installedAppId = "stamp-app", isDesktop = false)
         )
         assertEquals(
-            "https://app.raft.build/s/workspace/apps?embed=raft-settings-v1&shell=host&hostOpen=app&installed_app=app%2F1%26b%3D2",
-            settingsMarketplaceWebViewUrl("https://app.raft.build/", session, installedAppId = " app/1&b=2 ")
+            "https://app.raft.build/s/workspace/apps?embed=raft-settings-v1&shell=host&hostOpen=app&hostBar=apps&installed_app=app%2F1%26b%3D2",
+            settingsMarketplaceWebViewUrl("https://app.raft.build/", session, installedAppId = " app/1&b=2 ", isDesktop = false)
+        )
+        assertEquals(
+            "https://app.raft.build/s/workspace/apps?embed=raft-settings-v1&shell=host&hostOpen=app&hostBar=apps",
+            settingsMarketplaceWebViewUrl("https://app.raft.build/", session, installedAppId = "   ", isDesktop = false)
+        )
+        assertEquals(
+            "https://app.raft.build/settings/integrations?embed=raft-settings-v1&shell=host&hostOpen=app&hostBar=apps",
+            settingsMarketplaceWebViewUrl("https://app.raft.build/", session = null, isDesktop = false)
+        )
+    }
+
+    @Test
+    fun marketplaceUrlEmitsHostBarAppsOnlyOnMobileNotDesktop() {
+        val session = marketplaceSession()
+
+        assertEquals(
+            "https://app.raft.build/s/workspace/apps?embed=raft-settings-v1&shell=host&hostOpen=app&hostBar=apps",
+            settingsMarketplaceWebViewUrl("https://app.raft.build/", session, isDesktop = false)
         )
         assertEquals(
             "https://app.raft.build/s/workspace/apps?embed=raft-settings-v1&shell=host&hostOpen=app",
-            settingsMarketplaceWebViewUrl("https://app.raft.build/", session, installedAppId = "   ")
+            settingsMarketplaceWebViewUrl("https://app.raft.build/", session, isDesktop = true)
         )
+        val expectedDefaultHostBar = if (raftPlatformIsDesktop()) "" else "&hostBar=apps"
         assertEquals(
-            "https://app.raft.build/settings/integrations?embed=raft-settings-v1&shell=host&hostOpen=app",
-            settingsMarketplaceWebViewUrl("https://app.raft.build/", session = null)
+            "https://app.raft.build/s/workspace/apps?embed=raft-settings-v1&shell=host&hostOpen=app$expectedDefaultHostBar",
+            settingsMarketplaceWebViewUrl("https://app.raft.build/", session)
         )
     }
 
@@ -42,21 +61,21 @@ class SettingsMarketplaceWebViewTest {
         val session = marketplaceSession()
 
         assertEquals(
-            "https://app.raft.build/s/workspace/apps?embed=raft-settings-v1&shell=host&hostOpen=app&mcp_app=mcp-linear",
-            settingsMarketplaceWebViewUrl("https://app.raft.build/", session, mcpAppId = "mcp-linear")
+            "https://app.raft.build/s/workspace/apps?embed=raft-settings-v1&shell=host&hostOpen=app&hostBar=apps&mcp_app=mcp-linear",
+            settingsMarketplaceWebViewUrl("https://app.raft.build/", session, mcpAppId = "mcp-linear", isDesktop = false)
         )
         assertEquals(
-            "https://app.raft.build/s/workspace/apps?embed=raft-settings-v1&shell=host&hostOpen=app&mcp_app=mcp-linear&mcp_account=shared",
-            settingsMarketplaceWebViewUrl("https://app.raft.build/", session, mcpAppId = "mcp-linear", mcpAccountParam = "shared")
+            "https://app.raft.build/s/workspace/apps?embed=raft-settings-v1&shell=host&hostOpen=app&hostBar=apps&mcp_app=mcp-linear&mcp_account=shared",
+            settingsMarketplaceWebViewUrl("https://app.raft.build/", session, mcpAppId = "mcp-linear", mcpAccountParam = "shared", isDesktop = false)
         )
         assertEquals(
-            "https://app.raft.build/s/workspace/apps?embed=raft-settings-v1&shell=host&hostOpen=app&mcp_app=mcp%2F1&mcp_account=acc%2F2%26x%3D1",
-            settingsMarketplaceWebViewUrl("https://app.raft.build/", session, mcpAppId = " mcp/1 ", mcpAccountParam = " acc/2&x=1 ")
+            "https://app.raft.build/s/workspace/apps?embed=raft-settings-v1&shell=host&hostOpen=app&hostBar=apps&mcp_app=mcp%2F1&mcp_account=acc%2F2%26x%3D1",
+            settingsMarketplaceWebViewUrl("https://app.raft.build/", session, mcpAppId = " mcp/1 ", mcpAccountParam = " acc/2&x=1 ", isDesktop = false)
         )
         // mcp_account is omitted when mcp_app is blank or null.
         assertEquals(
-            "https://app.raft.build/s/workspace/apps?embed=raft-settings-v1&shell=host&hostOpen=app",
-            settingsMarketplaceWebViewUrl("https://app.raft.build/", session, mcpAppId = "   ", mcpAccountParam = "shared")
+            "https://app.raft.build/s/workspace/apps?embed=raft-settings-v1&shell=host&hostOpen=app&hostBar=apps",
+            settingsMarketplaceWebViewUrl("https://app.raft.build/", session, mcpAppId = "   ", mcpAccountParam = "shared", isDesktop = false)
         )
         val spec = settingsMarketplaceWebViewSpec(mcpAppId = "mcp-linear", mcpAccountParam = "shared")
         assertTrue(spec.lockToWebOrigin)

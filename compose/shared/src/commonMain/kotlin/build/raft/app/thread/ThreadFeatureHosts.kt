@@ -80,7 +80,7 @@ import build.raft.app.model.ServerId
 import build.raft.app.model.TaskStatus
 import build.raft.app.model.TaskSummary
 import build.raft.app.parseConversationKindOrNull
-import build.raft.app.members.raftMemberModelLabelResolver
+import build.raft.app.members.rememberRaftMemberModelLabelResolver
 import build.raft.app.members.raftOriginServerLogos
 import build.raft.app.raftPlatformMessageTextPointerSelectable
 import build.raft.app.rememberRaftChannelKindsState
@@ -363,13 +363,11 @@ internal fun rememberThreadFeatureHosts(
             homeContentRevision = sharedHomeState.content,
         )
     val memberModelLabelResolver =
-        remember(serverMembersStore, headerProjectionServerId, channelJointServers) {
-            raftMemberModelLabelResolver(
-                serverMembersStore = serverMembersStore,
-                serverId = headerProjectionServerId?.value,
-                knownServers = channelJointServers,
-            )
-        }
+        rememberRaftMemberModelLabelResolver(
+            serverMembersStore = serverMembersStore,
+            serverId = headerProjectionServerId?.value,
+            knownServers = channelJointServers,
+        )
     val openComputerPager = LocalActivity.current.getPager() as? Pager
     val openComputerServerId = headerProjectionServerId?.value ?: currentServerId ?: storeScope.initialServerId
     val memberPreviewCardSource =

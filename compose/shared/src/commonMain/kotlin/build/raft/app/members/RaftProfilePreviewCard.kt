@@ -34,7 +34,7 @@ import build.raft.app.model.MemberServerRef
 import build.raft.app.model.ServerId
 import build.raft.app.model.avatarWireValueForAvatarSlot
 import build.raft.app.origin
-import build.raft.app.raftAgentStatusResolver
+import build.raft.app.rememberRaftScopedAgentStatusResolver
 import build.raft.app.raftAvatarKind
 import build.raft.app.raftMemberAvatarCacheSubject
 import build.raft.app.rememberAgentAttentionParts
@@ -238,8 +238,8 @@ internal fun rememberRaftProfilePreviewCardModel(
     serverId: String?,
     fallbackHandle: String? = null,
     readReceipt: RaftProfilePreviewReadReceipt? = null,
-    agentStatusResolver: RaftAgentStatusResolver = remember(serverMembersStore, serverId) { raftAgentStatusResolver(serverMembersStore, serverId) },
-    memberAvatarResolver: RaftMemberAvatarResolver = remember(serverMembersStore, serverId) { raftMemberAvatarResolver(serverMembersStore, serverId) },
+    agentStatusResolver: RaftAgentStatusResolver = rememberRaftScopedAgentStatusResolver(serverMembersStore, serverId),
+    memberAvatarResolver: RaftMemberAvatarResolver = rememberRaftMemberAvatarResolver(serverId, serverMembersStore),
     /** The server the card is opened on (the profile may be read from the member's own [serverId]). */
     viewerServerId: String? = serverId,
     /** Connected servers of the active joint channel (`jointServers[]`, slock #15809/#15817). */

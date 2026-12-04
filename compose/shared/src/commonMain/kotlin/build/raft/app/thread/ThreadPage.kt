@@ -194,7 +194,7 @@ import build.raft.app.raftImageLightboxEnabled
 import build.raft.app.raftPlatformHasFinePointer
 import build.raft.app.raftPlatformSupportsPublicAttachmentDownloadReadback
 import build.raft.app.raftPlatformSupportsSaveImageToPhotos
-import build.raft.app.raftScopedAgentStatusResolver
+import build.raft.app.rememberRaftScopedAgentStatusResolver
 import build.raft.app.shell.raftShellStoreScope
 import build.raft.app.shell.raftTopSafeAreaPadding
 import build.raft.app.raftViewerEditedImageFile
@@ -3686,9 +3686,7 @@ private fun SharedThreadRouteContentContent(
             resolvedAuxiliaryThreadId = resolvedAuxiliaryThreadId
         )
     val agentStatusResolver =
-        remember(serverMembersStore, headerProjectionServerId) {
-            raftScopedAgentStatusResolver(serverMembersStore, headerProjectionServerId?.value)
-        }
+        rememberRaftScopedAgentStatusResolver(serverMembersStore, headerProjectionServerId?.value)
     // An agent's DM shows its live activity in the header: detailed activity while the DM is open.
     RaftAgentActivitySubscriptionEffect(
         subscriptions = sharedStores.agentActivitySubscriptions,

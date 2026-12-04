@@ -2,7 +2,11 @@ package build.raft.app.members
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.Dp
@@ -11,6 +15,7 @@ import build.raft.app.RaftAvatarRowDiagnostics
 import build.raft.app.data.RaftSharedStoreRegistry
 import build.raft.app.data.SharedServerMembersStore
 import build.raft.app.model.MemberKind
+import build.raft.app.model.ServerId
 import build.raft.app.model.appAvatarWireValueOrNull
 import build.raft.app.model.avatarWireValueForAvatarSlot
 import build.raft.app.raftAvatarKind
@@ -77,9 +82,48 @@ internal val LocalRaftJointActorSurface = staticCompositionLocalOf { false }
 internal fun rememberRaftMemberAvatarResolver(
     serverId: String?,
     serverMembersStore: SharedServerMembersStore? = null,
+    diagnosticsLogger: (String) -> Unit = {},
 ): RaftMemberAvatarResolver {
     val store = serverMembersStore ?: remember { RaftSharedStoreRegistry.currentOrNull()?.serverMembersStore }
-    return remember(store, serverId) { raftMemberAvatarResolver(store, serverId) }
+    val cleanServerId = remember(serverId) { serverId?.trim()?.takeIf { it.isNotBlank() }?.let(::ServerId) }
+    if (store == null || cleanServerId == null) return EmptyRaftMemberAvatarResolver
+    // Hoist store StateFlow collection once per screen/resolver owner (#proj-mobile:#553) so every
+    // mounted message card and participant avatar reads via Compose `derivedStateOf` with zero
+    // per-row coroutines. Note: pass the `State` reference (not `.value`) into `remember(...)` so
+    // member updates never recompose the owning screen.
+    val membersSnapshotState =
+        key(store, cleanServerId) {
+            val membersSnapshotFlow = remember { store.serverMembersProfileSnapshotFlow(cleanServerId) }
+            val initialMembersSnapshot = remember { store.currentServerMembersProfileSnapshot(cleanServerId) }
+            membersSnapshotFlow.collectAsState(initialMembersSnapshot)
+        }
+    val jointActors = store.jointActors
+    val jointSnapshotState =
+        if (jointActors != null) {
+            key(jointActors, cleanServerId) {
+                val jointSnapshotFlow = remember { jointActors.serverSnapshotFlow(cleanServerId) }
+                val initialJointSnapshot = remember { jointActors.currentServerSnapshot(cleanServerId) }
+                jointSnapshotFlow.collectAsState(initialJointSnapshot)
+            }
+        } else {
+            null
+        }
+    val currentDiagnosticsLogger by rememberUpdatedState(diagnosticsLogger)
+    return remember(store, cleanServerId, membersSnapshotState, jointSnapshotState) {
+        val snapshotSource =
+            RaftMemberAvatarSnapshotSource(
+                serverMembersStore = store,
+                serverId = cleanServerId,
+                membersSnapshotState = membersSnapshotState,
+                jointSnapshotState = jointSnapshotState,
+            )
+        raftMemberAvatarResolver(
+            serverMembersStore = store,
+            serverId = cleanServerId.value,
+            diagnosticsLogger = { message -> currentDiagnosticsLogger(message) },
+            snapshotSource = snapshotSource,
+        )
+    }
 }
 
 /**

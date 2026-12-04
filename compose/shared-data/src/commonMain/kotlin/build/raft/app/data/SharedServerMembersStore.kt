@@ -202,6 +202,28 @@ data class SharedServerChannelMembersSlice(
     data object Rejected : SharedServerChannelMembersHandoff
 }
 
+/**
+ * Screen-level snapshot signal for member profile / avatar / model-label / App Bot resolvers
+ * (#proj-mobile:#553). Collected once at the screen owner so per-row reads use Compose
+ * `derivedStateOf` without allocating per-row `StateFlow`/`combine` coroutines.
+ */
+@RaftCoreInternalApi data class SharedServerMembersProfileSnapshot(
+    val state: SharedServerMembersState,
+    val channelMembersOwner: SharedServerChannelMembersOwnerBinding?,
+)
+
+/**
+ * Screen-level snapshot signal for agent status resolvers (#proj-mobile:#553). Collected once at
+ * the screen owner so per-row status dots read via Compose `derivedStateOf` instead of spawning
+ * per-row multi-way `combine`/`flatMapLatest` coroutines.
+ */
+@RaftCoreInternalApi data class SharedServerMemberStatusSnapshot(
+    val state: SharedServerMembersState,
+    val channelMembersOwner: SharedServerChannelMembersOwnerBinding?,
+    val presenceOwnerSnapshot: ProcessPresenceOwnerSnapshot,
+    val viewerServerRole: String?,
+)
+
 data class SharedServerMembersState(
     val entriesByServerId: Map<String, SharedServerMembersEntry> = emptyMap(),
     /**
@@ -1673,6 +1695,39 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
     ): MemberProfile? = currentScopedMemberProfileResolution(serverId, memberId).profile
 
     /**
+     * Scoped member profile read matching [memberProfileFlow] (roster -> live channel slices ->
+     * profile cache), safe to invoke synchronously inside Compose `derivedStateOf`.
+     */
+    @RaftCoreInternalApi fun currentScopedMemberProfileOrNull(
+        serverId: ServerId?,
+        memberId: String?,
+    ): MemberProfile? {
+        val cleanServerId = serverId?.value.normalizedServerMembersId() ?: return null
+        val cleanMemberId = memberId.normalizedServerMembersId() ?: return null
+        return currentScopedMemberProfileResolution(ServerId(cleanServerId), cleanMemberId).profile
+    }
+
+    @RaftCoreInternalApi fun currentServerMembersProfileSnapshot(
+        serverId: ServerId?,
+    ): SharedServerMembersProfileSnapshot {
+        val cleanServerId = serverId?.value.normalizedServerMembersId()?.let(::ServerId)
+        return SharedServerMembersProfileSnapshot(
+            state = _state.value,
+            channelMembersOwner = cleanServerId?.let(::currentChannelMembersOwner),
+        )
+    }
+
+    @RaftCoreInternalApi fun serverMembersProfileSnapshotFlow(
+        serverId: ServerId?,
+    ): Flow<SharedServerMembersProfileSnapshot> {
+        val cleanServerId = serverId?.value.normalizedServerMembersId()?.let(::ServerId)
+            ?: return flowOf(SharedServerMembersProfileSnapshot(state = _state.value, channelMembersOwner = null))
+        return combine(state, channelMembersOwnerFlow(cleanServerId)) { snapshot, owner ->
+            SharedServerMembersProfileSnapshot(state = snapshot, channelMembersOwner = owner)
+        }.distinctUntilChanged()
+    }
+
+    /**
      * Resolves a scoped profile plus the provenance that tells an authoritative record apart
      * from a message-author seed, whose forced `Presence.Offline` is not an observation.
      */
@@ -1930,6 +1985,49 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
                 memberId = cleanMemberId,
                 viewerServerId = scopedServerId.value,
                 viewerIsGuest = viewerIsGuest,
+            )
+        }.distinctUntilChanged()
+    }
+
+    @RaftCoreInternalApi fun currentServerMemberStatusSnapshot(
+        serverId: ServerId?,
+    ): SharedServerMemberStatusSnapshot {
+        val cleanServerId = serverId?.value.normalizedServerMembersId()?.let(::ServerId)
+        val presenceOwnerSnapshot =
+            cleanServerId?.let { presenceOwner(it) }?.let(presenceRegistry::currentOwnerSnapshot)
+                ?: ProcessPresenceOwnerSnapshot(emptyMap(), transport = null)
+        return SharedServerMemberStatusSnapshot(
+            state = _state.value,
+            channelMembersOwner = cleanServerId?.let(::currentChannelMembersOwner),
+            presenceOwnerSnapshot = presenceOwnerSnapshot,
+            viewerServerRole = cleanServerId?.let { viewerServerRole(it) },
+        )
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @RaftCoreInternalApi fun serverMemberStatusSnapshotFlow(
+        serverId: ServerId?,
+    ): Flow<SharedServerMemberStatusSnapshot> {
+        val cleanServerId = serverId?.value.normalizedServerMembersId()?.let(::ServerId)
+            ?: return flowOf(currentServerMemberStatusSnapshot(null))
+        val presenceOwnerSnapshotFlow: Flow<ProcessPresenceOwnerSnapshot> =
+            presenceOwnerFlow(cleanServerId)
+                .flatMapLatest { owner ->
+                    owner?.let { presenceRegistry.ownerSnapshotFlow(it) }
+                        ?: flowOf(ProcessPresenceOwnerSnapshot(emptyMap(), transport = null))
+                }
+                .distinctUntilChanged()
+        return combine(
+            state,
+            channelMembersOwnerFlow(cleanServerId),
+            presenceOwnerSnapshotFlow,
+            viewerServerRoleFlow(cleanServerId),
+        ) { snapshot, owner, presenceSnapshot, viewerRole ->
+            SharedServerMemberStatusSnapshot(
+                state = snapshot,
+                channelMembersOwner = owner,
+                presenceOwnerSnapshot = presenceSnapshot,
+                viewerServerRole = viewerRole,
             )
         }.distinctUntilChanged()
     }

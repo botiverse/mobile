@@ -316,12 +316,14 @@ const val RAIL_PLACES_V0_FEATURE_FLAG_KEY: String = "rail_places_v0"
 const val TAB_BAR_PLACES_V0_FEATURE_FLAG_KEY: String = "tab_bar_places_v0"
 
 /**
- * Third-party Apps in the mobile navigation bar (`botiverse/slock` #17449, `#proj-mobile:#455`):
- * per server, default OFF (unresolved or missing evaluates false; non-last-known).
- * Effective ONLY when [TAB_BAR_PLACES_V0_FEATURE_FLAG_KEY] is ALSO enabled on that server, and
- * never enabled on Desktop Compose.
+ * Third-party Apps in the mobile navigation bar (`botiverse/slock` #17449, `#proj-mobile:#455`,
+ * `#proj-workspace:#502`): per server, default OFF (unresolved or missing evaluates false;
+ * non-last-known). Effective ONLY when [TAB_BAR_PLACES_V0_FEATURE_FLAG_KEY] is ALSO enabled on
+ * that server, and never enabled on Desktop Compose. Renamed from `tab_bar_apps_v0` in 1.35.0 so
+ * older 1.34.0 builds (which keep `tab_bar_apps_v0` permanently OFF) never expose the pre-fix
+ * popover layout.
  */
-const val TAB_BAR_APPS_V0_FEATURE_FLAG_KEY: String = "tab_bar_apps_v0"
+const val TAB_BAR_APPS_V1_FEATURE_FLAG_KEY: String = "tab_bar_apps_v1"
 
 /**
  * Raft Agent Voice (`#wg-mobile-sync:#95`, botiverse/slock `packages/shared/src/featureFlags.ts`
@@ -602,8 +604,8 @@ val REGISTERED_SERVER_FEATURE_FLAG_KEYS: List<String> = listOf(
     RAIL_PLACES_V0_FEATURE_FLAG_KEY,
     // Per-server phone & native tablet/foldable navigation places (botiverse/slock #16964, default OFF).
     TAB_BAR_PLACES_V0_FEATURE_FLAG_KEY,
-    // Third-party Apps in the mobile navigation bar (botiverse/slock #17449, #proj-mobile:#455, default OFF).
-    TAB_BAR_APPS_V0_FEATURE_FLAG_KEY,
+    // Third-party Apps in the mobile navigation bar (botiverse/slock #17449, #proj-mobile:#455, #proj-workspace:#502, default OFF).
+    TAB_BAR_APPS_V1_FEATURE_FLAG_KEY,
     // Raft Agent Voice settings and live voice calls (#wg-mobile-sync:#95, default OFF).
     AGENT_VOICE_FEATURE_FLAG_KEY,
     // Workers v1 (#wg-mobile-sync:#284, default OFF).
