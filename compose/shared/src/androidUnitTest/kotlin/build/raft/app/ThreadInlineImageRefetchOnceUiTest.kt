@@ -79,7 +79,7 @@ class ThreadInlineImageRefetchOnceUiTest {
     }
 
     private fun ComposeUiTest.placeholderCount(): Int =
-        onAllNodesWithTag(ThreadInlineImageFailedPlaceholderTestTag).fetchSemanticsNodes().size
+        onAllNodesWithTag(ThreadInlineImageFailedPlaceholderTestTag, useUnmergedTree = true).fetchSemanticsNodes().size
 
     @Composable
     private fun InlineImageHost(

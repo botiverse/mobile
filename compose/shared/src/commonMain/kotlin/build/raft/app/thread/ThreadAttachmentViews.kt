@@ -290,8 +290,8 @@ internal fun ThreadImageAttachmentContent(
     val fallbackHostAvailable = fallbackHost != null
     val shouldRequestRemoteFallback = sourcePlan.requestRemoteFallback && !fallbackFailed && !fallbackRefreshing
     LaunchedEffect(attachment.id, shouldRequestRemoteFallback, fallbackHostAvailable) {
-        if (fallbackHostAvailable && shouldRequestRemoteFallback) {
-            fallbackHost?.requestFallback?.invoke(attachment.id)
+        if (fallbackHost != null && shouldRequestRemoteFallback) {
+            fallbackHost.requestFallback(attachment.id)
         }
     }
     // Every source the surface will try (it moves to the fallback after the first fails); the
