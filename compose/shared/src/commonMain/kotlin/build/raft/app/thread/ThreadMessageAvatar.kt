@@ -15,8 +15,11 @@ import build.raft.app.rememberRaftGestureOwner
 import build.raft.app.model.MemberKind
 import build.raft.app.model.MemberServerRef
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -62,6 +65,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import build.raft.app.withRaftUserContentLocale
+import build.raft.designsystem.components.RaftHoverTier
+import build.raft.designsystem.components.RaftTooltip
 import build.raft.app.RaftAgentStatusIndicatorState
 import build.raft.app.RaftAppAvatar
 import build.raft.app.RaftAppRadius
@@ -80,6 +87,44 @@ import build.raft.app.RaftThreadSurfaceKind
 import build.raft.app.RaftType
 import kotlinx.coroutines.channels.Channel
 import build.raft.designsystem.components.raftClickable
+
+/**
+ * Explicit interaction capabilities for a sender avatar in a message row.
+ * Replacing silent `{}` defaults and conflated booleans ensures every row explicitly declares
+ * which gestures work, and accessibility semantics never advertise dead actions.
+ */
+internal sealed interface ThreadAvatarInteraction {
+    /** Read-only surface (share capture, appearance preview, forwarded bundle): no gestures or button semantics. */
+    data object None : ThreadAvatarInteraction
+
+    /** Message share-selection mode: both tap and long-press toggle row selection. */
+    data class ToggleSelection(val onToggle: () -> Unit) : ThreadAvatarInteraction
+
+    /** Conversation row: tap opens profile (or pins preview card) when non-null; long-press mentions when non-null. */
+    data class Author(
+        val onOpenProfile: (() -> Unit)?,
+        val onMention: (() -> Unit)?,
+    ) : ThreadAvatarInteraction
+}
+
+/**
+ * Explicit interaction capabilities for a sender name in a message row header (shared by
+ * [ThreadMessageCard] and [ThreadTaskHandoffRow]).
+ */
+internal sealed interface ThreadSenderNameInteraction {
+    /** Read-only surface: plain text, no click/long-press/tooltip/menu. */
+    data object None : ThreadSenderNameInteraction
+
+    /** Message share-selection mode: tapping the name toggles row selection like the avatar and body. */
+    data class ToggleSelection(val onToggle: () -> Unit) : ThreadSenderNameInteraction
+
+    /** Conversation row: tap mentions when [mentionHandle] and [onMention] are both present, else opens profile; long-press opens Copy name / Copy handle menu. */
+    data class Author(
+        val mentionHandle: String?,
+        val onMention: (() -> Unit)?,
+        val onOpenProfile: (() -> Unit)?,
+    ) : ThreadSenderNameInteraction
+}
 
 @Composable
 internal fun ThreadMessageAvatarSlot(
@@ -102,16 +147,13 @@ internal fun ThreadMessageAvatarSlot(
     delegatedSurface: Color = RaftColor.Canvas,
     /** A sender from another server: the servers it is from; the first one's tile goes on the corner. */
     originServers: List<MemberServerRef> = emptyList(),
-    onClick: () -> Unit,
-    onLongPress: () -> Unit = {},
-    /** [onClick] opens the profile and [onLongPress] mentions (false: both toggle a share selection). */
-    profileActions: Boolean = true,
+    interaction: ThreadAvatarInteraction,
     /** The author's profile card under a mouse or trackpad pointer resting on the avatar; null: none. */
     previewCard: (@Composable ColumnScope.(RaftPreviewCardState) -> Unit)? = null,
     /**
      * The avatar's own click (its tap, by any pointer, a finger too; its screen-reader action)
-     * pins [previewCard] instead of running [onClick] (an external author: the card is all there
-     * is to show).
+     * pins [previewCard] instead of running `onOpenProfile` (an external author: the card is all
+     * there is to show).
      */
     previewCardPinOnClick: Boolean = false,
     /**
@@ -154,6 +196,12 @@ internal fun ThreadMessageAvatarSlot(
                 Box(modifier = Modifier.padding(top = 2.dp)) {
                     val previewCardState = rememberRaftPreviewCardState()
                     val pins = previewCard != null && previewCardPinOnClick
+                    val effectiveInteraction =
+                        if (pins && interaction is ThreadAvatarInteraction.Author) {
+                            interaction.copy(onOpenProfile = previewCardState::pin)
+                        } else {
+                            interaction
+                        }
                     val avatar: @Composable () -> Unit = {
                         ThreadMessageAvatar(
                             interactionIdentity = interactionIdentity,
@@ -168,9 +216,7 @@ internal fun ThreadMessageAvatarSlot(
                             delegatedBy = delegatedBy,
                             delegatedSurface = delegatedSurface,
                             originServers = originServers,
-                            onClick = if (pins) previewCardState::pin else onClick,
-                            onLongPress = onLongPress,
-                            profileActions = profileActions
+                            interaction = effectiveInteraction,
                         )
                     }
                     if (previewCard == null) {
@@ -230,53 +276,41 @@ internal fun ThreadMessageAvatar(
     delegatedBy: MessageDelegatedBy? = null,
     delegatedSurface: Color = RaftColor.Canvas,
     originServers: List<MemberServerRef> = emptyList(),
-    onClick: () -> Unit,
-    onLongPress: () -> Unit = {},
-    /**
-     * [onClick] opens the author's profile and [onLongPress] mentions them: screen readers hear
-     * "View profile of …" and get "Mention …" as an action. False (selecting messages): the avatar
-     * is a button named after the author.
-     */
-    profileActions: Boolean = true,
+    interaction: ThreadAvatarInteraction,
 ) {
+    val tapAction: (() -> Unit)? =
+        when (interaction) {
+            ThreadAvatarInteraction.None -> null
+            is ThreadAvatarInteraction.ToggleSelection -> interaction.onToggle
+            is ThreadAvatarInteraction.Author -> interaction.onOpenProfile
+        }
+    val longPressAction: (() -> Unit)? =
+        when (interaction) {
+            ThreadAvatarInteraction.None -> null
+            is ThreadAvatarInteraction.ToggleSelection -> interaction.onToggle
+            is ThreadAvatarInteraction.Author -> interaction.onMention
+        }
+    val isProfileAuthor = interaction is ThreadAvatarInteraction.Author && interaction.onOpenProfile != null
+    val hasMentionAction = interaction is ThreadAvatarInteraction.Author && interaction.onMention != null
+    val isInteractive = tapAction != null || longPressAction != null
     val gestureOwner =
         rememberRaftGestureOwner(
             surface = "thread-message-avatar",
             semanticIdentity = interactionIdentity,
-            callbacks = ThreadMessageAvatarGestureCallbacks(onClick, onLongPress)
+            callbacks = ThreadMessageAvatarGestureCallbacks(tapAction, longPressAction)
         )
     // VoiceOver / TalkBack reach the tap (the profile) and the long press (a mention) too; the
-    // pointer gestures below don't publish either.
+    // pointer gestures below don't publish either. Only advertise actions that actually work.
     val accessibilityName =
-        if (profileActions) stringResource(Res.string.thread_message_avatar_view_profile, avatarLabel) else avatarLabel
+        if (isProfileAuthor) stringResource(Res.string.thread_message_avatar_view_profile, avatarLabel) else avatarLabel
     val mentionActionLabel = stringResource(Res.string.thread_message_avatar_mention, avatarLabel)
     // Web `group/avatar-trigger` on the message avatar's button: hover and press lay `ink-8` over the face.
     val interactionSource = remember { MutableInteractionSource() }
-    Box(
-        modifier =
+    val pointerModifier =
+        if (isInteractive) {
             Modifier
-                .size(RaftAvatarSize.Md.edge)
-                .semantics(mergeDescendants = true) {
-                    testTag = ThreadMessageAvatarTestTag
-                    role = Role.Button
-                    contentDescription = accessibilityName
-                    // `this.`: the composable's own onClick parameter shadows the semantics action.
-                    this.onClick(label = null) {
-                        gestureOwner.beginGesture().currentCallbacksOrNull()?.onClick()
-                        true
-                    }
-                    if (profileActions) {
-                        customActions =
-                            listOf(
-                                CustomAccessibilityAction(mentionActionLabel) {
-                                    gestureOwner.beginGesture().currentCallbacksOrNull()?.onLongPress()
-                                    true
-                                }
-                            )
-                    }
-                }
                 .raftPointerHover(interactionSource)
-                .raftGesturePointerInput(gestureOwner) { owner ->
+                .raftGesturePointerInput(gestureOwner, tapAction != null, longPressAction != null) { owner ->
                     var gesture: RaftGestureSession<ThreadMessageAvatarGestureCallbacks>? = null
                     // raw-click: the avatar emits its own hover and press (raftPointerHover + PressInteraction into RaftAvatarTrigger) and owns tap + long press
                     detectTapGestures(
@@ -293,14 +327,53 @@ internal fun ThreadMessageAvatar(
                                 )
                             }
                         },
-                        onTap = {
-                            (gesture ?: owner.beginGesture()).currentCallbacksOrNull()?.onClick()
-                        },
-                        onLongPress = {
-                            (gesture ?: owner.beginGesture()).currentCallbacksOrNull()?.onLongPress()
-                        }
+                        onTap =
+                            if (tapAction != null) {
+                                {
+                                    (gesture ?: owner.beginGesture()).currentCallbacksOrNull()?.onClick?.invoke()
+                                }
+                            } else {
+                                null
+                            },
+                        onLongPress =
+                            if (longPressAction != null) {
+                                {
+                                    (gesture ?: owner.beginGesture()).currentCallbacksOrNull()?.onLongPress?.invoke()
+                                }
+                            } else {
+                                null
+                            }
                     )
-                },
+                }
+        } else {
+            Modifier
+        }
+    Box(
+        modifier =
+            Modifier
+                .size(RaftAvatarSize.Md.edge)
+                .semantics(mergeDescendants = true) {
+                    testTag = ThreadMessageAvatarTestTag
+                    contentDescription = accessibilityName
+                    if (tapAction != null) {
+                        role = Role.Button
+                        // `this.`: the composable's own onClick parameter shadows the semantics action.
+                        this.onClick(label = null) {
+                            gestureOwner.beginGesture().currentCallbacksOrNull()?.onClick?.invoke()
+                            true
+                        }
+                    }
+                    if (hasMentionAction) {
+                        customActions =
+                            listOf(
+                                CustomAccessibilityAction(mentionActionLabel) {
+                                    gestureOwner.beginGesture().currentCallbacksOrNull()?.onLongPress?.invoke()
+                                    true
+                                }
+                            )
+                    }
+                }
+                .then(pointerModifier),
         contentAlignment = Alignment.Center
     ) {
         val avatarWithStatus: @Composable () -> Unit = {
@@ -359,6 +432,100 @@ internal fun ThreadMessageAvatar(
 }
 
 /**
+ * Canonical sender name in a message row header (shared by [ThreadMessageCard] and
+ * [ThreadTaskHandoffRow]): tap mentions when mentionable (else opens profile), hover shows the
+ * `"Mention @handle"` tooltip, and long-press opens the Copy name / Copy handle menu.
+ */
+@Composable
+internal fun ThreadMessageSenderName(
+    messageId: String,
+    displayName: String,
+    inCluster: Modifier,
+    nameText: Modifier,
+    interaction: ThreadSenderNameInteraction,
+    diagnosticsLogger: (String) -> Unit = {},
+    testTag: String? = null,
+) {
+    val cleanMentionHandle =
+        (interaction as? ThreadSenderNameInteraction.Author)
+            ?.mentionHandle
+            ?.trim()
+            ?.removePrefix("@")
+            ?.takeIf { it.isNotBlank() }
+    val canMention = interaction is ThreadSenderNameInteraction.Author && cleanMentionHandle != null && interaction.onMention != null
+    var senderMenuOpen by remember(messageId) { mutableStateOf(false) }
+    val isAuthorInteraction = interaction is ThreadSenderNameInteraction.Author
+    val senderMenuItems =
+        remember(isAuthorInteraction, displayName, cleanMentionHandle) {
+            if (isAuthorInteraction) {
+                threadSenderMenuItems(displayName, cleanMentionHandle)
+            } else {
+                emptyList()
+            }
+        }
+    val tapAction: (() -> Unit)? =
+        when (interaction) {
+            ThreadSenderNameInteraction.None -> null
+            is ThreadSenderNameInteraction.ToggleSelection -> interaction.onToggle
+            is ThreadSenderNameInteraction.Author -> if (canMention) interaction.onMention else interaction.onOpenProfile
+        }
+    val longClickAction: (() -> Unit)? =
+        if (isAuthorInteraction && senderMenuItems.isNotEmpty()) {
+            {
+                diagnosticsLogger("thread_sender_menu_open messageId=$messageId")
+                senderMenuOpen = true
+            }
+        } else {
+            null
+        }
+    val authorNameText: @Composable (Modifier) -> Unit = { nameModifier ->
+        val taggedModifier = if (testTag != null) nameModifier.testTag(testTag) else nameModifier
+        val interactiveModifier =
+            if (tapAction != null || longClickAction != null) {
+                taggedModifier.raftClickable(
+                    onClick = tapAction ?: {},
+                    role = if (tapAction != null) Role.Button else null,
+                    shape = RoundedCornerShape(RaftAppRadius.Sm),
+                    tier = RaftHoverTier.Subtle,
+                    onLongClick = longClickAction,
+                )
+            } else {
+                taggedModifier
+            }
+        Text(
+            text = displayName,
+            // raft-ui `MessageItemSender`: text-subhead (15/20) bold.
+            style =
+                RaftType.Button
+                    .withRaftFontWeight(FontWeight.Bold)
+                    .copy(color = RaftColor.TextBlack, fontSize = 15.sp, lineHeight = 20.sp)
+                    .withRaftUserContentLocale(),
+            color = RaftColor.TextBlack,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = interactiveModifier,
+        )
+        if (interaction is ThreadSenderNameInteraction.Author) {
+            ThreadMessageSenderMenu(
+                expanded = senderMenuOpen,
+                items = senderMenuItems,
+                onDismiss = { senderMenuOpen = false },
+                diagnosticsLogger = diagnosticsLogger,
+            )
+        }
+    }
+    if (canMention && cleanMentionHandle != null) {
+        RaftTooltip(
+            text = stringResource(Res.string.message_mention_sender, cleanMentionHandle),
+            modifier = inCluster,
+            openOnLongPress = false,
+        ) { authorNameText(nameText) }
+    } else {
+        authorNameText(inCluster.then(nameText))
+    }
+}
+
+/**
  * RFC 077: the face of the assistant that sent the message, on its owner's avatar (raft-ui
  * `MessageItemDelegatedAvatar` via [RaftMessageDelegatedAvatar]): the assistant's 2xs avatar,
  * or the default agent face once the assistant is deleted (grayed and faded).
@@ -382,8 +549,8 @@ private fun ThreadMessageDelegatedFace(delegatedBy: MessageDelegatedBy, surface:
 }
 
 private data class ThreadMessageAvatarGestureCallbacks(
-    val onClick: () -> Unit,
-    val onLongPress: () -> Unit
+    val onClick: (() -> Unit)?,
+    val onLongPress: (() -> Unit)?,
 )
 
 internal fun RaftThreadMessageItem.showsAgentStatusIndicator(): Boolean =

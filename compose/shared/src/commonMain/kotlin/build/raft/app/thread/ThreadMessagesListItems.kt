@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
@@ -82,7 +83,7 @@ internal fun LazyListScope.threadMessageItems(
     onThreadEvent: ThreadEventHandler,
     onOpenMember: (MemberDetailIdentity) -> Unit,
     onExternalAuthor: (RaftThreadMessageItem) -> Unit,
-    onMentionAuthor: (RaftThreadMessageItem) -> Unit,
+    onMentionAuthor: (ThreadMentionTarget) -> Unit,
     onOpenMarkdownTag: (ThreadMarkdownTag, String) -> Unit,
     onOpenMarkdownUrl: (String) -> Unit,
     quotedPermalinkLoader: ThreadQuotedPermalinkLoader?,
@@ -633,29 +634,51 @@ internal fun LazyListScope.threadMessageItems(
                                 onExpand = { requestRowExpandReveal(message.id) },
                                 handoffReasonMarkdown = handoffReasonMarkdown,
                                 messageBodyTextStyle = messageBodyTextStyle,
+                                agentStatusResolver = agentStatusResolver,
                                 memberAvatarResolver = memberAvatarResolver,
                                 memberModelLabelResolver = memberModelLabelResolver,
                                 onOpenMember = onOpenMember,
+                                onMentionAuthor = onMentionAuthor,
+                                diagnosticsLogger = diagnosticsLogger,
                                 isDm = renderPayload.directMessageSurface,
                             )
                         }
                     }
                 } else if (isSystemMessage && actionCard == null) {
-                    ThreadSystemMessageRow(
-                        message = displayMessage,
-                        timestampValue = message.timestampLabel,
-                        timeline = renderPayload.messages,
-                        handoffTimeline = taskHandoffTimelineById[message.id],
-                        serverSlug = currentServerSlug,
-                        onOpenUrl = onOpenMarkdownUrl,
-                        onExpand = { requestRowExpandReveal(message.id) },
-                        handoffReasonMarkdown = handoffReasonMarkdown,
-                        messageBodyTextStyle = messageBodyTextStyle,
-                        memberAvatarResolver = memberAvatarResolver,
-                        memberModelLabelResolver = memberModelLabelResolver,
-                        onOpenMember = onOpenMember,
-                        isDm = renderPayload.directMessageSurface,
-                    )
+                    val isTaskHandoff =
+                        remember(displayMessage.metadata, displayMessage.messageType) {
+                            displayMessage.taskHandoffNotice() != null
+                        }
+                    val renderSystemRow: @Composable () -> Unit = {
+                        ThreadSystemMessageRow(
+                            message = displayMessage,
+                            timestampValue = message.timestampLabel,
+                            timeline = renderPayload.messages,
+                            handoffTimeline = taskHandoffTimelineById[message.id],
+                            serverSlug = currentServerSlug,
+                            onOpenUrl = onOpenMarkdownUrl,
+                            onExpand = { requestRowExpandReveal(message.id) },
+                            handoffReasonMarkdown = handoffReasonMarkdown,
+                            messageBodyTextStyle = messageBodyTextStyle,
+                            agentStatusResolver = agentStatusResolver,
+                            memberAvatarResolver = memberAvatarResolver,
+                            memberModelLabelResolver = memberModelLabelResolver,
+                            onOpenMember = onOpenMember,
+                            onMentionAuthor = onMentionAuthor,
+                            diagnosticsLogger = diagnosticsLogger,
+                            isDm = renderPayload.directMessageSurface,
+                        )
+                    }
+                    if (isTaskHandoff) {
+                        ThreadTimeRevealRow(
+                            state = timeReveal,
+                            timeLabel = formatThreadTimeRevealLabel(message.timestampLabel, renderConfig.timeContext),
+                            continuation = false,
+                            content = renderSystemRow,
+                        )
+                    } else {
+                        renderSystemRow()
+                    }
                 } else {
                     val translationUi =
                         if (translationStore != null) {

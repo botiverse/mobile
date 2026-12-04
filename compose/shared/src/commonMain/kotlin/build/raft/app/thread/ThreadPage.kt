@@ -5071,15 +5071,15 @@ private fun SharedThreadRouteContentContent(
             newMessageMenuEnabled = newMessageMenuEnabled,
             currentServerSlug = currentServerSlug,
             translationStore = translationStore,
-            mentionHandleResolver = { message ->
-                message.threadMentionHandle(
+            mentionHandleResolver = { target ->
+                target.resolveMentionHandle(
                     canonicalMemberHandle =
                         threadMembersServerId?.let { serverId ->
                             serverMembersStore?.currentCanonicalMentionHandle(
                                 serverId = serverId,
                                 mentionChannelId = memberSuggestionScopeChannelId,
                                 fallbackChannelId = threadMembersChannelId?.value,
-                                memberId = message.authorId
+                                memberId = target.memberId
                             )
                         }
                 )

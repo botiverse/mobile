@@ -690,6 +690,7 @@ private fun SettingsAppearancePreview(fontSizeKey: String) {
         ThreadMessageCard(
             message = message,
             messageBodyTextStyle = bodyStyle,
+            interactive = false,
             showReplyAction = false,
             showSaveAction = false,
             taskOpenEnabled = false,

@@ -1,12 +1,17 @@
 package build.raft.app
 
 import build.raft.app.data.InMemoryRaftKeyValueStore
+import build.raft.app.data.TaskAssignmentNoticeParty
+import build.raft.app.data.TaskAssignmentPartyType
 import build.raft.app.data.ThreadSendMessageMention
 import build.raft.app.data.ThreadSendMessageRequestBody
 import build.raft.app.data.buildSharedThreadSendMessageBody
 import build.raft.app.model.MemberKind
 import build.raft.app.thread.RaftThreadMessageItem
 import build.raft.app.thread.dispatch
+import build.raft.app.thread.resolveMentionHandle
+import build.raft.app.thread.structuredMention
+import build.raft.app.thread.taskHandoffMentionTarget
 import build.raft.app.thread.threadAuthorStructuredMention
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -92,6 +97,20 @@ class ComposerPersonAgentMentionTest {
         assertEquals(ThreadSendMessageMention("agent", AgentId, "skyzh"), agentMessage.threadAuthorStructuredMention("skyzh"))
         assertEquals(ThreadSendMessageMention("user", HumanId, "skyzh"), humanMessage.threadAuthorStructuredMention("skyzh"))
         assertNull(agentMessage.copy(authorKind = "system").threadAuthorStructuredMention("skyzh"))
+    }
+
+    @Test
+    fun taskHandoffMentionTargetResolvesExplicitHandleEvenWhenEqualToDisplayNameAndPrefersCanonicalStore() {
+        val agentActor = TaskAssignmentNoticeParty(TaskAssignmentPartyType.Agent, AgentId, name = "Samuel", displayName = "Samuel")
+        val target = requireNotNull(agentActor.taskHandoffMentionTarget(displayName = "Samuel", sourceMessageId = "handoff-1"))
+        assertEquals("Samuel", target.resolveMentionHandle(canonicalMemberHandle = null))
+        assertEquals("samuel-canonical", target.resolveMentionHandle(canonicalMemberHandle = "samuel-canonical"))
+        assertEquals(ThreadSendMessageMention("agent", AgentId, "Samuel"), target.structuredMention("Samuel"))
+
+        val humanActor = TaskAssignmentNoticeParty(TaskAssignmentPartyType.User, HumanId, name = "artin", displayName = "Artin")
+        val humanTarget = requireNotNull(humanActor.taskHandoffMentionTarget(displayName = "Artin", sourceMessageId = "handoff-2"))
+        assertEquals("artin", humanTarget.resolveMentionHandle(canonicalMemberHandle = null))
+        assertEquals(ThreadSendMessageMention("user", HumanId, "artin"), humanTarget.structuredMention("artin"))
     }
 
     private fun startedStore(): SharedThreadComposerDraftStore =

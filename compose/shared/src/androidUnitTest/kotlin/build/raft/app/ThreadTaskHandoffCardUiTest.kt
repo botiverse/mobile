@@ -6,12 +6,15 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertContentDescriptionEquals
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
@@ -37,6 +40,7 @@ import build.raft.app.model.TaskSummary
 import build.raft.app.resources.StringDesc
 import build.raft.app.thread.LocalThreadActionCardNames
 import build.raft.app.thread.LocalThreadActionCardSpecHost
+import build.raft.app.thread.LocalThreadShareCaptureActive
 import build.raft.app.thread.LocalThreadTaskTitlesByNumber
 import build.raft.app.thread.RaftThreadMessageItem
 import build.raft.app.thread.TaskHandoffActorAvatarTag
@@ -49,6 +53,7 @@ import build.raft.app.thread.TaskHandoffMessageTag
 import build.raft.app.thread.ThreadActionCardEntityKind
 import build.raft.app.thread.ThreadActionCardNameLookup
 import build.raft.app.thread.ThreadActionCardSpecHost
+import build.raft.app.thread.ThreadMentionTarget
 import build.raft.app.thread.ThreadMessageAvatarTestTag
 import build.raft.app.thread.ThreadSystemMessageRow
 import build.raft.app.thread.ThreadTaskHandoffReasonMarkdown
@@ -101,6 +106,8 @@ class ThreadTaskHandoffCardUiTest {
         taskTitles: Map<Int, String> = emptyMap(),
         names: ThreadActionCardNameLookup = ThreadActionCardNameLookup.None,
         onOpenMember: ((MemberDetailIdentity) -> Unit)? = null,
+        onMentionAuthor: ((ThreadMentionTarget) -> Unit)? = null,
+        shareCaptureActive: Boolean = false,
     ) {
         setContent {
             val pager = remember { object : Pager() {}.apply { pageData = PageData(JSONObject()) } }
@@ -109,6 +116,7 @@ class ThreadTaskHandoffCardUiTest {
                 LocalThreadActionCardSpecHost provides ThreadActionCardSpecHost(viewerUserId = viewerUserId),
                 LocalThreadTaskTitlesByNumber provides taskTitles,
                 LocalThreadActionCardNames provides names,
+                LocalThreadShareCaptureActive provides shareCaptureActive,
             ) {
                 RaftDesignSystemTheme {
                     ThreadTaskHandoffFixtures.WithTime {
@@ -120,6 +128,7 @@ class ThreadTaskHandoffCardUiTest {
                                     timeline = lines.toList(),
                                     handoffReasonMarkdown = reasonMarkdown,
                                     onOpenMember = onOpenMember,
+                                    onMentionAuthor = onMentionAuthor,
                                 )
                             }
                         }
@@ -438,6 +447,89 @@ class ThreadTaskHandoffCardUiTest {
             onNode(hasText("before Friday", substring = true), useUnmergedTree = true).performTouchInput { click(at) }
             waitForIdle()
             assertEquals(listOf(LINK), opened)
+        }
+
+    @Test
+    fun longPressingActorAvatarAndTappingActorNameMentionTheActor() =
+        runRobolectricComposeUiTest {
+            val f = ThreadTaskHandoffFixtures
+            val mentioned = mutableListOf<ThreadMentionTarget>()
+            val openedMembers = mutableListOf<MemberDetailIdentity>()
+            val handoff = f.line("h1", "2026-11-10T08:00:00.000Z", f.otter, f.xx, "Your call")
+            timeline(
+                handoff,
+                onOpenMember = { openedMembers += it },
+                onMentionAuthor = { mentioned += it },
+            )
+            val avatar = onNodeWithTag(ThreadMessageAvatarTestTag, useUnmergedTree = true)
+            val actions = avatar.fetchSemanticsNode().config[SemanticsActions.CustomActions]
+            assertEquals(listOf("Mention Otter"), actions.map { it.label })
+
+            avatar.performTouchInput { longClick() }
+            waitForIdle()
+            onNodeWithTag(TaskHandoffActorNameTag, useUnmergedTree = true).performClick()
+            waitForIdle()
+
+            assertEquals(2, mentioned.size)
+            assertEquals(listOf(f.otter.id, f.otter.id), mentioned.map { it.memberId })
+            assertEquals(listOf(MemberKind.Agent, MemberKind.Agent), mentioned.map { it.memberKind })
+            assertEquals(listOf("otter", "otter"), mentioned.map { it.fallbackHandle })
+            assertTrue(openedMembers.isEmpty(), "mentioning via long-press or name tap must not open profile")
+        }
+
+    @Test
+    fun withoutMentionHandlerAvatarOmitsMentionActionAndNameFallsBackToProfile() =
+        runRobolectricComposeUiTest {
+            val f = ThreadTaskHandoffFixtures
+            val openedMembers = mutableListOf<MemberDetailIdentity>()
+            val handoff = f.line("h1", "2026-11-10T08:00:00.000Z", f.otter, f.xx, "Your call")
+            timeline(
+                handoff,
+                onOpenMember = { openedMembers += it },
+            )
+            val avatarConfig = onNodeWithTag(ThreadMessageAvatarTestTag, useUnmergedTree = true).fetchSemanticsNode().config
+            assertNull(avatarConfig.getOrNull(SemanticsActions.CustomActions))
+
+            onNodeWithTag(TaskHandoffActorNameTag, useUnmergedTree = true).performClick()
+            waitForIdle()
+            assertEquals(listOf(f.otter.id), openedMembers.map { it.memberId.value })
+        }
+
+    @Test
+    fun shareCaptureDisablesActorAvatarAndNameInteractions() =
+        runRobolectricComposeUiTest {
+            val f = ThreadTaskHandoffFixtures
+            val openedMembers = mutableListOf<MemberDetailIdentity>()
+            val mentioned = mutableListOf<ThreadMentionTarget>()
+            val handoff = f.line("h1", "2026-11-10T08:00:00.000Z", f.otter, f.xx, "Your call")
+            timeline(
+                handoff,
+                onOpenMember = { openedMembers += it },
+                onMentionAuthor = { mentioned += it },
+                shareCaptureActive = true,
+            )
+            val avatar = onNodeWithTag(ThreadMessageAvatarTestTag, useUnmergedTree = true)
+            val avatarConfig = avatar.fetchSemanticsNode().config
+            assertNull(avatarConfig.getOrNull(SemanticsProperties.Role))
+            assertNull(avatarConfig.getOrNull(SemanticsActions.OnClick))
+            assertNull(avatarConfig.getOrNull(SemanticsActions.CustomActions))
+
+            val actorName = onNodeWithTag(TaskHandoffActorNameTag, useUnmergedTree = true)
+            val nameConfig = actorName.fetchSemanticsNode().config
+            assertNull(nameConfig.getOrNull(SemanticsProperties.Role))
+            assertNull(nameConfig.getOrNull(SemanticsActions.OnClick))
+            assertNull(nameConfig.getOrNull(SemanticsActions.OnLongClick))
+
+            avatar.performTouchInput { click() }
+            waitForIdle()
+            avatar.performTouchInput { longClick() }
+            waitForIdle()
+            actorName.performTouchInput { click() }
+            waitForIdle()
+            actorName.performTouchInput { longClick() }
+            waitForIdle()
+            assertTrue(openedMembers.isEmpty())
+            assertTrue(mentioned.isEmpty())
         }
 
     private companion object {
