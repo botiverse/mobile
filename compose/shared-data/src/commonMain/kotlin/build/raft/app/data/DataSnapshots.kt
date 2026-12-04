@@ -6,6 +6,7 @@ import build.raft.app.data.generated.MarkUnreadOutcomeDto
 import build.raft.app.model.*
 import build.raft.app.network.sync.ReplyPreview
 import build.raft.app.resources.StringDesc
+import kotlin.concurrent.Volatile
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
@@ -1174,6 +1175,39 @@ data class TaskSnapshot(
     @RaftCoreInternalApi
     val projectionIndex: SharedTasksProjectionIndex by lazy(LazyThreadSafetyMode.PUBLICATION) {
         SharedTasksProjectionIndex.build(tasks)
+    }
+
+    @Volatile
+    private var cachedProjectionSlice: SharedTasksProjectionSlice? = null
+
+    /**
+     * Reuses the [SharedTasksProjectionSlice] instance for this immutable snapshot when status
+     * flags match, so repeated projection selects preserve reference identity (`===`) and avoid
+     * O(N) task list comparisons on unchanged snapshots.
+     */
+    internal fun projectionSlice(
+        status: SharedTasksDataStoreStatus,
+        isExactScopeLoaded: Boolean,
+        needsCanonicalRefetch: Boolean,
+    ): SharedTasksProjectionSlice {
+        val existing = cachedProjectionSlice
+        if (
+            existing != null &&
+            existing.status == status &&
+            existing.isExactScopeLoaded == isExactScopeLoaded &&
+            existing.needsCanonicalRefetch == needsCanonicalRefetch
+        ) {
+            return existing
+        }
+        val created =
+            SharedTasksProjectionSlice(
+                status = status,
+                isExactScopeLoaded = isExactScopeLoaded,
+                tasks = tasks,
+                needsCanonicalRefetch = needsCanonicalRefetch,
+            ).attachIndexProvider { projectionIndex }
+        cachedProjectionSlice = created
+        return created
     }
 }
 

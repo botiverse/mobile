@@ -2,9 +2,6 @@ package build.raft.app.thread
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsHoveredAsState
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -58,6 +55,9 @@ import build.raft.designsystem.theme.RaftPointerInput
 import build.raft.designsystem.theme.RaftScale
 import build.raft.designsystem.theme.RaftTheme
 import build.raft.designsystem.tokens.RaftStroke
+import build.raft.designsystem.components.rememberRaftInteractionSource
+import build.raft.designsystem.components.collectIsPressedAsStateDirect
+import build.raft.designsystem.components.collectIsHoveredAsStateDirect
 
 /*
  * Quote Reply v1 one-line quote chips (botiverse/slock #16210, `QuoteChip.tsx` + `quoteChipModel.ts` +
@@ -276,9 +276,9 @@ internal fun ThreadQuoteChipFrame(
     val iconButtonSize = if (isDesktopMouse) QuoteChipIconButtonSizeDesktop else QuoteChipIconButtonSizePhone
     val iconGlyphSize = if (isDesktopMouse) QuoteChipIconGlyphSizeDesktop else QuoteChipIconGlyphSizePhone
 
-    val mainInteraction = remember { MutableInteractionSource() }
-    val mainHovered by mainInteraction.collectIsHoveredAsState()
-    val mainPressed by mainInteraction.collectIsPressedAsState()
+    val mainInteraction = rememberRaftInteractionSource()
+    val mainHovered by mainInteraction.collectIsHoveredAsStateDirect()
+    val mainPressed by mainInteraction.collectIsPressedAsStateDirect()
     val interactive = onJump != null
 
     val fillColor =
@@ -463,8 +463,8 @@ private fun QuoteChipIconButton(
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
-    val interaction = remember { MutableInteractionSource() }
-    val hovered by interaction.collectIsHoveredAsState()
+    val interaction = rememberRaftInteractionSource()
+    val hovered by interaction.collectIsHoveredAsStateDirect()
     val colors = RaftTheme.colors
     val iconColor = if (hovered) colors.foreground else tint
 

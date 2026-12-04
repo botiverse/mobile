@@ -9,7 +9,6 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -126,6 +125,7 @@ import build.raft.designsystem.theme.LocalRaftContentColor
 import build.raft.designsystem.theme.RaftTheme
 import build.raft.designsystem.tokens.RaftRadius
 import build.raft.designsystem.tokens.RaftStroke
+import build.raft.designsystem.components.rememberRaftInteractionSource
 import kotlin.time.Clock
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -1036,7 +1036,7 @@ internal fun ActivityToAnswerRow(
         label = "to_answer_row_alpha",
     )
     var pressed by remember(item.messageId) { mutableStateOf(false) }
-    val hoverSource = remember { MutableInteractionSource() }
+    val hoverSource = rememberRaftInteractionSource()
     val hover = rememberRaftStateOverlay(hoverSource, RaftHoverTier.Cell, selected = selected || menuOpen || pressed)
     var pointerHovering by remember(item.messageId) { mutableStateOf(false) }
     val secondaryAnchor = remember(item.messageId) { RaftLiveRootAnchorRef(identity = "to-answer-secondary:${item.messageId}") }

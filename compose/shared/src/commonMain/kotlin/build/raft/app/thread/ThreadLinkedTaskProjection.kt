@@ -27,7 +27,24 @@ internal data class ThreadLinkedTasksProjection(
     val sourceTaskLists: Map<String, List<TaskSummary>> = emptyMap(),
     /** The reader's user id: an assignee who is the reader reads "You" in those lists. */
     val viewerUserId: String? = null,
-)
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is ThreadLinkedTasksProjection) return false
+        if (authoritative != other.authoritative) return false
+        if (viewerUserId != other.viewerUserId) return false
+        if (sourceTaskLists !== other.sourceTaskLists && sourceTaskLists != other.sourceTaskLists) return false
+        return lookup === other.lookup || lookup == other.lookup
+    }
+
+    override fun hashCode(): Int {
+        var result = authoritative.hashCode()
+        result = 31 * result + lookup.hashCode()
+        result = 31 * result + sourceTaskLists.hashCode()
+        result = 31 * result + (viewerUserId?.hashCode() ?: 0)
+        return result
+    }
+}
 
 /**
  * Task v2 (slock web ChatPanel `tasksByMessageId` / `taskListsByMessageId`, ThreadPanel
@@ -36,6 +53,7 @@ internal data class ThreadLinkedTasksProjection(
  * channel-only task hangs under none.
  */
 internal fun List<TaskSummary>.threadSourceTaskLists(): Map<String, List<TaskSummary>> {
+    if (isEmpty()) return emptyMap()
     val byMessage = LinkedHashMap<String, MutableList<TaskSummary>>()
     forEach { task ->
         // Every task, a legacy one included, as web: a message with a legacy and a v2 task under it
@@ -43,8 +61,11 @@ internal fun List<TaskSummary>.threadSourceTaskLists(): Map<String, List<TaskSum
         val anchor = task.threadSourceTaskAnchor() ?: return@forEach
         byMessage.getOrPut(anchor) { mutableListOf() }.add(task)
     }
+    if (byMessage.isEmpty()) return emptyMap()
     return byMessage
-        .mapValues { (_, list) -> list.distinctBy { it.id }.sortedBy { it.taskNumber ?: Int.MAX_VALUE } }
+        .mapValues { (_, list) ->
+            if (list.size <= 1) list else list.distinctBy { it.id }.sortedBy { it.taskNumber ?: Int.MAX_VALUE }
+        }
 }
 
 /**
@@ -241,7 +262,7 @@ internal fun threadLinkedTasksProjection(
     references: ThreadLinkedTaskReferences
 ): ThreadLinkedTasksProjection {
     val channelProjection = channelProjectionSlice.threadLinkedTasksProjection(references)
-    if (channelProjectionSlice.isExactScopeLoaded) return channelProjection
+    if (channelProjectionSlice.isExactScopeLoaded || references.isEmpty) return channelProjection
     val unscopedServerLookup =
         serverProjectionSlice.projectionIndex.unscopedTasks
             .threadLinkedTasksByMessageLookup(references)
@@ -349,35 +370,56 @@ private fun <K, V> MutableMap<K, V>.putLinkedTaskIfAbsent(key: K, value: V) {
     }
 }
 
-internal fun List<TaskSummary>.threadLinkedTasksByMessageLookup(): Map<String, TaskSummary> =
-    buildMap {
+private fun MutableMap<String, TaskSummary>.putLinkedTaskEntries(task: TaskSummary) {
+    task.messageId?.value?.trim()?.takeIf { it.isNotBlank() }?.let { messageId ->
+        put(messageId, task)
+    }
+    task.id.value.trim().takeIf { it.isNotBlank() }?.let { taskId ->
+        putLinkedTaskIfAbsent(taskId, task)
+        putLinkedTaskIfAbsent(ThreadTaskIdLookupPrefix + taskId, task)
+    }
+    task.taskNumber?.let { taskNumber ->
+        putLinkedTaskIfAbsent(ThreadTaskNumberLookupPrefix + taskNumber, task)
+    }
+}
+
+internal fun List<TaskSummary>.threadLinkedTasksByMessageLookup(): Map<String, TaskSummary> {
+    if (isEmpty()) return emptyMap()
+    return buildMap {
         this@threadLinkedTasksByMessageLookup.forEach { task ->
-            task.messageId?.value?.trim()?.takeIf { it.isNotBlank() }?.let { messageId ->
-                put(messageId, task)
-            }
-            task.id.value.trim().takeIf { it.isNotBlank() }?.let { taskId ->
-                putLinkedTaskIfAbsent(taskId, task)
-                putLinkedTaskIfAbsent(ThreadTaskIdLookupPrefix + taskId, task)
-            }
-            task.taskNumber?.let { taskNumber ->
-                putLinkedTaskIfAbsent(ThreadTaskNumberLookupPrefix + taskNumber, task)
-            }
+            putLinkedTaskEntries(task)
         }
     }
+}
 
 internal fun List<TaskSummary>.threadLinkedTasksByMessageLookup(
     references: ThreadLinkedTaskReferences
 ): Map<String, TaskSummary> {
-    if (references.isEmpty) return emptyMap()
-    return filter { task -> task.matchesThreadLinkedTaskReferences(references) }
-        .threadLinkedTasksByMessageLookup()
+    if (references.isEmpty || isEmpty()) return emptyMap()
+    var matched: LinkedHashMap<String, TaskSummary>? = null
+    forEach { task ->
+        if (!task.matchesThreadLinkedTaskReferences(references)) return@forEach
+        val map = matched ?: LinkedHashMap<String, TaskSummary>().also { matched = it }
+        map.putLinkedTaskEntries(task)
+    }
+    return matched ?: emptyMap()
 }
 
-private fun TaskSummary.matchesThreadLinkedTaskReferences(references: ThreadLinkedTaskReferences): Boolean =
-    messageId?.value?.trim()?.takeIf { it.isNotBlank() }?.let { it in references.messageIds } == true ||
-        id.value.trim().takeIf { it.isNotBlank() }?.let { it in references.messageIds } == true ||
-        id.value.trim().takeIf { it.isNotBlank() }?.let { it in references.taskIds } == true ||
-        taskNumber?.let { it in references.taskNumbers } == true
+private fun TaskSummary.matchesThreadLinkedTaskReferences(references: ThreadLinkedTaskReferences): Boolean {
+    if (references.messageIds.isNotEmpty()) {
+        val mid = messageId?.value?.trim()?.takeIf { it.isNotBlank() }
+        if (mid != null && mid in references.messageIds) return true
+    }
+    if (references.messageIds.isNotEmpty() || references.taskIds.isNotEmpty()) {
+        val tid = id.value.trim().takeIf { it.isNotBlank() }
+        if (tid != null && (tid in references.messageIds || tid in references.taskIds)) return true
+    }
+    if (references.taskNumbers.isNotEmpty()) {
+        val num = taskNumber
+        if (num != null && num in references.taskNumbers) return true
+    }
+    return false
+}
 
 internal fun Map<String, TaskSummary>.threadLinkedTaskForMessage(message: RaftThreadMessageItem): TaskSummary? =
     get(message.id) ?: message.taskId?.trim()?.takeIf { it.isNotBlank() }?.let { taskId ->

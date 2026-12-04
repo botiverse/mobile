@@ -1,7 +1,6 @@
 package build.raft.app
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
@@ -101,6 +100,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import build.raft.designsystem.components.RaftEmptyState
 import build.raft.designsystem.components.RaftEmptyStateDefaults
+import build.raft.designsystem.components.rememberRaftInteractionSource
 
 /*
  * Drafts (botiverse/slock #12159, server flag `drafts_section_v0`): every conversation where the person
@@ -984,7 +984,7 @@ internal fun RaftDraftRow(
     val draftLabel = stringResource(Res.string.drafts_row_draft_label)
     val openLabel = stringResource(Res.string.common_open)
     var pressed by remember(model.key) { mutableStateOf(false) }
-    val hoverSource = remember { MutableInteractionSource() }
+    val hoverSource = rememberRaftInteractionSource()
     val hover = rememberRaftStateOverlay(hoverSource, RaftHoverTier.Cell, selected = selected || pressed)
     Box(
         modifier =

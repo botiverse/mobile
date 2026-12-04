@@ -16,7 +16,6 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.testTag
 import build.raft.designsystem.components.raftStateOverlay
 import build.raft.designsystem.components.rememberRaftStateOverlay
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.ui.graphics.RectangleShape
 import build.raft.app.resources.*
 import build.raft.app.thread.delegatedPreviewSender
@@ -148,6 +147,7 @@ import build.raft.designsystem.theme.RaftTheme
 import build.raft.designsystem.theme.RaftPointerInput
 import build.raft.designsystem.theme.RaftScale
 import build.raft.designsystem.tokens.RaftRadius
+import build.raft.designsystem.components.rememberRaftInteractionSource
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.graphics.Shape
 
@@ -1186,7 +1186,7 @@ internal fun ActivityConversationListRow(
     var pressed by remember(item.key) { mutableStateOf(false) }
     // raft-ui InboxItem is a list cell: a mouse or trackpad lays `fill-cell-hover` (150ms ease-out),
     // never a finger. A selected row, a row with its menu open and a pressed row keep their own fill.
-    val hoverSource = remember { MutableInteractionSource() }
+    val hoverSource = rememberRaftInteractionSource()
     val hover =
         rememberRaftStateOverlay(hoverSource, RaftHoverTier.Cell, selected = selected || menuOpen || pressed, highlighted = hoverPreview)
     // A mouse or trackpad over the row (never a finger: raftPointerHoverPosition drops touch).

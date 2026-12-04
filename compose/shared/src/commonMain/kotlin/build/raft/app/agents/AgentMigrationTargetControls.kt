@@ -3,7 +3,6 @@ package build.raft.app
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -62,6 +61,7 @@ import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
 import build.raft.designsystem.tokens.RaftRadius
 import build.raft.designsystem.tokens.RaftStroke
+import build.raft.designsystem.components.rememberRaftInteractionSource
 
 /*
  * Toolbar controls and runtime marks for the Move Agent dialog's target picker
@@ -359,7 +359,7 @@ internal fun AgentMigrationTargetRuntimeFilter(
                     val rowInk = if (rowEnabled) colors.foreground else colors.foregroundDisabled
                     val iconInk = if (rowEnabled) colors.foregroundMuted else colors.foregroundDisabled
                     val itemShape = RoundedCornerShape(RaftRadius.Chip)
-                    val interactionSource = remember { MutableInteractionSource() }
+                    val interactionSource = rememberRaftInteractionSource()
                     Row(
                         modifier =
                             Modifier

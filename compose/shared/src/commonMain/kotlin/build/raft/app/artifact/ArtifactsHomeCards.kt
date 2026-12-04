@@ -100,7 +100,6 @@ import build.raft.designsystem.components.RaftSkeletonVariant
 import build.raft.designsystem.components.RaftTextLink
 import build.raft.designsystem.components.RaftTextLinkVariant
 import build.raft.designsystem.components.raftClickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import build.raft.designsystem.components.ProvideRaftCoverStateOverlay
 import build.raft.designsystem.components.RaftHoverTier
 import build.raft.designsystem.components.rememberRaftStateOverlay
@@ -109,6 +108,7 @@ import build.raft.designsystem.theme.LocalRaftContentColor
 import build.raft.designsystem.theme.RaftTheme
 import build.raft.designsystem.tokens.RaftRadius
 import build.raft.designsystem.tokens.RaftStroke
+import build.raft.designsystem.components.rememberRaftInteractionSource
 
 /*
  * Compact grid tiles, thumbnail list rows, group headings, settled strip, badges, skeleton, and
@@ -341,7 +341,7 @@ internal fun ArtifactsHomeTile(
     var boxSize by remember { mutableStateOf(IntSize.Zero) }
     // One source for the tile's press: raftClickable draws it behind the title and meta rows, and
     // the cover (opaque: a screenshot, an excerpt on its own fill) draws the same overlay on top.
-    val pressSource = remember { MutableInteractionSource() }
+    val pressSource = rememberRaftInteractionSource()
     // An interactive MessageEmbed's tier (slock #18020): hover `overlay-subtle`, press `overlay-medium`.
     val coverOverlay = rememberRaftStateOverlay(pressSource, RaftHoverTier.Subtle)
     val hasTopRight = unfollowed || row.summary.settled != null

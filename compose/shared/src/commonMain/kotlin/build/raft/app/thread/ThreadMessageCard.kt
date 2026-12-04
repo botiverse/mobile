@@ -72,7 +72,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -145,6 +144,7 @@ import build.raft.app.agentLoungeLabelOrNull
 import build.raft.app.currentRaftDateTimeContext
 import build.raft.app.currentRaftTimeContextProvider
 import build.raft.designsystem.tokens.RaftUiComponentTokens
+import build.raft.designsystem.components.rememberRaftInteractionSource
 
 internal data class ThreadMessageMetadataSlotLayout(
     val widthDp: Float,
@@ -1467,7 +1467,7 @@ private fun ThreadMessageCardContent(
     // raft-ui MessageItem `not-data-located:hover:[--mi-row-fill:var(--fill-subtle)]`: a mouse or
     // trackpad over the row lays the subtle tier; a finger never does. A row that already has a
     // fill (checked, its menu open, the current search match, located) keeps it.
-    val rowHoverSource = remember { MutableInteractionSource() }
+    val rowHoverSource = rememberRaftInteractionSource()
     val rowHoverEnabled =
         interactive && !(shareSelectionActive && selectedForShare) && !popupOpen && !searchMatch && locatedStrength <= 0f
     val rowHover = rememberRaftStateOverlay(rowHoverSource, RaftHoverTier.Subtle, enabled = rowHoverEnabled)

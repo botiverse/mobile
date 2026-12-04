@@ -36,7 +36,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.runtime.setValue
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -86,6 +85,7 @@ import build.raft.designsystem.components.raftCopyable
 import build.raft.designsystem.components.raftPaneGridFitHead
 import build.raft.designsystem.components.raftSafeAreaHorizontalPadding
 import build.raft.designsystem.components.RaftBackButtonDefaults
+import build.raft.designsystem.components.rememberRaftInteractionSource
 
 // raft-ui `sidebarSectionDisclosure`: a 14px chevron (`size-3.5`), `gap-1.5`, all in ink-3.
 private val SectionChevronSize = 14.dp
@@ -338,7 +338,7 @@ internal fun RaftTopPageHeader(
                         // Title tap is a hidden shortcut (scroll to top), not a control: no press wash.
                         // raw-click: hidden shortcut, the title's tap scrolls to top; shows no press
                         Modifier.clickable(
-                            interactionSource = remember { MutableInteractionSource() },
+                            interactionSource = rememberRaftInteractionSource(),
                             indication = null,
                             onClick = onTitleClick,
                         )
@@ -526,7 +526,7 @@ internal fun RaftPanelBackHeader(
                         if (onTitleClick != null) {
                             // raw-click: hidden shortcut, the title's tap scrolls to top; shows no press
                             Modifier.weight(1f).clickable(
-                                interactionSource = remember { MutableInteractionSource() },
+                                interactionSource = rememberRaftInteractionSource(),
                                 indication = null,
                                 onClick = onTitleClick,
                             )

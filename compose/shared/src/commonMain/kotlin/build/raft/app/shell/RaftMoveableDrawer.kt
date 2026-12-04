@@ -9,7 +9,6 @@ import androidx.compose.foundation.gestures.DraggableState
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.draggable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -40,6 +39,7 @@ import build.raft.app.settle
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
+import build.raft.designsystem.components.rememberRaftInteractionSource
 
 /**
  * Compose replacement for Kuikly's `MoveableDrawer` (a two-page native pager: page 0 is the
@@ -165,7 +165,7 @@ internal fun RaftMoveableDrawer(
                         }
                         // raw-click: scrim, a tap outside only dismisses; not a control
                         .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
+                            interactionSource = rememberRaftInteractionSource(),
                             indication = null,
                         ) {
                             scope.launch { state.close() }

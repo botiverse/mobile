@@ -4,11 +4,14 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.FocusInteraction
+import androidx.compose.foundation.interaction.HoverInteraction
 import androidx.compose.foundation.interaction.Interaction
 import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -170,6 +173,89 @@ internal class RaftDirectInteractionSource : MutableInteractionSource {
         dispatch(interaction)
         return backing?.tryEmit(interaction) ?: true
     }
+}
+
+/**
+ * Creates a lightweight [MutableInteractionSource] backed by [RaftDirectInteractionSource] so
+ * design-system state observers, [collectIsPressedAsStateDirect], and
+ * [collectIsHoveredAsStateDirect] receive interactions synchronously without spawning idle
+ * `SharedFlow.collect` coroutines.
+ */
+fun createRaftInteractionSource(): MutableInteractionSource = RaftDirectInteractionSource()
+
+/** Remembers a lightweight [MutableInteractionSource] created by [createRaftInteractionSource]. */
+@Composable
+fun rememberRaftInteractionSource(): MutableInteractionSource = remember { RaftDirectInteractionSource() }
+
+/**
+ * Registers a synchronous [listener] on [this] when backed by [RaftDirectInteractionSource],
+ * returning an idempotent unsubscribe callback; returns `null` for standard [InteractionSource]s
+ * so callers can fall back to `interactions.collect`.
+ */
+fun InteractionSource.subscribeRaftDirectInteractionsOrNull(
+    listener: (Interaction) -> Unit,
+): (() -> Unit)? = (this as? RaftDirectInteractionSource)?.addListener(listener)
+
+/**
+ * Observes foundation [PressInteraction.Press] / [PressInteraction.Release] /
+ * [PressInteraction.Cancel] on [this] without spawning an idle `SharedFlow.collect` coroutine
+ * when backed by [RaftDirectInteractionSource]; falls back to [collectIsPressedAsState] for
+ * external [InteractionSource]s.
+ */
+@Composable
+fun InteractionSource.collectIsPressedAsStateDirect(): State<Boolean> {
+    if (this is RaftDirectInteractionSource) {
+        val isPressed = remember(this) { mutableStateOf(false) }
+        DisposableEffect(this) {
+            val pressInteractions = mutableListOf<PressInteraction.Press>()
+            isPressed.value = false
+            val unsubscribe =
+                addListener { interaction ->
+                    when (interaction) {
+                        is PressInteraction.Press -> pressInteractions.add(interaction)
+                        is PressInteraction.Release -> pressInteractions.remove(interaction.press)
+                        is PressInteraction.Cancel -> pressInteractions.remove(interaction.press)
+                    }
+                    isPressed.value = pressInteractions.isNotEmpty()
+                }
+            onDispose {
+                unsubscribe()
+                isPressed.value = false
+            }
+        }
+        return isPressed
+    }
+    return collectIsPressedAsState()
+}
+
+/**
+ * Observes foundation [HoverInteraction.Enter] / [HoverInteraction.Exit] on [this] without
+ * spawning an idle `SharedFlow.collect` coroutine when backed by [RaftDirectInteractionSource];
+ * falls back to [collectIsHoveredAsState] for external [InteractionSource]s.
+ */
+@Composable
+fun InteractionSource.collectIsHoveredAsStateDirect(): State<Boolean> {
+    if (this is RaftDirectInteractionSource) {
+        val isHovered = remember(this) { mutableStateOf(false) }
+        DisposableEffect(this) {
+            val hoverInteractions = mutableListOf<HoverInteraction.Enter>()
+            isHovered.value = false
+            val unsubscribe =
+                addListener { interaction ->
+                    when (interaction) {
+                        is HoverInteraction.Enter -> hoverInteractions.add(interaction)
+                        is HoverInteraction.Exit -> hoverInteractions.remove(interaction.enter)
+                    }
+                    isHovered.value = hoverInteractions.isNotEmpty()
+                }
+            onDispose {
+                unsubscribe()
+                isHovered.value = false
+            }
+        }
+        return isHovered
+    }
+    return collectIsHoveredAsState()
 }
 
 /**

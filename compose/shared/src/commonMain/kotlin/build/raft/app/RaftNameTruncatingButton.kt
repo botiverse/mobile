@@ -2,7 +2,6 @@ package build.raft.app
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.height
@@ -35,6 +34,7 @@ import build.raft.designsystem.theme.LocalRaftContentColor
 import build.raft.designsystem.theme.RaftTheme
 import build.raft.designsystem.tokens.RaftRadius
 import build.raft.designsystem.tokens.RaftStroke
+import build.raft.designsystem.components.rememberRaftInteractionSource
 import org.jetbrains.compose.resources.StringResource
 
 private const val NameTruncatingSentinel = "\uE000"
@@ -95,7 +95,7 @@ internal fun RaftNameTruncatingOutlineButton(
     val edge = if (active) colors.lineStrong else colors.lineHairline
     val shape = RoundedCornerShape(RaftRadius.Control)
     val textStyle = RaftTheme.typography.control.copy(fontWeight = FontWeight.Bold)
-    val interactionSource = remember { MutableInteractionSource() }
+    val interactionSource = rememberRaftInteractionSource()
     val accessibleLabel = if (loading && loadingLabel.isNotBlank()) loadingLabel else fullLabel
     RaftTooltip(text = fullLabel) {
         Box(

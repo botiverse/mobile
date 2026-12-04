@@ -800,7 +800,7 @@ object RaftNotificationAccountSettingsStore {
 }
 
 /** The device's IANA time zone, for new quiet hours. */
-fun raftCurrentTimeZoneId(): String = runCatching { TimeZone.currentSystemDefault().id }.getOrDefault("UTC")
+fun raftCurrentTimeZoneId(): String = runCatching { cachedSystemDefaultTimeZone().id }.getOrDefault("UTC")
 
 /** The pause choices of the settings page (contract §2.1 `pausedUntil`; design §4.3). */
 enum class RaftNotificationPauseOption {

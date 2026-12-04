@@ -2,7 +2,6 @@ package build.raft.app
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -46,6 +45,7 @@ import build.raft.designsystem.theme.LocalRaftContentColor
 import build.raft.designsystem.theme.RaftTheme
 import build.raft.designsystem.tokens.RaftRadius
 import build.raft.designsystem.tokens.RaftStroke
+import build.raft.designsystem.components.rememberRaftInteractionSource
 
 /** RFC 071 §9: the terminal-failure breaker paused automatic wakes; a manual start lifts it. */
 internal const val AgentActivityDetailKindTerminalFailurePaused = "terminal_failure_paused"
@@ -161,7 +161,7 @@ internal fun AgentStatusRowActionButton(
 ) {
     val colors = RaftTheme.colors
     val shape = RoundedCornerShape(RaftRadius.Chip)
-    val interactionSource = remember { MutableInteractionSource() }
+    val interactionSource = rememberRaftInteractionSource()
     val interactive = enabled && !loading
     val visualEnabled = enabled || loading
     val borderColor = if (visualEnabled) colors.lineStrong else colors.lineHairline

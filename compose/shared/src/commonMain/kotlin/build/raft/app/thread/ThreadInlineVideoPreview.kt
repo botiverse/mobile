@@ -5,8 +5,6 @@ import build.raft.app.threadInlineMediaShouldMountPlayer
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -66,6 +64,8 @@ import build.raft.designsystem.tokens.RaftRadius
 import build.raft.designsystem.tokens.RaftSpacing
 import build.raft.designsystem.tokens.RaftStroke
 import build.raft.designsystem.tokens.RaftUiPalette
+import build.raft.designsystem.components.rememberRaftInteractionSource
+import build.raft.designsystem.components.collectIsPressedAsStateDirect
 
 
 internal enum class ThreadInlineVideoPreviewStatus {
@@ -445,8 +445,8 @@ private fun ThreadInlineVideoFailureAction(
     label: String,
     onClick: () -> Unit
 ) {
-    val source = remember { MutableInteractionSource() }
-    val pressed by source.collectIsPressedAsState()
+    val source = rememberRaftInteractionSource()
+    val pressed by source.collectIsPressedAsStateDirect()
     val ink = if (pressed) ThreadInlineVideoInk else ThreadInlineVideoMutedInk
     Row(
         // raw-click: draws its own press (white, underlined) on the black video box, as raft-ui

@@ -4,7 +4,6 @@ import androidx.compose.foundation.shape.CircleShape
 import build.raft.designsystem.components.RaftHoverTier
 import build.raft.designsystem.components.raftClickable
 import androidx.compose.foundation.background
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -45,6 +44,7 @@ import build.raft.designsystem.components.raftTouchTarget
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
 import build.raft.designsystem.tokens.RaftRadius
+import build.raft.designsystem.components.rememberRaftInteractionSource
 
 // The conversation the personal assistant was opened from (web assistant/AssistantContextChip.tsx,
 // slock #12335; #proj-assistant:102aff91): opened from a composer's otter, the assistant's DM
@@ -302,7 +302,7 @@ internal fun ThreadAssistantContextChip(
                 overflow = TextOverflow.Ellipsis,
             )
             RaftTooltip(text = remove) {
-                val source = remember { MutableInteractionSource() }
+                val source = rememberRaftInteractionSource()
                 Box(
                     Modifier
                         .size(12.dp)

@@ -23,7 +23,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -54,6 +53,7 @@ import build.raft.designsystem.components.RaftPressSurface
 import build.raft.designsystem.components.raftPointerHover
 import build.raft.designsystem.components.raftStateOverlay
 import build.raft.designsystem.components.rememberRaftStateOverlay
+import build.raft.designsystem.components.rememberRaftInteractionSource
 
 internal data class SegmentedControlOption(
     val value: String,
@@ -145,7 +145,7 @@ internal fun RaftAnchoredMetaChip(
     // Bottom placements: the chip's content box, inside its padding.
     val geometryAnchor =
         remember(resolvedAnchorOwnerIdentity) { RaftLiveRootAnchorRef(identity = resolvedAnchorOwnerIdentity) }
-    val interactionSource = remember { MutableInteractionSource() }
+    val interactionSource = rememberRaftInteractionSource()
     val interactive = clickDispatch != RaftMetaChipClickDispatch.Disabled
     val anchored = clickDispatch == RaftMetaChipClickDispatch.Anchored
     // raft-ui TaskChip as a button (`[a,button]:hover:overlay-medium [a,button]:active:overlay-medium`):

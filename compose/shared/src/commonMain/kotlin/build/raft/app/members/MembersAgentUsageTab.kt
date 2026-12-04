@@ -2,7 +2,6 @@ package build.raft.app.members
 
 import androidx.compose.foundation.background
 import build.raft.designsystem.components.raftSafeAreaHorizontalPadding
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -105,6 +104,7 @@ import build.raft.designsystem.components.rememberRaftSkeletonDelayPassed
 import build.raft.designsystem.motion.rememberRaftReducedMotion
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
+import build.raft.designsystem.components.rememberRaftInteractionSource
 import kotlin.math.abs
 import kotlinx.coroutines.CancellationException
 
@@ -314,7 +314,7 @@ internal fun MembersAgentUsageTabBody(
                         .toggleable(
                             value = withCacheReads,
                             role = Role.Switch,
-                            interactionSource = remember { MutableInteractionSource() },
+                            interactionSource = rememberRaftInteractionSource(),
                             indication = null,
                             onValueChange = onWithCacheReadsChange,
                         )

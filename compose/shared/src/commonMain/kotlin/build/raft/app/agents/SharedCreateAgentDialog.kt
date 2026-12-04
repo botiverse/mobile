@@ -1,6 +1,5 @@
 package build.raft.app
 
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.ui.semantics.Role
 import build.raft.app.format.raftKeepTogether
 import build.raft.designsystem.components.raftTouchTarget
@@ -117,6 +116,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.widthIn
 import build.raft.app.components.RaftSlotIcon
 import build.raft.designsystem.components.raftClickable
+import build.raft.designsystem.components.rememberRaftInteractionSource
 import kotlinx.serialization.json.JsonObject
 
 // #55 visual parity: the legacy `CREATE_AGENT_DIALOG_BODY_MAX_HEIGHT = 430.dp`
@@ -1690,7 +1690,7 @@ internal fun EnvVarsEditor(
                 }
                 Spacer(Modifier.width(4.dp))
                 val removeLabel = stringResource(Res.string.common_remove)
-                val removeInteractionSource = remember { MutableInteractionSource() }
+                val removeInteractionSource = rememberRaftInteractionSource()
                 val onRemoveEntry = { onChange(entries.toMutableList().also { it.removeAt(idx) }) }
                 Box(
                     modifier =

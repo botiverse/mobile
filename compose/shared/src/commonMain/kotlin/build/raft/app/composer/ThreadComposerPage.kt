@@ -132,7 +132,6 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.Arrangement
@@ -230,6 +229,7 @@ import build.raft.designsystem.components.raftReorderableItem
 import build.raft.designsystem.components.raftReorderableViewport
 import build.raft.designsystem.components.rememberRaftReorderState
 import build.raft.designsystem.tokens.RaftRadius
+import build.raft.designsystem.components.rememberRaftInteractionSource
 
 private const val THREAD_COMPOSER_PAGE_DATA_EVENT = "slockPageData"
 internal const val ThreadComposerAttachImageAction = "attachImage"
@@ -4109,7 +4109,7 @@ private fun ThreadComposerContentLeafBody(
                         // raw-click: blank-area tap only forwards focus to the editor; composer focus shows as the caret, not a fill
                         .clickable(
                             enabled = composerEnabled,
-                            interactionSource = remember { MutableInteractionSource() },
+                            interactionSource = rememberRaftInteractionSource(),
                             indication = null
                         ) {
                             val tapTicket =

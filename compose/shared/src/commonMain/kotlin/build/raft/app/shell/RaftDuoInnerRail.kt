@@ -9,7 +9,6 @@ import build.raft.app.thread.icon
 import build.raft.app.thread.key
 import build.raft.app.visibleHomeNotifications
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.ui.Alignment
 import androidx.compose.foundation.layout.size
@@ -52,6 +51,7 @@ import build.raft.designsystem.components.rememberRaftStateOverlay
 import build.raft.designsystem.theme.RaftTheme
 import build.raft.designsystem.tokens.RaftRadius
 import build.raft.designsystem.tokens.RaftStroke
+import build.raft.designsystem.components.rememberRaftInteractionSource
 
 // iPhone Duo's inner screen is the apps' desktop mode without the top bar (raft-design #859,
 // page-structure "Foldable phones" > "The inner screen"): the rail takes what the top bar held.
@@ -87,7 +87,7 @@ internal fun RaftAppRailServerTile(
     onClick: () -> Unit,
     tooltip: Boolean = true,
 ) {
-    val source = remember { MutableInteractionSource() }
+    val source = rememberRaftInteractionSource()
     // `sticker-ink-medium` under a mouse or trackpad (never a finger), a press, or while open.
     val overlay = rememberRaftStateOverlay(source, RaftHoverTier.Medium, surface = RaftPressSurface.InkSticker, highlighted = open)
     val server = model.currentServer

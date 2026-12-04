@@ -31,7 +31,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -50,6 +49,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import build.raft.designsystem.components.RaftMessageItemToolbarDefaults
+import build.raft.designsystem.components.createRaftInteractionSource
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -110,7 +110,7 @@ internal fun ThreadReactionChip(
     showReactors: Boolean = false
 ) {
     // raft-ui MessageReactionChip (gap 6): the design-system chip draws; the gestures stay here.
-    val hoverInteractionSource = remember(interactionIdentity) { MutableInteractionSource() }
+    val hoverInteractionSource = remember(interactionIdentity) { createRaftInteractionSource() }
     val chipContent: @Composable (onChipClick: (() -> Unit)?) -> Unit = { onChipClick ->
         build.raft.designsystem.components.RaftMessageReaction(
             count = reaction.count,

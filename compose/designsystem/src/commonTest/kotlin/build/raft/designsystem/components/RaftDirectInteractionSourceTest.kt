@@ -1,12 +1,16 @@
 package build.raft.designsystem.components
 
 import androidx.compose.foundation.interaction.FocusInteraction
+import androidx.compose.foundation.interaction.HoverInteraction
 import androidx.compose.foundation.interaction.Interaction
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.ui.geometry.Offset
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
@@ -88,5 +92,27 @@ class RaftDirectInteractionSourceTest {
 
         job.cancel()
         unsubscribe()
+    }
+
+    @Test
+    fun createRaftInteractionSourceAndDirectSubscriptionSkipBackingFlow() {
+        val created = createRaftInteractionSource()
+        val direct = assertNotNull(created as? RaftDirectInteractionSource)
+        val received = mutableListOf<Interaction>()
+        val unsubscribe = assertNotNull(created.subscribeRaftDirectInteractionsOrNull { received += it })
+
+        val enter = HoverInteraction.Enter()
+        val exit = HoverInteraction.Exit(enter)
+        assertTrue(created.tryEmit(enter))
+        assertTrue(created.tryEmit(exit))
+        assertEquals(listOf<Interaction>(enter, exit), received)
+        assertFalse(direct.hasBackingFlow)
+
+        unsubscribe()
+        assertTrue(created.tryEmit(HoverInteraction.Enter()))
+        assertEquals(2, received.size)
+
+        val standard = MutableInteractionSource()
+        assertNull(standard.subscribeRaftDirectInteractionsOrNull { received += it })
     }
 }

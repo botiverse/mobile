@@ -5,9 +5,6 @@ import androidx.compose.foundation.layout.WindowInsetsSides
 import build.raft.designsystem.components.raftSafeAreaHorizontalPadding
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.hoverable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsHoveredAsState
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
@@ -85,6 +82,9 @@ import build.raft.designsystem.theme.RaftPointerInput
 import build.raft.designsystem.theme.RaftScale
 import build.raft.designsystem.theme.RaftTheme
 import build.raft.designsystem.tokens.RaftRadius
+import build.raft.designsystem.components.rememberRaftInteractionSource
+import build.raft.designsystem.components.collectIsPressedAsStateDirect
+import build.raft.designsystem.components.collectIsHoveredAsStateDirect
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -634,8 +634,8 @@ private fun ThreadOutlineTicks(
         userScrollEnabled = finePointer,
     ) {
         itemsIndexed(items, key = { _, item -> item.id }) { index, item ->
-            val interaction = remember { MutableInteractionSource() }
-            val hovered by interaction.collectIsHoveredAsState()
+            val interaction = rememberRaftInteractionSource()
+            val hovered by interaction.collectIsHoveredAsStateDirect()
             Box(
                 Modifier
                     .fillMaxWidth()
@@ -752,9 +752,9 @@ private fun ThreadOutlineCardRow(
     onClick: () -> Unit,
 ) {
     val colors = RaftTheme.colors
-    val interaction = remember { MutableInteractionSource() }
-    val hovered by interaction.collectIsHoveredAsState()
-    val pressed by interaction.collectIsPressedAsState()
+    val interaction = rememberRaftInteractionSource()
+    val hovered by interaction.collectIsHoveredAsStateDirect()
+    val pressed by interaction.collectIsPressedAsStateDirect()
     val rowLabel = stringResource(Res.string.thread_outline_row_label, item.senderName, time, text)
     val tooltip = listOf(text, listOf(item.senderName, time).filter { it.isNotBlank() }.joinToString(" · ")).joinToString("\n")
     RaftTooltip(text = tooltip) {
@@ -864,8 +864,8 @@ private fun ThreadOutlineSheetRow(
 ) {
     val colors = RaftTheme.colors
     val typography = RaftTheme.typography
-    val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
+    val interaction = rememberRaftInteractionSource()
+    val pressed by interaction.collectIsPressedAsStateDirect()
     val rowLabel = stringResource(Res.string.thread_outline_row_label, item.senderName, time, text)
     Row(
         Modifier

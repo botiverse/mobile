@@ -4,8 +4,6 @@ import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -78,6 +76,8 @@ import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
 import build.raft.designsystem.tokens.RaftMenuMetrics
 import build.raft.designsystem.tokens.RaftRadius
+import build.raft.designsystem.components.rememberRaftInteractionSource
+import build.raft.designsystem.components.collectIsPressedAsStateDirect
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -244,8 +244,8 @@ private fun ThreadMessageSheetActionRow(
     held: Boolean = false,
 ) {
     val colors = RaftTheme.colors
-    val interactionSource = remember { MutableInteractionSource() }
-    val clickablePressed by interactionSource.collectIsPressedAsState()
+    val interactionSource = rememberRaftInteractionSource()
+    val clickablePressed by interactionSource.collectIsPressedAsStateDirect()
     var touchPressed by remember { mutableStateOf(false) }
     LaunchedEffect(pressTrackingEnabled) {
         if (!pressTrackingEnabled) touchPressed = false

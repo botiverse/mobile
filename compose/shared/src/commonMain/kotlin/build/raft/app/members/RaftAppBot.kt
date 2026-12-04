@@ -1,9 +1,6 @@
 package build.raft.app.members
 
 import build.raft.app.resources.*
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsHoveredAsState
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -55,6 +52,9 @@ import build.raft.designsystem.components.RaftHoverTier
 import build.raft.designsystem.components.raftClickable
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
+import build.raft.designsystem.components.rememberRaftInteractionSource
+import build.raft.designsystem.components.collectIsPressedAsStateDirect
+import build.raft.designsystem.components.collectIsHoveredAsStateDirect
 import coil3.compose.AsyncImagePainter
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -196,9 +196,9 @@ private fun RaftManagedAppIdentityRow(
         }
         return
     }
-    val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
-    val hovered by interactionSource.collectIsHoveredAsState()
+    val interactionSource = rememberRaftInteractionSource()
+    val pressed by interactionSource.collectIsPressedAsStateDirect()
+    val hovered by interactionSource.collectIsHoveredAsStateDirect()
     val active = pressed || hovered
     Row(
         modifier =

@@ -6,8 +6,6 @@ import build.raft.app.userFacingMessage
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -89,6 +87,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import build.raft.designsystem.components.raftClickable
 import build.raft.designsystem.components.RaftPressSurface
+import build.raft.designsystem.components.rememberRaftInteractionSource
+import build.raft.designsystem.components.collectIsPressedAsStateDirect
 
 /*
  * The agent's change-avatar dialog: web `AgentProfileEditDialog` with `field="avatar"`
@@ -252,8 +252,8 @@ internal fun MembersAgentAvatarEditTrigger(
         return
     }
     val label = stringResource(Res.string.member_action_choose_avatar)
-    val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
+    val interaction = rememberRaftInteractionSource()
+    val pressed by interaction.collectIsPressedAsStateDirect()
     Box(
         modifier =
             Modifier
