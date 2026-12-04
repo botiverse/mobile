@@ -1436,7 +1436,7 @@ class SharedServerFeatureFlagsTest {
     }
 
     @Test
-    fun clearAllClearsSnapshotsChildStoresAndFencesInFlightEvaluations() = runBlocking {
+    fun clearAllClearsSnapshotsChildStoresAndFencesInFlightEvaluations(): Unit = runBlocking {
         val serverB = ServerId("s2")
         val releaseForceRefresh = CompletableDeferred<Unit>()
         val forceRefreshStarted = CompletableDeferred<Unit>()
@@ -1543,7 +1543,7 @@ class SharedServerFeatureFlagsTest {
     }
 
     @Test
-    fun clearAllFencesPreClearFailedForceRefreshAndCancelsUnstartedSharedPrefetchWithoutHanging() = runBlocking {
+    fun clearAllFencesPreClearFailedForceRefreshAndCancelsUnstartedSharedPrefetchWithoutHanging(): Unit = runBlocking {
         val failingStarted = CompletableDeferred<Unit>()
         val releaseFailing = CompletableDeferred<Unit>()
         val unstartedBlock = CompletableDeferred<Unit>()
@@ -1585,6 +1585,7 @@ class SharedServerFeatureFlagsTest {
             assertFalse(flags.snapshotFor(target).resolved)
         }
         unstartedBlock.complete(Unit)
+        Unit
     }
 
     @Test
