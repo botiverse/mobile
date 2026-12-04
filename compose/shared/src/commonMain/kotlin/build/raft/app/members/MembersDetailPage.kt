@@ -139,7 +139,7 @@ import build.raft.app.optBoolean
 import build.raft.app.optString
 import build.raft.app.raftComputerCommandContext
 import build.raft.app.raftFeedbackWebViewClientKind
-import build.raft.app.raftScopedAgentStatusResolver
+import build.raft.app.rememberRaftScopedAgentStatusResolver
 import build.raft.app.rememberAgentLoungeEnabled
 import build.raft.app.rememberAgentLoungeOpener
 import build.raft.app.rememberLiveRaftTimeContext
@@ -760,17 +760,12 @@ internal fun MemberDetailPageContent(
         )
     }
     val agentStatusResolver =
-        remember(provider.serverMembersStore, statusResolverServerId) {
-            raftScopedAgentStatusResolver(provider.serverMembersStore, statusResolverServerId)
-        }
+        rememberRaftScopedAgentStatusResolver(provider.serverMembersStore, statusResolverServerId)
     val memberAvatarResolver =
-        remember(provider.serverMembersStore, statusResolverServerId) {
-            if (statusResolverServerId == null) {
-                EmptyRaftMemberAvatarResolver
-            } else {
-                raftMemberAvatarResolver(provider.serverMembersStore, statusResolverServerId)
-            }
-        }
+        rememberRaftMemberAvatarResolver(
+            serverId = statusResolverServerId,
+            serverMembersStore = provider.serverMembersStore,
+        )
 
     suspend fun refreshVisibleAgentActivity(
         current: MemberDetailRouteState.Agent,

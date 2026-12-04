@@ -199,10 +199,10 @@ class SharedServerFeatureFlagsTest {
         assertEquals("tab_bar_places_v0", TAB_BAR_PLACES_V0_FEATURE_FLAG_KEY)
         assertFalse(TAB_BAR_PLACES_V0_FEATURE_FLAG_KEY in SERVER_FEATURE_FLAG_CLIENT_DEFAULT_ON_KEYS)
         assertFalse(TAB_BAR_PLACES_V0_FEATURE_FLAG_KEY in SERVER_FEATURE_FLAG_LAST_KNOWN_KEYS)
-        // botiverse/slock #17449 / #proj-mobile:#455: third-party Apps in mobile navigation bar gate (default off).
-        assertEquals("tab_bar_apps_v0", TAB_BAR_APPS_V0_FEATURE_FLAG_KEY)
-        assertFalse(TAB_BAR_APPS_V0_FEATURE_FLAG_KEY in SERVER_FEATURE_FLAG_CLIENT_DEFAULT_ON_KEYS)
-        assertFalse(TAB_BAR_APPS_V0_FEATURE_FLAG_KEY in SERVER_FEATURE_FLAG_LAST_KNOWN_KEYS)
+        // botiverse/slock #17449 / #proj-mobile:#455 / #proj-workspace:#502: third-party Apps in mobile navigation bar gate (default off).
+        assertEquals("tab_bar_apps_v1", TAB_BAR_APPS_V1_FEATURE_FLAG_KEY)
+        assertFalse(TAB_BAR_APPS_V1_FEATURE_FLAG_KEY in SERVER_FEATURE_FLAG_CLIENT_DEFAULT_ON_KEYS)
+        assertFalse(TAB_BAR_APPS_V1_FEATURE_FLAG_KEY in SERVER_FEATURE_FLAG_LAST_KNOWN_KEYS)
         for (
             key in listOf(
                 SLACK_BRIDGE_FEATURE_FLAG_KEY,
@@ -213,7 +213,7 @@ class SharedServerFeatureFlagsTest {
                 MOBILE_FCM_PROBE_FEATURE_FLAG_KEY,
                 RAIL_PLACES_V0_FEATURE_FLAG_KEY,
                 TAB_BAR_PLACES_V0_FEATURE_FLAG_KEY,
-                TAB_BAR_APPS_V0_FEATURE_FLAG_KEY,
+                TAB_BAR_APPS_V1_FEATURE_FLAG_KEY,
                 // #proj-mobile:#523: message edit & delete (default off; the 50th key, the batch is full).
                 MESSAGE_EDIT_DELETE_V0_FEATURE_FLAG_KEY,
             )

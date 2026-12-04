@@ -276,10 +276,10 @@ import build.raft.app.members.RaftMemberAppBotResolver
 import build.raft.app.members.RaftMemberAvatarResolver
 import build.raft.app.members.iconName
 import build.raft.app.members.localized
-import build.raft.app.members.raftMemberAppBotResolver
-import build.raft.app.members.raftMemberAvatarResolver
 import build.raft.app.members.rememberRaftMemberAppBot
+import build.raft.app.members.rememberRaftMemberAppBotResolver
 import build.raft.app.members.rememberRaftMemberAvatarPending
+import build.raft.app.members.rememberRaftMemberAvatarResolver
 import build.raft.app.members.rememberRaftMemberAvatarWireValue
 import androidx.compose.material3.Text
 import androidx.compose.ui.Alignment
@@ -1010,21 +1010,14 @@ private fun RaftHomePageContent(routeVisibleTick: Int = 0) {
         }
     }
     val agentStatusResolver =
-        remember(sharedStores.serverMembersStore, payload.currentServerId) {
-            raftScopedAgentStatusResolver(sharedStores.serverMembersStore, payload.currentServerId)
-        }
+        rememberRaftScopedAgentStatusResolver(sharedStores.serverMembersStore, payload.currentServerId)
     val memberAvatarResolver =
-        remember(sharedStores.serverMembersStore, payload.currentServerId) {
-            if (payload.currentServerId.trim().isBlank()) {
-                EmptyRaftMemberAvatarResolver
-            } else {
-                raftMemberAvatarResolver(sharedStores.serverMembersStore, payload.currentServerId)
-            }
-        }
+        rememberRaftMemberAvatarResolver(
+            serverId = payload.currentServerId,
+            serverMembersStore = sharedStores.serverMembersStore,
+        )
     val memberAppBotResolver =
-        remember(sharedStores.serverMembersStore, payload.currentServerId) {
-            raftMemberAppBotResolver(sharedStores.serverMembersStore, payload.currentServerId)
-        }
+        rememberRaftMemberAppBotResolver(sharedStores.serverMembersStore, payload.currentServerId)
     val pinnedMemberProfileResolver =
         rememberPinnedMemberProfileResolver(
             serverMembersStore = sharedStores.serverMembersStore,
@@ -7484,6 +7477,17 @@ internal fun HomeServerDrawerHostedPanel(
                     Text(labels.noServersAvailable, style = RaftType.Caption, color = RaftColor.TextMutedGray)
                 }
             } else {
+                val drawerAvatarResolversByServerId = HashMap<String, RaftMemberAvatarResolver>(sections.size)
+                for (hostedSection in sections) {
+                    val sectionServerId = hostedSection.header.server.id
+                    drawerAvatarResolversByServerId[sectionServerId] =
+                        key(sectionServerId) {
+                            rememberRaftMemberAvatarResolver(
+                                serverId = sectionServerId,
+                                serverMembersStore = serverMembersStore,
+                            )
+                        }
+                }
                 LazyColumn(
                     modifier = Modifier.fillMaxWidth().weight(1f),
                 ) {
@@ -7532,9 +7536,7 @@ internal fun HomeServerDrawerHostedPanel(
                                                 projector.project(row.conversation)
                                             }
                                         val memberAvatarResolver =
-                                            remember(serverMembersStore, serverId) {
-                                                raftMemberAvatarResolver(serverMembersStore, serverId)
-                                            }
+                                            drawerAvatarResolversByServerId[serverId] ?: EmptyRaftMemberAvatarResolver
                                         val markerModifier =
                                             if (
                                                 serverId == firstInteractiveServerId &&

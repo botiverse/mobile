@@ -58,7 +58,7 @@ class SettingsOwnWebPageTest {
             raftAuthenticatedOwnWebPageUrlOrNull(
                 rawUrl =
                     "$prodBase/s/hq/apps?embed=0&tab=all&shell=web&back=host&chrome=none" +
-                        "&hostMenu=copy-link&hostOpen=message&hostConversation=c1&hostToolbar=1" +
+                        "&hostMenu=copy-link&hostOpen=message&hostBar=apps&hostConversation=c1&hostToolbar=1" +
                         "&hostDesktop=on&hostLoaded=1&HOSTCUSTOM=1&%62ack=host",
                 activeWebBaseUrl = prodBase,
                 blockAppStoreBilling = false,

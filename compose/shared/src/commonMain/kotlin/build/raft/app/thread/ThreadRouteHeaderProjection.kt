@@ -27,8 +27,8 @@ import build.raft.app.data.SharedHomeStore
 import build.raft.app.data.SharedServerMembersStore
 import build.raft.app.data.StoredAuthSession
 import build.raft.app.model.ServerId
-import build.raft.app.members.raftMemberAppBotResolver
-import build.raft.app.members.raftMemberAvatarResolver
+import build.raft.app.members.rememberRaftMemberAppBotResolver
+import build.raft.app.members.rememberRaftMemberAvatarResolver
 import build.raft.app.rememberAgentLounge
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
@@ -118,20 +118,16 @@ internal fun rememberThreadRouteHeaderProjection(
             )?.let(::ServerId)
         }
     val memberAvatarResolver =
-        remember(serverMembersStore, headerProjectionServerId) {
-            raftMemberAvatarResolver(
-                serverMembersStore = serverMembersStore,
-                serverId = headerProjectionServerId?.value,
-                diagnosticsLogger = { message -> bridge.log("thread_avatar_member $message") }
-            )
-        }
+        rememberRaftMemberAvatarResolver(
+            serverId = headerProjectionServerId?.value,
+            serverMembersStore = serverMembersStore,
+            diagnosticsLogger = { message -> bridge.log("thread_avatar_member $message") },
+        )
     val memberAppBotResolver =
-        remember(serverMembersStore, headerProjectionServerId) {
-            raftMemberAppBotResolver(
-                serverMembersStore = serverMembersStore,
-                serverId = headerProjectionServerId?.value,
-            )
-        }
+        rememberRaftMemberAppBotResolver(
+            serverMembersStore = serverMembersStore,
+            serverId = headerProjectionServerId?.value,
+        )
     // First-frame header: whatever the app already holds in memory for this exact
     // account+server+conversation (Home sidebar row, identity hub). Canonical state still wins;
     // see displayModelWithKnownCandidate.

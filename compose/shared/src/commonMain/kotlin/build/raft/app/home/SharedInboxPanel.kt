@@ -114,8 +114,8 @@ import build.raft.app.markdown.traceMarkdownSectionNonComposable
 import build.raft.app.members.LocalRaftMemberAppBotResolver
 import build.raft.app.members.iconName
 import build.raft.app.members.localizedLabel
-import build.raft.app.members.raftMemberAppBotResolver
-import build.raft.app.members.raftMemberAvatarResolver
+import build.raft.app.members.rememberRaftMemberAppBotResolver
+import build.raft.app.members.rememberRaftMemberAvatarResolver
 import build.raft.app.model.MessageDelegatedBy
 import build.raft.app.model.ChannelId
 import build.raft.app.model.ConversationKind
@@ -505,16 +505,19 @@ internal fun SharedHomeActivityScreen(
     val conversationListPending = conversationListContext == null
     val scopedMembersStore = remember(sharedStores, storeScope) { sharedStores.serverMembersStore(storeScope) }
     val conversationListAgentStatusResolver =
-        remember(scopedMembersStore, activitySummaryServerId) {
-            raftScopedAgentStatusResolver(scopedMembersStore, activitySummaryServerId.value)
-        }
+        rememberRaftScopedAgentStatusResolver(scopedMembersStore, activitySummaryServerId.value)
     // Activity faces (senders, DM peers) load from this server's member directory, like Home DM rows.
+    val activityAvatarServerId = activitySummaryServerId.value.takeIf { it.isNotBlank() }
+    val activityMemberAvatarResolver =
+        rememberRaftMemberAvatarResolver(
+            serverId = activityAvatarServerId,
+            serverMembersStore = scopedMembersStore,
+        )
     val activityAvatarSource =
-        remember(scopedMembersStore, activitySummaryServerId) {
-            val serverId = activitySummaryServerId.value.takeIf { it.isNotBlank() }
+        remember(activityMemberAvatarResolver, activityAvatarServerId) {
             ActivityAvatarSource(
-                memberAvatarResolver = raftMemberAvatarResolver(scopedMembersStore, serverId),
-                cacheServerId = serverId,
+                memberAvatarResolver = activityMemberAvatarResolver,
+                cacheServerId = activityAvatarServerId,
             )
         }
     // Web InboxContextMenu: a channel row's menu mutes or unmutes that channel's activity, read
@@ -963,9 +966,7 @@ internal fun SharedHomeActivityScreen(
     }
     // botiverse/slock #11273: a DM row with an App Bot shows the Bot badge after the name.
     val activityAppBotResolver =
-        remember(scopedMembersStore, activitySummaryServerId) {
-            raftMemberAppBotResolver(scopedMembersStore, activitySummaryServerId.value)
-        }
+        rememberRaftMemberAppBotResolver(scopedMembersStore, activitySummaryServerId.value)
     CompositionLocalProvider(
         LocalActivityAvatarSource provides activityAvatarSource,
         LocalRaftMemberAppBotResolver provides activityAppBotResolver,

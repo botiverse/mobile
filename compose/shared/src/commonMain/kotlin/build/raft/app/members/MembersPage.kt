@@ -39,7 +39,7 @@ import build.raft.app.model.ServerId
 import build.raft.app.openSettingsComputersPage
 import build.raft.app.optString
 import build.raft.app.raftAvatarDiagnosticsHash
-import build.raft.app.raftScopedAgentStatusResolver
+import build.raft.app.rememberRaftScopedAgentStatusResolver
 import build.raft.app.reduceRaftAdaptivePane
 import build.raft.app.rememberCreatedAgent
 import build.raft.app.rememberRaftCreatedAgentReceipt
@@ -485,13 +485,12 @@ internal fun MembersPageContent(
         optimisticMembers = emptyList()
     }
     val agentStatusResolver =
-        remember(serverMembersStore, serverId) {
-            raftScopedAgentStatusResolver(serverMembersStore, serverId)
-        }
+        rememberRaftScopedAgentStatusResolver(serverMembersStore, serverId)
     val memberAvatarResolver =
-        remember(serverMembersStore, serverId) {
-            raftMemberAvatarResolver(serverMembersStore, serverId)
-        }
+        rememberRaftMemberAvatarResolver(
+            serverId = serverId,
+            serverMembersStore = serverMembersStore,
+        )
     val membersRefreshing = serverMembersEntry.status == build.raft.app.data.SharedServerMembersLoadStatus.InFlight
     val refreshMembers: () -> Unit = remember(serverMembersStore, serverId) {
         {

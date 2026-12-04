@@ -17,12 +17,24 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.launch
+
+/**
+ * Screen-level snapshot of one server's resolved joint-channel actors and settlement tick
+ * (#proj-mobile:#553). Collected once at the screen owner so per-row reads use Compose
+ * `derivedStateOf` with zero per-row coroutines.
+ */
+@RaftCoreInternalApi data class JointActorServerSnapshot(
+    val scopeKey: Any?,
+    val rows: Map<String, ResolvedActor>,
+    val settledTick: Long,
+)
 
 /**
  * Display identities of senders no roster of this server carries: a joint channel's people and
@@ -137,6 +149,42 @@ class SharedJointActorDirectory @RaftCoreInternalApi constructor(
         val scope = scopeOf(serverId) ?: return emptyList()
         ensureHydrated(scope)
         return _rows.value[scope]?.values?.toList().orEmpty()
+    }
+
+    /** Current server-scoped snapshot for Compose screen-level hoisting (#proj-mobile:#553). */
+    @RaftCoreInternalApi fun currentServerSnapshot(serverId: ServerId): JointActorServerSnapshot {
+        val scope = scopeOf(serverId) ?: return JointActorServerSnapshot(null, emptyMap(), _settledTick.value)
+        ensureHydrated(scope)
+        return JointActorServerSnapshot(
+            scopeKey = scope,
+            rows = _rows.value[scope].orEmpty(),
+            settledTick = _settledTick.value,
+        )
+    }
+
+    /** Reactive server-scoped snapshot collected once per screen instead of per row (#proj-mobile:#553). */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @RaftCoreInternalApi fun serverSnapshotFlow(serverId: ServerId): Flow<JointActorServerSnapshot> {
+        val cleanServerId = serverId.value.trim().takeIf { it.isNotEmpty() }
+            ?: return flowOf(JointActorServerSnapshot(null, emptyMap(), 0L))
+        return ownerFlow(ServerId(cleanServerId))
+            .map { it.toScope(cleanServerId) }
+            .distinctUntilChanged()
+            .flatMapLatest { scope ->
+                if (scope == null) {
+                    flowOf(JointActorServerSnapshot(null, emptyMap(), 0L))
+                } else {
+                    ensureHydrated(scope)
+                    combine(_rows, _settledTick) { rows, tick ->
+                        JointActorServerSnapshot(
+                            scopeKey = scope,
+                            rows = rows[scope].orEmpty(),
+                            settledTick = tick,
+                        )
+                    }
+                }
+            }
+            .distinctUntilChanged()
     }
 
     /** Observes the cached resolved row for [id] without issuing a resolve request. */

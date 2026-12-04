@@ -181,7 +181,10 @@ internal data class ThreadArtifactLinkAnswers(
  */
 @Composable
 internal fun rememberThreadArtifactLinkAnswers(host: ThreadArtifactLinkHost?, serverId: String, body: String): ThreadArtifactLinkAnswers {
-    if (host == null) return ThreadArtifactLinkAnswers.None
+    // Fast path (#proj-mobile:#553): `planRaftMessageLinks` scans only http(s) URLs (`"://" in body`).
+    // Short-circuiting plain-text rows avoids 2 `collectAsState` coroutines per call (4 per row
+    // across `ThreadAppLinkPreviewScope` + `ThreadArtifactMessageRefs`).
+    if (host == null || "://" !in body) return ThreadArtifactLinkAnswers.None
     val enabled = rememberServerFeatureLatched(host.featureFlags, ServerId(serverId), WORKSPACE_ARTIFACTS_FEATURE_FLAG_KEY)
     val appHosts by host.appHosts.collectAsState()
     val targets = remember(enabled, appHosts, body) { if (enabled) planRaftMessageLinks(body, appHosts).objectTargets else emptyList() }

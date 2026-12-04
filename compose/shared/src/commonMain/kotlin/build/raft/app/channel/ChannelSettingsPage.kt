@@ -852,9 +852,7 @@ private fun ChannelSettingsPageScreen() {
         RaftAgentControlsApi(sharedStores.networkClient(storeScope))
     }
     // Web members strip: live agent activity on agent faces (AgentActivityDot).
-    val agentStatusResolver = remember(membersStore, route) {
-        raftScopedAgentStatusResolver(membersStore, route.serverId.value)
-    }
+    val agentStatusResolver = rememberRaftScopedAgentStatusResolver(membersStore, route.serverId.value)
     val failureLabels = channelSettingsFailureLabels()
     val errorStrings = localizedErrorPresentationStrings()
 

@@ -2,6 +2,7 @@ package build.raft.app.settings
 
 import build.raft.app.data.StoredAuthSession
 import build.raft.app.data.percentEncode
+import build.raft.app.raftPlatformIsDesktop
 import build.raft.app.sharedSettingsHostShellWebUrl
 import build.raft.app.compat.pager.Pager
 
@@ -95,7 +96,8 @@ internal fun settingsMarketplaceWebViewSpec(
 /**
  * Builds the host-embedded URL for the Server Apps page (`/s/<slug>/apps`, matching web
  * `botiverse/slock#17260` where Settings › Applications was removed and old links redirect to
- * `/s/<slug>/apps`), preserving `hostOpen=app` and optional `installed_app=<id>` or
+ * `/s/<slug>/apps`), preserving `hostOpen=app`, mobile-only `hostBar=apps` (Android & iOS, never
+ * Desktop Compose; `#proj-workspace:#502`), and optional `installed_app=<id>` or
  * `mcp_app=<id>` (+ optional `mcp_account=<shared|accountId>`, `slock#18150`).
  * Falls back to `settings/integrations` only when the session has no server slug.
  */
@@ -105,6 +107,7 @@ internal fun settingsMarketplaceWebViewUrl(
     installedAppId: String? = null,
     mcpAppId: String? = null,
     mcpAccountParam: String? = null,
+    isDesktop: Boolean = raftPlatformIsDesktop(),
 ): String {
     val serverSlug = standaloneSettingsServerSlug(session)
     val path =
@@ -119,6 +122,12 @@ internal fun settingsMarketplaceWebViewUrl(
         buildList {
             // Advertise #host=open-app capability ONLY on the Marketplace surface (#proj-workspace:#356).
             add("hostOpen" to "app")
+            // Advertise mobile navigation bar Apps capability on Android & iOS only (never Desktop
+            // Compose): server-deployed web requires BOTH hostBar=apps AND tab_bar_apps_v1 to show
+            // "Add to navigation bar" so 1.34.0 clients never see a dead button (#proj-workspace:#502).
+            if (!isDesktop) {
+                add("hostBar" to "apps")
+            }
             cleanInstalledId?.let { add("installed_app" to it.percentEncode()) }
             cleanMcpAppId?.let {
                 add("mcp_app" to it.percentEncode())

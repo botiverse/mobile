@@ -495,7 +495,7 @@ private fun MobilePlacesTileIcon(
  * - Section 1: "Tab bar" (1..maxTabBarCount places; `−` shrinks without auto-backfill down to 1).
  * - Section 2: "More" (4-column places grid only; Settings lives in popover action rows).
  * - Supports both built-in places and installed third-party App places (`app:<clientId>`) when
- *   `tab_bar_apps_v0` is enabled.
+ *   `tab_bar_apps_v1` is enabled.
  * - Live insertion-slot reflow during drag: origin slot closes, vacated dashed drop-placeholder
  *   opens at the hovered slot, and siblings slide smoothly into new 2D slots over 160ms ease-out.
  */

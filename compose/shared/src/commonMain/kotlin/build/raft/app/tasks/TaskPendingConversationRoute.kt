@@ -983,9 +983,7 @@ private fun TaskPendingConversationRoute(pageVisible: Boolean) {
             )
         val edits = channelTasks?.let { TaskHeadEdits(it::dispatch) }
         val agentStatusResolver =
-            remember(serverMembersStore, resolvedServerId) {
-                raftScopedAgentStatusResolver(serverMembersStore, resolvedServerId)
-            }
+            rememberRaftScopedAgentStatusResolver(serverMembersStore, resolvedServerId)
 
         val pendingMembers = rememberTaskChannelMembers(serverMembersStore, resolvedServerId, liveTask.channelId)
         val pendingDmPeerName =

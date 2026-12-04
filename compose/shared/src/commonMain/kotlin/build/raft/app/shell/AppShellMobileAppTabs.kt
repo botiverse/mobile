@@ -125,12 +125,12 @@ import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.stringResource
 
 /*
- * Phase 2 of `#proj-mobile:#455` (`tab_bar_places_v0 && tab_bar_apps_v0`): top-level third-party
+ * Phase 2 of `#proj-mobile:#455` (`tab_bar_places_v0 && tab_bar_apps_v1`): top-level third-party
  * Raft App tabs rendered directly inside `RaftAppShellSurface` (phone bottom bar and native tablet
  * rail), per Kirby's v10 spec (§5, §6, §7) and `botiverse/slock#17449`.
  *
  * Key invariants:
- * - Strictly gated behind `tab_bar_places_v0 && tab_bar_apps_v0` (never enabled on Desktop Compose
+ * - Strictly gated behind `tab_bar_places_v0 && tab_bar_apps_v1` (never enabled on Desktop Compose
  *   or for guests). When OFF, zero slots are created and built-in shell behavior is untouched.
  * - Top-level App tab renders NO Back button and NO Raft 56px top app header: the WebView starts
  *   below the top status bar safe area (`layer-canvas` on frame 1, adopting the page's
@@ -985,7 +985,7 @@ internal fun handleAppShellMobileAppTabTap(
 
 /**
  * Handles tapping a top-level `app:<clientId>` tab on the phone bottom bar or native tablet rail
- * when `tab_bar_apps_v0` is ON:
+ * when `tab_bar_apps_v1` is ON:
  * - Re-tapping the ALREADY-SELECTED App tab opens/toggles its App action menu (Android + iOS).
  * - Tapping an unselected App tab activates it in the 3-slot LRU keep-alive host (no pushed page),
  *   and refreshes stale mobile places in background.

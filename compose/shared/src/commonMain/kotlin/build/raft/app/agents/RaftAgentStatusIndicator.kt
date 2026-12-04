@@ -10,6 +10,7 @@ import build.raft.app.data.AgentRuntimeErrorCode
 import build.raft.app.data.LikelyOnlineAgentStatusLabel
 import build.raft.app.data.NeutralAgentStatusLabel
 import build.raft.app.data.SharedServerMemberStatus
+import build.raft.app.data.SharedServerMemberStatusSnapshot
 import build.raft.app.data.truncateAgentToolLabel
 import build.raft.app.data.SharedServerMembersStore
 import build.raft.app.model.AgentAttention
@@ -28,7 +29,10 @@ import build.raft.app.model.storedStartFailureAttentionOf
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -177,6 +181,50 @@ internal fun raftAgentStatusResolver(
 }
 
 /**
+ * Snapshot-backed [RaftAgentStatusResolver] hoisted once per screen (#proj-mobile:#553): rows read
+ * via Compose `derivedStateOf` with zero per-row coroutines while non-Compose callers invoking this
+ * resolver as a function still receive the underlying `Flow`.
+ */
+@Stable
+internal class SnapshotBackedRaftAgentStatusResolver(
+    private val delegate: RaftAgentStatusResolver,
+    private val serverMembersStore: SharedServerMembersStore,
+    private val serverId: ServerId,
+    private val statusSnapshotState: State<SharedServerMemberStatusSnapshot>,
+) : (String?) -> Flow<RaftAgentStatusIndicatorState?> {
+    override fun invoke(memberId: String?): Flow<RaftAgentStatusIndicatorState?> = delegate(memberId)
+
+    fun read(memberId: String?): RaftAgentStatusIndicatorState? {
+        // Subscribe this derivedStateOf to the single hoisted server status snapshot State.
+        statusSnapshotState.value
+        return serverMembersStore.currentMemberStatus(serverId, memberId)?.toRaftAgentStatusIndicatorState()
+    }
+}
+
+@Composable
+internal fun rememberRaftScopedAgentStatusResolver(
+    serverMembersStore: SharedServerMembersStore?,
+    serverId: String?,
+): RaftAgentStatusResolver {
+    val cleanServerId = remember(serverId) { serverId?.trim()?.takeIf { it.isNotBlank() }?.let(::ServerId) }
+    if (serverMembersStore == null || cleanServerId == null) return EmptyRaftAgentStatusResolver
+    val statusSnapshotState =
+        key(serverMembersStore, cleanServerId) {
+            val statusSnapshotFlow = remember { serverMembersStore.serverMemberStatusSnapshotFlow(cleanServerId) }
+            val initialStatusSnapshot = remember { serverMembersStore.currentServerMemberStatusSnapshot(cleanServerId) }
+            statusSnapshotFlow.collectAsState(initialStatusSnapshot)
+        }
+    return remember(serverMembersStore, cleanServerId, statusSnapshotState) {
+        SnapshotBackedRaftAgentStatusResolver(
+            delegate = raftAgentStatusResolver(serverMembersStore, cleanServerId.value),
+            serverMembersStore = serverMembersStore,
+            serverId = cleanServerId,
+            statusSnapshotState = statusSnapshotState,
+        )
+    }
+}
+
+/**
  * A status flow that also carries the store's current value, so the dot paints the cached agent
  * status on its first frame instead of starting from null (data-layer plan step 3).
  */
@@ -206,12 +254,20 @@ internal fun rememberRaftAgentStatusIndicatorState(
     agentStatusResolver: RaftAgentStatusResolver,
     memberId: String?
 ): RaftAgentStatusIndicatorState? {
-    // Keyed as a whole: `collectAsState` keeps its state across a new flow, so without the key the
-    // first frame after the member changes would still paint the previous member's dot.
     val status =
-        key(agentStatusResolver, memberId) {
-            val statusFlow = remember { agentStatusResolver(memberId) }
-            statusFlow.collectAsState((statusFlow as? RaftAgentStatusFlow)?.initial).value
+        when {
+            agentStatusResolver === EmptyRaftAgentStatusResolver -> null
+            agentStatusResolver is SnapshotBackedRaftAgentStatusResolver ->
+                remember(agentStatusResolver, memberId) {
+                    derivedStateOf { agentStatusResolver.read(memberId) }
+                }.value
+            else ->
+                // Keyed as a whole: `collectAsState` keeps its state across a new flow, so without the key the
+                // first frame after the member changes would still paint the previous member's dot.
+                key(agentStatusResolver, memberId) {
+                    val statusFlow = remember { agentStatusResolver(memberId) }
+                    statusFlow.collectAsState((statusFlow as? RaftAgentStatusFlow)?.initial).value
+                }
         }
     // task #410: the external presence tier depends on `now` as well as the
     // fact. Re-resolve it whenever the live time context ticks (minute
@@ -231,10 +287,11 @@ internal fun rememberRaftAgentStatusIndicatorState(
         } else {
             null
         }
-    LaunchedEffect(memberId, holdUntilMs, holdWaitMs) {
-        if (holdWaitMs == null || holdWaitMs <= 0L) return@LaunchedEffect
-        delay(holdWaitMs)
-        holdClockFloorMs = maxOf(holdClockFloorMs, nowForHold + holdWaitMs)
+    if (holdWaitMs != null && holdWaitMs > 0L) {
+        LaunchedEffect(memberId, holdUntilMs, holdWaitMs) {
+            delay(holdWaitMs)
+            holdClockFloorMs = maxOf(holdClockFloorMs, nowForHold + holdWaitMs)
+        }
     }
     return when {
         base == null -> null

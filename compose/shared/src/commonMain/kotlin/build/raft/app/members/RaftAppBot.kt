@@ -13,8 +13,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -37,6 +41,7 @@ import build.raft.app.MemberDetailAccessMode
 import build.raft.app.RaftAppRadius
 import build.raft.app.RaftCachedImage
 import build.raft.app.data.AgentDetailSummary
+import build.raft.app.data.SharedServerMembersProfileSnapshot
 import build.raft.app.data.SharedServerMembersStore
 import build.raft.app.fill
 import build.raft.app.get
@@ -387,13 +392,27 @@ internal fun RaftAppBotBadge(
     )
 }
 
+@Stable
+internal class RaftMemberAppBotSnapshotSource(
+    private val serverMembersStore: SharedServerMembersStore,
+    private val serverId: ServerId,
+    private val membersSnapshotState: State<SharedServerMembersProfileSnapshot>,
+) {
+    fun readIdentity(memberId: String?): RaftAppBotIdentity? {
+        membersSnapshotState.value
+        return serverMembersStore.currentScopedMemberProfileOrNull(serverId, memberId)?.appBotIdentityOrNull()
+    }
+}
+
 /**
  * Resolves a member's App Bot identity live from the server members directory (`GET /agents`),
  * like [RaftMemberModelLabelResolver] does for the model label.
  */
+@Stable
 internal class RaftMemberAppBotResolver(
     private val currentIdentity: (String?) -> RaftAppBotIdentity?,
     private val identityFlow: (String?) -> Flow<RaftAppBotIdentity?>,
+    internal val snapshotSource: RaftMemberAppBotSnapshotSource? = null,
 ) {
     fun current(memberId: String?): RaftAppBotIdentity? = currentIdentity(memberId)
 
@@ -413,11 +432,13 @@ internal fun raftStaticMemberAppBotResolver(byMemberId: Map<String, RaftAppBotId
 internal fun raftMemberAppBotResolver(
     serverMembersStore: SharedServerMembersStore?,
     serverId: String?,
+    snapshotSource: RaftMemberAppBotSnapshotSource? = null,
 ): RaftMemberAppBotResolver {
     val store = serverMembersStore ?: return EmptyRaftMemberAppBotResolver
     val cleanServerId =
         serverId?.trim()?.takeIf { it.isNotBlank() }?.let(::ServerId) ?: return EmptyRaftMemberAppBotResolver
     return RaftMemberAppBotResolver(
+        snapshotSource = snapshotSource,
         currentIdentity = { memberId -> store.state.value.memberProfile(cleanServerId, memberId)?.appBotIdentityOrNull() },
         identityFlow = { memberId ->
             store
@@ -428,15 +449,55 @@ internal fun raftMemberAppBotResolver(
     )
 }
 
+/**
+ * Hoists `serverMembersStore` snapshot collection once at the screen owner (#proj-mobile:#553) so
+ * every message/member row resolves App Bot identity via `derivedStateOf` with zero per-row coroutines.
+ */
+@Composable
+internal fun rememberRaftMemberAppBotResolver(
+    serverMembersStore: SharedServerMembersStore?,
+    serverId: String?,
+): RaftMemberAppBotResolver {
+    val cleanServerId = remember(serverId) { serverId?.trim()?.takeIf { it.isNotBlank() }?.let(::ServerId) }
+    if (serverMembersStore == null || cleanServerId == null) return EmptyRaftMemberAppBotResolver
+    val membersSnapshotState =
+        key(serverMembersStore, cleanServerId) {
+            val membersSnapshotFlow = remember { serverMembersStore.serverMembersProfileSnapshotFlow(cleanServerId) }
+            val initialMembersSnapshot = remember { serverMembersStore.currentServerMembersProfileSnapshot(cleanServerId) }
+            membersSnapshotFlow.collectAsState(initialMembersSnapshot)
+        }
+    return remember(serverMembersStore, cleanServerId, membersSnapshotState) {
+        val snapshotSource =
+            RaftMemberAppBotSnapshotSource(
+                serverMembersStore = serverMembersStore,
+                serverId = cleanServerId,
+                membersSnapshotState = membersSnapshotState,
+            )
+        raftMemberAppBotResolver(
+            serverMembersStore = serverMembersStore,
+            serverId = cleanServerId.value,
+            snapshotSource = snapshotSource,
+        )
+    }
+}
+
 /** Provided by the Thread route; message rows, the DM header and the composer read it. */
 internal val LocalRaftMemberAppBotResolver = staticCompositionLocalOf { EmptyRaftMemberAppBotResolver }
 
 @Composable
 internal fun rememberRaftMemberAppBot(memberId: String?): RaftAppBotIdentity? {
+    val cleanMemberId = memberId?.trim()?.takeIf { it.isNotBlank() } ?: return null
     val resolver = LocalRaftMemberAppBotResolver.current
-    val cleanMemberId = memberId?.trim()?.takeIf { it.isNotBlank() }
-    val identityFlow = remember(resolver, cleanMemberId) { resolver(cleanMemberId) }
-    val initial = remember(resolver, cleanMemberId) { resolver.current(cleanMemberId) }
-    val identity by identityFlow.collectAsState(initial)
-    return identity
+    if (resolver === EmptyRaftMemberAppBotResolver) return null
+    val snapshotSource = resolver.snapshotSource
+    if (snapshotSource != null) {
+        return remember(snapshotSource, cleanMemberId) {
+            derivedStateOf { snapshotSource.readIdentity(cleanMemberId) }
+        }.value
+    }
+    return key(resolver, cleanMemberId) {
+        val identityFlow = remember { resolver(cleanMemberId) }
+        val initial = remember { resolver.current(cleanMemberId) }
+        identityFlow.collectAsState(initial).value
+    }
 }
