@@ -937,7 +937,7 @@ private fun TaskHeadAssigneeValue(
                 .hangStart(6.dp)
                 .raftTouchTarget(enabled = true, interactionSource = triggerSource, onClick = onOpenAssignee)
                 .clip(shape)
-                .raftClickable(onClick = onOpenAssignee, shape = shape, interactionSource = triggerSource)
+                .raftClickable(onClick = onOpenAssignee, shape = shape, interactionSource = triggerSource, touchTargetOptOut = "explicit raftTouchTarget above")
                 .padding(horizontal = 6.dp, vertical = 1.dp)
                 .widthIn(max = 200.dp)
                 .testTag(TaskHeadAssigneeTestTag),
@@ -998,7 +998,7 @@ private fun TaskHeadAssigneeValue(
             if (openProfile != null) {
                 Modifier
                     .raftTouchTarget(enabled = true, interactionSource = avatarSource, onClick = openProfile)
-                    .raftClickable(onClick = openProfile, shape = shape, interactionSource = avatarSource)
+                    .raftClickable(onClick = openProfile, shape = shape, interactionSource = avatarSource, touchTargetOptOut = "explicit raftTouchTarget above")
                     .semantics(mergeDescendants = true) { contentDescription = openProfileLabel }
                     .testTag(TaskHeadAssigneeAvatarTestTag)
             } else {
@@ -1029,7 +1029,7 @@ private fun TaskHeadAssigneeValue(
                 Modifier
                     .raftTouchTarget(enabled = true, interactionSource = triggerSource, onClick = onOpenAssignee, expandStart = false)
                     .clip(shape)
-                    .raftClickable(onClick = onOpenAssignee, shape = shape, interactionSource = triggerSource)
+                    .raftClickable(onClick = onOpenAssignee, shape = shape, interactionSource = triggerSource, touchTargetOptOut = "explicit raftTouchTarget above")
                     .padding(vertical = 1.dp)
                     .widthIn(max = 180.dp)
                     .testTag(TaskHeadAssigneeTestTag),

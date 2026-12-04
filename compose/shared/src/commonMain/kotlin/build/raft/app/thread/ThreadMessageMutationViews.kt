@@ -303,6 +303,7 @@ internal fun ThreadMessageEditAccessory(host: ThreadMessageMutationHost, modifie
                             shape = CircleShape,
                             tier = RaftHoverTier.Subtle,
                             interactionSource = source,
+                            touchTargetOptOut = "explicit raftTouchTarget above",
                         )
                         .testTag(ThreadMessageEditCancelTag),
                     contentAlignment = Alignment.Center,
@@ -359,7 +360,7 @@ internal fun ThreadMessageEditAccessory(host: ThreadMessageMutationHost, modifie
                 .size(16.dp)
                 .semantics { contentDescription = close }
                 .raftTouchTarget(enabled = true, interactionSource = source, onClick = host::dismissComposerNotice)
-                .raftClickable(onClick = host::dismissComposerNotice, shape = CircleShape, tier = RaftHoverTier.Subtle, interactionSource = source),
+                .raftClickable(onClick = host::dismissComposerNotice, shape = CircleShape, tier = RaftHoverTier.Subtle, interactionSource = source, touchTargetOptOut = "explicit raftTouchTarget above"),
             contentAlignment = Alignment.Center,
         ) {
             RaftGlyphIcon(RaftGlyph.X, size = 12.dp, color = colors.foregroundMuted)

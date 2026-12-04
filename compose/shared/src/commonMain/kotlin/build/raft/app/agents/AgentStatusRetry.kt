@@ -186,6 +186,7 @@ internal fun AgentStatusRowActionButton(
                     tier = RaftHoverTier.Medium,
                     surface = RaftPressSurface.Paper,
                     interactionSource = interactionSource,
+                    touchTargetOptOut = "explicit raftTouchTarget above",
                 )
                 .border(RaftStroke.Control, borderColor, shape)
                 .padding(horizontal = 8.dp + RaftStroke.Control),

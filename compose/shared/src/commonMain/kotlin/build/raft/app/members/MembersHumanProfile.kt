@@ -1012,6 +1012,7 @@ internal fun MembersServerRoleEditor(
                     role = Role.Button,
                     shape = roleChipShape,
                     interactionSource = roleChipInteractionSource,
+                    touchTargetOptOut = "explicit raftTouchTarget above",
                 )
                 .padding(horizontal = RaftAppSpacing.Sm, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(RaftAppSpacing.Xs),

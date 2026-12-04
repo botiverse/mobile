@@ -1708,6 +1708,7 @@ internal fun EnvVarsEditor(
                                 onClick = onRemoveEntry,
                                 shape = RoundedCornerShape(RaftRadius.Control),
                                 interactionSource = removeInteractionSource,
+                                touchTargetOptOut = "explicit raftTouchTarget above",
                             )
                             .padding(horizontal = 8.dp)
                 ) {
