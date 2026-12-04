@@ -74,6 +74,7 @@ import build.raft.designsystem.components.RaftIconTileSize
 import build.raft.designsystem.components.RaftSeparator
 import build.raft.designsystem.components.RaftButtonVariant
 import build.raft.designsystem.components.RaftButtonSize
+import build.raft.designsystem.components.raftSafeAreaHorizontalPadding
 import build.raft.app.components.RaftSlotIcon
 import androidx.compose.foundation.layout.widthIn
 
@@ -412,6 +413,7 @@ internal fun AppUpdateSummary(
             Modifier
                 .fillMaxWidth()
                 .background(RaftColor.SurfaceWhite)
+                .raftSafeAreaHorizontalPadding()
                 .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
