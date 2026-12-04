@@ -188,6 +188,9 @@ internal fun ActionCardSpecIntent.typedActionType(): String? =
         ActionCardSpecIntent.MigrateAgentBatchProgress -> AgentMigrateBatchActionCardType
         ActionCardSpecIntent.InviteExternal -> ChannelInviteExternalActionCardType
         ActionCardSpecIntent.UpgradeDialog -> PlanUpgradeActionCardType
+        // schemaVersion 12 (slock #18288): native personal MCP Connect dialog is not yet implemented
+        // on mobile, so return null (stripped to Open in web).
+        ActionCardSpecIntent.McpAccountConnect -> null
     }
 
 /** The store's refusal for a card that ended ([threadActionCardCommitBlockedByEnd]); nothing ran. */

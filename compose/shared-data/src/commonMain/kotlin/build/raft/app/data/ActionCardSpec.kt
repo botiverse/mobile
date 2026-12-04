@@ -15,12 +15,13 @@ import kotlinx.serialization.json.put
 /*
  * `action-card.v1`: Raft's first-party action cards described as data (`presentation.card`).
  *
- * Contract: botiverse/slock c157e404 (S0 #11226, S0.1 #11232, S0.2 #11234, S0.3 #11381, schemaVersion 6 #11668,
+ * Contract: botiverse/slock 4396db4d (S0 #11226, S0.1 #11232, S0.2 #11234, S0.3 #11381, schemaVersion 6 #11668,
  * schemaVersion 7 #11937, schemaVersion 8 question cards: Choice, form steps and placement, too_few, the raw Msg,
  * schemaVersion 9 #14018: the open intent migrate_agent,
  * schemaVersion 10 #17520: the open intent migrate_agent_batch,
  * schemaVersion 11 #18191: button action kind close (close.v1), open intent invite_external,
- * result intent migrate_agent_batch_progress)
+ * result intent migrate_agent_batch_progress,
+ * schemaVersion 12 #18288: open intent mcp_account_connect)
  * `packages/shared/src/actionCardSpec.ts`, pinned by
  * the vendored `actionCard.v1.vector.json` (scripts/check_action_card_v1_vector.sh). An action
  * card keeps its durable row, `confirmationVersion`, state machine and `/api/actions` endpoints;
@@ -56,6 +57,7 @@ val ACTION_CARD_SPEC_CAPABILITIES: List<String> =
         "intent.create_channel", "intent.add_members", "intent.create_agent", "intent.feedback_form", "intent.upgrade_dialog",
         "intent.feedback_ticket", "intent.add_seats", "intent.migrate_agent", "intent.migrate_agent_batch",
         "close.v1", "intent.invite_external", "intent.migrate_agent_batch_progress",
+        "intent.mcp_account_connect",
     )
 
 /**
@@ -91,6 +93,9 @@ val ACTION_CARD_SPEC_CAPABILITIES: List<String> =
 // close.v1 (spec Button `{ kind: "close" }` calling `POST /api/actions/:messageId/close`),
 // intent.invite_external (fetches addresses on press and opens external invite / connect servers),
 // and intent.migrate_agent_batch_progress (result button opening the running batch's progress sheet).
+// schemaVersion 12 (slock #18288, #wg-apps-ux:#63): intent.mcp_account_connect is known to the
+// contract parser/stripper above, but intentionally NOT declared in RAFT_APP_ACTION_CARD_CAPABILITIES
+// until mobile implements the native personal MCP Connect dialog (so strip falls back to Open in web).
 val RAFT_APP_ACTION_CARD_CAPABILITIES: List<String> =
     listOf(
         "card.v1", "confirm.v1", "form.v1",
@@ -203,6 +208,13 @@ enum class ActionCardSpecIntent(val wire: String) {
      * botiverse/slock #18191): opens the batch progress dialog from `action.batchId`.
      */
     MigrateAgentBatchProgress("migrate_agent_batch_progress"),
+
+    /**
+     * An MCP account request card's Connect my account (schemaVersion 12, botiverse/slock #18288,
+     * #wg-apps-ux:#63): opens the native Connect dialog for `action.mcpServerId` with
+     * `action.agentId` ticked. Card body only (not a result intent).
+     */
+    McpAccountConnect("mcp_account_connect"),
     ;
 
     /** `intent.<wire>`. */

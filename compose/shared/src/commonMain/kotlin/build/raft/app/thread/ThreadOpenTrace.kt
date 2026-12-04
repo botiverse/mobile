@@ -165,6 +165,7 @@ internal class ThreadOpenFrameInputs {
 
     // The payload the list renders.
     var status: String = "loading"
+    var originStatus: String = "none"
     var messageRows: Int = 0
     var durableLastKnown: Boolean = false
     var backgroundRefreshing: Boolean = false
@@ -338,8 +339,17 @@ internal class ThreadOpenTraceSession(
         observeRows(rows, inputs, t)
         val positionedAt = milestones[ThreadOpenMilestone.TargetPositioned.ordinal]
         val networkAt = milestones[ThreadOpenMilestone.NetworkApplied.ordinal]
-        if (positionedAt >= 0 && networkAt >= 0) {
-            val quietSince = max(max(positionedAt, networkAt), lastShiftMs)
+        val settledWithoutNetwork =
+            networkAt < 0 &&
+                !sawRefresh &&
+                !inputs.backgroundRefreshing &&
+                !inputs.durableLastKnown &&
+                inputs.status.isNotBlank() &&
+                inputs.status != "loading" &&
+                inputs.originStatus != "loading"
+        if (positionedAt >= 0 && (networkAt >= 0 || settledWithoutNetwork)) {
+            val readyAt = if (networkAt >= 0) max(positionedAt, networkAt) else positionedAt
+            val quietSince = max(readyAt, lastShiftMs)
             if (t - quietSince >= ThreadOpenStableQuietMs) {
                 mark(ThreadOpenMilestone.Stable, t)
                 return finish(ThreadOpenEnd.Stable, t)
@@ -361,19 +371,21 @@ internal class ThreadOpenTraceSession(
         if (firstContentMs == null && (inputs.messageRows > 0 || inputs.hasOriginContent)) {
             firstContentMs = t
         }
-        val loading = inputs.status == "loading"
+        val statusLoading = inputs.status == "loading"
+        val originLoading = inputs.originStatus == "loading"
+        val refreshing = inputs.backgroundRefreshing || statusLoading || originLoading
         if (cache.isEmpty() && inputs.messageRows > 0) {
             cache =
                 when {
                     inputs.durableLastKnown -> "durable"
-                    loading -> "seed"
+                    statusLoading -> "seed"
                     sawRefresh && !inputs.backgroundRefreshing -> "none"
                     else -> "memory"
                 }
             if (cache != "none") mark(ThreadOpenMilestone.CacheRowsShown, t)
         }
-        if (inputs.backgroundRefreshing || loading) sawRefresh = true
-        if (networkResult == "none" && !inputs.backgroundRefreshing && !loading && (sawRefresh || inputs.mainLoadFailed)) {
+        if (refreshing) sawRefresh = true
+        if (networkResult == "none" && !refreshing && (sawRefresh || inputs.mainLoadFailed)) {
             networkResult = if (inputs.mainLoadFailed) "failed" else "applied"
             mark(ThreadOpenMilestone.NetworkApplied, t)
         }

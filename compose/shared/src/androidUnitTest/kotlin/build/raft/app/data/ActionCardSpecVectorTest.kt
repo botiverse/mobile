@@ -12,7 +12,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 /**
- * Runs every case of the vendored shared action-card.v1 vector (botiverse/slock 5b781f6c, schemaVersion 11 (close.v1 + invite_external + migrate_agent_batch_progress)
+ * Runs every case of the vendored shared action-card.v1 vector (botiverse/slock 4396db4d, schemaVersion 12 (mcp_account_connect)
  * `packages/shared/src/actionCard.v1.vector.json`, pinned by scripts/check_action_card_v1_vector.sh)
  * through the Kotlin read parse, strip, Msg rendering and client form checks. Compared as JSON
  * values: key order is irrelevant, an absent key differs from a null one. Emit-mode verdicts are
@@ -33,6 +33,14 @@ class ActionCardSpecVectorTest {
         assertTrue("close.v1" in RAFT_APP_ACTION_CARD_CAPABILITIES)
         assertTrue("intent.invite_external" in RAFT_APP_ACTION_CARD_CAPABILITIES)
         assertTrue("intent.migrate_agent_batch_progress" in RAFT_APP_ACTION_CARD_CAPABILITIES)
+        // schemaVersion 12: contract knows intent.mcp_account_connect, but mobile does not advertise
+        // it until the native personal MCP Connect dialog ships (so strip falls back to Open in web).
+        assertTrue(ActionCardSpecIntent.McpAccountConnect.capability in ACTION_CARD_SPEC_CAPABILITIES)
+        assertTrue(ActionCardSpecIntent.McpAccountConnect.capability !in RAFT_APP_ACTION_CARD_CAPABILITIES)
+        val mcpCase = vector.getValue("cards").jsonArray.map { it.jsonObject }.single { it.string("name") == "open_mcp_account_connect" }
+        val mcpParsed = checkNotNull(parseActionCardSpec(mcpCase.getValue("card")))
+        val mcpStrippedForApp = stripActionCardSpec(mcpParsed, RAFT_APP_ACTION_CARD_CAPABILITIES)?.toJsonObject()
+        assertEquals(mcpCase.getValue("strip").jsonObject.getValue("no_intents"), mcpStrippedForApp)
     }
 
     @Test
@@ -64,7 +72,7 @@ class ActionCardSpecVectorTest {
             }
         }
         assertEquals(emptyList(), failures)
-        assertEquals(listOf(107, 159), listOf(accepted, rejected))
+        assertEquals(listOf(108, 160), listOf(accepted, rejected))
         assertEquals(vector.getValue("cards").jsonArray.sumOf { it.jsonObject["strip"]?.jsonObject?.size ?: 0 }, strips)
     }
 
