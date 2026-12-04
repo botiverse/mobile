@@ -284,7 +284,7 @@ private data class RaftPointerHoverElement(
     override fun update(node: RaftPointerHoverNode) = node.update(interactionSource, enabled)
 }
 
-private class RaftPointerHoverNode(
+internal class RaftPointerHoverNode(
     private var interactionSource: MutableInteractionSource,
     private var enabled: Boolean,
 ) : Modifier.Node(), PointerInputModifierNode {
