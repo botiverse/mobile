@@ -8,7 +8,14 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.composed
+import androidx.compose.ui.node.CompositionLocalConsumerModifierNode
+import androidx.compose.ui.node.DelegatableNode
+import androidx.compose.ui.node.DelegatingNode
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.ObserverModifierNode
+import androidx.compose.ui.node.currentValueOf
+import androidx.compose.ui.node.observeReads
+import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
@@ -42,22 +49,74 @@ val LocalRaftSafeAreaInsets = compositionLocalOf { RaftSafeAreaInsets.Zero }
  * component's own content padding. A no-op where the safe area is zero.
  */
 fun Modifier.raftSafeAreaHorizontalPadding(sides: WindowInsetsSides = WindowInsetsSides.Horizontal): Modifier =
-    composed {
-        val insets = LocalRaftSafeAreaInsets.current
-        // One stable insets object: a new value re-measures, it never re-runs the element's update()
-        // (see RaftStableWindowInsets.kt; Hands crash 8da5d67f).
-        windowInsetsPadding(rememberRaftStableWindowInsets(insets.asWindowInsets().only(sides)))
-    }
+    this then RaftSafeAreaElement(sides, pad = true)
 
 /**
  * Marks the safe area on [sides] as handled without padding: for a container that is away from
  * that edge anyway (the inner side of a split pane, a centred card), so its rows do not pad.
  */
 fun Modifier.raftConsumeSafeAreaHorizontal(sides: WindowInsetsSides = WindowInsetsSides.Horizontal): Modifier =
-    composed {
-        val insets = LocalRaftSafeAreaInsets.current
-        consumeWindowInsets(rememberRaftStableWindowInsets(insets.asWindowInsets().only(sides)))
+    this then RaftSafeAreaElement(sides, pad = false)
+
+/**
+ * [raftSafeAreaHorizontalPadding] ([pad]) and [raftConsumeSafeAreaHorizontal] as a Modifier.Node
+ * (#proj-mobile:#547). The node keeps ONE insets object for its life and delegates foundation's
+ * own `windowInsetsPadding` / `consumeWindowInsets` node over it, so a new safe area only
+ * re-measures and foundation's update() never runs (see RaftStableWindowInsets.kt; Hands crash
+ * 8da5d67f), as the composed version's remembered object did.
+ */
+private data class RaftSafeAreaElement(
+    val sides: WindowInsetsSides,
+    val pad: Boolean,
+) : ModifierNodeElement<RaftSafeAreaNode>() {
+    override fun create() = RaftSafeAreaNode(sides, pad)
+
+    override fun update(node: RaftSafeAreaNode) = node.update(sides, pad)
+
+    override fun InspectorInfo.inspectableProperties() {
+        name = if (pad) "raftSafeAreaHorizontalPadding" else "raftConsumeSafeAreaHorizontal"
+        properties["sides"] = sides
     }
+}
+
+private class RaftSafeAreaNode(
+    private var sides: WindowInsetsSides,
+    private var pad: Boolean,
+) : DelegatingNode(), CompositionLocalConsumerModifierNode, ObserverModifierNode {
+    // Foundation's insets nodes are layout and traversable nodes, never locals or observers, so
+    // this node may be those without hiding them.
+    private val insets = RaftStateWindowInsets(RaftSafeAreaInsets.Zero.asWindowInsets().only(sides))
+    private var inner: DelegatableNode = delegate(insetsNode())
+
+    private fun insetsNode(): DelegatableNode {
+        val modifier = if (pad) Modifier.windowInsetsPadding(insets) else Modifier.consumeWindowInsets(insets)
+        @Suppress("UNCHECKED_CAST")
+        val element = checkNotNull(modifier as? ModifierNodeElement<Modifier.Node>) { "expected one element, got $modifier" }
+        return element.create()
+    }
+
+    fun update(sides: WindowInsetsSides, pad: Boolean) {
+        if (pad != this.pad) {
+            this.pad = pad
+            undelegate(inner)
+            inner = delegate(insetsNode())
+        }
+        if (sides != this.sides) {
+            this.sides = sides
+            if (isAttached) readSafeArea()
+        }
+    }
+
+    override fun onAttach() = readSafeArea()
+
+    override fun onObservedReadsChanged() = readSafeArea()
+
+    private fun readSafeArea() {
+        var safeArea = RaftSafeAreaInsets.Zero
+        observeReads { safeArea = currentValueOf(LocalRaftSafeAreaInsets) }
+        insets.current = safeArea.asWindowInsets().only(sides)
+    }
+}
 
 private fun RaftSafeAreaInsets.asWindowInsets(): WindowInsets =
     WindowInsets(left = left.coerceAtLeast(0.dp), right = right.coerceAtLeast(0.dp))
