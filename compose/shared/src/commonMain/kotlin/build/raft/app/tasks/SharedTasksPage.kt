@@ -158,10 +158,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.draw.rotate
 import build.raft.designsystem.components.RaftGlyph
 import build.raft.designsystem.components.RaftGlyphIcon
@@ -2292,13 +2294,22 @@ internal fun BoardSectionHeader(
     horizontalPadding: Dp = 8.dp,
 ) {
     val colors = RaftAppThemeState.colors
+    val toggleStateLabel =
+        stringResource(
+            if (collapsed) Res.string.common_state_collapsed else Res.string.common_state_expanded
+        )
     Row(
         modifier =
             modifier
                 .fillMaxWidth()
                 .raftSlot("task-section-trigger")
-                .raftClickable(onClick = onClick, tier = RaftHoverTier.Subtle)
                 .height(32.dp)
+                .raftClickable(
+                    onClick = onClick,
+                    role = Role.Button,
+                    tier = RaftHoverTier.Subtle,
+                )
+                .semantics { stateDescription = toggleStateLabel }
                 .padding(horizontal = horizontalPadding),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -2812,7 +2823,7 @@ private fun TasksStatusDialog(
             modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
             verticalArrangement = Arrangement.spacedBy(RaftAppSpacing.Sm)
         ) {
-            item {
+            item(key = "status-task-title", contentType = "task_title") {
                 Text(
                     text = task.tasksMeaningfulDisplayTitle(),
                     modifier = Modifier.raftCopyable(task.tasksMeaningfulDisplayTitle()),
@@ -2822,7 +2833,7 @@ private fun TasksStatusDialog(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            item {
+            item(key = "status-current", contentType = "current_status") {
                 Text(
                     text = stringResource(Res.string.tasks_current_status, task.status.localizedLabel()),
                     style = RaftType.Caption,
@@ -2830,7 +2841,11 @@ private fun TasksStatusDialog(
                 )
             }
             val choices = taskStatusChoices(task.status, v2Task = false)
-            items(choices.size) { idx ->
+            items(
+                count = choices.size,
+                key = { idx -> choices[idx].name },
+                contentType = { "status_choice" }
+            ) { idx ->
                 val status = choices[idx]
                 val selected = status == task.status
                 // The design-system radio row: the current status is the selected one.
@@ -2842,7 +2857,7 @@ private fun TasksStatusDialog(
                 )
             }
             errorCode?.takeIf { it.isNotBlank() }?.let { code ->
-                item {
+                item(key = "status-error", contentType = "error") {
                     Text(
                         text = "${stringResource(Res.string.tasks_error_update_status)}: $code",
                         style = RaftType.Caption,
@@ -2883,14 +2898,18 @@ internal fun TasksCreateDialog(
             modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
             verticalArrangement = Arrangement.spacedBy(RaftAppSpacing.Sm)
         ) {
-            item {
+            item(key = "create-hint", contentType = "hint") {
                 Text(
                     text = stringResource(Res.string.tasks_create_multiple_hint),
                     style = RaftType.Caption,
                     color = RaftColor.TextMutedGray
                 )
             }
-            items(titles.size) { index ->
+            items(
+                count = titles.size,
+                key = { index -> "task-title-$index" },
+                contentType = { "task_title_field" }
+            ) { index ->
                 val value = titles[index]
                 val titleEditor =
                     rememberRaftDesignSystemEditor(
@@ -2913,7 +2932,7 @@ internal fun TasksCreateDialog(
                     keyboardOptions = titleEditor.keyboardOptions
                 )
             }
-            item {
+            item(key = "create-add-another", contentType = "add_another") {
                 RaftPickerTriggerButton(
                     text = stringResource(Res.string.tasks_action_add_another),
                     onClick = { titles = titles + "" },
@@ -2922,7 +2941,7 @@ internal fun TasksCreateDialog(
                     leadingIcon = { RaftSlotIcon(RaftLucideIconName.Plus) }
                 )
             }
-            item {
+            item(key = "create-status", contentType = "status_field") {
                 TaskCreateStatusField(
                     value = status,
                     onValueChange = { status = it },
@@ -2931,7 +2950,7 @@ internal fun TasksCreateDialog(
                 )
             }
             errorCode?.takeIf { it.isNotBlank() }?.let { code ->
-                item {
+                item(key = "create-error", contentType = "error") {
                     Text(
                         text = code,
                         style = RaftType.Caption,
