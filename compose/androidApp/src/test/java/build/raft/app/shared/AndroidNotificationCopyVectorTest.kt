@@ -1,7 +1,7 @@
 package build.raft.app.shared
 
 // Vendored from packages/shared/src/notificationCopy.ts (NOTIFICATION_COPY) at
-//   github.com/botiverse/slock PR #17634 (merged to staging) @ 5bea677579e14888f2b3acc6d251e658cb58caf9
+//   github.com/botiverse/slock PR #18268 (merged to staging) @ a65912223905a9b08eba12246d6cec603f666be5
 // (scripts/check_notification_copy_vector.sh keeps this header, the test's assertion and
 // AndroidPushCopyKeys.SLOCK_SHA in step). To update: re-copy the catalogue, add the new keys to the
 // string files and AndroidPushCopyKeys, and bump all three pins together.
@@ -86,13 +86,15 @@ class AndroidNotificationCopyVectorTest {
             CopyKey("push.body.mcp_account_request_declined", "{0} asked on {1} and won’t ask them again for now.", 6),
             CopyKey("push.title.app_removed_by_maker", "{0} was removed by its maker", 7),
             CopyKey("push.body.app_removed_by_maker", "It no longer has access to this server: its sign-ins, agent logins and bot have ended.", 7),
+            CopyKey("push.title.mcp_sign_in_again", "Sign in to {0} again", 8),
+            CopyKey("push.body.mcp_shared_sign_in_again", "Agents on {0} can’t use {1} until someone signs in again: its sign-in was rejected. Settings › Apps › {1}.", 8),
         )
 
     @Test
     fun pinnedToTheSlockCatalogue() {
-        assertEquals("5bea677579e14888f2b3acc6d251e658cb58caf9", AndroidPushCopyKeys.SLOCK_SHA)
-        assertEquals(7, RAFT_ANDROID_PUSH_PREVIEW_KEY_SET)
-        assertEquals(55, catalogue.size)
+        assertEquals("a65912223905a9b08eba12246d6cec603f666be5", AndroidPushCopyKeys.SLOCK_SHA)
+        assertEquals(8, RAFT_ANDROID_PUSH_PREVIEW_KEY_SET)
+        assertEquals(57, catalogue.size)
     }
 
     @Test

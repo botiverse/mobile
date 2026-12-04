@@ -63,3 +63,5 @@
 "push.body.mcp_account_request_declined" = "%1$@ pediu em %2$@ e não vai pedir de novo por enquanto.";
 "push.title.app_removed_by_maker" = "%1$@ foi removido pelo criador";
 "push.body.app_removed_by_maker" = "Ele não tem mais acesso a este servidor: os logins, os logins de agentes e o bot foram encerrados.";
+"push.title.mcp_sign_in_again" = "Entre no %1$@ novamente";
+"push.body.mcp_shared_sign_in_again" = "Os agentes em %1$@ não podem usar %2$@ até que alguém entre novamente: o login foi recusado. Configurações › Apps › %2$@.";
