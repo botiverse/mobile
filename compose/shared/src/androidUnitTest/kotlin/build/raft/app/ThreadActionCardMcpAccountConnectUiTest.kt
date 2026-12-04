@@ -325,7 +325,7 @@ class ThreadActionCardMcpAccountConnectUiTest {
         onNodeWithText("Sign in with Linear").assertIsEnabled().performClick()
         advance(100L)
 
-        assertEquals(listOf(McpAccountKind.Personal to listOf(atlasId)), host.createCalls)
+        assertEquals<List<Pair<McpAccountKind, List<String>?>>>(listOf(McpAccountKind.Personal to listOf(atlasId)), host.createCalls)
         assertEquals(listOf("https://auth.example/linear"), host.openedAuthUrls)
         assertEquals(listOf("Given to Atlas."), toasts)
         onNodeWithTag(McpModelConnectDialogTag).assertDoesNotExist()
@@ -495,7 +495,7 @@ class ThreadActionCardMcpAccountConnectUiTest {
         onNodeWithText("Open on the web").assertIsEnabled().performClick()
         waitForIdle()
 
-        assertEquals(emptyList(), host.createCalls)
+        assertEquals(emptyList<Pair<McpAccountKind, List<String>?>>(), host.createCalls)
         assertEquals(listOf("msg-1"), openedInWeb)
         onNodeWithTag(McpModelConnectDialogTag).assertDoesNotExist()
     }

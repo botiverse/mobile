@@ -75,8 +75,8 @@ class ThreadActionCardMcpAccountConnectTest {
     @Test
     fun typedActionTypeCapabilitiesAndNonChangingBehaviour() {
         assertEquals(ConnectMcpActionCardType, ActionCardSpecIntent.McpAccountConnect.typedActionType())
-        assertTrue(ActionCardSpecIntent.McpAccountConnect.capability in actionCardSpecCapabilitiesFor(ConnectMcpActionCardType, RAFT_APP_ACTION_CARD_CAPABILITIES))
-        assertFalse(ActionCardSpecIntent.McpAccountConnect.capability in actionCardSpecCapabilitiesFor("channel:create", RAFT_APP_ACTION_CARD_CAPABILITIES))
+        assertTrue(ActionCardSpecIntent.McpAccountConnect.capability in mcpCard().actionCardSpecCapabilitiesFor(RAFT_APP_ACTION_CARD_CAPABILITIES))
+        assertFalse(ActionCardSpecIntent.McpAccountConnect.capability in ThreadActionCard(type = "channel:create").actionCardSpecCapabilitiesFor(RAFT_APP_ACTION_CARD_CAPABILITIES))
         assertFalse(connectButton.action.changesCard)
 
         val relabelled = cardSpec.withChangingButtonsLabelled(ActionCardSpecMsg(key = "actionCard.reconfirm", text = mapOf("en" to "Confirm again")))
