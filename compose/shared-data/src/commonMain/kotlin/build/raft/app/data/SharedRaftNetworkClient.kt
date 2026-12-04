@@ -2002,6 +2002,7 @@ private fun String.networkDiagnosticsCategory(): String {
         normalized.startsWith("messages/context/") -> "messages_context"
         normalized.startsWith("messages/sync") -> "messages_sync"
         normalized.startsWith("sync/changes") -> "sync_changes"
+        normalized.startsWith("client-config") -> "client_config"
         normalized.startsWith("channels") -> "channels"
         normalized.startsWith("servers/unread-summary") -> "server_unread_summary"
         normalized.startsWith("servers") -> "servers"
@@ -2049,6 +2050,7 @@ private fun List<Pair<String, String>>.networkDiagnosticsQueryMeta(): String {
 private fun HomeNetworkResponse.networkDiagnosticsResult(): String =
     when {
         code in 200..299 -> "success"
+        code == 304 -> "not_modified"
         code == 0 -> "network_error"
         code == 401 || code == 403 -> "auth_or_permission_error"
         else -> "http_error"

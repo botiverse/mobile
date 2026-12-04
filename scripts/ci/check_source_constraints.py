@@ -1940,6 +1940,66 @@ def check_pull_refresh_guards(
             )
 
 
+SHARED_SERVER_FEATURE_FLAGS_FILE = (
+    "compose/shared-data/src/commonMain/kotlin/build/raft/app/data/SharedServerFeatureFlags.kt"
+)
+# Frozen 1:1 mirror of `feature_flags.client_default_on = true` in `botiverse/slock`
+# (`#raft-feature-flag:#53`, Tenny's hard rules (a) & (b)).
+# Client defaults are immutable once shipped: never alter an existing key's default; register any
+# new client-default-on flag in `botiverse/slock` (`feature_flags.client_default_on = true`) first
+# and update this frozen set in the same coordinated change.
+FROZEN_CLIENT_DEFAULT_ON_FEATURE_FLAGS: frozenset[str] = frozenset(
+    {
+        "mobile_activity_inplace_v1",
+    }
+)
+
+_STRING_CONST_DECL_RE = re.compile(
+    r'\bconst\s+val\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?::\s*String\s*)?=\s*"([^"]+)"'
+)
+_CLIENT_DEFAULT_ON_SET_RE = re.compile(
+    r'\bval\s+SERVER_FEATURE_FLAG_CLIENT_DEFAULT_ON_KEYS\s*(?::\s*Set<String>\s*)?=\s*'
+    r'(?:setOf\s*\(([^)]*)\)|emptySet\s*(?:<String>\s*)?\(\s*\))',
+    re.DOTALL,
+)
+
+
+def check_client_default_on_feature_flags_guard(shared_flags_source: str) -> None:
+    """Enforce #raft-feature-flag:#53 hard rule (b): client_default_on keys match server registry 1:1."""
+    stripped = _strip_kotlin_comments_only(shared_flags_source)
+    match = _CLIENT_DEFAULT_ON_SET_RE.search(stripped)
+    if match is None:
+        raise Violation(
+            f"{SHARED_SERVER_FEATURE_FLAGS_FILE}: missing SERVER_FEATURE_FLAG_CLIENT_DEFAULT_ON_KEYS "
+            f"declaration (fail-closed, #raft-feature-flag:#53)"
+        )
+    constants = dict(_STRING_CONST_DECL_RE.findall(stripped))
+    raw_items = match.group(1) or ""
+    resolved: set[str] = set()
+    for token in raw_items.split(","):
+        item = token.strip()
+        if not item:
+            continue
+        if len(item) >= 2 and item[0] == '"' and item[-1] == '"':
+            resolved.add(item[1:-1])
+        elif item in constants:
+            resolved.add(constants[item])
+        else:
+            raise Violation(
+                f"{SHARED_SERVER_FEATURE_FLAGS_FILE}: unresolvable SERVER_FEATURE_FLAG_CLIENT_DEFAULT_ON_KEYS "
+                f"entry {item!r} (#raft-feature-flag:#53)"
+            )
+    if frozenset(resolved) != FROZEN_CLIENT_DEFAULT_ON_FEATURE_FLAGS:
+        raise Violation(
+            f"{SHARED_SERVER_FEATURE_FLAGS_FILE}: SERVER_FEATURE_FLAG_CLIENT_DEFAULT_ON_KEYS "
+            f"drifted from frozen server-registered set "
+            f"{sorted(FROZEN_CLIENT_DEFAULT_ON_FEATURE_FLAGS)} (found {sorted(resolved)}). "
+            f"Per #raft-feature-flag:#53, client defaults are immutable once shipped and any new "
+            f"client-default-on flag must be registered in feature_flags.client_default_on in "
+            f"botiverse/slock first."
+        )
+
+
 def run(root: Path) -> None:
     def read(rel: str) -> str:
         path = root / rel
@@ -1985,6 +2045,7 @@ def run(root: Path) -> None:
     check_pull_refresh_guards(
         {name: text for name, text in prod_kotlin.items() if name.startswith(PULL_REFRESH_SCAN_PREFIX)}
     )
+    check_client_default_on_feature_flags_guard(read(SHARED_SERVER_FEATURE_FLAGS_FILE))
 
 
 def self_test() -> None:
@@ -2789,6 +2850,36 @@ com.apple.SignInWithApple = {
         else:
             raise SystemExit(
                 f"self-test: pull-refresh guard accepted {(bad_ptr_sources, bad_ptr_allow)!r}"
+            )
+
+    # Self-test #raft-feature-flag:#53 client_default_on 1:1 registry guard.
+    check_client_default_on_feature_flags_guard(
+        'const val MOBILE_ACTIVITY_INPLACE_V1_FEATURE_FLAG_KEY: String = "mobile_activity_inplace_v1"\n'
+        'val SERVER_FEATURE_FLAG_CLIENT_DEFAULT_ON_KEYS: Set<String> =\n'
+        '    setOf(MOBILE_ACTIVITY_INPLACE_V1_FEATURE_FLAG_KEY)\n'
+    )
+    check_client_default_on_feature_flags_guard(
+        'val SERVER_FEATURE_FLAG_CLIENT_DEFAULT_ON_KEYS = setOf("mobile_activity_inplace_v1")\n'
+    )
+    for bad_default_on_src in (
+        # Extra key added without server registration
+        'const val A: String = "mobile_activity_inplace_v1"\n'
+        'const val B: String = "unregistered_default_on_v0"\n'
+        'val SERVER_FEATURE_FLAG_CLIENT_DEFAULT_ON_KEYS = setOf(A, B)\n',
+        # Frozen key removed (empty set)
+        'val SERVER_FEATURE_FLAG_CLIENT_DEFAULT_ON_KEYS: Set<String> = emptySet()\n',
+        # Declaration missing (fail-closed)
+        'const val OTHER = "x"\n',
+        # Unresolvable identifier
+        'val SERVER_FEATURE_FLAG_CLIENT_DEFAULT_ON_KEYS = setOf(UNKNOWN_CONST)\n',
+    ):
+        try:
+            check_client_default_on_feature_flags_guard(bad_default_on_src)
+        except Violation:
+            pass
+        else:
+            raise SystemExit(
+                f"self-test: client_default_on guard accepted {bad_default_on_src!r}"
             )
 
     print("check_source_constraints self-test passed")

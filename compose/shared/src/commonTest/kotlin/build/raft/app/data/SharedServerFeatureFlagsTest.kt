@@ -652,6 +652,9 @@ class SharedServerFeatureFlagsTest {
                     serverIdOverride: ServerId?,
                     bodyText: String?
                 ): HomeNetworkResponse {
+                    if (path == CLIENT_CONFIG_PATH) {
+                        return HomeNetworkResponse(code = 404, bodyText = null)
+                    }
                     val raw = bodyText ?: error("missing body")
                     val obj = Json.parseToJsonElement(raw).jsonObject
                     val batchKeys = obj["keys"]!!.jsonArray.map { it.jsonPrimitive.content }
@@ -708,10 +711,10 @@ class SharedServerFeatureFlagsTest {
                     serverIdOverride: ServerId?,
                     bodyText: String?
                 ): HomeNetworkResponse =
-                    if (bodyText?.contains("\"flag_51\"") == true) {
-                        HomeNetworkResponse(code = 500, bodyText = null)
-                    } else {
-                        ok("""{"evaluations":[{"key":"flag_1","enabled":true}]}""")
+                    when {
+                        path == CLIENT_CONFIG_PATH -> HomeNetworkResponse(code = 404, bodyText = null)
+                        bodyText?.contains("\"flag_51\"") == true -> HomeNetworkResponse(code = 500, bodyText = null)
+                        else -> ok("""{"evaluations":[{"key":"flag_1","enabled":true}]}""")
                     }
             }
         val keys = (1..60).map { "flag_$it" }
@@ -733,10 +736,10 @@ class SharedServerFeatureFlagsTest {
                     serverIdOverride: ServerId?,
                     bodyText: String?
                 ): HomeNetworkResponse =
-                    if (bodyText?.contains("\"flag_51\"") == true) {
-                        ok("not-json")
-                    } else {
-                        ok("""{"evaluations":[{"key":"flag_1","enabled":true}]}""")
+                    when {
+                        path == CLIENT_CONFIG_PATH -> HomeNetworkResponse(code = 404, bodyText = null)
+                        bodyText?.contains("\"flag_51\"") == true -> ok("not-json")
+                        else -> ok("""{"evaluations":[{"key":"flag_1","enabled":true}]}""")
                     }
             }
         val keys = (1..60).map { "flag_$it" }
