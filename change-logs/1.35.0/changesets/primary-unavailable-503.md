@@ -3,6 +3,7 @@ type: improved
 area: resilience
 platforms: [android, ios, desktop]
 rollout: full
+pull_request: 6415
 ---
 
 ## zh-CN
