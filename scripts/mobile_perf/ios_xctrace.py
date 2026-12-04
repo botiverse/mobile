@@ -63,6 +63,11 @@ XPATH_METAL_GPU = '/trace-toc/run[@number="1"]/data/table[@schema="metal-gpu-int
 # ---------------------------------------------------------------------------
 
 
+IOS_PERF_TRACE_ENV_KEY = "SLOCK_PERFORMANCE_TRACE_RING_ENABLED"
+IOS_PERF_TRACE_LAUNCH_ENV: dict[str, str] = {IOS_PERF_TRACE_ENV_KEY: "1"}
+IOS_PERF_TRACE_LAUNCH_ARGS: tuple[str, ...] = ("-SlockPerformanceTraceRingEnabled", "YES")
+
+
 def build_xctrace_record_command(
     template: str,
     output_trace: str | Path,
@@ -72,12 +77,15 @@ def build_xctrace_record_command(
     attach_target: str | None = None,
     time_limit_s: int | None = 10,
     launch_args: Sequence[str] = (),
+    launch_env: Mapping[str, str] | None = None,
 ) -> list[str]:
     """Build an ``xcrun xctrace record`` argv list."""
     if not template or not template.strip():
         raise ValueError("template must be a non-empty string")
     if launch_app and attach_target:
         raise ValueError("Pass either launch_app or attach_target, not both")
+    if launch_env and not launch_app:
+        raise ValueError("launch_env requires launch_app (xctrace --env only applies to --launch)")
 
     cmd = ["xcrun", "xctrace", "record", "--template", template, "--output", str(output_trace)]
     if device:
@@ -89,6 +97,14 @@ def build_xctrace_record_command(
     if attach_target:
         cmd.extend(["--attach", attach_target])
     elif launch_app:
+        if launch_env:
+            for key in sorted(launch_env.keys()):
+                if not isinstance(key, str) or not key or "=" in key or any(ch.isspace() for ch in key):
+                    raise ValueError(f"Invalid launch_env key: {key!r}")
+                val = launch_env[key]
+                if not isinstance(val, str):
+                    raise ValueError(f"launch_env[{key!r}] must be str, got {type(val).__name__}")
+                cmd.extend(["--env", f"{key}={val}"])
         cmd.extend(["--launch", "--", launch_app, *launch_args])
     return cmd
 
@@ -120,6 +136,7 @@ def run_xctrace_record(
     attach_target: str | None = None,
     time_limit_s: int | None = 10,
     launch_args: Sequence[str] = (),
+    launch_env: Mapping[str, str] | None = None,
     timeout_s: int = 180,
 ) -> subprocess.CompletedProcess[str]:
     """Invoke ``xcrun xctrace record`` and raise on non-zero exit."""
@@ -131,6 +148,7 @@ def run_xctrace_record(
         attach_target=attach_target,
         time_limit_s=time_limit_s,
         launch_args=launch_args,
+        launch_env=launch_env,
     )
     return subprocess.run(cmd, check=True, capture_output=True, text=True, timeout=timeout_s)
 

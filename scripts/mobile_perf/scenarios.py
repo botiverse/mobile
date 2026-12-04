@@ -17,6 +17,8 @@ DEFAULT_FIXTURE_TAG = "mobile-bench-v1"
 LARGE_SERVER_FIXTURE_TAG = "mobile-bench-large-v1"
 ANDROID_PACKAGE = "build.raft.app"
 IOS_BUNDLE_ID = "build.raft.app"
+IOS_PERF_TRACE_LAUNCH_ENV: dict[str, str] = {"SLOCK_PERFORMANCE_TRACE_RING_ENABLED": "1"}
+IOS_PERF_TRACE_LAUNCH_ARGS: tuple[str, ...] = ("-SlockPerformanceTraceRingEnabled", "YES")
 VALID_CALIBRATION_MODES: frozenset[str] = frozenset({"latency_ms", "slow_frames"})
 VALID_GATE_PROFILES: frozenset[str] = frozenset(
     {"nav_push", "scroll_gesture", "cold_start", "interaction_latency"}
@@ -736,6 +738,9 @@ SCENARIOS: dict[str, ScenarioSpec] = {
             "swipe_count": 3,
             "xctrace_templates": ("Animation Hitches", "Metal System Trace", "Time Profiler"),
             "signpost_subsystem": "build.raft.app.perf",
+            "launch_env": dict(IOS_PERF_TRACE_LAUNCH_ENV),
+            "launch_args": IOS_PERF_TRACE_LAUNCH_ARGS,
+            "diagnostics_jsonl": "raft-diagnostics.jsonl",
             "calibration_mode": "slow_frames",
             "calibration_metric": "hitch_ms_per_s",
         },
