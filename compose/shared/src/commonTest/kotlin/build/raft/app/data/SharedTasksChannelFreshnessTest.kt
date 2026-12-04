@@ -24,7 +24,8 @@ class SharedTasksChannelFreshnessTest {
             channelId = ChannelId(channelId),
             channelName = "general",
             title = title,
-            status = TaskStatus.Open,
+            status = TaskStatus.Todo,
+            updatedAtLabel = "now",
             taskNumber = 1,
             revision = revision,
         )
