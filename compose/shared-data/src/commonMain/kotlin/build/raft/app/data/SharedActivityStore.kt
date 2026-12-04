@@ -1,6 +1,8 @@
 package build.raft.app.data
 
 import build.raft.app.RaftCoreInternalApi
+import build.raft.app.data.realtime.ProcessRaftSocketDowntime
+import build.raft.app.data.realtime.shouldRereadWithSocketDown
 
 import build.raft.app.RaftScrollFrameSignal
 import build.raft.app.activityRowTimeValue
@@ -549,6 +551,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
      * persisted snapshots.
      */
     private val onIngestActivityPreviews: ((serverId: String, accountId: String, items: List<InboxItem>) -> Unit)? = null,
+    private val socketDownForMillis: (serverId: String) -> Long? = ProcessRaftSocketDowntime::downForMillis,
 ) {
     private val _state = raftStoreState(SharedActivityState(), "SharedActivityStore")
     val state: StateFlow<SharedActivityState> = _state.asStateFlow()
@@ -845,6 +848,17 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
     }
 
     private fun onAppForegroundReturned() {
+        val activeServerId = _state.value.ownerServerId?.trim()?.takeIf { it.isNotEmpty() }
+        if (activeServerId != null) {
+            val downForMillis = socketDownForMillis(activeServerId)
+            if (!shouldRereadWithSocketDown(downForMillis)) {
+                diagnosticsLogger(
+                    "store_load domain=activity phase=foreground_return reason=socket_down " +
+                        "serverId=$activeServerId downForMs=$downForMillis"
+                )
+                return
+            }
+        }
         val job =
             synchronized(realtimeOwnerLock) {
                 // `inbox_row_position_v1`: a list that owns the badge always reads itself on the

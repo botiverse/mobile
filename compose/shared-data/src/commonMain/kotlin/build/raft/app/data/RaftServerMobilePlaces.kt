@@ -1,6 +1,8 @@
 package build.raft.app.data
 
 import build.raft.app.RaftCoreInternalApi
+import build.raft.app.data.realtime.ProcessRaftSocketDowntime
+import build.raft.app.data.realtime.shouldRereadWithSocketDown
 import build.raft.app.model.MobilePlacesUpdated
 import build.raft.app.model.ServerId
 import build.raft.app.network.raftValidTraceIdOrNull
@@ -558,14 +560,23 @@ private fun parseMobilePlaceAppElement(element: JsonElement): RaftRailPlaceApp? 
         }
     }
 
-    fun followAppLifecycle(appForeground: Flow<Boolean>): Job =
+    fun followAppLifecycle(
+        appForeground: Flow<Boolean>,
+        socketDownForMillis: (serverId: String) -> Long? = ProcessRaftSocketDowntime::downForMillis,
+    ): Job =
         scope.launch {
             var previous: Boolean? = null
             appForeground.collect { foreground ->
                 val returned = foreground && previous == false
                 previous = foreground
                 val serverId = mutableState.value.activeServerId
-                if (returned && surfaceActive && serverId != null && isServerEnabled(serverId)) {
+                if (
+                    returned &&
+                    surfaceActive &&
+                    serverId != null &&
+                    isServerEnabled(serverId) &&
+                    shouldRereadWithSocketDown(socketDownForMillis(serverId))
+                ) {
                     reloadAsync(serverId)
                 }
             }

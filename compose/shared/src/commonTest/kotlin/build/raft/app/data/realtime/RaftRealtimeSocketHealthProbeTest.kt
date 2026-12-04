@@ -66,6 +66,7 @@ class RaftRealtimeSocketHealthProbeTest {
                 dispatcher = StandardTestDispatcher(test.testScheduler),
                 refreshWaitMillis = 10_000,
                 health = collector,
+                downtime = RaftSocketDowntimeTracker(),
             )
 
         init {
@@ -208,6 +209,8 @@ class RaftRealtimeSocketHealthProbeTest {
                 RaftSocketDisconnectReason.ServerDisconnect to "closed_by_server",
                 RaftSocketDisconnectReason.EngineClose to "closed_by_server",
                 RaftSocketDisconnectReason.ConnectTimeout to "timeout",
+                RaftSocketDisconnectReason.ServerBusy to "closed_by_server",
+                RaftSocketDisconnectReason.ServerDraining to "closed_by_server",
                 RaftSocketDisconnectReason.HandshakeRejected to "unknown",
                 RaftSocketDisconnectReason.ProtocolError to "unknown",
                 RaftSocketDisconnectReason.Forced to null,

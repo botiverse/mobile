@@ -23,12 +23,30 @@ data class RaftReconnectPolicy(
     }
 
     /** The delay before the next attempt after [failures] consecutive failed attempts (0 = first retry). */
-    fun delayMillis(failures: Int, random: Random): Long {
+    fun delayMillis(failures: Int, random: Random): Long = delayMillis(failures, random, retryAfterMillis = null)
+
+    /**
+     * The delay before the next attempt after [failures] consecutive failed attempts (0 = first retry),
+     * honoring an optional server [retryAfterMillis] hint (e.g. `503 Slock-Reason: server_busy` +
+     * `Retry-After`) as a floor with positive jitter while preserving growing exponential backoff up
+     * to [maxDelayMillis].
+     */
+    fun delayMillis(failures: Int, random: Random, retryAfterMillis: Long?): Long {
         val exponent = failures.coerceIn(0, 30)
         val base = min(maxDelayMillis.toDouble(), initialDelayMillis.toDouble() * (1L shl exponent).toDouble())
         val spread = base * jitter
         val jittered = if (spread > 0.0) base - spread + random.nextDouble() * 2.0 * spread else base
         val floor = (initialDelayMillis / 2).coerceAtLeast(1L)
-        return jittered.toLong().coerceIn(floor, maxDelayMillis)
+        val exponentialDelay = jittered.toLong().coerceIn(floor, maxDelayMillis)
+        if (retryAfterMillis == null || retryAfterMillis <= 0L) return exponentialDelay
+        val retryAfterFloor = min(maxDelayMillis, retryAfterMillis)
+        val retryAfterSpread = retryAfterFloor.toDouble() * jitter
+        val retryAfterWithJitter =
+            if (retryAfterSpread > 0.0) {
+                (retryAfterFloor.toDouble() + random.nextDouble() * retryAfterSpread).toLong()
+            } else {
+                retryAfterFloor
+            }
+        return maxOf(exponentialDelay, retryAfterWithJitter.coerceIn(retryAfterFloor, maxDelayMillis))
     }
 }

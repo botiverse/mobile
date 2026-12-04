@@ -2499,6 +2499,7 @@ internal class RaftSharedStoreProvider private constructor(
                     }
                     .distinct()
                     .filter(reconnectRefetchJitter::hasConnected)
+                    .filter(build.raft.app.data.realtime.ProcessRaftSocketDowntime::shouldReread)
             },
             reconcile = { serverId ->
                 refreshServerLiveStatus(
@@ -3272,6 +3273,7 @@ internal class RaftSharedStoreProvider private constructor(
             // timeline partition, in memory and on disk. Called only after the terminal mutation was
             // accepted under the then-current grant (the grant itself is revoked by that mutation).
             onServerAccessLost = { grant ->
+                build.raft.app.data.realtime.ProcessRaftSocketDowntime.clearServer(grant.serverId)
                 reconnectRefetchJitter.dropServer(grant.serverId, reason = "server_access_lost")
                 machinesSyncRefreshCoalescer.invalidate(grant.serverId)
                 machineStatusAgentRefresher.cancel(grant.serverId)
@@ -3376,6 +3378,8 @@ internal class RaftSharedStoreProvider private constructor(
                     feedbackUnread.onReconnected()
                     // Nor are `notification:badge` frames: reconcile `GET /api/me/badge` on (re)connect.
                     versionedBadgeSync.onReconnected()
+                    // Catch up any Activity unread summary foreground read skipped while the socket was down.
+                    activityUnreadSummaryStore.onRealtimeReconnected(ServerId(grant.serverId))
                     // Reads made offline go out now.
                     processReadReceiptCoordinator().replayPendingReads()
                 }
@@ -3444,6 +3448,7 @@ internal class RaftSharedStoreProvider private constructor(
                 val stillCurrent =
                     processAuthTerminalSource.runIfAuthSessionTerminalRevision(snapshot.generation) {}
                 if (stillCurrent) {
+                    build.raft.app.data.realtime.ProcessRaftSocketDowntime.reset()
                     shellConversationIdentityHubs.entries().forEach { (_, hub) -> hub.clear() }
                     channelAuthorityStore.clear()
                     toAnswerStore.clear()

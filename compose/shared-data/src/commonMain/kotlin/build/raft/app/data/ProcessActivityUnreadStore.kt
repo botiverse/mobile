@@ -1,6 +1,8 @@
 package build.raft.app.data
 
 import build.raft.app.RaftCoreInternalApi
+import build.raft.app.data.realtime.ProcessRaftSocketDowntime
+import build.raft.app.data.realtime.shouldRereadWithSocketDown
 
 import build.raft.app.model.ActivityDoneUpdated
 import build.raft.app.model.ServerId
@@ -142,7 +144,8 @@ import kotlinx.coroutines.sync.withLock
      */
     private val appForeground: StateFlow<Boolean> = RaftStaleReadRecoverySignals.foreground,
     /** #proj-mobile:#437: notified after a summary load attempt finishes (outside internal lock). */
-    private val onLoadSettled: ((serverId: String, reason: String, syncOk: Boolean) -> Unit)? = null
+    private val onLoadSettled: ((serverId: String, reason: String, syncOk: Boolean) -> Unit)? = null,
+    private val socketDownForMillis: (serverId: String) -> Long? = ProcessRaftSocketDowntime::downForMillis,
 ) {
     private val mutex = Mutex()
     private val entries = linkedMapOf<ProcessActivityUnreadOwner, Entry>()
@@ -198,12 +201,49 @@ import kotlinx.coroutines.sync.withLock
     private suspend fun onReturnedToForeground() {
         val owners = mutex.withLock { entries.keys.toList() }
         owners.forEach { owner ->
+            val downForMillis = socketDownForMillis(owner.serverId)
+            if (!shouldRereadWithSocketDown(downForMillis)) {
+                mutex.withLock {
+                    entries[owner]?.deferredForegroundOnSocketDown = true
+                }
+                logger(
+                    "process_activity_unread_request result=skipped reason=socket_down " +
+                        "${owner.diagnosticsKey} downForMs=$downForMillis source=app_foreground_return"
+                )
+                return@forEach
+            }
             request(
                 serverId = ServerId(owner.serverId),
                 foregroundEpoch = null,
                 force = true,
                 reason = "app_foreground_return",
                 expectedOwner = owner
+            )
+        }
+    }
+
+    /**
+     * Runs a foreground summary refresh that was skipped while [serverId]'s socket was down within
+     * the 3-minute admission valve (`#wg-mobile-sync:#439`, `botiverse/slock#18100`).
+     */
+    fun onRealtimeReconnected(serverId: ServerId) {
+        val normalizedServerId = serverId.value.trim()
+        if (normalizedServerId.isBlank()) return
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            val deferredOwner =
+                mutex.withLock {
+                    val owner = ownerResolver(normalizedServerId) ?: return@withLock null
+                    val entry = entries[owner] ?: return@withLock null
+                    if (!entry.deferredForegroundOnSocketDown) return@withLock null
+                    entry.deferredForegroundOnSocketDown = false
+                    owner
+                } ?: return@launch
+            request(
+                serverId = ServerId(normalizedServerId),
+                foregroundEpoch = null,
+                force = true,
+                reason = "reconnect_after_socket_down",
+                expectedOwner = deferredOwner
             )
         }
     }
@@ -287,12 +327,27 @@ import kotlinx.coroutines.sync.withLock
     }
 
     fun onForeground(serverId: ServerId, epoch: Long, reason: String) {
+        val normalizedServerId = serverId.value.trim()
+        if (normalizedServerId.isBlank()) return
+        val downForMillis = socketDownForMillis(normalizedServerId)
+        if (!shouldRereadWithSocketDown(downForMillis)) {
+            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                mutex.withLock {
+                    val owner = ownerResolver(normalizedServerId) ?: return@withLock
+                    entries.getOrPut(owner) { Entry(projection = initialProjection(owner)) }
+                        .deferredForegroundOnSocketDown = true
+                }
+            }
+            logger(
+                "process_activity_unread_request result=skipped reason=socket_down " +
+                    "serverId=$normalizedServerId downForMs=$downForMillis source=$reason"
+            )
+            return
+        }
         if (epoch <= 0L) {
             refresh(serverId, reason = "$reason:missing_epoch")
             return
         }
-        val normalizedServerId = serverId.value.trim()
-        if (normalizedServerId.isBlank()) return
         val currentOwner = ownerResolver(normalizedServerId)
         if (currentOwner != null) {
             request(serverId, foregroundEpoch = epoch, force = true, reason = reason, expectedOwner = currentOwner)
@@ -878,7 +933,8 @@ import kotlinx.coroutines.sync.withLock
         var latestFactTotal: Int? = null,
         // Raw aggregate counts from the last Content/Empty fetch (include suppressed rows).
         var lastServerUnread: Int? = null,
-        var lastServerTotal: Int? = null
+        var lastServerTotal: Int? = null,
+        var deferredForegroundOnSocketDown: Boolean = false
     )
 }
 

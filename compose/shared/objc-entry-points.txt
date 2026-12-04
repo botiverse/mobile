@@ -255,6 +255,8 @@ callable build.raft.app.data.realtime.GeneratedRealtimeContract.RoomAction.*
 callable build.raft.app.data.realtime.GeneratedRealtimeContract.RoomAction.Companion.*
 callable build.raft.app.data.realtime.GeneratedRealtimeContract.SocketEvent.*
 callable build.raft.app.data.realtime.GeneratedRealtimeContract.SocketEvent.Companion.*
+callable build.raft.app.data.realtime.ProcessRaftSocketDowntime.*
+callable build.raft.app.data.realtime.ProcessRaftSocketDowntime.Companion.*
 function build.raft.app.data.realtime.RaftKmpRealtimeAckCallback.onAckResult
 callable build.raft.app.data.realtime.RaftKmpRealtimeAckCallback.Companion.*
 callable build.raft.app.data.realtime.RaftKmpRealtimeSocket.*
@@ -291,6 +293,10 @@ function build.raft.app.data.realtime.RaftRealtimeSocketHealthSink.onEventReceiv
 function build.raft.app.data.realtime.RaftRealtimeSocketHealthSink.onResumeOutcome
 function build.raft.app.data.realtime.RaftRealtimeSocketHealthSink.onRetryScheduled
 callable build.raft.app.data.realtime.RaftRealtimeSocketHealthSink.Companion.*
+function build.raft.app.data.realtime.RaftSocketDowntimeSink.clearServer
+function build.raft.app.data.realtime.RaftSocketDowntimeSink.noteConnected
+function build.raft.app.data.realtime.RaftSocketDowntimeSink.noteNotConnected
+callable build.raft.app.data.realtime.RaftSocketDowntimeSink.Companion.*
 callable build.raft.app.data.realtime.RealtimeBaselineHistoryRequests.*
 callable build.raft.app.data.realtime.RealtimeBaselineHistoryRequests.Companion.*
 callable build.raft.app.data.realtime.RealtimeConnectionState.Companion.*

@@ -3,6 +3,7 @@
 package build.raft.app.data
 
 import build.raft.app.RaftCoreInternalApi
+import build.raft.app.data.realtime.ProcessRaftSocketDowntime
 import kotlin.concurrent.Volatile
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
@@ -237,6 +238,7 @@ sealed interface VersionedBadgeReconcileSettlement {
     private val nowEpochMillis: () -> Long = ::defaultNowMillis,
     private val onReconcileSettled: (VersionedBadgeReconcileSettlement) -> Unit = {},
     private val logger: (String) -> Unit = {},
+    private val shouldSkipForegroundReconcile: () -> Boolean = ProcessRaftSocketDowntime::anySocketDownWithinValve,
 ) {
     private val lock = SynchronizedObject()
 
@@ -299,7 +301,11 @@ sealed interface VersionedBadgeReconcileSettlement {
                     val activeAccount = synchronized(lock) { ownerUserId }
                     if (activeAccount != null) {
                         target.expireHoldsIfDue(nowEpochMillis())
-                        requestReconcile(reason = "foreground", priority = DataRequestPriority.Foreground)
+                        if (!shouldSkipForegroundReconcile()) {
+                            requestReconcile(reason = "foreground", priority = DataRequestPriority.Foreground)
+                        } else {
+                            logger("versioned_badge_reconcile_skip reason=socket_down")
+                        }
                     }
                     syncHoldExpiryTimer()
                 } else if (!isForeground) {

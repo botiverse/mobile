@@ -1,6 +1,7 @@
 package build.raft.app.data
 
 import build.raft.app.RaftCoreInternalApi
+import build.raft.app.data.realtime.ProcessRaftSocketDowntime
 
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
@@ -234,7 +235,9 @@ object RaftStaleReadRecoverySignals {
     fun onProcessVisibility(foreground: Boolean) {
         val wasForeground = RaftProcessForegroundGate.update(foreground)
         if (foreground && !wasForeground) {
-            nudgeEvents.tryEmit("foreground")
+            if (!ProcessRaftSocketDowntime.anySocketDownWithinValve()) {
+                nudgeEvents.tryEmit("foreground")
+            }
             // #198: the one "re-check what you show" signal every store and page follows.
             RaftFreshnessSignal.onForeground()
         }

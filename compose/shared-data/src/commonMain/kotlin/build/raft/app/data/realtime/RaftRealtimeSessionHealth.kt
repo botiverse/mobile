@@ -144,7 +144,9 @@ import kotlinx.serialization.json.booleanOrNull
         RaftSocketDisconnectReason.TransportError -> RaftRealtimeHealthError.Network
         RaftSocketDisconnectReason.TransportClosed,
         RaftSocketDisconnectReason.EngineClose,
-        RaftSocketDisconnectReason.ServerDisconnect -> RaftRealtimeHealthError.ClosedByServer
+        RaftSocketDisconnectReason.ServerDisconnect,
+        RaftSocketDisconnectReason.ServerBusy,
+        RaftSocketDisconnectReason.ServerDraining -> RaftRealtimeHealthError.ClosedByServer
         RaftSocketDisconnectReason.HandshakeRejected,
         RaftSocketDisconnectReason.ProtocolError -> RaftRealtimeHealthError.Unknown
         RaftSocketDisconnectReason.Forced,

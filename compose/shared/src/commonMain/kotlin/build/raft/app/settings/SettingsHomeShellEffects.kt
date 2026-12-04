@@ -1247,7 +1247,10 @@ internal fun AppShellRailPlacesEffects(
                 when (event.trigger) {
                     build.raft.app.data.RaftFreshnessTrigger.Reconnect -> event.serverId ?: railPlacesStore.state.value.activeServerId
                     build.raft.app.data.RaftFreshnessTrigger.Foreground,
-                    build.raft.app.data.RaftFreshnessTrigger.NetworkRestored -> railPlacesStore.state.value.activeServerId
+                    build.raft.app.data.RaftFreshnessTrigger.NetworkRestored -> {
+                        val activeServerId = railPlacesStore.state.value.activeServerId
+                        if (build.raft.app.data.realtime.ProcessRaftSocketDowntime.shouldReread(activeServerId)) activeServerId else null
+                    }
                 }
             if (!targetServerId.isNullOrBlank()) {
                 railPlacesStore.reloadAsync(targetServerId)
@@ -1355,8 +1358,10 @@ internal fun AppShellMobileRailPlacesEffects(
                     build.raft.app.data.RaftFreshnessTrigger.Reconnect ->
                         event.serverId ?: mobileRailPlacesStore.state.value.activeServerId
                     build.raft.app.data.RaftFreshnessTrigger.Foreground,
-                    build.raft.app.data.RaftFreshnessTrigger.NetworkRestored ->
-                        mobileRailPlacesStore.state.value.activeServerId
+                    build.raft.app.data.RaftFreshnessTrigger.NetworkRestored -> {
+                        val activeServerId = mobileRailPlacesStore.state.value.activeServerId
+                        if (build.raft.app.data.realtime.ProcessRaftSocketDowntime.shouldReread(activeServerId)) activeServerId else null
+                    }
                 }
             if (!targetServerId.isNullOrBlank()) {
                 mobileRailPlacesStore.reloadAsync(targetServerId)

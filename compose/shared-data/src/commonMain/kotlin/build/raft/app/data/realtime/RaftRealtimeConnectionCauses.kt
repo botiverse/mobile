@@ -73,10 +73,27 @@ object RaftRealtimeConnectionCauses {
  * connection can say whether it follows a drop the app did not cause, and tracks its live token so callers
  * can tell whether the socket stayed connected without dropping.
  */
-@RaftCoreInternalApi class RaftRealtimeDropTracker(private val serverId: String) {
+@RaftCoreInternalApi class RaftRealtimeDropTracker(
+    private val serverId: String,
+    private val downtime: RaftSocketDowntimeSink = ProcessRaftSocketDowntime,
+) {
     private val lock = SynchronizedObject()
     private var lastEnd: RaftSocketDisconnectReason? = null
     private var activeToken: Long = 0L
+
+    fun onConnectRequested() {
+        val connected = synchronized(lock) { activeToken > 0L }
+        if (!connected) downtime.noteNotConnected(serverId)
+    }
+
+    fun onConnecting() {
+        val connected = synchronized(lock) { activeToken > 0L }
+        if (!connected) downtime.noteNotConnected(serverId)
+    }
+
+    fun onReconnectScheduled() {
+        downtime.noteNotConnected(serverId)
+    }
 
     fun onDisconnected(reason: RaftSocketDisconnectReason) {
         val ended =
@@ -87,9 +104,10 @@ object RaftRealtimeConnectionCauses {
                 token
             }
         RaftRealtimeConnectionCauses.onDisconnected(serverId, ended)
+        downtime.noteNotConnected(serverId)
     }
 
-    fun onClosed() {
+    fun onClosed(preserveDowntime: Boolean = false) {
         val ended =
             synchronized(lock) {
                 val token = activeToken
@@ -97,6 +115,11 @@ object RaftRealtimeConnectionCauses {
                 token
             }
         RaftRealtimeConnectionCauses.onDisconnected(serverId, ended)
+        if (preserveDowntime) {
+            downtime.noteNotConnected(serverId)
+        } else {
+            downtime.clearServer(serverId)
+        }
     }
 
     fun onConnected(connection: RaftSocketConnection) {
@@ -114,5 +137,6 @@ object RaftRealtimeConnectionCauses {
         synchronized(lock) {
             activeToken = token
         }
+        downtime.noteConnected(serverId)
     }
 }
