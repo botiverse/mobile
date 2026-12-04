@@ -1,11 +1,16 @@
 package build.raft.designsystem.gesture
 
+import androidx.compose.animation.core.animate
 import androidx.compose.foundation.MutatePriority
 import androidx.compose.foundation.gestures.FlingBehavior
+import androidx.compose.foundation.gestures.ScrollScope
 import androidx.compose.foundation.gestures.ScrollableState
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.pager.PagerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
@@ -17,6 +22,8 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import build.raft.designsystem.motion.RaftSpring
+import build.raft.designsystem.motion.rememberRaftReducedMotion
 import kotlin.math.abs
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
@@ -76,6 +83,80 @@ internal fun raftStartsInLeadingEdge(xPx: Float, widthPx: Float, edgePx: Float, 
     val distance = if (isLtr) xPx else widthPx - xPx
     return distance >= 0f && distance <= edgePx
 }
+
+/**
+ * The page a pager released at [velocity] px/s (positive: forward, toward the next page) settles
+ * on: [currentPage] (the page nearest the viewport, as [PagerState.currentPage]) scrolled
+ * [offsetFraction] of a [pageSizePx] page forward ([PagerState.currentPageOffsetFraction]). The
+ * anchored drag primitive's choice ([raftAnchoredDragTarget], #proj-mobile:#540) over the page
+ * before, this one and the next: a fling at least [flingPx] px/s fast goes to the next page its
+ * way, a slower release to the nearest. Never more than one page from [currentPage], as Compose's
+ * pager snap (`PagerSnapDistance.atMost(1)`), and within `0 until` [pageCount].
+ */
+internal fun raftPagerSettlePage(
+    currentPage: Int,
+    offsetFraction: Float,
+    pageCount: Int,
+    pageSizePx: Float,
+    velocity: Float,
+    flingPx: Float,
+): Int {
+    if (pageCount <= 0 || pageSizePx <= 0f) return currentPage
+    val pages = (currentPage - 1..currentPage + 1).filter { it in 0 until pageCount }
+    if (pages.isEmpty()) return currentPage.coerceIn(0, pageCount - 1)
+    val anchors = pages.map { (it - currentPage) * pageSizePx }
+    return pages[raftAnchoredDragTarget(offsetFraction * pageSizePx, velocity, anchors, flingPx)]
+}
+
+/**
+ * The design system's settle for a swipe-paged pager ([raftBackSwipePaging] with a [PagerState]):
+ * the page is [raftPagerSettlePage]'s (the release velocity picks it, 400dp/s
+ * [RaftAnchoredDragFlingVelocity] as a drawer's or a row's), and it gets there on
+ * [RaftSpring.Default] starting from the release velocity, so a flick carries into the settle
+ * rather than stopping and starting again; with reduced motion it jumps. It never vibrates.
+ */
+@Composable
+fun rememberRaftPagerSettleFling(state: PagerState): FlingBehavior {
+    val flingPx = with(LocalDensity.current) { RaftAnchoredDragFlingVelocity.toPx() }
+    val reducedMotion = rememberRaftReducedMotion()
+    val currentReducedMotion = rememberUpdatedState(reducedMotion)
+    return remember(state, flingPx) { RaftPagerSettleFling(state, flingPx, currentReducedMotion) }
+}
+
+private class RaftPagerSettleFling(
+    private val pager: PagerState,
+    private val flingPx: Float,
+    private val reducedMotion: State<Boolean>,
+) : FlingBehavior {
+    override suspend fun ScrollScope.performFling(initialVelocity: Float): Float {
+        val layout = pager.layoutInfo
+        val pageSizePx = (layout.pageSize + layout.pageSpacing).toFloat()
+        if (pageSizePx <= 0f) return initialVelocity
+        val current = pager.currentPage
+        val offsetPx = pager.currentPageOffsetFraction * pageSizePx
+        val target = raftPagerSettlePage(current, pager.currentPageOffsetFraction, pager.pageCount, pageSizePx, initialVelocity, flingPx)
+        val distance = (target - current) * pageSizePx - offsetPx
+        if (distance == 0f) return 0f
+        if (reducedMotion.value) {
+            scrollBy(distance)
+            return 0f
+        }
+        // Track what the pager took, not what was asked: at the first or last page it cannot go
+        // past the end, so a spring's overshoot there is not taken and must not be taken back.
+        var applied = 0f
+        animate(0f, distance, initialVelocity, RaftSpring.Default.spec()) { value, _ ->
+            applied += scrollBy(value - applied)
+        }
+        return 0f
+    }
+}
+
+/**
+ * [raftBackSwipePaging] for a pager ([state]), settling with the design system's
+ * [rememberRaftPagerSettleFling]: the anchored drag's release rule and spring.
+ */
+@Composable
+fun Modifier.raftBackSwipePaging(state: PagerState): Modifier = raftBackSwipePaging(state, rememberRaftPagerSettleFling(state))
 
 /**
  * Drives a horizontal pager (a `HorizontalPager` with `userScrollEnabled = false`, state [state])

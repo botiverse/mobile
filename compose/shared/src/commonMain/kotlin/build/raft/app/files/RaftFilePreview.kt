@@ -65,7 +65,6 @@ import build.raft.app.components.RaftDesignSystemTheme
 import build.raft.designsystem.gesture.raftKeepsBackSwipe
 import build.raft.designsystem.gesture.raftBackSwipePaging
 import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.rememberUpdatedState
@@ -9906,7 +9905,7 @@ private fun RaftFilePreviewImageGallerySurface(
                 modifier =
                     Modifier
                         .fillMaxSize()
-                        .raftBackSwipePaging(pagerState, PagerDefaults.flingBehavior(pagerState)),
+                        .raftBackSwipePaging(pagerState),
                 // Driven by raftBackSwipePaging: the pager's own drag would consume the iOS back swipe.
                 userScrollEnabled = false,
                 beyondViewportPageCount = 1

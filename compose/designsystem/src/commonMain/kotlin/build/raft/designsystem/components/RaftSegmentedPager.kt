@@ -4,7 +4,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.runtime.Composable
@@ -19,6 +18,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import build.raft.designsystem.gesture.raftSegmentedPagerSwipe
+import build.raft.designsystem.gesture.rememberRaftPagerSettleFling
 import build.raft.designsystem.motion.RaftMotion
 import build.raft.designsystem.motion.rememberRaftReducedMotion
 import kotlinx.coroutines.CancellationException
@@ -102,8 +102,10 @@ internal fun raftSegmentedPagerPosition(page: Int, offsetFraction: Float, pageCo
  *   ([RaftSegmentedPagerSlideMillis] with `ease-slide`, at once with reduced motion); a swipe that
  *   comes to a segment reports it through [onSelectedIndexChange], once the content is nearer to it
  *   (halfway through a drag), so the label and the content always agree.
- * - A sideways drag moves the content with the finger and settles with the tab pager's snap fling
- *   (by velocity, or past halfway). A swipe that starts on the switch itself (the [header]) turns
+ * - A sideways drag moves the content with the finger and settles with the design system's pager
+ *   settle ([build.raft.designsystem.gesture.rememberRaftPagerSettleFling]: a flick of 400dp/s or
+ *   more, or past halfway, on [build.raft.designsystem.motion.RaftSpring.Default] from the release
+ *   velocity). A swipe that starts on the switch itself (the [header]) turns
  *   to the next segment once it has moved 2x the slop, as the sub-tab swipe always did: the switch
  *   is too narrow to carry the content past halfway. The segments come first; only at the first or last does the
  *   drag reach an enclosing tab pager. On iOS a back drag from the leading 40dp strip goes back
@@ -156,7 +158,7 @@ fun RaftSegmentedPager(
     // The switch's height: a swipe that starts on it turns a segment once it is decided, as the
     // narrow switch could never carry the content past halfway (raftSegmentSwitchSwipeVelocity).
     val headerHeight = remember { IntArray(1) }
-    Column(modifier.raftSegmentedPagerSwipe(pager, PagerDefaults.flingBehavior(pager)) { headerHeight[0] }) {
+    Column(modifier.raftSegmentedPagerSwipe(pager, rememberRaftPagerSettleFling(pager)) { headerHeight[0] }) {
         Column(Modifier.onSizeChanged { headerHeight[0] = it.height }) { header() }
         HorizontalPager(
             state = pager,
