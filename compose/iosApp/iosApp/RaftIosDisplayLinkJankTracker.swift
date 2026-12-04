@@ -65,6 +65,36 @@ struct RaftIosDisplayLinkJankConfig: Equatable {
     }
 }
 
+/// Whether this launch asked for the performance trace: the iOS counterpart of Android's
+/// `PERFORMANCE_TRACE_RING_ENABLED` build flag (`SLOCK_PERFORMANCE_TRACE_RING_ENABLED`), which iOS
+/// builds have no equivalent of. Perf captures turn it on per launch, either with the
+/// `SLOCK_PERFORMANCE_TRACE_RING_ENABLED=1` launch environment (`xctrace record --env`,
+/// `SIMCTL_CHILD_…`, an XCUITest `launchEnvironment`) or with the
+/// `-SlockPerformanceTraceRingEnabled YES` launch argument (`xctrace record --launch -- <app> …`,
+/// `simctl launch`). Off for every other launch.
+enum RaftIosPerformanceTraceSwitch {
+    static let environmentKey = "SLOCK_PERFORMANCE_TRACE_RING_ENABLED"
+    static let launchArgument = "-SlockPerformanceTraceRingEnabled"
+
+    static func isEnabled(
+        arguments: [String] = ProcessInfo.processInfo.arguments,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Bool {
+        if isTrue(environment[environmentKey]) { return true }
+        guard let index = arguments.firstIndex(of: launchArgument), index + 1 < arguments.count else {
+            return false
+        }
+        return isTrue(arguments[index + 1])
+    }
+
+    private static func isTrue(_ raw: String?) -> Bool {
+        guard let value = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else {
+            return false
+        }
+        return value == "1" || value == "true" || value == "yes"
+    }
+}
+
 /// One `CADisplayLink` callback sample (all timestamps in monotonic `CACurrentMediaTime()` seconds).
 struct RaftIosDisplayLinkFrameSample: Equatable {
     let timestamp: Double
@@ -569,6 +599,9 @@ final class SystemRaftIosDisplayLinkDriver: RaftIosDisplayLinkDriver {
     typealias NowProvider = () -> Double
     typealias MaxFpsProvider = () -> Int
     typealias MetadataProvider = () -> String?
+    /// The design system's node counter `SlockPerf` lines for the route being left (Kotlin's
+    /// `RaftIosHostHooks.dsNodeCounterLines`); empty while the counters are off.
+    typealias DsNodeCounterLinesProvider = (_ routeLeft: String) -> [String]
 
     static let shared = RaftIosDisplayLinkJankTracker()
 
@@ -591,6 +624,7 @@ final class SystemRaftIosDisplayLinkDriver: RaftIosDisplayLinkDriver {
     private var activePageName: String?
     private var logSink: LogSink?
     private var traceSink: RaftIosFrameMetricsTraceSink?
+    private var dsNodeCounterLines: DsNodeCounterLinesProvider?
     private var installed = false
     private var observerTokens: [NSObjectProtocol] = []
 
@@ -605,7 +639,8 @@ final class SystemRaftIosDisplayLinkDriver: RaftIosDisplayLinkDriver {
         osVersionProvider: @escaping MetadataProvider = { RaftIosFrameMetricsDeviceInfo.systemOsVersion() },
         driver: RaftIosDisplayLinkDriver = SystemRaftIosDisplayLinkDriver(),
         logSink: LogSink? = nil,
-        traceSink: RaftIosFrameMetricsTraceSink? = nil
+        traceSink: RaftIosFrameMetricsTraceSink? = nil,
+        dsNodeCounterLines: DsNodeCounterLinesProvider? = nil
     ) {
         self.engine = RaftIosDisplayLinkJankEngine(config: config)
         self.scrollTracker = RaftIosScrollFrameSessionTracker(config: sessionConfig)
@@ -620,6 +655,7 @@ final class SystemRaftIosDisplayLinkDriver: RaftIosDisplayLinkDriver {
         self.driver = driver
         self.logSink = logSink
         self.traceSink = traceSink
+        self.dsNodeCounterLines = dsNodeCounterLines
         super.init()
     }
 
@@ -639,9 +675,16 @@ final class SystemRaftIosDisplayLinkDriver: RaftIosDisplayLinkDriver {
     /// Installs the process-wide tracker once (called from `RaftIosSceneDelegate` on connect).
     static func install(
         logSink: @escaping LogSink,
-        traceSink: RaftIosFrameMetricsTraceSink? = nil
+        traceSink: RaftIosFrameMetricsTraceSink? = nil,
+        dsNodeCounterLines: DsNodeCounterLinesProvider? = nil
     ) {
-        shared.install(logSink: logSink, traceSink: traceSink)
+        shared.install(logSink: logSink, traceSink: traceSink, dsNodeCounterLines: dsNodeCounterLines)
+    }
+
+    /// A window scene went away: logs the DS node counters for the current route, as Android does
+    /// when a window's tracking is uninstalled.
+    static func noteWindowDisconnected() {
+        shared.noteWindowDisconnected()
     }
 
     @objc(noteRoute:operation:)
@@ -692,7 +735,8 @@ final class SystemRaftIosDisplayLinkDriver: RaftIosDisplayLinkDriver {
 
     func install(
         logSink: LogSink? = nil,
-        traceSink: RaftIosFrameMetricsTraceSink? = nil
+        traceSink: RaftIosFrameMetricsTraceSink? = nil,
+        dsNodeCounterLines: DsNodeCounterLinesProvider? = nil
     ) {
         runOnMain { [weak self] in
             guard let self = self else { return }
@@ -701,6 +745,9 @@ final class SystemRaftIosDisplayLinkDriver: RaftIosDisplayLinkDriver {
             }
             if let traceSink = traceSink {
                 self.traceSink = traceSink
+            }
+            if let dsNodeCounterLines = dsNodeCounterLines {
+                self.dsNodeCounterLines = dsNodeCounterLines
             }
             guard !self.installed else { return }
             self.installed = true
@@ -754,6 +801,7 @@ final class SystemRaftIosDisplayLinkDriver: RaftIosDisplayLinkDriver {
     func uninstall() {
         runOnMain { [weak self] in
             guard let self = self else { return }
+            self.emitDsNodeCounters(routeLeft: self.engine.route)
             self.installed = false
             self.observerTokens.forEach(self.notificationCenter.removeObserver)
             self.observerTokens.removeAll()
@@ -771,9 +819,7 @@ final class SystemRaftIosDisplayLinkDriver: RaftIosDisplayLinkDriver {
             if let rawRoute = route?.trimmingCharacters(in: .whitespacesAndNewlines), !rawRoute.isEmpty {
                 self.activePageName = RaftIosDisplayLinkJankEngine.sanitizeIdentifier(rawRoute, fallback: "unknown")
             }
-            if let summary = self.engine.updateContext(route: route, operation: operation, now: self.nowProvider()) {
-                self.emit(summary)
-            }
+            self.updateRouteContext(route: route, operation: operation)
         }
     }
 
@@ -791,13 +837,7 @@ final class SystemRaftIosDisplayLinkDriver: RaftIosDisplayLinkDriver {
             if normalizedAction == "exit" {
                 _ = self.engine.updateContext(route: nil, operation: "scene_exit", now: self.nowProvider())
             } else {
-                if let summary = self.engine.updateContext(
-                    route: sceneName,
-                    operation: "scene_enter",
-                    now: self.nowProvider()
-                ) {
-                    self.emit(summary)
-                }
+                self.updateRouteContext(route: sceneName, operation: "scene_enter")
             }
         }
     }
@@ -805,9 +845,37 @@ final class SystemRaftIosDisplayLinkDriver: RaftIosDisplayLinkDriver {
     func notePerformanceMarker(route: String?, phase: String?) {
         runOnMain { [weak self] in
             guard let self = self else { return }
-            if let summary = self.engine.updateContext(route: route, operation: phase, now: self.nowProvider()) {
-                self.emit(summary)
-            }
+            self.updateRouteContext(route: route, operation: phase)
+        }
+    }
+
+    func noteWindowDisconnected() {
+        runOnMain { [weak self] in
+            guard let self = self else { return }
+            self.emitDsNodeCounters(routeLeft: self.engine.route)
+        }
+    }
+
+    /// Updates the route/operation context, emitting the outgoing route's summary flush (if any),
+    /// then, when the route changed, the DS node counters for the route left (as Android's
+    /// `RaftPerformanceDiagnostics.updateRoute` does).
+    private func updateRouteContext(route: String?, operation: String?) {
+        dispatchPrecondition(condition: .onQueue(.main))
+        let routeLeft = engine.route
+        if let summary = engine.updateContext(route: route, operation: operation, now: nowProvider()) {
+            emit(summary)
+        }
+        if engine.route != routeLeft {
+            emitDsNodeCounters(routeLeft: routeLeft)
+        }
+    }
+
+    /// Logs the cumulative `ds_nodes` / `ds_node` lines for `routeLeft`; nothing unless the host
+    /// passed a provider (the performance trace is on).
+    private func emitDsNodeCounters(routeLeft: String) {
+        guard let provider = dsNodeCounterLines else { return }
+        for line in provider(routeLeft) {
+            emit(RaftIosDisplayLinkJankLogRecord(level: "info", tag: RaftIosDisplayLinkJankEngine.tag, message: line))
         }
     }
 

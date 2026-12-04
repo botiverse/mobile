@@ -463,6 +463,88 @@ final class RaftIosDisplayLinkJankTrackerTests: XCTestCase {
         XCTAssertFalse(driver.isRunning)
     }
 
+    // MARK: - Design system node counters (#proj-mobile:#548)
+
+    func testRouteChangesAndWindowDisconnectLogDsNodeCountersForTheRouteLeft() {
+        var logs: [RaftIosDisplayLinkJankLogRecord] = []
+        var routesAsked: [String] = []
+        let tracker = RaftIosDisplayLinkJankTracker(
+            notificationCenter: NotificationCenter(),
+            applicationState: { .background },
+            nowProvider: { 900.0 },
+            maxFpsProvider: { 60 },
+            driver: FakeDisplayLinkDriver(),
+            logSink: { level, tag, message in
+                logs.append(RaftIosDisplayLinkJankLogRecord(level: level, tag: tag, message: message))
+            },
+            dsNodeCounterLines: { routeLeft in
+                routesAsked.append(routeLeft)
+                return [
+                    "ds_nodes route=\(routeLeft) ds_node_updates_count=0 ds_node_creates_count=3",
+                    "ds_node component=raftClickable creates=3 updates=0",
+                ]
+            }
+        )
+        tracker.install()
+
+        // The first route leaves the initial "unknown" route (Android logs that one too).
+        tracker.noteRoute("compose_channel", operation: "page_appear")
+        // No route change: an operation, the same route, an empty marker route, a scene exit.
+        tracker.noteRoute("compose_channel", operation: "page_appear")
+        tracker.noteOperation("composer_send")
+        tracker.notePerformanceMarker(route: "", phase: "composer_send")
+        tracker.notePerformanceScene("kuikly_thread", action: "exit")
+        XCTAssertEqual(routesAsked, ["unknown"])
+
+        tracker.notePerformanceMarker(route: "compose_thread", phase: "thread_open")
+        tracker.notePerformanceScene("compose_settings", action: "enter")
+        tracker.noteWindowDisconnected()
+        XCTAssertEqual(routesAsked, ["unknown", "compose_channel", "compose_thread", "compose_settings"])
+
+        let dsLogs = logs.filter { $0.message.hasPrefix("ds_node") }
+        XCTAssertEqual(dsLogs.count, 8)
+        XCTAssertTrue(dsLogs.allSatisfy { $0.tag == "SlockPerf" && $0.level == "info" })
+        XCTAssertEqual(
+            dsLogs[2].message,
+            "ds_nodes route=compose_channel ds_node_updates_count=0 ds_node_creates_count=3"
+        )
+        XCTAssertEqual(dsLogs[3].message, "ds_node component=raftClickable creates=3 updates=0")
+        XCTAssertEqual(fields(from: dsLogs[6].message)["route"], "compose_settings")
+        tracker.uninstall()
+    }
+
+    func testNoDsNodeCounterLinesWithoutAProvider() {
+        var logs: [RaftIosDisplayLinkJankLogRecord] = []
+        let tracker = RaftIosDisplayLinkJankTracker(
+            notificationCenter: NotificationCenter(),
+            applicationState: { .background },
+            nowProvider: { 950.0 },
+            maxFpsProvider: { 60 },
+            driver: FakeDisplayLinkDriver(),
+            logSink: { level, tag, message in
+                logs.append(RaftIosDisplayLinkJankLogRecord(level: level, tag: tag, message: message))
+            }
+        )
+        tracker.install()
+        tracker.noteRoute("compose_channel", operation: "page_appear")
+        tracker.notePerformanceMarker(route: "compose_thread", phase: "thread_open")
+        tracker.noteWindowDisconnected()
+        tracker.uninstall()
+        XCTAssertFalse(logs.contains { $0.message.hasPrefix("ds_node") })
+    }
+
+    func testPerformanceTraceSwitchIsOnOnlyWhenTheLaunchAsksForIt() {
+        let key = RaftIosPerformanceTraceSwitch.environmentKey
+        let argument = RaftIosPerformanceTraceSwitch.launchArgument
+        XCTAssertFalse(RaftIosPerformanceTraceSwitch.isEnabled(arguments: ["iosApp"], environment: [:]))
+        XCTAssertTrue(RaftIosPerformanceTraceSwitch.isEnabled(arguments: [], environment: [key: "1"]))
+        XCTAssertTrue(RaftIosPerformanceTraceSwitch.isEnabled(arguments: [], environment: [key: "true"]))
+        XCTAssertFalse(RaftIosPerformanceTraceSwitch.isEnabled(arguments: [], environment: [key: "0"]))
+        XCTAssertTrue(RaftIosPerformanceTraceSwitch.isEnabled(arguments: ["iosApp", argument, "YES"], environment: [:]))
+        XCTAssertFalse(RaftIosPerformanceTraceSwitch.isEnabled(arguments: ["iosApp", argument, "NO"], environment: [:]))
+        XCTAssertFalse(RaftIosPerformanceTraceSwitch.isEnabled(arguments: ["iosApp", argument], environment: [:]))
+    }
+
     // MARK: - ScopeDB Frame Metrics Sessions (scroll, resume, nav_transition)
 
     private final class RecordingTraceSink {

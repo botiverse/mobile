@@ -239,6 +239,7 @@ final class RaftIosSceneDelegate: UIResponder, UIWindowSceneDelegate {
     }
 
     func sceneDidDisconnect(_ scene: UIScene) {
+        RaftIosDisplayLinkJankTracker.noteWindowDisconnected()
         RaftIosToastOverlayRegistry.unregister(session: scene.session)
         toastOverlayHost = nil
         let context = RaftIosShellWindowRegistry.unregister(session: scene.session)
@@ -269,6 +270,15 @@ enum RaftIosFrameMetricsHost {
     static func install() {
         guard !installed else { return }
         installed = true
+        // The DS node counters go with the performance trace (Android: the trace ring): off, each
+        // DS modifier element pays one flag read and no `ds_nodes` / `ds_node` line is logged.
+        var dsNodeCounterLines: RaftIosDisplayLinkJankTracker.DsNodeCounterLinesProvider?
+        if RaftIosPerformanceTraceSwitch.isEnabled() {
+            RaftIosHostHooks.shared.enableDsNodeCounters()
+            dsNodeCounterLines = { routeLeft in
+                RaftIosHostHooks.shared.dsNodeCounterLines(route: routeLeft)
+            }
+        }
         RaftIosDisplayLinkJankTracker.install(
             logSink: { level, tag, message in
                 RaftIosDiagnosticsRecord(level, tag, message)
@@ -340,7 +350,8 @@ enum RaftIosFrameMetricsHost {
                         osVersion: payload.osVersion
                     )
                 }
-            )
+            ),
+            dsNodeCounterLines: dsNodeCounterLines
         )
         RaftIosHostHooks.shared.installScrollFrameSignalSink { list, scrolling in
             RaftIosDisplayLinkJankTracker.noteScrollChanged(list: list, scrolling: scrolling.boolValue)
