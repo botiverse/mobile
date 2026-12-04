@@ -11,8 +11,11 @@
 # metadata.json its pinned-app validator requires).
 #
 # Build steps mirror qa-acceptance-ios.yml's proven build phase (KSP hygiene,
-# dummy framework, pod install, build-for-testing) minus simulator boot and
-# the agent loop — build only, no tests, no signing.
+# dummy framework, pod install, framework sync, xcodebuild) minus simulator boot
+# and the agent loop — build only, no tests, no signing. Default configuration is
+# Debug (QA bootstrap & UI-test friendly); configuration=Release produces an
+# optimized Simulator `.app` (Kotlin/Native LTO + Swift -O, no QA bootstrap) for
+# 60Hz iOS performance rc-gate captures (#proj-mobile:#552).
 name: iOS Simulator app (on demand)
 
 on:
@@ -23,6 +26,14 @@ on:
         required: false
         type: string
         default: ""
+      configuration:
+        description: "Xcode / Kotlin/Native build configuration: Debug (default; QA bootstrap & UI-test friendly) | Release (optimized K/N LTO + Swift -O for 60Hz iOS perf rc-gate; pair with macos_runner=xcode-27-xlarge so Release LTO does not OOM on 7GB xcode-27)"
+        required: false
+        type: choice
+        default: "Debug"
+        options:
+          - Debug
+          - Release
       archs:
         description: "Simulator slices to build (xcodebuild ARCHS). Default arm64 — see the ARCHS note on the build step before widening."
         required: false
@@ -34,7 +45,7 @@ on:
         type: string
         default: ""
       macos_runner:
-        description: "xcode-27 (default; GitHub Xcode 27 image, 7GB, billed; enough for this Debug Simulator build) | xcode-27-xlarge (same image, more RAM/CPU, billed) | macos-latest (Xcode <= 26.6 only: pair with xcode_app_path=/Applications/Xcode_26.6.app)"
+        description: "xcode-27 (default; GitHub Xcode 27 image, 7GB, billed; enough for Debug Simulator builds, Release K/N LTO may OOM) | xcode-27-xlarge (same image, ~30GB RAM/CPU, billed; recommended for configuration=Release) | macos-latest (Xcode <= 26.6 only: pair with xcode_app_path=/Applications/Xcode_26.6.app)"
         required: false
         type: choice
         default: "xcode-27"
@@ -78,6 +89,10 @@ on:
         type: string
         required: false
         default: ""
+      configuration:
+        type: string
+        required: false
+        default: "Debug"
       archs:
         type: string
         required: false
@@ -108,25 +123,29 @@ permissions:
   contents: read
 
 concurrency:
-  group: ios-simulator-app-${{ github.ref }}${{ inputs.concurrency_scope && format('-{0}', inputs.concurrency_scope) || '' }}${{ inputs.home_screenshot && format('-home-shot-{0}-{1}-{2}', inputs.sim_device, inputs.sim_runtime, inputs.native_nav) || '' }}
+  group: ios-simulator-app-${{ github.ref }}-${{ inputs.configuration || 'Debug' }}${{ inputs.concurrency_scope && format('-{0}', inputs.concurrency_scope) || '' }}${{ inputs.home_screenshot && format('-home-shot-{0}-{1}-{2}', inputs.sim_device, inputs.sim_runtime, inputs.native_nav) || '' }}
   cancel-in-progress: false
 
 jobs:
   build-app:
     name: Build installable Simulator app
-    # push has no inputs: xcode-27 + the pinned Xcode 27.1. workflow_call passes the same inputs.
+    # push has no inputs: xcode-27 + the pinned Xcode 27.1 + Debug. workflow_call passes the same inputs.
     runs-on: ${{ inputs.macos_runner || 'xcode-27' }}
-    # The home screenshot adds a simulator boot (plus a runtime download for iOS 26 on xcode-27) and a UI test.
-    timeout-minutes: ${{ inputs.home_screenshot && 110 || 60 }}
+    # Home screenshot adds a simulator boot/download + UI test; Release runs Kotlin/Native LTO.
+    timeout-minutes: ${{ (inputs.home_screenshot || (inputs.configuration || 'Debug') == 'Release') && 120 || 60 }}
     steps:
       # Xcode 27 is only on the xcode-27 images, which carry no Xcode 26.x; the 26.6 fallback
-      # needs macos-latest.
+      # needs macos-latest. Also validate build configuration and resolve K/N heap/cache flavor.
       - name: Check runner / Xcode pairing
+        id: config
         shell: bash
         env:
           RUNNER: ${{ inputs.macos_runner || 'xcode-27' }}
           XCODE_APP: ${{ inputs.xcode_app_path || '/Applications/Xcode_27.1.app' }}
+          BUILD_CONFIG: ${{ inputs.configuration || 'Debug' }}
+          HOME_SCREENSHOT: ${{ inputs.home_screenshot && 'true' || 'false' }}
         run: |
+          set -euo pipefail
           case "${RUNNER}:${XCODE_APP}" in
             xcode-27*:/Applications/Xcode_27*) ;;
             xcode-27*:*)
@@ -136,6 +155,34 @@ jobs:
               echo "::error::${XCODE_APP##*/} is not installed on ${RUNNER}. Xcode 27 needs macos_runner=xcode-27 (the default) or xcode-27-xlarge; on ${RUNNER} pass xcode_app_path=/Applications/Xcode_26.6.app."
               exit 1 ;;
           esac
+          case "${BUILD_CONFIG}" in
+            Debug|Release) ;;
+            *)
+              echo "::error::Unsupported configuration '${BUILD_CONFIG}'; expected Debug or Release."
+              exit 1 ;;
+          esac
+          if [ "${BUILD_CONFIG}" = "Release" ] && [ "${HOME_SCREENSHOT}" = "true" ]; then
+            echo "::error::home_screenshot=true requires configuration=Debug (SignedInHomeShotTests and RAFT_NATIVE_NAV use the Debug UI-test runner)."
+            exit 1
+          fi
+          if [ "${BUILD_CONFIG}" = "Release" ]; then
+            KONAN_FLAVOR="sim-release"
+            if [ "${RUNNER}" = "xcode-27-xlarge" ]; then
+              KN_HEAP="24g"
+            else
+              KN_HEAP="5g"
+              echo "::warning::${RUNNER} has ~7GB RAM; Kotlin/Native Release LTO link runs with a 5g heap and may OOM. Prefer macos_runner=xcode-27-xlarge for configuration=Release."
+            fi
+          else
+            KONAN_FLAVOR="sim-debug"
+            KN_HEAP="12g"
+          fi
+          {
+            echo "configuration=${BUILD_CONFIG}"
+            echo "heap=${KN_HEAP}"
+            echo "konan_cache_flavor=${KONAN_FLAVOR}"
+          } >> "$GITHUB_OUTPUT"
+          echo "Build configuration=${BUILD_CONFIG}, runner=${RUNNER}, heap=${KN_HEAP}, konan_cache_flavor=${KONAN_FLAVOR}"
 
       - name: Checkout
         uses: actions/checkout@v7
@@ -155,6 +202,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             scripts/ci/stamp_ios_xcode_lane.py
+            scripts/ci/check_ios_qa_bootstrap_exclusion.py
             scripts/ci/source_app_version.sh
             scripts/ci/ios_home_shot_host.mjs
             scripts/qa/visible_servers_probe.mjs
@@ -235,9 +283,11 @@ jobs:
       - name: Shared Kotlin/Native Gradle settings
         uses: ./.github/actions/ios-kn-gradle
         with:
-          # Kept at this job's previous, consistently green value; the other
-          # hosted-macOS jobs use the 6g default.
-          heap: 12g
+          # Debug keeps this job's consistently green 12g value; Release gets 24g on
+          # xcode-27-xlarge (~30GB, matching ios-release.yml's K/N LTO headroom) or 5g
+          # on 7GB runners so macOS does not swap-kill the JVM.
+          heap: ${{ steps.config.outputs.heap }}
+          konan-cache-flavor: ${{ steps.config.outputs.konan_cache_flavor }}
 
       # Same guard as qa-acceptance-ios.yml: stale KSP incremental caches on a
       # reused runner produce the FIR RAW_FIR->STATUS cast failure.
@@ -255,25 +305,53 @@ jobs:
         working-directory: compose/iosApp
         run: pod install
 
-      # Link the Debug simulator framework once, as its own visible step. Before,
+      # For Release builds, run :verifyComposeUiPatch + :shared:compileKotlinIosSimulatorArm64
+      # in its own --no-daemon JVM so the Release LTO link step starts with a completely fresh
+      # heap (same OOM guard as ios-release.yml).
+      - name: Verify Compose UI patch and compile iosSimulatorArm64 klibs (Release)
+        if: ${{ steps.config.outputs.configuration == 'Release' }}
+        working-directory: compose
+        env:
+          GRADLE_OPTS: "-Dorg.gradle.daemon=false -Dkotlin.compiler.execution.strategy=in-process"
+        run: |
+          ./gradlew :verifyComposeUiPatch :shared:compileKotlinIosSimulatorArm64 \
+            --no-daemon \
+            --console=plain \
+            --max-workers=1 \
+            --stacktrace
+
+      # Link the simulator framework once, as its own visible step. Before,
       # the CocoaPods "Build shared" phase linked it inside xcodebuild (34 min,
       # run 39422105488) and the "Copy kmmresource MR bundle to app" phase then
       # relinked it (another 12 min). The build below skips the first phase
       # (OVERRIDE_KOTLIN_BUILD_IDE_SUPPORTED) and the second reuses this link
       # (RAFT_IOS_REUSE_LINKED_FRAMEWORK, compose/shared/build.gradle.kts).
-      - name: Sync shared framework (simulator, Debug)
+      - name: Sync shared framework (simulator, ${{ steps.config.outputs.configuration }})
         working-directory: compose
         env:
           ARCHS_INPUT: ${{ inputs.archs }}
+          BUILD_CONFIG: ${{ steps.config.outputs.configuration }}
         run: |
           # :verifyComposeUiPatch: the CMP-10674 patched Compose UI klibs (compose/build.gradle.kts).
-          ./gradlew :verifyComposeUiPatch :shared:syncFramework \
-            -Pkotlin.native.cocoapods.platform=iphonesimulator \
-            -Pkotlin.native.cocoapods.archs="${ARCHS_INPUT:-arm64}" \
-            -Pkotlin.native.cocoapods.configuration=Debug \
-            --no-daemon \
-            --console=plain \
-            --stacktrace
+          if [ "$BUILD_CONFIG" = "Release" ]; then
+            export GRADLE_OPTS="-Dorg.gradle.daemon=false -Dkotlin.compiler.execution.strategy=in-process"
+            ./gradlew :shared:syncFramework \
+              -Pkotlin.native.cocoapods.platform=iphonesimulator \
+              -Pkotlin.native.cocoapods.archs="${ARCHS_INPUT:-arm64}" \
+              -Pkotlin.native.cocoapods.configuration=Release \
+              --no-daemon \
+              --console=plain \
+              --max-workers=1 \
+              --stacktrace
+          else
+            ./gradlew :verifyComposeUiPatch :shared:syncFramework \
+              -Pkotlin.native.cocoapods.platform=iphonesimulator \
+              -Pkotlin.native.cocoapods.archs="${ARCHS_INPUT:-arm64}" \
+              -Pkotlin.native.cocoapods.configuration=Debug \
+              --no-daemon \
+              --console=plain \
+              --stacktrace
+          fi
 
       # ARCHS is pinned (default arm64) because the generic Simulator destination
       # alone builds arm64 AND x86_64, and the CocoaPods "Build shared" phase then
@@ -310,13 +388,14 @@ jobs:
         working-directory: compose/iosApp
         env:
           ARCHS_INPUT: ${{ inputs.archs }}
+          BUILD_CONFIG: ${{ steps.config.outputs.configuration }}
           RAFT_SIM_VERSION_NAME: ${{ steps.app_version.outputs.version_name }}
           RAFT_SIM_VERSION_CODE: ${{ steps.app_version.outputs.version_code }}
         run: |
           set -euo pipefail
           log="$GITHUB_WORKSPACE/xcodebuild-ios.log"
           archs="${ARCHS_INPUT:-arm64}"
-          echo "ARCHS=$archs"
+          echo "ARCHS=$archs CONFIGURATION=$BUILD_CONFIG"
           # A CONCRETE destination (id=UDID), not generic: with
           # "generic/platform=iOS Simulator" the Podfile
           # "[CP-User] Copy kmmresource MR bundle to app" script phase
@@ -326,25 +405,36 @@ jobs:
           # compile that blew the 60-min cap (run 38906495675 stall log).
           # qa-acceptance-ios.yml builds with id=${UDID} and finishes in
           # ~12 min; resolve any iPhone simulator UDID to take the same path.
-          # The simulator does NOT need to be booted for build-for-testing.
+          # The simulator does NOT need to be booted for build / build-for-testing.
           UDID=$(xcrun simctl list devices available -j \
             | python3 -c 'import json,sys; d=json.load(sys.stdin); print(next(u for devs in d["devices"].values() for u in [x["udid"] for x in devs if "iPhone" in x["name"]]))')
           echo "destination UDID=$UDID"
+          if [ "$BUILD_CONFIG" = "Release" ]; then
+            # Release builds only the app target (no iosAppTests/iosAppUITests test targets)
+            # with signing disabled for Simulator.
+            scheme="iosApp"
+            action="build"
+            signing_args=(CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO)
+          else
+            scheme="iosAppUITests"
+            action="build-for-testing"
+            signing_args=(CODE_SIGNING_ALLOWED=NO)
+          fi
           set +e
           xcodebuild \
             -workspace iosApp.xcworkspace \
-            -scheme iosAppUITests \
-            -configuration Debug \
+            -scheme "$scheme" \
+            -configuration "$BUILD_CONFIG" \
             -destination "platform=iOS Simulator,id=${UDID}" \
             -derivedDataPath build/DerivedData \
             ARCHS="$archs" \
-            CODE_SIGNING_ALLOWED=NO \
+            "${signing_args[@]}" \
             OVERRIDE_KOTLIN_BUILD_IDE_SUPPORTED=YES \
             RAFT_IOS_REUSE_LINKED_FRAMEWORK=YES \
             RAFT_IOS_VERSION_NAME="$RAFT_SIM_VERSION_NAME" \
             RAFT_IOS_VERSION_CODE="$RAFT_SIM_VERSION_CODE" \
             RAFT_GIT_COMMIT="$RAFT_GIT_COMMIT" \
-            build-for-testing > "$log" 2>&1
+            "$action" > "$log" 2>&1
           status=$?
           tail -60 "$log"
           if [ "$status" -ne 0 ]; then
@@ -356,8 +446,16 @@ jobs:
             # survive the tail; the full log is uploaded below for anything else.
             grep -nE "(^|[[:space:]])e: |: error:|error: |Unresolved|FAILURE:|Execution failed|BUILD FAILED|following build commands failed|PhaseScriptExecution" "$log" \
               | grep -v "Using response file" | tail -100 || true
+            exit "$status"
           fi
-          exit "$status"
+          if grep -E '> Task :shared:link[A-Za-z0-9]*Framework[A-Za-z0-9]*$' "$log"; then
+            echo "::warning::xcodebuild relinked the shared framework inside xcodebuild (expected SKIPPED)."
+          fi
+          if [ "$BUILD_CONFIG" = "Release" ]; then
+            app=$(find "build/DerivedData/Build/Products/Release-iphonesimulator" -maxdepth 1 -name '*.app' ! -name '*Runner*' -print -quit)
+            [ -n "$app" ] || { echo "::error::Release Simulator .app not found under Release-iphonesimulator"; exit 1; }
+            python3 -I "$GITHUB_WORKSPACE/.workflow-ci-tools/scripts/ci/check_ios_qa_bootstrap_exclusion.py" binary "$app"
+          fi
 
       # `failure()` alone misses the timeout case: main run 33799197240 hit the
       # job's 60-minute limit inside the same "Build shared" phase and was
@@ -390,17 +488,20 @@ jobs:
         env:
           XCODE_APP_PATH: ${{ inputs.xcode_app_path || '/Applications/Xcode_27.1.app' }}
           RAFT_DEFAULT_XCODE_APP: /Applications/Xcode_27.1.app
+          BUILD_CONFIG: ${{ steps.config.outputs.configuration }}
+          RAFT_BUILD_CONFIGURATION: ${{ steps.config.outputs.configuration }}
         run: |
           set -euo pipefail
           staging="$RUNNER_TEMP/ios-simulator-app"
           bash scripts/qa/export_ios_simulator_app.sh \
-            "compose/iosApp/build/DerivedData/Build/Products/Debug-iphonesimulator" \
+            "compose/iosApp/build/DerivedData/Build/Products/${BUILD_CONFIG}-iphonesimulator" \
             "$staging" "$RAFT_GIT_COMMIT" "$GITHUB_RUN_ID"
           python3 .workflow-ci-tools/scripts/ci/stamp_ios_xcode_lane.py "$staging/metadata.json"
           {
             echo "source_commit=$RAFT_GIT_COMMIT"
             echo "workflow_commit=$GITHUB_SHA"
             echo "ref=$GITHUB_REF_NAME"
+            echo "configuration=$BUILD_CONFIG"
             echo "app_version=${{ steps.app_version.outputs.version_name }} (${{ steps.app_version.outputs.version_code }})"
             echo "run_id=$GITHUB_RUN_ID"
             echo "built_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -410,7 +511,7 @@ jobs:
           } | tee "$staging/PROVENANCE.txt"
           sha=$(awk '{print $1}' "$staging/raft-ios-simulator.app.zip.sha256")
           {
-            echo "## Installable iOS Simulator carrier"
+            echo "## Installable iOS Simulator carrier (${BUILD_CONFIG})"
             echo '```json'
             cat "$staging/metadata.json"
             echo '```'
@@ -418,6 +519,10 @@ jobs:
             echo ""
             echo "artifact_sha256/artifact_size describe the EXTRACTED raft-ios-simulator.app.zip,"
             echo "not the outer archive GitHub shows for the artifact."
+            if [ "$BUILD_CONFIG" = "Release" ]; then
+              echo ""
+              echo "**Release Simulator build:** Kotlin/Native LTO + Swift \`-O\` (QA session bootstrap excluded). Eligible for 60Hz iOS \`mobile_perf rc-gate\` captures (SOP §6.2 #10)."
+            fi
             if [ "$XCODE_APP_PATH" != "$RAFT_DEFAULT_XCODE_APP" ]; then
               echo ""
               echo "**Opt-in Xcode lane (${XCODE_APP_PATH##*/}): not the release build.** qa-acceptance-ios.yml refuses this carrier unless allow_non_default_xcode_lane=true."

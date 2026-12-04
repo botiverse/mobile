@@ -110,3 +110,75 @@ if "alwaysOutOfDate = 1;" not in phase_body:
 
 print("iOS Simulator HandsBuildCommit xcodebuild & phase-order guard: PASS")
 PY
+
+# ios-simulator-app.yml must expose the Debug/Release configuration option (#proj-mobile:#552),
+# keep Debug as default, stamp configuration into metadata.json via stamp_ios_xcode_lane.py,
+# and check binary QA-bootstrap exclusion on Release Simulator builds.
+python3 - <<'PY'
+import json
+import os
+import stat
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+sim_workflow = Path(".github/workflows/ios-simulator-app.yml").read_text()
+for required in (
+    "configuration:",
+    'default: "Debug"',
+    "-Pkotlin.native.cocoapods.configuration=Release",
+    "-Pkotlin.native.cocoapods.configuration=Debug",
+    '-configuration "$BUILD_CONFIG"',
+    "DerivedData/Build/Products/${BUILD_CONFIG}-iphonesimulator",
+    "RAFT_BUILD_CONFIGURATION: ${{ steps.config.outputs.configuration }}",
+    "check_ios_qa_bootstrap_exclusion.py",
+):
+    if required not in sim_workflow:
+        raise SystemExit(f"ios-simulator-app.yml missing required configuration contract snippet: {required!r}")
+
+with tempfile.TemporaryDirectory() as tmp:
+    tmp_path = Path(tmp)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name, body in (
+        ("xcodebuild", "#!/bin/sh\nprintf 'Xcode 27.1\\nBuild version 27B100\\n'\n"),
+        ("xcrun", "#!/bin/sh\nprintf '27.1\\n'\n"),
+    ):
+        tool = bin_dir / name
+        tool.write_text(body)
+        tool.chmod(tool.stat().st_mode | stat.S_IXUSR)
+
+    base_env = {
+        **os.environ,
+        "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}",
+        "XCODE_APP_PATH": "/Applications/Xcode_27.1.app",
+        "RAFT_DEFAULT_XCODE_APP": "/Applications/Xcode_27.1.app",
+    }
+    for cfg in ("Debug", "Release"):
+        meta = tmp_path / f"metadata-{cfg}.json"
+        meta.write_text('{"platform": "ios-simulator"}\n')
+        subprocess.run(
+            [sys.executable, "scripts/ci/stamp_ios_xcode_lane.py", str(meta)],
+            env={**base_env, "RAFT_BUILD_CONFIGURATION": cfg},
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        data = json.loads(meta.read_text())
+        if data.get("configuration") != cfg or data.get("xcode_lane") != "default":
+            raise SystemExit(f"stamp_ios_xcode_lane.py produced unexpected metadata for {cfg}: {data}")
+
+    bad_meta = tmp_path / "metadata-bad.json"
+    bad_meta.write_text('{"platform": "ios-simulator"}\n')
+    bad_proc = subprocess.run(
+        [sys.executable, "scripts/ci/stamp_ios_xcode_lane.py", str(bad_meta)],
+        env={**base_env, "RAFT_BUILD_CONFIGURATION": "Profile"},
+        capture_output=True,
+        text=True,
+    )
+    if bad_proc.returncode == 0:
+        raise SystemExit("stamp_ios_xcode_lane.py must reject invalid RAFT_BUILD_CONFIGURATION")
+
+print("iOS Simulator Debug/Release configuration contract guard: PASS")
+PY
