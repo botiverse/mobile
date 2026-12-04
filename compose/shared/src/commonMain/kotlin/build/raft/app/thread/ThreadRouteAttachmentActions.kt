@@ -560,9 +560,8 @@ internal class ThreadRouteAttachmentActions(
         }
     }
 
-    fun handleInlineImageFallbackError(attachmentId: String, failedUrl: String) {
-        inlineImageUrlBatcher?.invalidateAndRetry(attachmentId, failedUrl)
-    }
+    fun handleInlineImageFallbackError(attachmentId: String, failedUrl: String): Boolean =
+        inlineImageUrlBatcher?.invalidateAndRetry(attachmentId, failedUrl) == true
 
     fun retryInlineImageFallback(attachmentId: String) {
         val batcher = inlineImageUrlBatcher
