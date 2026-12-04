@@ -3,6 +3,8 @@
     <string name="common_ok">確定</string>
     <string name="common_cancel">取消</string>
     <string name="common_retry">重試</string>
+    <string name="common_state_expanded">已展開</string>
+    <string name="common_state_collapsed">已摺疊</string>
     <string name="database_recovery_title">請更新 Raft 後再開啟本機資料</string>
     <string name="database_recovery_detail">此 App 支援的資料庫版本為 %2$d，但本機資料使用的是版本 %1$d。請安裝建立這些資料的 Raft 版本或更新版本，然後再試一次。此 App 未變更你的本機資料庫。</string>
     <string name="database_recovery_action_retry">更新後重試</string>

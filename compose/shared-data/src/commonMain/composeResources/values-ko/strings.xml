@@ -3,6 +3,8 @@
     <string name="common_ok">확인</string>
     <string name="common_cancel">취소</string>
     <string name="common_retry">다시 시도</string>
+    <string name="common_state_expanded">펼쳐짐</string>
+    <string name="common_state_collapsed">접힘</string>
     <string name="database_recovery_title">이 로컬 데이터를 열려면 Raft를 업데이트하세요</string>
     <string name="database_recovery_detail">이 앱은 데이터베이스 버전 %2$d을(를) 지원하지만, 로컬 데이터는 버전 %1$d을(를) 사용하고 있어요. 이 데이터를 만든 Raft 버전 이상을 설치한 뒤 다시 시도해 주세요. 이 앱은 로컬 데이터베이스를 변경하지 않았어요.</string>
     <string name="database_recovery_action_retry">업데이트 후 다시 시도</string>

@@ -10,6 +10,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -112,6 +114,8 @@ private fun AssistantCreateView(form: AssistantCreateForm, actions: AssistantPag
                 .fillMaxSize()
                 .background(colors.layerCanvas)
                 .raftSafeAreaHorizontalPadding()
+                .navigationBarsPadding()
+                .imePadding()
                 .verticalScroll(rememberScrollState())
                 // Web ScrollArea `px-4 py-8`.
                 .padding(horizontal = 16.dp, vertical = 32.dp)

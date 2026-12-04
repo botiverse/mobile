@@ -74,6 +74,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.collapse
 import androidx.compose.ui.semantics.expand
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
 import build.raft.designsystem.components.RaftAvatarSize
@@ -1017,14 +1018,25 @@ private fun MembersWorkspaceNodeRow(
     // Web TreeNode: `py-1 pr-2 gap-1`, Space Mono code text; a folder starts 8dp + 16dp per level
     // (chevron, then the folder), a file 22dp + 16dp per level so its icon lines up with the
     // folder's. 14dp glyphs; no sizes.
+    val expandedStateLabel = if (folder) stringResource(Res.string.common_state_expanded) else null
+    val collapsedStateLabel = if (folder) stringResource(Res.string.common_state_collapsed) else null
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .raftClickable(
                     onClick = { if (folder) onToggleDirectory(node.path) else onSelectFile(node.path) },
-                    role = null,
+                    role = Role.Button,
                     tier = RaftHoverTier.Subtle,
+                )
+                .then(
+                    if (folder) {
+                        Modifier.semantics {
+                            stateDescription = if (expanded) expandedStateLabel.orEmpty() else collapsedStateLabel.orEmpty()
+                        }
+                    } else {
+                        Modifier
+                    }
                 )
                 .padding(start = (row.depth * 16 + if (folder) 8 else 22).dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,

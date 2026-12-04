@@ -3,6 +3,8 @@
     <string name="common_ok">OK</string>
     <string name="common_cancel">Cancelar</string>
     <string name="common_retry">Tentar novamente</string>
+    <string name="common_state_expanded">Expandido</string>
+    <string name="common_state_collapsed">Recolhido</string>
     <string name="database_recovery_title">Atualize o Raft para abrir estes dados locais</string>
     <string name="database_recovery_detail">Este app oferece suporte à versão %2$d do banco de dados, mas seus dados locais usam a versão %1$d. Instale a versão do Raft que criou esses dados, ou uma mais recente, e tente novamente. Este app não alterou seu banco de dados local.</string>
     <string name="database_recovery_action_retry">Tentar novamente após atualizar</string>

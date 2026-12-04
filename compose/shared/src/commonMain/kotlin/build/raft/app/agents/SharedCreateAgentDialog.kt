@@ -1,6 +1,9 @@
 package build.raft.app
 
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.ui.semantics.Role
 import build.raft.app.format.raftKeepTogether
+import build.raft.designsystem.components.raftTouchTarget
 import build.raft.app.localized
 import build.raft.app.members.LocalMembersRuntimeAccountUsageAccess
 import build.raft.app.members.MembersRuntimeAccountUsageAccess
@@ -1687,15 +1690,24 @@ internal fun EnvVarsEditor(
                 }
                 Spacer(Modifier.width(4.dp))
                 val removeLabel = stringResource(Res.string.common_remove)
+                val removeInteractionSource = remember { MutableInteractionSource() }
+                val onRemoveEntry = { onChange(entries.toMutableList().also { it.removeAt(idx) }) }
                 Box(
                     modifier =
                         Modifier
                             .semantics { contentDescription = removeLabel }
+                            .raftTouchTarget(
+                                enabled = enabled,
+                                interactionSource = removeInteractionSource,
+                                onClick = onRemoveEntry,
+                            )
                             .raftClickable(
                                 enabled = enabled,
                                 onClickLabel = removeLabel,
-                                onClick = { onChange(entries.toMutableList().also { it.removeAt(idx) }) },
+                                role = Role.Button,
+                                onClick = onRemoveEntry,
                                 shape = RoundedCornerShape(RaftRadius.Control),
+                                interactionSource = removeInteractionSource,
                             )
                             .padding(horizontal = 8.dp)
                 ) {

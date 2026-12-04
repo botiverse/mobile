@@ -3,6 +3,8 @@
     <string name="common_ok">ОК</string>
     <string name="common_cancel">Отмена</string>
     <string name="common_retry">Повторить</string>
+    <string name="common_state_expanded">Развёрнуто</string>
+    <string name="common_state_collapsed">Свёрнуто</string>
     <string name="database_recovery_title">Обновите Raft, чтобы открыть локальные данные</string>
     <string name="database_recovery_detail">Это приложение поддерживает базу данных версии %2$d, а ваши локальные данные имеют версию %1$d. Установите версию Raft, в которой они были созданы, или более новую и повторите попытку. Приложение не вносило изменений в локальную базу данных.</string>
     <string name="database_recovery_action_retry">Повторить после обновления</string>
