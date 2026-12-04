@@ -4,7 +4,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -1104,8 +1103,8 @@ private fun <T> RaftComboboxPopoverFrame(
 ) {
     val colors = RaftTheme.colors
     val search = remember { FocusRequester() }
-    val searchSource = remember { MutableInteractionSource() }
-    val searchFocused by searchSource.collectIsFocusedAsState()
+    val searchSource = remember { RaftDirectInteractionSource() }
+    val searchFocused = raftObserveFocused(searchSource)
     // The keyboard as the trigger's window has it: while it is up, that window may be shrunk under it.
     val density = LocalDensity.current
     val ime = WindowInsets.ime
@@ -1294,7 +1293,7 @@ private fun RaftComboboxPopoverFocusRow(
     enabled: Boolean,
     row: @Composable (modifier: Modifier, interactionSource: MutableInteractionSource) -> Unit,
 ) {
-    val source = remember { MutableInteractionSource() }
+    val source = remember { RaftDirectInteractionSource() }
     val hovered = raftIsHovered(source)
     LaunchedEffect(keys, item, hovered) {
         if (enabled && hovered && keys.focusedItem >= 0 && keys.focusedItem != item) keys.focusItem(item)
@@ -1347,7 +1346,7 @@ fun RaftComboboxChipsTrigger(
 ) {
     val colors = RaftTheme.colors
     val typography = RaftTheme.typography
-    val source = interactionSource ?: remember { MutableInteractionSource() }
+    val source = interactionSource ?: remember { RaftDirectInteractionSource() }
     val look = raftSelectTriggerLook(enabled, invalid, chips.isNotEmpty(), colors)
     val isPressed = raftIsPressed(source)
     val pressed = enabled && isPressed
@@ -1464,7 +1463,7 @@ internal fun RaftComboboxChipRemove(
     modifier: Modifier = Modifier,
 ) {
     val colors = RaftTheme.colors
-    val source = remember { MutableInteractionSource() }
+    val source = remember { RaftDirectInteractionSource() }
     val isPressed = raftIsPressed(source)
     val isHovered = raftIsHovered(source)
     val pressed = isPressed || isHovered
@@ -1497,7 +1496,7 @@ internal fun RaftComboboxChipRemove(
 @Composable
 private fun RaftComboboxClear(text: String, onClick: () -> Unit) {
     val colors = RaftTheme.colors
-    val source = remember { MutableInteractionSource() }
+    val source = remember { RaftDirectInteractionSource() }
     val isPressed = raftIsPressed(source)
     val isHovered = raftIsHovered(source)
     val pressed = isPressed || isHovered
@@ -1552,7 +1551,7 @@ internal fun RaftComboboxOptionRow(
 ) {
     val colors = RaftTheme.colors
     val typography = RaftTheme.typography
-    val source = interactionSource ?: remember { MutableInteractionSource() }
+    val source = interactionSource ?: remember { RaftDirectInteractionSource() }
     val isFocused = raftIsFocused(source)
     val isHovered = raftIsHovered(source)
     // `hover:bg-brand-soft data-highlighted:bg-brand-soft`: pointer, press and keyboard alike.
@@ -1888,7 +1887,7 @@ internal fun RaftComboboxActionRow(
     interactionSource: MutableInteractionSource? = null,
 ) {
     val colors = RaftTheme.colors
-    val source = interactionSource ?: remember { MutableInteractionSource() }
+    val source = interactionSource ?: remember { RaftDirectInteractionSource() }
     val isFocused = raftIsFocused(source)
     val overlay = rememberRaftStateOverlay(source, RaftHoverTier.Highlight, enabled = enabled, highlighted = isFocused)
     val style = RaftTheme.typography.callout.copy(fontWeight = FontWeight.Medium)

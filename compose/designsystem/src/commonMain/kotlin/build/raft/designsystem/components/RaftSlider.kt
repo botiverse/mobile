@@ -94,7 +94,7 @@ fun RaftSlider(
 ) {
     val colors = RaftTheme.colors
     val typography = RaftTheme.typography
-    val source = interactionSource ?: remember { MutableInteractionSource() }
+    val source = interactionSource ?: remember { RaftDirectInteractionSource() }
     // Read unconditionally: a composable read inside `&&` gets no group of its own (#3356).
     val isFocused = raftIsFocused(source)
     val focused = enabled && isFocused

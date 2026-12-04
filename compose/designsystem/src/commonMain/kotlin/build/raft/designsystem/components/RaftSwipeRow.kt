@@ -8,7 +8,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -1590,7 +1589,7 @@ private fun RaftSwipeRowButtonCell(
             .background(action.background)
             // A swipe layer's action, uncovered by the finger's drag on a touch screen: its solid colour is the
             // feedback (mock v1), a hover or press overlay would tint the status colour.
-            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onTap() },
+            .clickable(interactionSource = remember { RaftDirectInteractionSource() }, indication = null) { onTap() },
         contentAlignment = if (narrow) Alignment.Center else innerAlignment,
     ) {
         // A fixed 72dp column, so the icon and word never squeeze: centred while the action slides in

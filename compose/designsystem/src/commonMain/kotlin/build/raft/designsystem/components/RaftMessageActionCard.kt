@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -261,7 +260,7 @@ private fun RaftMessageActionCardHeader(
 @Composable
 private fun RaftMessageActionCardCollapseTrigger(open: Boolean, onExpandedChange: (Boolean) -> Unit, label: String?) {
     val colors = RaftTheme.colors
-    val source = remember { MutableInteractionSource() }
+    val source = remember { RaftDirectInteractionSource() }
     // `hover:bg-fill-medium hover:text-foreground active:bg-fill-medium`.
     val isPressed = raftIsPressed(source)
     val isHovered = raftIsHovered(source)

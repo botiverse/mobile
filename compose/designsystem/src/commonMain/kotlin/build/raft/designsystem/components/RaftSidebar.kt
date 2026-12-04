@@ -375,7 +375,7 @@ private fun RaftSidebarItemLayout(
     }
     val colors = RaftTheme.colors
     val typography = RaftTheme.typography
-    val source = interactionSource ?: remember { MutableInteractionSource() }
+    val source = interactionSource ?: remember { RaftDirectInteractionSource() }
     val interactive = onClick != null
     // A list cell (raft-ui lib/list-cell.ts): hover lays `fill-cell-hover` on the row's
     // shape; press `fill-cell-press`; an open menu keeps the hover
@@ -1000,7 +1000,7 @@ fun RaftSidebarSectionHeader(
 ) {
     val colors = RaftTheme.colors
     val typography = RaftTheme.typography
-    val source = interactionSource ?: remember { MutableInteractionSource() }
+    val source = interactionSource ?: remember { RaftDirectInteractionSource() }
     val interactive = onExpandedChange != null
     val isFocused = raftIsFocused(source)
     val focused = interactive && isFocused
@@ -1012,7 +1012,7 @@ fun RaftSidebarSectionHeader(
     // SidebarSectionControls, raft-ui 0.95). Hidden, they keep their room and stay in the
     // accessibility tree and the focus order: focus on one shows them.
     val fine = RaftTheme.pointerInput == RaftPointerInput.Fine
-    val hoverSource = remember { MutableInteractionSource() }
+    val hoverSource = remember { RaftDirectInteractionSource() }
     val hovered = raftIsHovered(hoverSource)
     var focusWithin by remember { mutableStateOf(false) }
     val keyboard = LocalInputModeManager.current.inputMode == InputMode.Keyboard
@@ -1238,7 +1238,7 @@ fun RaftSidebarSectionAction(
     icon: @Composable () -> Unit,
 ) {
     val colors = RaftTheme.colors
-    val source = remember { MutableInteractionSource() }
+    val source = remember { RaftDirectInteractionSource() }
     val hovered = raftIsHovered(source)
     val pressed = raftIsPressed(source)
     val focused = raftIsFocused(source)

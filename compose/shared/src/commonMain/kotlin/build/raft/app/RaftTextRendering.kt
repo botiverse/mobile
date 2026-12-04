@@ -18,6 +18,7 @@ import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextMotion
 import build.raft.app.data.AppLocale
 import build.raft.app.data.appLocaleForResourceLocale
+import build.raft.app.resources.RaftProvideResourceEnvironment
 import build.raft.app.resources.raftSystemPreferredLanguageTagsOrEmpty
 import build.raft.app.resources.raftSystemResourceLocale
 import build.raft.designsystem.theme.RaftTypography
@@ -163,9 +164,16 @@ internal fun RaftProvideTextRendering(content: @Composable () -> Unit) {
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
-    CompositionLocalProvider(
-        // common-map-compat: allow-nonmap-merge (TextStyle.merge)
-        LocalTextStyle provides LocalTextStyle.current.merge(raftTextRenderingStyle(RaftUiTextLocaleState.localeList)),
-        content = content,
-    )
+    // Provide the shared string resource environment and pixel-avatar table once per page so
+    // pushed pages (RaftPageRegistry) do not spawn per-stringResource / per-avatar collectAsState
+    // coroutines (#proj-mobile:#553). Both providers are idempotent when an ancestor already set them.
+    RaftProvideResourceEnvironment {
+        RaftProvidePixelAvatarData {
+            CompositionLocalProvider(
+                // common-map-compat: allow-nonmap-merge (TextStyle.merge)
+                LocalTextStyle provides LocalTextStyle.current.merge(raftTextRenderingStyle(RaftUiTextLocaleState.localeList)),
+                content = content,
+            )
+        }
+    }
 }

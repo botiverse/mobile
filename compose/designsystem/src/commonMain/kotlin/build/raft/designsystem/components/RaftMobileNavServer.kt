@@ -8,7 +8,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -329,7 +328,7 @@ fun RaftMobileNavItem(
     showLabel: Boolean = true,
     labelFontSize: TextUnit = TextUnit.Unspecified,
 ) {
-    val source = remember { MutableInteractionSource() }
+    val source = remember { RaftDirectInteractionSource() }
     val pressed = raftIsPressed(source) && enabled
     val colors = RaftTheme.colors
     val clickModifier =
@@ -428,7 +427,7 @@ fun RaftMobileNavServerPopoverItem(
     val haptics = rememberRaftHaptics()
     val currentOnHoldRelease by rememberUpdatedState(onHoldRelease)
     var coordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
-    val clickSource = remember { MutableInteractionSource() }
+    val clickSource = remember { RaftDirectInteractionSource() }
     val gesture =
         Modifier
             .onGloballyPositioned { coordinates = it }
@@ -824,7 +823,7 @@ fun RaftMobileNavServerPopoverRow(
     enabled: Boolean = true,
 ) {
     val colors = RaftTheme.colors
-    val source = remember { MutableInteractionSource() }
+    val source = remember { RaftDirectInteractionSource() }
     val held = enabled && state != null && key != null && state.highlightedKey == key
     // `hover:bg-brand-soft`, and while pressed or held over.
     val overlay = rememberRaftStateOverlay(source, RaftHoverTier.Highlight, enabled = enabled, highlighted = held)
@@ -947,7 +946,7 @@ fun RaftMobileNavServerPopoverDestinationsScope.RaftMobileNavServerPopoverDestin
     onLongClickLabel: String? = null,
 ) {
     val colors = RaftTheme.colors
-    val source = remember { MutableInteractionSource() }
+    val source = remember { RaftDirectInteractionSource() }
     val held = state != null && key != null && state.highlightedKey == key
     // `hover:bg-brand-soft`, and while pressed or held over.
     val overlay = rememberRaftStateOverlay(source, RaftHoverTier.Highlight, highlighted = held)

@@ -79,7 +79,7 @@ fun RaftMessageReplies(
     content: @Composable ColumnScope.() -> Unit = {},
 ) {
     val colors = RaftTheme.colors
-    val source = interactionSource ?: remember { MutableInteractionSource() }
+    val source = interactionSource ?: remember { RaftDirectInteractionSource() }
     val pressed = raftIsPressed(source)
     val hovered = raftIsHovered(source)
     val focused = raftIsFocused(source)

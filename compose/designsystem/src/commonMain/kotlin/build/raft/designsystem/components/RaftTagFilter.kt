@@ -3,7 +3,6 @@ package build.raft.designsystem.components
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -554,7 +553,7 @@ private fun RaftTagFilterTrigger(
     triggerTestTag: String? = null,
 ) {
     val colors = RaftTheme.colors
-    val source = remember { MutableInteractionSource() }
+    val source = remember { RaftDirectInteractionSource() }
     val overlay = rememberRaftStateOverlay(source, RaftHoverTier.Medium)
     val focused = raftIsFocused(source)
     val openFill = colors.fillMedium
@@ -664,7 +663,7 @@ private fun RaftTagFilterTag(label: String, removeLabel: String, onRemove: () ->
 /** `+N` (`TagFilterMore`): `text-mono-meta` bold, 2dp ends; opens the list; hidden from screen readers. */
 @Composable
 private fun RaftTagFilterMore(hidden: Int, onOpen: () -> Unit) {
-    val source = remember { MutableInteractionSource() }
+    val source = remember { RaftDirectInteractionSource() }
     val currentOnOpen by rememberUpdatedState(onOpen)
     RaftExactTouchBounds {
         Box(

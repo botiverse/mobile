@@ -240,7 +240,7 @@ fun RaftMenuItem(
     description: String? = null,
 ) {
     val colors = RaftTheme.colors
-    val source = interactionSource ?: remember { MutableInteractionSource() }
+    val source = interactionSource ?: remember { RaftDirectInteractionSource() }
     val isFocused = raftIsFocused(source)
     val isHovered = raftIsHovered(source)
     // `hover:bg-brand-soft data-highlighted:bg-brand-soft`: pointer, press and keyboard alike.
@@ -426,7 +426,7 @@ internal fun RaftSearchRow(
     focusRequester: FocusRequester? = null,
 ) {
     val colors = RaftTheme.colors
-    val source = interactionSource ?: remember { MutableInteractionSource() }
+    val source = interactionSource ?: remember { RaftDirectInteractionSource() }
     val style = RaftTheme.typography.field.copy(color = colors.foreground)
     Column(modifier.fillMaxWidth()) {
         val state = rememberRaftTextFieldState(value, onValueChange, traceName = "RaftSearchRow")

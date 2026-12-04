@@ -127,7 +127,7 @@ fun RaftSelectTrigger(
     fitLabels: List<String> = emptyList(),
 ) {
     val colors = RaftTheme.colors
-    val source = interactionSource ?: remember { MutableInteractionSource() }
+    val source = interactionSource ?: remember { RaftDirectInteractionSource() }
     val look = raftSelectTriggerLook(enabled, invalid, value != null, colors)
     val isPressed = raftIsPressed(source)
     val pressed = enabled && isPressed
@@ -435,7 +435,7 @@ fun RaftPickerTriggerButton(
     contentGap: Dp = 6.dp,
 ) {
     val colors = RaftTheme.colors
-    val source = interactionSource ?: remember { MutableInteractionSource() }
+    val source = interactionSource ?: remember { RaftDirectInteractionSource() }
     val look = raftPickerTriggerLook(hasValue, invalid, enabled, colors)
     // `hover:bg-fill-medium` (`overlay-medium` over an applied filter's `info-soft`), and the
     // same on press: a button, not a field.

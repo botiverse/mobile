@@ -330,7 +330,7 @@ fun RaftTextField(
     addonVariant: RaftTextFieldAddonVariant = RaftTextFieldAddonVariant.Default,
     size: RaftTextFieldSize = RaftTextFieldSize.Lg,
 ) {
-    val source = interactionSource ?: remember { MutableInteractionSource() }
+    val source = interactionSource ?: remember { RaftDirectInteractionSource() }
     val look = raftFieldBoxLook(enabled, invalid, RaftTheme.colors, readOnly)
     val isFocused = raftIsFocused(source)
     val focused = enabled && isFocused
@@ -462,7 +462,7 @@ fun RaftTextarea(
     interactionSource: MutableInteractionSource? = null,
     inputModifier: Modifier = Modifier,
 ) {
-    val source = interactionSource ?: remember { MutableInteractionSource() }
+    val source = interactionSource ?: remember { RaftDirectInteractionSource() }
     val look = raftFieldBoxLook(enabled, invalid, RaftTheme.colors, readOnly)
     val isFocused = raftIsFocused(source)
     val focused = enabled && isFocused
@@ -730,7 +730,7 @@ fun RaftTextFieldAction(
     icon: @Composable () -> Unit,
 ) {
     val colors = RaftTheme.colors
-    val source = interactionSource ?: remember { MutableInteractionSource() }
+    val source = interactionSource ?: remember { RaftDirectInteractionSource() }
     val isPressed = raftIsPressed(source)
     val isHovered = raftIsHovered(source)
     val active = enabled && (isPressed || isHovered)

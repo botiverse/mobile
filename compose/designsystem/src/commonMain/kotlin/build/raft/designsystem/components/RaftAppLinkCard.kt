@@ -1,7 +1,6 @@
 package build.raft.designsystem.components
 
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -168,7 +167,7 @@ fun RaftAppLinkCardTitle(
     onClickLabel: String? = null,
 ) {
     var cut by remember(text) { mutableStateOf(false) }
-    val source = remember { MutableInteractionSource() }
+    val source = remember { RaftDirectInteractionSource() }
     val title: @Composable (Modifier) -> Unit = { titleModifier ->
         Box(
             titleModifier.fillMaxWidth().then(

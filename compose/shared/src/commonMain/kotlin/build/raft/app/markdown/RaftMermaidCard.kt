@@ -143,8 +143,8 @@ internal fun RaftMermaidCard(
     var downloadMenuExpanded by remember(code) { mutableStateOf(false) }
     var exporting by remember(code) { mutableStateOf(false) }
     var copied by remember { mutableStateOf(false) }
-    LaunchedEffect(copied) {
-        if (copied) {
+    if (copied) {
+        LaunchedEffect(Unit) {
             delay(1500)
             copied = false
         }

@@ -405,7 +405,7 @@ fun BoxScope.RaftComposerAttachmentRemove(
     interactionSource: MutableInteractionSource? = null,
 ) {
     val colors = RaftTheme.colors
-    val source = interactionSource ?: remember { MutableInteractionSource() }
+    val source = interactionSource ?: remember { RaftDirectInteractionSource() }
     val isPressed = raftIsPressed(source)
     val isHovered = raftIsHovered(source)
     val isFocused = raftIsFocused(source)

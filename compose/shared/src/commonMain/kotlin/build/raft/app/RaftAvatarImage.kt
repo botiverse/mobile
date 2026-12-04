@@ -2,12 +2,13 @@ package build.raft.app
 
 import androidx.compose.foundation.Image
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
@@ -94,7 +95,7 @@ internal fun RaftAvatarHttpImage(
     // AsyncImagePainter's post-layout coroutine round-trip.
     val cachedMemoryBitmap = remember(cacheKey, round) { raftAvatarMemoryCacheBitmap(cacheKey) }
     if (cachedMemoryBitmap != null) {
-        LaunchedEffect(cacheKey) {
+        DisposableEffect(cacheKey) {
             val message =
                 "source=${source.raftAvatarDiagnosticsSource()} candidate=$candidateIndex " +
                     "round=$round painter=success dataSource=memory_cache"
@@ -108,6 +109,7 @@ internal fun RaftAvatarHttpImage(
                 )
             }
             raftAvatarFailureCooldown.recordSuccess(cooldownKey)
+            onDispose {}
         }
         Image(
             bitmap = cachedMemoryBitmap,
@@ -130,36 +132,47 @@ internal fun RaftAvatarHttpImage(
                 .build()
         }
     key(model, round) {
-        val painter = rememberAsyncImagePainter(model = request)
-        val imageState by painter.state.collectAsState()
-        val failed = imageState is AsyncImagePainter.State.Error
-        LaunchedEffect(imageState) {
-            val outcome = imageState.raftAvatarImageOutcome()
-            val message =
-                "source=${source.raftAvatarDiagnosticsSource()} candidate=$candidateIndex " +
-                    "round=$round painter=${outcome.painter} dataSource=${outcome.dataSource}"
-            diagnostics?.let { row ->
-                row.logger("thread_avatar_painter messageHash=${row.messageHash} authorHash=${row.authorHash} $message")
-            }
-            serverDiagnosticsId?.let { serverId ->
-                raftLogInfo(
-                    "SlockServerAvatar",
-                    "server_avatar_painter serverHash=${serverId.raftAvatarDiagnosticsHash()} role=$diagnosticsRole $message"
-                )
-            }
-            when (imageState) {
-                is AsyncImagePainter.State.Success -> raftAvatarFailureCooldown.recordSuccess(cooldownKey)
-                is AsyncImagePainter.State.Error ->
-                    if (candidateIndex + 1 < candidates.size) {
-                        candidateIndex += 1
-                    } else {
-                        raftAvatarFailureCooldown.recordFailure(cooldownKey)
-                        candidateIndex = 0
-                        round += 1
+        var imageState by remember(model, round) { mutableStateOf<AsyncImagePainter.State>(AsyncImagePainter.State.Empty) }
+        val currentSource by rememberUpdatedState(source)
+        val currentDiagnostics by rememberUpdatedState(diagnostics)
+        val currentServerDiagnosticsId by rememberUpdatedState(serverDiagnosticsId)
+        val currentDiagnosticsRole by rememberUpdatedState(diagnosticsRole)
+        val currentCooldownKey by rememberUpdatedState(cooldownKey)
+        val currentCandidatesSize by rememberUpdatedState(candidates.size)
+        val painter =
+            rememberAsyncImagePainter(
+                model = request,
+                onState = { next ->
+                    if (next === imageState) return@rememberAsyncImagePainter
+                    imageState = next
+                    val outcome = next.raftAvatarImageOutcome()
+                    val message =
+                        "source=${currentSource.raftAvatarDiagnosticsSource()} candidate=$candidateIndex " +
+                            "round=$round painter=${outcome.painter} dataSource=${outcome.dataSource}"
+                    currentDiagnostics?.let { row ->
+                        row.logger("thread_avatar_painter messageHash=${row.messageHash} authorHash=${row.authorHash} $message")
                     }
-                else -> Unit
-            }
-        }
+                    currentServerDiagnosticsId?.let { serverId ->
+                        raftLogInfo(
+                            "SlockServerAvatar",
+                            "server_avatar_painter serverHash=${serverId.raftAvatarDiagnosticsHash()} role=$currentDiagnosticsRole $message"
+                        )
+                    }
+                    when (next) {
+                        is AsyncImagePainter.State.Success -> raftAvatarFailureCooldown.recordSuccess(currentCooldownKey)
+                        is AsyncImagePainter.State.Error ->
+                            if (candidateIndex + 1 < currentCandidatesSize) {
+                                candidateIndex += 1
+                            } else {
+                                raftAvatarFailureCooldown.recordFailure(currentCooldownKey)
+                                candidateIndex = 0
+                                round += 1
+                            }
+                        else -> Unit
+                    }
+                },
+            )
+        val failed = imageState is AsyncImagePainter.State.Error
         when {
             imageState is AsyncImagePainter.State.Success ->
                 Image(

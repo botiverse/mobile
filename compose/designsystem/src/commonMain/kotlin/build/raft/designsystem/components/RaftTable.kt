@@ -1,7 +1,6 @@
 package build.raft.designsystem.components
 
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -201,7 +200,7 @@ private fun RaftTableCell(align: RaftTableAlign, modifier: Modifier, content: @C
 @Composable
 private fun RaftTableRowBackground(line: Boolean, hovers: Boolean) {
     val color = RaftTheme.colors.lineHairline
-    val source = remember { MutableInteractionSource() }
+    val source = remember { RaftDirectInteractionSource() }
     val overlay = rememberRaftStateOverlay(source, RaftHoverTier.Subtle, enabled = hovers)
     Box(
         Modifier

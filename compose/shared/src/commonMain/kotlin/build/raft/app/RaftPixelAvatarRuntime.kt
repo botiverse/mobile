@@ -1,7 +1,9 @@
 package build.raft.app
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.compositionLocalOf
 import build.raft.app.data.DataRequestPriority
 import build.raft.app.data.SharedPreferenceStore
 import build.raft.app.data.RaftNetworkClient
@@ -189,6 +191,29 @@ internal fun parsePixelAvatarData(jsonText: String): PixelAvatarData? {
 }
 
 /**
+ * Shared pixel-avatar table provided once per page/stack (see [RaftProvidePixelAvatarData]) so
+ * pixel avatars do not each spawn a `StateFlow.collectAsState()` coroutine (#proj-mobile:#553).
+ * Uses `compositionLocalOf` (not `staticCompositionLocalOf`) so a background fetch only recomposes
+ * composables that read the avatar table.
+ */
+internal val LocalRaftPixelAvatarData = compositionLocalOf<PixelAvatarData?> { null }
+
+/**
+ * Observes [RaftPixelAvatarRuntime.observeCurrentUncached] once at a stable ancestor and shares
+ * the active [PixelAvatarData] down to every [RaftPixelAvatarRuntime.observeCurrent] call beneath
+ * it, avoiding per-avatar `collectAsState` coroutines.
+ */
+@Composable
+internal fun RaftProvidePixelAvatarData(content: @Composable () -> Unit) {
+    if (LocalRaftPixelAvatarData.current != null) {
+        content()
+    } else {
+        val data = RaftPixelAvatarRuntime.observeCurrentUncached()
+        CompositionLocalProvider(LocalRaftPixelAvatarData provides data, content = content)
+    }
+}
+
+/**
  * Holder for the active pixel-avatar table. Starts from the generated bundled table and swaps
  * to a cached/downloaded document once one validates. Backed by a [MutableStateFlow] so composables
  * observing [observeCurrent] recompose when a fetch lands after first render without triggering
@@ -221,7 +246,12 @@ internal object RaftPixelAvatarRuntime {
     val flow: StateFlow<PixelAvatarData> = currentFlow.asStateFlow()
 
     @Composable
-    fun observeCurrent(): PixelAvatarData = currentFlow.collectAsState().value
+    fun observeCurrentUncached(): PixelAvatarData = currentFlow.collectAsState().value
+
+    @Composable
+    fun observeCurrent(): PixelAvatarData = LocalRaftPixelAvatarData.current ?: observeCurrentUncached()
+
+    internal fun observerCountForTest(): Int = currentFlow.subscriptionCount.value
 
     /**
      * Parses [jsonText] and swaps it in when valid and its version is >= [minimumVersion]

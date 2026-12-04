@@ -146,7 +146,7 @@ fun RaftTaskStatusBadge(
     val colors = RaftTheme.colors
     val shape = RoundedCornerShape(RaftRadius.Chip)
     val clickable = onClick != null && enabled
-    val source = interactionSource ?: remember { MutableInteractionSource() }
+    val source = interactionSource ?: remember { RaftDirectInteractionSource() }
     // task-card-status.recipe.ts: `enabled:hover:overlay-medium enabled:active:overlay-medium`.
     val overlay = rememberRaftStateOverlay(source, RaftHoverTier.Medium, enabled = clickable)
     val isFocused = raftIsFocused(source)

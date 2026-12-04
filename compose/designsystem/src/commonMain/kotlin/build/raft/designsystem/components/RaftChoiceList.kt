@@ -2,7 +2,6 @@ package build.raft.designsystem.components
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -487,7 +486,7 @@ private fun <T> ChoiceListRow(
 ) {
     val colors = RaftTheme.colors
     val typography = RaftTheme.typography
-    val source = remember { MutableInteractionSource() }
+    val source = remember { RaftDirectInteractionSource() }
     val isPressed = raftIsPressed(source)
     val isHovered = raftIsHovered(source)
     val isFocused = raftIsFocused(source)

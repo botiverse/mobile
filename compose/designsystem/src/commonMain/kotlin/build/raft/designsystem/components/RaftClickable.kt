@@ -4,6 +4,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.FocusInteraction
+import androidx.compose.foundation.interaction.Interaction
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.ui.Modifier
@@ -290,13 +291,19 @@ internal class RaftClickableNode(private var args: RaftClickableElement) : Deleg
     // clickable is all of those. Locals are read through [overlay].
     override val shouldAutoInvalidate: Boolean get() = false
 
-    private val ownSource = MutableInteractionSource()
+    private val ownSource = RaftDirectInteractionSource()
     private val source: MutableInteractionSource get() = args.interactionSource ?: ownSource
 
-    // raftIsPressed / raftIsHovered / focus, collected from [source] while attached.
+    // raftIsPressed / raftIsHovered / focus, observed from [source] while attached.
     private var pressShown = false
     private var hovered = false
     private var focused = false
+    private val presses = mutableListOf<PressInteraction.Press>()
+    private val enters = mutableListOf<RaftPointerHoverInteraction.Enter>()
+    private val focuses = mutableListOf<FocusInteraction.Focus>()
+    private var pressSince = TimeSource.Monotonic.markNow()
+    private var ending: Job? = null
+    private var directUnsubscribe: (() -> Unit)? = null
     private var collecting: Job? = null
     private var collectingFrom: MutableInteractionSource? = null
     private var haptics: RaftHaptics? = null
@@ -356,7 +363,7 @@ internal class RaftClickableNode(private var args: RaftClickableElement) : Deleg
         } else {
             tapElement().update(tap)
         }
-        if (isAttached && source !== collectingFrom) collect()
+        if (isAttached && source !== collectingFrom) attachInteractionSource()
         syncTouchTarget()
         if (
             old.enabled != args.enabled || old.selected != args.selected || old.pressing != args.pressing ||
@@ -367,7 +374,7 @@ internal class RaftClickableNode(private var args: RaftClickableElement) : Deleg
     }
 
     override fun onAttach() {
-        collect()
+        attachInteractionSource()
         syncTouchTarget()
     }
 
@@ -381,13 +388,27 @@ internal class RaftClickableNode(private var args: RaftClickableElement) : Deleg
     }
 
     override fun onDetach() {
-        collecting = null
-        collectingFrom = null
+        detachInteractionSource()
         haptics = null
         reset()
     }
 
+    private fun detachInteractionSource() {
+        directUnsubscribe?.invoke()
+        directUnsubscribe = null
+        collecting?.cancel()
+        collecting = null
+        ending?.cancel()
+        ending = null
+        collectingFrom = null
+    }
+
     private fun reset() {
+        presses.clear()
+        enters.clear()
+        focuses.clear()
+        ending?.cancel()
+        ending = null
         pressShown = false
         hovered = false
         setFocused(false)
@@ -401,70 +422,84 @@ internal class RaftClickableNode(private var args: RaftClickableElement) : Deleg
         (findNearestAncestor(RaftClickableFocusRingKey) as? RaftClickableFocusRingNode)?.focused = value
     }
 
-    /** [raftIsPressed], [raftIsHovered] and `collectIsFocusedAsState` in one collector. */
-    private fun collect() {
-        collecting?.cancel()
-        reset()
-        val from = source
-        collectingFrom = from
-        collecting =
-            coroutineScope.launch {
-                val presses = mutableListOf<PressInteraction.Press>()
-                val enters = mutableListOf<RaftPointerHoverInteraction.Enter>()
-                val focuses = mutableListOf<FocusInteraction.Focus>()
-                var since = TimeSource.Monotonic.markNow()
-                var ending: Job? = null
-                from.interactions.collect { interaction ->
-                    when (interaction) {
-                        is PressInteraction.Press -> {
-                            presses += interaction
-                            ending?.cancel()
-                            if (!pressShown) {
-                                pressShown = true
-                                since = TimeSource.Monotonic.markNow()
-                                overlay.invalidateDraw()
-                            }
-                        }
-                        is PressInteraction.Release -> {
-                            presses -= interaction.press
-                            if (presses.isEmpty()) {
-                                // A press shows for at least RaftPressMinimumMillis.
-                                val left = RaftPressMinimumMillis - since.elapsedNow().inWholeMilliseconds
-                                ending =
-                                    launch {
-                                        if (left > 0) delay(left)
-                                        pressShown = false
-                                        overlay.invalidateDraw()
-                                    }
-                            }
-                        }
-                        is PressInteraction.Cancel -> {
-                            presses -= interaction.press
-                            if (presses.isEmpty()) {
-                                ending?.cancel()
+    private fun handleInteraction(interaction: Interaction) {
+        when (interaction) {
+            is PressInteraction.Press -> {
+                presses += interaction
+                ending?.cancel()
+                ending = null
+                if (!pressShown) {
+                    pressShown = true
+                    pressSince = TimeSource.Monotonic.markNow()
+                    overlay.invalidateDraw()
+                }
+            }
+            is PressInteraction.Release -> {
+                presses -= interaction.press
+                if (presses.isEmpty()) {
+                    // A press shows for at least RaftPressMinimumMillis.
+                    val left = RaftPressMinimumMillis - pressSince.elapsedNow().inWholeMilliseconds
+                    ending?.cancel()
+                    if (left > 0 && isAttached) {
+                        ending =
+                            coroutineScope.launch {
+                                delay(left)
                                 pressShown = false
                                 overlay.invalidateDraw()
                             }
-                        }
-                        is RaftPointerHoverInteraction.Enter -> {
-                            enters += interaction
-                            setHovered(enters.isNotEmpty())
-                        }
-                        is RaftPointerHoverInteraction.Exit -> {
-                            enters -= interaction.enter
-                            setHovered(enters.isNotEmpty())
-                        }
-                        is FocusInteraction.Focus -> {
-                            focuses += interaction
-                            setFocused(focuses.isNotEmpty())
-                        }
-                        is FocusInteraction.Unfocus -> {
-                            focuses -= interaction.focus
-                            setFocused(focuses.isNotEmpty())
+                    } else {
+                        ending = null
+                        if (pressShown) {
+                            pressShown = false
+                            overlay.invalidateDraw()
                         }
                     }
                 }
             }
+            is PressInteraction.Cancel -> {
+                presses -= interaction.press
+                if (presses.isEmpty()) {
+                    ending?.cancel()
+                    ending = null
+                    if (pressShown) {
+                        pressShown = false
+                        overlay.invalidateDraw()
+                    }
+                }
+            }
+            is RaftPointerHoverInteraction.Enter -> {
+                enters += interaction
+                setHovered(enters.isNotEmpty())
+            }
+            is RaftPointerHoverInteraction.Exit -> {
+                enters -= interaction.enter
+                setHovered(enters.isNotEmpty())
+            }
+            is FocusInteraction.Focus -> {
+                focuses += interaction
+                setFocused(focuses.isNotEmpty())
+            }
+            is FocusInteraction.Unfocus -> {
+                focuses -= interaction.focus
+                setFocused(focuses.isNotEmpty())
+            }
+        }
+    }
+
+    /** [raftIsPressed], [raftIsHovered] and focus observation on [source]. */
+    private fun attachInteractionSource() {
+        detachInteractionSource()
+        reset()
+        val from = source
+        collectingFrom = from
+        if (from is RaftDirectInteractionSource) {
+            directUnsubscribe = from.addListener(::handleInteraction)
+        } else {
+            collecting =
+                coroutineScope.launch {
+                    from.interactions.collect(::handleInteraction)
+                }
+        }
     }
 
     private fun setHovered(value: Boolean) {

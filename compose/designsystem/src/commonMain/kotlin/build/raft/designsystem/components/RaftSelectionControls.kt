@@ -174,7 +174,7 @@ fun RaftCheckbox(
     indeterminate: Boolean = false,
     interactionSource: MutableInteractionSource? = null,
 ) {
-    val source = interactionSource ?: remember { MutableInteractionSource() }
+    val source = interactionSource ?: remember { RaftDirectInteractionSource() }
     val interactive = onCheckedChange != null
     val label = raftFieldSpokenName(LocalRaftFieldState.current.label)
     RaftRegisterFieldItemTap(if (onCheckedChange != null && enabled) ({ onCheckedChange(!checked) }) else null)
@@ -292,7 +292,7 @@ fun RaftRadio(
     enabled: Boolean = LocalRaftFieldState.current.enabled,
     interactionSource: MutableInteractionSource? = null,
 ) {
-    val source = interactionSource ?: remember { MutableInteractionSource() }
+    val source = interactionSource ?: remember { RaftDirectInteractionSource() }
     val label = raftFieldSpokenName(LocalRaftFieldState.current.label)
     RaftRegisterFieldItemTap(if (onClick != null && enabled) onClick else null)
     val select =
@@ -352,7 +352,7 @@ fun RaftSwitch(
     label: String? = LocalRaftFieldState.current.label,
     interactionSource: MutableInteractionSource? = null,
 ) {
-    val source = interactionSource ?: remember { MutableInteractionSource() }
+    val source = interactionSource ?: remember { RaftDirectInteractionSource() }
     val colors = RaftTheme.colors
     val look = raftSwitchLook(checked, enabled, colors)
     val isFocused = raftIsFocused(source)
@@ -453,7 +453,7 @@ fun RaftCheckboxRow(
     enabled: Boolean = LocalRaftFieldState.current.enabled,
     interactionSource: MutableInteractionSource? = null,
 ) {
-    val source = interactionSource ?: remember { MutableInteractionSource() }
+    val source = interactionSource ?: remember { RaftDirectInteractionSource() }
     RaftChoiceRow(
         label = label,
         description = description,
@@ -492,7 +492,7 @@ fun RaftRadioRow(
     badgeAppearance: RaftBadgeAppearance = RaftBadgeAppearance.Solid,
     badgeVariant: RaftBadgeVariant = RaftBadgeVariant.Success,
 ) {
-    val source = interactionSource ?: remember { MutableInteractionSource() }
+    val source = interactionSource ?: remember { RaftDirectInteractionSource() }
     RaftChoiceRow(
         label = label,
         description = description,

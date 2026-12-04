@@ -68,6 +68,9 @@ sealed interface StringDesc {
 
         @Composable
         fun observeLocaleType(): LocaleType = localeTypeFlow.collectAsState().value
+
+        @RaftCoreInternalApi
+        fun localeTypeObserverCountForTest(): Int = localeTypeFlow.subscriptionCount.value
     }
 }
 
@@ -192,6 +195,11 @@ fun RaftProvideResourceEnvironment(content: @Composable () -> Unit) {
         CompositionLocalProvider(LocalRaftResourceEnvironment provides environment, content = content)
     }
 }
+
+/** Whether an ancestor [RaftProvideResourceEnvironment] is currently active in this composition. */
+@Composable
+@RaftCoreInternalApi
+fun isRaftResourceEnvironmentProvided(): Boolean = LocalRaftResourceEnvironment.current != null
 
 /**
  * The lookup environment for the current [StringDesc.localeType]. Reads the shared
