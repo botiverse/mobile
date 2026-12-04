@@ -1602,7 +1602,7 @@ class SharedServerFeatureFlagsTest {
         val api =
             object : RaftFeatureFlagsApi {
                 override suspend fun fetchClientConfig(
-                    serverId: ServerId,
+                    serverId: ServerId?,
                     ifNoneMatch: String?,
                 ): HomeNetworkResponse {
                     when (phase) {
@@ -1619,7 +1619,7 @@ class SharedServerFeatureFlagsTest {
                         else ->
                             return HomeNetworkResponse(
                                 code = 200,
-                                bodyText = """{"schemaVersion":1,"serverId":"${serverId.value}","flags":{"$WORKER_V1_FEATURE_FLAG_KEY":true},"variants":{},"traceSample":{}}""",
+                                bodyText = """{"schemaVersion":1,"serverId":"${serverId?.value.orEmpty()}","flags":{"$WORKER_V1_FEATURE_FLAG_KEY":true},"variants":{},"traceSample":{}}""",
                             )
                     }
                 }
