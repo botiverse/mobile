@@ -1,5 +1,7 @@
 package build.raft.app.data
 
+import build.raft.app.agents.hasComputerVoiceWorkerForVoiceCall
+import build.raft.app.agents.isComputerOfflineForVoiceCall
 import build.raft.app.model.ServerId
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -470,6 +472,82 @@ class SharedComputersStoreTest {
         assertEquals(listOf("codex"), updated.workerRuntimesTurnedOn)
         assertEquals(true, updated.canChangeWorkerRuntimes)
         assertEquals("any_member", updated.workerRuntimesChangeBy)
+    }
+
+    @Test
+    fun voiceWorkerCapabilityRefreshesLiveAcrossReloadsAndSyncRows() = runBlocking {
+        val api = ControlledComputersApi()
+        api.enqueue(
+            HomeNetworkResponse(
+                code = 200,
+                bodyText = """{"machines":[{"id":"machine-1","name":"Mac Studio","status":"online","runtimes":["claude","codex"]}]}"""
+            )
+        )
+        val store = controlledStore(api, this@runBlocking)
+        fun isCallable(runtime: String?): Boolean {
+            val machines = store.state.value.selectComputerServerSlice("server-1").machines
+            return agentVoiceCallEntryEligibility(
+                featureEnabled = true,
+                serverId = "server-1",
+                serverRole = "member",
+                agentId = "agent-1",
+                deletedAt = null,
+                managedByAppInstallId = null,
+                agentStatus = "active",
+                machineId = "machine-1",
+                computerOffline = isComputerOfflineForVoiceCall("machine-1", machines),
+                agentRuntime = runtime,
+                computerVoiceWorker = hasComputerVoiceWorkerForVoiceCall("machine-1", machines),
+                engineSupported = true,
+            )
+        }
+
+        // Initial load omits voiceWorker -> defaults to false: Claude callable, Codex hidden.
+        store.ensureComputerPickerForServer("server-1")
+        assertFalse(store.currentSettingsComputerSnapshot("server-1", "machine-1")!!.voiceWorker)
+        assertTrue(isCallable("claude"))
+        assertFalse(isCallable("codex"))
+
+        // Live forced refresh flips voiceWorker to true -> Codex immediately becomes callable.
+        api.enqueue(
+            HomeNetworkResponse(
+                code = 200,
+                bodyText = """{"machines":[{"id":"machine-1","name":"Mac Studio","status":"online","runtimes":["claude","codex"],"voiceWorker":true}]}"""
+            )
+        )
+        store.ensureComputerPickerForServer("server-1", force = true)
+        assertTrue(store.currentSettingsComputerSnapshot("server-1", "machine-1")!!.voiceWorker)
+        assertTrue(isCallable("codex"))
+        assertTrue(isCallable("claude"))
+
+        // Live sync reload flips voiceWorker back to false -> Codex immediately hidden, Claude still callable.
+        api.enqueue(
+            HomeNetworkResponse(
+                code = 200,
+                bodyText = """{"machines":[{"id":"machine-1","name":"Mac Studio","status":"online","runtimes":["claude","codex"],"voiceWorker":false}]}"""
+            )
+        )
+        store.reloadMachinesForSync("server-1")
+        assertFalse(store.currentSettingsComputerSnapshot("server-1", "machine-1")!!.voiceWorker)
+        assertFalse(isCallable("codex"))
+        assertTrue(isCallable("claude"))
+
+        // Incremental sync row with voiceWorker=true enables Codex, then a row omitting it resets to false (never stale).
+        val syncOn =
+            parseSyncedComputerRow(
+                kotlinx.serialization.json.Json.parseToJsonElement(
+                    """{"id":"machine-1","name":"Mac Studio","status":"online","runtimes":["claude","codex"],"voiceWorker":true}"""
+                ) as kotlinx.serialization.json.JsonObject
+            )!!
+        assertTrue(store.applySyncedMachineRows("server-1", upserts = listOf(syncOn), deletes = emptySet()))
+        assertTrue(store.currentSettingsComputerSnapshot("server-1", "machine-1")!!.voiceWorker)
+        assertTrue(isCallable("codex"))
+
+        val syncAbsent = parseSyncedComputerRow(syncMachineRow("machine-1", "Mac Studio", "online"))!!
+        assertTrue(store.applySyncedMachineRows("server-1", upserts = listOf(syncAbsent), deletes = emptySet()))
+        assertFalse(store.currentSettingsComputerSnapshot("server-1", "machine-1")!!.voiceWorker)
+        assertFalse(isCallable("codex"))
+        assertTrue(isCallable("claude"))
     }
 
     @Test

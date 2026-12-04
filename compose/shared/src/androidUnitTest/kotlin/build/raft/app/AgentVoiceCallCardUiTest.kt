@@ -24,6 +24,8 @@ import androidx.compose.ui.unit.dp
 import build.raft.app.agents.AgentVoiceCallCard
 import build.raft.app.agents.AgentVoiceCallDraggableOverlay
 import build.raft.app.agents.AgentVoiceCallFloatingPositionHolder
+import build.raft.app.agents.hasComputerVoiceWorkerForVoiceCall
+import build.raft.app.agents.isComputerOfflineForVoiceCall
 import build.raft.app.agents.rememberAgentVoiceCallAction
 import build.raft.app.compat.json.JSONObject
 import build.raft.app.compat.pager.LocalActivity
@@ -42,6 +44,8 @@ import build.raft.app.data.AgentVoiceCallState
 import build.raft.app.data.AgentVoiceCallee
 import build.raft.app.data.AgentVoiceCaption
 import build.raft.app.data.AppLocale
+import build.raft.app.data.ComputerStatus
+import build.raft.app.data.ComputerSummary
 import build.raft.app.data.HomeNetworkResponse
 import build.raft.app.data.RaftAgentVoiceCallEngine
 import build.raft.app.data.RaftAgentVoiceCallEngineRegistry
@@ -343,7 +347,7 @@ class AgentVoiceCallCardUiTest {
         }
 
     @Test
-    fun callButtonVisibleOnlyForClaudeRuntimeInProfileHeader() =
+    fun callButtonVisibleForClaudeOrVoiceWorkerCapableComputerInProfileHeader() =
         runRobolectricComposeUiTest {
             val previousEngine = RaftAgentVoiceCallEngineRegistry.currentOrNull()
             val fakeEngine =
@@ -393,7 +397,27 @@ class AgentVoiceCallCardUiTest {
                         handle = "lagoon",
                         kind = MemberKind.Agent,
                     )
+                fun machine(id: String, status: ComputerStatus = ComputerStatus.Online, voiceWorker: Boolean = false) =
+                    ComputerSummary(
+                        id = id,
+                        name = id,
+                        status = status,
+                        statusVersion = 1L,
+                        apiKeyPrefix = null,
+                        runtimes = listOf("claude", "codex", "antigravity"),
+                        daemonVersion = null,
+                        computerVersion = null,
+                        isComputer = true,
+                        hostname = null,
+                        os = null,
+                        description = null,
+                        lastHeartbeat = null,
+                        createdAt = null,
+                        voiceWorker = voiceWorker,
+                    )
+
                 var runtime by mutableStateOf<String?>("claude")
+                var machines by mutableStateOf(listOf(machine("machine-1", voiceWorker = false)))
 
                 setContent {
                     val pager =
@@ -422,8 +446,9 @@ class AgentVoiceCallCardUiTest {
                                     managedByAppInstallId = null,
                                     agentStatus = "active",
                                     machineId = "machine-1",
-                                    computerOffline = false,
+                                    computerOffline = isComputerOfflineForVoiceCall("machine-1", machines),
                                     agentRuntime = runtime,
+                                    computerVoiceWorker = hasComputerVoiceWorkerForVoiceCall("machine-1", machines),
                                 )
                             MembersDetailHeader(
                                 member = member,
@@ -444,8 +469,10 @@ class AgentVoiceCallCardUiTest {
                     }
                 }
 
+                // Claude without voiceWorker -> visible.
                 onNodeWithTag("agent-profile-call").assertIsDisplayed()
 
+                // Non-Claude without voiceWorker -> hidden.
                 runOnIdle { runtime = "antigravity" }
                 waitForIdle()
                 onNodeWithTag("agent-profile-call").assertDoesNotExist()
@@ -454,7 +481,39 @@ class AgentVoiceCallCardUiTest {
                 waitForIdle()
                 onNodeWithTag("agent-profile-call").assertDoesNotExist()
 
+                // Another Computer having voiceWorker=true does not unlock machine-1.
+                runOnIdle {
+                    machines = listOf(
+                        machine("machine-1", voiceWorker = false),
+                        machine("machine-2", voiceWorker = true),
+                    )
+                }
+                waitForIdle()
+                onNodeWithTag("agent-profile-call").assertDoesNotExist()
+
+                // Live machine refresh flips machine-1 voiceWorker=true -> non-Claude immediately visible.
+                runOnIdle { machines = listOf(machine("machine-1", voiceWorker = true)) }
+                waitForIdle()
+                onNodeWithTag("agent-profile-call").assertIsDisplayed()
+
+                runOnIdle { runtime = "antigravity" }
+                waitForIdle()
+                onNodeWithTag("agent-profile-call").assertIsDisplayed()
+
                 runOnIdle { runtime = null }
+                waitForIdle()
+                onNodeWithTag("agent-profile-call").assertIsDisplayed()
+
+                // Offline Computer hides Call even when voiceWorker=true.
+                runOnIdle { machines = listOf(machine("machine-1", status = ComputerStatus.Offline, voiceWorker = true)) }
+                waitForIdle()
+                onNodeWithTag("agent-profile-call").assertDoesNotExist()
+
+                // Live refresh back online with voiceWorker=false -> non-Claude hidden, Claude visible.
+                runOnIdle {
+                    runtime = "codex"
+                    machines = listOf(machine("machine-1", status = ComputerStatus.Online, voiceWorker = false))
+                }
                 waitForIdle()
                 onNodeWithTag("agent-profile-call").assertDoesNotExist()
 

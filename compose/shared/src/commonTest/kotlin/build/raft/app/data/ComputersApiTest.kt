@@ -783,6 +783,52 @@ class ComputersApiTest {
         assertNull(serverFailure.error.serverMessage)
     }
 
+    @Test
+    fun voiceWorkerFieldDecodesLiveValueAndDefaultsFalseWhenAbsentOrNull() = runPortableCoroutineTest {
+        val listBody =
+            """
+            {"machines":[
+              {"id":"m-legacy","name":"Older Server","status":"online","isComputer":true,"runtimes":["claude","codex"]},
+              {"id":"m-null","name":"Null Field","status":"online","isComputer":true,"runtimes":["codex"],"voiceWorker":null},
+              {"id":"m-off","name":"Voice Worker Off","status":"online","isComputer":true,"runtimes":["codex"],"voiceWorker":false},
+              {"id":"m-on","name":"Voice Worker On","status":"online","isComputer":true,"runtimes":["codex"],"voiceWorker":true}
+            ]}
+            """.trimIndent()
+        val listed =
+            assertIs<DataResult.Content<ComputerListSummary>>(
+                RaftComputersApiClient(RecordingComputersApi(machinesBody = listBody)).machines(ServerId("server-1"))
+            ).data.machines.associateBy { it.id }
+
+        assertEquals(false, listed.getValue("m-legacy").voiceWorker)
+        assertEquals(false, listed.getValue("m-legacy").toSettingsComputerSnapshot().voiceWorker)
+        assertEquals(false, listed.getValue("m-null").voiceWorker)
+        assertEquals(false, listed.getValue("m-off").voiceWorker)
+        assertEquals(true, listed.getValue("m-on").voiceWorker)
+        assertEquals(true, listed.getValue("m-on").toSettingsComputerSnapshot().voiceWorker)
+
+        val syncOn =
+            parseSyncedComputerRow(
+                kotlinx.serialization.json.Json.parseToJsonElement(
+                    """{"id":"m-sync-on","name":"Sync On","status":"online","runtimes":["codex"],"voiceWorker":true}"""
+                ) as kotlinx.serialization.json.JsonObject
+            )!!
+        val syncOff =
+            parseSyncedComputerRow(
+                kotlinx.serialization.json.Json.parseToJsonElement(
+                    """{"id":"m-sync-off","name":"Sync Off","status":"online","runtimes":["codex"],"voiceWorker":false}"""
+                ) as kotlinx.serialization.json.JsonObject
+            )!!
+        val syncAbsent =
+            parseSyncedComputerRow(
+                kotlinx.serialization.json.Json.parseToJsonElement(
+                    """{"id":"m-sync-absent","name":"Sync Absent","status":"online","runtimes":["codex"]}"""
+                ) as kotlinx.serialization.json.JsonObject
+            )!!
+        assertEquals(true, syncOn.voiceWorker)
+        assertEquals(false, syncOff.voiceWorker)
+        assertEquals(false, syncAbsent.voiceWorker)
+    }
+
     // Shared with ComputerControllerPermissionsTest.
     internal class RecordingComputersApi(
         private val machinesBody: String =

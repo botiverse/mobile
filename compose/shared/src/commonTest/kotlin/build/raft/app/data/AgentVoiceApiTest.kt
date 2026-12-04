@@ -1,5 +1,7 @@
 package build.raft.app.data
 
+import build.raft.app.agents.hasComputerVoiceWorkerForVoiceCall
+import build.raft.app.agents.isComputerOfflineForVoiceCall
 import build.raft.app.agents.resolveAgentRuntimeForVoiceCall
 import build.raft.app.model.MemberId
 import build.raft.app.model.MemberKind
@@ -283,6 +285,7 @@ class AgentVoiceApiTest {
             machineId: String? = "machine-1",
             computerOffline: Boolean = false,
             agentRuntime: String? = "claude",
+            computerVoiceWorker: Boolean = false,
             engineSupported: Boolean = true,
         ): Boolean =
             agentVoiceCallEntryEligibility(
@@ -296,6 +299,7 @@ class AgentVoiceApiTest {
                 machineId = machineId,
                 computerOffline = computerOffline,
                 agentRuntime = agentRuntime,
+                computerVoiceWorker = computerVoiceWorker,
                 engineSupported = engineSupported,
             )
 
@@ -304,28 +308,95 @@ class AgentVoiceApiTest {
         assertTrue(check(serverRole = "admin"))
         assertTrue(check(agentStatus = "idle"))
         assertTrue(check(agentStatus = null))
+        assertTrue(check(agentRuntime = "claude", computerVoiceWorker = false), "claude stays callable without voiceWorker")
+        assertTrue(check(agentRuntime = "claude", computerVoiceWorker = true), "claude callable with voiceWorker")
+
+        // Non-Claude runtimes become callable when the agent's Computer has voiceWorker == true (slock #18055).
+        assertTrue(check(agentRuntime = "codex", computerVoiceWorker = true), "codex callable with voiceWorker")
+        assertTrue(check(agentRuntime = "antigravity", computerVoiceWorker = true), "antigravity callable with voiceWorker")
+        assertTrue(check(agentRuntime = "grok", computerVoiceWorker = true), "grok callable with voiceWorker")
+        assertTrue(check(agentRuntime = "external", computerVoiceWorker = true), "external callable with voiceWorker")
+        assertTrue(check(agentRuntime = "", computerVoiceWorker = true), "empty runtime callable with voiceWorker")
+        assertTrue(check(agentRuntime = null, computerVoiceWorker = true), "null runtime callable with voiceWorker")
 
         assertFalse(check(featureEnabled = false), "flag off")
+        assertFalse(check(featureEnabled = false, agentRuntime = "codex", computerVoiceWorker = true), "flag off blocks voiceWorker too")
         assertFalse(check(engineSupported = false), "native engine unsupported")
+        assertFalse(check(engineSupported = false, agentRuntime = "codex", computerVoiceWorker = true), "engine unsupported blocks voiceWorker")
         assertFalse(check(serverId = null), "missing server")
         assertFalse(check(serverRole = null), "unknown role")
         assertFalse(check(serverRole = "guest"), "guest blocked")
+        assertFalse(check(serverRole = "guest", agentRuntime = "codex", computerVoiceWorker = true), "guest blocked even with voiceWorker")
         assertFalse(check(serverRole = "Guest"), "guest case-insensitive")
         assertFalse(check(agentId = ""), "missing agent")
         assertFalse(check(deletedAt = "2026-11-26T00:00:00Z"), "deleted agent")
         assertFalse(check(managedByAppInstallId = "install-1"), "app bot blocked")
         assertFalse(check(agentStatus = "stopped"), "stopped agent")
+        assertFalse(check(agentStatus = "stopped", agentRuntime = "codex", computerVoiceWorker = true), "stopped blocked even with voiceWorker")
         assertFalse(check(agentStatus = "Stopped"), "stopped case-insensitive")
         assertFalse(check(machineId = null), "no computer")
+        assertFalse(check(machineId = null, agentRuntime = "codex", computerVoiceWorker = true), "missing machineId blocked even with voiceWorker")
         assertFalse(check(machineId = "  "), "blank computer id")
         assertFalse(check(computerOffline = true), "computer offline")
-        assertFalse(check(agentRuntime = "antigravity"), "non-claude antigravity runtime blocked")
-        assertFalse(check(agentRuntime = "codex"), "non-claude codex runtime blocked")
-        assertFalse(check(agentRuntime = "grok"), "non-claude grok runtime blocked")
-        assertFalse(check(agentRuntime = "external"), "external runtime blocked")
-        assertFalse(check(agentRuntime = "Claude"), "case-sensitive claude match")
-        assertFalse(check(agentRuntime = ""), "empty runtime blocked")
-        assertFalse(check(agentRuntime = null), "missing runtime blocked")
+        assertFalse(check(computerOffline = true, agentRuntime = "codex", computerVoiceWorker = true), "offline computer blocked even with voiceWorker")
+        assertFalse(check(agentRuntime = "antigravity"), "non-claude antigravity runtime blocked without voiceWorker")
+        assertFalse(check(agentRuntime = "codex"), "non-claude codex runtime blocked without voiceWorker")
+        assertFalse(check(agentRuntime = "grok"), "non-claude grok runtime blocked without voiceWorker")
+        assertFalse(check(agentRuntime = "external"), "external runtime blocked without voiceWorker")
+        assertFalse(check(agentRuntime = "Claude"), "case-sensitive claude match without voiceWorker")
+        assertFalse(check(agentRuntime = ""), "empty runtime blocked without voiceWorker")
+        assertFalse(check(agentRuntime = null), "missing runtime blocked without voiceWorker")
+    }
+
+    @Test
+    fun hasComputerVoiceWorkerForVoiceCallTracksAgentMachineLiveState() {
+        fun machine(id: String, status: ComputerStatus = ComputerStatus.Online, voiceWorker: Boolean = false) =
+            ComputerSummary(
+                id = id,
+                name = id,
+                status = status,
+                statusVersion = 1L,
+                apiKeyPrefix = null,
+                runtimes = listOf("claude", "codex"),
+                daemonVersion = null,
+                computerVersion = null,
+                isComputer = true,
+                hostname = null,
+                os = null,
+                description = null,
+                lastHeartbeat = null,
+                createdAt = null,
+                voiceWorker = voiceWorker,
+            )
+
+        val machines = listOf(machine("machine-1", voiceWorker = true), machine("machine-2", voiceWorker = false))
+        assertTrue(hasComputerVoiceWorkerForVoiceCall("machine-1", machines))
+        assertTrue(hasComputerVoiceWorkerForVoiceCall("  machine-1  ", machines))
+        assertFalse(hasComputerVoiceWorkerForVoiceCall("machine-2", machines))
+        assertFalse(hasComputerVoiceWorkerForVoiceCall("machine-missing", machines))
+        assertFalse(hasComputerVoiceWorkerForVoiceCall(null, machines))
+        assertFalse(hasComputerVoiceWorkerForVoiceCall("  ", machines))
+        assertFalse(hasComputerVoiceWorkerForVoiceCall("machine-1", emptyList()))
+
+        // Offline machine with voiceWorker=true is still blocked by computerOffline in entry eligibility.
+        val offlineCapable = listOf(machine("machine-1", status = ComputerStatus.Offline, voiceWorker = true))
+        assertTrue(isComputerOfflineForVoiceCall("machine-1", offlineCapable))
+        assertFalse(
+            agentVoiceCallEntryEligibility(
+                featureEnabled = true,
+                serverId = "srv-1",
+                serverRole = "member",
+                agentId = "agent-1",
+                deletedAt = null,
+                managedByAppInstallId = null,
+                agentStatus = "active",
+                machineId = "machine-1",
+                computerOffline = isComputerOfflineForVoiceCall("machine-1", offlineCapable),
+                agentRuntime = "codex",
+                computerVoiceWorker = hasComputerVoiceWorkerForVoiceCall("machine-1", offlineCapable),
+                engineSupported = true,
+            ),
+        )
     }
 
     @Test
