@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.runtime.Composable
@@ -65,7 +64,7 @@ class RaftBackSwipePagingUiTest {
             ) {
                 HorizontalPager(
                     state = pager,
-                    modifier = Modifier.fillMaxSize().raftBackSwipePaging(pager, PagerDefaults.flingBehavior(pager)),
+                    modifier = Modifier.fillMaxSize().raftBackSwipePaging(pager),
                     userScrollEnabled = false,
                 ) {
                     Box(
