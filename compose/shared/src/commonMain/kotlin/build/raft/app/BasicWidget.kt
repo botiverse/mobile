@@ -321,20 +321,14 @@ internal fun RaftAspectFitImagePreviewSurface(
     fallbackCacheKey: String? = null,
     /** Optional display decode bound (longer edge in px) forwarded to [RaftCachedImage]. */
     maxDecodeEdgePx: Int? = null,
-    /**
-     * Optional attempt token that forces a fresh image load when incremented, even if [source] /
-     * [fallbackSource] resolves to the same URL string (e.g. a signed URL re-minted within the
-     * same second after a first-load failure).
-     */
-    reloadKey: Int = 0,
     onImageStateChange: ((AsyncImagePainter.State) -> Unit)? = null
 ) {
     val normalizedSource = source?.trim()?.takeIf { it.isNotBlank() }
     val normalizedFallback = fallbackSource?.trim()?.takeIf { it.isNotBlank() && it != normalizedSource }
     val normalizedSourceCacheKey = sourceCacheKey?.trim()?.takeIf { it.isNotEmpty() }
     val normalizedFallbackCacheKey = fallbackCacheKey?.trim()?.takeIf { it.isNotEmpty() }
-    var activeSource by remember(normalizedSource, normalizedFallback, reloadKey) { mutableStateOf(normalizedSource ?: normalizedFallback) }
-    var imageState by remember(activeSource, reloadKey) { mutableStateOf<AsyncImagePainter.State>(AsyncImagePainter.State.Empty) }
+    var activeSource by remember(normalizedSource, normalizedFallback) { mutableStateOf(normalizedSource ?: normalizedFallback) }
+    var imageState by remember(activeSource) { mutableStateOf<AsyncImagePainter.State>(AsyncImagePainter.State.Empty) }
     // The last source that reached AsyncImagePainter.State.Success. Kept as the
     // underlay when `source`/`fallbackSource` changes so a resolved full-size
     // URL swaps in over the already-rendered thumbnail instead of flashing a
@@ -355,10 +349,10 @@ internal fun RaftAspectFitImagePreviewSurface(
             normalizedFallback -> normalizedFallbackCacheKey
             else -> null
         }
-    val activeSourceOutcome = remember(activeSource, reloadKey) {
+    val activeSourceOutcome = remember(activeSource) {
         RaftImagePreviewSourceOutcome()
     }
-    DisposableEffect(activeSource, activeCacheKey, reloadKey) {
+    DisposableEffect(activeSource, activeCacheKey) {
         val departed = activeSource
         val departedCacheKey = activeCacheKey
         val outcome = activeSourceOutcome
@@ -426,9 +420,9 @@ internal fun RaftAspectFitImagePreviewSurface(
                 )
             }
             val animateActive = animateSource && activeSource == normalizedSource
-            // Key by activeSource + reloadKey so thumbnail -> full swaps and same-URL retries get
-            // a clean painter without tearing down an in-flight decode when dimensions arrive (#269).
-            key(activeSource, reloadKey) {
+            // Key only by activeSource so thumbnail -> full swaps get a clean painter without
+            // tearing down and restarting an in-flight decode when dimensions arrive (#269).
+            key(activeSource) {
                 if (zoomable) {
                     RaftZoomableCachedImage(
                         source = activeSource.orEmpty(),

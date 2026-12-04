@@ -337,42 +337,44 @@ internal fun ThreadImageAttachmentContent(
             null
         }
     // The frame (fill, border, radius, press) is RaftMessageImageFrame's; the surface only
-    // draws the image, so it brings no fill or border of its own.
-    RaftAspectFitImagePreviewSurface(
-        source = sourcePlan.source,
-        fallbackSource = sourcePlan.fallbackSource,
-        contentDescription = attachment.name,
-        modifier = Modifier.fillMaxSize().then(onScreenModifier),
-        // The failed state is drawn below (ImageOff), not the surface's text placeholder.
-        placeholderLabel = "",
-        backgroundColor = Color.Transparent,
-        borderWidth = 0.dp,
-        contentScale = if (fit == RaftMessageImageFit.Cover) RaftImageThumbnailContentScale else ContentScale.Fit,
-        animateSource = animates,
-        animationActive = onScreen && pageActive && !shareCaptureActive,
-        fallbackCacheKey = fallbackCacheKey,
-        reloadKey = reloadKey,
-        onImageStateChange = { state ->
-            if (state is AsyncImagePainter.State.Error) {
-                val failedData = state.result.request.data.toString().trim()
-                val shouldRefetchSignedFallback =
-                    shouldRefetchInlineSignedImageUrlOnError(
-                        sourcePlan = sourcePlan,
-                        fallbackUrl = fallbackUrl,
-                        failedData = failedData,
-                    )
-                val startedRefetch =
-                    if (shouldRefetchSignedFallback && fallbackUrl != null) {
-                        fallbackHost?.onFallbackError?.invoke(attachment.id, fallbackUrl) == true
-                    } else {
-                        false
+    // draws the image, so it brings no fill or border of its own. Key by reloadKey so an
+    // identical refetched signed URL still mounts a fresh painter for its single retry.
+    key(reloadKey) {
+        RaftAspectFitImagePreviewSurface(
+            source = sourcePlan.source,
+            fallbackSource = sourcePlan.fallbackSource,
+            contentDescription = attachment.name,
+            modifier = Modifier.fillMaxSize().then(onScreenModifier),
+            // The failed state is drawn below (ImageOff), not the surface's text placeholder.
+            placeholderLabel = "",
+            backgroundColor = Color.Transparent,
+            borderWidth = 0.dp,
+            contentScale = if (fit == RaftMessageImageFit.Cover) RaftImageThumbnailContentScale else ContentScale.Fit,
+            animateSource = animates,
+            animationActive = onScreen && pageActive && !shareCaptureActive,
+            fallbackCacheKey = fallbackCacheKey,
+            onImageStateChange = { state ->
+                if (state is AsyncImagePainter.State.Error) {
+                    val failedData = state.result.request.data.toString().trim()
+                    val shouldRefetchSignedFallback =
+                        shouldRefetchInlineSignedImageUrlOnError(
+                            sourcePlan = sourcePlan,
+                            fallbackUrl = fallbackUrl,
+                            failedData = failedData,
+                        )
+                    val startedRefetch =
+                        if (shouldRefetchSignedFallback && fallbackUrl != null) {
+                            fallbackHost?.onFallbackError?.invoke(attachment.id, fallbackUrl) == true
+                        } else {
+                            false
+                        }
+                    if (!startedRefetch) {
+                        failedSources += 1
                     }
-                if (!startedRefetch) {
-                    failedSources += 1
                 }
             }
-        }
-    )
+        )
+    }
     if (failed) {
         val retryAction =
             if (!sourcePlan.sourceIsThumbnail) {
