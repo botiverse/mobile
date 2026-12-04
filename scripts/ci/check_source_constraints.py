@@ -2074,12 +2074,11 @@ COMPOSE_PERF_SCAN_PREFIXES: tuple[str, ...] = (
 # explicitly justified with `// composed-ok: <reason>`.
 COMPOSE_PERF_LEGACY_COMPOSED_CEILINGS: dict[str, int] = {}
 
-# Ceiling ratchet (#proj-mobile:#548): legacy unkeyed LazyColumn/LazyRow items(...) sites in
-# compose/{designsystem,shared,ui-cmp}/src/commonMain. Counts may decrease to 0; adding any new
-# unkeyed items(...) call fails CI unless explicitly marked `// unkeyed-items: <reason>`.
-COMPOSE_PERF_LEGACY_UNKEYED_ITEMS_CEILINGS: dict[str, int] = {
-    "compose/shared/src/commonMain/kotlin/build/raft/app/tasks/SharedTasksPage.kt": 2,
-}
+# Zero-tolerance guardrail (#proj-mobile:#548): all legacy unkeyed LazyColumn/LazyRow items(...)
+# sites in compose/shared (#6433) and compose/designsystem (#6438) now supply stable keys. Any new
+# unkeyed items(...) / itemsIndexed(...) call fails CI unless explicitly justified with
+# `// unkeyed-items: <reason>`.
+COMPOSE_PERF_LEGACY_UNKEYED_ITEMS_CEILINGS: dict[str, int] = {}
 
 _MODIFIER_COMPOSED_CALL_RE = re.compile(r"(?<![A-Za-z0-9_])composed\s*(?:\(|\{)")
 _LAZY_ITEMS_CALL_RE = re.compile(r"(?<![A-Za-z0-9_.])(items|itemsIndexed)\s*\(")
@@ -3116,8 +3115,13 @@ com.apple.SignInWithApple = {
                 "fun Modifier.badDs() = composed { this }\n"
             )
         },
-        # New unkeyed Lazy items()
+        # New unkeyed Lazy items() (shared and designsystem)
         {"compose/shared/src/commonMain/kotlin/build/raft/app/Bad.kt": "fun list(xs: List<String>) { items(xs) { Text(it) } }\n"},
+        {
+            "compose/designsystem/src/commonMain/kotlin/build/raft/designsystem/BadDsList.kt": (
+                "fun list(xs: List<String>) { items(xs) { Text(it) } }\n"
+            )
+        },
         # New unkeyed itemsIndexed()
         {"compose/shared/src/commonMain/kotlin/build/raft/app/Bad.kt": "fun list(xs: List<String>) { itemsIndexed(xs) { _, x -> Text(x) } }\n"},
         # Exceeding legacy ceiling

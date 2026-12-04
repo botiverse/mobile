@@ -4354,6 +4354,126 @@ class TestMobilePerfV2Architecture(unittest.TestCase):
         self.assertEqual(rep_thread_explicit["status"], "FAIL")
         self.assertEqual(rep_thread_explicit["groups"][0]["checks"]["ds_recomposition"], "FAIL")
 
+    def test_ios_xctrace_launch_env_and_jsonl_ds_nodes_parity(self) -> None:
+        """Verifies #6439 iOS launch env/args and raft-diagnostics.jsonl ds_nodes/ds_node parity."""
+        ds_spec = scenarios.get_scenario("ds_list_scroll")
+        self.assertEqual(
+            ds_spec.ios_capture["launch_env"],
+            {"SLOCK_PERFORMANCE_TRACE_RING_ENABLED": "1"},
+        )
+        self.assertEqual(
+            ds_spec.ios_capture["launch_args"],
+            ("-SlockPerformanceTraceRingEnabled", "YES"),
+        )
+
+        cmd = ios_xctrace.build_xctrace_record_command(
+            "Animation Hitches",
+            "/tmp/ds.trace",
+            device="iPhone 16 Pro",
+            launch_app="build.raft.app",
+            launch_env=ios_xctrace.IOS_PERF_TRACE_LAUNCH_ENV,
+            launch_args=ios_xctrace.IOS_PERF_TRACE_LAUNCH_ARGS,
+        )
+        env_idx = cmd.index("--env")
+        launch_idx = cmd.index("--launch")
+        self.assertLess(env_idx, launch_idx)
+        self.assertEqual(cmd[env_idx + 1], "SLOCK_PERFORMANCE_TRACE_RING_ENABLED=1")
+        self.assertEqual(cmd[launch_idx:], ["--launch", "--", "build.raft.app", "-SlockPerformanceTraceRingEnabled", "YES"])
+
+        with self.assertRaises(ValueError):
+            ios_xctrace.build_xctrace_record_command(
+                "Animation Hitches",
+                "/tmp/ds.trace",
+                attach_target="1234",
+                launch_env=ios_xctrace.IOS_PERF_TRACE_LAUNCH_ENV,
+            )
+
+        ios_frames_xml = (
+            "<trace-query-result><node><row><frame-duration fmt='6.5 ms'>6500000</frame-duration></row>"
+            "<row><frame-duration fmt='7.5 ms'>7500000</frame-duration></row></node></trace-query-result>"
+        )
+        ios_jsonl = "\n".join(
+            [
+                json.dumps(
+                    {
+                        "tsMs": 1733300000100,
+                        "level": "info",
+                        "tag": "SlockPerf",
+                        "message": "ds_nodes route=compose_home ds_node_updates_count=2 ds_node_creates_count=90",
+                    }
+                ),
+                json.dumps(
+                    {
+                        "tsMs": 1733300000101,
+                        "level": "info",
+                        "tag": "SlockPerf",
+                        "message": "ds_node component=raftClickable creates=60 updates=2",
+                    }
+                ),
+                json.dumps(
+                    {
+                        "tsMs": 1733300005500,
+                        "level": "info",
+                        "tag": "SlockPerf",
+                        "message": "ds_nodes route=ds_list_scroll ds_node_updates_count=2 ds_node_creates_count=1090",
+                    }
+                ),
+                json.dumps(
+                    {
+                        "tsMs": 1733300005501,
+                        "level": "info",
+                        "tag": "SlockPerf",
+                        "message": "ds_node component=raftClickable creates=660 updates=2",
+                    }
+                ),
+                json.dumps(
+                    {
+                        "tsMs": 1733300005502,
+                        "level": "info",
+                        "tag": "SlockPerf",
+                        "message": "ds_node component=raftCopyable creates=200 updates=0",
+                    }
+                ),
+                json.dumps(
+                    {
+                        "tsMs": 1733300005503,
+                        "level": "info",
+                        "tag": "SlockPerf",
+                        "message": "ds_node component=raftScrollbar creates=200 updates=0",
+                    }
+                ),
+            ]
+        )
+        ios_run, ios_diag = ios_xctrace.parse_xctrace_exports(
+            run_id="ios-ds-nodes-1",
+            commit_sha="0123456789abcdef0123456789abcdef01234567",
+            app_version="1.35.0",
+            app_build="13500004",
+            build_type="release-dsym",
+            scenario="ds_list_scroll",
+            device_id="ios-dev-1",
+            device_model="iPhone 16 Pro",
+            os_version="ios-18.3",
+            refresh_hz=120.0,
+            window_ms=4000.0,
+            hitches_xml=ios_frames_xml,
+            app_log_text=ios_jsonl,
+            taken_at="2026-12-04T08:25:00Z",
+        )
+        self.assertEqual(validate_run_row(ios_run), [])
+        self.assertEqual(validate_diagnose_row(ios_diag), [])
+        self.assertEqual(ios_run["segments"]["ds_node_updates_count"], 0)
+        self.assertEqual(ios_run["segments"]["ds_node_creates_count"], 1000)
+        self.assertEqual(ios_diag["extra"]["ds_node_counter_mode"], "delta")
+        self.assertEqual(
+            ios_diag["extra"]["ds_nodes_by_route"],
+            [{"route": "ds_list_scroll", "updates": 0, "creates": 1000}],
+        )
+        by_comp = {c["component"]: c for c in ios_diag["extra"]["ds_node_by_component"]}
+        self.assertEqual(by_comp["raftClickable"], {"component": "raftClickable", "creates": 600, "updates": 0})
+        self.assertEqual(by_comp["raftCopyable"], {"component": "raftCopyable", "creates": 200, "updates": 0})
+        self.assertEqual(by_comp["raftScrollbar"], {"component": "raftScrollbar", "creates": 200, "updates": 0})
+
 
 if __name__ == "__main__":
     unittest.main()
