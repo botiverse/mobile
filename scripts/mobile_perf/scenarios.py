@@ -725,7 +725,7 @@ SCENARIOS: dict[str, ScenarioSpec] = {
             "gfxinfo_reset": True,
             "swipe_count": 3,
             "perfetto_categories": ("gfx", "view", "binder_driver", "am", "wm"),
-            "logcat_filter": "SlockPerf|SlockRecomp|ds_recomp|ds_node_updates_count|ds_list_scroll",
+            "logcat_filter": "SlockPerf|SlockRecomp|ds_nodes|ds_node|ds_recomp|ds_node_updates_count|ds_list_scroll",
             "calibration_mode": "slow_frames",
             "calibration_metric": "slow_frame_ratio",
         },

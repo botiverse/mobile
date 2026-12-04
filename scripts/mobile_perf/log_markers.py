@@ -18,6 +18,8 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 HTTP_START_EVENT_RE = re.compile(r"(?:^|[\s:])slock_http_execute_start(?:\s|$)")
 STORE_WRITE_VIOLATION_RE = re.compile(r"(?:^|[\s:])store_write_off_dispatcher(?:\s|$)")
 STORE_BLOCKING_VIOLATION_RE = re.compile(r"(?:^|[\s:])blocking_call_on_store_dispatcher(?:\s|$)")
+DS_NODES_EVENT_RE = re.compile(r"(?:^|[\s:])ds_nodes(?:\s|$)")
+DS_NODE_COMPONENT_RE = re.compile(r"(?:^|[\s:])ds_node(?:\s|$)")
 DS_RECOMP_EVENT_RE = re.compile(r"(?:^|[\s:])ds_recomp(?:\s|$)")
 DS_RECOMP_SUMMARY_RE = re.compile(r"(?:^|[\s:])ds_recomp_summary(?:\s|$)")
 
@@ -299,13 +301,21 @@ class StoreThreadingAccumulator:
 
 
 class DsRecompAccumulator:
-    """Accumulates Design System & Compose recomposition telemetry lines.
+    """Accumulates Design System ``Modifier.Node`` and Compose recomposition telemetry lines.
 
-    Wire contract (plain logcat/NSLog or ``raft-diagnostics.jsonl`` JSON lines):
-    - Per-component sample:
+    Wire contracts (plain logcat/NSLog or ``raft-diagnostics.jsonl`` JSON lines):
+    - Cumulative ``RaftModifierCounters`` route/detach snapshots (#6432, ``SlockPerf``):
+      ``ds_nodes route=<leaving_route> ds_node_updates_count=0 ds_node_creates_count=600``
+      followed by per-modifier cumulative breakdown lines:
+      ``ds_node component=raftClickable creates=400 updates=0``
+      When 2+ ``ds_nodes`` snapshots appear in a capture, adjacent snapshots are diffed
+      (handling process-restart counter resets cleanly) to report the span delta and
+      per-route breakdown.
+    - Direct single-span ``SlockPerf`` summary line (backward compatible):
+      ``phase=ds_list_scroll ds_node_updates_count=0 ds_node_creates_count=600``
+    - Optional Compose recomposition lines:
       ``ds_recomp component=RaftButton count=12 redundant=4 maxPerItem=3``
-    - Aggregate summary (``ds_recomp_summary`` or ``SlockPerf`` line):
-      ``ds_node_updates_count=0 ds_node_creates_count=600 ds_recomp_total_count=48 ds_recomp_redundant_count=0``
+      ``ds_recomp_summary total=48 redundant=0 maxPerItem=2``
     """
 
     def __init__(self) -> None:
@@ -315,23 +325,63 @@ class DsRecompAccumulator:
         self._summary_total: int | None = None
         self._summary_redundant: int | None = None
         self._summary_max_per_item: int | None = None
-        self._node_updates: int | None = None
-        self._node_creates: int | None = None
+        self._node_snapshots: list[dict[str, Any]] = []
+        self._direct_node_updates: int | None = None
+        self._direct_node_creates: int | None = None
         self._seen_recomp: bool = False
         self._seen_node_counters: bool = False
 
     def observe_line(self, line: str, kv: dict[str, Any]) -> bool:
         matched = False
-        node_updates = _as_non_neg_int(kv.get("ds_node_updates_count"))
-        node_creates = _as_non_neg_int(kv.get("ds_node_creates_count"))
-        if node_updates is not None:
-            self._seen_node_counters = True
-            self._node_updates = max(self._node_updates or 0, node_updates)
-            matched = True
-        if node_creates is not None:
-            self._seen_node_counters = True
-            self._node_creates = max(self._node_creates or 0, node_creates)
-            matched = True
+
+        # 1. Cumulative RaftModifierCounters route/detach snapshot (#6432):
+        #    `ds_nodes route=<route> ds_node_updates_count=<int> ds_node_creates_count=<int>`
+        if DS_NODES_EVENT_RE.search(line):
+            node_updates = _as_non_neg_int(kv.get("ds_node_updates_count"))
+            node_creates = _as_non_neg_int(kv.get("ds_node_creates_count"))
+            if node_updates is not None or node_creates is not None:
+                route = str(kv.get("route") or "unknown").strip() or "unknown"
+                self._node_snapshots.append(
+                    {
+                        "route": route,
+                        "updates": node_updates,
+                        "creates": node_creates,
+                        "components": {},
+                    }
+                )
+                self._seen_node_counters = True
+                matched = True
+        # 2. Per-modifier cumulative line following `ds_nodes` (#6432):
+        #    `ds_node component=<modifier> creates=<int> updates=<int>`
+        elif DS_NODE_COMPONENT_RE.search(line):
+            component = str(kv.get("component") or kv.get("name") or "").strip()
+            creates = _as_non_neg_int(kv.get("creates"))
+            updates = _as_non_neg_int(kv.get("updates"))
+            if component and (creates is not None or updates is not None):
+                if not self._node_snapshots:
+                    self._node_snapshots.append(
+                        {
+                            "route": str(kv.get("route") or "unknown").strip() or "unknown",
+                            "updates": None,
+                            "creates": None,
+                            "components": {},
+                        }
+                    )
+                self._node_snapshots[-1]["components"][component] = (creates or 0, updates or 0)
+                self._seen_node_counters = True
+                matched = True
+        else:
+            # Direct/non-cumulative SlockPerf summary line carrying ds_node_* keys.
+            node_updates = _as_non_neg_int(kv.get("ds_node_updates_count"))
+            node_creates = _as_non_neg_int(kv.get("ds_node_creates_count"))
+            if node_updates is not None:
+                self._seen_node_counters = True
+                self._direct_node_updates = max(self._direct_node_updates or 0, node_updates)
+                matched = True
+            if node_creates is not None:
+                self._seen_node_counters = True
+                self._direct_node_creates = max(self._direct_node_creates or 0, node_creates)
+                matched = True
 
         # Also accept explicit ds_recomp_* segment keys directly on SlockPerf summary lines.
         explicit_total = _as_non_neg_int(kv.get("ds_recomp_total_count"))
@@ -400,6 +450,119 @@ class DsRecompAccumulator:
 
         return matched
 
+    def _compute_node_summary(self) -> dict[str, Any]:
+        if len(self._node_snapshots) >= 2:
+            total_updates = 0
+            total_creates = 0
+            comp_creates: Counter[str] = Counter()
+            comp_updates: Counter[str] = Counter()
+            route_deltas: list[dict[str, Any]] = []
+
+            for prev, curr in zip(self._node_snapshots, self._node_snapshots[1:]):
+                prev_u = (
+                    prev["updates"]
+                    if prev["updates"] is not None
+                    else sum(u for _, u in prev["components"].values())
+                )
+                prev_c = (
+                    prev["creates"]
+                    if prev["creates"] is not None
+                    else sum(c for c, _ in prev["components"].values())
+                )
+                curr_u = (
+                    curr["updates"]
+                    if curr["updates"] is not None
+                    else sum(u for _, u in curr["components"].values())
+                )
+                curr_c = (
+                    curr["creates"]
+                    if curr["creates"] is not None
+                    else sum(c for c, _ in curr["components"].values())
+                )
+                reset = (curr_u < prev_u) or (curr_c < prev_c)
+                if reset:
+                    du = curr_u
+                    dc = curr_c
+                    for comp, (c, u) in curr["components"].items():
+                        comp_creates[comp] += c
+                        comp_updates[comp] += u
+                else:
+                    du = curr_u - prev_u
+                    dc = curr_c - prev_c
+                    for comp, (c, u) in curr["components"].items():
+                        pc, pu = prev["components"].get(comp, (0, 0))
+                        comp_creates[comp] += max(0, c - pc)
+                        comp_updates[comp] += max(0, u - pu)
+                total_updates += du
+                total_creates += dc
+                entry: dict[str, Any] = {"route": curr["route"], "updates": du, "creates": dc}
+                if reset:
+                    entry["counter_reset"] = True
+                route_deltas.append(entry)
+
+            return {
+                "mode": "delta",
+                "updates": total_updates,
+                "creates": total_creates,
+                "comp_creates": comp_creates,
+                "comp_updates": comp_updates,
+                "routes": route_deltas,
+            }
+
+        if len(self._node_snapshots) == 1:
+            snap = self._node_snapshots[0]
+            u = (
+                snap["updates"]
+                if snap["updates"] is not None
+                else sum(val_u for _, val_u in snap["components"].values())
+            )
+            c = (
+                snap["creates"]
+                if snap["creates"] is not None
+                else sum(val_c for val_c, _ in snap["components"].values())
+            )
+            comp_creates = Counter(
+                {comp: val_c for comp, (val_c, _) in snap["components"].items() if val_c > 0}
+            )
+            comp_updates = Counter(
+                {comp: val_u for comp, (_, val_u) in snap["components"].items() if val_u > 0}
+            )
+            return {
+                "mode": "single_snapshot",
+                "updates": u,
+                "creates": c,
+                "comp_creates": comp_creates,
+                "comp_updates": comp_updates,
+                "routes": [{"route": snap["route"], "updates": u, "creates": c, "cumulative": True}],
+            }
+
+        if self._direct_node_updates is not None or self._direct_node_creates is not None:
+            return {
+                "mode": "direct",
+                "updates": self._direct_node_updates,
+                "creates": self._direct_node_creates,
+                "comp_creates": Counter(),
+                "comp_updates": Counter(),
+                "routes": [],
+            }
+
+        return {
+            "mode": None,
+            "updates": None,
+            "creates": None,
+            "comp_creates": Counter(),
+            "comp_updates": Counter(),
+            "routes": [],
+        }
+
+    @property
+    def node_counter_mode(self) -> str | None:
+        return self._compute_node_summary()["mode"]
+
+    @property
+    def node_snapshot_count(self) -> int:
+        return len(self._node_snapshots)
+
     def to_segments(self) -> dict[str, int]:
         out: dict[str, int] = {}
         if self._seen_recomp:
@@ -415,10 +578,11 @@ class DsRecompAccumulator:
             if max_candidates:
                 out["ds_recomp_max_per_item_count"] = min(max(max_candidates), total)
         if self._seen_node_counters:
-            if self._node_updates is not None:
-                out["ds_node_updates_count"] = self._node_updates
-            if self._node_creates is not None:
-                out["ds_node_creates_count"] = self._node_creates
+            summary = self._compute_node_summary()
+            if summary["updates"] is not None:
+                out["ds_node_updates_count"] = summary["updates"]
+            if summary["creates"] is not None:
+                out["ds_node_creates_count"] = summary["creates"]
         return out
 
     def to_extra(self, *, limit: int = 15) -> list[dict[str, Any]]:
@@ -437,3 +601,24 @@ class DsRecompAccumulator:
         ]
         rows.sort(key=lambda r: (-r["redundant"], -r["count"], r["component"]))
         return rows[:limit]
+
+    def to_node_components(self, *, limit: int = 15) -> list[dict[str, Any]]:
+        summary = self._compute_node_summary()
+        comp_creates: Counter[str] = summary["comp_creates"]
+        comp_updates: Counter[str] = summary["comp_updates"]
+        all_comps = set(comp_creates.keys()) | set(comp_updates.keys())
+        rows = [
+            {
+                "component": comp,
+                "creates": comp_creates.get(comp, 0),
+                "updates": comp_updates.get(comp, 0),
+            }
+            for comp in all_comps
+            if comp_creates.get(comp, 0) > 0 or comp_updates.get(comp, 0) > 0
+        ]
+        rows.sort(key=lambda r: (-r["updates"], -r["creates"], r["component"]))
+        return rows[:limit]
+
+    def to_node_routes(self, *, limit: int = 20) -> list[dict[str, Any]]:
+        summary = self._compute_node_summary()
+        return list(summary["routes"])[:limit]

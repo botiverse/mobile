@@ -299,7 +299,7 @@ def evaluate_rc_gate(
     max_http_exact_duplicates: int | None = None,
     max_ds_redundant_recomp: int = DEFAULT_DS_REDUNDANT_RECOMP_FAIL,
     max_ds_recomp_per_item: int | None = None,
-    max_ds_node_updates: int = DEFAULT_DS_NODE_UPDATES_LIMIT,
+    max_ds_node_updates: int | None = None,
     max_ds_node_creates: int | None = None,
     strict_ds_recomp: bool = False,
 ) -> dict[str, Any]:
@@ -906,6 +906,14 @@ def evaluate_rc_gate(
 
         # Hz-independent invariant: Design System / Compose recomposition & Modifier.Node budgets.
         # Defaults to WARN during initial 2-week soak (#proj-mobile:#547); pass strict_ds_recomp=True for FAIL.
+        # Note: ds_node_updates_count=0 is only enforced by default on `ds_list_scroll` (unchanged-param
+        # recomposition benchmark); interactive scenarios legitimately update DS modifier nodes when UI
+        # state changes unless a caller explicitly sets max_ds_node_updates.
+        eff_max_ds_node_updates = (
+            max_ds_node_updates
+            if max_ds_node_updates is not None
+            else (DEFAULT_DS_NODE_UPDATES_LIMIT if scenario == "ds_list_scroll" else None)
+        )
         if ds_invalid > 0:
             checks["ds_recomposition"] = "FAIL"
             group_reasons.append(
@@ -919,10 +927,14 @@ def evaluate_rc_gate(
         ):
             ds_breach_level = "FAIL" if strict_ds_recomp else "WARN"
             ds_check_status = "PASS"
-            if ds_node_updates_max is not None and ds_node_updates_max > max_ds_node_updates:
+            if (
+                ds_node_updates_max is not None
+                and eff_max_ds_node_updates is not None
+                and ds_node_updates_max > eff_max_ds_node_updates
+            ):
                 ds_check_status = _worst_status(ds_check_status, ds_breach_level)
                 group_reasons.append(
-                    f"DS Modifier.Node updates on unchanged recomposition {ds_node_updates_max} > budget {max_ds_node_updates}"
+                    f"DS Modifier.Node updates {ds_node_updates_max} > budget {eff_max_ds_node_updates}"
                 )
             if (
                 ds_node_creates_max is not None
@@ -1007,7 +1019,7 @@ def evaluate_rc_gate(
                     ),
                     "max_ds_redundant_recomp": max_ds_redundant_recomp,
                     "max_ds_recomp_per_item": max_ds_recomp_per_item,
-                    "max_ds_node_updates": max_ds_node_updates,
+                    "max_ds_node_updates": eff_max_ds_node_updates,
                     "max_ds_node_creates": max_ds_node_creates,
                     "strict_ds_recomp": strict_ds_recomp,
                 },
