@@ -2055,8 +2055,8 @@ class MobilePlacesServerPopoverUiTest {
                 "Popover top must stop below status bar, got $serverListBounds",
             )
             assertTrue(
-                serverListBounds.height in 226.dp..250.dp,
-                "Expected 8-server list viewport height ~4.5 rows (~238dp), got ${serverListBounds.height}",
+                serverListBounds.height in 226.dp..260.dp,
+                "Expected 8-server list viewport height ~4.5 rows, got ${serverListBounds.height}",
             )
             val row4Slug = onNodeWithText("/server-4", useUnmergedTree = true).getUnclippedBoundsInRoot()
             val row5Name = onNodeWithText("Server 5", useUnmergedTree = true).getUnclippedBoundsInRoot()

@@ -10,6 +10,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -17,11 +18,13 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 import build.raft.designsystem.theme.RaftTheme
 import build.raft.app.HomeServerSwitcherBadgeKind
 import build.raft.app.RaftBackHandler
@@ -377,6 +380,7 @@ internal fun RaftAppServerMenuOverlay(
                         )
                     } else {
                         val serverListScrollable = !isPhoneBottomBar || model.servers.size > RaftServerMenuMaxVisibleServers
+                        val measuredRowHeightsPx = remember { mutableStateMapOf<String, Int>() }
                         val serverListModifier =
                             if (isPhoneBottomBar) {
                                 val baseModifier =
@@ -387,16 +391,34 @@ internal fun RaftAppServerMenuOverlay(
                                     }
                                 if (serverListScrollable) {
                                     val density = LocalDensity.current
-                                    val optionHeight = RaftTheme.sizes.optionHeight
-                                    val nameStyle = RaftTheme.typography.callout
-                                    val slugStyle = RaftTheme.typography.monoMeta
-                                    val nameLineHeight = with(density) { nameStyle.lineHeight.toDp() }
-                                    val slugLineHeight = with(density) { slugStyle.lineHeight.toDp() }
-                                    val verticalInset = ((optionHeight - nameLineHeight) / 2).coerceAtLeast(0.dp)
-                                    val twoLineRowHeight = maxOf(optionHeight, verticalInset * 2 + nameLineHeight + slugLineHeight)
-                                    val serverRowHeight =
-                                        if (model.servers.any { it.slug.isNotBlank() }) twoLineRowHeight else optionHeight
-                                    baseModifier.heightIn(max = raftServerMenuScrolledListMaxHeight(serverRowHeight))
+                                    val exactMeasuredMaxHeight =
+                                        reorderState.order
+                                            .take(RaftServerMenuMaxVisibleServers)
+                                            .mapNotNull { measuredRowHeightsPx[it] }
+                                            .takeIf { it.size == RaftServerMenuMaxVisibleServers }
+                                            ?.let { firstFive ->
+                                                val fullRows = RaftServerMenuScrolledVisibleRows.toInt()
+                                                val partialFraction = RaftServerMenuScrolledVisibleRows - fullRows
+                                                val fullPx = firstFive.take(fullRows).sum()
+                                                val partialPx = (firstFive[fullRows] * partialFraction).roundToInt()
+                                                4.dp + with(density) { (fullPx + partialPx).toDp() }
+                                            }
+                                    val fallbackMaxHeight =
+                                        if (exactMeasuredMaxHeight != null) {
+                                            exactMeasuredMaxHeight
+                                        } else {
+                                            val optionHeight = RaftTheme.sizes.optionHeight
+                                            val nameStyle = RaftTheme.typography.callout
+                                            val slugStyle = RaftTheme.typography.monoMeta
+                                            val nameLineHeight = with(density) { nameStyle.lineHeight.toDp() }
+                                            val slugLineHeight = with(density) { slugStyle.lineHeight.toDp() }
+                                            val verticalInset = ((optionHeight - nameLineHeight) / 2).coerceAtLeast(0.dp)
+                                            val twoLineRowHeight = maxOf(optionHeight, verticalInset * 2 + nameLineHeight + slugLineHeight)
+                                            val serverRowHeight =
+                                                if (model.servers.any { it.slug.isNotBlank() }) twoLineRowHeight else optionHeight
+                                            raftServerMenuScrolledListMaxHeight(serverRowHeight)
+                                        }
+                                    baseModifier.heightIn(max = fallbackMaxHeight)
                                 } else {
                                     baseModifier
                                 }
@@ -417,14 +439,26 @@ internal fun RaftAppServerMenuOverlay(
                                     val current = server.id == model.currentServer.id
                                     RaftMobileNavServerPopoverRow(
                                         modifier =
-                                            Modifier.raftReorderableItem(
-                                                state = reorderState,
-                                                key = server.id,
-                                                onOrderChange = onServerOrderChange,
-                                                moveUpLabel = moveUpLabel,
-                                                moveDownLabel = moveDownLabel,
-                                                enabled = reorderable && !switchPending,
-                                            ),
+                                            Modifier
+                                                .then(
+                                                    if (isPhoneBottomBar && serverListScrollable) {
+                                                        Modifier.onSizeChanged { size ->
+                                                            if (size.height > 0 && measuredRowHeightsPx[serverId] != size.height) {
+                                                                measuredRowHeightsPx[serverId] = size.height
+                                                            }
+                                                        }
+                                                    } else {
+                                                        Modifier
+                                                    },
+                                                )
+                                                .raftReorderableItem(
+                                                    state = reorderState,
+                                                    key = server.id,
+                                                    onOrderChange = onServerOrderChange,
+                                                    moveUpLabel = moveUpLabel,
+                                                    moveDownLabel = moveDownLabel,
+                                                    enabled = reorderable && !switchPending,
+                                                ),
                                         enabled = !switchPending,
                                         label = server.name,
                                         description = server.slug.takeIf { it.isNotBlank() }?.let { "/$it" },
