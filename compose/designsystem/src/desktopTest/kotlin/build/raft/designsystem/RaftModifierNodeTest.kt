@@ -130,8 +130,10 @@ class RaftModifierNodeTest {
 
             strings = RaftStrings(copy = "Copier")
             waitForIdle()
-            assertEquals("Copier", value.fetchSemanticsNode().config[SemanticsActions.OnLongClick].label)
             assertEquals("Copier", value.fetchSemanticsNode().config[SemanticsActions.CustomActions].single().label)
+            // The long-press label follows one pass later (the static strings update no element).
+            waitForIdle()
+            assertEquals("Copier", value.fetchSemanticsNode().config[SemanticsActions.OnLongClick].label)
 
             value.performTouchInput { click() }
             waitForIdle()

@@ -15,8 +15,6 @@ import androidx.compose.ui.node.CompositionLocalConsumerModifierNode
 import androidx.compose.ui.node.DelegatableNode
 import androidx.compose.ui.node.DelegatingNode
 import androidx.compose.ui.node.ModifierNodeElement
-import androidx.compose.ui.node.ObserverModifierNode
-import androidx.compose.ui.node.observeReads
 import androidx.compose.ui.node.SemanticsModifierNode
 import androidx.compose.ui.node.currentValueOf
 import androidx.compose.ui.platform.InspectorInfo
@@ -29,6 +27,7 @@ import build.raft.designsystem.haptics.RaftHaptics
 import build.raft.designsystem.haptics.raftNodeHaptics
 import build.raft.designsystem.theme.LocalRaftStrings
 import build.raft.designsystem.theme.RaftStrings
+import kotlinx.coroutines.launch
 
 /**
  * What a long-press copy ([raftCopyable]) does with the text: put it on the clipboard and
@@ -126,11 +125,14 @@ internal class RaftCopyableNode(private var args: RaftCopyableElement) : Delegat
         return clickElement(onClick).create()
     }
 
+    /** The long-press label the click was last built with. */
+    private var clickLabel: String? = null
+
     @OptIn(ExperimentalFoundationApi::class)
     private fun clickElement(onClick: () -> Unit): ModifierNodeElement<Modifier.Node> =
         Modifier.combinedClickable(
             onClickLabel = args.onClickLabel,
-            onLongClickLabel = semantics.copyLabel(),
+            onLongClickLabel = semantics.copyLabel().also { clickLabel = it },
             // The haptic is ours (longPressCopy), so a copy buzzes once either way.
             hapticFeedbackEnabled = false,
             onLongClick = longPressCopy,
@@ -182,24 +184,10 @@ internal class RaftCopyableNode(private var args: RaftCopyableElement) : Delegat
     }
 
     /** "Copy" as a custom action (a long press isn't obvious under TalkBack), and the locals. */
-    private inner class CopySemanticsNode :
-        Modifier.Node(),
-        SemanticsModifierNode,
-        CompositionLocalConsumerModifierNode,
-        ObserverModifierNode {
+    private inner class CopySemanticsNode : Modifier.Node(), SemanticsModifierNode, CompositionLocalConsumerModifierNode {
         // Before attach (the click is built in the node's constructor) the default string; the
         // outer node's onAttach rebuilds the click with the provided one.
         fun copyLabel(): String = if (isAttached) currentValueOf(LocalRaftStrings).copy else RaftStrings().copy
-
-        override fun onAttach() = observeStrings()
-
-        // The language can change under an unchanged element: keep the long-press label current.
-        override fun onObservedReadsChanged() {
-            observeStrings()
-            refreshClickLabel()
-        }
-
-        private fun observeStrings() = observeReads { currentValueOf(LocalRaftStrings) }
 
         /** [rememberRaftCopyAction] from a node: the provided handler, else the Compose clipboard. */
         fun copy(text: String) {
@@ -214,9 +202,13 @@ internal class RaftCopyableNode(private var args: RaftCopyableElement) : Delegat
         }
 
         override fun SemanticsPropertyReceiver.applySemantics() {
+            val label = copyLabel()
+            // LocalRaftStrings is static: a new language re-runs this (the node reads locals) but
+            // updates no element, so the click's long-press label follows from here, after this pass.
+            if (args.onClick != null && label != clickLabel) coroutineScope.launch { refreshClickLabel() }
             customActions =
                 listOf(
-                    CustomAccessibilityAction(copyLabel()) {
+                    CustomAccessibilityAction(label) {
                         copy()
                         true
                     },
