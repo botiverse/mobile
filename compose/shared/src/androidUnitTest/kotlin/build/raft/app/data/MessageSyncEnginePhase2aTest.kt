@@ -189,6 +189,7 @@ class MessageSyncEnginePhase2aTest {
         seqs: List<Long>,
         canLoadMoreBefore: Boolean = true,
         canLoadMoreAfter: Boolean = false,
+        idPrefix: String = "m",
     ): ThreadSnapshot {
         val cid = ChannelId(channelId)
         return ThreadSnapshot(
@@ -204,7 +205,7 @@ class MessageSyncEnginePhase2aTest {
             messages =
                 seqs.map { seq ->
                     Message(
-                        id = MessageId("m$seq"),
+                        id = MessageId("$idPrefix$seq"),
                         threadId = ThreadId(channelId),
                         channelId = cid,
                         author =
@@ -217,7 +218,7 @@ class MessageSyncEnginePhase2aTest {
                             ),
                         seq = seq,
                         timestampLabel = "2026-12-03T10:00:00.000Z",
-                        body = "body m$seq",
+                        body = "body $idPrefix$seq",
                     )
                 },
             canLoadMoreBefore = canLoadMoreBefore,
@@ -683,22 +684,22 @@ class MessageSyncEnginePhase2aTest {
             val scopeGap = SyncScopeKey(part, "channel-gap", "channel")
             store.applyCoverage(
                 scope = scopeGap,
-                envelopes = (1L..10L).map { seq -> channelEnvelope(channelId = "channel-gap", id = "m$seq", seq = seq) },
+                envelopes = (1L..10L).map { seq -> channelEnvelope(channelId = "channel-gap", id = "g$seq", seq = seq) },
                 coverage = CanonicalMessageV2Coverage(1L, 10L, reachesOldest = true, headAtVerify = false, source = CanonicalMessageV2SegmentSource.Older),
                 revAtRequest = 0L,
                 userDriven = true,
             )
             store.applyCoverage(
                 scope = scopeGap,
-                envelopes = (50L..55L).map { seq -> channelEnvelope(channelId = "channel-gap", id = "m$seq", seq = seq) },
+                envelopes = (50L..55L).map { seq -> channelEnvelope(channelId = "channel-gap", id = "g$seq", seq = seq) },
                 coverage = CanonicalMessageV2Coverage(50L, 55L, reachesOldest = false, headAtVerify = true, source = CanonicalMessageV2SegmentSource.Latest),
                 revAtRequest = 0L,
                 userDriven = true,
             )
             val gapRepo =
                 SharedThreadStoreTestFakes.FakeConversationRepository(
-                    threadResult = DataResult.Content(channelSnapshot(channelId = "channel-gap", seqs = (50L..55L).toList(), canLoadMoreBefore = true)),
-                    olderResult = DataResult.Content(channelSnapshot(channelId = "channel-gap", seqs = (40L..49L).toList(), canLoadMoreBefore = true)),
+                    threadResult = DataResult.Content(channelSnapshot(channelId = "channel-gap", seqs = (50L..55L).toList(), canLoadMoreBefore = true, idPrefix = "g")),
+                    olderResult = DataResult.Content(channelSnapshot(channelId = "channel-gap", seqs = (40L..49L).toList(), canLoadMoreBefore = true, idPrefix = "g")),
                 )
             val job2 = SupervisorJob()
             val coro2 = CoroutineScope(Dispatchers.Default + job2)
