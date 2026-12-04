@@ -1139,6 +1139,7 @@ class SharedServerFeatureFlags(
         evaluationContext: String? = null,
         forceRefresh: Boolean = false,
     ): ServerFeatureFlagSnapshot {
+        val startClearEpoch = synchronized(stateLock) { clearEpoch }
         if (enableClientConfig && !isClientConfigUnsupported(serverId)) {
             if (!forceRefresh) {
                 val cached = snapshots[serverId.value]
@@ -1148,10 +1149,17 @@ class SharedServerFeatureFlags(
             }
             when (val outcome = fetchClientConfigShared(serverId, evaluationContext, forceRefresh)) {
                 is ClientConfigFetchOutcome.Success -> return outcome.snapshot
-                ClientConfigFetchOutcome.NotSupported -> Unit // Fall through to legacy traceSampleStore.
-                is ClientConfigFetchOutcome.Failed,
-                ClientConfigFetchOutcome.Fenced,
-                -> return traceSampleSnapshotFor(serverId)
+                ClientConfigFetchOutcome.NotSupported -> {
+                    if (synchronized(stateLock) { clearEpoch != startClearEpoch }) {
+                        if (!forceRefresh) throw CancellationException("feature_flags_cleared_before_fallback")
+                        return traceSampleSnapshotFor(serverId)
+                    }
+                }
+                is ClientConfigFetchOutcome.Failed -> return traceSampleSnapshotFor(serverId)
+                ClientConfigFetchOutcome.Fenced -> {
+                    if (!forceRefresh) throw CancellationException("feature_flags_cleared")
+                    return traceSampleSnapshotFor(serverId)
+                }
                 is ClientConfigFetchOutcome.Threw -> throw outcome.error
             }
         }
@@ -1314,6 +1322,7 @@ class SharedServerFeatureFlags(
         evaluationContext: String? = null,
         forceRefresh: Boolean = false,
     ): ServerFeatureFlagSnapshot {
+        val startClearEpoch = synchronized(stateLock) { clearEpoch }
         if (enableClientConfig && !isClientConfigUnsupported(serverId)) {
             if (!forceRefresh) {
                 val cached = snapshots[serverId.value]
@@ -1323,10 +1332,17 @@ class SharedServerFeatureFlags(
             }
             when (val outcome = fetchClientConfigShared(serverId, evaluationContext, forceRefresh)) {
                 is ClientConfigFetchOutcome.Success -> return outcome.snapshot
-                ClientConfigFetchOutcome.NotSupported -> Unit // Fall through to legacy 1-key store.
-                is ClientConfigFetchOutcome.Failed,
-                ClientConfigFetchOutcome.Fenced,
-                -> return snapshotFor(serverId)
+                ClientConfigFetchOutcome.NotSupported -> {
+                    if (synchronized(stateLock) { clearEpoch != startClearEpoch }) {
+                        if (!forceRefresh) throw CancellationException("feature_flags_cleared_before_fallback")
+                        return snapshotFor(serverId)
+                    }
+                }
+                is ClientConfigFetchOutcome.Failed -> return snapshotFor(serverId)
+                ClientConfigFetchOutcome.Fenced -> {
+                    if (!forceRefresh) throw CancellationException("feature_flags_cleared")
+                    return snapshotFor(serverId)
+                }
                 is ClientConfigFetchOutcome.Threw -> throw outcome.error
             }
         }
@@ -1533,15 +1549,24 @@ class SharedServerFeatureFlags(
         evaluationContext: String? = null,
         forceRefresh: Boolean = false,
     ): ServerFeatureFlagSnapshot {
+        val startClearEpoch = synchronized(stateLock) { clearEpoch }
         if (enableClientConfig && !isClientConfigUnsupported(serverId)) {
             when (val outcome = fetchClientConfigShared(serverId, evaluationContext, forceRefresh)) {
                 is ClientConfigFetchOutcome.Success -> return outcome.snapshot
-                ClientConfigFetchOutcome.NotSupported -> Unit // Fall through to legacy POST /evaluate.
+                ClientConfigFetchOutcome.NotSupported -> {
+                    if (synchronized(stateLock) { clearEpoch != startClearEpoch }) {
+                        if (!forceRefresh) throw CancellationException("feature_flags_cleared_before_fallback")
+                        return snapshotFor(serverId)
+                    }
+                }
                 is ClientConfigFetchOutcome.Failed -> {
                     markAttemptSettledWithoutSnapshot(serverId, outcome.clearEpoch)
                     return snapshotFor(serverId)
                 }
-                ClientConfigFetchOutcome.Fenced -> return snapshotFor(serverId)
+                ClientConfigFetchOutcome.Fenced -> {
+                    if (!forceRefresh) throw CancellationException("feature_flags_cleared")
+                    return snapshotFor(serverId)
+                }
                 is ClientConfigFetchOutcome.Threw -> {
                     markAttemptSettledWithoutSnapshot(serverId, outcome.clearEpoch)
                     throw outcome.error
@@ -1690,11 +1715,16 @@ class SharedServerFeatureFlags(
         currentCoroutineContext().ensureActive()
 
         if (response.code == 404) {
-            synchronized(stateLock) {
-                if (clearEpoch == requestClearEpoch) {
-                    clientConfigUnsupportedServers.add(serverId.value)
+            val fenced =
+                synchronized(stateLock) {
+                    if (clearEpoch == requestClearEpoch) {
+                        clientConfigUnsupportedServers.add(serverId.value)
+                        false
+                    } else {
+                        true
+                    }
                 }
-            }
+            if (fenced) return ClientConfigFetchOutcome.Fenced
             diagnosticsLogger?.invoke("feature_flags client_config_fallback_404 server=${serverId.value}")
             return ClientConfigFetchOutcome.NotSupported
         }

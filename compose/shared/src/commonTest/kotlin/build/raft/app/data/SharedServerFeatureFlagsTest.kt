@@ -1592,6 +1592,75 @@ class SharedServerFeatureFlagsTest {
     }
 
     @Test
+    fun clearAllFencesClientConfig404BeforeLegacyFallback(): Unit = runBlocking {
+        val forceStarted = CompletableDeferred<Unit>()
+        val releaseForce = CompletableDeferred<Unit>()
+        val sharedStarted = CompletableDeferred<Unit>()
+        val releaseShared = CompletableDeferred<Unit>()
+        var evaluateCalls = 0
+        var phase = 0
+        val api =
+            object : RaftFeatureFlagsApi {
+                override suspend fun fetchClientConfig(
+                    serverId: ServerId,
+                    ifNoneMatch: String?,
+                ): HomeNetworkResponse {
+                    when (phase) {
+                        0 -> {
+                            forceStarted.complete(Unit)
+                            releaseForce.await()
+                            return HomeNetworkResponse(code = 404, bodyText = null)
+                        }
+                        1 -> {
+                            sharedStarted.complete(Unit)
+                            releaseShared.await()
+                            return HomeNetworkResponse(code = 404, bodyText = null)
+                        }
+                        else ->
+                            return HomeNetworkResponse(
+                                code = 200,
+                                bodyText = """{"schemaVersion":1,"serverId":"${serverId.value}","flags":{"$WORKER_V1_FEATURE_FLAG_KEY":true},"variants":{},"traceSample":{}}""",
+                            )
+                    }
+                }
+
+                override suspend fun evaluate(serverId: ServerId, keys: List<String>): HomeNetworkResponse {
+                    evaluateCalls += 1
+                    return ok("""{"evaluations":[{"key":"$WORKER_V1_FEATURE_FLAG_KEY","enabled":false}]}""")
+                }
+            }
+        val flags = SharedServerFeatureFlags(api)
+
+        // 1. forceRefresh hitting 404 after clearAll() must be fenced without calling legacy /evaluate or marking server unsupported.
+        val inFlightForce = async { flags.prefetch(server, forceRefresh = true) }
+        forceStarted.await()
+        flags.clearAll()
+        releaseForce.complete(Unit)
+        assertFalse(inFlightForce.await().resolved)
+        assertEquals(0, evaluateCalls, "fenced 404 forceRefresh must not fall through to legacy evaluate")
+
+        // 2. Shared prefetch hitting 404 across clearAll() must cancel cleanly without calling legacy /evaluate.
+        phase = 1
+        val inFlightShared = async { runCatching { flags.prefetch(server) } }
+        sharedStarted.await()
+        flags.clearAll()
+        releaseShared.complete(Unit)
+        val sharedOutcome = withTimeout(5_000L) { inFlightShared.await() }
+        assertTrue(
+            sharedOutcome.isFailure && sharedOutcome.exceptionOrNull() is CancellationException,
+            "shared prefetch across clearAll must fail with CancellationException",
+        )
+        assertEquals(0, evaluateCalls, "fenced 404 shared prefetch must not fall through to legacy evaluate")
+
+        // 3. Post-clear epoch still uses /api/client-config (server was not poisoned as unsupported by pre-clear 404).
+        phase = 2
+        val fresh = flags.prefetch(server)
+        assertTrue(fresh.resolved)
+        assertTrue(fresh.isEnabled(WORKER_V1_FEATURE_FLAG_KEY))
+        assertEquals(0, evaluateCalls)
+    }
+
+    @Test
     fun createServerFeatureFlagDiagnosticOverrideAppliesForceOffForceOnAndRecordsEvidenceOnlyForCentralKeys() = runTest {
         var now = 1_000L
         val registry =
