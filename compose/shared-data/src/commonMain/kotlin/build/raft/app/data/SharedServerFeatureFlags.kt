@@ -862,6 +862,7 @@ class SharedServerFeatureFlags(
             )
         }
     private val stateLock = SynchronizedObject()
+    private var clearEpoch: Long = 0L
     private val nextRequestGenerationByServer = mutableMapOf<String, Long>()
     private val acceptedGenerationByServer = mutableMapOf<String, Long>()
     /**
@@ -929,10 +930,56 @@ class SharedServerFeatureFlags(
         if (lastKnown != null) snapshotRevisionState.value = featureFlagSnapshotRevision.incrementAndGet()
     }
 
-    private fun markAttemptSettledWithoutSnapshot(serverId: ServerId) {
+    /**
+     * Drops all in-memory per-server flag snapshots, settled-without-snapshot markers, and
+     * in-flight evaluations (and cascades to [traceSampleStore] and [dictationCoreLegacyStore]).
+     *
+     * Call on sign-out (`AuthSessionEvent.Cleared`) and account/environment binding retirement so
+     * a subsequent account signing in within the same process never briefly observes the previous
+     * account's user-scoped feature flags before its first [prefetch] resolves. Any pre-clear
+     * in-flight [prefetch] or `forceRefresh` response is fenced by [clearEpoch] and discarded on
+     * arrival; any unstarted or active shared [prefetch] waiters are cancelled immediately.
+     */
+    fun clearAll() {
+        traceSampleStore?.clearAll()
+        dictationCoreLegacyStore?.clearAll()
+        val cancelledFlights: List<Pair<InFlightFeatureFlagRequest, Job?>> =
+            synchronized(stateLock) {
+                clearEpoch += 1L
+                snapshots = emptyMap()
+                settledWithoutSnapshot.clear()
+                loggedLastKnownUses.clear()
+                nextRequestGenerationByServer.clear()
+                acceptedGenerationByServer.clear()
+                val flights = inFlightByServer.values.toList()
+                inFlightByServer.clear()
+                flights.map { flight ->
+                    val job = flight.ownerJob
+                    if (job == null) {
+                        flight.cancelWhenStarted = true
+                    }
+                    flight to job
+                }
+            }
+        if (cancelledFlights.isNotEmpty()) {
+            val cause = CancellationException("feature_flags_cleared")
+            for ((flight, jobToCancel) in cancelledFlights) {
+                jobToCancel?.cancel(cause)
+                // Always cancel flight.result directly: if ownerJob was still LAZY/unstarted or
+                // had not yet entered its try/catch on Dispatchers.Default, cancelling ownerJob
+                // alone would never run the catch block and awaiters would hang forever.
+                flight.result.cancel(cause)
+            }
+        }
+        snapshotRevisionState.value = featureFlagSnapshotRevision.incrementAndGet()
+    }
+
+    private fun markAttemptSettledWithoutSnapshot(serverId: ServerId, expectedClearEpoch: Long) {
         val changed =
             synchronized(stateLock) {
-                snapshots[serverId.value] == null && settledWithoutSnapshot.add(serverId.value)
+                clearEpoch == expectedClearEpoch &&
+                    snapshots[serverId.value] == null &&
+                    settledWithoutSnapshot.add(serverId.value)
             }
         if (changed) snapshotRevisionState.value = featureFlagSnapshotRevision.incrementAndGet()
     }
@@ -1192,13 +1239,20 @@ class SharedServerFeatureFlags(
         preferredServerId: ServerId? = null,
     ): Boolean {
         val currentSnapshots = snapshots
-        val preferredResolved =
-            preferredServerId
-                ?.value
-                ?.trim()
-                ?.takeIf { it.isNotEmpty() }
-                ?.let { currentSnapshots[it] }
-                ?.takeIf { it.resolved }
+        val preferredKey = preferredServerId?.value?.trim()?.takeIf { it.isNotEmpty() }
+        val preferredResolved = preferredKey?.let { currentSnapshots[it] }?.takeIf { it.resolved }
+        val fallbackResolvedServerId =
+            if (preferredKey == null) {
+                (currentSnapshots.values.firstOrNull { snap ->
+                    snap.resolved && snap.isEnabled(MOBILE_UNIFIED_MESSAGE_STORE_V0_FEATURE_FLAG_KEY)
+                } ?: currentSnapshots.values.firstOrNull { snap -> snap.resolved })?.serverId
+            } else {
+                null
+            }
+        val effectiveServerId =
+            preferredResolved?.serverId
+                ?: preferredKey?.let(::ServerId)
+                ?: fallbackResolvedServerId
         val serverDefault =
             when {
                 preferredResolved != null ->
@@ -1209,7 +1263,7 @@ class SharedServerFeatureFlags(
                     }
             }
         return applyDiagnosticOverride(
-            preferredServerId,
+            effectiveServerId,
             MOBILE_UNIFIED_MESSAGE_STORE_V0_FEATURE_FLAG_KEY,
             serverDefault,
         )
@@ -1352,13 +1406,27 @@ class SharedServerFeatureFlags(
                         }
                     }
                 }
-            synchronized(stateLock) {
-                flight.ownerJob = ownerJob
-                if (flight.cancelWhenStarted) {
-                    ownerJob.cancel()
-                } else {
-                    ownerJob.start()
+            ownerJob.invokeOnCompletion { cause ->
+                if (!flight.result.isCompleted) {
+                    flight.result.cancel(
+                        cause as? CancellationException ?: CancellationException("feature_flags_owner_completed"),
+                    )
                 }
+            }
+            val cancelImmediately =
+                synchronized(stateLock) {
+                    flight.ownerJob = ownerJob
+                    if (flight.cancelWhenStarted) {
+                        true
+                    } else {
+                        ownerJob.start()
+                        false
+                    }
+                }
+            if (cancelImmediately) {
+                val cause = CancellationException("feature_flags_cancelled_before_start")
+                ownerJob.cancel(cause)
+                flight.result.cancel(cause)
             }
         } else {
             diagnosticsLogger?.invoke("feature_flags evaluate_join server=${serverId.value}")
@@ -1390,10 +1458,12 @@ class SharedServerFeatureFlags(
         val globalRequestGeneration = featureFlagRequestGeneration.incrementAndGet()
         // Captured before the request: the result is stored as last-known only for the binding that asked.
         val lastKnownScope = lastKnown?.scopeFor(serverId)
-        val requestGeneration = synchronized(stateLock) {
-            (nextRequestGenerationByServer[serverId.value] ?: 0L).plus(1L).also { generation ->
-                nextRequestGenerationByServer[serverId.value] = generation
-            }
+        val (requestGeneration, requestClearEpoch) = synchronized(stateLock) {
+            val generation =
+                (nextRequestGenerationByServer[serverId.value] ?: 0L).plus(1L).also { next ->
+                    nextRequestGenerationByServer[serverId.value] = next
+                }
+            generation to clearEpoch
         }
         val response =
             try {
@@ -1401,21 +1471,21 @@ class SharedServerFeatureFlags(
             } catch (cancellation: CancellationException) {
                 throw cancellation
             } catch (error: Throwable) {
-                markAttemptSettledWithoutSnapshot(serverId)
+                markAttemptSettledWithoutSnapshot(serverId, requestClearEpoch)
                 throw error
             }
         currentCoroutineContext().ensureActive()
         val body = response.bodyText
         if (!response.isSuccessful || body == null) {
             diagnosticsLogger?.invoke("feature_flags evaluate failed server=${serverId.value} code=${response.code}")
-            markAttemptSettledWithoutSnapshot(serverId)
+            markAttemptSettledWithoutSnapshot(serverId, requestClearEpoch)
             return snapshotFor(serverId)
         }
         val decoded = try {
             featureFlagsJson.decodeFromString<FeatureFlagEvaluateResponseBody>(body)
         } catch (_: SerializationException) {
             diagnosticsLogger?.invoke("feature_flags evaluate malformed body server=${serverId.value}")
-            markAttemptSettledWithoutSnapshot(serverId)
+            markAttemptSettledWithoutSnapshot(serverId, requestClearEpoch)
             return snapshotFor(serverId)
         }
         val values = keys.associateWith { it in clientDefaultOnKeys }.toMutableMap()
@@ -1447,7 +1517,7 @@ class SharedServerFeatureFlags(
                 reasons = reasons.toMap(),
             )
         val accepted = synchronized(stateLock) {
-            if (!shouldPublish()) return@synchronized null
+            if (clearEpoch != requestClearEpoch || !shouldPublish()) return@synchronized null
             val latestAcceptedGeneration = acceptedGenerationByServer[serverId.value] ?: 0L
             if (requestGeneration < latestAcceptedGeneration) {
                 false
@@ -1462,6 +1532,7 @@ class SharedServerFeatureFlags(
         // global fact (Android's environment-wide transport kill), so it receives every decoded success
         // with the global request generation and performs its own ordering/active-selection checks.
         if (accepted == null) return snapshotFor(serverId)
+        if (synchronized(stateLock) { clearEpoch != requestClearEpoch }) return snapshotFor(serverId)
         if (accepted && lastKnown != null) {
             val stored =
                 lastKnownScope?.let { scope ->
@@ -1475,6 +1546,7 @@ class SharedServerFeatureFlags(
                 )
             }
         }
+        if (synchronized(stateLock) { clearEpoch != requestClearEpoch }) return snapshotFor(serverId)
         for (evaluation in observedEvaluations.values) {
             runCatching {
                 onEvaluation?.invoke(

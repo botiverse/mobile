@@ -110,6 +110,9 @@ import build.raft.app.network.sync.SqlDelightCanonicalMessageV2Store
 import build.raft.app.network.sync.ThreadDurableLastKnownReader
 import build.raft.app.network.sync.ReadStateV1ProductionCanary
 import build.raft.app.network.sync.ReadStateV1DestinationPublication
+import build.raft.app.network.sync.DiagnosticFeatureFlagOverrideMode
+import build.raft.app.network.sync.DiagnosticFeatureFlagOverrideRegistry
+import build.raft.app.network.sync.DiagnosticFeatureFlagScope
 import build.raft.app.network.sync.ProcessReadStateV1DiagnosticOverride
 import build.raft.app.network.sync.ProcessDiagnosticFeatureFlagOverrides
 import build.raft.app.network.sync.SqlDelightReadStateV1Store
@@ -494,6 +497,60 @@ internal fun CoroutineScope.observeProcessReadReceiptAuthLifecycle(
         }
     }
 }
+
+/**
+ * Keys whose diagnostic override is resolved centrally inside [SharedServerFeatureFlags] rather
+ * than by a dedicated consumer wrapper.
+ *
+ * The other keys in [DiagnosticFeatureFlagOverrideRegistry.supportedKeys]
+ * (`sync_core_read_state_v1`, `mobile_activity_stable_order_v1`,
+ * `thread_markdown_single_paragraph_light_v0`, `mobile_screenshot_feedback_v0`,
+ * `mobile_web_container_v1`, `mobile_realtime_pull_refresh_off_v0`) read raw server state via
+ * [SharedServerFeatureFlags.isEnabled] and invoke [DiagnosticFeatureFlagOverrideRegistry.decide]
+ * at their own consumer sites (including channel-exact `sync_core_read_state_v1`). Applying the
+ * override centrally for them would double-apply decisions and overwrite recorded `serverEffective`
+ * evidence with the overridden boolean.
+ */
+internal val SERVER_FEATURE_FLAG_CENTRAL_DIAGNOSTIC_OVERRIDE_KEYS: Set<String> =
+    setOf(MOBILE_UNIFIED_MESSAGE_STORE_V0_FEATURE_FLAG_KEY)
+
+internal fun createServerFeatureFlagDiagnosticOverride(
+    registry: DiagnosticFeatureFlagOverrideRegistry,
+    currentEnvironmentId: () -> String,
+    currentAccountId: () -> String?,
+    centralKeys: Set<String> = SERVER_FEATURE_FLAG_CENTRAL_DIAGNOSTIC_OVERRIDE_KEYS,
+): ServerFeatureFlagDiagnosticOverride =
+    ServerFeatureFlagDiagnosticOverride { serverId, key, serverEffective ->
+        if (key !in centralKeys || key !in registry.supportedKeys) {
+            return@ServerFeatureFlagDiagnosticOverride serverEffective
+        }
+        val normalizedEnv = currentEnvironmentId().trim().trimEnd('/')
+        val normalizedAccount = currentAccountId()?.trim().orEmpty()
+        val normalizedServer = serverId?.value?.trim().orEmpty()
+        if (normalizedEnv.isNotEmpty() && normalizedAccount.isNotEmpty() && normalizedServer.isNotEmpty()) {
+            registry.decide(
+                key = key,
+                serverEffective = serverEffective,
+                scope =
+                    DiagnosticFeatureFlagScope(
+                        environmentId = normalizedEnv,
+                        accountId = normalizedAccount,
+                        serverId = normalizedServer,
+                    ),
+            ).finalEffective
+        } else {
+            val snapshot = registry.snapshot(key)
+            if (!snapshot.entitled) {
+                serverEffective
+            } else {
+                when (snapshot.mode) {
+                    DiagnosticFeatureFlagOverrideMode.Server -> serverEffective
+                    DiagnosticFeatureFlagOverrideMode.ForceOff -> false
+                    DiagnosticFeatureFlagOverrideMode.ForceOn -> true
+                }
+            }
+        }
+    }
 
 internal class RaftSharedStoreProvider private constructor(
     private val host: HostCapabilities,
@@ -5489,6 +5546,31 @@ internal class RaftSharedStoreProvider private constructor(
                     store = sharedPreferenceStore,
                     currentBinding = { presenceAuthContext.value?.toServerFeatureFlagLastKnownBinding() },
                 )
+            val serverFeatureFlags =
+                SharedServerFeatureFlags(
+                    api = RaftFeatureFlagsNetworkApi(networkClient),
+                    diagnosticsLogger = sharedInfoLogger("SlockFeatureFlags", "feature_flags"),
+                    diagnosticOverride =
+                        createServerFeatureFlagDiagnosticOverride(
+                            registry = ProcessDiagnosticFeatureFlagOverrides.registry,
+                            currentEnvironmentId = {
+                                presenceAuthContext.value?.environmentId?.takeIf { it.isNotBlank() }
+                                    ?: apiEnvironmentStore.current().apiBaseUrl
+                            },
+                            currentAccountId = { presenceAuthContext.value?.accountId },
+                        ),
+                    lastKnown = serverFeatureFlagLastKnown,
+                    // The Navigation 3 stack and iOS native navigation switches are read once at app
+                    // launch: keep their last values.
+                    onEvaluation = { serverId, key, enabled, _, variant, _, _ ->
+                        // Minimum supported build: the gate follows every evaluation of its flag.
+                        RaftMinBuildGate.recordServerEvaluation(serverId, key, enabled, variant)
+                        build.raft.app.nav.RaftNav3StackFlag.recordServerEvaluation(sharedPreferenceStore, key, enabled)
+                        build.raft.app.nav.RaftIosNativeNavFlag.recordServerEvaluation(sharedPreferenceStore, key, enabled)
+                        if (key == MOBILE_IOS_NATIVE_NAV_FEATURE_FLAG_KEY) RaftAppSettingsSnapshotReport.onIosNativeNavFlagRead()
+                        if (key == MOBILE_FCM_PROBE_FEATURE_FLAG_KEY) RaftFcmProbeHost.onFeatureFlagChanged()
+                    },
+                )
             CoroutineScope(SupervisorJob()).launch {
                 authStore.authSessionEvents.collect { event ->
                     when (event) {
@@ -5504,6 +5586,7 @@ internal class RaftSharedStoreProvider private constructor(
                             {
                                 RaftShareSuggestionsHostProvider.clear("auth_session_cleared")
                                 RaftProductEvents.setSignedOut()
+                                serverFeatureFlags.clearAll()
                                 serverFeatureFlagLastKnown.clearAll()
                                 RaftMinBuildGate.onSignedOut()
                                 RaftEarlyAccessPolicyHost.onSignedOut()
@@ -5522,22 +5605,6 @@ internal class RaftSharedStoreProvider private constructor(
             }
             // Learned dictation terms stay with the signed-in account even before the dictionary store exists.
             CoroutineScope(SupervisorJob()).purgeVoiceDictationCandidatesOnAuth(sharedPreferenceStore, authStore.authSessionEvents) { authStore.readSession()?.user?.id }
-            val serverFeatureFlags =
-                SharedServerFeatureFlags(
-                    api = RaftFeatureFlagsNetworkApi(networkClient),
-                    diagnosticsLogger = sharedInfoLogger("SlockFeatureFlags", "feature_flags"),
-                    lastKnown = serverFeatureFlagLastKnown,
-                    // The Navigation 3 stack and iOS native navigation switches are read once at app
-                    // launch: keep their last values.
-                    onEvaluation = { serverId, key, enabled, _, variant, _, _ ->
-                        // Minimum supported build: the gate follows every evaluation of its flag.
-                        RaftMinBuildGate.recordServerEvaluation(serverId, key, enabled, variant)
-                        build.raft.app.nav.RaftNav3StackFlag.recordServerEvaluation(sharedPreferenceStore, key, enabled)
-                        build.raft.app.nav.RaftIosNativeNavFlag.recordServerEvaluation(sharedPreferenceStore, key, enabled)
-                        if (key == MOBILE_IOS_NATIVE_NAV_FEATURE_FLAG_KEY) RaftAppSettingsSnapshotReport.onIosNativeNavFlagRead()
-                        if (key == MOBILE_FCM_PROBE_FEATURE_FLAG_KEY) RaftFcmProbeHost.onFeatureFlagChanged()
-                    },
-                )
             suspend fun syncEarlyAccessPolicy() {
                 val session = runCatching { authStore.readSession() }.getOrNull() ?: return
                 val serverIds =
@@ -5687,6 +5754,7 @@ internal class RaftSharedStoreProvider private constructor(
                             diagnosticsLogger = realtimeAuthorityDiagnosticsLogger,
                             onPreservedOutboxDetected = preservedOutboxReLoginCoordinator::onPreservedEntriesDetected,
                             onBindingRetiredExtra = { retired ->
+                                serverFeatureFlags.clearAll()
                                 lastRetiredAuthBindingRef.value = retired
                                 val wasClearedOnSignOut =
                                     synchronized(signOutClearedLocalDataBindingsLock) {

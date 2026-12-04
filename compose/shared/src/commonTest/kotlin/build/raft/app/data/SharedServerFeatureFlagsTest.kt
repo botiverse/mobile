@@ -1,8 +1,15 @@
+@file:OptIn(build.raft.app.RaftCoreInternalApi::class)
+
 package build.raft.app.data
 
 import build.raft.app.model.ServerId
 import build.raft.app.network.RaftAppIdentity
 import build.raft.app.network.RaftAppIdentityRegistry
+import build.raft.app.network.sync.DiagnosticFeatureFlagOverrideMode
+import build.raft.app.network.sync.DiagnosticFeatureFlagOverrideMutationResult
+import build.raft.app.network.sync.DiagnosticFeatureFlagOverrideRegistry
+import build.raft.app.network.sync.DiagnosticFeatureFlagScope
+import build.raft.app.network.sync.ReadStateV1DiagnosticOverrideController
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlinx.serialization.json.Json
@@ -19,9 +26,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class SharedServerFeatureFlagsTest {
@@ -1422,5 +1433,282 @@ class SharedServerFeatureFlagsTest {
         val onAfter = onFlags.snapshotRevision.value
         assertTrue(onAfter > onBefore)
         assertTrue(onAfter != offAfter, "separate SharedServerFeatureFlags instances must not emit colliding revisions")
+    }
+
+    @Test
+    fun clearAllClearsSnapshotsChildStoresAndFencesInFlightEvaluations(): Unit = runBlocking {
+        val serverB = ServerId("s2")
+        val releaseForceRefresh = CompletableDeferred<Unit>()
+        val forceRefreshStarted = CompletableDeferred<Unit>()
+        val releaseSharedPrefetch = CompletableDeferred<Unit>()
+        val sharedPrefetchStarted = CompletableDeferred<Unit>()
+        var callPhase = 0
+        val observedEvalKeys = mutableListOf<String>()
+
+        val api =
+            object : RaftFeatureFlagsApi {
+                override suspend fun evaluate(serverId: ServerId, keys: List<String>): HomeNetworkResponse {
+                    if (serverId == serverB) {
+                        return HomeNetworkResponse(code = 500, bodyText = null)
+                    }
+                    if (keys == REGISTERED_TRACE_SAMPLE_FEATURE_FLAG_KEYS) {
+                        return ok("""{"evaluations":[{"key":"trace_sample.mobile.thread_open","enabled":true,"reason":"rule","variant":"0.5"}]}""")
+                    }
+                    if (keys == listOf(MOBILE_DICTATION_CORE_LEGACY_FEATURE_FLAG_KEY)) {
+                        return ok("""{"evaluations":[{"key":"$MOBILE_DICTATION_CORE_LEGACY_FEATURE_FLAG_KEY","enabled":true,"reason":"rule"}]}""")
+                    }
+                    return when (callPhase) {
+                        0 -> ok(
+                            """{"evaluations":[
+                                {"key":"$MOBILE_UNIFIED_MESSAGE_STORE_V0_FEATURE_FLAG_KEY","enabled":true,"reason":"user_rule"},
+                                {"key":"$WORKER_V1_FEATURE_FLAG_KEY","enabled":true,"reason":"server_rule"}
+                            ]}""",
+                        )
+                        1 -> {
+                            forceRefreshStarted.complete(Unit)
+                            releaseForceRefresh.await()
+                            ok("""{"evaluations":[{"key":"$MOBILE_UNIFIED_MESSAGE_STORE_V0_FEATURE_FLAG_KEY","enabled":true,"reason":"stale_account_a"}]}""")
+                        }
+                        2 -> {
+                            sharedPrefetchStarted.complete(Unit)
+                            releaseSharedPrefetch.await()
+                            ok("""{"evaluations":[{"key":"$MOBILE_UNIFIED_MESSAGE_STORE_V0_FEATURE_FLAG_KEY","enabled":true,"reason":"stale_shared_a"}]}""")
+                        }
+                        else -> ok(
+                            """{"evaluations":[{"key":"$MOBILE_UNIFIED_MESSAGE_STORE_V0_FEATURE_FLAG_KEY","enabled":false,"reason":"account_b_rule"}]}""",
+                        )
+                    }
+                }
+            }
+
+        val flags =
+            SharedServerFeatureFlags(
+                api = api,
+                onEvaluation = { _, key, _, _, _, _, _ -> observedEvalKeys += key },
+            )
+
+        // Account A resolves product, trace-sampling, and legacy dictation flags; serverB settles failed.
+        assertTrue(flags.prefetch(server).resolved)
+        assertTrue(flags.prefetchTraceSampling(server).resolved)
+        assertTrue(flags.prefetchVoiceDictationCoreLegacy(server).resolved)
+        assertFalse(flags.prefetch(serverB).resolved)
+        assertTrue(flags.isUnifiedMessageStoreEnabled(server))
+        assertTrue(flags.isUnifiedMessageStoreEnabledForAccount())
+        assertTrue(flags.isWorkerV1Enabled(server))
+        assertTrue(flags.traceSampleSnapshotFor(server).resolved)
+        assertTrue(flags.isVoiceDictationCoreLegacyEnabled(server))
+        assertTrue(flags.isDecisionUndetermined(serverB, WORKER_V1_FEATURE_FLAG_KEY))
+
+        // Start an in-flight forceRefresh for Account A that will finish AFTER clearAll().
+        callPhase = 1
+        val staleForceRefresh = async { flags.prefetch(server, forceRefresh = true) }
+        forceRefreshStarted.await()
+
+        val revisionBeforeClear = flags.snapshotRevision.value
+        observedEvalKeys.clear()
+        flags.clearAll()
+
+        assertTrue(flags.snapshotRevision.value > revisionBeforeClear, "clearAll must bump snapshotRevision")
+        assertFalse(flags.snapshotFor(server).resolved, "product snapshot must be cleared")
+        assertFalse(flags.isUnifiedMessageStoreEnabled(server), "cleared unified store flag defaults OFF")
+        assertFalse(flags.isUnifiedMessageStoreEnabledForAccount(), "account-level read must not see previous user")
+        assertFalse(flags.isWorkerV1Enabled(server))
+        assertFalse(flags.traceSampleSnapshotFor(server).resolved, "trace-sample child store must be cleared")
+        assertFalse(flags.isVoiceDictationCoreLegacyEnabled(server), "dictation legacy child store must be cleared")
+        assertFalse(flags.isDecisionUndetermined(serverB, WORKER_V1_FEATURE_FLAG_KEY))
+        assertTrue(flags.isDecisionPending(serverB, WORKER_V1_FEATURE_FLAG_KEY))
+
+        // Release Account A's stale forceRefresh response: clearEpoch fence must discard it.
+        releaseForceRefresh.complete(Unit)
+        val staleResult = staleForceRefresh.await()
+        assertFalse(staleResult.resolved, "pre-clear in-flight forceRefresh must not publish after clearAll")
+        assertFalse(flags.isUnifiedMessageStoreEnabled(server))
+        assertTrue(observedEvalKeys.isEmpty(), "fenced pre-clear response must not invoke onEvaluation")
+
+        // Also verify clearAll cancels an in-flight shared prefetch.
+        callPhase = 2
+        val staleSharedPrefetch = async { runCatching { flags.prefetch(server) } }
+        sharedPrefetchStarted.await()
+        flags.clearAll()
+        releaseSharedPrefetch.complete(Unit)
+        val sharedOutcome = staleSharedPrefetch.await()
+        assertTrue(sharedOutcome.isFailure && sharedOutcome.exceptionOrNull() is CancellationException)
+        assertFalse(flags.snapshotFor(server).resolved)
+
+        // Account B prefetches cleanly and observes its own OFF flag.
+        callPhase = 3
+        assertTrue(flags.prefetch(server).resolved)
+        assertFalse(flags.isUnifiedMessageStoreEnabled(server))
+        assertFalse(flags.isUnifiedMessageStoreEnabledForAccount())
+    }
+
+    @Test
+    fun clearAllFencesPreClearFailedForceRefreshAndCancelsUnstartedSharedPrefetchWithoutHanging(): Unit = runBlocking {
+        val failingStarted = CompletableDeferred<Unit>()
+        val releaseFailing = CompletableDeferred<Unit>()
+        val unstartedBlock = CompletableDeferred<Unit>()
+        val api =
+            object : RaftFeatureFlagsApi {
+                override suspend fun evaluate(serverId: ServerId, keys: List<String>): HomeNetworkResponse {
+                    if (serverId == ServerId("s-fail")) {
+                        failingStarted.complete(Unit)
+                        releaseFailing.await()
+                        return HomeNetworkResponse(code = 500, bodyText = null)
+                    }
+                    unstartedBlock.await()
+                    return ok("""{"evaluations":[{"key":"$MOBILE_UNIFIED_MESSAGE_STORE_V0_FEATURE_FLAG_KEY","enabled":true}]}""")
+                }
+            }
+        val flags = SharedServerFeatureFlags(api)
+
+        // 1. Pre-clear failing forceRefresh arriving AFTER clearAll() must not mark post-clear server undetermined.
+        val failServer = ServerId("s-fail")
+        val inFlightFail = async { flags.prefetch(failServer, forceRefresh = true) }
+        failingStarted.await()
+        flags.clearAll()
+        releaseFailing.complete(Unit)
+        assertFalse(inFlightFail.await().resolved)
+        assertFalse(flags.isDecisionUndetermined(failServer, WORKER_V1_FEATURE_FLAG_KEY))
+        assertTrue(flags.isDecisionPending(failServer, WORKER_V1_FEATURE_FLAG_KEY))
+
+        // 2. Cancelling shared prefetch immediately via clearAll() (even before ownerJob enters evaluate)
+        // must cancel flight.result cleanly and never deadlock awaiters.
+        repeat(16) { index ->
+            val target = ServerId("s-race-$index")
+            val waiter = async(start = CoroutineStart.UNDISPATCHED) { runCatching { flags.prefetch(target) } }
+            flags.clearAll()
+            val outcome = withTimeout(5_000L) { waiter.await() }
+            assertTrue(
+                outcome.isFailure && outcome.exceptionOrNull() is CancellationException,
+                "shared prefetch cancelled by clearAll must fail with CancellationException rather than hang",
+            )
+            assertFalse(flags.snapshotFor(target).resolved)
+        }
+        unstartedBlock.complete(Unit)
+        Unit
+    }
+
+    @Test
+    fun createServerFeatureFlagDiagnosticOverrideAppliesForceOffForceOnAndRecordsEvidenceOnlyForCentralKeys() = runTest {
+        var now = 1_000L
+        val registry =
+            DiagnosticFeatureFlagOverrideRegistry(
+                nowMillis = { now },
+                readStateController = ReadStateV1DiagnosticOverrideController { now },
+            )
+        var currentAccount: String? = "acct-qa1"
+        var serverUnifiedEnabled = true
+        val api =
+            object : RaftFeatureFlagsApi {
+                override suspend fun evaluate(serverId: ServerId, keys: List<String>): HomeNetworkResponse =
+                    ok(
+                        """{"evaluations":[
+                            {"key":"$MOBILE_UNIFIED_MESSAGE_STORE_V0_FEATURE_FLAG_KEY","enabled":$serverUnifiedEnabled,"reason":"user_rule"},
+                            {"key":"$MOBILE_WEB_CONTAINER_V1_FEATURE_FLAG_KEY","enabled":true,"reason":"server_rule"},
+                            {"key":"$SYNC_CORE_READ_STATE_V1_FEATURE_FLAG_KEY","enabled":true,"reason":"server_rule"}
+                        ]}""",
+                    )
+            }
+        val flags =
+            SharedServerFeatureFlags(
+                api = api,
+                diagnosticOverride =
+                    createServerFeatureFlagDiagnosticOverride(
+                        registry = registry,
+                        currentEnvironmentId = { "https://api-aws-staging.botiverse.dev/api/" },
+                        currentAccountId = { currentAccount },
+                    ),
+            )
+
+        // Unresolved (zero snapshots, preferredServerId = null) + entitled ForceOn/ForceOff fallback.
+        registry.configureEntitlement(true)
+        assertIs<DiagnosticFeatureFlagOverrideMutationResult.Applied>(
+            registry.setMode(MOBILE_UNIFIED_MESSAGE_STORE_V0_FEATURE_FLAG_KEY, DiagnosticFeatureFlagOverrideMode.ForceOn),
+        )
+        assertTrue(flags.isUnifiedMessageStoreEnabledForAccount(preferredServerId = null))
+        assertIs<DiagnosticFeatureFlagOverrideMutationResult.Applied>(
+            registry.setMode(MOBILE_UNIFIED_MESSAGE_STORE_V0_FEATURE_FLAG_KEY, DiagnosticFeatureFlagOverrideMode.ForceOff),
+        )
+        assertFalse(flags.isUnifiedMessageStoreEnabledForAccount(preferredServerId = null))
+        assertIs<DiagnosticFeatureFlagOverrideMutationResult.Applied>(
+            registry.setMode(MOBILE_UNIFIED_MESSAGE_STORE_V0_FEATURE_FLAG_KEY, DiagnosticFeatureFlagOverrideMode.Server),
+        )
+
+        // When not entitled: valid scope still records observedScope/serverEffective and returns server value;
+        // blank scope returns server value without overriding.
+        registry.configureEntitlement(false)
+        flags.prefetch(server)
+        assertTrue(flags.isUnifiedMessageStoreEnabled(server))
+        val unentitledObserved = registry.snapshot(MOBILE_UNIFIED_MESSAGE_STORE_V0_FEATURE_FLAG_KEY)
+        assertEquals(
+            DiagnosticFeatureFlagScope("https://api-aws-staging.botiverse.dev/api", "acct-qa1", "s1"),
+            unentitledObserved.observedScope,
+        )
+        assertTrue(unentitledObserved.lastDecision!!.serverEffective)
+        assertTrue(unentitledObserved.lastDecision!!.finalEffective)
+        currentAccount = null
+        assertTrue(flags.isUnifiedMessageStoreEnabled(server))
+        currentAccount = "acct-qa1"
+        registry.configureEntitlement(true)
+
+        // Mode Server: reads remote ON and records observedScope + Server effective evidence.
+        assertTrue(flags.isUnifiedMessageStoreEnabled(server))
+        val observedSnap = registry.snapshot(MOBILE_UNIFIED_MESSAGE_STORE_V0_FEATURE_FLAG_KEY)
+        assertEquals(
+            DiagnosticFeatureFlagScope("https://api-aws-staging.botiverse.dev/api", "acct-qa1", "s1"),
+            observedSnap.observedScope,
+        )
+        assertNotNull(observedSnap.lastDecision)
+        assertTrue(observedSnap.lastDecision!!.serverEffective)
+        assertTrue(observedSnap.lastDecision!!.finalEffective)
+
+        // Force OFF immediately overrides both per-server and account-wide (preferredServerId = null) reads
+        // while preserving authentic serverEffective = true in consumer evidence.
+        assertIs<DiagnosticFeatureFlagOverrideMutationResult.Applied>(
+            registry.setMode(MOBILE_UNIFIED_MESSAGE_STORE_V0_FEATURE_FLAG_KEY, DiagnosticFeatureFlagOverrideMode.ForceOff),
+        )
+        assertFalse(flags.isUnifiedMessageStoreEnabled(server))
+        assertFalse(flags.isUnifiedMessageStoreEnabledForAccount(preferredServerId = null))
+        val forceOffSnap = registry.snapshot(MOBILE_UNIFIED_MESSAGE_STORE_V0_FEATURE_FLAG_KEY)
+        assertTrue(forceOffSnap.lastDecision!!.serverEffective)
+        assertEquals(DiagnosticFeatureFlagOverrideMode.ForceOff, forceOffSnap.lastDecision!!.clientOverride)
+        assertFalse(forceOffSnap.lastDecision!!.finalEffective)
+
+        // Force ON overrides remote OFF.
+        serverUnifiedEnabled = false
+        flags.prefetch(server, forceRefresh = true)
+        assertIs<DiagnosticFeatureFlagOverrideMutationResult.Applied>(
+            registry.setMode(MOBILE_UNIFIED_MESSAGE_STORE_V0_FEATURE_FLAG_KEY, DiagnosticFeatureFlagOverrideMode.ForceOn),
+        )
+        assertTrue(flags.isUnifiedMessageStoreEnabled(server))
+        val forceOnSnap = registry.snapshot(MOBILE_UNIFIED_MESSAGE_STORE_V0_FEATURE_FLAG_KEY)
+        assertFalse(forceOnSnap.lastDecision!!.serverEffective)
+        assertTrue(forceOnSnap.lastDecision!!.finalEffective)
+
+        // Blank-scope fallback (pre-auth): still applies entitled ForceOff / ForceOn without throwing.
+        currentAccount = null
+        assertIs<DiagnosticFeatureFlagOverrideMutationResult.Applied>(
+            registry.setMode(MOBILE_UNIFIED_MESSAGE_STORE_V0_FEATURE_FLAG_KEY, DiagnosticFeatureFlagOverrideMode.ForceOff),
+        )
+        assertFalse(flags.isUnifiedMessageStoreEnabled(server))
+        assertIs<DiagnosticFeatureFlagOverrideMutationResult.Applied>(
+            registry.setMode(MOBILE_UNIFIED_MESSAGE_STORE_V0_FEATURE_FLAG_KEY, DiagnosticFeatureFlagOverrideMode.ForceOn),
+        )
+        assertTrue(flags.isUnifiedMessageStoreEnabled(server))
+
+        // Consumer-wrapped keys (mobile_web_container_v1, sync_core_read_state_v1) MUST NOT be
+        // intercepted here, so their dedicated consumers keep reading raw serverEffective and
+        // channel-exact scopes are never polluted with a null channelId.
+        currentAccount = "acct-qa1"
+        assertIs<DiagnosticFeatureFlagOverrideMutationResult.Applied>(
+            registry.setMode(MOBILE_WEB_CONTAINER_V1_FEATURE_FLAG_KEY, DiagnosticFeatureFlagOverrideMode.ForceOff),
+        )
+        assertIs<DiagnosticFeatureFlagOverrideMutationResult.Applied>(
+            registry.setMode(SYNC_CORE_READ_STATE_V1_FEATURE_FLAG_KEY, DiagnosticFeatureFlagOverrideMode.ForceOff),
+        )
+        assertTrue(flags.isEnabled(server, MOBILE_WEB_CONTAINER_V1_FEATURE_FLAG_KEY))
+        assertTrue(flags.isEnabled(server, SYNC_CORE_READ_STATE_V1_FEATURE_FLAG_KEY))
+        assertNull(registry.snapshot(MOBILE_WEB_CONTAINER_V1_FEATURE_FLAG_KEY).lastDecision)
+        assertNull(registry.snapshot(SYNC_CORE_READ_STATE_V1_FEATURE_FLAG_KEY).lastDecision)
     }
 }
