@@ -80,9 +80,13 @@ import kotlinx.coroutines.launch
  * block of the caller) and [onClickLabel].
  *
  * Chain it after the fill (`background`, a control surface) and before the padding, where a
- * bare `clickable` would go: it takes no layout room and changes nothing at rest. Its touch
- * target is the element's own box (no widening: use [RaftIconButton], which has a
- * [RaftIconButtonShape.Circle] too, for small icon actions that need the 44dp target).
+ * bare `clickable` would go: it takes no layout room and changes nothing at rest.
+ *
+ * **Touch target.** An element under 44dp takes taps up to 44dp round it ([raftTouchTarget],
+ * raft-ui's `::after`), with no change to its layout or look; a neighbour hit directly still
+ * wins. [touchTargetOptOut] (the reason, such as a dense grid whose cells must not reach each
+ * other) drops the widening; to keep a finger's taps strictly in the box also compose it in
+ * [RaftExactTouchBounds], since Compose's own near-hit still reaches a small element.
  *
  * [onLongClick], when set, is the control's long press (a finger's context menu, as a right
  * click is on the web); without it the element takes taps only.
@@ -109,6 +113,7 @@ fun Modifier.raftClickable(
     haptic: RaftHapticRole = RaftHapticRole.None,
     longClickHaptic: RaftHapticRole = RaftHapticRole.None,
     pressing: Boolean = false,
+    touchTargetOptOut: String? = null,
 ): Modifier =
     // Three Modifier.Node elements, no `composed` (#proj-mobile:#547): each compares equal for
     // the same arguments, so a recomposition that passes the same values leaves the nodes alone.
@@ -131,6 +136,7 @@ fun Modifier.raftClickable(
                 haptic = haptic,
                 longClickHaptic = longClickHaptic,
                 pressing = pressing,
+                touchTargetOptOut = touchTargetOptOut,
             ),
         )
 
@@ -161,8 +167,31 @@ internal data class RaftClickableFocusRingElement(
 internal class RaftClickableFocusRingNode(
     private var shape: Shape,
     private var enabled: Boolean,
-) : Modifier.Node(), DrawModifierNode, CompositionLocalConsumerModifierNode, TraversableNode {
+) : DelegatingNode(), DrawModifierNode, CompositionLocalConsumerModifierNode, TraversableNode {
     override val traverseKey: Any get() = RaftClickableFocusRingKey
+
+    /**
+     * The 44dp touch target ([raftTouchTarget]), outside the clip so the ring past the box reaches
+     * the element; set up by the [RaftClickableNode] that owns the source and the click.
+     */
+    private var touchTarget: RaftTouchTargetNode? = null
+
+    fun syncTouchTarget(on: Boolean, source: MutableInteractionSource, onClick: () -> Unit, onLongClick: (() -> Unit)?) {
+        val current = touchTarget
+        when {
+            on && current == null ->
+                touchTarget = delegate(RaftTouchTargetNode(RaftTouchTargetSize, true, source, onClick, onLongClick, expandStart = true, reach = null))
+            on && current != null -> {
+                current.interactionSource = source
+                current.onClick = onClick
+                current.updateLongClick(onLongClick)
+            }
+            !on && current != null -> {
+                undelegate(current)
+                touchTarget = null
+            }
+        }
+    }
 
     /** Focused from the clickable's interaction source (set by [RaftClickableNode]). */
     var focused: Boolean = false
@@ -220,6 +249,7 @@ internal data class RaftClickableElement(
     val haptic: RaftHapticRole,
     val longClickHaptic: RaftHapticRole,
     val pressing: Boolean,
+    val touchTargetOptOut: String?,
 ) : ModifierNodeElement<RaftClickableNode>() {
     override fun create() = RaftClickableNode(this)
 
@@ -235,6 +265,7 @@ internal data class RaftClickableElement(
         properties["surface"] = surface
         properties["haptic"] = haptic
         properties["pressing"] = pressing
+        properties["touchTargetOptOut"] = touchTargetOptOut
         properties["onClick"] = onClick
     }
 }
@@ -320,6 +351,7 @@ internal class RaftClickableNode(private var args: RaftClickableElement) : Deleg
             tapElement().update(tap)
         }
         if (isAttached && source !== collectingFrom) collect()
+        syncTouchTarget()
         if (
             old.enabled != args.enabled || old.selected != args.selected || old.pressing != args.pressing ||
             old.tier != args.tier || old.surface != args.surface || old.shape != args.shape
@@ -328,7 +360,19 @@ internal class RaftClickableNode(private var args: RaftClickableElement) : Deleg
         }
     }
 
-    override fun onAttach() = collect()
+    override fun onAttach() {
+        collect()
+        syncTouchTarget()
+    }
+
+    /** raftTouchTarget on the focus-ring node before the clip, while enabled and not opted out. */
+    private fun syncTouchTarget() {
+        if (!isAttached) return
+        val ring = findNearestAncestor(RaftClickableFocusRingKey) as? RaftClickableFocusRingNode ?: return
+        val a = args
+        // Only while enabled: a disabled element leaves every tap to what is under it.
+        ring.syncTouchTarget(a.enabled && a.touchTargetOptOut == null, source, click, if (a.onLongClick != null) longClick else null)
+    }
 
     override fun onDetach() {
         collecting = null

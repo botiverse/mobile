@@ -58,6 +58,10 @@ class RaftModifierNodeTest {
         assertNotEquals(make(), make(enabled = false))
         assertNotEquals(make(), make(tier = RaftHoverTier.Subtle))
         assertNotEquals(make(), Modifier.raftClickable(onClick = {}, shape = CircleShape))
+        assertNotEquals(
+            Modifier.raftClickable(onClick = onClick),
+            Modifier.raftClickable(onClick = onClick, touchTargetOptOut = "dense grid"),
+        )
     }
 
     @Test
