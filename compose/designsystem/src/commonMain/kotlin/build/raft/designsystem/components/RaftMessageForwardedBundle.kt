@@ -206,6 +206,8 @@ private fun ForwardedSource(source: String, onOpenSource: (() -> Unit)?, onClick
         source,
         modifier =
             Modifier
+                // A caption-high link: touches up to 44dp round it open the source too (#proj-mobile:#547).
+                .raftTouchTarget(enabled = true, interactionSource = interaction, onClick = onOpenSource)
                 .raftPointerHover(interaction)
                 .clickable(interaction, indication = null, role = Role.Button, onClickLabel = onClickLabel, onClick = onOpenSource),
         style =
@@ -232,6 +234,8 @@ private fun ForwardedFooterAction(label: String, onClick: (() -> Unit)?) {
             Modifier.then(
                 if (onClick != null) {
                     Modifier
+                        // The footnote-high action: touches up to 44dp round it count (#proj-mobile:#547).
+                        .raftTouchTarget(enabled = true, interactionSource = interaction, onClick = onClick)
                         .raftPointerHover(interaction)
                         .clickable(interaction, indication = null, role = Role.Button, onClick = onClick)
                 } else {
@@ -425,6 +429,9 @@ fun RaftMessageForwardedBundleAttachment(
     Row(
         modifier
             .height(22.dp)
+            // The 22dp chip takes touches up to 44dp round it (raft-ui's `::after`), outside its
+            // clip so the ring reaches it; layout and look unchanged (#proj-mobile:#547).
+            .then(if (onClick != null) Modifier.raftTouchTarget(enabled = true, interactionSource = interaction, onClick = onClick) else Modifier)
             .clip(shape)
             .background(colors.fillMuted, shape)
             .raftStateOverlay(overlay, shape)
