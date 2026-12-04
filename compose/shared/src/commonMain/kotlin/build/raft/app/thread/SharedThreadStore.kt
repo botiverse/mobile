@@ -36,8 +36,11 @@ import build.raft.app.model.ChannelId
 import build.raft.app.model.MessageId
 import build.raft.app.model.RealtimeEvent
 import build.raft.app.network.sync.CanonicalMessageV2ThreadJoinConfirmed
+import build.raft.app.network.sync.MessageSyncScopeChangeReason
 import build.raft.app.network.sync.ReplyPreview
 import build.raft.app.network.sync.SyncScopeKey
+import build.raft.messagesync.core.ScopeGapFetchPlan
+import build.raft.messagesync.core.ViewportGapRequest
 import build.raft.app.network.sync.ThreadDurableReplyParent
 import build.raft.app.network.sync.ThreadDurableEnterTicket
 import build.raft.app.network.sync.ThreadDurableEnteredPage
@@ -303,6 +306,8 @@ internal class SharedThreadStore(
         synchronized(initialProducerContextLock) { initialProducerContextRef }
     /** Message storage Phase 2b: the durable write of the last refresh's own page (a context page write waits for it). */
     private var threadJoinCatchUpJob: Job? = null
+    /** Unified Message Sync Engine Phase 2a: reactive scope observer job (strictly behind mobile_unified_message_store_v0). */
+    private var unifiedScopeObserverJob: Job? = null
     private var secondaryTimelineRefreshJob: Job? = null
     private var focusedOriginHydrationJob: Job? = null
     private var initialAccessResolutionJob: Job? = null
@@ -592,6 +597,8 @@ internal class SharedThreadStore(
                     deferredParentDirectoryHintJob = null
                     cappedRefreshFollowUpJob?.cancel()
                     cappedRefreshFollowUpJob = null
+                    unifiedScopeObserverJob?.cancel()
+                    unifiedScopeObserverJob = null
                 }
                 secondaryTimelineRefreshJob?.cancel()
                 secondaryTimelineRefreshJob = null
@@ -913,6 +920,9 @@ internal class SharedThreadStore(
         deferredReadJob = null
         threadJoinCatchUpJob?.cancel()
         threadJoinCatchUpJob = null
+        unifiedScopeObserverJob?.cancel()
+        unifiedScopeObserverJob = null
+        threadRealtimeGapRecovery.resetNewerHint()
         secondaryTimelineRefreshJob?.cancel()
         secondaryTimelineRefreshJob = null
         focusedOriginHydrationJob?.cancel()
@@ -1274,7 +1284,12 @@ internal class SharedThreadStore(
         // or wait for here. Task #14c: subscribed before that request can commit, so a late ack is not missed.
         if (producerContext != null) {
             watchThreadJoinConfirmations(routeIdentity, producerContext, routeContextPayload.durableReplyParentOrNull())
+            watchUnifiedScopeProjection(routeContextPayload, routeIdentity, producerContext)
+        } else {
+            unifiedScopeObserverJob?.cancel()
+            unifiedScopeObserverJob = null
         }
+        threadRealtimeGapRecovery.resetNewerHint()
         // #proj-mobile:#265: publish a verified in-memory frame synchronously on Frame 1 before
         // suspending on SQLite whenever either:
         // - Path 1: a superseded memory entry satisfies any focused anchor (alone or with Activity seed);
@@ -2826,6 +2841,78 @@ internal class SharedThreadStore(
             }
     }
 
+    /**
+     * Unified Message Sync Engine Phase 2a: subscribes to the reactive SQLite scope invalidation
+     * observer for the active conversation scope (and parent message for reply threads).
+     * Strictly gated on `mobile_unified_message_store_v0`: no-op when disabled. Cancelled on route
+     * changes, [clear], and provenance switches.
+     */
+    private fun watchUnifiedScopeProjection(
+        routePayload: RaftThreadScreenPayload,
+        routeIdentity: ThreadRouteIdentity,
+        context: ReplyCacheProducerContext,
+    ) {
+        unifiedScopeObserverJob?.cancel()
+        unifiedScopeObserverJob = null
+        val projections =
+            dataSource.observeUnifiedScopeProjectionIfCurrent(
+                routePayload = routePayload,
+                routeIdentity = routeIdentity,
+                context = context,
+            ) ?: return
+        unifiedScopeObserverJob =
+            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                projections.collect { projection ->
+                    // Initial baseline emission is already covered by startRoute's first-frame path.
+                    if (projection.lastChangeReason == null && !projection.evicted) return@collect
+                    if (!dataSource.isCurrentReplyCacheProvenance(context.provenance)) {
+                        unifiedScopeObserverJob?.cancel()
+                        unifiedScopeObserverJob = null
+                        return@collect
+                    }
+                    if (!routeStillCurrent(routePayload, "unified_scope_observer", "collect")) {
+                        return@collect
+                    }
+                    if (projection.evicted) {
+                        diagnosticsLogger?.invoke(
+                            "unified_scope_observer_evicted threadId=${routeIdentity.timelineChannelId.orEmpty()} " +
+                                "reason=${projection.lastChangeReason}"
+                        )
+                        reduceState { current ->
+                            if (!routeStillCurrent(routePayload, "unified_scope_observer", "evict", current.payload)) {
+                                return@reduceState current
+                            }
+                            val clearedPayload =
+                                applyUnifiedScopeProjectionToPayload(
+                                    currentPayload = current.payload,
+                                    projection = projection,
+                                    currentUserId = context.provenance.principalId,
+                                    diagnostics = { msg -> diagnosticsLogger?.invoke(msg) },
+                                )
+                            val lostAccess = projection.lastChangeReason == MessageSyncScopeChangeReason.ScopeEvicted
+                            current.copy(
+                                payload = clearedPayload,
+                                conversationAccessLost = current.conversationAccessLost || lostAccess,
+                                channelAccessDenied = current.channelAccessDenied || lostAccess,
+                            )
+                        }
+                        return@collect
+                    }
+                    reducePayloadPatch(cachePayload = !_state.value.payload.durableLastKnown) { currentPayload ->
+                        if (!routeStillCurrent(routePayload, "unified_scope_observer", "apply", currentPayload)) {
+                            return@reducePayloadPatch currentPayload
+                        }
+                        applyUnifiedScopeProjectionToPayload(
+                            currentPayload = currentPayload,
+                            projection = projection,
+                            currentUserId = context.provenance.principalId,
+                            diagnostics = { msg -> diagnosticsLogger?.invoke(msg) },
+                        )
+                    }
+                }
+            }
+    }
+
     private suspend fun catchUpAfterThreadJoinConfirmed(confirmed: CanonicalMessageV2ThreadJoinConfirmed) {
         val label = "thread_join_catch_up threadId=${confirmed.threadScopeId} epoch=${confirmed.transportEpoch}"
         val initial = _state.value.payload
@@ -3105,6 +3192,10 @@ internal class SharedThreadStore(
                     // (start() could not name the thread).
                     if (ticket == null && basePayload.surfaceKind == RaftThreadSurfaceKind.ReplyThread) {
                         watchThreadJoinConfirmations(routeIdentity, context, basePayload.durableReplyParentOrNull())
+                        if (unifiedScopeObserverJob == null) {
+                            val resolvedPayload = basePayload.copy(sourceThreadId = page.channelId, streamChannelId = page.channelId)
+                            watchUnifiedScopeProjection(resolvedPayload, routeIdentity, context)
+                        }
                     }
                     if (ticket != null && ticket.channelId != page.channelId) {
                         withContext(NonCancellable) { dataSource.abandonEnteredPage(ticket) }
@@ -3947,8 +4038,10 @@ internal class SharedThreadStore(
         )
         reduceState { current -> current.copy(unreadThreadJumpLoading = true) }
         try {
-            adoptDurableIslandForJumpIfAvailable(focusRoute = focusRoute, staleToken = staleToken)
-            refresh(basePayload = focusRoute, staleToken = staleToken)
+            val coveredLocally = adoptDurableIslandForJumpIfAvailable(focusRoute = focusRoute, staleToken = staleToken)
+            if (!coveredLocally) {
+                refresh(basePayload = focusRoute, staleToken = staleToken)
+            }
         } finally {
             // The parent landed, or the load ended without it: the pill can be pressed again.
             reduceState { current ->
@@ -4014,8 +4107,10 @@ internal class SharedThreadStore(
         diagnosticsLogger?.invoke("thread_outline_jump result=requested target=${target.take(8)} visibleMessages=${initial.messages.size}")
         messageJumpInFlightTarget = target
         try {
-            adoptDurableIslandForJumpIfAvailable(focusRoute = focusRoute, staleToken = staleToken)
-            refresh(basePayload = focusRoute, staleToken = staleToken)
+            val coveredLocally = adoptDurableIslandForJumpIfAvailable(focusRoute = focusRoute, staleToken = staleToken)
+            if (!coveredLocally) {
+                refresh(basePayload = focusRoute, staleToken = staleToken)
+            }
         } finally {
             if (messageJumpInFlightTarget == target) messageJumpInFlightTarget = null
         }
@@ -4038,30 +4133,44 @@ internal class SharedThreadStore(
     private suspend fun adoptDurableIslandForJumpIfAvailable(
         focusRoute: RaftThreadScreenPayload,
         staleToken: MviStaleToken,
-    ) {
-        val context = dataSource.captureReplyCacheProducerContext() ?: return
-        val ownerScopeId = context.provenance.threadPayloadOwnerScopeId ?: return
-        if (visiblePayloadOwnerScopeId != null && visiblePayloadOwnerScopeId != ownerScopeId) return
+    ): Boolean {
+        val context = dataSource.captureReplyCacheProducerContext() ?: return false
+        val ownerScopeId = context.provenance.threadPayloadOwnerScopeId ?: return false
+        if (visiblePayloadOwnerScopeId != null && visiblePayloadOwnerScopeId != ownerScopeId) return false
         val routeIdentity = focusRoute.resolveThreadRouteIdentity()
         val staleConversationCause =
             routeIdentity.timelineKey?.let { timelineKey ->
                 dataSource.staleConversationCauseIfCurrent(timelineKey, context.provenance)
             }
-        if (staleConversationCause != null) return
+        if (staleConversationCause != null) return false
         val islandResult =
             dataSource.durableLastKnownResultIfCurrent(
                 routePayload = focusRoute,
                 routeIdentity = routeIdentity,
                 context = context,
                 allowNewestFallbackForMissingAnchor = false,
-            ) ?: return
+            ) ?: return false
         val island = islandResult.payload
-        if (island.lacksFocusedAnchor()) return
-        if (!staleTokenStillCurrent(staleToken, "thread_jump", "durable_island", focusRoute)) return
+        if (island.lacksFocusedAnchor()) return false
+        if (!staleTokenStillCurrent(staleToken, "thread_jump", "durable_island", focusRoute)) return false
+        val targetId = focusRoute.focusedMessageId?.trim()?.takeIf { it.isNotEmpty() }
+        val anchorSeq = targetId?.let { id -> island.messages.firstOrNull { it.id == id }?.seq }
+        val anchorGapPlan =
+            if (targetId != null && anchorSeq != null) {
+                dataSource.planUnifiedScopeGapFetchIfCurrent(
+                    routePayload = focusRoute,
+                    routeIdentity = routeIdentity,
+                    context = context,
+                    request = ViewportGapRequest.Anchor(anchorMessageId = targetId, anchorSeq = anchorSeq),
+                )
+            } else {
+                null
+            }
+        val coveredLocally = anchorGapPlan is ScopeGapFetchPlan.CoveredLocally
         val seededReplyWindows = seedCachedReplyWindows(focusRoute, context)
-        if (!staleTokenStillCurrent(staleToken, "thread_jump", "durable_island_replies", focusRoute)) return
+        if (!staleTokenStillCurrent(staleToken, "thread_jump", "durable_island_replies", focusRoute)) return false
         val withReplies = island.withSeededReplyWindows(seededReplyWindows)
-        if (!dataSource.isCurrentReplyCacheProvenance(context.provenance)) return
+        if (!dataSource.isCurrentReplyCacheProvenance(context.provenance)) return false
         dataSource.seedThreadAuthorProfiles(
             serverId = context.provenance.serverId,
             payload = withReplies,
@@ -4114,15 +4223,23 @@ internal class SharedThreadStore(
                     focusedMessageId = focusRoute.focusedMessageId,
                     focusedMessageRequestNonce = focusRoute.focusedMessageRequestNonce,
                     selectedTab = focusRoute.selectedTab,
-                    backgroundRefreshing = true,
+                    durableLastKnown = if (coveredLocally) currentPayload.durableLastKnown else restoredIsland.durableLastKnown,
+                    backgroundRefreshing = !coveredLocally,
                 ).withOriginReplyCountAtLeastLoadedReplies()
             }
         }
         if (applied) {
+            if (coveredLocally && targetId != null && anchorSeq != null) {
+                diagnosticsLogger?.invoke(
+                    "unified_gap_covered_locally direction=anchor threadId=${routeIdentity.timelineChannelId.orEmpty()} " +
+                        "anchor=${targetId.take(8)} seq=$anchorSeq"
+                )
+            }
             islandResult.scope?.let { readScope ->
                 scope.launch { dataSource.touchDurableUserAccess(readScope) }
             }
         }
+        return applied && coveredLocally
     }
 
     private fun applyChannelProfile(intent: SharedThreadIntent.ApplyChannelProfile) = channelProfileUpdater.applyChannelProfile(intent)

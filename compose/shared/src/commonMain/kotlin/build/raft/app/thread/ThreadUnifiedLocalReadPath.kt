@@ -313,8 +313,13 @@ internal suspend fun applyUnifiedLocalThreadOpen(
         messages = mergedTimeline.messages,
         durableLastKnown = true,
         durableReachedOldest = baseDurablePayload?.durableReachedOldest == true,
-        canLoadMoreBefore = if (silentCalibration) false else (baseDurablePayload?.canLoadMoreBefore ?: false),
-        canLoadMoreAfter = if (silentCalibration) false else (baseDurablePayload?.canLoadMoreAfter ?: false),
+        canLoadMoreBefore = if (silentCalibration && isReplyThread) false else (baseDurablePayload?.canLoadMoreBefore ?: false),
+        canLoadMoreAfter =
+            if (silentCalibration && isReplyThread && baseDurablePayload?.canLoadMoreAfter != true) {
+                false
+            } else {
+                baseDurablePayload?.canLoadMoreAfter ?: false
+            },
         olderMessagesStatus = "idle",
         newerMessagesStatus = "idle",
         backgroundRefreshing = false,

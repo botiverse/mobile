@@ -102,6 +102,9 @@ import build.raft.app.network.sync.ThreadDurableEnteredPage
 import build.raft.app.network.sync.ThreadDurableRequestStamp
 import build.raft.app.network.sync.ThreadRepliesAcceptedProjection
 import build.raft.app.network.sync.ThreadRepliesPageIdentity
+import build.raft.app.network.sync.UnifiedScopeProjection
+import build.raft.messagesync.core.ScopeGapFetchPlan
+import build.raft.messagesync.core.ViewportGapRequest
 import build.raft.app.projectionRejectingDiagnosticsLogger
 import build.raft.app.resolve
 import build.raft.app.resolveThreadRouteIdentity
@@ -908,6 +911,32 @@ internal class SharedThreadDataSource(
 
     internal fun isUnifiedMessageStoreEnabledFor(serverId: String?): Boolean =
         isUnifiedMessageStoreEnabled(serverId)
+
+    internal fun observeUnifiedScopeProjectionIfCurrent(
+        routePayload: RaftThreadScreenPayload,
+        routeIdentity: ThreadRouteIdentity,
+        context: ReplyCacheProducerContext,
+    ): Flow<UnifiedScopeProjection>? =
+        durableCacheGateway.observeUnifiedScopeProjectionIfCurrent(
+            routePayload = routePayload,
+            routeIdentity = routeIdentity,
+            context = context,
+        )
+
+    internal suspend fun planUnifiedScopeGapFetchIfCurrent(
+        routePayload: RaftThreadScreenPayload,
+        routeIdentity: ThreadRouteIdentity,
+        context: ReplyCacheProducerContext,
+        request: ViewportGapRequest,
+        hasPendingNewerHint: Boolean = false,
+    ): ScopeGapFetchPlan? =
+        durableCacheGateway.planUnifiedScopeGapFetchIfCurrent(
+            routePayload = routePayload,
+            routeIdentity = routeIdentity,
+            context = context,
+            request = request,
+            hasPendingNewerHint = hasPendingNewerHint,
+        )
 
     internal fun activityOpenSeedKnownReplyCountIfCurrent(
         routeIdentity: ThreadRouteIdentity,

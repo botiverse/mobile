@@ -1,0 +1,303 @@
+{
+  "schemaVersion": 1,
+  "description": "Language-agnostic test vectors for :message-sync-core (Unified Message Sync Engine RFC v9 Phase 2a: segment coalescing, coverage summary, and gap-driven fetch planning)",
+  "segmentMergeCases": [
+    {
+      "id": "merge-contiguous-segments-coalesce-and-preserve-head",
+      "description": "Contiguous segments [1..10] (reachesOldest) + [11..20] (headAtVerify) coalesce into [1..20] with both flags",
+      "existing": [
+        { "lowSeq": 1, "highSeq": 10, "reachesOldest": true, "headAtVerify": false }
+      ],
+      "incoming": { "lowSeq": 11, "highSeq": 20, "reachesOldest": false, "headAtVerify": true },
+      "expected": [
+        { "lowSeq": 1, "highSeq": 20, "reachesOldest": true, "headAtVerify": true }
+      ]
+    },
+    {
+      "id": "merge-disjoint-gap-stays-separate-sorted-ascending",
+      "description": "Disjoint segments [1..10] and [12..20] (gap at 11) stay separate and sorted ascending by lowSeq",
+      "existing": [
+        { "lowSeq": 12, "highSeq": 20, "reachesOldest": false, "headAtVerify": true }
+      ],
+      "incoming": { "lowSeq": 1, "highSeq": 10, "reachesOldest": true, "headAtVerify": false },
+      "expected": [
+        { "lowSeq": 1, "highSeq": 10, "reachesOldest": true, "headAtVerify": false },
+        { "lowSeq": 12, "highSeq": 20, "reachesOldest": false, "headAtVerify": true }
+      ]
+    },
+    {
+      "id": "merge-bridge-two-islands-into-single-segment",
+      "description": "Incoming [11..49] bridges lower [1..10] (reachesOldest) and upper [50..80] (headAtVerify) into [1..80]",
+      "existing": [
+        { "lowSeq": 1, "highSeq": 10, "reachesOldest": true, "headAtVerify": false },
+        { "lowSeq": 50, "highSeq": 80, "reachesOldest": false, "headAtVerify": true }
+      ],
+      "incoming": { "lowSeq": 11, "highSeq": 49, "reachesOldest": false, "headAtVerify": false },
+      "expected": [
+        { "lowSeq": 1, "highSeq": 80, "reachesOldest": true, "headAtVerify": true }
+      ]
+    },
+    {
+      "id": "merge-older-overlap-preserves-head-on-highest-tail",
+      "description": "Older overlapping page [20..55] merged into head [50..80, headAtVerify=true] preserves headAtVerify on [20..80]",
+      "existing": [
+        { "lowSeq": 50, "highSeq": 80, "reachesOldest": false, "headAtVerify": true }
+      ],
+      "incoming": { "lowSeq": 20, "highSeq": 55, "reachesOldest": false, "headAtVerify": false },
+      "expected": [
+        { "lowSeq": 20, "highSeq": 80, "reachesOldest": false, "headAtVerify": true }
+      ]
+    },
+    {
+      "id": "merge-non-head-tail-extension-does-not-promote-old-head",
+      "description": "Non-head after/context extension [51..80, headAtVerify=false] touching old head [1..50, headAtVerify=true] clears headAtVerify",
+      "existing": [
+        { "lowSeq": 1, "highSeq": 50, "reachesOldest": true, "headAtVerify": true }
+      ],
+      "incoming": { "lowSeq": 51, "highSeq": 80, "reachesOldest": false, "headAtVerify": false },
+      "expected": [
+        { "lowSeq": 1, "highSeq": 80, "reachesOldest": true, "headAtVerify": false }
+      ]
+    },
+    {
+      "id": "merge-higher-disjoint-island-clears-stale-head-on-older-segment",
+      "description": "Disjoint higher island [60..80, headAtVerify=false] above old [1..50, headAtVerify=true] clears headAtVerify on older segment",
+      "existing": [
+        { "lowSeq": 1, "highSeq": 50, "reachesOldest": true, "headAtVerify": true }
+      ],
+      "incoming": { "lowSeq": 60, "highSeq": 80, "reachesOldest": false, "headAtVerify": false },
+      "expected": [
+        { "lowSeq": 1, "highSeq": 50, "reachesOldest": true, "headAtVerify": false },
+        { "lowSeq": 60, "highSeq": 80, "reachesOldest": false, "headAtVerify": false }
+      ]
+    },
+    {
+      "id": "merge-empty-baseline-with-first-messages",
+      "description": "Empty baseline [0..0, reachesOldest=true] coalesces with [1..5, reachesOldest=true, headAtVerify=true] into [1..5]",
+      "existing": [
+        { "lowSeq": 0, "highSeq": 0, "reachesOldest": true, "headAtVerify": true }
+      ],
+      "incoming": { "lowSeq": 1, "highSeq": 5, "reachesOldest": true, "headAtVerify": true },
+      "expected": [
+        { "lowSeq": 1, "highSeq": 5, "reachesOldest": true, "headAtVerify": true }
+      ]
+    }
+  ],
+  "coverageSummaryCases": [
+    {
+      "id": "empty-cold-scope-has-no-local-coverage",
+      "segments": [],
+      "localCanonicalCount": 0,
+      "localPreviewCount": 0,
+      "knownReplyCount": null,
+      "historyLimited": false,
+      "expected": {
+        "reachesOldest": false,
+        "headAtVerify": false,
+        "highestCoveredSeq": null,
+        "lowestCoveredSeq": null,
+        "hasOlderGap": true,
+        "hasNewerGap": true,
+        "segmentCount": 0,
+        "hasLocalCoverage": false
+      }
+    },
+    {
+      "id": "preview-only-with-known-reply-count-never-proves-reaches-oldest",
+      "segments": [],
+      "localCanonicalCount": 0,
+      "localPreviewCount": 2,
+      "knownReplyCount": 2,
+      "historyLimited": false,
+      "expected": {
+        "reachesOldest": false,
+        "headAtVerify": false,
+        "highestCoveredSeq": null,
+        "lowestCoveredSeq": null,
+        "hasOlderGap": true,
+        "hasNewerGap": true,
+        "segmentCount": 0,
+        "hasLocalCoverage": true
+      }
+    },
+    {
+      "id": "free-plan-history-limited-never-claims-reaches-oldest",
+      "segments": [
+        { "lowSeq": 1, "highSeq": 50, "reachesOldest": true, "headAtVerify": true }
+      ],
+      "localCanonicalCount": 50,
+      "localPreviewCount": 0,
+      "knownReplyCount": null,
+      "historyLimited": true,
+      "expected": {
+        "reachesOldest": false,
+        "headAtVerify": true,
+        "highestCoveredSeq": 50,
+        "lowestCoveredSeq": 1,
+        "hasOlderGap": true,
+        "hasNewerGap": false,
+        "segmentCount": 1,
+        "hasLocalCoverage": true
+      }
+    },
+    {
+      "id": "single-full-segment-proves-both-ends",
+      "segments": [
+        { "lowSeq": 1, "highSeq": 50, "reachesOldest": true, "headAtVerify": true }
+      ],
+      "localCanonicalCount": 50,
+      "localPreviewCount": 0,
+      "knownReplyCount": null,
+      "historyLimited": false,
+      "expected": {
+        "reachesOldest": true,
+        "headAtVerify": true,
+        "highestCoveredSeq": 50,
+        "lowestCoveredSeq": 1,
+        "hasOlderGap": false,
+        "hasNewerGap": false,
+        "segmentCount": 1,
+        "hasLocalCoverage": true
+      }
+    },
+    {
+      "id": "disjoint-islands-report-older-gap-and-head-verified",
+      "segments": [
+        { "lowSeq": 1, "highSeq": 10, "reachesOldest": true, "headAtVerify": false },
+        { "lowSeq": 50, "highSeq": 80, "reachesOldest": false, "headAtVerify": true }
+      ],
+      "localCanonicalCount": 41,
+      "localPreviewCount": 0,
+      "knownReplyCount": null,
+      "historyLimited": false,
+      "expected": {
+        "reachesOldest": false,
+        "headAtVerify": true,
+        "highestCoveredSeq": 80,
+        "lowestCoveredSeq": 1,
+        "hasOlderGap": true,
+        "hasNewerGap": false,
+        "segmentCount": 2,
+        "hasLocalCoverage": true
+      }
+    }
+  ],
+  "gapFetchPlanCases": [
+    {
+      "id": "older-proven-reaches-oldest-short-circuits-locally",
+      "segments": [
+        { "lowSeq": 1, "highSeq": 80, "reachesOldest": true, "headAtVerify": true }
+      ],
+      "historyLimited": false,
+      "request": { "type": "older", "oldestLoadedSeq": 1 },
+      "expected": { "type": "covered_locally" }
+    },
+    {
+      "id": "older-history-limited-never-short-circuits",
+      "segments": [
+        { "lowSeq": 1, "highSeq": 80, "reachesOldest": true, "headAtVerify": true }
+      ],
+      "historyLimited": true,
+      "request": { "type": "older", "oldestLoadedSeq": 1 },
+      "expected": { "type": "fetch_before", "beforeSeq": 1, "targetStopSeq": null }
+    },
+    {
+      "id": "older-gap-between-islands-returns-exact-lower-stop-seq",
+      "segments": [
+        { "lowSeq": 1, "highSeq": 10, "reachesOldest": true, "headAtVerify": false },
+        { "lowSeq": 50, "highSeq": 80, "reachesOldest": false, "headAtVerify": true }
+      ],
+      "historyLimited": false,
+      "request": { "type": "older", "oldestLoadedSeq": 50 },
+      "expected": { "type": "fetch_before", "beforeSeq": 50, "targetStopSeq": 10 }
+    },
+    {
+      "id": "older-open-edge-without-lower-island-returns-null-stop-seq",
+      "segments": [
+        { "lowSeq": 50, "highSeq": 80, "reachesOldest": false, "headAtVerify": true }
+      ],
+      "historyLimited": false,
+      "request": { "type": "older", "oldestLoadedSeq": 50 },
+      "expected": { "type": "fetch_before", "beforeSeq": 50, "targetStopSeq": null }
+    },
+    {
+      "id": "newer-proven-head-without-hint-short-circuits-locally",
+      "segments": [
+        { "lowSeq": 50, "highSeq": 80, "reachesOldest": false, "headAtVerify": true }
+      ],
+      "hasPendingNewerHint": false,
+      "request": { "type": "newer", "newestLoadedSeq": 80 },
+      "expected": { "type": "covered_locally" }
+    },
+    {
+      "id": "newer-proven-head-with-pending-newer-hint-fetches-after",
+      "segments": [
+        { "lowSeq": 50, "highSeq": 80, "reachesOldest": false, "headAtVerify": true }
+      ],
+      "hasPendingNewerHint": true,
+      "request": { "type": "newer", "newestLoadedSeq": 80 },
+      "expected": { "type": "fetch_after", "afterSeq": 80, "targetStopSeq": null }
+    },
+    {
+      "id": "newer-gap-between-islands-returns-exact-upper-stop-seq",
+      "segments": [
+        { "lowSeq": 1, "highSeq": 10, "reachesOldest": true, "headAtVerify": false },
+        { "lowSeq": 50, "highSeq": 80, "reachesOldest": false, "headAtVerify": true }
+      ],
+      "hasPendingNewerHint": false,
+      "request": { "type": "newer", "newestLoadedSeq": 10 },
+      "expected": { "type": "fetch_after", "afterSeq": 10, "targetStopSeq": 50 }
+    },
+    {
+      "id": "newer-unverified-top-without-upper-island-fetches-after-open",
+      "segments": [
+        { "lowSeq": 1, "highSeq": 30, "reachesOldest": true, "headAtVerify": false }
+      ],
+      "hasPendingNewerHint": false,
+      "request": { "type": "newer", "newestLoadedSeq": 30 },
+      "expected": { "type": "fetch_after", "afterSeq": 30, "targetStopSeq": null }
+    },
+    {
+      "id": "anchor-inside-proven-segment-short-circuits-locally",
+      "segments": [
+        { "lowSeq": 10, "highSeq": 30, "reachesOldest": false, "headAtVerify": false },
+        { "lowSeq": 50, "highSeq": 80, "reachesOldest": false, "headAtVerify": true }
+      ],
+      "request": { "type": "anchor", "anchorMessageId": "msg-25", "anchorSeq": 25 },
+      "expected": { "type": "covered_locally" }
+    },
+    {
+      "id": "anchor-in-unverified-gap-fetches-context",
+      "segments": [
+        { "lowSeq": 10, "highSeq": 30, "reachesOldest": false, "headAtVerify": false },
+        { "lowSeq": 50, "highSeq": 80, "reachesOldest": false, "headAtVerify": true }
+      ],
+      "request": { "type": "anchor", "anchorMessageId": "msg-40", "anchorSeq": 40 },
+      "expected": { "type": "fetch_context", "anchorMessageId": "msg-40" }
+    },
+    {
+      "id": "anchor-with-unknown-seq-fetches-context",
+      "segments": [
+        { "lowSeq": 1, "highSeq": 80, "reachesOldest": true, "headAtVerify": true }
+      ],
+      "request": { "type": "anchor", "anchorMessageId": "msg-unknown", "anchorSeq": null },
+      "expected": { "type": "fetch_context", "anchorMessageId": "msg-unknown" }
+    },
+    {
+      "id": "latest-with-local-preview-coverage-uses-silent-calibration",
+      "segments": [],
+      "localCanonicalCount": 0,
+      "localPreviewCount": 1,
+      "request": { "type": "latest" },
+      "expected": { "type": "fetch_latest", "silentCalibration": true }
+    },
+    {
+      "id": "latest-cold-miss-shows-visible-loader",
+      "segments": [],
+      "localCanonicalCount": 0,
+      "localPreviewCount": 0,
+      "request": { "type": "latest" },
+      "expected": { "type": "fetch_latest", "silentCalibration": false }
+    }
+  ]
+}

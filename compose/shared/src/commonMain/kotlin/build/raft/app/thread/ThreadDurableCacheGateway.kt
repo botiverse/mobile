@@ -5,6 +5,7 @@ import build.raft.app.ReplyCacheProducerContext
 import build.raft.app.ReplyCacheProvenance
 import build.raft.app.ReplyResolutionScope
 import build.raft.app.ThreadRouteIdentity
+import build.raft.app.data.RaftHiddenHistoryStore
 import build.raft.app.data.RawMessagePage
 import build.raft.app.durableMessagePartitionOrNull
 import build.raft.app.get
@@ -12,6 +13,7 @@ import build.raft.app.isSameTimelineCacheAccount
 import build.raft.app.messages
 import build.raft.app.network.sync.CanonicalMessageV2EnterBaseline
 import build.raft.app.network.sync.CanonicalMessageV2ThreadJoinConfirmed
+import build.raft.app.network.sync.MessageSyncParentWatch
 import build.raft.app.network.sync.RaftCachedThreadReplyWindow
 import build.raft.app.network.sync.SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID
 import build.raft.app.network.sync.SyncScopeKey
@@ -27,8 +29,14 @@ import build.raft.app.network.sync.ThreadDurableTimelineAnchor
 import build.raft.app.network.sync.ThreadEnteredScopeSnapshotLoader
 import build.raft.app.network.sync.ThreadRepliesAcceptedProjection
 import build.raft.app.network.sync.ThreadRepliesPageIdentity
+import build.raft.app.network.sync.UnifiedScopeProjection
 import build.raft.app.network.sync.toThreadMessageItem
 import build.raft.app.network.sync.windowEnvelopes
+import build.raft.messagesync.core.ScopeGapFetchPlan
+import build.raft.messagesync.core.ScopeGapPlanInput
+import build.raft.messagesync.core.SyncMessageSegment
+import build.raft.messagesync.core.ViewportGapRequest
+import build.raft.messagesync.core.planScopeGapFetch
 import build.raft.app.resolveThreadRouteIdentity
 import build.raft.app.thread.resolveThreadRouteIdentity
 import build.raft.app.threadPayloadOwnerScopeId
@@ -1015,5 +1023,112 @@ internal class ThreadDurableCacheGateway(
             requestHeadEpoch = headEpochAtRequest,
             revAtRequest = revAtRequest,
         ) { isCurrentReplyCacheProvenance(context.provenance) }
+    }
+
+    /**
+     * Unified Message Sync Engine Phase 2a: opens a reactive local projection stream for the active
+     * conversation scope (and for a reply thread, also watches updates to its parent message).
+     * Strictly gated on `mobile_unified_message_store_v0`: returns `null` when disabled.
+     */
+    internal fun observeUnifiedScopeProjectionIfCurrent(
+        routePayload: RaftThreadScreenPayload,
+        routeIdentity: ThreadRouteIdentity,
+        context: ReplyCacheProducerContext,
+    ): Flow<UnifiedScopeProjection>? {
+        if (!isUnifiedMessageStoreEnabled(context.provenance.serverId)) return null
+        val observer = durableLastKnownReader?.scopeObserver ?: return null
+        if (!routeIdentity.canRenderTimelineCandidates) return null
+        val admission = durableScopeAdmission(routeIdentity, routePayload.durableReplyParentOrNull()) ?: return null
+        val channelId = routeIdentity.timelineChannelId ?: return null
+        val partition =
+            context.provenance.durableMessagePartitionOrNull(SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID)
+                ?: return null
+        if (!isCurrentReplyCacheProvenance(context.provenance)) return null
+        val allowedScopeKinds = routeIdentity.durableScopeKinds()
+        val fallbackScopeKind =
+            when (routeIdentity.surfaceKind) {
+                RaftThreadSurfaceKind.ReplyThread -> "thread"
+                RaftThreadSurfaceKind.DirectMessage -> "dm"
+                else -> "channel"
+            }
+        val parentWatch =
+            (admission as? DurableScopeAdmission.ReplyThread)?.parent?.let { parent ->
+                MessageSyncParentWatch(
+                    parentChannelId = parent.parentChannelId,
+                    parentMessageId = parent.rootMessageId,
+                )
+            }
+        val historyLimited = RaftHiddenHistoryStore.byChannel.value.containsKey(channelId)
+        return observer.observeConversationProjection(
+            partition = partition,
+            scopeId = channelId,
+            allowedScopeKinds = allowedScopeKinds,
+            fallbackScopeKind = fallbackScopeKind,
+            unifiedMessageStoreEnabled = true,
+            parentWatch = parentWatch,
+            historyLimited = historyLimited,
+            dbDispatcher = durableDbDispatcher,
+            isSessionCurrent = { isCurrentReplyCacheProvenance(context.provenance) },
+        )
+    }
+
+    /**
+     * Unified Message Sync Engine Phase 2a: consults `:message-sync-core`'s [planScopeGapFetch]
+     * against the scope's proven SQLite segments to decide whether an older/newer page or anchor
+     * jump is already covered locally. Strictly gated on `mobile_unified_message_store_v0`: returns
+     * `null` when disabled so the legacy OFF path is completely untouched.
+     */
+    internal suspend fun planUnifiedScopeGapFetchIfCurrent(
+        routePayload: RaftThreadScreenPayload,
+        routeIdentity: ThreadRouteIdentity,
+        context: ReplyCacheProducerContext,
+        request: ViewportGapRequest,
+        hasPendingNewerHint: Boolean = false,
+    ): ScopeGapFetchPlan? {
+        if (!isUnifiedMessageStoreEnabled(context.provenance.serverId)) return null
+        val reader = durableLastKnownReader ?: return null
+        if (!routeIdentity.canRenderTimelineCandidates) return null
+        if (durableScopeAdmission(routeIdentity, routePayload.durableReplyParentOrNull()) == null) return null
+        val channelId = routeIdentity.timelineChannelId ?: return null
+        val partition =
+            context.provenance.durableMessagePartitionOrNull(SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID)
+                ?: return null
+        if (!isCurrentReplyCacheProvenance(context.provenance)) return null
+        val allowedScopeKinds = routeIdentity.durableScopeKinds()
+        val (rawSegments, latestStoredSeq) =
+            withContext(durableDbDispatcher) {
+                val segs = reader.readSegments(partition, channelId, allowedScopeKinds)
+                val latest =
+                    if (request is ViewportGapRequest.Newer) {
+                        reader.readLatestStoredSeq(partition, channelId, allowedScopeKinds)
+                    } else {
+                        null
+                    }
+                segs to latest
+            }
+        if (!isCurrentReplyCacheProvenance(context.provenance)) return null
+        val syncSegments =
+            rawSegments.map { segment ->
+                SyncMessageSegment(
+                    lowSeq = segment.lowSeq,
+                    highSeq = segment.highSeq,
+                    reachesOldest = segment.reachesOldest,
+                    headAtVerify = segment.headAtVerify,
+                )
+            }
+        val historyLimited = RaftHiddenHistoryStore.byChannel.value.containsKey(channelId)
+        val effectiveNewerHint =
+            hasPendingNewerHint ||
+                (request is ViewportGapRequest.Newer && latestStoredSeq != null && latestStoredSeq > request.newestLoadedSeq)
+        return planScopeGapFetch(
+            ScopeGapPlanInput(
+                segments = syncSegments,
+                request = request,
+                localCanonicalCount = routePayload.messages.count { !it.activityPreviewSeed },
+                localPreviewCount = routePayload.messages.count { it.activityPreviewSeed },
+                historyLimited = historyLimited,
+                hasPendingNewerHint = effectiveNewerHint,
+            ),
+        )
     }
 }

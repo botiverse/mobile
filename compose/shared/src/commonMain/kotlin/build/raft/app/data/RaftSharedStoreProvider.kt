@@ -101,6 +101,7 @@ import build.raft.app.network.sync.CanonicalMessageV2ProductionCanary
 import build.raft.app.network.sync.DurablePartitionKey
 import build.raft.app.network.sync.MessagePreviewIngestionCoordinator
 import build.raft.app.network.sync.SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID
+import build.raft.app.network.sync.SyncScopeKey
 import build.raft.app.network.sync.ThreadRepliesAcceptedProjection
 import build.raft.app.network.sync.CanonicalMessageV2SnapshotCommitObserver
 import build.raft.app.network.sync.LegacyRealtimeDedupKey
@@ -1374,6 +1375,48 @@ internal class RaftSharedStoreProvider private constructor(
                     oldThreadScopeId = staleScopeId,
                     newThreadScopeId = resolvedThreadId.trim(),
                 )
+            }
+        }
+    }
+
+    /**
+     * Unified Message Sync Engine Phase 2a (RFC v9 §1.2): persists a confirmed viewer-private
+     * `hiddenForMe` overlay into `messageViewerOverlayEntity` and notifies reactive scope observers.
+     * Strictly gated on `mobile_unified_message_store_v0`: no-op when disabled.
+     */
+    internal fun recordHiddenForMeOverlayAsync(
+        serverId: String,
+        channelId: String,
+        messageId: String,
+    ) {
+        val cleanServer = serverId.trim()
+        val cleanChannel = channelId.trim()
+        val cleanMessage = messageId.trim()
+        if (cleanServer.isEmpty() || cleanChannel.isEmpty() || cleanMessage.isEmpty()) return
+        if (!isUnifiedMessageStoreEnabled(cleanServer)) return
+        val session = authStore.readInMemorySessionSnapshot()?.session ?: return
+        val accountId = session.user.id.trim().takeIf { it.isNotEmpty() } ?: return
+        val environmentId = apiEnvironmentStore.current().apiBaseUrl.trim().trimEnd('/')
+        if (environmentId.isEmpty()) return
+        val partition =
+            DurablePartitionKey(
+                environmentId = environmentId,
+                serverId = cleanServer,
+                principalId = accountId,
+                consumerId = SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID,
+            )
+        threadSendScope.launch {
+            runCatchingPreservingCancellation {
+                val expectedGen = canonicalMessageV2GenerationEngine.partitionGeneration(partition)
+                val kinds = canonicalMessageV2GenerationEngine.baselinedScopeKinds(partition, cleanChannel)
+                val targetKinds = if (kinds.isEmpty()) listOf("channel") else kinds
+                targetKinds.forEach { kind ->
+                    canonicalMessageV2GenerationEngine.recordHiddenForMeOverlay(
+                        scope = SyncScopeKey(partition = partition, scopeId = cleanChannel, scopeKind = kind),
+                        messageId = cleanMessage,
+                        expectedPartitionGeneration = expectedGen,
+                    )
+                }
             }
         }
     }

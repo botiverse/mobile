@@ -11,6 +11,7 @@ import build.raft.app.shared.data.local.SyncCursorEntity
 import build.raft.messagesync.core.MessageVersionMergeDecision
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -371,6 +372,32 @@ interface CanonicalMessageV2Store {
         oldThreadScopeId: SyncScopeId,
         newThreadScopeId: SyncScopeId,
     ): Int = 0
+
+    /**
+     * Unified Message Sync Engine Phase 2a: in-process reactive invalidation bus emitted on every
+     * canonical write, preview write, viewer-overlay write, scope eviction, or partition clear.
+     */
+    val scopeInvalidationBus: MessageSyncScopeInvalidationBus?
+        get() = null
+
+    /**
+     * Unified Message Sync Engine Phase 2a (RFC v9 §1.2): records a one-way viewer-private
+     * `hiddenForMe` overlay for [messageId] inside [scope] in `messageViewerOverlayEntity`.
+     * Returns true when newly inserted, false if already hidden or blank.
+     */
+    suspend fun recordHiddenForMeOverlay(
+        scope: SyncScopeKey,
+        messageId: String,
+    ): Boolean = false
+
+    /** Reads all `hiddenForMe` message IDs persisted in `messageViewerOverlayEntity` for [scope]. */
+    suspend fun readHiddenForMeMessageIds(scope: SyncScopeKey): Set<String> = emptySet()
+
+    /** Checks whether [messageId] carries a viewer-private `hiddenForMe` overlay anywhere in [partition]. */
+    suspend fun isMessageHiddenForMeInPartition(
+        partition: DurablePartitionKey,
+        messageId: String,
+    ): Boolean = false
 }
 
 /** Outcome of writing preview stubs into isolated `messagePreviewEntity`. */
@@ -464,6 +491,23 @@ class CanonicalMessageV2GenerationEngine(
     private val headEpochByPartition = mutableMapOf<DurablePartitionKey, Long>()
     private val partitionRevocationObservers = mutableListOf<suspend (DurablePartitionKey) -> Unit>()
     private val scopeInvalidationObservers = mutableListOf<suspend (Set<SyncScopeKey>) -> Unit>()
+
+    /**
+     * Unified Message Sync Engine Phase 2a: reactive invalidation bus shared with [store] when
+     * supported (or owned by this engine for test fakes).
+     */
+    @RaftCoreInternalApi val scopeInvalidationBus: MessageSyncScopeInvalidationBus =
+        store.scopeInvalidationBus ?: MessageSyncScopeInvalidationBus()
+
+    @RaftCoreInternalApi fun createScopeObserver(
+        defaultDbDispatcher: CoroutineDispatcher? = null,
+    ): MessageSyncScopeObserver =
+        MessageSyncScopeObserver(
+            store = store,
+            invalidationBus = scopeInvalidationBus,
+            previewKnownReplyCountFallback = ::cachedPreviewKnownReplyCount,
+            defaultDbDispatcher = defaultDbDispatcher,
+        )
 
     suspend fun <T> withScopeWriter(scope: SyncScopeKey, block: suspend () -> T): T {
         requireV2Scope(scope)
@@ -859,6 +903,12 @@ class CanonicalMessageV2GenerationEngine(
         }
         targetPartitions.forEach { partition ->
             coordinator.invalidate(partition)
+            scopeInvalidationBus.emit(
+                partition = partition,
+                scopeKind = null,
+                scopeId = null,
+                reason = MessageSyncScopeChangeReason.PartitionCleared,
+            )
             observers.forEach { observer -> observer(partition) }
         }
     }
@@ -1000,6 +1050,40 @@ class CanonicalMessageV2GenerationEngine(
         removed
     }
 
+    /**
+     * Unified Message Sync Engine Phase 2a (RFC v9 §1.2): provenance-fenced write of a viewer-private
+     * `hiddenForMe` overlay into `messageViewerOverlayEntity`, emitting a targeted reactive
+     * [MessageSyncScopeChangeReason.ViewerOverlayWrite] event for [scope] and [messageId].
+     */
+    @RaftCoreInternalApi suspend fun recordHiddenForMeOverlay(
+        scope: SyncScopeKey,
+        messageId: String,
+        expectedPartitionGeneration: Long? = null,
+    ): Boolean = withPartitionMutation(scope.partition) {
+        requireV2Scope(scope)
+        val cleanId = messageId.trim().takeIf { it.isNotEmpty() } ?: return@withPartitionMutation false
+        if (!isCurrentGeneration(scope.partition, expectedPartitionGeneration)) {
+            return@withPartitionMutation false
+        }
+        val inserted = store.recordHiddenForMeOverlay(scope, cleanId)
+        if (inserted && store.scopeInvalidationBus == null) {
+            scopeInvalidationBus.emit(
+                partition = scope.partition,
+                scopeKind = scope.scopeKind,
+                scopeId = scope.scopeId,
+                reason = MessageSyncScopeChangeReason.ViewerOverlayWrite,
+                touchedMessageIds = setOf(cleanId),
+            )
+        }
+        inserted
+    }
+
+    /** Reads all `hiddenForMe` viewer-overlay message IDs for [scope]. */
+    @RaftCoreInternalApi suspend fun readHiddenForMeMessageIds(scope: SyncScopeKey): Set<String> {
+        requireV2Scope(scope)
+        return store.readHiddenForMeMessageIds(scope)
+    }
+
     private suspend fun <T> withPartitionMutation(
         partition: DurablePartitionKey,
         block: suspend () -> T,
@@ -1070,6 +1154,8 @@ fun CanonicalMessageV2ScopePoisoned.diagnosticsLabel(): String = "fact=${factId.
     private val logger: (String) -> Unit = {},
     /** Task #14a: one self-tagged `canonical_v2_partial_completed` line per completed partial fact. */
     private val factLogger: (String) -> Unit = {},
+    /** Unified Message Sync Engine Phase 2a: reactive invalidation bus emitted after committed writes. */
+    override val scopeInvalidationBus: MessageSyncScopeInvalidationBus = MessageSyncScopeInvalidationBus(),
 ) : CanonicalMessageV2Store {
     override suspend fun applySnapshot(frame: CanonicalMessageV2SnapshotFrame) =
         applyFrame(frame.scope, frame.envelopes, frame.cursor, rebaseline = true, insertOnly = false, preserveUpdatedAt = false)
@@ -1197,6 +1283,23 @@ fun CanonicalMessageV2ScopePoisoned.diagnosticsLabel(): String = "fact=${factId.
         if (faultHook.shouldKillAt(PersistFaultPoint.AfterCommit)) {
             throw PersistKilled(PersistFaultPoint.AfterCommit)
         }
+        if (envelopes.isNotEmpty() || coverage != null) {
+            scopeInvalidationBus.emit(
+                partition = scope.partition,
+                scopeKind = scope.scopeKind,
+                scopeId = scope.scopeId,
+                reason = MessageSyncScopeChangeReason.CanonicalWrite,
+                touchedMessageIds = envelopes.mapTo(LinkedHashSet()) { it.fact.id },
+            )
+        }
+        evictedScopes.forEach { evicted ->
+            scopeInvalidationBus.emit(
+                partition = evicted.partition,
+                scopeKind = evicted.scopeKind,
+                scopeId = evicted.scopeId,
+                reason = MessageSyncScopeChangeReason.ScopeEvicted,
+            )
+        }
         return CanonicalMessageV2StoreWriteResult(evictedScopes, committedCursor)
     }
 
@@ -1284,6 +1387,21 @@ fun CanonicalMessageV2ScopePoisoned.diagnosticsLabel(): String = "fact=${factId.
         }
         if (faultHook.shouldKillAt(PersistFaultPoint.AfterCommit)) {
             throw PersistKilled(PersistFaultPoint.AfterCommit)
+        }
+        scopeInvalidationBus.emit(
+            partition = scope.partition,
+            scopeKind = scope.scopeKind,
+            scopeId = scope.scopeId,
+            reason = MessageSyncScopeChangeReason.CanonicalWrite,
+            touchedMessageIds = envelopes.mapTo(LinkedHashSet()) { it.fact.id },
+        )
+        evictedScopes.forEach { evicted ->
+            scopeInvalidationBus.emit(
+                partition = evicted.partition,
+                scopeKind = evicted.scopeKind,
+                scopeId = evicted.scopeId,
+                reason = MessageSyncScopeChangeReason.ScopeEvicted,
+            )
         }
         return CanonicalMessageV2StoreWriteResult(evictedScopes, committedCursor)
     }
@@ -1921,6 +2039,14 @@ fun CanonicalMessageV2ScopePoisoned.diagnosticsLabel(): String = "fact=${factId.
         database.transaction {
             evictScopeAndDependentRepliesInsideTransaction(scope, clearedScopes)
         }
+        (clearedScopes + scope).forEach { evicted ->
+            scopeInvalidationBus.emit(
+                partition = evicted.partition,
+                scopeKind = evicted.scopeKind,
+                scopeId = evicted.scopeId,
+                reason = MessageSyncScopeChangeReason.ScopeEvicted,
+            )
+        }
         return clearedScopes
     }
 
@@ -1960,6 +2086,12 @@ fun CanonicalMessageV2ScopePoisoned.diagnosticsLabel(): String = "fact=${factId.
             // The write revision is kept on purpose: a request that read it before this clear must never
             // overwrite a fact written after it, so the counter never restarts.
         }
+        scopeInvalidationBus.emit(
+            partition = partition,
+            scopeKind = null,
+            scopeId = null,
+            reason = MessageSyncScopeChangeReason.PartitionCleared,
+        )
     }
 
     override suspend fun clearHeadVerification(partition: DurablePartitionKey) {
@@ -2148,6 +2280,23 @@ fun CanonicalMessageV2ScopePoisoned.diagnosticsLabel(): String = "fact=${factId.
 
             evictedScopes += prunePartitionInsideTransaction(scope.partition)
         }
+        if (writtenIds.isNotEmpty() || (knownReplyCount != null && knownReplyCount >= 0)) {
+            scopeInvalidationBus.emit(
+                partition = scope.partition,
+                scopeKind = scope.scopeKind,
+                scopeId = scope.scopeId,
+                reason = MessageSyncScopeChangeReason.PreviewWrite,
+                touchedMessageIds = writtenIds.toSet(),
+            )
+        }
+        evictedScopes.forEach { evicted ->
+            scopeInvalidationBus.emit(
+                partition = evicted.partition,
+                scopeKind = evicted.scopeKind,
+                scopeId = evicted.scopeId,
+                reason = MessageSyncScopeChangeReason.ScopeEvicted,
+            )
+        }
         return CanonicalMessageV2PreviewWriteResult(
             writtenIds = writtenIds,
             hydrationNeededIds = hydrationNeededIds,
@@ -2240,6 +2389,14 @@ fun CanonicalMessageV2ScopePoisoned.diagnosticsLabel(): String = "fact=${factId.
                 }
             }
         }
+        evictedScopes.forEach { evicted ->
+            scopeInvalidationBus.emit(
+                partition = evicted.partition,
+                scopeKind = evicted.scopeKind,
+                scopeId = evicted.scopeId,
+                reason = MessageSyncScopeChangeReason.ScopeEvicted,
+            )
+        }
         return evictedScopes
     }
 
@@ -2272,7 +2429,91 @@ fun CanonicalMessageV2ScopePoisoned.diagnosticsLabel(): String = "fact=${factId.
                 )
             }
         }
+        if (deletedCount > 0) {
+            scopeInvalidationBus.emit(
+                partition = partition,
+                scopeKind = "thread",
+                scopeId = oldThreadScopeId,
+                reason = MessageSyncScopeChangeReason.PreviewWrite,
+            )
+        }
         return deletedCount
+    }
+
+    override suspend fun recordHiddenForMeOverlay(
+        scope: SyncScopeKey,
+        messageId: String,
+    ): Boolean {
+        requireV2Scope(scope)
+        val cleanId = messageId.trim().takeIf { it.isNotEmpty() } ?: return false
+        var inserted = false
+        database.transaction {
+            val existing = queries.selectMessageViewerOverlay(
+                serverId = scope.serverId,
+                environmentId = scope.environmentId,
+                principalId = scope.principalId,
+                consumerId = scope.consumerId,
+                scopeKind = scope.scopeKind,
+                scopeId = scope.scopeId,
+                subjectKind = "message",
+                subjectId = cleanId,
+                overlayKind = "hidden_for_me",
+            ).executeAsOneOrNull()
+            if (existing == null) {
+                queries.insertMessageViewerOverlay(
+                    environmentId = scope.environmentId,
+                    serverId = scope.serverId,
+                    principalId = scope.principalId,
+                    consumerId = scope.consumerId,
+                    scopeKind = scope.scopeKind,
+                    scopeId = scope.scopeId,
+                    subjectKind = "message",
+                    subjectId = cleanId,
+                    overlayKind = "hidden_for_me",
+                    overlayVersion = 1L,
+                    completeness = "complete",
+                    payloadJson = """{"hiddenForMe":true}""",
+                )
+                inserted = true
+            }
+        }
+        if (inserted) {
+            scopeInvalidationBus.emit(
+                partition = scope.partition,
+                scopeKind = scope.scopeKind,
+                scopeId = scope.scopeId,
+                reason = MessageSyncScopeChangeReason.ViewerOverlayWrite,
+                touchedMessageIds = setOf(cleanId),
+            )
+        }
+        return inserted
+    }
+
+    override suspend fun readHiddenForMeMessageIds(scope: SyncScopeKey): Set<String> {
+        requireV2Scope(scope)
+        return database.queries.selectHiddenForMeMessageIdsInScope(
+            serverId = scope.serverId,
+            environmentId = scope.environmentId,
+            principalId = scope.principalId,
+            consumerId = scope.consumerId,
+            scopeKind = scope.scopeKind,
+            scopeId = scope.scopeId,
+        ).executeAsList().toSet()
+    }
+
+    override suspend fun isMessageHiddenForMeInPartition(
+        partition: DurablePartitionKey,
+        messageId: String,
+    ): Boolean {
+        require(partition.consumerId == SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID)
+        val cleanId = messageId.trim().takeIf { it.isNotEmpty() } ?: return false
+        return database.queries.countHiddenForMeOverlayInPartition(
+            serverId = partition.serverId,
+            environmentId = partition.environmentId,
+            principalId = partition.principalId,
+            consumerId = partition.consumerId,
+            subjectId = cleanId,
+        ).executeAsOne() > 0L
     }
 
     private fun upsertPreviewRowInsideTransaction(scope: SyncScopeKey, preview: MessagePreviewRecord) {

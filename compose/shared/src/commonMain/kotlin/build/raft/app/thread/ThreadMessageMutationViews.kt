@@ -123,7 +123,12 @@ internal fun rememberThreadMessageMutationHost(
                     scope = scope,
                     flushScope = sharedStores.threadSendScope,
                     showUndoToast = { undoToast -> showThreadMessageDeleteUndoToast(bridge, undoToast) },
-                    onMessageHiddenConfirmed = { hiddenMessageId, _, _ ->
+                    onMessageHiddenConfirmed = { hiddenMessageId, hiddenChannelId, _ ->
+                        sharedStores.recordHiddenForMeOverlayAsync(
+                            serverId = server,
+                            channelId = hiddenChannelId,
+                            messageId = hiddenMessageId,
+                        )
                         val payload = threadViewModel.state.value.payload
                         val resolvedQuotesStore = sharedStores.resolvedQuotesStore
                         resolvedQuotesStore.invalidateQuotesOf(server, hiddenMessageId)
