@@ -7,8 +7,10 @@ import build.raft.app.data.RAFT_FRESHNESS_COALESCE_MILLIS
 import build.raft.designsystem.components.RaftMobileNavServerPopoverItem
 import build.raft.designsystem.components.rememberRaftMobileNavServerPopoverState
 import build.raft.designsystem.components.RaftSideAction
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.platform.testTag
+import build.raft.designsystem.components.raftTouchTarget
 import build.raft.designsystem.components.RaftIconTile
 import build.raft.designsystem.components.RaftIconTileSize
 import build.raft.designsystem.components.RaftIconTileVariant
@@ -7318,11 +7320,23 @@ private fun HomeServerDrawerPanel(
                     maxLines = 1
                 )
                 val createServerLabel = stringResource(Res.string.auth_action_create_server)
+                val createServerInteractionSource = remember { MutableInteractionSource() }
                 Box(
                     modifier =
                         Modifier
                             .size(36.dp)
-                            .raftClickable(onClick = onCreateServerClick, shape = RoundedCornerShape(RaftAppRadius.Control), surface = RaftPressSurface.Frame)
+                            .raftTouchTarget(
+                                enabled = true,
+                                interactionSource = createServerInteractionSource,
+                                onClick = onCreateServerClick,
+                            )
+                            .raftClickable(
+                                onClick = onCreateServerClick,
+                                role = Role.Button,
+                                shape = RoundedCornerShape(RaftAppRadius.Control),
+                                surface = RaftPressSurface.Frame,
+                                interactionSource = createServerInteractionSource,
+                            )
                             .semantics { contentDescription = createServerLabel },
                     contentAlignment = Alignment.Center
                 ) {
@@ -7711,6 +7725,8 @@ private fun HomeServerDrawerServerHeader(
             }
         }
         if (interactive) {
+            val expandedStateLabel = stringResource(Res.string.common_state_expanded)
+            val collapsedStateLabel = stringResource(Res.string.common_state_collapsed)
             Box(
                 modifier =
                     Modifier
@@ -7727,9 +7743,13 @@ private fun HomeServerDrawerServerHeader(
                                     onSectionToggle = onSectionToggle,
                                 )
                             },
-                            role = null,
+                            role = Role.Button,
                             tier = RaftHoverTier.Subtle,
-                        ),
+                        )
+                        .semantics {
+                            contentDescription = section.server.name
+                            stateDescription = if (section.expanded) expandedStateLabel else collapsedStateLabel
+                        },
                 contentAlignment = Alignment.Center
             ) {
                 RaftLucideIcon(

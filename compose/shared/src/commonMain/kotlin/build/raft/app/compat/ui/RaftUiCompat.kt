@@ -22,7 +22,6 @@ import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.backhandler.BackHandler as ComposeBackHandler
-import androidx.compose.ui.composed
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -165,43 +164,43 @@ data class KeyboardParams(val height: Float, val duration: Float)
  * navigation bar) counted the navigation bar twice and left a gap between the composer and the
  * keyboard. See [raftKeyboardHeightExcludesNavigationBars].
  */
-fun Modifier.keyboardHeightChange(keyboardHeightChange: (KeyboardParams) -> Unit): Modifier =
-    composed {
-        val density = LocalDensity.current
-        val ime = WindowInsets.ime
-        val navigationBars = WindowInsets.navigationBars
-        val hostIme = LocalRaftHostImeInsets.current
-        // Covered/leaving stack pages stay composed beneath the top page (RaftStackCoveredKeepsSizePages)
-        // and must not subscribe to window-wide IME progress frames while hidden (#proj-mobile:#460).
-        val imeActive = LocalRaftPageActive.current || LocalRaftStackPageInMotion.current
-        val callback by rememberUpdatedState(keyboardHeightChange)
-        val lastReportedDpState = remember { mutableStateOf<Float?>(null) }
-        LaunchedEffect(imeActive, density, ime, navigationBars, hostIme) {
-            if (!imeActive) {
-                val previous = lastReportedDpState.value
-                if (previous != null && previous != 0f) {
-                    lastReportedDpState.value = 0f
-                    callback(KeyboardParams(0f, 0f))
-                }
-                return@LaunchedEffect
+@Composable
+fun Modifier.keyboardHeightChange(keyboardHeightChange: (KeyboardParams) -> Unit): Modifier {
+    val density = LocalDensity.current
+    val ime = WindowInsets.ime
+    val navigationBars = WindowInsets.navigationBars
+    val hostIme = LocalRaftHostImeInsets.current
+    // Covered/leaving stack pages stay composed beneath the top page (RaftStackCoveredKeepsSizePages)
+    // and must not subscribe to window-wide IME progress frames while hidden (#proj-mobile:#460).
+    val imeActive = LocalRaftPageActive.current || LocalRaftStackPageInMotion.current
+    val callback by rememberUpdatedState(keyboardHeightChange)
+    val lastReportedDpState = remember { mutableStateOf<Float?>(null) }
+    LaunchedEffect(imeActive, density, ime, navigationBars, hostIme) {
+        if (!imeActive) {
+            val previous = lastReportedDpState.value
+            if (previous != null && previous != 0f) {
+                lastReportedDpState.value = 0f
+                callback(KeyboardParams(0f, 0f))
             }
-            snapshotFlow {
-                val imeBottom = raftImeBottomPx(ime, hostIme, density)
-                val navigationBottom =
-                    if (raftKeyboardHeightExcludesNavigationBars) navigationBars.getBottom(density) else 0
-                val keyboardPx = (imeBottom - navigationBottom).coerceAtLeast(0)
-                with(density) { keyboardPx.toDp().value }
-            }
-                .distinctUntilChanged()
-                .collect { heightDp ->
-                    if (lastReportedDpState.value != heightDp) {
-                        lastReportedDpState.value = heightDp
-                        callback(KeyboardParams(heightDp, 0f))
-                    }
-                }
+            return@LaunchedEffect
         }
-        this
+        snapshotFlow {
+            val imeBottom = raftImeBottomPx(ime, hostIme, density)
+            val navigationBottom =
+                if (raftKeyboardHeightExcludesNavigationBars) navigationBars.getBottom(density) else 0
+            val keyboardPx = (imeBottom - navigationBottom).coerceAtLeast(0)
+            with(density) { keyboardPx.toDp().value }
+        }
+            .distinctUntilChanged()
+            .collect { heightDp ->
+                if (lastReportedDpState.value != heightDp) {
+                    lastReportedDpState.value = heightDp
+                    callback(KeyboardParams(heightDp, 0f))
+                }
+            }
     }
+    return this
+}
 
 /**
  * True where the Kuikly host reported keyboard heights without the navigation bar (Android:

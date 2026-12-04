@@ -46,6 +46,8 @@ import build.raft.app.data.AgentSkillsState
 import build.raft.app.data.AgentSkillSummary
 import build.raft.app.data.DataResult
 import build.raft.app.data.McpAgentAppView
+import build.raft.app.data.McpModelAgentApp
+import build.raft.app.data.isMcpAccountModelOff
 import build.raft.app.data.SharedAgentDetailStore
 import build.raft.app.data.RaftAgentsApiClient
 import build.raft.app.data.RaftTimeFormatRuntime
@@ -74,6 +76,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.collapse
 import androidx.compose.ui.semantics.expand
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
 import build.raft.designsystem.components.RaftAvatarSize
@@ -1021,14 +1024,25 @@ private fun MembersWorkspaceNodeRow(
     // Web TreeNode: `py-1 pr-2 gap-1`, Space Mono code text; a folder starts 8dp + 16dp per level
     // (chevron, then the folder), a file 22dp + 16dp per level so its icon lines up with the
     // folder's. 14dp glyphs; no sizes.
+    val expandedStateLabel = if (folder) stringResource(Res.string.common_state_expanded) else null
+    val collapsedStateLabel = if (folder) stringResource(Res.string.common_state_collapsed) else null
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .raftClickable(
                     onClick = { if (folder) onToggleDirectory(node.path) else onSelectFile(node.path) },
-                    role = null,
+                    role = Role.Button,
                     tier = RaftHoverTier.Subtle,
+                )
+                .then(
+                    if (folder) {
+                        Modifier.semantics {
+                            stateDescription = if (expanded) expandedStateLabel.orEmpty() else collapsedStateLabel.orEmpty()
+                        }
+                    } else {
+                        Modifier
+                    }
                 )
                 .padding(start = (row.depth * 16 + if (folder) 8 else 22).dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -1158,6 +1172,13 @@ internal fun MembersAgentAppsTab(
 internal const val MembersAgentAppsTitleTag: String = "agent-apps-title"
 internal const val MembersAgentAppsSubtitleTag: String = "agent-apps-subtitle"
 
+private sealed interface McpModelAgentAppsLoadState {
+    data object Off : McpModelAgentAppsLoadState
+    data object Loading : McpModelAgentAppsLoadState
+    data class Ready(val apps: List<McpModelAgentApp>) : McpModelAgentAppsLoadState
+    data class Error(val traceId: String?) : McpModelAgentAppsLoadState
+}
+
 @Composable
 private fun MembersAgentAppsSection(
     agentId: MemberId,
@@ -1177,7 +1198,56 @@ private fun MembersAgentAppsSection(
     val items = appLogins?.items.orEmpty()
     val pending = remember(items) { membersAgentAppPendingRequests(items) }
 
-    // Managed MCP Apps for this Agent (`GET /api/mcp/agents/:agentId`, slock `#16234/#16240/#16243/#17617`).
+    // Shared/personal account model (`mcp_account_model`, `slock#18150` / `#18162`): reads
+    // `GET /api/mcp/agents/:agentId/apps`; on 404 `managed_mcp_account_model_off` falls back cleanly
+    // to the legacy MCP rows below.
+    val modelFlagOn = mcpHost?.mcpAccountModelEnabled == true
+    var mcpModelState by remember(agentId, mcpHost, modelFlagOn) {
+        mutableStateOf<McpModelAgentAppsLoadState>(
+            if (modelFlagOn) McpModelAgentAppsLoadState.Loading else McpModelAgentAppsLoadState.Off
+        )
+    }
+    var mcpModelReloadNonce by remember(agentId, mcpHost) { mutableStateOf(0) }
+    val currentShownAgentId = rememberUpdatedState(agentId)
+
+    suspend fun reloadMcpModelApps() {
+        val activeHost = mcpHost ?: return
+        val capturedAgentId = agentId
+        when (val res = activeHost.loadAgentMcpModelApps(capturedAgentId)) {
+            is DataResult.Content -> {
+                if (currentShownAgentId.value != capturedAgentId) return
+                mcpModelState = McpModelAgentAppsLoadState.Ready(res.data)
+            }
+            is DataResult.Error -> {
+                if (currentShownAgentId.value != capturedAgentId) return
+                if (res.error.isMcpAccountModelOff()) {
+                    mcpModelState = McpModelAgentAppsLoadState.Off
+                } else if (mcpModelState !is McpModelAgentAppsLoadState.Ready) {
+                    // Failed re-read keeps what is already on screen (web `useMcpModelRead`).
+                    mcpModelState = McpModelAgentAppsLoadState.Error(res.error.traceId)
+                }
+            }
+            is DataResult.NoPermission -> {
+                if (currentShownAgentId.value != capturedAgentId) return
+                if (mcpModelState !is McpModelAgentAppsLoadState.Ready) {
+                    mcpModelState = McpModelAgentAppsLoadState.Error(res.blocker.traceId)
+                }
+            }
+            is DataResult.Empty -> {
+                if (currentShownAgentId.value != capturedAgentId) return
+                mcpModelState = McpModelAgentAppsLoadState.Ready(emptyList())
+            }
+        }
+    }
+
+    LaunchedEffect(agentId, mcpHost, modelFlagOn, mcpModelReloadNonce) {
+        if (!modelFlagOn || mcpHost == null) return@LaunchedEffect
+        reloadMcpModelApps()
+    }
+
+    val mcpModelActive = modelFlagOn && mcpModelState != McpModelAgentAppsLoadState.Off
+
+    // Managed MCP Apps for this Agent (`GET /api/mcp/agents/:agentId`, legacy path when `mcp_account_model` is OFF).
     // Keyed by `agentId` so switching Agents drops old rows, errors, and open dialogs immediately.
     var mcpApps by remember(agentId, mcpHost) { mutableStateOf<List<McpAgentAppView>>(emptyList()) }
     var mcpError by remember(agentId, mcpHost) { mutableStateOf<Pair<String, String?>?>(null) }
@@ -1186,11 +1256,11 @@ private fun MembersAgentAppsSection(
     var revokingMcpInFlight by remember(agentId, mcpHost) { mutableStateOf(false) }
     var revokingMcpError by remember(agentId, mcpHost) { mutableStateOf<Pair<String, String?>?>(null) }
     var mcpReloadNonce by remember(agentId, mcpHost) { mutableStateOf(0) }
-    val currentShownAgentId = rememberUpdatedState(agentId)
     val mcpLoadFailedText = stringResource(Res.string.member_mcp_load_failed)
     val mcpRevokeFailedText = stringResource(Res.string.member_mcp_revoke_failed)
 
-    LaunchedEffect(agentId, mcpHost, mcpReloadNonce) {
+    LaunchedEffect(agentId, mcpHost, mcpReloadNonce, mcpModelActive) {
+        if (mcpModelActive) return@LaunchedEffect
         val activeHost = mcpHost ?: return@LaunchedEffect
         when (val res = activeHost.loadAgentMcpApps(agentId)) {
             is DataResult.Content -> {
@@ -1211,13 +1281,13 @@ private fun MembersAgentAppsSection(
     }
 
     val activeMcpApps = remember(mcpApps) { mcpApps.filter { it.isGrantedToAgent() } }
-    val grantableMcpApps = remember(mcpApps) { mcpApps.filter { !it.isGrantedToAgent() } }
+    val grantableMcpApps = remember(mcpApps, mcpModelActive) { if (mcpModelActive) emptyList() else mcpApps.filter { !it.isGrantedToAgent() } }
     var granting by remember(agentId) { mutableStateOf(false) }
     val canOfferGrant =
         canManage &&
             appLogins?.loadState != AgentAppLoginLoadState.NoPermission &&
             appLogins?.loadState != AgentAppLoginLoadState.Error &&
-            (appAccess?.onLoadGrantableApps != null || mcpHost != null)
+            (appAccess?.onLoadGrantableApps != null || (!mcpModelActive && mcpHost != null))
     val agentDisplayName =
         detail?.summary?.displayName?.trim()?.takeIf { it.isNotEmpty() }
             ?: detail?.summary?.name?.trim()?.takeIf { it.isNotEmpty() }
@@ -1338,46 +1408,96 @@ private fun MembersAgentAppsSection(
                             RaftTraceIdNote(error.traceId)
                         }
                     }
-                    mcpError?.let { (message, traceId) ->
-                        Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            RaftBanner(
-                                description = message,
-                                status = RaftBannerStatus.Warning,
-                                size = RaftBannerSize.Sm
-                            )
-                            RaftTraceIdNote(traceId)
+                    if (!mcpModelActive) {
+                        mcpError?.let { (message, traceId) ->
+                            Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                RaftBanner(
+                                    description = message,
+                                    status = RaftBannerStatus.Warning,
+                                    size = RaftBannerSize.Sm
+                                )
+                                RaftTraceIdNote(traceId)
+                            }
                         }
                     }
                     // One flat row per App (MCP Apps + ordinary Apps by `clientId`) inside a single
                     // RaftListRowGroup (web AgentAppAccessTab / App detail v6).
                     val apps = remember(items) { membersAgentAppGrantGroups(items) }
-                    if (apps.isEmpty() && activeMcpApps.isEmpty()) {
+                    val showEmptyApps =
+                        if (mcpModelActive) {
+                            apps.isEmpty() &&
+                                mcpModelState is McpModelAgentAppsLoadState.Ready &&
+                                (mcpModelState as McpModelAgentAppsLoadState.Ready).apps.isEmpty()
+                        } else {
+                            apps.isEmpty() && activeMcpApps.isEmpty()
+                        }
+                    val showGroup =
+                        if (mcpModelActive) {
+                            apps.isNotEmpty() ||
+                                mcpModelState is McpModelAgentAppsLoadState.Error ||
+                                (mcpModelState is McpModelAgentAppsLoadState.Ready &&
+                                    (mcpModelState as McpModelAgentAppsLoadState.Ready).apps.isNotEmpty())
+                        } else {
+                            !showEmptyApps
+                        }
+                    if (showEmptyApps) {
                         RaftText(
                             text = stringResource(Res.string.member_state_no_connected_apps),
                             style = RaftTheme.typography.callout,
                             color = RaftTheme.colors.foregroundHint
                         )
-                    } else {
+                    } else if (showGroup) {
                         RaftListRowGroup(Modifier.fillMaxWidth()) {
                             var renderedCount = 0
-                            activeMcpApps.forEach { mcpApp ->
-                                if (renderedCount > 0) RaftSeparator(Modifier.padding(start = 16.dp))
-                                renderedCount += 1
-                                key("mcp:${mcpApp.id}") {
-                                    MembersAgentMcpAppRow(
-                                        app = mcpApp,
-                                        agentName = agentDisplayName.orEmpty(),
-                                        viewerUserId = mcpHost?.viewerUserId,
-                                        canManage = canManage,
-                                        onOpenUrl = onOpenUrl,
-                                        onChange = { target -> changingMcpApp = target },
-                                        revoking = revokingMcpInFlight && revokingMcpApp?.id == mcpApp.id,
-                                        onRevoke = { target ->
-                                            if (revokingMcpInFlight) return@MembersAgentMcpAppRow
-                                            revokingMcpApp = target
-                                            revokingMcpError = null
+                            if (mcpModelActive && mcpHost != null) {
+                                when (val modelState = mcpModelState) {
+                                    is McpModelAgentAppsLoadState.Error -> {
+                                        renderedCount += 1
+                                        MembersAgentMcpModelLoadFailedRow(
+                                            traceId = modelState.traceId,
+                                            onRetry = { mcpModelReloadNonce += 1 },
+                                        )
+                                    }
+                                    is McpModelAgentAppsLoadState.Ready -> {
+                                        modelState.apps.forEach { modelApp ->
+                                            if (renderedCount > 0) RaftSeparator(Modifier.padding(start = 16.dp))
+                                            renderedCount += 1
+                                            key("mcp-model:${modelApp.appId}") {
+                                                MembersAgentMcpModelAppRow(
+                                                    app = modelApp,
+                                                    agentId = agentId,
+                                                    agentName = agentDisplayName.orEmpty(),
+                                                    viewerUserId = mcpHost.viewerUserId,
+                                                    host = mcpHost,
+                                                    onReload = ::reloadMcpModelApps,
+                                                )
+                                            }
                                         }
-                                    )
+                                    }
+                                    McpModelAgentAppsLoadState.Loading,
+                                    McpModelAgentAppsLoadState.Off,
+                                    -> Unit
+                                }
+                            } else {
+                                activeMcpApps.forEach { mcpApp ->
+                                    if (renderedCount > 0) RaftSeparator(Modifier.padding(start = 16.dp))
+                                    renderedCount += 1
+                                    key("mcp:${mcpApp.id}") {
+                                        MembersAgentMcpAppRow(
+                                            app = mcpApp,
+                                            agentName = agentDisplayName.orEmpty(),
+                                            viewerUserId = mcpHost?.viewerUserId,
+                                            canManage = canManage,
+                                            onOpenUrl = onOpenUrl,
+                                            onChange = { target -> changingMcpApp = target },
+                                            revoking = revokingMcpInFlight && revokingMcpApp?.id == mcpApp.id,
+                                            onRevoke = { target ->
+                                                if (revokingMcpInFlight) return@MembersAgentMcpAppRow
+                                                revokingMcpApp = target
+                                                revokingMcpError = null
+                                            }
+                                        )
+                                    }
                                 }
                             }
                             apps.forEach { app ->
@@ -1411,7 +1531,7 @@ private fun MembersAgentAppsSection(
     }
     // Web `revokingMcp && canManageAgentAccess`: MCP App Revoke asks first (v33 D2 `agent-revoke`),
     // keeping any failure inside the dialog so the viewer can retry or cancel.
-    val pendingRevokeMcp = revokingMcpApp?.takeIf { canManage }
+    val pendingRevokeMcp = revokingMcpApp?.takeIf { canManage && !mcpModelActive }
     if (pendingRevokeMcp != null && mcpHost != null) {
         MembersAgentMcpRevokeDialog(
             app = pendingRevokeMcp,
@@ -1465,7 +1585,7 @@ private fun MembersAgentAppsSection(
             agentName = agentDisplayName
         )
     }
-    val editingMcpApp = changingMcpApp?.takeIf { canManage }
+    val editingMcpApp = changingMcpApp?.takeIf { canManage && !mcpModelActive }
     if (editingMcpApp != null && mcpHost != null) {
         MembersAgentMcpConnectionDialog(
             agentId = agentId,

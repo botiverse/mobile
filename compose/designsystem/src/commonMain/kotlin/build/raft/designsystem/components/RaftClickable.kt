@@ -3,26 +3,46 @@ package build.raft.designsystem.components
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.FocusInteraction
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.runtime.remember
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.translate
-import androidx.compose.ui.platform.debugInspectorInfo
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.node.CompositionLocalConsumerModifierNode
+import androidx.compose.ui.node.DelegatingNode
+import androidx.compose.ui.node.DrawModifierNode
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.TraversableNode
+import androidx.compose.ui.node.currentValueOf
+import androidx.compose.ui.node.findNearestAncestor
+import androidx.compose.ui.node.invalidateDraw
+import androidx.compose.ui.platform.InspectorInfo
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
 import build.raft.designsystem.haptics.RaftHapticRole
+import build.raft.designsystem.haptics.RaftHaptics
 import build.raft.designsystem.haptics.play
-import build.raft.designsystem.haptics.rememberRaftHaptics
-import build.raft.designsystem.theme.RaftTheme
+import build.raft.designsystem.haptics.raftNodeHaptics
+import build.raft.designsystem.theme.LocalRaftColors
+import kotlin.time.TimeSource
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /**
  * The app's one tappable primitive, for app parts no component covers (a disclosure row, a card
@@ -60,9 +80,13 @@ import build.raft.designsystem.theme.RaftTheme
  * block of the caller) and [onClickLabel].
  *
  * Chain it after the fill (`background`, a control surface) and before the padding, where a
- * bare `clickable` would go: it takes no layout room and changes nothing at rest. Its touch
- * target is the element's own box (no widening: use [RaftIconButton], which has a
- * [RaftIconButtonShape.Circle] too, for small icon actions that need the 44dp target).
+ * bare `clickable` would go: it takes no layout room and changes nothing at rest.
+ *
+ * **Touch target.** An element under 44dp takes taps up to 44dp round it ([raftTouchTarget],
+ * raft-ui's `::after`), with no change to its layout or look; a neighbour hit directly still
+ * wins. [touchTargetOptOut] (the reason, such as a dense grid whose cells must not reach each
+ * other) drops the widening; to keep a finger's taps strictly in the box also compose it in
+ * [RaftExactTouchBounds], since Compose's own near-hit still reaches a small element.
  *
  * [onLongClick], when set, is the control's long press (a finger's context menu, as a right
  * click is on the web); without it the element takes taps only.
@@ -89,91 +113,433 @@ fun Modifier.raftClickable(
     haptic: RaftHapticRole = RaftHapticRole.None,
     longClickHaptic: RaftHapticRole = RaftHapticRole.None,
     pressing: Boolean = false,
+    touchTargetOptOut: String? = null,
 ): Modifier =
-    composed(
-        inspectorInfo =
-            debugInspectorInfo {
-                name = "raftClickable"
-                properties["enabled"] = enabled
-                properties["role"] = role
-                properties["onClickLabel"] = onClickLabel
-                properties["shape"] = shape
-                properties["tier"] = tier
-                properties["surface"] = surface
-                properties["haptic"] = haptic
-                properties["pressing"] = pressing
-                properties["onClick"] = onClick
-            },
-    ) {
-        val ownSource = remember { MutableInteractionSource() }
-        val source = interactionSource ?: ownSource
-        val overlay =
-            rememberRaftStateOverlay(
-                source,
-                tier,
-                surface = surface,
+    // Three Modifier.Node elements, no `composed` (#proj-mobile:#547): each compares equal for
+    // the same arguments, so a recomposition that passes the same values leaves the nodes alone.
+    // The focus ring sits outside the clip, the overlay and the clickable inside it, as before.
+    this
+        .then(RaftClickableFocusRingElement(shape = shape, enabled = enabled))
+        .then(if (clipToShape && shape != RectangleShape) Modifier.clip(shape) else Modifier)
+        .then(
+            RaftClickableElement(
+                onClick = onClick,
                 enabled = enabled,
+                role = role,
+                onClickLabel = onClickLabel,
+                shape = shape,
+                tier = tier,
+                surface = surface,
                 selected = selected,
+                interactionSource = interactionSource,
+                onLongClick = onLongClick,
+                haptic = haptic,
+                longClickHaptic = longClickHaptic,
                 pressing = pressing,
-            )
-        val focused = enabled && raftIsFocusVisible(source)
-        val colors = RaftTheme.colors
-        val haptics = rememberRaftHaptics()
-        val click: () -> Unit = {
-            onClick()
-            haptics.play(haptic)
-        }
-        Modifier
-            .then(
-                when {
-                    !focused -> Modifier
-                    shape == RectangleShape -> Modifier.raftInsetFocusOutline(true, colors.foreground)
-                    else -> Modifier.raftShapeFocusRing(shape, gap = colors.layerCanvas, ink = colors.lineStrong)
-                },
-            )
-            .then(if (clipToShape && shape != RectangleShape) Modifier.clip(shape) else Modifier)
-            .raftStateOverlay(overlay, shape)
-            .raftPointerHover(source, enabled = enabled)
-            .then(
-                if (onLongClick == null) {
-                    Modifier.clickable(
-                        interactionSource = source,
-                        indication = null,
-                        enabled = enabled,
-                        onClickLabel = onClickLabel,
-                        role = role,
-                        onClick = click,
-                    )
-                } else {
-                    @OptIn(ExperimentalFoundationApi::class)
-                    Modifier.combinedClickable(
-                        interactionSource = source,
-                        indication = null,
-                        enabled = enabled,
-                        onClickLabel = onClickLabel,
-                        role = role,
-                        onLongClick = {
-                            onLongClick()
-                            haptics.play(longClickHaptic)
-                        },
-                        onClick = click,
-                    )
-                },
-            )
+                touchTargetOptOut = touchTargetOptOut,
+            ),
+        )
+
+/** What [RaftClickableFocusRingNode] answers to, so its [RaftClickableNode] can find it. */
+private object RaftClickableFocusRingKey
+
+/**
+ * The keyboard focus look of a [raftClickable], drawn outside its clip: `shadow-focus` round
+ * [shape] behind the element, or the 2dp inset outline over it for a [RectangleShape]. The
+ * [RaftClickableNode] after it in the chain reports focus; input mode and
+ * [LocalRaftFocusedPreview] are read at draw time.
+ */
+internal data class RaftClickableFocusRingElement(
+    val shape: Shape,
+    val enabled: Boolean,
+) : ModifierNodeElement<RaftClickableFocusRingNode>() {
+    override fun create() = RaftClickableFocusRingNode(shape, enabled)
+
+    override fun update(node: RaftClickableFocusRingNode) = node.update(shape, enabled)
+
+    override fun InspectorInfo.inspectableProperties() {
+        name = "raftClickableFocusRing"
+        properties["shape"] = shape
+        properties["enabled"] = enabled
     }
+}
+
+internal class RaftClickableFocusRingNode(
+    private var shape: Shape,
+    private var enabled: Boolean,
+) : DelegatingNode(), DrawModifierNode, CompositionLocalConsumerModifierNode, TraversableNode {
+    override val traverseKey: Any get() = RaftClickableFocusRingKey
+
+    /**
+     * The 44dp touch target ([raftTouchTarget]), outside the clip so the ring past the box reaches
+     * the element; set up by the [RaftClickableNode] that owns the source and the click.
+     */
+    private var touchTarget: RaftTouchTargetNode? = null
+
+    fun syncTouchTarget(on: Boolean, source: MutableInteractionSource, onClick: () -> Unit, onLongClick: (() -> Unit)?) {
+        val current = touchTarget
+        when {
+            on && current == null ->
+                touchTarget = delegate(RaftTouchTargetNode(RaftTouchTargetSize, true, source, onClick, onLongClick, expandStart = true, reach = null))
+            on && current != null -> {
+                current.interactionSource = source
+                current.onClick = onClick
+                current.updateLongClick(onLongClick)
+            }
+            !on && current != null -> {
+                undelegate(current)
+                touchTarget = null
+            }
+        }
+    }
+
+    /** Focused from the clickable's interaction source (set by [RaftClickableNode]). */
+    var focused: Boolean = false
+        set(value) {
+            if (field == value) return
+            field = value
+            invalidateDraw()
+        }
+
+    fun update(shape: Shape, enabled: Boolean) {
+        if (shape == this.shape && enabled == this.enabled) return
+        this.shape = shape
+        this.enabled = enabled
+        invalidateDraw()
+    }
+
+    override fun ContentDrawScope.draw() {
+        // raftIsFocusVisible: focused from the keyboard (a click focuses on desktop too, and the
+        // web shows no ring then), or forced by the screenshot preview local.
+        val keyboard = currentValueOf(LocalInputModeManager).inputMode == InputMode.Keyboard
+        val preview = currentValueOf(LocalRaftFocusedPreview)
+        val visible = enabled && ((focused && keyboard) || preview)
+        if (!visible) {
+            drawContent()
+            return
+        }
+        val colors = currentValueOf(LocalRaftColors)
+        if (shape == RectangleShape) {
+            drawContent()
+            drawRaftInsetFocusRing(Rect(Offset.Zero, size), 0.dp, colors.foreground)
+        } else {
+            drawShapeFocusRing(shape, gap = colors.layerCanvas, ink = colors.lineStrong)
+            drawContent()
+        }
+    }
+}
+
+/**
+ * The tap itself, with the press and hover overlay: owns the interaction source (the caller's,
+ * else its own), draws the overlay behind the content, emits Raft's pointer hover and delegates
+ * the tap, long press, focus and semantics to foundation's own `clickable` /
+ * `combinedClickable` node on that source. Plays the [haptic] after a click.
+ */
+internal data class RaftClickableElement(
+    val onClick: () -> Unit,
+    val enabled: Boolean,
+    val role: Role?,
+    val onClickLabel: String?,
+    val shape: Shape,
+    val tier: RaftHoverTier,
+    val surface: RaftPressSurface,
+    val selected: Boolean,
+    val interactionSource: MutableInteractionSource?,
+    val onLongClick: (() -> Unit)?,
+    val haptic: RaftHapticRole,
+    val longClickHaptic: RaftHapticRole,
+    val pressing: Boolean,
+    val touchTargetOptOut: String?,
+) : ModifierNodeElement<RaftClickableNode>() {
+    override fun create() = RaftClickableNode(this)
+
+    override fun update(node: RaftClickableNode) = node.update(this)
+
+    override fun InspectorInfo.inspectableProperties() {
+        name = "raftClickable"
+        properties["enabled"] = enabled
+        properties["role"] = role
+        properties["onClickLabel"] = onClickLabel
+        properties["shape"] = shape
+        properties["tier"] = tier
+        properties["surface"] = surface
+        properties["haptic"] = haptic
+        properties["pressing"] = pressing
+        properties["touchTargetOptOut"] = touchTargetOptOut
+        properties["onClick"] = onClick
+    }
+}
+
+/**
+ * The [ModifierNodeElement] behind a modifier built from [Modifier] itself (`Modifier.clickable(...)`
+ * is exactly its element), so a node can create and update foundation's node as a delegate.
+ */
+@Suppress("UNCHECKED_CAST")
+internal fun Modifier.asNodeElement(): ModifierNodeElement<Modifier.Node> =
+    checkNotNull(this as? ModifierNodeElement<Modifier.Node>) { "expected a single modifier element, got $this" }
+
+internal class RaftClickableNode(private var args: RaftClickableElement) : DelegatingNode() {
+    // Not CompositionLocalConsumerModifierNode / PointerInput / Semantics itself: a delegating
+    // node that is of a kind hides its delegates of that kind from dispatch, and foundation's
+    // clickable is all of those. Locals are read through [overlay].
+    override val shouldAutoInvalidate: Boolean get() = false
+
+    private val ownSource = MutableInteractionSource()
+    private val source: MutableInteractionSource get() = args.interactionSource ?: ownSource
+
+    // raftIsPressed / raftIsHovered / focus, collected from [source] while attached.
+    private var pressShown = false
+    private var hovered = false
+    private var focused = false
+    private var collecting: Job? = null
+    private var collectingFrom: MutableInteractionSource? = null
+    private var haptics: RaftHaptics? = null
+
+    // One lambda each for the node's life, so foundation's node sees the same onClick.
+    private val click: () -> Unit = {
+        args.onClick()
+        playHaptic(args.haptic)
+    }
+
+    private val longClick: () -> Unit = {
+        args.onLongClick?.invoke()
+        playHaptic(args.longClickHaptic)
+    }
+
+    private val overlay = delegate(OverlayNode())
+    private val hover = delegate(RaftPointerHoverNode(source, args.enabled))
+    private var tapIsCombined = args.onLongClick != null
+    private var tap: Modifier.Node = delegate(tapElement().create())
+
+    private fun tapElement(): ModifierNodeElement<Modifier.Node> {
+        val a = args
+        val element =
+            if (a.onLongClick == null) {
+                Modifier.clickable(
+                    interactionSource = source,
+                    indication = null,
+                    enabled = a.enabled,
+                    onClickLabel = a.onClickLabel,
+                    role = a.role,
+                    onClick = click,
+                )
+            } else {
+                @OptIn(ExperimentalFoundationApi::class)
+                Modifier.combinedClickable(
+                    interactionSource = source,
+                    indication = null,
+                    enabled = a.enabled,
+                    onClickLabel = a.onClickLabel,
+                    role = a.role,
+                    onLongClick = longClick,
+                    onClick = click,
+                )
+            }
+        return element.asNodeElement()
+    }
+
+    fun update(args: RaftClickableElement) {
+        val old = this.args
+        this.args = args
+        hover.update(source, args.enabled)
+        val combined = args.onLongClick != null
+        if (combined != tapIsCombined) {
+            undelegate(tap)
+            tapIsCombined = combined
+            tap = delegate(tapElement().create())
+        } else {
+            tapElement().update(tap)
+        }
+        if (isAttached && source !== collectingFrom) collect()
+        syncTouchTarget()
+        if (
+            old.enabled != args.enabled || old.selected != args.selected || old.pressing != args.pressing ||
+            old.tier != args.tier || old.surface != args.surface || old.shape != args.shape
+        ) {
+            overlay.invalidateDraw()
+        }
+    }
+
+    override fun onAttach() {
+        collect()
+        syncTouchTarget()
+    }
+
+    /** raftTouchTarget on the focus-ring node before the clip, while enabled and not opted out. */
+    private fun syncTouchTarget() {
+        if (!isAttached) return
+        val ring = findNearestAncestor(RaftClickableFocusRingKey) as? RaftClickableFocusRingNode ?: return
+        val a = args
+        // Only while enabled: a disabled element leaves every tap to what is under it.
+        ring.syncTouchTarget(a.enabled && a.touchTargetOptOut == null, source, click, if (a.onLongClick != null) longClick else null)
+    }
+
+    override fun onDetach() {
+        collecting = null
+        collectingFrom = null
+        haptics = null
+        reset()
+    }
+
+    private fun reset() {
+        pressShown = false
+        hovered = false
+        setFocused(false)
+        overlay.invalidateDraw()
+    }
+
+    private fun setFocused(value: Boolean) {
+        if (focused == value) return
+        focused = value
+        if (!isAttached) return
+        (findNearestAncestor(RaftClickableFocusRingKey) as? RaftClickableFocusRingNode)?.focused = value
+    }
+
+    /** [raftIsPressed], [raftIsHovered] and `collectIsFocusedAsState` in one collector. */
+    private fun collect() {
+        collecting?.cancel()
+        reset()
+        val from = source
+        collectingFrom = from
+        collecting =
+            coroutineScope.launch {
+                val presses = mutableListOf<PressInteraction.Press>()
+                val enters = mutableListOf<RaftPointerHoverInteraction.Enter>()
+                val focuses = mutableListOf<FocusInteraction.Focus>()
+                var since = TimeSource.Monotonic.markNow()
+                var ending: Job? = null
+                from.interactions.collect { interaction ->
+                    when (interaction) {
+                        is PressInteraction.Press -> {
+                            presses += interaction
+                            ending?.cancel()
+                            if (!pressShown) {
+                                pressShown = true
+                                since = TimeSource.Monotonic.markNow()
+                                overlay.invalidateDraw()
+                            }
+                        }
+                        is PressInteraction.Release -> {
+                            presses -= interaction.press
+                            if (presses.isEmpty()) {
+                                // A press shows for at least RaftPressMinimumMillis.
+                                val left = RaftPressMinimumMillis - since.elapsedNow().inWholeMilliseconds
+                                ending =
+                                    launch {
+                                        if (left > 0) delay(left)
+                                        pressShown = false
+                                        overlay.invalidateDraw()
+                                    }
+                            }
+                        }
+                        is PressInteraction.Cancel -> {
+                            presses -= interaction.press
+                            if (presses.isEmpty()) {
+                                ending?.cancel()
+                                pressShown = false
+                                overlay.invalidateDraw()
+                            }
+                        }
+                        is RaftPointerHoverInteraction.Enter -> {
+                            enters += interaction
+                            setHovered(enters.isNotEmpty())
+                        }
+                        is RaftPointerHoverInteraction.Exit -> {
+                            enters -= interaction.enter
+                            setHovered(enters.isNotEmpty())
+                        }
+                        is FocusInteraction.Focus -> {
+                            focuses += interaction
+                            setFocused(focuses.isNotEmpty())
+                        }
+                        is FocusInteraction.Unfocus -> {
+                            focuses -= interaction.focus
+                            setFocused(focuses.isNotEmpty())
+                        }
+                    }
+                }
+            }
+    }
+
+    private fun setHovered(value: Boolean) {
+        if (hovered == value) return
+        hovered = value
+        overlay.invalidateDraw()
+    }
+
+    private fun playHaptic(role: RaftHapticRole) {
+        if (role == RaftHapticRole.None || !isAttached) return
+        val h = haptics ?: overlay.raftNodeHaptics().also { haptics = it }
+        h.play(role)
+    }
+
+    /** [rememberRaftStateOverlay] + [raftStateOverlay]: the overlay in the shape, behind the content. */
+    private inner class OverlayNode : Modifier.Node(), DrawModifierNode, CompositionLocalConsumerModifierNode {
+        private val outline = RaftOutlineCache()
+
+        override fun ContentDrawScope.draw() {
+            val a = args
+            // Read unconditionally, as rememberRaftStateOverlay does.
+            val pressedPreview = currentValueOf(LocalRaftPressedPreview)
+            val hoveredPreview = currentValueOf(LocalRaftHoveredPreview)
+            val colors = currentValueOf(LocalRaftColors)
+            val color =
+                raftStateOverlayTarget(
+                    overlay = raftStateOverlayColors(a.tier, a.surface, colors),
+                    tier = a.tier,
+                    pressed = pressShown || a.pressing || pressedPreview,
+                    hovered = hovered || hoveredPreview,
+                    enabled = a.enabled,
+                    selected = a.selected,
+                )
+            if (color.alpha > 0f) drawOutline(outline.of(a.shape, this), color)
+            drawContent()
+        }
+    }
+}
+
+/**
+ * The outline of a shape at a draw scope's size, direction and density, made again only when
+ * one of them changes (what `drawWithCache` keeps for [raftStateOverlay]).
+ */
+internal class RaftOutlineCache {
+    private var shape: Shape? = null
+    private var size: Size = Size.Unspecified
+    private var layoutDirection: LayoutDirection? = null
+    private var density = 0f
+    private var fontScale = 0f
+    private var outline: Outline? = null
+
+    fun of(shape: Shape, scope: DrawScope): Outline {
+        val cached = outline
+        if (
+            cached != null && shape == this.shape && scope.size == size && scope.layoutDirection == layoutDirection &&
+            scope.density == density && scope.fontScale == fontScale
+        ) {
+            return cached
+        }
+        val made = shape.createOutline(scope.size, scope.layoutDirection, scope)
+        this.shape = shape
+        size = scope.size
+        layoutDirection = scope.layoutDirection
+        density = scope.density
+        fontScale = scope.fontScale
+        outline = made
+        return made
+    }
+}
 
 /**
  * `shadow-focus` round any [shape]: a [RaftFocusRing.Gap] band of [gap] then [RaftFocusRing.Width]
  * of [ink], outside the element, each the shape's outline grown by its distance. The radius-based
  * [raftFocusRing] stays for the components that know their radius.
  */
-private fun Modifier.raftShapeFocusRing(shape: Shape, gap: Color, ink: Color): Modifier =
-    drawBehind {
-        val gapPx = RaftFocusRing.Gap.toPx()
-        val widthPx = RaftFocusRing.Width.toPx()
-        drawShapeBand(shape, outset = gapPx / 2f, width = gapPx, color = gap)
-        drawShapeBand(shape, outset = gapPx + widthPx / 2f, width = widthPx, color = ink)
-    }
+private fun DrawScope.drawShapeFocusRing(shape: Shape, gap: Color, ink: Color) {
+    val gapPx = RaftFocusRing.Gap.toPx()
+    val widthPx = RaftFocusRing.Width.toPx()
+    drawShapeBand(shape, outset = gapPx / 2f, width = gapPx, color = gap)
+    drawShapeBand(shape, outset = gapPx + widthPx / 2f, width = widthPx, color = ink)
+}
 
 private fun DrawScope.drawShapeBand(shape: Shape, outset: Float, width: Float, color: Color) {
     val grown = Size(size.width + 2 * outset, size.height + 2 * outset)

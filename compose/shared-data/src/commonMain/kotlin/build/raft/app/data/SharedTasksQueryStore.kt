@@ -554,8 +554,10 @@ class SharedTasksQueryStore(
                 previous[id] != task && current.tasks[id] != task
             }
         var laneStates = current.laneStates
-        // Many at once is a list read landing, not live edits: patch only.
-        if (!bulk && changed.size <= LiveBatchLimit) {
+        // Many at once (or a bulk list read landing) is not a live edit: patch shown rows only,
+        // without triggering spurious `/api/tasks/server/counts` refreshes during open/loadMore.
+        val isLiveChange = !bulk && changed.size <= LiveBatchLimit
+        if (isLiveChange) {
             val compare = tasksQueryComparator(current.query.sort)
             current.lanes.forEach { lane ->
                 val laneState = laneStates[lane.key] ?: return@forEach
@@ -586,7 +588,7 @@ class SharedTasksQueryStore(
         }
         val next = current.copy(tasks = tasks, laneStates = laneStates)
         if (next != current) mutableState.value = next
-        if (changed.isNotEmpty() || left.isNotEmpty()) {
+        if ((isLiveChange && changed.isNotEmpty()) || (!bulk && left.isNotEmpty())) {
             countsLiveRevision++
             if (visible) scheduleCountsRefresh() else pendingCountsRefreshWhileHidden = true
         }

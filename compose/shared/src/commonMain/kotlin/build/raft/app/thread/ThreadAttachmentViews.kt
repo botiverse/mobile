@@ -77,8 +77,10 @@ import build.raft.designsystem.components.raftClickable
 import build.raft.designsystem.theme.LocalRaftColors
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
@@ -411,6 +413,7 @@ internal const val ThreadInlineImageFailedPlaceholderTestTag = "thread-inline-im
 private fun ThreadImageAttachmentFailedPlaceholder(
     onRetry: (() -> Unit)? = null,
 ) {
+    val retryLabel = if (onRetry != null) stringResource(Res.string.common_retry) else null
     Box(
         modifier =
             Modifier
@@ -419,7 +422,9 @@ private fun ThreadImageAttachmentFailedPlaceholder(
                 .background(RaftColor.FillMuted)
                 .then(
                     if (onRetry != null) {
-                        Modifier.raftClickable(onClick = onRetry, tier = RaftHoverTier.Subtle)
+                        Modifier
+                            .raftClickable(onClick = onRetry, role = Role.Button, tier = RaftHoverTier.Subtle)
+                            .semantics { contentDescription = retryLabel.orEmpty() }
                     } else {
                         Modifier
                     }

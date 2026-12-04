@@ -71,6 +71,7 @@ import build.raft.designsystem.components.RaftTextLink
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
 
 // Settings › Notifications, the account half (web packages/web/src/components/settings/notifications:
 // PauseAndScheduleCard, ContentCard, ServersCard). Everything here is account-wide and saved on the
@@ -512,7 +513,11 @@ internal fun SettingsNotificationServersSection(servers: List<SettingsNotificati
     if (servers.isEmpty()) return
     val levels by RaftNotificationLevelStore.state.collectAsState()
     val ids = servers.map { it.id }
-    LaunchedEffect(ids) { ids.forEach { RaftNotificationLevelStore.refresh(it) } }
+    LaunchedEffect(ids) {
+        supervisorScope {
+            ids.forEach { serverId -> launch { RaftNotificationLevelStore.refresh(serverId) } }
+        }
+    }
     SettingsNotificationsSection(RaftLucideIconName.Building2, stringResource(Res.string.settings_notifications_servers_section)) {
         RaftCard(Modifier.fillMaxWidth(), variant = RaftCardVariant.Inset) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {

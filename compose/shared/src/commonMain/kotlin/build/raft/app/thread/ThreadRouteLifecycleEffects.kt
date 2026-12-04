@@ -11,7 +11,6 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import build.raft.app.shell.appLifecycleEventTargetsShell
 import build.raft.app.base.BridgeModule
-import build.raft.app.compat.json.JSONObject
 import build.raft.app.data.RaftAgentLounge
 import build.raft.app.data.RaftRealtimeEvents
 import build.raft.app.data.RaftSharedStoreProvider
@@ -132,21 +131,23 @@ internal fun ThreadRouteLifecycleEffects(
     DisposableEffect(realtimeEvents) {
         val callbackRef =
             realtimeEvents.addListener { eventData ->
-                val eventDataSnapshot = eventData.toString()
+                // Filter synchronously on the immutable JsonObject before touching Main: 99%+ of
+                // realtime frames are chat/typing/presence events rather than app_lifecycle.
+                if (eventData.optString(RaftRealtimeNotifyContract.KeyAction) != RaftRealtimeNotifyContract.ActionAppLifecycle) {
+                    return@addListener
+                }
+                val event = eventData.optString(RaftRealtimeNotifyContract.KeyLifecycleEvent)
+                val pageName = eventData.optString(RaftRealtimeNotifyContract.KeyPageName)
+                val eventShellInstanceId = eventData.optString(RaftRealtimeNotifyContract.KeyShellInstanceId)
+                val foregroundEpoch = eventData.optLong(RaftRealtimeNotifyContract.KeyForegroundEpoch, 0L)
                 coroutineScope.launch {
-                    val lifecycleData = JSONObject(eventDataSnapshot)
-                    if (lifecycleData.optString(RaftRealtimeNotifyContract.KeyAction) != RaftRealtimeNotifyContract.ActionAppLifecycle) {
-                        return@launch
-                    }
-                    val event = lifecycleData.optString(RaftRealtimeNotifyContract.KeyLifecycleEvent)
-                    val pageName = lifecycleData.optString(RaftRealtimeNotifyContract.KeyPageName)
                     bridge.log(
                         "thread_lifecycle_received event=$event page=$pageName " +
                             "routeActive=$latestRouteActive shell=${storeScope.shellInstanceId}"
                     )
                     val shellTargeted =
                         appLifecycleEventTargetsShell(
-                            eventShellInstanceId = lifecycleData.optString(RaftRealtimeNotifyContract.KeyShellInstanceId),
+                            eventShellInstanceId = eventShellInstanceId,
                             routeShellInstanceId = storeScope.shellInstanceId
                         )
                     // The file preview is its own page: opening and closing it pauses and resumes the
@@ -156,7 +157,7 @@ internal fun ThreadRouteLifecycleEffects(
                             threadPreviewOverlayLifecycleFilter.observe(
                                 event = event,
                                 pageName = pageName,
-                                foregroundEpoch = lifecycleData.optLong(RaftRealtimeNotifyContract.KeyForegroundEpoch, 0L)
+                                foregroundEpoch = foregroundEpoch
                             )
                         } else {
                             ThreadLifecycleVisibilityVerdict.Counts

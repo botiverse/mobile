@@ -226,12 +226,18 @@ private fun AppUpdateScreen(pageVisibleResumeTick: Int, pageVisible: Boolean) {
                     versionCode = versionCode,
                     refreshTrigger = pageVisibleResumeTick,
                 )
-            } else {
+            } else if (appUpdateShouldShowReleaseNotesLoadingCover(versionCode, loading, errorMessage)) {
                 ReleaseNotesLoadingCover()
             }
         }
     }
 }
+
+internal fun appUpdateShouldShowReleaseNotesLoadingCover(
+    versionCode: String,
+    loading: Boolean,
+    errorMessage: String?,
+): Boolean = versionCode.isBlank() && loading && errorMessage.isNullOrBlank()
 
 internal fun appUpdatePageShouldRefreshOnResume(pageVisibleResumeTick: Int): Boolean =
     pageVisibleResumeTick > 0

@@ -348,7 +348,8 @@ private val managedMcpConnectJson = Json {
 
 @RaftCoreInternalApi data class McpOAuthStartRequest(
     val kind: McpAccountKind,
-    val name: String,
+    /** Optional since `slock#18091`: omitted (null/blank), the new Connection takes the App's name. */
+    val name: String? = null,
     val makeDefault: Boolean = false,
     val connectionId: String? = null,
     val oauthClient: McpOAuthClientInput? = null,
@@ -417,6 +418,22 @@ private val managedMcpConnectJson = Json {
 )
 
 /**
+ * Known server reasons for `POST /mcp/account-requests/:messageId/use` answering
+ * `{ outcome: "not_given", reason }` (`slock#18160`, `#wg-apps-ux:#61`). Unknown reasons map to
+ * `null` and display generic wording.
+ */
+@RaftCoreInternalApi enum class McpAccountRequestNotGivenReason(val wire: String) {
+    UsesAnotherPersonalAccount("uses_another_personal_account"),
+    AppOffForAgent("app_off_for_agent"),
+    ExcludedByAdmin("excluded_by_admin");
+
+    companion object {
+        fun fromWire(raw: String?): McpAccountRequestNotGivenReason? =
+            entries.firstOrNull { it.wire == raw }
+    }
+}
+
+/**
  * Outcome of `POST /mcp/account-requests/:messageId/use`. `tools.readOnlyCount` is intentionally
  * never read (App's own unchecked claim, Tenny `#wg-apps-ux:#49`).
  */
@@ -437,7 +454,131 @@ private val managedMcpConnectJson = Json {
     data class SignIn(
         override val subject: McpAccountRequestSubject,
     ) : McpAccountRequestUseOutcome
+
+    /**
+     * `#wg-apps-ux:#61` (`slock#18160`): the Agent couldn't be given this person's account by the
+     * App's rule; nothing was written and the card stays open with a neutral note.
+     */
+    data class NotGiven(
+        override val subject: McpAccountRequestSubject,
+        val reason: String,
+    ) : McpAccountRequestUseOutcome
 }
+
+// ── MCP Shared / Personal Account Model (`slock#18162`, `#18150`, `#18187`, `#wg-apps-ux:#61`) ──
+
+@RaftCoreInternalApi const val MCP_ACCOUNT_MODEL_OFF_CODE: String = "managed_mcp_account_model_off"
+@RaftCoreInternalApi const val MCP_LEGACY_WRITE_RETIRED_CODE: String = "managed_mcp_legacy_write_retired"
+@RaftCoreInternalApi const val MCP_AGENT_NOT_FOUND_CODE: String = "managed_mcp_agent_not_found"
+@RaftCoreInternalApi const val MCP_EXCLUSION_NOT_FOUND_CODE: String = "managed_mcp_exclusion_not_found"
+@RaftCoreInternalApi const val MCP_EXCLUSION_FORBIDDEN_CODE: String = "managed_mcp_exclusion_forbidden"
+
+@RaftCoreInternalApi enum class McpModelAgentAppStatus(val wire: String) {
+    Ready("ready"),
+    NeedsSignIn("needs_sign_in"),
+    None("none");
+
+    companion object {
+        fun fromWire(raw: String?): McpModelAgentAppStatus =
+            entries.firstOrNull { it.wire.equals(raw?.trim(), ignoreCase = true) } ?: None
+    }
+}
+
+@RaftCoreInternalApi enum class McpExclusionSetBy(val wire: String) {
+    Admin("admin"),
+    Creator("creator");
+
+    companion object {
+        fun fromWire(raw: String?): McpExclusionSetBy? =
+            entries.firstOrNull { it.wire.equals(raw?.trim(), ignoreCase = true) }
+    }
+}
+
+/**
+ * Why an Agent can't use a personal account it is given to (`slock#18187` `mcpGivenAgentBlock`):
+ * null only when `status == "active"`; unknown values never read as usable.
+ */
+@RaftCoreInternalApi enum class McpModelGivenAgentBlock {
+    Admin,
+    Creator,
+    Other,
+}
+
+@RaftCoreInternalApi fun mcpModelGivenAgentBlock(status: String?): McpModelGivenAgentBlock? =
+    when (status) {
+        "active" -> null
+        "disabled_by_admin" -> McpModelGivenAgentBlock.Admin
+        "disabled_by_creator" -> McpModelGivenAgentBlock.Creator
+        else -> McpModelGivenAgentBlock.Other
+    }
+
+@RaftCoreInternalApi sealed interface McpModelAgentUses {
+    data class Shared(val legacyPin: Boolean = false) : McpModelAgentUses
+
+    data class Personal(
+        val accountId: String,
+        val ownerUserId: String?,
+        val ownerDisplayName: String?,
+    ) : McpModelAgentUses
+
+    data class None(
+        val reason: String,
+        val setBy: McpExclusionSetBy? = null,
+    ) : McpModelAgentUses
+
+    data object NoSignIn : McpModelAgentUses
+
+    data class Unknown(val rawKind: String) : McpModelAgentUses
+}
+
+@RaftCoreInternalApi data class McpModelAgentAppRef(
+    val id: String,
+    val name: String,
+    val logoUrl: String? = null,
+)
+
+/** One row returned by `GET /api/mcp/agents/:agentId/apps` while `mcp_account_model` is on. */
+@RaftCoreInternalApi data class McpModelAgentApp(
+    val appId: String,
+    val app: McpModelAgentAppRef,
+    val uses: McpModelAgentUses,
+    val status: McpModelAgentAppStatus,
+    val excluded: Boolean? = null,
+    val setBy: McpExclusionSetBy? = null,
+    val canExclude: Boolean = false,
+    val canUnexclude: Boolean = false,
+) {
+    val isExcluded: Boolean
+        get() = excluded ?: (uses is McpModelAgentUses.None && uses.reason == "excluded")
+
+    val effectiveSetBy: McpExclusionSetBy?
+        get() = setBy ?: (uses as? McpModelAgentUses.None)?.setBy
+
+    /** Query param (`?mcp_account=`) highlighting this account row on the App's Accounts page. */
+    val accountParam: String?
+        get() =
+            when (uses) {
+                is McpModelAgentUses.Shared -> "shared"
+                is McpModelAgentUses.Personal -> uses.accountId.trim().takeIf { it.isNotEmpty() }
+                else -> null
+            }
+}
+
+@RaftCoreInternalApi fun ScreenError.isMcpAccountModelOff(): Boolean =
+    code == "http_404" && serverCode.equals(MCP_ACCOUNT_MODEL_OFF_CODE, ignoreCase = true)
+
+@RaftCoreInternalApi fun ScreenError.isMcpLegacyWriteRetired(): Boolean =
+    code == "http_409" && serverCode.equals(MCP_LEGACY_WRITE_RETIRED_CODE, ignoreCase = true)
+
+/**
+ * Stale per-Agent exclusion toggle refusal (`slock#18150` `isMcpExclusionStale`): Agent/exclusion
+ * gone (404) or exclusion now held by an admin (403); caller re-reads instead of showing an error.
+ */
+@RaftCoreInternalApi fun ScreenError.isMcpExclusionStale(): Boolean =
+    (code == "http_404" &&
+        (serverCode.equals(MCP_AGENT_NOT_FOUND_CODE, ignoreCase = true) ||
+            serverCode.equals(MCP_EXCLUSION_NOT_FOUND_CODE, ignoreCase = true))) ||
+        (code == "http_403" && serverCode.equals(MCP_EXCLUSION_FORBIDDEN_CODE, ignoreCase = true))
 
 /**
  * Result wrapper for `/mcp/account-requests/:messageId` calls branching on HTTP status (never on
@@ -641,6 +782,7 @@ private val managedMcpConnectJson = Json {
     ConnectionRequestInvalid,
     HeaderNamesUnset,
     OAuthUnsafeUrl,
+    LegacyWriteRetired,
     Forbidden,
     Generic,
 }
@@ -662,6 +804,7 @@ private val managedMcpConnectJson = Json {
         "managed_mcp_connection_request_invalid", "mcp_connection_request_invalid" -> McpAppErrorCode.ConnectionRequestInvalid
         "managed_mcp_header_names_unset", "mcp_header_names_unset" -> McpAppErrorCode.HeaderNamesUnset
         MCP_OAUTH_UNSAFE_URL_ERROR_CODE -> McpAppErrorCode.OAuthUnsafeUrl
+        MCP_LEGACY_WRITE_RETIRED_CODE -> McpAppErrorCode.LegacyWriteRetired
         "managed_mcp_forbidden", "managed_mcp_pin_forbidden", "http_403", "forbidden", "insufficient_role" -> McpAppErrorCode.Forbidden
         else -> McpAppErrorCode.Generic
     }
@@ -709,7 +852,7 @@ private data class McpOAuthIntentBody(
 @Serializable
 private data class McpOAuthStartBody(
     val kind: String,
-    val name: String,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val name: String? = null,
     val makeDefault: Boolean = false,
     @EncodeDefault(EncodeDefault.Mode.NEVER) val connectionId: String? = null,
     @EncodeDefault(EncodeDefault.Mode.NEVER) val oauthClient: McpOAuthClientBody? = null,
@@ -750,7 +893,7 @@ private data class McpOAuthStartBody(
     managedMcpConnectJson.encodeToString(
         McpOAuthStartBody(
             kind = request.kind.wire,
-            name = request.name,
+            name = request.name?.trim()?.takeIf { it.isNotEmpty() },
             makeDefault = request.makeDefault,
             connectionId = request.connectionId?.trim()?.takeIf { it.isNotEmpty() },
             oauthClient =
@@ -837,6 +980,26 @@ private data class McpOAuthStartBody(
     suspend fun declineAccountRequest(
         messageId: String,
         body: String,
+        serverIdOverride: ServerId? = null,
+    ): HomeNetworkResponse = HomeNetworkResponse(code = 501, bodyText = null)
+
+    /** `GET /api/mcp/agents/:agentId/apps` (`mcp_account_model`, `slock#18162`). */
+    suspend fun getAgentMcpModelApps(
+        agentId: String,
+        serverIdOverride: ServerId? = null,
+    ): HomeNetworkResponse = HomeNetworkResponse(code = 404, bodyText = """{"code":"$MCP_ACCOUNT_MODEL_OFF_CODE"}""")
+
+    /** `PUT /api/mcp/apps/:appId/exclusions/:agentId` (`mcp_account_model`, `slock#18162`). */
+    suspend fun putMcpModelAgentExclusion(
+        appId: String,
+        agentId: String,
+        serverIdOverride: ServerId? = null,
+    ): HomeNetworkResponse = HomeNetworkResponse(code = 501, bodyText = null)
+
+    /** `DELETE /api/mcp/apps/:appId/exclusions/:agentId` (`mcp_account_model`, `slock#18162`). */
+    suspend fun deleteMcpModelAgentExclusion(
+        appId: String,
+        agentId: String,
         serverIdOverride: ServerId? = null,
     ): HomeNetworkResponse = HomeNetworkResponse(code = 501, bodyText = null)
 }
@@ -961,6 +1124,41 @@ private data class McpOAuthStartBody(
             path = "mcp/account-requests/${encodeMcpPathSegment(messageId)}/decline",
             method = "POST",
             bodyText = body,
+            serverIdOverride = serverIdOverride,
+        )
+
+    override suspend fun getAgentMcpModelApps(
+        agentId: String,
+        serverIdOverride: ServerId?,
+    ): HomeNetworkResponse =
+        networkClient.request(
+            priority = DataRequestPriority.Visible,
+            path = "mcp/agents/${encodeMcpPathSegment(agentId)}/apps",
+            serverIdOverride = serverIdOverride,
+        )
+
+    override suspend fun putMcpModelAgentExclusion(
+        appId: String,
+        agentId: String,
+        serverIdOverride: ServerId?,
+    ): HomeNetworkResponse =
+        networkClient.request(
+            priority = DataRequestPriority.Foreground,
+            path = "mcp/apps/${encodeMcpPathSegment(appId)}/exclusions/${encodeMcpPathSegment(agentId)}",
+            method = "PUT",
+            bodyText = "{}",
+            serverIdOverride = serverIdOverride,
+        )
+
+    override suspend fun deleteMcpModelAgentExclusion(
+        appId: String,
+        agentId: String,
+        serverIdOverride: ServerId?,
+    ): HomeNetworkResponse =
+        networkClient.request(
+            priority = DataRequestPriority.Foreground,
+            path = "mcp/apps/${encodeMcpPathSegment(appId)}/exclusions/${encodeMcpPathSegment(agentId)}",
+            method = "DELETE",
             serverIdOverride = serverIdOverride,
         )
 }
@@ -1187,6 +1385,42 @@ private data class McpOAuthStartBody(
         val response = transport.declineAccountRequest(messageId, bodyText, serverIdOverride)
         if (!response.isSuccessful) return response.toMcpAccountRequestFailure("mcp_account_request_decline_failed")
         return McpAccountRequestCallResult.Success(Unit)
+    }
+
+    /** `GET /api/mcp/agents/:agentId/apps` (`mcp_account_model`, `slock#18162`). */
+    suspend fun getAgentMcpModelApps(
+        agentId: String,
+        serverIdOverride: ServerId? = null,
+    ): DataResult<List<McpModelAgentApp>> {
+        val response = transport.getAgentMcpModelApps(agentId, serverIdOverride)
+        if (!response.isSuccessful) return response.toMcpFailure("mcp_model_agent_apps_failed")
+        val body =
+            response.bodyText?.takeIf { it.isNotBlank() }
+                ?: return DataResult.Error(ScreenError(code = "mcp_model_agent_apps_contract_mismatch", retryable = false, traceId = response.traceId))
+        val parsed =
+            parseMcpModelAgentApps(body)
+                ?: return DataResult.Error(ScreenError(code = "mcp_model_agent_apps_contract_mismatch", retryable = false, traceId = response.traceId))
+        return DataResult.Content(parsed)
+    }
+
+    /** `PUT /api/mcp/apps/:appId/exclusions/:agentId` (`mcp_account_model`, `slock#18162`). */
+    suspend fun excludeAgentFromMcpApp(
+        appId: String,
+        agentId: String,
+        serverIdOverride: ServerId? = null,
+    ): DataResult<Unit> {
+        val response = transport.putMcpModelAgentExclusion(appId, agentId, serverIdOverride)
+        return if (response.isSuccessful) DataResult.Content(Unit) else response.toMcpFailure("mcp_model_exclude_agent_failed")
+    }
+
+    /** `DELETE /api/mcp/apps/:appId/exclusions/:agentId` (`mcp_account_model`, `slock#18162`). */
+    suspend fun unexcludeAgentFromMcpApp(
+        appId: String,
+        agentId: String,
+        serverIdOverride: ServerId? = null,
+    ): DataResult<Unit> {
+        val response = transport.deleteMcpModelAgentExclusion(appId, agentId, serverIdOverride)
+        return if (response.isSuccessful) DataResult.Content(Unit) else response.toMcpFailure("mcp_model_unexclude_agent_failed")
     }
 }
 
@@ -1645,6 +1879,11 @@ private fun parseMcpAccountRequestSubject(obj: JsonObject): McpAccountRequestSub
                 account = parseMcpAccountRequestAccount(obj["account"]),
             )
         "sign_in" -> McpAccountRequestUseOutcome.SignIn(subject = subject)
+        "not_given" ->
+            McpAccountRequestUseOutcome.NotGiven(
+                subject = subject,
+                reason = obj.strictStringOrNull("reason").orEmpty(),
+            )
         "confirm" -> {
             val rawAccounts = obj["accounts"] as? JsonArray ?: return null
             val toolsObj = obj["tools"] as? JsonObject ?: return null
@@ -1663,6 +1902,54 @@ private fun parseMcpAccountRequestSubject(obj: JsonObject): McpAccountRequestSub
         }
         else -> null
     }
+}
+
+private fun parseMcpModelAgentUses(element: JsonElement?): McpModelAgentUses? {
+    val obj = element as? JsonObject ?: return null
+    val kind = obj.strictStringOrNull("kind")?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    return when (kind) {
+        "shared" -> McpModelAgentUses.Shared(legacyPin = obj.strictBooleanOrNull("legacyPin") == true)
+        "personal" ->
+            McpModelAgentUses.Personal(
+                accountId = obj.strictStringOrNull("accountId").orEmpty(),
+                ownerUserId = obj.strictStringOrNull("ownerUserId")?.trim()?.takeIf { it.isNotEmpty() },
+                ownerDisplayName = obj.strictStringOrNull("ownerDisplayName")?.trim()?.takeIf { it.isNotEmpty() },
+            )
+        "none" ->
+            McpModelAgentUses.None(
+                reason = obj.strictStringOrNull("reason").orEmpty(),
+                setBy = McpExclusionSetBy.fromWire(obj.strictStringOrNull("setBy")),
+            )
+        "no_sign_in" -> McpModelAgentUses.NoSignIn
+        else -> McpModelAgentUses.Unknown(rawKind = kind)
+    }
+}
+
+/** Parses `GET /api/mcp/agents/:agentId/apps` (`slock#18162` / `#18150`). */
+@RaftCoreInternalApi fun parseMcpModelAgentApps(raw: String): List<McpModelAgentApp>? {
+    val arr = runCatching { managedMcpConnectJson.parseToJsonElement(raw) }.getOrNull() as? JsonArray ?: return null
+    val out = ArrayList<McpModelAgentApp>(arr.size)
+    for (entry in arr) {
+        val obj = entry as? JsonObject ?: continue
+        val appId = obj.strictStringOrNull("appId")?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+        val appObj = obj["app"] as? JsonObject ?: continue
+        val appRefId = appObj.strictStringOrNull("id")?.trim()?.takeIf { it.isNotEmpty() } ?: appId
+        val appName = appObj.strictStringOrNull("name")?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+        val appLogoUrl = appObj.strictStringOrNull("logoUrl")?.trim()?.takeIf { it.isNotEmpty() }
+        val uses = parseMcpModelAgentUses(obj["uses"]) ?: continue
+        out +=
+            McpModelAgentApp(
+                appId = appId,
+                app = McpModelAgentAppRef(id = appRefId, name = appName, logoUrl = appLogoUrl),
+                uses = uses,
+                status = McpModelAgentAppStatus.fromWire(obj.strictStringOrNull("status")),
+                excluded = obj.strictBooleanOrNull("excluded"),
+                setBy = McpExclusionSetBy.fromWire(obj.strictStringOrNull("setBy")),
+                canExclude = obj.strictBooleanOrNull("canExclude") == true,
+                canUnexclude = obj.strictBooleanOrNull("canUnexclude") == true,
+            )
+    }
+    return out
 }
 
 private fun encodeMcpPathSegment(raw: String): String {

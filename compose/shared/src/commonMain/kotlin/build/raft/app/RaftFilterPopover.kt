@@ -1,6 +1,9 @@
 package build.raft.app
 
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.ui.semantics.Role
 import build.raft.designsystem.components.RaftHoverTier
+import build.raft.designsystem.components.raftTouchTarget
 import build.raft.app.resources.*
 import build.raft.app.thread.icon
 import build.raft.app.thread.key
@@ -221,11 +224,18 @@ private fun RaftLookFilterPopover(
                 if (showClearWhenSelected && selectedIds.isNotEmpty()) {
                     // raft-ui ComboboxClear: an `h-7 px-2` ghost in `text-footnote` semibold
                     // `foreground-muted`.
+                    val clearInteractionSource = remember { MutableInteractionSource() }
                     Box(
                         modifier = Modifier
                             .height(28.dp)
+                            .raftTouchTarget(enabled = true, interactionSource = clearInteractionSource, onClick = onClear)
                             .clip(RoundedCornerShape(RaftAppRadius.Control))
-                            .raftClickable(onClick = onClear, shape = RoundedCornerShape(RaftAppRadius.Control))
+                            .raftClickable(
+                                onClick = onClear,
+                                role = Role.Button,
+                                shape = RoundedCornerShape(RaftAppRadius.Control),
+                                interactionSource = clearInteractionSource,
+                            )
                             .padding(horizontal = 8.dp),
                         contentAlignment = Alignment.Center
                     ) {

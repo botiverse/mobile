@@ -4581,5 +4581,36 @@ class SharedHomeStoreTest {
         assertNull(dm3After.lastMessagePreview)
         scope.cancel()
     }
+
+    @Test
+    fun sharedHomeViewModelConfinesStoreWritesToStoreDispatcher() = runBlocking {
+        val violationsLock = kotlinx.atomicfu.locks.SynchronizedObject()
+        val violations = mutableListOf<RaftStoreThreadingViolation>()
+        val previousHandler = RaftStoreThreading.violationHandler
+        RaftStoreThreading.installViolationHandler { violation ->
+            kotlinx.atomicfu.locks.synchronized(violationsLock) {
+                violations += violation
+            }
+        }
+        val viewModel =
+            SharedHomeViewModel(
+                authStore = InMemoryRaftAuthSessionStore(sampleSession()),
+                dataSource = sourceWithSnapshot(sampleHome(ServerId("server-1"))),
+            )
+        try {
+            viewModel.dispatch(SharedHomeIntent.Start)
+            withTimeout(2_000L) {
+                viewModel.state.first { it.content is SharedHomeContentState.Content }
+            }
+            val observed = kotlinx.atomicfu.locks.synchronized(violationsLock) { violations.toList() }
+            assertTrue(
+                observed.none { it.kind == RaftStoreThreadingViolation.Kind.WriteOffStoreDispatcher },
+                "Expected zero WriteOffStoreDispatcher violations, got: $observed",
+            )
+        } finally {
+            viewModel.clear()
+            RaftStoreThreading.installViolationHandler(previousHandler)
+        }
+    }
 }
 

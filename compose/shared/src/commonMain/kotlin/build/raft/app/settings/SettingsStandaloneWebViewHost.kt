@@ -115,6 +115,8 @@ const val SETTINGS_WEB_VIEW_PAGE = "compose_settings_webview"
 internal const val SETTINGS_WEB_VIEW_SURFACE = "settingsWebViewSurface"
 internal const val SETTINGS_WEB_VIEW_VERSION_CODE = "versionCode"
 internal const val SETTINGS_WEB_VIEW_INSTALLED_APP_ID = "installedAppId"
+internal const val SETTINGS_WEB_VIEW_MCP_APP_ID = "mcpAppId"
+internal const val SETTINGS_WEB_VIEW_MCP_ACCOUNT_PARAM = "mcpAccountParam"
 internal const val SETTINGS_WEB_VIEW_DATA_EXPORT_ID = "dataExportId"
 internal const val SETTINGS_WEB_VIEW_DATA_EXPORT_SERVER_ID = "dataExportServerId"
 
@@ -134,6 +136,10 @@ internal fun settingsWebViewPageData(
     anchor: SettingsSearchAnchorRequest? = null,
     /** An App bot's owning App row id (`?installed_app=<id>`, botiverse/slock #14286). */
     installedAppId: String? = null,
+    /** An MCP App's id (`?mcp_app=<id>`, botiverse/slock #18150). */
+    mcpAppId: String? = null,
+    /** Optional account row to highlight on the MCP App's Accounts tab (`&mcp_account=shared|<accountId>`). */
+    mcpAccountParam: String? = null,
     /** A data-export deep link's export UUID (`?data_export=<id>`, botiverse/slock #15427). */
     dataExportId: String? = null,
     /** Optional server UUID for a server data-export deep link (`&data_export_server=<id>`, botiverse/slock #15451). */
@@ -156,6 +162,12 @@ internal fun settingsWebViewPageData(
             installedAppId?.trim()?.takeIf { it.isNotEmpty() }?.let {
                 put(SETTINGS_WEB_VIEW_INSTALLED_APP_ID, it)
             }
+            mcpAppId?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                put(SETTINGS_WEB_VIEW_MCP_APP_ID, it)
+                mcpAccountParam?.trim()?.takeIf { param -> param.isNotEmpty() }?.let { param ->
+                    put(SETTINGS_WEB_VIEW_MCP_ACCOUNT_PARAM, param)
+                }
+            }
         }
         if (surface == SettingsWebViewSurface.DataPrivacy) {
             dataExportUuidOrNull(dataExportId)?.let { put(SETTINGS_WEB_VIEW_DATA_EXPORT_ID, it) }
@@ -165,6 +177,12 @@ internal fun settingsWebViewPageData(
 
 internal fun settingsInstalledAppIdFromPageData(params: JSONObject): String? =
     params.optString(SETTINGS_WEB_VIEW_INSTALLED_APP_ID).trim().takeIf { it.isNotEmpty() }
+
+internal fun settingsMcpAppIdFromPageData(params: JSONObject): String? =
+    params.optString(SETTINGS_WEB_VIEW_MCP_APP_ID).trim().takeIf { it.isNotEmpty() }
+
+internal fun settingsMcpAccountParamFromPageData(params: JSONObject): String? =
+    params.optString(SETTINGS_WEB_VIEW_MCP_ACCOUNT_PARAM).trim().takeIf { it.isNotEmpty() }
 
 internal fun settingsDataExportIdFromPageData(params: JSONObject): String? =
     dataExportUuidOrNull(params.optString(SETTINGS_WEB_VIEW_DATA_EXPORT_ID))
@@ -183,6 +201,8 @@ internal fun Pager.openSettingsWebViewPage(
     versionCode: String = "",
     anchor: SettingsSearchAnchorRequest? = null,
     installedAppId: String? = null,
+    mcpAppId: String? = null,
+    mcpAccountParam: String? = null,
     dataExportId: String? = null,
     dataExportServerId: String? = null,
     replaceCurrentPage: Boolean = false,
@@ -195,6 +215,8 @@ internal fun Pager.openSettingsWebViewPage(
             versionCode = versionCode,
             anchor = anchor,
             installedAppId = installedAppId,
+            mcpAppId = mcpAppId,
+            mcpAccountParam = mcpAccountParam,
             dataExportId = dataExportId,
             dataExportServerId = dataExportServerId,
             replaceCurrentPage = replaceCurrentPage,
@@ -289,11 +311,22 @@ private fun SettingsWebViewScreen() {
         SettingsWebViewSurface.Marketplace -> {
             val installedAppId =
                 remember(pager.pageData.params) { settingsInstalledAppIdFromPageData(pager.pageData.params) }
+            val mcpAppId =
+                remember(pager.pageData.params) { settingsMcpAppIdFromPageData(pager.pageData.params) }
+            val mcpAccountParam =
+                remember(pager.pageData.params) { settingsMcpAccountParamFromPageData(pager.pageData.params) }
             StandaloneSettingsWebViewPage(
                 pager = pager,
                 title = stringResource(Res.string.settings_connected_apps_title),
                 iconName = RaftLucideIconName.AppWindow,
-                spec = remember(installedAppId) { settingsMarketplaceWebViewSpec(installedAppId) },
+                spec =
+                    remember(installedAppId, mcpAppId, mcpAccountParam) {
+                        settingsMarketplaceWebViewSpec(
+                            installedAppId = installedAppId,
+                            mcpAppId = mcpAppId,
+                            mcpAccountParam = mcpAccountParam,
+                        )
+                    },
             )
         }
         SettingsWebViewSurface.Administration ->

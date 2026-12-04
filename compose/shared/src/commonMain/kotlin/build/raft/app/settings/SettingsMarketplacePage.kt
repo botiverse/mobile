@@ -9,11 +9,17 @@ internal fun Pager.openSettingsMarketplacePage(
     storeScope: build.raft.app.data.RaftShellStoreScope,
     /** An App bot's owning App row id (`?installed_app=<id>`, botiverse/slock #14286). */
     installedAppId: String? = null,
+    /** An MCP App's id (`?mcp_app=<id>`, botiverse/slock #18150). */
+    mcpAppId: String? = null,
+    /** Optional account row to highlight on the MCP App's Accounts tab (`&mcp_account=shared|<accountId>`). */
+    mcpAccountParam: String? = null,
 ) {
     openSettingsWebViewPage(
         surface = SettingsWebViewSurface.Marketplace,
         storeScope = storeScope,
         installedAppId = installedAppId,
+        mcpAppId = mcpAppId,
+        mcpAccountParam = mcpAccountParam,
     )
 }
 
@@ -64,11 +70,24 @@ internal val settingsMarketplaceWebViewSpec =
         buildWebUrl = { webBaseUrl, session, _ -> settingsMarketplaceWebViewUrl(webBaseUrl, session) },
     )
 
-internal fun settingsMarketplaceWebViewSpec(installedAppId: String? = null): StandaloneSettingsWebViewSpec {
-    val cleanId = installedAppId?.trim()?.takeIf { it.isNotEmpty() } ?: return settingsMarketplaceWebViewSpec
+internal fun settingsMarketplaceWebViewSpec(
+    installedAppId: String? = null,
+    mcpAppId: String? = null,
+    mcpAccountParam: String? = null,
+): StandaloneSettingsWebViewSpec {
+    val cleanInstalledId = installedAppId?.trim()?.takeIf { it.isNotEmpty() }
+    val cleanMcpAppId = mcpAppId?.trim()?.takeIf { it.isNotEmpty() }
+    val cleanMcpAccountParam = mcpAccountParam?.trim()?.takeIf { it.isNotEmpty() }
+    if (cleanInstalledId == null && cleanMcpAppId == null) return settingsMarketplaceWebViewSpec
     return settingsMarketplaceWebViewSpec.copy(
         buildWebUrl = { webBaseUrl, session, _ ->
-            settingsMarketplaceWebViewUrl(webBaseUrl, session, installedAppId = cleanId)
+            settingsMarketplaceWebViewUrl(
+                webBaseUrl = webBaseUrl,
+                session = session,
+                installedAppId = cleanInstalledId,
+                mcpAppId = cleanMcpAppId,
+                mcpAccountParam = cleanMcpAccountParam,
+            )
         },
     )
 }
@@ -76,13 +95,16 @@ internal fun settingsMarketplaceWebViewSpec(installedAppId: String? = null): Sta
 /**
  * Builds the host-embedded URL for the Server Apps page (`/s/<slug>/apps`, matching web
  * `botiverse/slock#17260` where Settings › Applications was removed and old links redirect to
- * `/s/<slug>/apps`), preserving `hostOpen=app` and optional `installed_app=<id>`.
+ * `/s/<slug>/apps`), preserving `hostOpen=app` and optional `installed_app=<id>` or
+ * `mcp_app=<id>` (+ optional `mcp_account=<shared|accountId>`, `slock#18150`).
  * Falls back to `settings/integrations` only when the session has no server slug.
  */
 internal fun settingsMarketplaceWebViewUrl(
     webBaseUrl: String?,
     session: StoredAuthSession?,
     installedAppId: String? = null,
+    mcpAppId: String? = null,
+    mcpAccountParam: String? = null,
 ): String {
     val serverSlug = standaloneSettingsServerSlug(session)
     val path =
@@ -90,14 +112,18 @@ internal fun settingsMarketplaceWebViewUrl(
             ?.takeIf { it.isNotBlank() }
             ?.let { "s/$it/apps" }
             ?: "settings/integrations"
+    val cleanInstalledId = installedAppId?.trim()?.takeIf { it.isNotEmpty() }
+    val cleanMcpAppId = mcpAppId?.trim()?.takeIf { it.isNotEmpty() }
+    val cleanMcpAccountParam = mcpAccountParam?.trim()?.takeIf { it.isNotEmpty() }
     val extraQueryParameters =
         buildList {
             // Advertise #host=open-app capability ONLY on the Marketplace surface (#proj-workspace:#356).
             add("hostOpen" to "app")
-            installedAppId
-                ?.trim()
-                ?.takeIf { it.isNotEmpty() }
-                ?.let { add("installed_app" to it.percentEncode()) }
+            cleanInstalledId?.let { add("installed_app" to it.percentEncode()) }
+            cleanMcpAppId?.let {
+                add("mcp_app" to it.percentEncode())
+                cleanMcpAccountParam?.let { account -> add("mcp_account" to account.percentEncode()) }
+            }
         }
     return sharedSettingsHostShellWebUrl(webBaseUrl, path, extraQueryParameters)
 }

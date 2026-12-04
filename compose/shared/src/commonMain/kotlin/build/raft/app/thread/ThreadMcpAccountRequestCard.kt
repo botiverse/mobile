@@ -38,6 +38,7 @@ import build.raft.app.data.McpAccountKind
 import build.raft.app.data.McpAccountRequestAccount
 import build.raft.app.data.McpAccountRequestAnswerKind
 import build.raft.app.data.McpAccountRequestCallResult
+import build.raft.app.data.McpAccountRequestNotGivenReason
 import build.raft.app.data.McpAccountRequestSubject
 import build.raft.app.data.McpAccountRequestUseOutcome
 import build.raft.app.data.McpAccountRequestView
@@ -74,6 +75,7 @@ internal const val ThreadActionCardMcpAccountRequestNotNowTag: String = "mcp-acc
 internal const val ThreadActionCardMcpAccountRequestUseTag: String = "mcp-account-request-use"
 internal const val ThreadActionCardMcpAccountRequestUndoTag: String = "mcp-account-request-undo"
 internal const val ThreadActionCardMcpAccountRequestStopAskingTag: String = "mcp-account-request-stop-asking"
+internal const val ThreadActionCardMcpAccountRequestNotGivenTag: String = "mcp-account-request-not-given"
 internal const val ThreadActionCardMcpAccountRequestErrorTag: String = "mcp-account-request-error"
 internal const val ThreadActionCardMcpAccountRequestOAuthWaitingTag: String = "mcp-account-request-oauth-waiting"
 internal const val ThreadActionCardMcpAccountRequestOAuthOpenTag: String = "mcp-account-request-oauth-open"
@@ -186,8 +188,10 @@ internal fun rememberMcpAccountRequestCardState(
     submitScope: CoroutineScope?,
     onOpenInWeb: () -> Unit,
     onShowToast: (String) -> Unit,
+    mcpAccountModelEnabled: Boolean = false,
 ): McpAccountRequestCardState? {
-    if (!card.isMcpAccountRequestAction) return null
+    // Under mcp_account_model the card's legacy writes are retired and it falls through to McpModelCardSeam (`slock#18150`).
+    if (mcpAccountModelEnabled || !card.isMcpAccountRequestAction) return null
 
     val names = LocalThreadActionCardNames.current
     val scope = rememberCoroutineScope()
@@ -498,6 +502,8 @@ private fun McpAccountRequestActions(
 
     var busy by remember(messageId) { mutableStateOf<McpAccountRequestBusyAction?>(null) }
     var actionError by remember(messageId) { mutableStateOf<McpAccountRequestDisplayError?>(null) }
+    /** Why the last press gave nothing (`not_given`, `slock#18160`): neutral note, cleared on next press. */
+    var notGivenReason by remember(messageId) { mutableStateOf<String?>(null) }
     var confirmState by remember(messageId) { mutableStateOf<McpAccountRequestUseOutcome.Confirm?>(null) }
     var pickedConnectionId by remember(messageId) { mutableStateOf<String?>(null) }
     var confirmSubmitting by remember(messageId) { mutableStateOf(false) }
@@ -636,6 +642,7 @@ private fun McpAccountRequestActions(
     fun onUseMyAccount() {
         if (busy != null || waitingSession != null || startingOAuth) return
         actionError = null
+        notGivenReason = null
         busy = McpAccountRequestBusyAction.Use
         cardScope.launch {
             try {
@@ -644,6 +651,8 @@ private fun McpAccountRequestActions(
                         when (val outcome = result.value) {
                             is McpAccountRequestUseOutcome.Granted ->
                                 currentOnAnswered(McpAccountRequestLocalAnswer.Granted(outcome.account), outcome.subject)
+                            is McpAccountRequestUseOutcome.NotGiven ->
+                                notGivenReason = outcome.reason
                             is McpAccountRequestUseOutcome.Confirm -> {
                                 pickedConnectionId = outcome.accounts.singleOrNull()?.connectionId
                                 confirmError = null
@@ -674,12 +683,16 @@ private fun McpAccountRequestActions(
                 if (activeConfirm.accounts.isEmpty()) {
                     when (val result = currentHost.useAccountRequest(messageId, confirmed = true, sourceServerId = currentCard.sourceServerId)) {
                         is McpAccountRequestCallResult.Success -> {
-                            val signIn = result.value as? McpAccountRequestUseOutcome.SignIn
-                            if (signIn != null) {
-                                confirmState = null
-                                startSignIn(signIn.subject)
-                            } else {
-                                confirmError = McpAccountRequestDisplayError.Generic
+                            when (val outcome = result.value) {
+                                is McpAccountRequestUseOutcome.SignIn -> {
+                                    confirmState = null
+                                    startSignIn(outcome.subject)
+                                }
+                                is McpAccountRequestUseOutcome.NotGiven -> {
+                                    confirmState = null
+                                    notGivenReason = outcome.reason
+                                }
+                                else -> confirmError = McpAccountRequestDisplayError.Generic
                             }
                         }
                         else -> {
@@ -695,12 +708,16 @@ private fun McpAccountRequestActions(
                     val chosenId = pickedConnectionId ?: return@launch
                     when (val result = currentHost.useAccountRequest(messageId, connectionId = chosenId, sourceServerId = currentCard.sourceServerId)) {
                         is McpAccountRequestCallResult.Success -> {
-                            val granted = result.value as? McpAccountRequestUseOutcome.Granted
-                            if (granted != null) {
-                                confirmState = null
-                                currentOnAnswered(McpAccountRequestLocalAnswer.Granted(granted.account), granted.subject)
-                            } else {
-                                confirmError = McpAccountRequestDisplayError.Generic
+                            when (val outcome = result.value) {
+                                is McpAccountRequestUseOutcome.Granted -> {
+                                    confirmState = null
+                                    currentOnAnswered(McpAccountRequestLocalAnswer.Granted(outcome.account), outcome.subject)
+                                }
+                                is McpAccountRequestUseOutcome.NotGiven -> {
+                                    confirmState = null
+                                    notGivenReason = outcome.reason
+                                }
+                                else -> confirmError = McpAccountRequestDisplayError.Generic
                             }
                         }
                         else -> {
@@ -771,7 +788,14 @@ private fun McpAccountRequestActions(
                 },
             )
         }
-        RaftMessageActionCardActions {
+        val notGivenNote =
+            notGivenReason
+                ?.takeUnless { notNowUndoable.waiting }
+                ?.let { reason -> mcpAccountRequestNotGivenMessage(reason = reason, agentName = agentName) }
+        RaftMessageActionCardActions(
+            note = notGivenNote,
+            noteModifier = Modifier.testTag(ThreadActionCardMcpAccountRequestNotGivenTag),
+        ) {
             if (notNowUndoable.waiting) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -793,6 +817,7 @@ private fun McpAccountRequestActions(
                     text = stringResource(Res.string.thread_action_card_mcp_account_request_not_now),
                     onClick = {
                         actionError = null
+                        notGivenReason = null
                         notNowUndoable.start(Unit)
                     },
                     variant = RaftButtonVariant.Ghost,
@@ -961,6 +986,22 @@ private fun McpAccountRequestConfirmSheet(
         }
     }
 }
+
+@Composable
+private fun mcpAccountRequestNotGivenMessage(
+    reason: String,
+    agentName: String,
+): String =
+    when (McpAccountRequestNotGivenReason.fromWire(reason)) {
+        McpAccountRequestNotGivenReason.UsesAnotherPersonalAccount ->
+            stringResource(Res.string.thread_action_card_mcp_account_request_not_given_uses_another_personal, agentName)
+        McpAccountRequestNotGivenReason.AppOffForAgent ->
+            stringResource(Res.string.thread_action_card_mcp_account_request_not_given_app_off_for_agent, agentName)
+        McpAccountRequestNotGivenReason.ExcludedByAdmin ->
+            stringResource(Res.string.thread_action_card_mcp_account_request_not_given_excluded_by_admin, agentName)
+        null ->
+            stringResource(Res.string.thread_action_card_mcp_account_request_not_given_other, agentName)
+    }
 
 @Composable
 private fun mcpAccountRequestErrorMessage(error: McpAccountRequestDisplayError): String =

@@ -818,7 +818,7 @@ internal fun SharedHomeSearchPanel(
                     verticalArrangement = Arrangement.spacedBy(0.dp)
                 ) {
                     if (scopeConversation != null && onExpandToSearchTab != null) {
-                        item(key = "search-everywhere") {
+                        item(key = "search-everywhere", contentType = "search_everywhere") {
                             SharedHomeSearchEverywhereRow(
                                 query = state.query,
                                 onClick = {
@@ -828,7 +828,7 @@ internal fun SharedHomeSearchPanel(
                             )
                         }
                     }
-                    item {
+                    item(key = "search-status-notice", contentType = "search_notice") {
                         // One column: the history notice stacks above what the item shows.
                         Column(Modifier.fillMaxWidth()) {
                         // web `totalResults`: destinations, app hits and messages.
@@ -942,7 +942,7 @@ internal fun SharedHomeSearchPanel(
                         }
                     }
                     if (showSearchHome && state.personalizationLoaded && state.history.isNotEmpty()) {
-                        item(key = "search-home-history") {
+                        item(key = "search-home-history", contentType = "search_history") {
                             SharedHomeSearchHistorySection(
                                 history = state.history,
                                 editing = historyEditing,
@@ -966,14 +966,14 @@ internal fun SharedHomeSearchPanel(
                         }
                     }
                     if (showSearchHome && state.personalizationLoaded && hasSearchHomeContent) {
-                        item(key = "search-home-frequent-heading") {
+                        item(key = "search-home-frequent-heading", contentType = "section_label") {
                             SharedHomeSearchSectionLabel(
                                 label = stringResource(Res.string.search_home_frequent),
                                 visualTextScale = searchHomeVisualTextScale,
                             )
                         }
                         if (frequentEntityResults.isEmpty()) {
-                            item(key = "search-home-frequent-empty") {
+                            item(key = "search-home-frequent-empty", contentType = "frequent_empty") {
                                 Box(
                                     modifier =
                                         Modifier
@@ -992,6 +992,7 @@ internal fun SharedHomeSearchPanel(
                             items(
                                 frequentEntityResults.size,
                                 key = { index -> "frequent:${frequentEntityResults[index].key}" },
+                                contentType = { "entity_row" },
                             ) { index ->
                                 val frequentKey = "frequent:${frequentEntityResults[index].key}"
                                 val selected = inlineListSelection?.selectedRowKey == frequentKey
@@ -1018,7 +1019,7 @@ internal fun SharedHomeSearchPanel(
                                 )
                                 }
                             }
-                            item(key = "search-home-frequent-end") { RaftSearchListEnd() }
+                            item(key = "search-home-frequent-end", contentType = "list_end") { RaftSearchListEnd() }
                         }
                     }
                     // web SearchEntityResultsSection, one per group: the heading with its count
@@ -1027,7 +1028,7 @@ internal fun SharedHomeSearchPanel(
                     entityGroups.groups.forEach { group ->
                         val expanded = group.id in expandedEntityGroups
                         val shownEntityResults = group.shown(expanded)
-                        item(key = "search-entity-group-${group.id.testTag}") {
+                        item(key = "search-entity-group-${group.id.testTag}", contentType = "section_label") {
                             Box(Modifier.testTag("${HomeSearchEntityGroupTags.Group}-${group.id.testTag}")) {
                                 SharedHomeSearchSectionLabel(
                                     group.id.label(),
@@ -1046,7 +1047,11 @@ internal fun SharedHomeSearchPanel(
                                 )
                             }
                         }
-                        items(shownEntityResults.size, key = { index -> shownEntityResults[index].key }) { index ->
+                        items(
+                            shownEntityResults.size,
+                            key = { index -> shownEntityResults[index].key },
+                            contentType = { "entity_row" },
+                        ) { index ->
                             val selected = inlineListSelection?.selectedRowKey == shownEntityResults[index].key
                             Box(
                                 Modifier
@@ -1084,11 +1089,11 @@ internal fun SharedHomeSearchPanel(
                             }
                         }
                         if (group.showsMore(expanded)) {
-                            item(key = "search-entity-more-${group.id.testTag}") {
+                            item(key = "search-entity-more-${group.id.testTag}", contentType = "entity_more") {
                                 HomeSearchEntityGroupMore(group) { group.id.loadMoreIntent()?.let(onCoreGroupsIntent) }
                             }
                         }
-                        item(key = "search-entity-end-${group.id.testTag}") { RaftSearchListEnd() }
+                        item(key = "search-entity-end-${group.id.testTag}", contentType = "list_end") { RaftSearchListEnd() }
                     }
                     // web MessageSearchPage: the app groups between the destinations and the messages.
                     if (!showSearchHome) {
@@ -1108,7 +1113,7 @@ internal fun SharedHomeSearchPanel(
                         )
                     }
                     if (groupedResults.isNotEmpty()) {
-                        item {
+                        item(key = "search-messages-heading", contentType = "section_label") {
                             // web SearchMessageResultsSection: the message count once loaded.
                             SharedHomeSearchSectionLabel(
                                 stringResource(Res.string.search_section_messages),
@@ -1116,7 +1121,7 @@ internal fun SharedHomeSearchPanel(
                             )
                         }
                         if (state.relevanceFallback && state.sort != SearchSort.Recent && !state.loading) {
-                            item(key = "search-relevance-fallback") {
+                            item(key = "search-relevance-fallback", contentType = "relevance_fallback") {
                                 // web SearchMessageResultsSection `search-relevance-fallback`: too many
                                 // matches to rank, so the server sorted this page newest first.
                                 RaftText(
@@ -1134,7 +1139,7 @@ internal fun SharedHomeSearchPanel(
                     groupedResults.forEachIndexed { groupIndex, group ->
                         when (group) {
                             is HomeSearchResultGroup.Message -> {
-                                item(key = group.item.key) {
+                                item(key = group.item.key, contentType = "message_row") {
                                     val selected = inlineListSelection?.selectedRowKey == group.item.key
                                     Box(
                                         Modifier
@@ -1159,7 +1164,7 @@ internal fun SharedHomeSearchPanel(
                                 }
                             }
                             is HomeSearchResultGroup.Thread -> {
-                                item(key = group.key) {
+                                item(key = group.key, contentType = "thread_row") {
                                     val selected = inlineListSelection?.selectedRowKey == group.key
                                     Box(
                                         Modifier
@@ -1186,12 +1191,12 @@ internal fun SharedHomeSearchPanel(
                         }
                     }
                     if (groupedResults.isNotEmpty()) {
-                        item(key = "search-messages-end") { RaftSearchListEnd() }
+                        item(key = "search-messages-end", contentType = "list_end") { RaftSearchListEnd() }
                     }
                     if (incompleteNote != null && (projectedItems.isNotEmpty() || !entityGroups.isEmpty)) {
                         // web SearchLoadMoreFooter `searchIncomplete`: where the search got to, and
                         // Continue searching in place of Load more.
-                        item(key = "search-continue") {
+                        item(key = "search-continue", contentType = "continue_footer") {
                             HomeSearchContinueFooter(
                                 note = incompleteNote,
                                 loadingMore = state.loadingMore,
@@ -1199,7 +1204,7 @@ internal fun SharedHomeSearchPanel(
                             )
                         }
                     } else if (state.hasMore && incompleteNote == null) {
-                        item {
+                        item(key = "search-load-more", contentType = "load_more") {
                             SharedHomeLoadMoreRow(
                                 loading = state.loadingMore,
                                 label = stringResource(Res.string.search_action_load_more_results),
@@ -1207,7 +1212,7 @@ internal fun SharedHomeSearchPanel(
                             )
                         }
                     }
-                    item {
+                    item(key = "search-bottom-spacer", contentType = "spacer") {
                         Spacer(Modifier.height(bottomContentPadding))
                     }
                 }

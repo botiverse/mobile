@@ -72,11 +72,15 @@ class RaftStableWindowInsetsMoveUiTest {
 
     private fun ComposeUiTest.innerLeft(): Dp = onNodeWithTag(INNER).getUnclippedBoundsInRoot().left
 
-    /** The insets-padding element on the node tagged [PADDED] (compared, never its class or text). */
+    /**
+     * The safe-area padding element on the node tagged [PADDED] (compared, never its class or text):
+     * the DS's `RaftSafeAreaElement`, which delegates foundation's insets-padding node
+     * (#proj-mobile:#547), so its equality decides whether that node's `update()` runs.
+     */
     private fun ComposeUiTest.insetsPaddingElement(): Modifier =
         onNodeWithTag(PADDED).fetchSemanticsNode().layoutInfo.getModifierInfo()
             .map { it.modifier }
-            .single { it.javaClass.simpleName == "InsetsPaddingModifierElement" }
+            .single { it.javaClass.simpleName == "RaftSafeAreaElement" }
 
     private fun ComposeUiTest.elementAcrossASafeAreaChange(frame: Frame): Pair<Modifier, Modifier> {
         val before = insetsPaddingElement()

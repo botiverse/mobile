@@ -344,6 +344,8 @@ private fun AgentContextNoticeRow(
                 .fillMaxWidth()
                 .testTag(AGENT_CONTEXT_NOTICE_TAG),
     ) {
+        val expandedStateLabel = stringResource(Res.string.common_state_expanded)
+        val collapsedStateLabel = stringResource(Res.string.common_state_collapsed)
         Row(
             modifier =
                 Modifier
@@ -354,7 +356,7 @@ private fun AgentContextNoticeRow(
                         role = Role.Button,
                         tier = RaftHoverTier.Subtle,
                     )
-                    .semantics { stateDescription = if (open) "Expanded" else "Collapsed" }
+                    .semantics { stateDescription = if (open) expandedStateLabel else collapsedStateLabel }
                     .padding(horizontal = 12.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,

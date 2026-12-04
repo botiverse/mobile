@@ -5,9 +5,12 @@ import build.raft.app.data.ActionCardSpecDisplayElement
 import build.raft.app.data.ConnectMcpActionCardType
 import build.raft.app.data.HomeNetworkResponse
 import build.raft.app.data.MCP_ACCOUNT_REQUEST_APP_DISABLED_CODE
+import build.raft.app.data.McpAccountKind
 import build.raft.app.data.McpAccountRequestAnswerKind
 import build.raft.app.data.McpAccountRequestCallResult
+import build.raft.app.data.McpAccountRequestNotGivenReason
 import build.raft.app.data.McpAccountRequestUseOutcome
+import build.raft.app.data.McpOAuthStartRequest
 import build.raft.app.data.RAFT_APP_ACTION_CARD_CAPABILITIES
 import build.raft.app.data.RaftManagedMcpConnectApi
 import build.raft.app.data.RaftManagedMcpConnectApiClient
@@ -17,6 +20,7 @@ import build.raft.app.data.WireActionCardMetadata
 import build.raft.app.data.actionCardFromMessageMetadata
 import build.raft.app.data.buildMcpAccountRequestDeclineBody
 import build.raft.app.data.buildMcpAccountRequestUseBody
+import build.raft.app.data.buildMcpOAuthStartBody
 import build.raft.app.data.evaluateThreadActionCardAccess
 import build.raft.app.data.expiredAsOf
 import build.raft.app.data.isMcpAccountRequestAction
@@ -331,5 +335,54 @@ class ThreadActionCardMcpAccountRequestTest {
 
         nextDecline = HomeNetworkResponse(code = 204, bodyText = null)
         assertEquals(McpAccountRequestCallResult.Success(Unit), client.declineAccountRequest("msg-1"))
+    }
+
+    @Test
+    fun parseUseOutcomeHandlesNotGivenReasonsAndUnknownReason() {
+        val baseSubject =
+            """
+            "app":{"id":"app-notion","name":"Notion"},
+            "agent":{"id":"$scoutAgentId","name":"Scout"},
+            "agentIsYours":false,
+            "agentOwner":{"userId":"$wendyUserId","displayName":"Wendy"}
+            """.trimIndent()
+        val cases =
+            listOf(
+                "uses_another_personal_account" to McpAccountRequestNotGivenReason.UsesAnotherPersonalAccount,
+                "app_off_for_agent" to McpAccountRequestNotGivenReason.AppOffForAgent,
+                "excluded_by_admin" to McpAccountRequestNotGivenReason.ExcludedByAdmin,
+                "future_server_reason" to null,
+            )
+        for ((wireReason, expectedEnum) in cases) {
+            val parsed =
+                parseMcpAccountRequestUseOutcome(
+                    """{$baseSubject,"outcome":"not_given","reason":"$wireReason"}"""
+                )
+            val notGiven = assertIs<McpAccountRequestUseOutcome.NotGiven>(parsed)
+            assertEquals(wireReason, notGiven.reason)
+            assertEquals(expectedEnum, McpAccountRequestNotGivenReason.fromWire(notGiven.reason))
+            assertEquals("Notion", notGiven.subject.app.name)
+            assertEquals("Scout", notGiven.subject.agent.name)
+        }
+        // Missing reason parses safely to empty string -> falls back to generic wording.
+        val missingReason =
+            assertIs<McpAccountRequestUseOutcome.NotGiven>(
+                parseMcpAccountRequestUseOutcome("""{$baseSubject,"outcome":"not_given"}""")
+            )
+        assertEquals("", missingReason.reason)
+        assertNull(McpAccountRequestNotGivenReason.fromWire(missingReason.reason))
+    }
+
+    @Test
+    fun oauthStartBodyOmitsBlankOrNullConnectionName() {
+        val omitted = Json.parseToJsonElement(buildMcpOAuthStartBody(McpOAuthStartRequest(kind = McpAccountKind.Personal, name = null))).jsonObject
+        assertFalse("name" in omitted)
+        assertEquals("personal", omitted["kind"]?.jsonPrimitive?.content)
+
+        val blank = Json.parseToJsonElement(buildMcpOAuthStartBody(McpOAuthStartRequest(kind = McpAccountKind.Shared, name = "   "))).jsonObject
+        assertFalse("name" in blank)
+
+        val named = Json.parseToJsonElement(buildMcpOAuthStartBody(McpOAuthStartRequest(kind = McpAccountKind.Personal, name = "Notion"))).jsonObject
+        assertEquals("Notion", named["name"]?.jsonPrimitive?.content)
     }
 }

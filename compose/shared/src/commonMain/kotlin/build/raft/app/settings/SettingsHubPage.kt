@@ -119,18 +119,22 @@ internal fun SettingsAppShellHomeContent(
     search: SettingsSearchHost? = null,
 ) {
     // The phone's Settings: Computers and Apps are on the server panel that opened it.
-    val payload = appShellSettingsHomePayload(
+    val basePayload =
+        appShellSettingsHomePayload(
             session,
             imBridgesEnabled = imBridgesEnabled,
             labsEnabled = labsEnabled,
             serverPanelPages = true,
         )
+    val payload =
+        remember(basePayload, moreRoot) {
+            basePayload.copy(
+                title = moreRoot?.title ?: basePayload.title,
+                items = settingsHomeItemsForMoreRoot(basePayload.items, moreRoot),
+            )
+        }
     SettingsHomeContent(
-        payload =
-            payload.copy(
-                title = moreRoot?.title ?: payload.title,
-                items = settingsHomeItemsForMoreRoot(payload.items, moreRoot),
-            ),
+        payload = payload,
         bottomContentPadding = bottomContentPadding,
         onHeaderClick = onSettingsHeaderClick,
         onBack = onBack,

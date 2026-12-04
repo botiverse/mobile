@@ -50,7 +50,7 @@ fun rememberRaftStablePaddingValues(padding: PaddingValues): PaddingValues {
 }
 
 @Stable
-private class RaftStateWindowInsets(initial: WindowInsets) : WindowInsets {
+internal class RaftStateWindowInsets(initial: WindowInsets) : WindowInsets {
     var current: WindowInsets by mutableStateOf(initial)
 
     override fun getLeft(density: Density, layoutDirection: LayoutDirection): Int = current.getLeft(density, layoutDirection)

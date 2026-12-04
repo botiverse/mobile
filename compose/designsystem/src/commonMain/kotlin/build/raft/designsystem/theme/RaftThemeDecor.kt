@@ -1,11 +1,15 @@
 package build.raft.designsystem.theme
 
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.composed
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.node.CompositionLocalConsumerModifierNode
+import androidx.compose.ui.node.DrawModifierNode
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.currentValueOf
+import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -129,32 +133,59 @@ fun Modifier.raftThemeDecor(
     slot: RaftThemeDecorSlot,
     windowWidth: Dp = Dp.Unspecified,
     topEndOffset: (artWidth: Dp) -> Dp? = { RaftThemeDecorDefaults.TopEndOffset },
-): Modifier =
-    composed {
-        val theme = RaftTheme.themeId
-        val dark = RaftTheme.isDark
-        val decor = RaftTheme.decor
-        if (raftThemeDecorArt(theme, dark, decor, slot, Dp.Infinity) == null) {
-            Modifier
-        } else {
-            Modifier.drawBehind {
-                val window = if (windowWidth.isSpecified) windowWidth else size.width.toDp()
-                val art = raftThemeDecorArt(theme, dark, decor, slot, window) ?: return@drawBehind
-                val artWidth = art.width.dp.toPx()
-                val artHeight = art.height.dp.toPx()
-                when (slot) {
-                    RaftThemeDecorSlot.Top -> {
-                        val end = topEndOffset(art.width.dp)?.toPx() ?: return@drawBehind
-                        // The end is the right in LTR, the left in RTL (with the trailing actions).
-                        val left = if (layoutDirection == LayoutDirection.Ltr) size.width - end - artWidth else end
-                        drawPixelArt(art, left = left, top = (size.height - artHeight) / 2f)
-                    }
-                    RaftThemeDecorSlot.Rail ->
-                        drawPixelArt(art, left = (size.width - artWidth) / 2f, top = size.height - artHeight)
-                }
+): Modifier = this then RaftThemeDecorElement(slot, windowWidth, topEndOffset)
+
+/** [raftThemeDecor] as a Modifier.Node (#proj-mobile:#547): the theme is read at draw time. */
+private data class RaftThemeDecorElement(
+    val slot: RaftThemeDecorSlot,
+    val windowWidth: Dp,
+    val topEndOffset: (artWidth: Dp) -> Dp?,
+) : ModifierNodeElement<RaftThemeDecorNode>() {
+    override fun create() = RaftThemeDecorNode(slot, windowWidth, topEndOffset)
+
+    override fun update(node: RaftThemeDecorNode) {
+        node.slot = slot
+        node.windowWidth = windowWidth
+        node.topEndOffset = topEndOffset
+    }
+
+    override fun InspectorInfo.inspectableProperties() {
+        name = "raftThemeDecor"
+        properties["slot"] = slot
+        properties["windowWidth"] = windowWidth
+    }
+}
+
+private class RaftThemeDecorNode(
+    var slot: RaftThemeDecorSlot,
+    var windowWidth: Dp,
+    var topEndOffset: (artWidth: Dp) -> Dp?,
+) : Modifier.Node(), DrawModifierNode, CompositionLocalConsumerModifierNode {
+    override fun ContentDrawScope.draw() {
+        drawDecor()
+        drawContent()
+    }
+
+    private fun ContentDrawScope.drawDecor() {
+        val theme = currentValueOf(LocalRaftThemeId)
+        val dark = currentValueOf(LocalRaftIsDark)
+        val decor = currentValueOf(LocalRaftThemeDecor)
+        val window = if (windowWidth.isSpecified) windowWidth else size.width.toDp()
+        val art = raftThemeDecorArt(theme, dark, decor, slot, window) ?: return
+        val artWidth = art.width.dp.toPx()
+        val artHeight = art.height.dp.toPx()
+        when (slot) {
+            RaftThemeDecorSlot.Top -> {
+                val end = topEndOffset(art.width.dp)?.toPx() ?: return
+                // The end is the right in LTR, the left in RTL (with the trailing actions).
+                val left = if (layoutDirection == LayoutDirection.Ltr) size.width - end - artWidth else end
+                drawPixelArt(art, left = left, top = (size.height - artHeight) / 2f)
             }
+            RaftThemeDecorSlot.Rail ->
+                drawPixelArt(art, left = (size.width - artWidth) / 2f, top = size.height - artHeight)
         }
     }
+}
 
 /**
  * Draws [art] with its top-left at ([left], [top]), 1 art pixel = 1dp, every edge snapped to a

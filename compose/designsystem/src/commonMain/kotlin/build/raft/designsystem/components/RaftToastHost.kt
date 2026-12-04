@@ -32,18 +32,25 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.composed
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.node.CompositionLocalConsumerModifierNode
+import androidx.compose.ui.node.LayoutAwareModifierNode
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.ObserverModifierNode
+import androidx.compose.ui.node.currentValueOf
+import androidx.compose.ui.node.observeReads
+import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.dismiss
 import androidx.compose.ui.semantics.semantics
@@ -465,36 +472,103 @@ private fun RaftToastHostItem(
  * [RaftToastHost] to re-layout on the same frame. A no-op outside a [LocalRaftToastHostState].
  */
 fun Modifier.raftToastAvoid(enabled: Boolean = true, keyboardPx: () -> Float = { 0f }): Modifier =
-    composed {
-        val state = LocalRaftToastHostState.current
-        val active = enabled && LocalRaftToastAvoidanceActive.current
-        val key = remember { Any() }
-        DisposableEffect(state, key, active) {
-            if (!active) state?.removeAvoidance(key)
-            onDispose { state?.removeAvoidance(key) }
-        }
-        if (state == null || !active) {
-            Modifier
-        } else {
-            val currentKeyboardPx by rememberUpdatedState(keyboardPx)
-            val liveKeyboardReader = remember { { currentKeyboardPx() } }
-            Modifier.onPlaced { coordinates ->
-                val size = coordinates.size
-                if (size.width <= 0 || size.height <= 0) {
-                    state.removeAvoidance(key)
-                } else {
-                    state.putAvoidance(
-                        key,
-                        RaftToastAvoidance.TopEdge(
-                            topPx = coordinates.positionInRoot().y,
-                            keyboardPx = currentKeyboardPx(),
-                            liveKeyboardPx = liveKeyboardReader,
-                        ),
-                    )
-                }
-            }
+    this then RaftToastAvoidElement(enabled, keyboardPx)
+
+/**
+ * [raftToastAvoid] as a Modifier.Node (#proj-mobile:#547): the node is the registration's key, it
+ * follows [LocalRaftToastHostState] and [LocalRaftToastAvoidanceActive], registers on placement
+ * and unregisters when it goes inactive, changes host or leaves the tree.
+ */
+private data class RaftToastAvoidElement(
+    val enabled: Boolean,
+    val keyboardPx: () -> Float,
+) : ModifierNodeElement<RaftToastAvoidNode>() {
+    override fun create() = RaftToastAvoidNode(enabled, keyboardPx)
+
+    override fun update(node: RaftToastAvoidNode) = node.update(enabled, keyboardPx)
+
+    override fun InspectorInfo.inspectableProperties() {
+        name = "raftToastAvoid"
+        properties["enabled"] = enabled
+    }
+}
+
+private class RaftToastAvoidNode(
+    private var enabled: Boolean,
+    private var keyboardPx: () -> Float,
+) : Modifier.Node(), LayoutAwareModifierNode, CompositionLocalConsumerModifierNode, ObserverModifierNode {
+    // Auto-invalidated (the default): a new LocalRaftToastHostState, which is static and so not
+    // seen by observeReads, relays this node out, and onPlaced reads the locals again.
+
+    /** The host this node is registered with (or would be): the last one read. */
+    private var state: RaftToastHostState? = null
+    private var active = false
+    private var placed: LayoutCoordinates? = null
+
+    /** One reader for the node's life, so a re-registration with the same values is no change. */
+    private val liveKeyboardReader: () -> Float = { keyboardPx() }
+
+    fun update(enabled: Boolean, keyboardPx: () -> Float) {
+        this.keyboardPx = keyboardPx
+        if (enabled != this.enabled) {
+            this.enabled = enabled
+            readLocals()
         }
     }
+
+    override fun onAttach() = readLocals()
+
+    override fun onObservedReadsChanged() = readLocals()
+
+    override fun onDetach() {
+        state?.removeAvoidance(this)
+        state = null
+        active = false
+        placed = null
+    }
+
+    private fun readLocals() {
+        var host: RaftToastHostState? = null
+        var avoiding = false
+        observeReads {
+            host = currentValueOf(LocalRaftToastHostState)
+            avoiding = currentValueOf(LocalRaftToastAvoidanceActive)
+        }
+        val nowActive = enabled && avoiding
+        val old = state
+        if (old != null && (old !== host || !nowActive)) old.removeAvoidance(this)
+        val wasActive = active && old === host
+        state = host
+        active = nowActive
+        // Turning on (or onto another host) registers from the last placement at once, as the
+        // composed version's new onPlaced did on the next layout.
+        if (nowActive && !wasActive) placed?.let(::register)
+    }
+
+    override fun onPlaced(coordinates: LayoutCoordinates) {
+        placed = coordinates
+        if (currentValueOf(LocalRaftToastHostState) !== state) readLocals()
+        if (active) register(coordinates)
+    }
+
+    private fun register(coordinates: LayoutCoordinates) {
+        val host = state ?: return
+        if (!coordinates.isAttached) return
+        val size = coordinates.size
+        if (size.width <= 0 || size.height <= 0) {
+            host.removeAvoidance(this)
+        } else {
+            host.putAvoidance(
+                this,
+                RaftToastAvoidance.TopEdge(
+                    topPx = coordinates.positionInRoot().y,
+                    keyboardPx = keyboardPx(),
+                    liveKeyboardPx = liveKeyboardReader,
+                ),
+            )
+        }
+    }
+}
 
 /**
  * [raftToastAvoid] for a band Compose does not draw: [height] up from the window's bottom edge

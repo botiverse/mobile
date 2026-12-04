@@ -1,5 +1,8 @@
 package build.raft.app.settings
 
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import build.raft.app.components.RaftDesignSystemEditor
 import build.raft.app.components.rememberRaftDesignSystemEditor
 import build.raft.designsystem.components.RaftTextFieldDefaults
@@ -1196,14 +1199,21 @@ private fun SettingsProfileAvatar(
             avatar = avatarContent,
         )
     } else {
+        val actionLabel = stringResource(Res.string.member_action_choose_avatar)
+        val uploadingLabel = stringResource(Res.string.settings_common_uploading_avatar)
         Box(
             modifier =
                 Modifier
                     // raft-ui Avatar lg (web AvatarSlot "profile-tile"): 51dp.
                     .size(51.dp)
+                    .semantics { contentDescription = if (payload.avatarInProgress) uploadingLabel else actionLabel }
                     // raw-click: an avatar face; the app's press wash draws over it, where raftClickable's
                     // overlay would sit behind the opaque avatar.
-                    .clickable(enabled = payload.canUploadAvatar && !payload.avatarInProgress) { onEvent("uploadAvatar", null) },
+                    .clickable(
+                        enabled = payload.canUploadAvatar && !payload.avatarInProgress,
+                        onClickLabel = actionLabel,
+                        role = Role.Button,
+                    ) { onEvent("uploadAvatar", null) },
             contentAlignment = Alignment.Center
         ) {
             avatarContent()

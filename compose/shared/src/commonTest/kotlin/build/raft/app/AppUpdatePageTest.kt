@@ -13,6 +13,7 @@ import build.raft.app.settings.appUpdateCanSkipVersion
 import build.raft.app.settings.appUpdateErrorMessage
 import build.raft.app.settings.appUpdatePageShouldRefreshOnResume
 import build.raft.app.settings.appUpdatePrimaryActionLabel
+import build.raft.app.settings.appUpdateShouldShowReleaseNotesLoadingCover
 import build.raft.app.settings.appUpdateVersionLabels
 import build.raft.app.settings.saveSkippedAppUpdateVersionCode
 import build.raft.app.settings.skippedAppUpdateVersionCode
@@ -252,5 +253,14 @@ class AppUpdatePageTest {
         assertEquals("1.13.0" to "1.13.0", appUpdateVersionLabels("1.13.0", 11_300_008L, "1.13.0", 11_300_008L))
         // Unknown names stay blank (the page shows "-"), never "- (1)".
         assertEquals("" to "", appUpdateVersionLabels("", 1L, "", 2L))
+    }
+
+    @Test
+    fun releaseNotesLoadingCoverStopsOnErrorOrIdleWithoutVersionCode() {
+        assertTrue(appUpdateShouldShowReleaseNotesLoadingCover(versionCode = "", loading = true, errorMessage = null))
+        assertFalse(appUpdateShouldShowReleaseNotesLoadingCover(versionCode = "", loading = false, errorMessage = null))
+        assertFalse(appUpdateShouldShowReleaseNotesLoadingCover(versionCode = "", loading = true, errorMessage = "Network error"))
+        assertFalse(appUpdateShouldShowReleaseNotesLoadingCover(versionCode = "", loading = false, errorMessage = "Network error"))
+        assertFalse(appUpdateShouldShowReleaseNotesLoadingCover(versionCode = "13500001", loading = true, errorMessage = null))
     }
 }

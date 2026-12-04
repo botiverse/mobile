@@ -54,7 +54,6 @@ import build.raft.app.model.ThreadUpdated
 import build.raft.app.model.mentionsUser
 import build.raft.app.model.messageStreamChannelId
 import androidx.lifecycle.ViewModel
-import androidx.lifecycle.viewModelScope
 import kotlinx.atomicfu.atomic
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
@@ -63,6 +62,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -6173,12 +6173,15 @@ class SharedHomeViewModel(
     pinUpdateFailureWithTraceCallback: ((String, String?) -> Unit)? = null,
     persistSlices: List<MviPersistSlice<SharedHomeState, SharedHomeIntent>> = emptyList()
 ) : ViewModel() {
+    // Confine SharedHomeStore writes to RaftStoreThreading.dispatcher instead of viewModelScope
+    // (which runs on Main and triggers `store_write_off_dispatcher` violations on secondary routes).
+    private val storeScope = RaftStoreThreading.newScope()
     private val storeDelegate =
         lazy {
             SharedHomeStore(
                 authStore = authStore,
                 dataSource = dataSource,
-                scope = viewModelScope,
+                scope = storeScope,
                 diagnosticsLogger = diagnosticsLogger,
                 loadSidebarOrder = loadSidebarOrder,
                 updateSidebarOrder = updateSidebarOrder,
@@ -6198,9 +6201,19 @@ class SharedHomeViewModel(
         store.dispatch(intent)
     }
 
+    @RaftCoreInternalApi fun clear() {
+        onCleared()
+    }
+
     override fun onCleared() {
-        if (storeDelegate.isInitialized()) {
-            store.clear()
+        val initializedStore = if (storeDelegate.isInitialized()) store else null
+        storeScope.cancel()
+        if (initializedStore != null) {
+            // Run clear() on the serial store dispatcher so it executes strictly after any
+            // in-flight storeScope task unwinds instead of mutating store maps from Main.
+            CoroutineScope(RaftStoreThreading.dispatcher).launch {
+                initializedStore.clear()
+            }
         }
         super.onCleared()
     }
