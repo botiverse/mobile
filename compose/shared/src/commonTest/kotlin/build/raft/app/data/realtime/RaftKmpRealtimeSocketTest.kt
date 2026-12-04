@@ -62,6 +62,7 @@ class RaftKmpRealtimeSocketTest {
                 parentScope = test.backgroundScope,
                 dispatcher = StandardTestDispatcher(test.testScheduler),
                 refreshWaitMillis = 10_000,
+                downtime = RaftSocketDowntimeTracker(),
             )
 
         fun auth(frames: List<String>): JsonObject =

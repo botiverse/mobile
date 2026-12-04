@@ -8090,6 +8090,11 @@
     <string name="preserved_outbox_relogin_message">You have %1$s unsent message(s) saved from before you signed out. Send them now or discard them?</string>
     <string name="preserved_outbox_relogin_send">Send</string>
     <string name="preserved_outbox_relogin_discard">Discard</string>
+    <string name="service_notice_primary_unavailable">Raft is temporarily unavailable and recovering. What you've typed is kept.</string>
+    <string name="service_notice_write_unconfirmed">Couldn't confirm this was saved. Check, then try again in a moment.</string>
+    <string name="service_notice_revoke_unconfirmed">Couldn't confirm it was revoked. Check and try again once service is back.</string>
+    <string name="service_notice_sign_out_unconfirmed">Couldn't confirm you were signed out. Check and try again once service is back.</string>
+    <string name="service_notice_signed_out_server_unconfirmed">Signed out on this device. The server hasn't confirmed yet; we'll retry automatically once service is back.</string>
     <string name="agent_state_history_section">State history access</string>
     <string name="agent_state_history_description">Agents listed here can read when %1$s was online, thinking, working, in error or offline. Only states and times, at most 24 hours per read, and every read is logged below.</string>
     <string name="agent_state_history_empty_manage">No agent can read this agent's state history. Add a reader to let one.</string>

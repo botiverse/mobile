@@ -10,6 +10,7 @@ import re
 import sys
 import tempfile
 import unittest
+import zipfile
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
@@ -20,6 +21,7 @@ if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
 from scripts.mobile_perf import (  # noqa: E402
+    DS_RECOMP_SEGMENT_KEYS,
     FIXED_BUDGET_60HZ_MS,
     FIXED_BUDGET_120HZ_MS,
     FIXED_BUDGET_SLOW_FRAME_SEGMENT_KEYS,
@@ -29,8 +31,11 @@ from scripts.mobile_perf import (  # noqa: E402
     MIN_HARDWARE_REFRESH_HZ,
     MOBILE_DIAGNOSE_RUNS_COLUMNS,
     MOBILE_RUNS_COLUMNS,
+    RC_GATE_SUITES,
     SCENARIOS,
     SEGMENT_UNIT_SUFFIXES,
+    STORE_THREADING_SEGMENT_KEYS,
+    VALID_GATE_PROFILES,
     __main__ as cli,
     ab_verdict,
     android_perfetto,
@@ -38,6 +43,7 @@ from scripts.mobile_perf import (  # noqa: E402
     classify_thermal_status,
     evaluate_rc_gate,
     format_rc_gate_markdown,
+    format_triage_markdown,
     ios_xctrace,
     make_diagnose_row,
     make_run_row,
@@ -45,6 +51,8 @@ from scripts.mobile_perf import (  # noqa: E402
     scenarios,
     schema,
     thresholds_for_refresh_hz,
+    triage_diagnostic_bundle,
+    triage_diagnostic_lines,
     validate_diagnose_row,
     validate_jsonl_file,
     validate_run_row,
@@ -501,7 +509,7 @@ class TestSchemaContract(unittest.TestCase):
 
 
 class TestScenariosRegistry(unittest.TestCase):
-    def test_thirteen_registered_scenarios_core_and_large_server(self) -> None:
+    def test_fourteen_registered_scenarios_core_large_server_and_ds(self) -> None:
         expected_segments = {
             "cold_start": (
                 "process_init_ms",
@@ -590,6 +598,12 @@ class TestScenariosRegistry(unittest.TestCase):
                 "recompose_layout_ms",
                 "frame_count",
             ),
+            "ds_list_scroll": (
+                "ui_thread_ms",
+                "recompose_ms",
+                "render_thread_or_metal_ms",
+                "frame_count",
+            ),
         }
         large_server_scenarios = {
             "tasks_tab_open_and_filter",
@@ -602,16 +616,28 @@ class TestScenariosRegistry(unittest.TestCase):
         for spec in scenarios.list_scenarios():
             expected_fixture = LARGE_SERVER_FIXTURE_TAG if spec.name in large_server_scenarios else "mobile-bench-v1"
             self.assertEqual(spec.fixture_tag, expected_fixture)
+            self.assertIn(spec.gate_profile, VALID_GATE_PROFILES)
             self.assertTrue(spec.online_events)
             self.assertIn(spec.primary_kpi, MOBILE_RUNS_COLUMNS)
             self.assertIn(spec.ios_primary_kpi, MOBILE_RUNS_COLUMNS)
             self.assertIn(spec.calibration_metric, MOBILE_RUNS_COLUMNS)
             self.assertIn(spec.ios_calibration_metric, MOBILE_RUNS_COLUMNS)
             self.assertEqual(spec.required_segments, expected_segments[spec.name])
-            for opt_key in FIXED_BUDGET_SLOW_FRAME_SEGMENT_KEYS + FROZEN_FRAME_SEGMENT_KEYS + HTTP_FANOUT_SEGMENT_KEYS:
+            for opt_key in (
+                FIXED_BUDGET_SLOW_FRAME_SEGMENT_KEYS
+                + FROZEN_FRAME_SEGMENT_KEYS
+                + HTTP_FANOUT_SEGMENT_KEYS
+                + STORE_THREADING_SEGMENT_KEYS
+                + DS_RECOMP_SEGMENT_KEYS
+            ):
                 self.assertIn(opt_key, spec.optional_segments)
             for seg in spec.required_segments + spec.optional_segments:
                 self.assertTrue(seg.endswith(SEGMENT_UNIT_SUFFIXES), f"{spec.name}: {seg}")
+
+        # Verify suite presets cover registered scenarios cleanly.
+        self.assertEqual(set(RC_GATE_SUITES.keys()), {"core", "large-server", "ds", "all"})
+        self.assertEqual(set(RC_GATE_SUITES["all"]), set(SCENARIOS.keys()))
+        self.assertEqual(RC_GATE_SUITES["ds"], ("ds_list_scroll",))
 
         # Per-scenario calibration configs: latency_ms vs slow_frames.
         self.assertEqual(scenarios.get_calibration_config("cold_start"), ("latency_ms", "ttfd_ms"))
@@ -632,6 +658,7 @@ class TestScenariosRegistry(unittest.TestCase):
             "tasks_tab_open_and_filter",
             "server_drawer_swipe",
             "activity_scroll_and_swipe",
+            "ds_list_scroll",
         ):
             self.assertEqual(
                 scenarios.get_calibration_config(sc_name, project="raft-android"),
@@ -2839,11 +2866,12 @@ class TestCliEndToEnd(unittest.TestCase):
         code, stdout, _ = self._run_cli(["scenarios", "--json"])
         self.assertEqual(code, 0)
         parsed = json.loads(stdout)
-        self.assertEqual(len(parsed), 13)
+        self.assertEqual(len(parsed), 14)
         names = [item["name"] for item in parsed]
         self.assertIn("thread_reply_ime_toggle", names)
         self.assertIn("tasks_tab_open_and_filter", names)
         self.assertIn("server_drawer_swipe", names)
+        self.assertIn("ds_list_scroll", names)
 
         code, cfg_out, _ = self._run_cli(["parse-android", "--emit-perfetto-config"])
         self.assertEqual(code, 0)
@@ -3798,6 +3826,421 @@ class TestRcGate(unittest.TestCase):
         self.assertAlmostEqual(ios_run["segments"]["frozen_frames_gt_700ms_ratio"], 1 / 3, places=5)
         self.assertEqual(ios_run["segments"]["http_request_count"], 4)
         self.assertEqual(ios_run["segments"]["http_duplicate_request_count"], 2)
+
+
+class TestMobilePerfV2Architecture(unittest.TestCase):
+    """Tests for scenario-aware rc-gate, store-threading, exact HTTP dups, DS recomp, and triage-bundle."""
+
+    def _run_cli(self, argv: list[str]) -> tuple[int, str, str]:
+        out_buf = io.StringIO()
+        err_buf = io.StringIO()
+        with redirect_stdout(out_buf), redirect_stderr(err_buf):
+            code = cli.main(argv)
+        return code, out_buf.getvalue(), err_buf.getvalue()
+
+    def test_schema_validates_exact_http_dups_store_threading_and_ds_recomp_invariants(self) -> None:
+        ok_row = _make_ab_row(
+            samples=60,
+            segments={
+                "frame_count": 60,
+                "http_request_count": 6,
+                "http_duplicate_request_count": 3,
+                "http_exact_duplicate_request_count": 2,
+                "store_write_off_dispatcher_count": 0,
+                "blocking_call_on_store_dispatcher_count": 0,
+                "ds_recomp_total_count": 40,
+                "ds_recomp_redundant_count": 0,
+                "ds_recomp_max_per_item_count": 1,
+                "ds_node_updates_count": 0,
+                "ds_node_creates_count": 600,
+            },
+        )
+        self.assertEqual(validate_run_row(ok_row), [])
+
+        # exact_dup > dup must fail.
+        bad_exact = _make_ab_row(
+            samples=60,
+            segments={
+                "http_request_count": 6,
+                "http_duplicate_request_count": 1,
+                "http_exact_duplicate_request_count": 2,
+            },
+        )
+        self.assertTrue(any("http_exact_duplicate_request_count" in e for e in validate_run_row(bad_exact)))
+
+        # ds_recomp_redundant_count > ds_recomp_total_count must fail.
+        bad_ds = _make_ab_row(
+            samples=60,
+            segments={"ds_recomp_total_count": 10, "ds_recomp_redundant_count": 12},
+        )
+        self.assertTrue(any("ds_recomp_redundant_count" in e for e in validate_run_row(bad_ds)))
+
+        # Negative / bool store_write_off_dispatcher_count or ds_node_updates_count must fail.
+        bad_store = _make_ab_row(samples=60, segments={"store_write_off_dispatcher_count": -1})
+        self.assertTrue(any("store_write_off_dispatcher_count" in e for e in validate_run_row(bad_store)))
+        bad_bool = _make_ab_row(samples=60, segments={"ds_node_updates_count": True})  # type: ignore[dict-item]
+        self.assertTrue(any("ds_node_updates_count" in e for e in validate_run_row(bad_bool)))
+
+    def test_android_and_ios_parsers_extract_exact_http_store_threading_and_ds_recomp(self) -> None:
+        shared_log = (
+            "12-04 05:00:01.000 D SlockSharedNetwork: slock_http_execute_start path=https://api.raft.build/api/tasks/server?limit=50&offset=0 method=GET\n"
+            "12-04 05:00:01.050 D SlockSharedNetwork: slock_http_execute_start path=https://api.raft.build/api/tasks/server?limit=50&offset=50 method=GET\n"
+            "12-04 05:00:01.100 D SlockSharedNetwork: slock_http_execute_start path=https://api.raft.build/api/feature-flags/evaluate?b=2&a=1 method=POST\n"
+            '{"tag":"SlockSharedNetwork","message":"slock_http_execute_start path=https://api.raft.build/api/feature-flags/evaluate?a=1&b=2 method=POST"}\n'
+            "12-04 05:00:01.200 E SlockKuiklyVerify: store_write_off_dispatcher store=SharedHomeStore thread=main\n"
+            '{"tag":"SlockKuiklyVerify","message":"blocking_call_on_store_dispatcher operation=sqlite_read thread=store-dispatcher"}\n'
+            "12-04 05:00:01.300 D SlockPerf: phase=ds_list_scroll durationMs=180 ds_node_updates_count=0 ds_node_creates_count=600\n"
+            "12-04 05:00:01.310 D SlockRecomp: ds_recomp component=RaftClickable count=200 redundant=0 maxPerItem=1\n"
+            "12-04 05:00:01.320 D SlockRecomp: ds_recomp component=RaftCopyable count=200 redundant=2 maxPerItem=2\n"
+        )
+        perfetto_csv = "dur_ms,expected_dur_ms,is_jank\n6.5,8.33,0\n7.8,8.33,0\n9.0,8.33,1\n"
+
+        and_run, and_diag = android_perfetto.parse_android_capture(
+            run_id="and-v2-1",
+            commit_sha="0123456789abcdef0123456789abcdef01234567",
+            app_version="1.35.0",
+            app_build="13500002",
+            build_type="release-profileable",
+            scenario="ds_list_scroll",
+            device_id="dev-1",
+            device_model="Pixel 9",
+            os_version="android-15",
+            refresh_hz=120.0,
+            perfetto_frame_timeline=perfetto_csv,
+            logcat_text=shared_log,
+            taken_at="2026-12-04T05:00:05Z",
+        )
+        self.assertEqual(validate_run_row(and_run), [])
+        self.assertEqual(validate_diagnose_row(and_diag), [])
+        self.assertAlmostEqual(and_run["duration_ms"], 180.0, places=2)
+        # 4 total requests: /api/tasks/server?offset=0 vs ?offset=50 -> path dup (1) but NOT exact dup;
+        # /api/feature-flags/evaluate?a=1&b=2 (reordered query) -> BOTH path dup and exact dup (1).
+        self.assertEqual(and_run["segments"]["http_request_count"], 4)
+        self.assertEqual(and_run["segments"]["http_duplicate_request_count"], 2)
+        self.assertEqual(and_run["segments"]["http_exact_duplicate_request_count"], 1)
+        self.assertEqual(and_run["segments"]["store_write_off_dispatcher_count"], 1)
+        self.assertEqual(and_run["segments"]["blocking_call_on_store_dispatcher_count"], 1)
+        self.assertEqual(and_run["segments"]["ds_node_updates_count"], 0)
+        self.assertEqual(and_run["segments"]["ds_node_creates_count"], 600)
+        self.assertEqual(and_run["segments"]["ds_recomp_total_count"], 400)
+        self.assertEqual(and_run["segments"]["ds_recomp_redundant_count"], 2)
+        self.assertEqual(and_run["segments"]["ds_recomp_max_per_item_count"], 2)
+        self.assertEqual(and_diag["extra"]["store_threading_violations"][0]["subject"], "sqlite_read")
+        self.assertEqual(and_diag["extra"]["ds_recomp_by_component"][0]["component"], "RaftCopyable")
+        self.assertEqual(and_diag["extra"]["http_duplicate_endpoints"][0]["path"], "/api/feature-flags/evaluate")
+
+        ios_frames_xml = (
+            "<trace-query-result><node><row><frame-duration fmt='6.5 ms'>6500000</frame-duration></row>"
+            "<row><frame-duration fmt='7.5 ms'>7500000</frame-duration></row></node></trace-query-result>"
+        )
+        ios_run, ios_diag = ios_xctrace.parse_xctrace_exports(
+            run_id="ios-v2-1",
+            commit_sha="0123456789abcdef0123456789abcdef01234567",
+            app_version="1.35.0",
+            app_build="13500002",
+            build_type="release-dsym",
+            scenario="ds_list_scroll",
+            device_id="iphone-16",
+            device_model="iPhone 16 Pro",
+            os_version="ios-18.1",
+            refresh_hz=120.0,
+            window_ms=4000.0,
+            hitches_xml=ios_frames_xml,
+            app_log_text=shared_log,
+            taken_at="2026-12-04T05:00:05Z",
+        )
+        self.assertEqual(validate_run_row(ios_run), [])
+        self.assertEqual(validate_diagnose_row(ios_diag), [])
+        self.assertEqual(ios_run["segments"]["http_exact_duplicate_request_count"], 1)
+        self.assertEqual(ios_run["segments"]["store_write_off_dispatcher_count"], 1)
+        self.assertEqual(ios_run["segments"]["ds_node_updates_count"], 0)
+        self.assertEqual(ios_run["segments"]["ds_node_creates_count"], 600)
+        self.assertEqual(ios_run["segments"]["ds_recomp_redundant_count"], 2)
+        self.assertEqual(ios_diag["extra"]["ds_recomp_by_component"][0]["component"], "RaftCopyable")
+
+    def _make_v2_row(
+        self,
+        *,
+        run_id: str,
+        scenario: str,
+        fixture_tag: str = "mobile-bench-v1",
+        refresh_hz: float = 120.0,
+        duration_ms: float | None = None,
+        ttfd_ms: float | None = None,
+        frame_p95_ms: float | None = None,
+        slow_frame_ratio: float | None = None,
+        hitch_ms_per_s: float | None = None,
+        segments: dict | None = None,
+    ) -> dict:
+        row = make_run_row(
+            run_id=run_id,
+            project="raft-android",
+            env="staging",
+            taken_at="2026-12-04T05:00:05Z",
+            commit_sha="0123456789abcdef0123456789abcdef01234567",
+            app_version="1.35.0",
+            app_build="13500002",
+            build_type="release-profileable",
+            scenario=scenario,
+            run_kind="baseline",
+            device_id="dev-1",
+            device_model="Pixel 9",
+            os_version="android-15",
+            layout_mode="phone",
+            refresh_hz=refresh_hz,
+            warm_state="profile_warm",
+            fixture_tag=fixture_tag,
+            thermal_start="none",
+            thermal_end="light",
+            duration_ms=duration_ms,
+            ttfd_ms=ttfd_ms,
+            frame_p95_ms=frame_p95_ms,
+            slow_frame_ratio=slow_frame_ratio,
+            hitch_ms_per_s=hitch_ms_per_s,
+            samples=120,
+            valid=True,
+            segments=segments or {"frame_count": 120},
+            extra={"capture_mode": "perfetto"},
+        )
+        self.assertEqual(validate_run_row(row), [])
+        return row
+
+    def test_scenario_aware_rc_gate_profiles_and_hz_independent_invariants(self) -> None:
+        # 1. scroll_gesture profile (tasks_tab_open_and_filter) passes WITHOUT nav_transition_push_*!
+        scroll_ok = self._make_v2_row(
+            run_id="scr-ok",
+            scenario="tasks_tab_open_and_filter",
+            fixture_tag=LARGE_SERVER_FIXTURE_TAG,
+            refresh_hz=120.0,
+            frame_p95_ms=10.5,
+            slow_frame_ratio=0.03,
+            segments={
+                "frame_count": 120,
+                "slow_frames_gt_8_3ms_ratio": 0.04,
+                "frozen_frames_gt_700ms_count": 0,
+                "http_request_count": 4,
+                "http_duplicate_request_count": 0,
+                "http_exact_duplicate_request_count": 0,
+                "store_write_off_dispatcher_count": 0,
+            },
+        )
+        rep_scr = evaluate_rc_gate([scroll_ok], scenarios=("tasks_tab_open_and_filter",))
+        self.assertEqual(rep_scr["status"], "PASS")
+        self.assertEqual(rep_scr["groups"][0]["gate_profile"], "scroll_gesture")
+        self.assertEqual(rep_scr["groups"][0]["checks"]["frame_p95_ms"], "PASS")
+        self.assertEqual(rep_scr["groups"][0]["checks"]["slow_frame_ratio"], "PASS")
+        self.assertIn("p95 10.5 ms", format_rc_gate_markdown(rep_scr))
+
+        # scroll_gesture fails on frame_p95_ms > 16.7ms at 120Hz.
+        scroll_bad = copy.deepcopy(scroll_ok)
+        scroll_bad["run_id"] = "scr-bad"
+        scroll_bad["frame_p95_ms"] = 22.0
+        rep_scr_bad = evaluate_rc_gate([scroll_bad], scenarios=("tasks_tab_open_and_filter",))
+        self.assertEqual(rep_scr_bad["status"], "FAIL")
+        self.assertEqual(rep_scr_bad["groups"][0]["checks"]["frame_p95_ms"], "FAIL")
+
+        # 2. cold_start profile gates ttfd_ms (1500 warn / 2000 fail).
+        cold_ok = self._make_v2_row(
+            run_id="cold-1",
+            scenario="cold_start",
+            refresh_hz=120.0,
+            ttfd_ms=1320.0,
+            segments={"frame_count": 30, "slow_frames_gt_8_3ms_ratio": 0.05},
+        )
+        self.assertEqual(evaluate_rc_gate([cold_ok], scenarios=("cold_start",))["status"], "PASS")
+        cold_fail = copy.deepcopy(cold_ok)
+        cold_fail["ttfd_ms"] = 2300.0
+        self.assertEqual(evaluate_rc_gate([cold_fail], scenarios=("cold_start",))["status"], "FAIL")
+
+        # 3. interaction_latency profile (global_search_typeahead: 300 warn / 600 fail).
+        search_ok = self._make_v2_row(
+            run_id="srch-1",
+            scenario="global_search_typeahead",
+            fixture_tag=LARGE_SERVER_FIXTURE_TAG,
+            refresh_hz=120.0,
+            duration_ms=220.0,
+            segments={"frame_count": 40, "slow_frames_gt_8_3ms_ratio": 0.04},
+        )
+        self.assertEqual(evaluate_rc_gate([search_ok], scenarios=("global_search_typeahead",))["status"], "PASS")
+
+        # 4. Hz-independent invariants on 15Hz non-hardware emulator:
+        #    (a) real >700ms frozen frame MUST FAIL even on 15Hz!
+        emu_frozen = self._make_v2_row(
+            run_id="emu-fz",
+            scenario="tasks_tab_open_and_filter",
+            fixture_tag=LARGE_SERVER_FIXTURE_TAG,
+            refresh_hz=15.0,
+            frame_p95_ms=80.0,
+            slow_frame_ratio=0.40,
+            segments={"frame_count": 30, "frozen_frames_gt_700ms_count": 1},
+        )
+        rep_emu_fz = evaluate_rc_gate([emu_frozen], scenarios=("tasks_tab_open_and_filter",))
+        self.assertEqual(rep_emu_fz["status"], "FAIL")
+        self.assertEqual(rep_emu_fz["groups"][0]["checks"]["frozen_frames_gt_700ms_count"], "FAIL")
+
+        #    (b) store_write_off_dispatcher MUST FAIL even on 15Hz!
+        emu_store = self._make_v2_row(
+            run_id="emu-store",
+            scenario="global_search_typeahead",
+            fixture_tag=LARGE_SERVER_FIXTURE_TAG,
+            refresh_hz=15.0,
+            duration_ms=250.0,
+            segments={"frame_count": 30, "store_write_off_dispatcher_count": 2},
+        )
+        rep_emu_st = evaluate_rc_gate([emu_store], scenarios=("global_search_typeahead",))
+        self.assertEqual(rep_emu_st["status"], "FAIL")
+        self.assertEqual(rep_emu_st["groups"][0]["checks"]["store_threading"], "FAIL")
+        self.assertIn("2 store-thread err", format_rc_gate_markdown(rep_emu_st))
+
+        #    (c) HTTP exact duplicate storm MUST FAIL!
+        http_storm = copy.deepcopy(scroll_ok)
+        http_storm["segments"]["http_request_count"] = 11  # type: ignore[index]
+        http_storm["segments"]["http_duplicate_request_count"] = 5  # type: ignore[index]
+        http_storm["segments"]["http_exact_duplicate_request_count"] = 4  # type: ignore[index]
+        rep_http = evaluate_rc_gate([http_storm], scenarios=("tasks_tab_open_and_filter",))
+        self.assertEqual(rep_http["status"], "FAIL")
+        self.assertEqual(rep_http["groups"][0]["checks"]["http_exact_duplicates"], "FAIL")
+
+        # 5. ds_list_scroll: WARN by default on ds_node_updates_count > 0 (2-week soak), FAIL with strict_ds_recomp=True!
+        ds_row = self._make_v2_row(
+            run_id="ds-1",
+            scenario="ds_list_scroll",
+            refresh_hz=120.0,
+            frame_p95_ms=9.2,
+            slow_frame_ratio=0.02,
+            segments={
+                "frame_count": 120,
+                "slow_frames_gt_8_3ms_ratio": 0.02,
+                "ds_node_updates_count": 3,
+                "ds_node_creates_count": 600,
+                "ds_recomp_total_count": 200,
+                "ds_recomp_redundant_count": 3,
+            },
+        )
+        rep_ds_warn = evaluate_rc_gate([ds_row], scenarios=("ds_list_scroll",))
+        self.assertEqual(rep_ds_warn["status"], "WARN")
+        self.assertEqual(rep_ds_warn["groups"][0]["checks"]["ds_recomposition"], "WARN")
+        self.assertIn("DS nodes 3 upd/600 creates", format_rc_gate_markdown(rep_ds_warn))
+
+        rep_ds_strict = evaluate_rc_gate([ds_row], scenarios=("ds_list_scroll",), strict_ds_recomp=True)
+        self.assertEqual(rep_ds_strict["status"], "FAIL")
+        self.assertEqual(rep_ds_strict["groups"][0]["checks"]["ds_recomposition"], "FAIL")
+
+        # CLI --suite ds + --strict-ds-recomp exits 1 on breach, 0 when clean.
+        with tempfile.TemporaryDirectory() as tmp:
+            ds_path = Path(tmp) / "ds.jsonl"
+            write_jsonl(ds_path, [ds_row], kind="run")
+            c_warn, out_warn, _ = self._run_cli(["rc-gate", str(ds_path), "--suite", "ds"])
+            self.assertEqual(c_warn, 0)
+            self.assertIn("**WARN**", out_warn)
+            c_strict, out_strict, _ = self._run_cli(["rc-gate", str(ds_path), "--suite", "ds", "--strict-ds-recomp"])
+            self.assertEqual(c_strict, 1)
+            self.assertIn("**FAIL**", out_strict)
+
+    def test_triage_diagnostic_bundle_zip_and_cli(self) -> None:
+        jsonl_lines = [
+            json.dumps(
+                {
+                    "tsMs": 1733290000100,
+                    "tag": "SlockNavTransitionFrames",
+                    "message": "nav_transition_frames kind=PUSH outcome=complete from=channel to=thread firstFrameMs=42 durationMs=410 frames=24 jankFrames=10 longestFrameMs=149 p95FrameMs=95",
+                }
+            ),
+            json.dumps(
+                {
+                    "tsMs": 1733290000200,
+                    "tag": "SlockPerf",
+                    "message": "frozen_frame route=channel operation=open_channel durationMs=1100 states=scroll",
+                }
+            ),
+            json.dumps(
+                {
+                    "tsMs": 1733290000210,
+                    "tag": "SlockSharedNetwork",
+                    "message": "slock_http_execute_start path=https://api.raft.build/api/feature-flags/evaluate method=POST",
+                }
+            ),
+            json.dumps(
+                {
+                    "tsMs": 1733290000220,
+                    "tag": "SlockSharedNetwork",
+                    "message": "slock_http_execute_start path=https://api.raft.build/api/feature-flags/evaluate method=POST",
+                }
+            ),
+            json.dumps(
+                {
+                    "tsMs": 1733290000230,
+                    "tag": "SlockSharedNetwork",
+                    "message": "slock_http_execute_start path=https://api.raft.build/api/feature-flags/evaluate method=POST",
+                }
+            ),
+            json.dumps(
+                {
+                    "tsMs": 1733290000240,
+                    "tag": "SlockSharedNetwork",
+                    "message": "slock_http_execute_start path=https://api.raft.build/api/feature-flags/evaluate method=POST",
+                }
+            ),
+            json.dumps(
+                {
+                    "tsMs": 1733290000250,
+                    "tag": "SlockKuiklyVerify",
+                    "message": "store_write_off_dispatcher store=SharedHomeStore thread=main",
+                }
+            ),
+            json.dumps(
+                {
+                    "tsMs": 1733290000300,
+                    "tag": "SlockIme",
+                    "message": "ime_animation_end elapsedMs=310 timedOut=true",
+                }
+            ),
+            json.dumps(
+                {
+                    "tsMs": 1733290000350,
+                    "tag": "SlockPerf",
+                    "message": "ds_list_scroll ds_node_updates_count=2 ds_node_creates_count=600",
+                }
+            ),
+        ]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            zip_path = Path(tmp) / "raft-diagnostics.zip"
+            with zipfile.ZipFile(zip_path, "w") as zf:
+                zf.writestr("launch-1/raft-diagnostics.jsonl", "\n".join(jsonl_lines) + "\n")
+                zf.writestr("raft-diagnostics-summary.txt", "device=Xiaomi 14\n")
+
+            rep = triage_diagnostic_bundle(zip_path, refresh_hz=120.0)
+            self.assertEqual(rep["status"], "FAIL")
+            self.assertTrue(rep["has_summary_txt"])
+            self.assertEqual(rep["nav_transitions"][0]["longest_frame_max_ms"], 149.0)
+            self.assertEqual(rep["nav_transitions"][0]["status"], "FAIL")
+            self.assertEqual(rep["jank_spikes"]["frozen_gt_700ms_count"], 1)
+            self.assertEqual(rep["http_fanout"]["http_request_count"], 4)
+            self.assertEqual(rep["http_fanout"]["http_exact_duplicate_request_count"], 3)
+            self.assertEqual(rep["http_fanout"]["http_peak_1s_burst"], 4)
+            self.assertEqual(rep["store_threading"]["total_violations"], 1)
+            self.assertEqual(rep["ime_animations"]["timeout_count"], 1)
+            self.assertEqual(rep["ds_recomposition"]["ds_node_updates_count"], 2)
+
+            md = format_triage_markdown(rep)
+            self.assertIn("### Mobile Diagnostic Bundle Triage: **FAIL** (120Hz target)", md)
+            self.assertIn("channel -> thread", md)
+            self.assertIn("/api/feature-flags/evaluate", md)
+            self.assertIn("SharedHomeStore", md)
+
+            code, out, _ = self._run_cli(["triage-bundle", str(zip_path), "--format", "json"])
+            self.assertEqual(code, 1)
+            self.assertEqual(json.loads(out)["status"], "FAIL")
+
+        clean_rep = triage_diagnostic_lines(
+            [
+                "12-04 05:00:01.000 D SlockNavTransitionFrames: nav_transition_frames kind=PUSH outcome=complete from=channel to=thread firstFrameMs=8 durationMs=210 frames=24 jankFrames=0 longestFrameMs=14 p95FrameMs=10",
+                "12-04 05:00:01.100 D SlockPerf: ds_list_scroll ds_node_updates_count=0 ds_node_creates_count=400",
+            ],
+            refresh_hz=120.0,
+        )
+        self.assertEqual(clean_rep["status"], "PASS")
 
 
 if __name__ == "__main__":

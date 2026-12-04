@@ -120,10 +120,19 @@ class SocketIoRealtimeClient(
             if (reconnectAllowed == allowed) return@linearize
             reconnectAllowed = allowed
             if (!allowed) {
+                val suspendedServerId = connectedServerId
+                val previousDownSince = suspendedServerId?.let(ProcessRaftSocketDowntime::notConnectedSinceMillis)
                 stopHeartbeatWatchdog()
                 currentConnectionContext = null
                 connectionState = RealtimeConnectionState.Disconnected
                 transport.disconnect()
+                if (suspendedServerId != null) {
+                    if (previousDownSince != null) {
+                        ProcessRaftSocketDowntime.noteNotConnected(suspendedServerId, previousDownSince)
+                    } else {
+                        ProcessRaftSocketDowntime.noteNotConnected(suspendedServerId)
+                    }
+                }
                 diagnostics?.onIntentionalDisconnect(
                     reason = "reconnect_suspended",
                     serverId = connectedServerId?.let(::ServerId),
@@ -180,6 +189,7 @@ class SocketIoRealtimeClient(
             pendingCatchUpReason = null
             connectionState = RealtimeConnectionState.Disconnected
             transport.disconnect()
+            disconnectedServerId?.let(ProcessRaftSocketDowntime::clearServer)
             diagnostics?.onIntentionalDisconnect(
                 reason = "client_disconnect",
                 serverId = disconnectedServerId?.let(::ServerId),

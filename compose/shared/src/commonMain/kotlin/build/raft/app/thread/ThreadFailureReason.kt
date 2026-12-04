@@ -24,6 +24,7 @@ internal enum class ThreadUserFacingErrorReason {
     RequestTimedOut,
     NetworkFailed,
     ServerUnavailable,
+    WriteUnconfirmed,
     ItemNotFound,
     AttachmentTooLarge,
     AttachmentMonthlyQuotaExceeded,
@@ -60,7 +61,8 @@ private val ThreadUserFacingKnownReasons =
         "thread_send_timeout" to ThreadUserFacingErrorReason.RequestTimedOut,
         "thread_send_cancelled" to ThreadUserFacingErrorReason.RequestCancelled,
         "thread_send_network" to ThreadUserFacingErrorReason.NetworkFailed,
-        "thread_send_exception" to ThreadUserFacingErrorReason.Generic
+        "thread_send_exception" to ThreadUserFacingErrorReason.Generic,
+        build.raft.app.data.PRIMARY_UNAVAILABLE_CODE to ThreadUserFacingErrorReason.WriteUnconfirmed,
     )
 
 internal fun threadSendFailureSummary(
@@ -162,6 +164,7 @@ internal fun ThreadUserFacingErrorReason.stringDesc(): StringDesc =
         ThreadUserFacingErrorReason.RequestTimedOut -> Res.string.thread_error_reason_timeout.desc()
         ThreadUserFacingErrorReason.NetworkFailed -> Res.string.thread_error_reason_network.desc()
         ThreadUserFacingErrorReason.ServerUnavailable -> Res.string.thread_error_reason_server_unavailable.desc()
+        ThreadUserFacingErrorReason.WriteUnconfirmed -> Res.string.service_notice_write_unconfirmed.desc()
         ThreadUserFacingErrorReason.ItemNotFound -> Res.string.thread_error_reason_not_found.desc()
         ThreadUserFacingErrorReason.AttachmentTooLarge -> Res.string.thread_error_reason_attachment_too_large.desc()
         ThreadUserFacingErrorReason.AttachmentMonthlyQuotaExceeded -> Res.string.upgrade_dialog_upload_quota_title.desc()
@@ -208,6 +211,8 @@ internal fun threadUserFacingErrorLabels(): ThreadUserFacingErrorLabels =
                 ThreadUserFacingErrorReason.NetworkFailed.stringDesc().localized(),
             ThreadUserFacingErrorReason.ServerUnavailable to
                 ThreadUserFacingErrorReason.ServerUnavailable.stringDesc().localized(),
+            ThreadUserFacingErrorReason.WriteUnconfirmed to
+                ThreadUserFacingErrorReason.WriteUnconfirmed.stringDesc().localized(),
             ThreadUserFacingErrorReason.ItemNotFound to
                 ThreadUserFacingErrorReason.ItemNotFound.stringDesc().localized(),
             ThreadUserFacingErrorReason.AttachmentTooLarge to

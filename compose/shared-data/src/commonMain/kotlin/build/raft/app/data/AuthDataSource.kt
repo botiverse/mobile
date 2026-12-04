@@ -40,6 +40,9 @@ class SharedAuthDataSource(
     private var avatarCacheRuntime: RaftAvatarCacheRuntime? = null
     private var avatarCacheNativeCache: RaftAvatarNativeCache = UnsupportedRaftAvatarNativeCache
     private var avatarCacheEnvironmentId: () -> String = { "" }
+    private var serverSignOutRetry: ServerSignOutRetryCoordinator? = null
+    private var serviceNoticeStore: ServiceNoticeStore? = null
+    private var logoutApiBaseUrl: () -> String = { avatarCacheEnvironmentId() }
 
     /** See [RESTORE_SERVER_LIST_BUDGET_MILLIS]; tests shorten it. */
     @RaftCoreInternalApi var restoreServerListBudgetMillis: Long = RESTORE_SERVER_LIST_BUDGET_MILLIS
@@ -73,6 +76,16 @@ class SharedAuthDataSource(
         avatarCacheRuntime = runtime
         avatarCacheNativeCache = nativeCache
         avatarCacheEnvironmentId = environmentId
+    }
+
+    @RaftCoreInternalApi fun withPrimaryUnavailableSignOutHandling(
+        serverSignOutRetry: ServerSignOutRetryCoordinator?,
+        serviceNoticeStore: ServiceNoticeStore?,
+        apiBaseUrl: () -> String = { avatarCacheEnvironmentId() },
+    ): SharedAuthDataSource = apply {
+        this.serverSignOutRetry = serverSignOutRetry
+        this.serviceNoticeStore = serviceNoticeStore
+        this.logoutApiBaseUrl = apiBaseUrl
     }
 
     private val serverSelectionMemory = sessionStore as? RaftAuthServerSelectionMemory
@@ -1694,6 +1707,9 @@ class SharedAuthDataSource(
                 val latestSession = sessionStore.readSession() ?: session
                 val bearerAuthorization =
                     latestSession.accessToken.trim().takeIf { it.isNotEmpty() }?.let { "Bearer $it" }
+                val logoutBaseUrl = logoutApiBaseUrl().trim()
+                var unconfirmedRetryAfterMillis: Long? = null
+                var unconfirmedPrimaryUnavailable = false
                 serverRevocation =
                     when (
                         val apiResult =
@@ -1712,24 +1728,49 @@ class SharedAuthDataSource(
                     ) {
                         is AuthApiResult.Success -> {
                             diagnosticsLogger("auth_logout_api_result result=success")
+                            serviceNoticeStore?.noteServiceAnswered()
                             "success"
                         }
                         is AuthApiResult.Failure -> {
                             diagnosticsLogger(
                                 "auth_logout_api_result result=failure code=${apiResult.code}"
                             )
+                            if (apiResult.isPrimaryUnavailable()) {
+                                unconfirmedPrimaryUnavailable = true
+                                unconfirmedRetryAfterMillis =
+                                    parseRetryAfterMillis(apiResult.responseHeaders, nowMillis)
+                            }
                             "failure_code_${apiResult.code}"
                         }
                         null -> "failure_exception"
                     }
                 session.rememberSelectedServer(serverSelectionMemory)
+                sessionStore.clearSession(reason = "logout", source = "auth_data_source_logout")
+                clearVoiceDictationFeedbackThrottle(accountId = session.user.id)
+                retireCapturedAvatarOwners(avatarRetirement, source = "logout")
+                clearAccountImageCaches(source = "logout")
+                clearAccountWebViewStorage(source = "logout")
+                RaftShareSuggestionsHostProvider.clear("logout")
+                // Tenny / #proj-deploy:#50: Settings > Log out ALWAYS clears this device's session
+                // so the user is never trapped signed-in. On 503 primary_unavailable, keep only the
+                // refresh token in memory to retry POST /auth/logout without an Authorization header
+                // and surface the unconfirmed sign-out notice.
+                if (unconfirmedPrimaryUnavailable && latestSession.refreshToken.isNotBlank()) {
+                    serverSignOutRetry?.schedule(
+                        apiBaseUrl = logoutBaseUrl,
+                        refreshToken = latestSession.refreshToken,
+                        firstRetryAfterMillis = unconfirmedRetryAfterMillis,
+                    )
+                    serviceNoticeStore?.noteSignedOutServerUnconfirmed()
+                }
+            } else {
+                sessionStore.clearSession(reason = "logout", source = "auth_data_source_logout")
+                clearVoiceDictationFeedbackThrottle(accountId = null)
+                retireCapturedAvatarOwners(avatarRetirement, source = "logout")
+                clearAccountImageCaches(source = "logout")
+                clearAccountWebViewStorage(source = "logout")
+                RaftShareSuggestionsHostProvider.clear("logout")
             }
-            sessionStore.clearSession(reason = "logout", source = "auth_data_source_logout")
-            clearVoiceDictationFeedbackThrottle(accountId = session?.user?.id)
-            retireCapturedAvatarOwners(avatarRetirement, source = "logout")
-            clearAccountImageCaches(source = "logout")
-            clearAccountWebViewStorage(source = "logout")
-            RaftShareSuggestionsHostProvider.clear("logout")
             diagnosticsLogger("auth_logout_cleared serverRevocation=$serverRevocation")
             SharedAuthResult.Success(Unit)
         }
@@ -2416,6 +2457,7 @@ sealed interface AuthApiResult<out T> {
         val errorBodyText: String? = null,
         val contractCode: String? = null,
         val traceId: String? = null,
+        val responseHeaders: Map<String, List<String>> = emptyMap(),
     ) : AuthApiResult<Nothing>
 }
 
@@ -2855,7 +2897,12 @@ data class AuthLogoutRequestBody(
 }
 
 private fun AuthNetworkResponse.toAuthApiFailure(): AuthApiResult.Failure =
-    AuthApiResult.Failure(code = code, errorBodyText = errorBodyText, traceId = traceId)
+    AuthApiResult.Failure(
+        code = code,
+        errorBodyText = errorBodyText,
+        traceId = traceId,
+        responseHeaders = responseHeaders,
+    )
 
 private fun List<String>.authServerOrderDiagnosticsValue(): String =
     joinToString(separator = ",", prefix = "[", postfix = "]")

@@ -51,6 +51,7 @@ class RaftKmpRealtimeSocketTransport(
     private val dispatcherFactory: () -> CoroutineDispatcher,
     private val logger: (String) -> Unit,
     private val linearizer: RealtimeTransportLinearizer = ReentrantRealtimeTransportLinearizer(),
+    private val downtime: RaftSocketDowntimeSink = ProcessRaftSocketDowntime,
 ) : RealtimeSocketTransport {
     constructor(
         socketUrl: String,
@@ -74,7 +75,8 @@ class RaftKmpRealtimeSocketTransport(
 
     override fun connect(auth: Map<String, String>, context: RealtimeSocketConnectionContext) {
         linearize {
-            current?.close()
+            val replacingSameServer = current?.context?.serverId == context.serverId
+            current?.close(preserveDowntime = replacingSameServer)
             val token = auth["token"].orEmpty()
             val serverId = auth["serverId"]
             logger("transport_connect_start serverId=${serverId.orEmpty()} hasToken=${token.isNotBlank()}")
@@ -100,6 +102,7 @@ class RaftKmpRealtimeSocketTransport(
                         listener = health.listener(connection),
                     ),
                 )
+            connection.onConnectRequested()
             connection.socket?.connect()
         }
     }
@@ -173,12 +176,20 @@ class RaftKmpRealtimeSocketTransport(
     ) : RaftSocketIoListener {
         var socket: build.raft.realtime.socket.RaftSocketIoNamespace? = null
         private val unlisted = mutableSetOf<String>()
-        private val drops = RaftRealtimeDropTracker(context.serverId.value)
+        private val drops = RaftRealtimeDropTracker(context.serverId.value, downtime = downtime)
 
-        fun close() {
-            drops.onClosed()
+        fun onConnectRequested() {
+            drops.onConnectRequested()
+        }
+
+        fun close(preserveDowntime: Boolean = false) {
+            drops.onClosed(preserveDowntime = preserveDowntime)
             socket?.disconnect()
             client.close()
+        }
+
+        override fun onConnecting(attempt: Int) {
+            if (linearize { current === this }) drops.onConnecting()
         }
 
         override fun onConnected(connection: RaftSocketConnection) {
@@ -212,6 +223,7 @@ class RaftKmpRealtimeSocketTransport(
 
         override fun onReconnectScheduled(attempt: Int, delayMillis: Long, reason: RaftSocketDisconnectReason) {
             logger("transport_reconnect_scheduled serverId=${context.serverId.value} attempt=$attempt delayMs=$delayMillis reason=${reason.token}")
+            if (linearize { current === this }) drops.onReconnectScheduled()
             fire(this, RealtimeSocketEvents.ReconnectAttempt, attempt)
         }
     }

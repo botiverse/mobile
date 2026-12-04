@@ -1,6 +1,8 @@
 package build.raft.app.data
 
+import build.raft.app.data.realtime.ProcessRaftSocketDowntime
 import build.raft.app.data.realtime.RaftRealtimeConnectionCauses
+import build.raft.app.data.realtime.shouldRereadWithSocketDown
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -111,6 +113,7 @@ class RaftFreshnessGate(
     private val trackOutcome: Boolean = false,
     private val connectedForegroundSkipMillis: Long = RAFT_FRESHNESS_CONNECTED_FOREGROUND_SKIP_MILLIS,
     private val liveConnectionToken: (serverId: String) -> Long? = RaftRealtimeConnectionCauses::liveConnectionToken,
+    private val socketDownForMillis: (serverId: String) -> Long? = ProcessRaftSocketDowntime::downForMillis,
 ) {
     private var lastCatchUpAt: Long? = null
     private var lastCatchUpServerId: String? = null
@@ -139,6 +142,16 @@ class RaftFreshnessGate(
     fun onEvent(event: RaftFreshnessEvent, serverId: String?, visible: Boolean): RaftFreshnessTrigger? {
         val trigger = classify(event, serverId) ?: return null
         val normalizedServerId = serverId?.trim()?.takeIf { it.isNotEmpty() }
+        // Reconnect admission gate (#wg-mobile-sync:#439, botiverse/slock#18100): while the
+        // server's socket is down < 3 min, Foreground / NetworkRestored skip HTTP rereads because
+        // the reconnect's rooms:joined refreshes them. Reconnect itself always runs.
+        if (
+            (trigger == RaftFreshnessTrigger.Foreground || trigger == RaftFreshnessTrigger.NetworkRestored) &&
+            normalizedServerId != null &&
+            !shouldRereadWithSocketDown(socketDownForMillis(normalizedServerId))
+        ) {
+            return null
+        }
         val newConnection = trigger == RaftFreshnessTrigger.Reconnect && noteNewConnection(event)
         acceptedEventSeq += 1L
         if (!visible) {
@@ -355,6 +368,14 @@ class RaftFreshnessGate(
         val now = nowMillis()
         val last = lastCatchUpAt
         if (!force && last != null && now - last < coalesceMillis) return null
+        if (
+            !force &&
+            (trigger == RaftFreshnessTrigger.Foreground || trigger == RaftFreshnessTrigger.NetworkRestored) &&
+            serverId != null &&
+            !shouldRereadWithSocketDown(socketDownForMillis(serverId))
+        ) {
+            return null
+        }
         if (
             !force &&
             trigger == RaftFreshnessTrigger.Foreground &&

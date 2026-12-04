@@ -105,6 +105,10 @@ enum class RaftSocketDisconnectReason(val token: String) {
     /** Engine.IO close packet (`1`). */
     EngineClose("engine_close"),
     ConnectTimeout("connect_timeout"),
+    /** Server refused the WebSocket upgrade with `503` + `Slock-Reason: server_busy` (reconnect admission gate). */
+    ServerBusy("server_busy"),
+    /** Server refused the WebSocket upgrade with `503` + `Slock-Reason: server_draining` (rolling deploy). */
+    ServerDraining("server_draining"),
     HandshakeRejected("handshake_rejected"),
     ProtocolError("protocol_error"),
     Forced("forced"),

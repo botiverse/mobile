@@ -1,6 +1,7 @@
 package build.raft.app.data
 
 import build.raft.app.RaftCoreInternalApi
+import build.raft.app.data.realtime.ProcessRaftSocketDowntime
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -212,13 +213,16 @@ private val railTabOrderJson = Json { ignoreUnknownKeys = true }
     }
 
     /** Reads again on every background -> foreground return of [appForeground] while the rail shows. */
-    fun followAppLifecycle(appForeground: Flow<Boolean>): Job =
+    fun followAppLifecycle(
+        appForeground: Flow<Boolean>,
+        shouldSkipForegroundRefresh: () -> Boolean = ProcessRaftSocketDowntime::anySocketDownWithinValve,
+    ): Job =
         scope.launch {
             var previous: Boolean? = null
             appForeground.collect { foreground ->
                 val returned = foreground && previous == false
                 previous = foreground
-                if (returned && railShown) refresh()
+                if (returned && railShown && !shouldSkipForegroundRefresh()) refresh()
             }
         }
 

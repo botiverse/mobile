@@ -64,6 +64,8 @@ internal class ThreadRoutePendingSender(
     private val haptics: RaftHaptics? = null,
     /** Where [haptics] plays: the send runs on [threadSendScope] (Default), and iOS plays only on main. */
     private val hapticsContext: CoroutineContext = Dispatchers.Main,
+    /** Localized copy shown when `POST /messages` meets `503 primary_unavailable` (#proj-deploy:#50). */
+    private val writeUnconfirmedLabel: String = "",
 ) {
     fun sendPendingLocalMessage(
         localMessageId: String,
@@ -255,7 +257,30 @@ internal class ThreadRoutePendingSender(
                                         "attempt" to attempt.toString()
                                     )
                             )
-                            if (threadSendShouldSilentlyRetry(errorCode, sendResponse.code)) {
+                            if (build.raft.app.data.isPrimaryUnavailableResponse(sendResponse.code, sendResponse.errorBodyText)) {
+                                // 503 primary_unavailable (#proj-deploy:#50): never blind-retry writes; keep
+                                // the user's typed text intact in the composer when possible so they can
+                                // inspect and resend once service recovers.
+                                if (
+                                    startedFromComposer &&
+                                    sendAuthorityStillCurrent() &&
+                                    context.attachmentIds.isEmpty() &&
+                                    composerDraftViewModel.state.value.seedText.isBlank()
+                                ) {
+                                    threadViewModel.accept(SharedThreadIntent.CancelLocalSend(localMessageId))
+                                    composerDraftViewModel.dispatch(
+                                        SharedThreadComposerDraftIntent.RestoreAfterFailure(
+                                            seedText = context.body,
+                                            seedAsTask = context.asTask,
+                                            failureLabel = writeUnconfirmedLabel,
+                                            structuredMentions = context.mentions,
+                                        )
+                                    )
+                                    writeUnconfirmedLabel.takeIf { it.isNotBlank() }?.let(bridge::toast)
+                                } else {
+                                    markFailed(build.raft.app.data.PRIMARY_UNAVAILABLE_CODE, null)
+                                }
+                            } else if (threadSendShouldSilentlyRetry(errorCode, sendResponse.code)) {
                                 keepSendingUnconfirmed("failure", errorCode, sendResponse.code)
                             } else {
                                 markFailed(errorCode, errorMessage)

@@ -1,6 +1,8 @@
 package build.raft.app.data
 
 import build.raft.app.RaftCoreInternalApi
+import build.raft.app.data.realtime.ProcessRaftSocketDowntime
+import build.raft.app.data.realtime.shouldRereadWithSocketDown
 
 import build.raft.app.model.RaftServerThemeLook
 import build.raft.app.model.ServerAppearanceUpdated
@@ -322,7 +324,11 @@ class NetworkServerAppearanceRepository(
     fun onForeground(serverId: ServerId): Job? = request(serverId, reason = "foreground")
 
     /** Reads [currentServerId] on every background -> foreground return of [appForeground]. */
-    fun followAppLifecycle(appForeground: Flow<Boolean>, currentServerId: suspend () -> String?): Job =
+    fun followAppLifecycle(
+        appForeground: Flow<Boolean>,
+        socketDownForMillis: (serverId: String) -> Long? = ProcessRaftSocketDowntime::downForMillis,
+        currentServerId: suspend () -> String?,
+    ): Job =
         scope.launch {
             var previous: Boolean? = null
             appForeground.collect { foreground ->
@@ -334,6 +340,7 @@ class NetworkServerAppearanceRepository(
                         ?.trim()
                         ?.takeIf { it.isNotEmpty() }
                         ?: return@collect
+                if (!shouldRereadWithSocketDown(socketDownForMillis(serverId))) return@collect
                 onForeground(ServerId(serverId))
             }
         }

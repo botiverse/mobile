@@ -8089,6 +8089,11 @@
     <string name="preserved_outbox_relogin_message">退出登录前还有 %1$s 条未发送的消息保存在本机。要现在发送还是丢弃？</string>
     <string name="preserved_outbox_relogin_send">发送</string>
     <string name="preserved_outbox_relogin_discard">丢弃</string>
+    <string name="service_notice_primary_unavailable">Raft 暂时不可用，正在恢复。你的输入会保留。</string>
+    <string name="service_notice_write_unconfirmed">暂时没能确认是否保存，请稍后核对再试。</string>
+    <string name="service_notice_revoke_unconfirmed">没能确认已撤销，恢复后请核对并重试。</string>
+    <string name="service_notice_sign_out_unconfirmed">未能确认已退出，恢复后请核对并重试。</string>
+    <string name="service_notice_signed_out_server_unconfirmed">已在这台设备上退出。服务端尚未确认，恢复后会自动重试。</string>
     <string name="agent_state_history_section">状态历史读取权限</string>
     <string name="agent_state_history_description">这里列出的 Agent 可以读取 %1$s 什么时候在线、思考中、工作中、出错或离线。只有状态和时间，每次最多读 24 小时，每次读取都会记在下面。</string>
     <string name="agent_state_history_empty_manage">还没有 Agent 能读取这个 Agent 的状态历史。添加读取方后它才能读取。</string>

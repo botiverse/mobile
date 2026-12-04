@@ -571,6 +571,8 @@ internal class RaftSharedStoreProvider private constructor(
     val authLossFunnel: SharedAuthLossFunnel,
     val authRuntimeCapabilityStore: SharedAuthRuntimeCapabilityStore,
     override val networkClient: RaftNetworkClient,
+    override val serviceNoticeStore: ServiceNoticeStore,
+    private val serverSignOutRetry: ServerSignOutRetryCoordinator,
     private val networkReachabilityGates: RaftHostReachabilityGates,
     /** The app's shared request scheduler: capped for a moment after a reconnect (#proj-mobile:#504). */
     private val networkRequestScheduler: RaftRequestScheduler,
@@ -2499,6 +2501,7 @@ internal class RaftSharedStoreProvider private constructor(
                     }
                     .distinct()
                     .filter(reconnectRefetchJitter::hasConnected)
+                    .filter(build.raft.app.data.realtime.ProcessRaftSocketDowntime::shouldReread)
             },
             reconcile = { serverId ->
                 refreshServerLiveStatus(
@@ -3216,6 +3219,26 @@ internal class RaftSharedStoreProvider private constructor(
         mobileRailPlacesStore.followAppLifecycle(RaftStaleReadRecoverySignals.foreground)
         // App start: read this environment's client config (and again on each environment change).
         clientConfigStore.start()
+        // While the global 503 primary_unavailable notice shows, run ONE lightweight signed-in probe
+        // (GET /servers, once per attempt, paused in background and immediate on foreground resume).
+        build.raft.app.shell.RaftServiceNoticeOverlayHost.bind(serviceNoticeStore)
+        serviceNoticeStore.installProbe {
+            val session = authStore.readSession()
+            if (session == null || session.accessToken.isBlank()) {
+                return@installProbe ServiceProbeResult.NoAnswer
+            }
+            val sharedClient = networkClient as? SharedRaftNetworkClient
+                ?: return@installProbe ServiceProbeResult.NoAnswer
+            val response =
+                runCatchingPreservingCancellation { sharedClient.probePrimaryServers() }
+                    .getOrElse { return@installProbe ServiceProbeResult.NoAnswer }
+            when {
+                response.code == 0 -> ServiceProbeResult.NoAnswer
+                response.code == 503 ->
+                    ServiceProbeResult.Unavailable(parseRetryAfterMillis(response.responseHeaders))
+                else -> ServiceProbeResult.Answered
+            }
+        }
         // The feedback unread dot: read for whoever is signed in (now and after each sign-in); none signed out.
         feedbackUnread.follow(
             raftStoredSessionFlow(authStore.authSessionEvents) { authStore.readSession() }.map { it?.user?.id }
@@ -3272,6 +3295,7 @@ internal class RaftSharedStoreProvider private constructor(
             // timeline partition, in memory and on disk. Called only after the terminal mutation was
             // accepted under the then-current grant (the grant itself is revoked by that mutation).
             onServerAccessLost = { grant ->
+                build.raft.app.data.realtime.ProcessRaftSocketDowntime.clearServer(grant.serverId)
                 reconnectRefetchJitter.dropServer(grant.serverId, reason = "server_access_lost")
                 machinesSyncRefreshCoalescer.invalidate(grant.serverId)
                 machineStatusAgentRefresher.cancel(grant.serverId)
@@ -3376,6 +3400,8 @@ internal class RaftSharedStoreProvider private constructor(
                     feedbackUnread.onReconnected()
                     // Nor are `notification:badge` frames: reconcile `GET /api/me/badge` on (re)connect.
                     versionedBadgeSync.onReconnected()
+                    // Catch up any Activity unread summary foreground read skipped while the socket was down.
+                    activityUnreadSummaryStore.onRealtimeReconnected(ServerId(grant.serverId))
                     // Reads made offline go out now.
                     processReadReceiptCoordinator().replayPendingReads()
                 }
@@ -3444,6 +3470,7 @@ internal class RaftSharedStoreProvider private constructor(
                 val stillCurrent =
                     processAuthTerminalSource.runIfAuthSessionTerminalRevision(snapshot.generation) {}
                 if (stillCurrent) {
+                    build.raft.app.data.realtime.ProcessRaftSocketDowntime.reset()
                     shellConversationIdentityHubs.entries().forEach { (_, hub) -> hub.clear() }
                     channelAuthorityStore.clear()
                     toAnswerStore.clear()
@@ -4533,7 +4560,9 @@ internal class RaftSharedStoreProvider private constructor(
             apiEnvironmentStore = apiEnvironmentStore,
             authStore = authStore,
             avatarCacheRuntime = avatarCacheRuntime,
-            avatarCacheNativeCache = avatarCacheNativeCache
+            avatarCacheNativeCache = avatarCacheNativeCache,
+            serviceNoticeStore = serviceNoticeStore,
+            serverSignOutRetry = serverSignOutRetry,
         )
 
     fun createAuthDataSourceForCurrentEnvironment(
@@ -4544,7 +4573,9 @@ internal class RaftSharedStoreProvider private constructor(
             apiEnvironmentStore = apiEnvironmentStore,
             authStore = authStore(scope),
             avatarCacheRuntime = avatarCacheRuntime,
-            avatarCacheNativeCache = avatarCacheNativeCache
+            avatarCacheNativeCache = avatarCacheNativeCache,
+            serviceNoticeStore = serviceNoticeStore,
+            serverSignOutRetry = serverSignOutRetry,
         )
 
     fun markActiveAppShellPager(pagerId: String) {
@@ -5389,11 +5420,51 @@ internal class RaftSharedStoreProvider private constructor(
                     }
                 }
             }
+            val networkWarningLogger = sharedNetworkLogger("SlockSharedNetwork", "shared_network")
+            val networkRequestScheduler = RaftRequestScheduler()
+            val networkExecutor = createPlatformRaftHttpExecutor(networkWarningLogger)
+            val serviceNoticeStore =
+                ServiceNoticeStore(
+                    scope = RaftStoreThreading.newScope(),
+                    foreground = RaftStaleReadRecoverySignals.foreground,
+                    diagnosticsLogger = sharedInfoLogger("SlockServiceNotice", "service_notice"),
+                )
+            val serverSignOutRetry =
+                ServerSignOutRetryCoordinator(
+                    scope = RaftStoreThreading.newScope(),
+                    sendLogout = { apiBaseUrl, refreshToken ->
+                        // Direct unauthenticated POST /auth/logout with NO Authorization header so
+                        // a retry can never revoke a subsequent user's Bearer session (#proj-deploy:#50).
+                        val body =
+                            kotlinx.serialization.json.buildJsonObject {
+                                put("refreshToken", kotlinx.serialization.json.JsonPrimitive(refreshToken))
+                            }.toString()
+                        val executed =
+                            networkExecutor.execute(
+                                priority = build.raft.app.network.RaftRequestPriority.Foreground,
+                                url = "${apiBaseUrl.trimEnd('/')}/auth/logout",
+                                method = "POST",
+                                headers = emptyMap(),
+                                bodyText = body,
+                                jsonBody = true,
+                            )
+                        AuthNetworkResponse(
+                            code = executed.code,
+                            bodyText = executed.bodyText?.takeUnless { it.isBlank() },
+                            errorBodyText = executed.errorBodyText?.takeUnless { it.isBlank() },
+                            responseHeaders = executed.responseHeaders,
+                        )
+                    },
+                    serviceNoticeStore = serviceNoticeStore,
+                    diagnosticsLogger = sharedInfoLogger(SHARED_AUTH_LOG_TAG, "server_sign_out_retry"),
+                )
             val authDataSource =
                 createSharedAuthDataSourceForCurrentEnvironment(
                     apiEnvironmentStore = apiEnvironmentStore,
                     authStore = authStore,
-                    avatarCacheRuntime = avatarCacheRuntime
+                    avatarCacheRuntime = avatarCacheRuntime,
+                    serviceNoticeStore = serviceNoticeStore,
+                    serverSignOutRetry = serverSignOutRetry,
                 )
             val authLossFunnel =
                 SharedAuthLossFunnel(
@@ -5410,9 +5481,6 @@ internal class RaftSharedStoreProvider private constructor(
                     scope = CoroutineScope(SupervisorJob()),
                     diagnosticsLogger = sharedInfoLogger(SHARED_AUTH_LOG_TAG, "auth_loss_funnel")
                 )
-            val networkWarningLogger = sharedNetworkLogger("SlockSharedNetwork", "shared_network")
-            val networkRequestScheduler = RaftRequestScheduler()
-            val networkExecutor = createPlatformRaftHttpExecutor(networkWarningLogger)
             val networkReachabilityGates = RaftHostReachabilityGates()
             val networkInFlightGets = RaftInFlightGetDedupe()
             val networkChannelDetailCoalescer = RaftChannelDetailGetCoalescer()
@@ -5444,6 +5512,7 @@ internal class RaftSharedStoreProvider private constructor(
                     inFlightGets = networkInFlightGets,
                     channelDetailCoalescer = networkChannelDetailCoalescer,
                     authMeFlight = RaftAuthMeSingleFlight.Process,
+                    serviceNoticeStore = serviceNoticeStore,
                 )
             }
             val ownerScopedNetworkClientFactory: (RaftAuthSessionStore, String) -> RaftNetworkClient =
@@ -5466,6 +5535,7 @@ internal class RaftSharedStoreProvider private constructor(
                         inFlightGets = networkInFlightGets,
                         channelDetailCoalescer = networkChannelDetailCoalescer,
                         authMeFlight = RaftAuthMeSingleFlight.Process,
+                        serviceNoticeStore = serviceNoticeStore,
                     )
                 }
             val networkClient = scopedNetworkClientFactory(authStore)
@@ -6081,6 +6151,8 @@ internal class RaftSharedStoreProvider private constructor(
                 authLossFunnel = authLossFunnel,
                 authRuntimeCapabilityStore = SharedAuthRuntimeCapabilityStore(),
                 networkClient = networkClient,
+                serviceNoticeStore = serviceNoticeStore,
+                serverSignOutRetry = serverSignOutRetry,
                 networkReachabilityGates = networkReachabilityGates,
                 networkRequestScheduler = networkRequestScheduler,
                 scopedNetworkClientFactory = scopedNetworkClientFactory,
@@ -6383,12 +6455,15 @@ internal fun createSharedAuthDataSourceForCurrentEnvironment(
     authStore: RaftAuthSessionStore,
     avatarCacheRuntime: RaftAvatarCacheRuntime? = null,
     avatarCacheNativeCache: RaftAvatarNativeCache = UnsupportedRaftAvatarNativeCache,
+    serviceNoticeStore: ServiceNoticeStore? = null,
+    serverSignOutRetry: ServerSignOutRetryCoordinator? = null,
     transportFactory: (() -> String) -> RaftAuthTransport = { baseUrlProvider ->
         SharedRaftAuthTransport(
             baseUrlProvider = baseUrlProvider,
             warningLogger = { message ->
                 raftLogWarn(SHARED_AUTH_LOG_TAG, "shared_auth_network $message")
-            }
+            },
+            serviceNoticeStore = serviceNoticeStore,
         )
     },
     diagnosticsLogger: (String) -> Unit = sharedInfoLogger(SHARED_AUTH_LOG_TAG, "shared_auth"),
@@ -6408,6 +6483,10 @@ internal fun createSharedAuthDataSourceForCurrentEnvironment(
         runtime = avatarCacheRuntime,
         nativeCache = avatarCacheNativeCache,
         environmentId = { apiEnvironmentStore.current().apiBaseUrl }
+    ).withPrimaryUnavailableSignOutHandling(
+        serverSignOutRetry = serverSignOutRetry,
+        serviceNoticeStore = serviceNoticeStore,
+        apiBaseUrl = { apiEnvironmentStore.current().apiBaseUrl },
     )
 
 private fun ReadReceiptOwner.toProcessActivityUnreadOwner(): ProcessActivityUnreadOwner =

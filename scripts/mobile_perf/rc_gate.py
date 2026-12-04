@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .ab_verdict import classify_thermal_status
-from .scenarios import LARGE_SERVER_FIXTURE_TAG
+from .scenarios import LARGE_SERVER_FIXTURE_TAG, SCENARIOS
 
 RC_GATE_DEFAULT_SCENARIOS: tuple[str, ...] = ("thread_open", "channel_switch")
 MIN_HARDWARE_REFRESH_HZ: float = 55.0
@@ -36,11 +36,23 @@ HIGH_HZ_LONGEST_FRAME_FAIL_MS: float = 50.0
 STD_HZ_LONGEST_FRAME_WARN_MS: float = 50.0
 STD_HZ_LONGEST_FRAME_FAIL_MS: float = 66.0
 
+HIGH_HZ_SCROLL_P95_WARN_MS: float = 12.0
+HIGH_HZ_SCROLL_P95_FAIL_MS: float = 16.7
+STD_HZ_SCROLL_P95_WARN_MS: float = 16.7
+STD_HZ_SCROLL_P95_FAIL_MS: float = 25.0
+
+SCROLL_SLOW_FRAME_RATIO_WARN: float = 0.05
+SCROLL_SLOW_FRAME_RATIO_FAIL: float = 0.10
+
 PUSH_JANK_RATIO_WARN: float = 0.15
 PUSH_JANK_RATIO_FAIL: float = 0.25
 SLOW_FRAME_RATIO_REGRESSION_WARN_DELTA: float = 0.05
 APPLE_HIG_HITCH_WARN_MS_PER_S: float = 5.0
 APPLE_HIG_HITCH_FAIL_MS_PER_S: float = 10.0
+DEFAULT_HTTP_EXACT_DUP_WARN: int = 0
+DEFAULT_HTTP_EXACT_DUP_FAIL: int = 2
+DEFAULT_DS_REDUNDANT_RECOMP_FAIL: int = 0
+DEFAULT_DS_NODE_UPDATES_LIMIT: int = 0
 _FLOAT_EPSILON: float = 1e-9
 
 
@@ -54,6 +66,10 @@ class RcGateThresholds:
     jank_ratio_warn: float
     jank_ratio_fail: float
     slow_frame_segment_key: str
+    scroll_p95_warn_ms: float = STD_HZ_SCROLL_P95_WARN_MS
+    scroll_p95_fail_ms: float = STD_HZ_SCROLL_P95_FAIL_MS
+    scroll_slow_ratio_warn: float = SCROLL_SLOW_FRAME_RATIO_WARN
+    scroll_slow_ratio_fail: float = SCROLL_SLOW_FRAME_RATIO_FAIL
     slow_frame_regression_warn_delta: float = SLOW_FRAME_RATIO_REGRESSION_WARN_DELTA
     qualifies_for_rc_signoff: bool = True
 
@@ -65,6 +81,8 @@ HIGH_HZ_THRESHOLDS = RcGateThresholds(
     jank_ratio_warn=PUSH_JANK_RATIO_WARN,
     jank_ratio_fail=PUSH_JANK_RATIO_FAIL,
     slow_frame_segment_key="slow_frames_gt_8_3ms_ratio",
+    scroll_p95_warn_ms=HIGH_HZ_SCROLL_P95_WARN_MS,
+    scroll_p95_fail_ms=HIGH_HZ_SCROLL_P95_FAIL_MS,
     qualifies_for_rc_signoff=True,
 )
 
@@ -75,6 +93,8 @@ STD_HZ_THRESHOLDS = RcGateThresholds(
     jank_ratio_warn=PUSH_JANK_RATIO_WARN,
     jank_ratio_fail=PUSH_JANK_RATIO_FAIL,
     slow_frame_segment_key="slow_frames_gt_16_7ms_ratio",
+    scroll_p95_warn_ms=STD_HZ_SCROLL_P95_WARN_MS,
+    scroll_p95_fail_ms=STD_HZ_SCROLL_P95_FAIL_MS,
     qualifies_for_rc_signoff=True,
 )
 
@@ -85,6 +105,8 @@ NON_HARDWARE_THRESHOLDS = RcGateThresholds(
     jank_ratio_warn=PUSH_JANK_RATIO_WARN,
     jank_ratio_fail=PUSH_JANK_RATIO_FAIL,
     slow_frame_segment_key="slow_frames_gt_16_7ms_ratio",
+    scroll_p95_warn_ms=STD_HZ_SCROLL_P95_WARN_MS,
+    scroll_p95_fail_ms=STD_HZ_SCROLL_P95_FAIL_MS,
     qualifies_for_rc_signoff=False,
 )
 
@@ -163,6 +185,31 @@ def _extract_non_negative_top_level(row: Mapping[str, Any], key: str) -> tuple[s
     if val is None or val < 0.0:
         return "invalid", None
     return "ok", val
+
+
+def _extract_positive_top_level(row: Mapping[str, Any], key: str) -> tuple[str, float | None]:
+    """Return ``("ok", float)`` > 0, ``("missing", None)``, or ``("invalid", None)``."""
+    if key not in row or row.get(key) is None:
+        return "missing", None
+    val = _finite_float(row.get(key))
+    if val is None or val <= 0.0:
+        return "invalid", None
+    return "ok", val
+
+
+def _extract_unit_top_level(row: Mapping[str, Any], key: str) -> tuple[str, float | None]:
+    """Return ``("ok", float)`` in ``[0, 1]``, ``("missing", None)``, or ``("invalid", None)``."""
+    if key not in row or row.get(key) is None:
+        return "missing", None
+    val = _finite_float(row.get(key))
+    if val is None or val < 0.0 or val > 1.0:
+        return "invalid", None
+    return "ok", val
+
+
+def _scenario_gate_profile(scenario: str) -> str:
+    spec = SCENARIOS.get(scenario)
+    return spec.gate_profile if spec is not None else "nav_push"
 
 
 def thresholds_for_refresh_hz(refresh_hz: float) -> RcGateThresholds:
@@ -248,8 +295,15 @@ def evaluate_rc_gate(
     filter_thermal: bool = True,
     strict_thermal: bool = False,
     slow_frame_regression_warn_delta: float = SLOW_FRAME_RATIO_REGRESSION_WARN_DELTA,
+    max_http_requests: int | None = None,
+    max_http_exact_duplicates: int | None = None,
+    max_ds_redundant_recomp: int = DEFAULT_DS_REDUNDANT_RECOMP_FAIL,
+    max_ds_recomp_per_item: int | None = None,
+    max_ds_node_updates: int = DEFAULT_DS_NODE_UPDATES_LIMIT,
+    max_ds_node_creates: int | None = None,
+    strict_ds_recomp: bool = False,
 ) -> dict[str, Any]:
-    """Evaluate RC pre-release performance gate across ``mobile_runs`` rows.
+    """Evaluate scenario-aware RC pre-release performance gate across ``mobile_runs`` rows.
 
     Returns a JSON-serializable report with top-level ``status`` (``PASS`` /
     ``WARN`` / ``INCONCLUSIVE`` / ``FAIL``), per-group evaluations keyed by
@@ -258,6 +312,16 @@ def evaluate_rc_gate(
     """
     if isinstance(min_runs, bool) or not isinstance(min_runs, int) or min_runs < 1:
         raise ValueError(f"min_runs must be an integer >= 1, got {min_runs!r}")
+    for opt_name, opt_val in (
+        ("max_http_requests", max_http_requests),
+        ("max_http_exact_duplicates", max_http_exact_duplicates),
+        ("max_ds_redundant_recomp", max_ds_redundant_recomp),
+        ("max_ds_recomp_per_item", max_ds_recomp_per_item),
+        ("max_ds_node_updates", max_ds_node_updates),
+        ("max_ds_node_creates", max_ds_node_creates),
+    ):
+        if opt_val is not None and (isinstance(opt_val, bool) or not isinstance(opt_val, int) or opt_val < 0):
+            raise ValueError(f"{opt_name} must be an integer >= 0, got {opt_val!r}")
     delta_limit = _finite_float(slow_frame_regression_warn_delta)
     if delta_limit is None or delta_limit < 0.0:
         raise ValueError(
@@ -344,10 +408,20 @@ def evaluate_rc_gate(
             }
         )
 
+        spec = SCENARIOS.get(scenario)
+        gate_profile = _scenario_gate_profile(scenario)
         longest_vals: list[float] = []
         longest_invalid = 0
         jank_vals: list[float] = []
         jank_invalid = 0
+        frame_p95_vals: list[float] = []
+        frame_p95_invalid = 0
+        scroll_slow_vals: list[float] = []
+        scroll_slow_invalid = 0
+        ttfd_vals: list[float] = []
+        ttfd_invalid = 0
+        duration_vals: list[float] = []
+        duration_invalid = 0
         slow_vals: list[float] = []
         slow_invalid = 0
         frozen_vals: list[int] = []
@@ -358,7 +432,17 @@ def evaluate_rc_gate(
         hitch_invalid = 0
         http_req_vals: list[int] = []
         http_dup_vals: list[int] = []
+        http_exact_dup_vals: list[int] = []
         http_invalid = 0
+        store_write_vals: list[int] = []
+        store_blocking_vals: list[int] = []
+        store_invalid = 0
+        ds_total_vals: list[int] = []
+        ds_redundant_vals: list[int] = []
+        ds_max_item_vals: list[int] = []
+        ds_node_updates_vals: list[int] = []
+        ds_node_creates_vals: list[int] = []
+        ds_invalid = 0
 
         for r in g_rows:
             l_state, l_val = _extract_positive_ms(r, "nav_transition_push_longest_frame_max_ms")
@@ -372,6 +456,30 @@ def evaluate_rc_gate(
                 jank_vals.append(j_val)
             elif j_state == "invalid":
                 jank_invalid += 1
+
+            p95_state, p95_val = _extract_positive_top_level(r, "frame_p95_ms")
+            if p95_state == "ok" and p95_val is not None:
+                frame_p95_vals.append(p95_val)
+            elif p95_state == "invalid":
+                frame_p95_invalid += 1
+
+            sr_state, sr_val = _extract_unit_top_level(r, "slow_frame_ratio")
+            if sr_state == "ok" and sr_val is not None:
+                scroll_slow_vals.append(sr_val)
+            elif sr_state == "invalid":
+                scroll_slow_invalid += 1
+
+            ttfd_state, ttfd_val = _extract_positive_top_level(r, "ttfd_ms")
+            if ttfd_state == "ok" and ttfd_val is not None:
+                ttfd_vals.append(ttfd_val)
+            elif ttfd_state == "invalid":
+                ttfd_invalid += 1
+
+            dur_state, dur_val = _extract_positive_top_level(r, "duration_ms")
+            if dur_state == "ok" and dur_val is not None:
+                duration_vals.append(dur_val)
+            elif dur_state == "invalid":
+                duration_invalid += 1
 
             s_state, s_val = _extract_unit_ratio(r, thresh.slow_frame_segment_key)
             if s_state == "ok" and s_val is not None:
@@ -399,11 +507,16 @@ def evaluate_rc_gate(
 
             hr_state, hr_val = _extract_non_negative_int(r, "http_request_count")
             hd_state, hd_val = _extract_non_negative_int(r, "http_duplicate_request_count")
+            he_state, he_val = _extract_non_negative_int(r, "http_exact_duplicate_request_count")
             row_http_invalid = (
                 hr_state == "invalid"
                 or hd_state == "invalid"
+                or he_state == "invalid"
                 or (hr_state == "ok" and hd_state == "ok" and hr_val is not None and hd_val is not None and hd_val > hr_val)
+                or (hr_state == "ok" and he_state == "ok" and hr_val is not None and he_val is not None and he_val > hr_val)
+                or (hd_state == "ok" and he_state == "ok" and hd_val is not None and he_val is not None and he_val > hd_val)
                 or (hr_state == "missing" and hd_state == "ok" and hd_val is not None and hd_val > 0)
+                or (hr_state == "missing" and he_state == "ok" and he_val is not None and he_val > 0)
             )
             if row_http_invalid:
                 http_invalid += 1
@@ -412,11 +525,59 @@ def evaluate_rc_gate(
                     http_req_vals.append(hr_val)
                 if hd_state == "ok" and hd_val is not None:
                     http_dup_vals.append(hd_val)
+                if he_state == "ok" and he_val is not None:
+                    http_exact_dup_vals.append(he_val)
+
+            sw_state, sw_val = _extract_non_negative_int(r, "store_write_off_dispatcher_count")
+            sb_state, sb_val = _extract_non_negative_int(r, "blocking_call_on_store_dispatcher_count")
+            if sw_state == "invalid" or sb_state == "invalid":
+                store_invalid += 1
+            else:
+                if sw_state == "ok" and sw_val is not None:
+                    store_write_vals.append(sw_val)
+                if sb_state == "ok" and sb_val is not None:
+                    store_blocking_vals.append(sb_val)
+
+            dt_state, dt_val = _extract_non_negative_int(r, "ds_recomp_total_count")
+            dr_state, dr_val = _extract_non_negative_int(r, "ds_recomp_redundant_count")
+            dm_state, dm_val = _extract_non_negative_int(r, "ds_recomp_max_per_item_count")
+            dnu_state, dnu_val = _extract_non_negative_int(r, "ds_node_updates_count")
+            dnc_state, dnc_val = _extract_non_negative_int(r, "ds_node_creates_count")
+            row_ds_invalid = (
+                dt_state == "invalid"
+                or dr_state == "invalid"
+                or dm_state == "invalid"
+                or dnu_state == "invalid"
+                or dnc_state == "invalid"
+                or (dt_state == "ok" and dr_state == "ok" and dt_val is not None and dr_val is not None and dr_val > dt_val)
+                or (dt_state == "ok" and dm_state == "ok" and dt_val is not None and dm_val is not None and dm_val > dt_val)
+            )
+            if row_ds_invalid:
+                ds_invalid += 1
+            else:
+                if dt_state == "ok" and dt_val is not None:
+                    ds_total_vals.append(dt_val)
+                if dr_state == "ok" and dr_val is not None:
+                    ds_redundant_vals.append(dr_val)
+                if dm_state == "ok" and dm_val is not None:
+                    ds_max_item_vals.append(dm_val)
+                if dnu_state == "ok" and dnu_val is not None:
+                    ds_node_updates_vals.append(dnu_val)
+                if dnc_state == "ok" and dnc_val is not None:
+                    ds_node_creates_vals.append(dnc_val)
 
         longest_max = max(longest_vals) if longest_vals else None
         longest_median = _median(longest_vals)
         jank_max = max(jank_vals) if jank_vals else None
         jank_median = _median(jank_vals)
+        frame_p95_max = max(frame_p95_vals) if frame_p95_vals else None
+        frame_p95_median = _median(frame_p95_vals)
+        scroll_slow_max = max(scroll_slow_vals) if scroll_slow_vals else None
+        scroll_slow_median = _median(scroll_slow_vals)
+        ttfd_max = max(ttfd_vals) if ttfd_vals else None
+        ttfd_median = _median(ttfd_vals)
+        duration_max = max(duration_vals) if duration_vals else None
+        duration_median = _median(duration_vals)
         slow_median = _median(slow_vals)
         base_slow = baseline_slow_medians.get(key)
         slow_delta = (slow_median - base_slow) if (slow_median is not None and base_slow is not None) else None
@@ -428,6 +589,19 @@ def evaluate_rc_gate(
         http_req_max = max(http_req_vals) if http_req_vals else None
         http_req_median = _median([float(v) for v in http_req_vals]) if http_req_vals else None
         http_dup_max = max(http_dup_vals) if http_dup_vals else None
+        http_exact_dup_max = max(http_exact_dup_vals) if http_exact_dup_vals else None
+        store_write_total = sum(store_write_vals) if store_write_vals else None
+        store_blocking_total = sum(store_blocking_vals) if store_blocking_vals else None
+        ds_total_max = max(ds_total_vals) if ds_total_vals else None
+        ds_redundant_max = max(ds_redundant_vals) if ds_redundant_vals else None
+        ds_max_item_max = max(ds_max_item_vals) if ds_max_item_vals else None
+        ds_node_updates_max = max(ds_node_updates_vals) if ds_node_updates_vals else None
+        ds_node_creates_max = max(ds_node_creates_vals) if ds_node_creates_vals else None
+
+        dur_warn_ms = spec.duration_warn_ms if (spec and spec.duration_warn_ms is not None) else (1500.0 if gate_profile == "cold_start" else 500.0)
+        dur_fail_ms = spec.duration_fail_ms if (spec and spec.duration_fail_ms is not None) else (2000.0 if gate_profile == "cold_start" else 1000.0)
+        http_warn_budget = max_http_requests if max_http_requests is not None else (spec.http_request_warn_budget if spec else None)
+        http_fail_budget = max_http_requests if max_http_requests is not None else (spec.http_request_fail_budget if spec else None)
 
         group_reasons: list[str] = []
         checks: dict[str, str] = {}
@@ -449,63 +623,158 @@ def evaluate_rc_gate(
         else:
             checks["sample_count"] = "PASS"
 
-        if longest_invalid > 0:
-            checks["nav_transition_push_longest_frame_max_ms"] = "FAIL"
-            group_reasons.append(
-                f"{longest_invalid} run(s) had invalid non-positive/non-finite segments.nav_transition_push_longest_frame_max_ms"
-            )
-        elif longest_max is None:
-            checks["nav_transition_push_longest_frame_max_ms"] = "FAIL"
-            group_reasons.append("missing segments.nav_transition_push_longest_frame_max_ms")
-        elif len(longest_vals) < min_runs:
-            checks["nav_transition_push_longest_frame_max_ms"] = "FAIL"
-            group_reasons.append(
-                f"insufficient runs with segments.nav_transition_push_longest_frame_max_ms: "
-                f"{len(longest_vals)} < min_runs={min_runs}"
-            )
-        elif not is_hardware_display:
-            checks["nav_transition_push_longest_frame_max_ms"] = "SKIP"
-        elif longest_max > thresh.longest_frame_fail_ms + _FLOAT_EPSILON:
-            checks["nav_transition_push_longest_frame_max_ms"] = "FAIL"
-            group_reasons.append(
-                f"push longest frame {longest_max:.1f}ms > fail threshold {thresh.longest_frame_fail_ms:.1f}ms ({tier})"
-            )
-        elif longest_max > thresh.longest_frame_warn_ms + _FLOAT_EPSILON:
-            checks["nav_transition_push_longest_frame_max_ms"] = "WARN"
-            group_reasons.append(
-                f"push longest frame {longest_max:.1f}ms > warn threshold {thresh.longest_frame_warn_ms:.1f}ms ({tier})"
-            )
-        else:
-            checks["nav_transition_push_longest_frame_max_ms"] = "PASS"
+        # Profile-specific primary checks
+        if gate_profile == "nav_push":
+            if longest_invalid > 0:
+                checks["nav_transition_push_longest_frame_max_ms"] = "FAIL"
+                group_reasons.append(
+                    f"{longest_invalid} run(s) had invalid non-positive/non-finite segments.nav_transition_push_longest_frame_max_ms"
+                )
+            elif longest_max is None:
+                checks["nav_transition_push_longest_frame_max_ms"] = "FAIL"
+                group_reasons.append("missing segments.nav_transition_push_longest_frame_max_ms")
+            elif len(longest_vals) < min_runs:
+                checks["nav_transition_push_longest_frame_max_ms"] = "FAIL"
+                group_reasons.append(
+                    f"insufficient runs with segments.nav_transition_push_longest_frame_max_ms: "
+                    f"{len(longest_vals)} < min_runs={min_runs}"
+                )
+            elif not is_hardware_display:
+                checks["nav_transition_push_longest_frame_max_ms"] = "SKIP"
+            elif longest_max > thresh.longest_frame_fail_ms + _FLOAT_EPSILON:
+                checks["nav_transition_push_longest_frame_max_ms"] = "FAIL"
+                group_reasons.append(
+                    f"push longest frame {longest_max:.1f}ms > fail threshold {thresh.longest_frame_fail_ms:.1f}ms ({tier})"
+                )
+            elif longest_max > thresh.longest_frame_warn_ms + _FLOAT_EPSILON:
+                checks["nav_transition_push_longest_frame_max_ms"] = "WARN"
+                group_reasons.append(
+                    f"push longest frame {longest_max:.1f}ms > warn threshold {thresh.longest_frame_warn_ms:.1f}ms ({tier})"
+                )
+            else:
+                checks["nav_transition_push_longest_frame_max_ms"] = "PASS"
 
-        if jank_invalid > 0:
-            checks["nav_transition_push_jank_ratio"] = "FAIL"
-            group_reasons.append(
-                f"{jank_invalid} run(s) had out-of-range segments.nav_transition_push_jank_ratio (expected [0, 1])"
+            if jank_invalid > 0:
+                checks["nav_transition_push_jank_ratio"] = "FAIL"
+                group_reasons.append(
+                    f"{jank_invalid} run(s) had out-of-range segments.nav_transition_push_jank_ratio (expected [0, 1])"
+                )
+            elif jank_max is None:
+                checks["nav_transition_push_jank_ratio"] = "FAIL"
+                group_reasons.append("missing segments.nav_transition_push_jank_ratio")
+            elif len(jank_vals) < min_runs:
+                checks["nav_transition_push_jank_ratio"] = "FAIL"
+                group_reasons.append(
+                    f"insufficient runs with segments.nav_transition_push_jank_ratio: "
+                    f"{len(jank_vals)} < min_runs={min_runs}"
+                )
+            elif not is_hardware_display:
+                checks["nav_transition_push_jank_ratio"] = "SKIP"
+            elif jank_max > thresh.jank_ratio_fail + _FLOAT_EPSILON:
+                checks["nav_transition_push_jank_ratio"] = "FAIL"
+                group_reasons.append(
+                    f"push jank ratio {jank_max:.3f} > fail threshold {thresh.jank_ratio_fail:.2f}"
+                )
+            elif jank_max > thresh.jank_ratio_warn + _FLOAT_EPSILON:
+                checks["nav_transition_push_jank_ratio"] = "WARN"
+                group_reasons.append(
+                    f"push jank ratio {jank_max:.3f} > warn threshold {thresh.jank_ratio_warn:.2f}"
+                )
+            else:
+                checks["nav_transition_push_jank_ratio"] = "PASS"
+
+        elif gate_profile == "scroll_gesture":
+            has_scroll_signal = (
+                len(frame_p95_vals) >= min_runs
+                or len(scroll_slow_vals) >= min_runs
+                or len(hitch_vals) >= min_runs
             )
-        elif jank_max is None:
-            checks["nav_transition_push_jank_ratio"] = "FAIL"
-            group_reasons.append("missing segments.nav_transition_push_jank_ratio")
-        elif len(jank_vals) < min_runs:
-            checks["nav_transition_push_jank_ratio"] = "FAIL"
-            group_reasons.append(
-                f"insufficient runs with segments.nav_transition_push_jank_ratio: "
-                f"{len(jank_vals)} < min_runs={min_runs}"
-            )
-        elif not is_hardware_display:
-            checks["nav_transition_push_jank_ratio"] = "SKIP"
-        elif jank_max > thresh.jank_ratio_fail + _FLOAT_EPSILON:
-            checks["nav_transition_push_jank_ratio"] = "FAIL"
-            group_reasons.append(
-                f"push jank ratio {jank_max:.3f} > fail threshold {thresh.jank_ratio_fail:.2f}"
-            )
-        elif jank_max > thresh.jank_ratio_warn + _FLOAT_EPSILON:
-            checks["nav_transition_push_jank_ratio"] = "WARN"
-            group_reasons.append(
-                f"push jank ratio {jank_max:.3f} > warn threshold {thresh.jank_ratio_warn:.2f}"
-            )
-        else:
-            checks["nav_transition_push_jank_ratio"] = "PASS"
+            if frame_p95_invalid > 0:
+                checks["frame_p95_ms"] = "FAIL"
+                group_reasons.append(f"{frame_p95_invalid} run(s) had invalid frame_p95_ms")
+            elif frame_p95_max is not None:
+                if not is_hardware_display:
+                    checks["frame_p95_ms"] = "SKIP"
+                elif frame_p95_max > thresh.scroll_p95_fail_ms + _FLOAT_EPSILON:
+                    checks["frame_p95_ms"] = "FAIL"
+                    group_reasons.append(
+                        f"scroll/gesture frame_p95_ms {frame_p95_max:.1f}ms > fail threshold {thresh.scroll_p95_fail_ms:.1f}ms ({tier})"
+                    )
+                elif frame_p95_max > thresh.scroll_p95_warn_ms + _FLOAT_EPSILON:
+                    checks["frame_p95_ms"] = "WARN"
+                    group_reasons.append(
+                        f"scroll/gesture frame_p95_ms {frame_p95_max:.1f}ms > warn threshold {thresh.scroll_p95_warn_ms:.1f}ms ({tier})"
+                    )
+                else:
+                    checks["frame_p95_ms"] = "PASS"
+
+            if scroll_slow_invalid > 0:
+                checks["slow_frame_ratio"] = "FAIL"
+                group_reasons.append(f"{scroll_slow_invalid} run(s) had out-of-range slow_frame_ratio")
+            elif scroll_slow_max is not None:
+                if not is_hardware_display:
+                    checks["slow_frame_ratio"] = "SKIP"
+                elif scroll_slow_max > thresh.scroll_slow_ratio_fail + _FLOAT_EPSILON:
+                    checks["slow_frame_ratio"] = "FAIL"
+                    group_reasons.append(
+                        f"scroll/gesture slow_frame_ratio {scroll_slow_max:.3f} > fail threshold {thresh.scroll_slow_ratio_fail:.2f}"
+                    )
+                elif scroll_slow_max > thresh.scroll_slow_ratio_warn + _FLOAT_EPSILON:
+                    checks["slow_frame_ratio"] = "WARN"
+                    group_reasons.append(
+                        f"scroll/gesture slow_frame_ratio {scroll_slow_max:.3f} > warn threshold {thresh.scroll_slow_ratio_warn:.2f}"
+                    )
+                else:
+                    checks["slow_frame_ratio"] = "PASS"
+
+            if not has_scroll_signal:
+                checks["scroll_signal"] = "FAIL"
+                group_reasons.append(
+                    f"scroll_gesture scenario {scenario!r} missing frame_p95_ms, slow_frame_ratio, and hitch_ms_per_s "
+                    f"(need >= {min_runs} run(s))"
+                )
+
+        elif gate_profile == "cold_start":
+            if ttfd_invalid > 0:
+                checks["ttfd_ms"] = "FAIL"
+                group_reasons.append(f"{ttfd_invalid} run(s) had invalid ttfd_ms")
+            elif ttfd_max is None or len(ttfd_vals) < min_runs:
+                checks["ttfd_ms"] = "FAIL"
+                group_reasons.append(f"insufficient runs with ttfd_ms: {len(ttfd_vals)} < min_runs={min_runs}")
+            elif not is_hardware_display:
+                checks["ttfd_ms"] = "SKIP"
+            elif ttfd_max > dur_fail_ms + _FLOAT_EPSILON:
+                checks["ttfd_ms"] = "FAIL"
+                group_reasons.append(f"cold_start ttfd_ms {ttfd_max:.1f}ms > fail threshold {dur_fail_ms:.1f}ms")
+            elif ttfd_max > dur_warn_ms + _FLOAT_EPSILON:
+                checks["ttfd_ms"] = "WARN"
+                group_reasons.append(f"cold_start ttfd_ms {ttfd_max:.1f}ms > warn threshold {dur_warn_ms:.1f}ms")
+            else:
+                checks["ttfd_ms"] = "PASS"
+
+        elif gate_profile == "interaction_latency":
+            if duration_invalid > 0:
+                checks["duration_ms"] = "FAIL"
+                group_reasons.append(f"{duration_invalid} run(s) had invalid duration_ms")
+            elif duration_max is None or len(duration_vals) < min_runs:
+                checks["duration_ms"] = "FAIL"
+                group_reasons.append(
+                    f"insufficient runs with duration_ms: {len(duration_vals)} < min_runs={min_runs}"
+                )
+            elif not is_hardware_display:
+                checks["duration_ms"] = "SKIP"
+            elif duration_max > dur_fail_ms + _FLOAT_EPSILON:
+                checks["duration_ms"] = "FAIL"
+                group_reasons.append(
+                    f"{scenario} duration_ms {duration_max:.1f}ms > fail threshold {dur_fail_ms:.1f}ms"
+                )
+            elif duration_max > dur_warn_ms + _FLOAT_EPSILON:
+                checks["duration_ms"] = "WARN"
+                group_reasons.append(
+                    f"{scenario} duration_ms {duration_max:.1f}ms > warn threshold {dur_warn_ms:.1f}ms"
+                )
+            else:
+                checks["duration_ms"] = "PASS"
 
         if slow_invalid > 0:
             checks[thresh.slow_frame_segment_key] = "FAIL"
@@ -530,15 +799,15 @@ def evaluate_rc_gate(
             checks[thresh.slow_frame_segment_key] = "WARN"
             group_reasons.append(f"missing trend metric segments.{thresh.slow_frame_segment_key}")
 
+        # Android Vitals frozen frames (>700ms): even on <55Hz software renderers (66ms/frame),
+        # a >700ms stall is a genuine main-thread freeze and MUST fail closed.
         if frozen_invalid > 0:
             checks["frozen_frames_gt_700ms_count"] = "FAIL"
             group_reasons.append(
                 f"{frozen_invalid} run(s) had invalid segments.frozen_frames_gt_700ms_count (expected integer >= 0)"
             )
         elif frozen_total is not None:
-            if not is_hardware_display:
-                checks["frozen_frames_gt_700ms_count"] = "SKIP"
-            elif frozen_total > 0:
+            if frozen_total > 0:
                 checks["frozen_frames_gt_700ms_count"] = "FAIL"
                 group_reasons.append(
                     f"Android Vitals frozen frames (>700ms): {frozen_total} frame(s) across {len(frozen_vals)} run(s) "
@@ -574,11 +843,111 @@ def evaluate_rc_gate(
                 f"{severe_100_invalid} run(s) had invalid segments.slow_frames_gt_100ms_count (expected integer >= 0)"
             )
 
+        # Hz-independent invariant: Store threading confinement (0 violations required).
+        if store_invalid > 0:
+            checks["store_threading"] = "FAIL"
+            group_reasons.append(
+                f"{store_invalid} run(s) had invalid store threading violation count (expected integer >= 0)"
+            )
+        elif store_write_total is not None or store_blocking_total is not None:
+            sw_sum = store_write_total or 0
+            sb_sum = store_blocking_total or 0
+            if sw_sum > 0 or sb_sum > 0:
+                checks["store_threading"] = "FAIL"
+                group_reasons.append(
+                    f"store threading violation(s) detected: write_off_dispatcher={sw_sum}, "
+                    f"blocking_on_dispatcher={sb_sum} (gate requires 0)"
+                )
+            else:
+                checks["store_threading"] = "PASS"
+
+        # Hz-independent invariant: HTTP fan-out & exact duplicate request budgets.
         if http_invalid > 0:
             checks["http_fanout"] = "FAIL"
             group_reasons.append(
-                f"{http_invalid} run(s) had invalid HTTP fan-out segment count (expected integer >= 0 with dup <= total)"
+                f"{http_invalid} run(s) had invalid HTTP fan-out segment count (expected integer >= 0 with exact_dup <= dup <= total)"
             )
+        else:
+            if http_req_max is not None and http_fail_budget is not None:
+                if http_req_max > http_fail_budget:
+                    checks["http_fanout"] = "FAIL"
+                    group_reasons.append(
+                        f"HTTP request fan-out {http_req_max} > fail budget {http_fail_budget} ({scenario})"
+                    )
+                elif http_warn_budget is not None and http_req_max > http_warn_budget:
+                    checks["http_fanout"] = "WARN"
+                    group_reasons.append(
+                        f"HTTP request fan-out {http_req_max} > warn budget {http_warn_budget} ({scenario})"
+                    )
+                else:
+                    checks["http_fanout"] = "PASS"
+
+            if http_exact_dup_max is not None:
+                exact_fail_limit = (
+                    max_http_exact_duplicates if max_http_exact_duplicates is not None else DEFAULT_HTTP_EXACT_DUP_FAIL
+                )
+                exact_warn_limit = (
+                    min(max_http_exact_duplicates, DEFAULT_HTTP_EXACT_DUP_WARN)
+                    if max_http_exact_duplicates is not None
+                    else DEFAULT_HTTP_EXACT_DUP_WARN
+                )
+                if http_exact_dup_max > exact_fail_limit:
+                    checks["http_exact_duplicates"] = "FAIL"
+                    group_reasons.append(
+                        f"exact duplicate HTTP requests {http_exact_dup_max} > fail budget {exact_fail_limit}"
+                    )
+                elif http_exact_dup_max > exact_warn_limit:
+                    checks["http_exact_duplicates"] = "WARN"
+                    group_reasons.append(
+                        f"exact duplicate HTTP requests {http_exact_dup_max} > warn budget {exact_warn_limit}"
+                    )
+                else:
+                    checks["http_exact_duplicates"] = "PASS"
+
+        # Hz-independent invariant: Design System / Compose recomposition & Modifier.Node budgets.
+        # Defaults to WARN during initial 2-week soak (#proj-mobile:#547); pass strict_ds_recomp=True for FAIL.
+        if ds_invalid > 0:
+            checks["ds_recomposition"] = "FAIL"
+            group_reasons.append(
+                f"{ds_invalid} run(s) had invalid DS recomposition segment count (expected integer >= 0 with redundant/max_per_item <= total)"
+            )
+        elif (
+            ds_redundant_max is not None
+            or ds_max_item_max is not None
+            or ds_node_updates_max is not None
+            or ds_node_creates_max is not None
+        ):
+            ds_breach_level = "FAIL" if strict_ds_recomp else "WARN"
+            ds_check_status = "PASS"
+            if ds_node_updates_max is not None and ds_node_updates_max > max_ds_node_updates:
+                ds_check_status = _worst_status(ds_check_status, ds_breach_level)
+                group_reasons.append(
+                    f"DS Modifier.Node updates on unchanged recomposition {ds_node_updates_max} > budget {max_ds_node_updates}"
+                )
+            if (
+                ds_node_creates_max is not None
+                and max_ds_node_creates is not None
+                and ds_node_creates_max > max_ds_node_creates
+            ):
+                ds_check_status = _worst_status(ds_check_status, ds_breach_level)
+                group_reasons.append(
+                    f"DS Modifier.Node creates {ds_node_creates_max} > budget {max_ds_node_creates}"
+                )
+            if ds_redundant_max is not None and ds_redundant_max > max_ds_redundant_recomp:
+                ds_check_status = _worst_status(ds_check_status, ds_breach_level)
+                group_reasons.append(
+                    f"DS redundant recompositions {ds_redundant_max} > budget {max_ds_redundant_recomp}"
+                )
+            if (
+                ds_max_item_max is not None
+                and max_ds_recomp_per_item is not None
+                and ds_max_item_max > max_ds_recomp_per_item
+            ):
+                ds_check_status = _worst_status(ds_check_status, ds_breach_level)
+                group_reasons.append(
+                    f"DS max recompositions per item {ds_max_item_max} > budget {max_ds_recomp_per_item}"
+                )
+            checks["ds_recomposition"] = ds_check_status
 
         non_large_fixtures = [f for f in fixtures if f != LARGE_SERVER_FIXTURE_TAG]
         if non_large_fixtures:
@@ -600,6 +969,7 @@ def evaluate_rc_gate(
             {
                 "project": project,
                 "scenario": scenario,
+                "gate_profile": gate_profile,
                 "refresh_tier": tier,
                 "qualifies_for_rc_signoff": is_hardware_display,
                 "refresh_hz_values": refresh_rates,
@@ -618,10 +988,28 @@ def evaluate_rc_gate(
                     "longest_frame_fail_ms": thresh.longest_frame_fail_ms,
                     "jank_ratio_warn": thresh.jank_ratio_warn,
                     "jank_ratio_fail": thresh.jank_ratio_fail,
+                    "scroll_p95_warn_ms": thresh.scroll_p95_warn_ms,
+                    "scroll_p95_fail_ms": thresh.scroll_p95_fail_ms,
+                    "scroll_slow_ratio_warn": thresh.scroll_slow_ratio_warn,
+                    "scroll_slow_ratio_fail": thresh.scroll_slow_ratio_fail,
+                    "duration_warn_ms": dur_warn_ms,
+                    "duration_fail_ms": dur_fail_ms,
                     "slow_frame_segment_key": thresh.slow_frame_segment_key,
                     "slow_frame_regression_warn_delta": delta_limit,
                     "hitch_warn_ms_per_s": APPLE_HIG_HITCH_WARN_MS_PER_S,
                     "hitch_fail_ms_per_s": APPLE_HIG_HITCH_FAIL_MS_PER_S,
+                    "http_request_warn_budget": http_warn_budget,
+                    "http_request_fail_budget": http_fail_budget,
+                    "max_http_exact_duplicates": (
+                        max_http_exact_duplicates
+                        if max_http_exact_duplicates is not None
+                        else DEFAULT_HTTP_EXACT_DUP_FAIL
+                    ),
+                    "max_ds_redundant_recomp": max_ds_redundant_recomp,
+                    "max_ds_recomp_per_item": max_ds_recomp_per_item,
+                    "max_ds_node_updates": max_ds_node_updates,
+                    "max_ds_node_creates": max_ds_node_creates,
+                    "strict_ds_recomp": strict_ds_recomp,
                 },
                 "metrics": {
                     "nav_transition_push_longest_frame_max_ms": round(longest_max, 3)
@@ -634,6 +1022,16 @@ def evaluate_rc_gate(
                     "nav_transition_push_jank_ratio_median": round(jank_median, 6)
                     if jank_median is not None
                     else None,
+                    "frame_p95_ms_max": round(frame_p95_max, 3) if frame_p95_max is not None else None,
+                    "frame_p95_ms_median": round(frame_p95_median, 3) if frame_p95_median is not None else None,
+                    "slow_frame_ratio_max": round(scroll_slow_max, 6) if scroll_slow_max is not None else None,
+                    "slow_frame_ratio_median": round(scroll_slow_median, 6)
+                    if scroll_slow_median is not None
+                    else None,
+                    "ttfd_ms_max": round(ttfd_max, 3) if ttfd_max is not None else None,
+                    "ttfd_ms_median": round(ttfd_median, 3) if ttfd_median is not None else None,
+                    "duration_ms_max": round(duration_max, 3) if duration_max is not None else None,
+                    "duration_ms_median": round(duration_median, 3) if duration_median is not None else None,
                     thresh.slow_frame_segment_key: round(slow_median, 6) if slow_median is not None else None,
                     f"baseline_{thresh.slow_frame_segment_key}": round(base_slow, 6)
                     if base_slow is not None
@@ -649,6 +1047,14 @@ def evaluate_rc_gate(
                     "http_request_count_max": http_req_max,
                     "http_request_count_median": round(http_req_median, 2) if http_req_median is not None else None,
                     "http_duplicate_request_count_max": http_dup_max,
+                    "http_exact_duplicate_request_count_max": http_exact_dup_max,
+                    "store_write_off_dispatcher_count_total": store_write_total,
+                    "blocking_call_on_store_dispatcher_count_total": store_blocking_total,
+                    "ds_recomp_total_count_max": ds_total_max,
+                    "ds_recomp_redundant_count_max": ds_redundant_max,
+                    "ds_recomp_max_per_item_count_max": ds_max_item_max,
+                    "ds_node_updates_count_max": ds_node_updates_max,
+                    "ds_node_creates_count_max": ds_node_creates_max,
                 },
                 "reasons": group_reasons,
             }
@@ -759,24 +1165,56 @@ def format_rc_gate_markdown(report: Mapping[str, Any]) -> str:
         hz_cell = _md_escape_cell(f"{g['refresh_tier']} ({hz_vals}Hz)")
         fixture_joined = ", ".join(f for f in (g.get("fixture_tags") or []) if str(f).strip())
         fixture_cell = _md_code(fixture_joined)
-        if is_hw:
-            longest_cell = (
-                f"{_fmt_ms(metrics['nav_transition_push_longest_frame_max_ms'])} "
-                f"(≤{thresh['longest_frame_fail_ms']:.0f}ms)"
-            )
-            jank_cell = (
-                f"{_fmt_pct(metrics['nav_transition_push_jank_ratio_max'])} "
-                f"(≤{thresh['jank_ratio_fail'] * 100.0:.0f}%)"
-            )
+        profile = g.get("gate_profile", "nav_push")
+        if profile == "nav_push":
+            if is_hw:
+                longest_cell = (
+                    f"{_fmt_ms(metrics['nav_transition_push_longest_frame_max_ms'])} "
+                    f"(≤{thresh['longest_frame_fail_ms']:.0f}ms)"
+                )
+                jank_cell = (
+                    f"{_fmt_pct(metrics['nav_transition_push_jank_ratio_max'])} "
+                    f"(≤{thresh['jank_ratio_fail'] * 100.0:.0f}%)"
+                )
+            else:
+                longest_cell = f"{_fmt_ms(metrics['nav_transition_push_longest_frame_max_ms'])} (n/a <55Hz)"
+                jank_cell = f"{_fmt_pct(metrics['nav_transition_push_jank_ratio_max'])} (n/a <55Hz)"
+        elif profile == "scroll_gesture":
+            if is_hw:
+                longest_cell = (
+                    f"p95 {_fmt_ms(metrics.get('frame_p95_ms_max'))} "
+                    f"(≤{thresh.get('scroll_p95_fail_ms', STD_HZ_SCROLL_P95_FAIL_MS):.1f}ms)"
+                )
+                jank_cell = (
+                    f"slow {_fmt_pct(metrics.get('slow_frame_ratio_max'))} "
+                    f"(≤{thresh.get('scroll_slow_ratio_fail', SCROLL_SLOW_FRAME_RATIO_FAIL) * 100.0:.0f}%)"
+                )
+            else:
+                longest_cell = f"p95 {_fmt_ms(metrics.get('frame_p95_ms_max'))} (n/a <55Hz)"
+                jank_cell = f"slow {_fmt_pct(metrics.get('slow_frame_ratio_max'))} (n/a <55Hz)"
+        elif profile == "cold_start":
+            if is_hw:
+                longest_cell = (
+                    f"TTFD {_fmt_ms(metrics.get('ttfd_ms_max'))} "
+                    f"(≤{thresh.get('duration_fail_ms', 2000.0):.0f}ms)"
+                )
+            else:
+                longest_cell = f"TTFD {_fmt_ms(metrics.get('ttfd_ms_max'))} (n/a <55Hz)"
+            jank_cell = "—"
         else:
-            longest_cell = f"{_fmt_ms(metrics['nav_transition_push_longest_frame_max_ms'])} (n/a <55Hz)"
-            jank_cell = f"{_fmt_pct(metrics['nav_transition_push_jank_ratio_max'])} (n/a <55Hz)"
+            if is_hw:
+                longest_cell = (
+                    f"dur {_fmt_ms(metrics.get('duration_ms_max'))} "
+                    f"(≤{thresh.get('duration_fail_ms', 1000.0):.0f}ms)"
+                )
+            else:
+                longest_cell = f"dur {_fmt_ms(metrics.get('duration_ms_max'))} (n/a <55Hz)"
+            jank_cell = "—"
 
         vitals_parts: list[str] = []
         frozen_total = metrics.get("frozen_frames_gt_700ms_count_total")
         if frozen_total is not None:
-            frozen_suffix = "" if is_hw else " (n/a <55Hz)"
-            vitals_parts.append(f"{frozen_total} frozen (>700ms){frozen_suffix}")
+            vitals_parts.append(f"{frozen_total} frozen (>700ms)")
         hitch_max = metrics.get("hitch_ms_per_s_max")
         if hitch_max is not None:
             hitch_limit = thresh.get("hitch_fail_ms_per_s", APPLE_HIG_HITCH_FAIL_MS_PER_S)
@@ -784,11 +1222,30 @@ def format_rc_gate_markdown(report: Mapping[str, Any]) -> str:
             vitals_parts.append(f"{hitch_max:.1f} ms/s {suffix}")
         http_max = metrics.get("http_request_count_max")
         http_dup = metrics.get("http_duplicate_request_count_max")
+        http_exact = metrics.get("http_exact_duplicate_request_count_max")
         if http_max is not None:
-            dup_suffix = f" ({http_dup} dup)" if http_dup else ""
+            if http_exact:
+                dup_suffix = f" ({http_dup or http_exact} dup, {http_exact} exact)"
+            elif http_dup:
+                dup_suffix = f" ({http_dup} dup)"
+            else:
+                dup_suffix = ""
             vitals_parts.append(f"{http_max} HTTP{dup_suffix}")
         elif http_dup is not None:
             vitals_parts.append(f"{http_dup} dup HTTP")
+        sw_total = metrics.get("store_write_off_dispatcher_count_total") or 0
+        sb_total = metrics.get("blocking_call_on_store_dispatcher_count_total") or 0
+        if sw_total > 0 or sb_total > 0:
+            vitals_parts.append(f"{sw_total + sb_total} store-thread err")
+        ds_node_upd = metrics.get("ds_node_updates_count_max")
+        ds_node_cre = metrics.get("ds_node_creates_count_max")
+        if ds_node_upd is not None or ds_node_cre is not None:
+            cre_suffix = f"/{ds_node_cre} creates" if ds_node_cre is not None else ""
+            vitals_parts.append(f"DS nodes {ds_node_upd if ds_node_upd is not None else '—'} upd{cre_suffix}")
+        ds_red = metrics.get("ds_recomp_redundant_count_max")
+        ds_tot = metrics.get("ds_recomp_total_count_max")
+        if ds_red is not None or ds_tot is not None:
+            vitals_parts.append(f"DS recomp {ds_tot or 0} ({ds_red or 0} redundant)")
         vitals_cell = _md_escape_cell("; ".join(vitals_parts)) if vitals_parts else "—"
 
         lines.append(

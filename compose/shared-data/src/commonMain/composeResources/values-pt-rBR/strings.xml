@@ -8088,6 +8088,11 @@
     <string name="preserved_outbox_relogin_message">Você tem %1$s mensagem(ns) não enviada(s) salva(s) antes de sair. Enviar agora ou descartar?</string>
     <string name="preserved_outbox_relogin_send">Enviar</string>
     <string name="preserved_outbox_relogin_discard">Descartar</string>
+    <string name="service_notice_primary_unavailable">O Raft está temporariamente indisponível e se recuperando. O que você digitou fica guardado.</string>
+    <string name="service_notice_write_unconfirmed">Não foi possível confirmar que foi salvo. Verifique e tente de novo em instantes.</string>
+    <string name="service_notice_revoke_unconfirmed">Não foi possível confirmar a revogação. Verifique e tente de novo quando o serviço voltar.</string>
+    <string name="service_notice_sign_out_unconfirmed">Não foi possível confirmar que a sessão foi encerrada. Verifique e tente de novo quando o serviço voltar.</string>
+    <string name="service_notice_signed_out_server_unconfirmed">Sessão encerrada neste dispositivo. O servidor ainda não confirmou; vamos tentar de novo automaticamente quando o serviço voltar.</string>
     <string name="agent_state_history_section">Acesso ao histórico de estados</string>
     <string name="agent_state_history_description">Os agentes listados aqui podem ler quando %1$s esteve online, pensando, trabalhando, com erro ou offline. Só estados e horários, no máximo 24 horas por leitura, e cada leitura fica registrada abaixo.</string>
     <string name="agent_state_history_empty_manage">Nenhum agente pode ler o histórico de estados deste agente. Adicione um leitor para permitir.</string>

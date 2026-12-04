@@ -168,7 +168,9 @@ internal fun rememberHomeSeatJoinBlocks(
         store.dispatch(SharedSeatJoinBlocksIntent.RefreshIfStale)
         while (true) {
             delay(SEAT_JOIN_BLOCKS_POLL_MS)
-            store.dispatch(SharedSeatJoinBlocksIntent.Refresh)
+            if (build.raft.app.data.realtime.ProcessRaftSocketDowntime.shouldReread(serverId)) {
+                store.dispatch(SharedSeatJoinBlocksIntent.Refresh)
+            }
         }
     }
     LaunchedEffect(store, serverId, canRead) {
@@ -182,8 +184,11 @@ internal fun rememberHomeSeatJoinBlocks(
                     }
                 }
                 RaftFreshnessTrigger.Foreground,
-                RaftFreshnessTrigger.NetworkRestored ->
-                    store.dispatch(SharedSeatJoinBlocksIntent.RefreshIfStale)
+                RaftFreshnessTrigger.NetworkRestored -> {
+                    if (build.raft.app.data.realtime.ProcessRaftSocketDowntime.shouldReread(serverId)) {
+                        store.dispatch(SharedSeatJoinBlocksIntent.RefreshIfStale)
+                    }
+                }
             }
         }
     }

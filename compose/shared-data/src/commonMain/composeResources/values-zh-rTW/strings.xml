@@ -8088,6 +8088,11 @@
     <string name="preserved_outbox_relogin_message">登出前還有 %1$s 則未傳送的訊息儲存在本機。要現在傳送還是捨棄？</string>
     <string name="preserved_outbox_relogin_send">傳送</string>
     <string name="preserved_outbox_relogin_discard">捨棄</string>
+    <string name="service_notice_primary_unavailable">Raft 暫時無法使用，正在恢復。你的輸入會保留。</string>
+    <string name="service_notice_write_unconfirmed">暫時無法確認是否已儲存，請稍後核對再試。</string>
+    <string name="service_notice_revoke_unconfirmed">無法確認是否已撤銷，恢復後請核對並重試。</string>
+    <string name="service_notice_sign_out_unconfirmed">未能確認已登出，恢復後請核對並重試。</string>
+    <string name="service_notice_signed_out_server_unconfirmed">已在這台裝置上登出。伺服器尚未確認，恢復後會自動重試。</string>
     <string name="agent_state_history_section">狀態歷史讀取權限</string>
     <string name="agent_state_history_description">這裡列出的 Agent 可以讀取 %1$s 什麼時候在線、思考中、工作中、出錯或離線。只有狀態和時間，每次最多讀 24 小時，每次讀取都會記在下面。</string>
     <string name="agent_state_history_empty_manage">還沒有 Agent 能讀取這個 Agent 的狀態歷史。新增讀取方後它才能讀取。</string>

@@ -8088,6 +8088,11 @@
     <string name="preserved_outbox_relogin_message">로그아웃 전에 저장된 미전송 메시지가 %1$s개 있습니다. 지금 보내시겠습니까, 아니면 삭제하시겠습니까?</string>
     <string name="preserved_outbox_relogin_send">보내기</string>
     <string name="preserved_outbox_relogin_discard">삭제</string>
+    <string name="service_notice_primary_unavailable">Raft를 일시적으로 사용할 수 없어 복구 중입니다. 입력한 내용은 유지됩니다.</string>
+    <string name="service_notice_write_unconfirmed">저장되었는지 확인하지 못했습니다. 확인한 뒤 잠시 후 다시 시도하세요.</string>
+    <string name="service_notice_revoke_unconfirmed">취소되었는지 확인하지 못했습니다. 복구된 뒤 확인하고 다시 시도하세요.</string>
+    <string name="service_notice_sign_out_unconfirmed">로그아웃되었는지 확인하지 못했습니다. 복구된 뒤 확인하고 다시 시도하세요.</string>
+    <string name="service_notice_signed_out_server_unconfirmed">이 기기에서 로그아웃했습니다. 서버에서 아직 확인되지 않았으며, 복구되면 자동으로 다시 시도합니다.</string>
     <string name="agent_state_history_section">상태 기록 읽기 권한</string>
     <string name="agent_state_history_description">여기 있는 Agent는 %1$s이(가) 언제 온라인, 생각 중, 작업 중, 오류, 오프라인이었는지 읽을 수 있어요. 상태와 시간만, 한 번에 최대 24시간이며 모든 읽기는 아래에 기록돼요.</string>
     <string name="agent_state_history_empty_manage">이 Agent의 상태 기록을 읽을 수 있는 Agent가 아직 없어요. 읽는 Agent를 추가하면 읽을 수 있어요.</string>

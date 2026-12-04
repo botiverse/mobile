@@ -119,6 +119,20 @@ FROZEN_FRAME_SEGMENT_KEYS: tuple[str, ...] = (
 HTTP_FANOUT_SEGMENT_KEYS: tuple[str, ...] = (
     "http_request_count",
     "http_duplicate_request_count",
+    "http_exact_duplicate_request_count",
+)
+
+STORE_THREADING_SEGMENT_KEYS: tuple[str, ...] = (
+    "store_write_off_dispatcher_count",
+    "blocking_call_on_store_dispatcher_count",
+)
+
+DS_RECOMP_SEGMENT_KEYS: tuple[str, ...] = (
+    "ds_recomp_total_count",
+    "ds_recomp_redundant_count",
+    "ds_recomp_max_per_item_count",
+    "ds_node_updates_count",
+    "ds_node_creates_count",
 )
 
 FORBIDDEN_COHORT_KEYS: tuple[str, ...] = (
@@ -553,17 +567,41 @@ def _validate_common(row: Mapping[str, Any]) -> list[str]:
                 errors.append(
                     f"segments.{k_hi} ({segments[k_hi]}) must be <= segments.{k_lo} ({segments[k_lo]})"
                 )
-        for key in HTTP_FANOUT_SEGMENT_KEYS:
+        for key in HTTP_FANOUT_SEGMENT_KEYS + STORE_THREADING_SEGMENT_KEYS + DS_RECOMP_SEGMENT_KEYS:
             if key in segments and segments[key] is not None:
                 hval = segments[key]
                 if not _is_int(hval) or hval < 0:
                     errors.append(f"segments.{key} must be a non-negative integer, got {hval!r}")
         h_total = segments.get("http_request_count")
         h_dup = segments.get("http_duplicate_request_count")
+        h_exact_dup = segments.get("http_exact_duplicate_request_count")
         if _is_int(h_total) and _is_int(h_dup) and h_dup > h_total:
             errors.append(
                 f"segments.http_duplicate_request_count ({h_dup}) must be <= "
                 f"segments.http_request_count ({h_total})"
+            )
+        if _is_int(h_dup) and _is_int(h_exact_dup) and h_exact_dup > h_dup:
+            errors.append(
+                f"segments.http_exact_duplicate_request_count ({h_exact_dup}) must be <= "
+                f"segments.http_duplicate_request_count ({h_dup})"
+            )
+        if _is_int(h_total) and _is_int(h_exact_dup) and h_exact_dup > h_total:
+            errors.append(
+                f"segments.http_exact_duplicate_request_count ({h_exact_dup}) must be <= "
+                f"segments.http_request_count ({h_total})"
+            )
+        ds_total = segments.get("ds_recomp_total_count")
+        ds_redundant = segments.get("ds_recomp_redundant_count")
+        ds_max_item = segments.get("ds_recomp_max_per_item_count")
+        if _is_int(ds_total) and _is_int(ds_redundant) and ds_redundant > ds_total:
+            errors.append(
+                f"segments.ds_recomp_redundant_count ({ds_redundant}) must be <= "
+                f"segments.ds_recomp_total_count ({ds_total})"
+            )
+        if _is_int(ds_total) and _is_int(ds_max_item) and ds_max_item > ds_total:
+            errors.append(
+                f"segments.ds_recomp_max_per_item_count ({ds_max_item}) must be <= "
+                f"segments.ds_recomp_total_count ({ds_total})"
             )
 
     verdict = row.get("verdict")

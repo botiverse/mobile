@@ -152,7 +152,9 @@ internal fun rememberHomeUsageLimitAttention(
         store.dispatch(SharedUsageLimitAttentionIntent.RefreshIfStale)
         while (true) {
             delay(USAGE_LIMIT_ATTENTION_POLL_MS)
-            store.dispatch(SharedUsageLimitAttentionIntent.Refresh)
+            if (build.raft.app.data.realtime.ProcessRaftSocketDowntime.shouldReread(serverId)) {
+                store.dispatch(SharedUsageLimitAttentionIntent.Refresh)
+            }
         }
     }
     LaunchedEffect(store, serverId, canReceive) {
@@ -166,8 +168,11 @@ internal fun rememberHomeUsageLimitAttention(
                     }
                 }
                 RaftFreshnessTrigger.Foreground,
-                RaftFreshnessTrigger.NetworkRestored ->
-                    store.dispatch(SharedUsageLimitAttentionIntent.RefreshIfStale)
+                RaftFreshnessTrigger.NetworkRestored -> {
+                    if (build.raft.app.data.realtime.ProcessRaftSocketDowntime.shouldReread(serverId)) {
+                        store.dispatch(SharedUsageLimitAttentionIntent.RefreshIfStale)
+                    }
+                }
             }
         }
     }
