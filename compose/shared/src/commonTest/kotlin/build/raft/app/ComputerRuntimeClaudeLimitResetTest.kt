@@ -171,6 +171,41 @@ class ComputerRuntimeClaudeLimitResetTest {
         }
     }
 
+    @Test
+    fun legacyNotOfferedAndUnconfirmedAndNewerUnreadFiveHourMatchWebContract() = runTest {
+        // Legacy program: five_hour not_offered -> LegacyNotOffered, no usage refresh.
+        val notOffered = api(read = { ok(LEGACY_NOT_OFFERED) }, atLimit = true)
+        withController(notOffered) { controller ->
+            controller.openClaudeLimitReset()
+            runCurrent()
+            assertEquals(ComputerRuntimeClaudeLimitResetText.LegacyNotOffered, controller.claudeLimitResetNote)
+            assertTrue(notOffered.calls.none { it.contains("/refresh") })
+        }
+        // Legacy program at limit with available five_hour -> LegacyUnconfirmed + usage refresh.
+        val atLimitAvailable = api(read = { ok(LEGACY_AVAILABLE) }, atLimit = true)
+        withController(atLimitAvailable) { controller ->
+            controller.openClaudeLimitReset()
+            runCurrent()
+            assertEquals(ComputerRuntimeClaudeLimitResetText.LegacyUnconfirmed, controller.claudeLimitResetNote)
+            assertEquals(1, atLimitAvailable.calls.count { it.contains("/runtime-account-usage/claude/refresh") })
+        }
+        // Legacy program below limit with available five_hour -> LegacyKept, no usage refresh.
+        val belowLimitAvailable = api(read = { ok(LEGACY_AVAILABLE) }, atLimit = false)
+        withController(belowLimitAvailable) { controller ->
+            controller.openClaudeLimitReset()
+            runCurrent()
+            assertEquals(ComputerRuntimeClaudeLimitResetText.LegacyKept, controller.claudeLimitResetNote)
+            assertTrue(belowLimitAvailable.calls.none { it.contains("/refresh") })
+        }
+        // Newer program at limit with unknown five_hour and available weekly -> ReadFailed, not NoneAtLimit.
+        val unreadFiveHour = api(read = { ok(NEWER_FIVE_HOUR_UNKNOWN_WITH_WEEKLY) }, atLimit = true)
+        withController(unreadFiveHour) { controller ->
+            controller.openClaudeLimitReset()
+            runCurrent()
+            assertEquals(ComputerRuntimeClaudeLimitResetText.ReadFailed(viewOnly = false), controller.claudeLimitResetNote)
+        }
+    }
+
     private fun api(
         read: () -> HomeNetworkResponse,
         atLimit: Boolean = false,
@@ -244,6 +279,9 @@ class ComputerRuntimeClaudeLimitResetTest {
         const val FIVE_HOUR_AND_OTHERS =
             """{"result":{"kind":"read","resets":[{"kind":"five_hour","state":"available","resetsLeft":2},{"kind":"weekly","state":"available","resetsLeft":1,"expiresText":"Nov 26, 4:59pm"},{"kind":"fable","state":"available","resetsLeft":3}]}}"""
         const val LEGACY_SPENT = """{"result":{"kind":"read","program":"legacy","fiveHourSpent":true,"resets":[{"kind":"five_hour","state":"none"}]}}"""
-        const val LEGACY_USED = """{"result":{"kind":"read","program":"legacy","resets":[{"kind":"five_hour","state":"none"}]}}"""
+        const val LEGACY_USED = """{"result":{"kind":"read","program":"legacy","fiveHourSpent":false,"resets":[{"kind":"five_hour","state":"none"}]}}"""
+        const val LEGACY_NOT_OFFERED = """{"result":{"kind":"read","program":"legacy","resets":[{"kind":"five_hour","state":"not_offered"}]}}"""
+        const val LEGACY_AVAILABLE = """{"result":{"kind":"read","program":"legacy","resets":[{"kind":"five_hour","state":"available","resetsLeft":1}]}}"""
+        const val NEWER_FIVE_HOUR_UNKNOWN_WITH_WEEKLY = """{"result":{"kind":"read","resets":[{"kind":"five_hour","state":"unknown"},{"kind":"weekly","state":"available","resetsLeft":1}]}}"""
     }
 }

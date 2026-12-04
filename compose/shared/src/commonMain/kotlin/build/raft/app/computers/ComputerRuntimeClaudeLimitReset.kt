@@ -138,6 +138,12 @@ internal sealed interface ComputerRuntimeClaudeLimitResetText {
     /** Older program below the 5-hour limit: nothing was used (web `legacyKept`). */
     data object LegacyKept : ComputerRuntimeClaudeLimitResetText
 
+    /** Older program, Claude does not offer the weekly 5-hour reset on this account (web `legacyNotOffered`). */
+    data object LegacyNotOffered : ComputerRuntimeClaudeLimitResetText
+
+    /** Older program, the read could not confirm whether the 5-hour reset was used (web `legacyUnconfirmed`). */
+    data object LegacyUnconfirmed : ComputerRuntimeClaudeLimitResetText
+
     /** Newer program, no kind to use (web `noneToUse`). */
     data object NoneToUse : ComputerRuntimeClaudeLimitResetText
 
@@ -263,15 +269,26 @@ internal fun claudeLimitResetReadStep(
     if (result.fiveHourSpent) return ComputerRuntimeClaudeLimitResetReadStep.Note(ComputerRuntimeClaudeLimitResetText.LegacyReset, usageChanged = true)
     if (result.legacy) {
         val fiveHour = result.resets.firstOrNull { it.kind == RuntimeLimitResetKind.FiveHour }
-        val text = if (fiveHour is RuntimeLimitResetKindStatus.None) ComputerRuntimeClaudeLimitResetText.LegacyUsed else ComputerRuntimeClaudeLimitResetText.LegacyKept
-        return ComputerRuntimeClaudeLimitResetReadStep.Note(text, usageChanged = false)
+        val text =
+            when {
+                fiveHour is RuntimeLimitResetKindStatus.None -> ComputerRuntimeClaudeLimitResetText.LegacyUsed
+                fiveHour is RuntimeLimitResetKindStatus.NotOffered -> ComputerRuntimeClaudeLimitResetText.LegacyNotOffered
+                fiveHour is RuntimeLimitResetKindStatus.Available && !atFiveHourLimit -> ComputerRuntimeClaudeLimitResetText.LegacyKept
+                else -> ComputerRuntimeClaudeLimitResetText.LegacyUnconfirmed
+            }
+        return ComputerRuntimeClaudeLimitResetReadStep.Note(
+            text = text,
+            usageChanged = text == ComputerRuntimeClaudeLimitResetText.LegacyUnconfirmed,
+        )
     }
     val available = result.resets.filterIsInstance<RuntimeLimitResetKindStatus.Available>()
     val usable = available.filter { !atFiveHourLimit || it.kind == RuntimeLimitResetKind.FiveHour }
+    val fiveHourUnread = result.resets.any { it.kind == RuntimeLimitResetKind.FiveHour && it is RuntimeLimitResetKindStatus.Unknown }
     return when {
         usable.size == 1 -> ComputerRuntimeClaudeLimitResetReadStep.Confirm(usable.single())
         usable.size > 1 -> ComputerRuntimeClaudeLimitResetReadStep.Choose(usable)
-        available.isNotEmpty() -> ComputerRuntimeClaudeLimitResetReadStep.Note(ComputerRuntimeClaudeLimitResetText.NoneAtLimit, usageChanged = false)
+        available.isNotEmpty() && !fiveHourUnread ->
+            ComputerRuntimeClaudeLimitResetReadStep.Note(ComputerRuntimeClaudeLimitResetText.NoneAtLimit, usageChanged = false)
         result.resets.any { it is RuntimeLimitResetKindStatus.Unknown } ->
             ComputerRuntimeClaudeLimitResetReadStep.Note(ComputerRuntimeClaudeLimitResetText.ReadFailed(viewOnly = false), usageChanged = false)
         else -> ComputerRuntimeClaudeLimitResetReadStep.Note(ComputerRuntimeClaudeLimitResetText.NoneToUse, usageChanged = false)
@@ -394,6 +411,8 @@ internal fun ComputerRuntimeClaudeLimitResetText.text(): String =
         ComputerRuntimeClaudeLimitResetText.LegacyReset -> stringResource(Res.string.settings_computers_runtime_usage_claude_reset_legacy_reset)
         ComputerRuntimeClaudeLimitResetText.LegacyUsed -> stringResource(Res.string.settings_computers_runtime_usage_claude_reset_legacy_used)
         ComputerRuntimeClaudeLimitResetText.LegacyKept -> stringResource(Res.string.settings_computers_runtime_usage_claude_reset_legacy_kept)
+        ComputerRuntimeClaudeLimitResetText.LegacyNotOffered -> stringResource(Res.string.settings_computers_runtime_usage_claude_reset_legacy_not_offered)
+        ComputerRuntimeClaudeLimitResetText.LegacyUnconfirmed -> stringResource(Res.string.settings_computers_runtime_usage_claude_reset_legacy_unconfirmed)
         ComputerRuntimeClaudeLimitResetText.NoneToUse -> stringResource(Res.string.settings_computers_runtime_usage_claude_reset_none_to_use)
         ComputerRuntimeClaudeLimitResetText.NoneAtLimit -> stringResource(Res.string.settings_computers_runtime_usage_claude_reset_none_at_limit)
         is ComputerRuntimeClaudeLimitResetText.Kept -> {

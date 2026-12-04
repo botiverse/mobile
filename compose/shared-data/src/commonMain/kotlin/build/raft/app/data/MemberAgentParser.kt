@@ -867,6 +867,10 @@ private fun parseWireAgentReadiness(element: JsonElement?): AgentReadiness? {
                 until = fact.longValue("until"),
                 managedByDesktop = managedByDesktop,
                 model = modelParam,
+                featureKind = paramsObj?.stringValue("featureKind"),
+                runtime = paramsObj?.stringValue("runtime"),
+                minVersion = paramsObj?.stringValue("minVersion"),
+                currentVersion = paramsObj?.stringValue("currentVersion"),
             )
         }
     return AgentReadiness(

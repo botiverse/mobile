@@ -377,6 +377,8 @@ internal fun MembersAgentActivityTab(
                             ended = openWorkerEndedRow,
                             timelineState = workerTimelineState,
                             nowMillis = workersState.nowMillis,
+                            readAtMillis = workersState.readAtMillis,
+                            computer = workersState.computer,
                             stale = workersState.stale,
                             canStop = workers.canStop,
                             computerOffline = workers.computerOffline,

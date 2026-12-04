@@ -100,6 +100,32 @@ import kotlinx.serialization.json.JsonObject
     val atEpochMillis: Long? = parseRaftTimestampEpochMillisOrNull(at),
 )
 
+/** Kind of last observable output from a Worker (`machine:worker-observed-v1`, `slock#18270`). */
+@RaftCoreInternalApi enum class AgentWorkerOutputKind(val wireValue: String) {
+    Commit("commit"),
+    Files("files"),
+    Message("message"),
+    Task("task");
+
+    companion object {
+        fun fromWire(raw: String?): AgentWorkerOutputKind? =
+            entries.firstOrNull { it.wireValue == raw }
+    }
+}
+
+/** One recent observed tool step (`machine:worker-observed-v1`, names only). */
+@RaftCoreInternalApi data class AgentWorkerObservedStep(
+    val tool: String,
+    val at: String,
+    val atEpochMillis: Long? = parseRaftTimestampEpochMillisOrNull(at),
+)
+
+/** Computer CPU summary on `GET /api/agents/:id/workers` (`slock#18270` / `#18277`). */
+@RaftCoreInternalApi data class AgentWorkersComputerSnapshot(
+    val cores: Int,
+    val load1: Double? = null,
+)
+
 /** One live Worker row from `GET /api/agents/:id/workers` (`WorkersReadRow`). */
 @RaftCoreInternalApi data class AgentWorkerRow(
     val agentId: MemberId,
@@ -121,6 +147,7 @@ import kotlinx.serialization.json.JsonObject
     // Observability fields (`docs/contracts/worker-events.md`):
     val launchId: String? = null,
     val turnStartedAt: String? = null,
+    val turnStartedAtEpochMillis: Long? = parseRaftTimestampEpochMillisOrNull(turnStartedAt),
     val lastEventAt: String? = null,
     val lastEventAtEpochMillis: Long? = parseRaftTimestampEpochMillisOrNull(lastEventAt),
     val doing: AgentWorkerDoing? = null,
@@ -136,6 +163,15 @@ import kotlinx.serialization.json.JsonObject
     val waitingFrom: String? = null,
     /** Every conversation this Worker holds (`full` and `post`), in order; null on pre-holdings servers. */
     val conversations: List<WorkerConversationHolding>? = null,
+    // `machine:worker-observed-v1` (`slock#18270` / `#18277`): strictly optional (absent = not observed).
+    val lastOutputAt: String? = null,
+    val lastOutputAtEpochMillis: Long? = parseRaftTimestampEpochMillisOrNull(lastOutputAt),
+    val outputKind: AgentWorkerOutputKind? = null,
+    val noOutputForMs: Long? = null,
+    val noOutputAfterMs: Long? = null,
+    val cpuPct: Int? = null,
+    val rssBytes: Long? = null,
+    val steps: List<AgentWorkerObservedStep>? = null,
 )
 
 /**
@@ -163,6 +199,7 @@ import kotlinx.serialization.json.JsonObject
         val stale: Boolean,
         val digest: String?,
         val workers: List<AgentWorkerRow>,
+        val computer: AgentWorkersComputerSnapshot? = null,
     ) : AgentWorkersReadSnapshot
 }
 
@@ -205,6 +242,30 @@ private data class WorkerConversationHoldingDto(
 }
 
 @Serializable
+private data class AgentWorkerObservedStepDto(
+    val tool: String? = null,
+    val at: String? = null,
+) {
+    fun toDomain(): AgentWorkerObservedStep? {
+        val cleanTool = tool?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val cleanAt = at?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        return AgentWorkerObservedStep(tool = cleanTool, at = cleanAt)
+    }
+}
+
+@Serializable
+private data class AgentWorkersComputerDto(
+    val cores: Int? = null,
+    val load1: Double? = null,
+) {
+    fun toDomain(): AgentWorkersComputerSnapshot? {
+        val validCores = cores?.takeIf { it in 1..65_536 } ?: return null
+        val validLoad1 = load1?.takeIf { it.isFinite() && it >= 0.0 && it <= 1_000_000.0 }
+        return AgentWorkersComputerSnapshot(cores = validCores, load1 = validLoad1)
+    }
+}
+
+@Serializable
 private data class AgentWorkerRowDto(
     val agentId: String? = null,
     val worker: String? = null,
@@ -229,6 +290,13 @@ private data class AgentWorkerRowDto(
     val stalled: Boolean? = null,
     val inToolForMs: Long? = null,
     val waitingFrom: String? = null,
+    val lastOutputAt: String? = null,
+    val outputKind: String? = null,
+    val noOutputForMs: Long? = null,
+    val noOutputAfterMs: Long? = null,
+    val cpuPct: Int? = null,
+    val rssBytes: Long? = null,
+    val steps: List<AgentWorkerObservedStepDto>? = null,
 ) {
     fun toDomain(): AgentWorkerRow? {
         val cleanAgentId = agentId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
@@ -247,6 +315,8 @@ private data class AgentWorkerRowDto(
             }
         val cleanLastEventAt = lastEventAt?.trim()?.takeIf { it.isNotEmpty() }
         val cleanOldestWaitingAt = oldestWaitingAt?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanLastOutputAt = lastOutputAt?.trim()?.takeIf { it.isNotEmpty() }
+        val parsedSteps = steps?.mapNotNull { it.toDomain() }?.take(5)
         return AgentWorkerRow(
             agentId = MemberId(cleanAgentId),
             worker = cleanWorker,
@@ -270,6 +340,13 @@ private data class AgentWorkerRowDto(
             inToolForMs = inToolForMs?.takeIf { it >= 0L },
             waitingFrom = waitingFrom?.trim()?.removePrefix("@")?.takeIf { it.isNotEmpty() },
             conversations = parsedConversations,
+            lastOutputAt = cleanLastOutputAt,
+            outputKind = AgentWorkerOutputKind.fromWire(outputKind?.trim()),
+            noOutputForMs = noOutputForMs?.takeIf { it >= 0L },
+            noOutputAfterMs = noOutputAfterMs?.takeIf { it in 0L..86_400_000L },
+            cpuPct = cpuPct?.takeIf { it in 0..100_000 },
+            rssBytes = rssBytes?.takeIf { it >= 0L },
+            steps = parsedSteps,
         )
     }
 }
@@ -282,6 +359,7 @@ private data class AgentWorkersReadResponseDto(
     val stale: Boolean? = null,
     val digest: String? = null,
     val workers: List<AgentWorkerRowDto>? = null,
+    val computer: AgentWorkersComputerDto? = null,
 )
 
 @Serializable
@@ -307,6 +385,7 @@ private data class AgentWorkerStopResponseDto(
                     stale = stale,
                     digest = digest,
                     workers = workers,
+                    computer = dto.computer?.toDomain(),
                 )
             }
             else -> null
@@ -364,6 +443,7 @@ private data class AgentWorkerStopResponseDto(
     Reported("reported"),
     Quiet("quiet"),
     Active("active"),
+    NoOutput("no_output"),
     HumanWaiting("human_waiting"),
     HandedToParent("handed_to_parent"),
     HumanSettled("human_settled"),
@@ -571,6 +651,15 @@ private data class AgentWorkerStopResponseDto(
         val tool: String? = null,
         val quietSinceAt: String,
         val quietSinceAtEpochMillis: Long? = parseRaftTimestampEpochMillisOrNull(quietSinceAt),
+    ) : AgentWorkerTimelineEventData
+
+    /** `no_output` (`slock#18270` / `#18277`): Worker produced no observable output since [sinceAt]. */
+    data class NoOutput(
+        val sinceAt: String,
+        val sinceAtEpochMillis: Long? = parseRaftTimestampEpochMillisOrNull(sinceAt),
+        val lastActionAt: String? = null,
+        val doing: AgentWorkerQuietDoing? = null,
+        val tool: String? = null,
     ) : AgentWorkerTimelineEventData
 
     data class HumanWaiting(
@@ -835,6 +924,17 @@ private data class AgentWorkerStopResponseDto(
                     data = data,
                     elapsedMs = between(data.quietSinceAtEpochMillis, event.occurredAtEpochMillis),
                 )
+            is AgentWorkerTimelineEventData.NoOutput ->
+                items += AgentWorkerTimelineDisplayItem(
+                    seq = event.seq,
+                    kind = event.kind,
+                    occurredAt = event.occurredAt,
+                    occurredAtEpochMillis = event.occurredAtEpochMillis,
+                    variant = AgentWorkerTimelineVariant.Warning,
+                    warning = true,
+                    data = data,
+                    elapsedMs = between(data.sinceAtEpochMillis, event.occurredAtEpochMillis),
+                )
             is AgentWorkerTimelineEventData.HumanWaiting ->
                 items += AgentWorkerTimelineDisplayItem(
                     seq = event.seq,
@@ -1006,6 +1106,14 @@ private data class HumanWaitingEventDataDto(
 )
 
 @Serializable
+private data class NoOutputEventDataDto(
+    val sinceAt: String? = null,
+    val lastActionAt: String? = null,
+    val doing: String? = null,
+    val tool: String? = null,
+)
+
+@Serializable
 private data class HandedToParentEventDataDto(
     val messageId: String? = null,
     val reason: String? = null,
@@ -1145,6 +1253,16 @@ private data class AgentWorkerTimelineEventDto(
                             doing = doing,
                             tool = dto.tool?.trim()?.takeIf { it.isNotEmpty() },
                             quietSinceAt = quietSinceAt,
+                        )
+                    }
+                    AgentWorkerEventKind.NoOutput -> {
+                        val dto = agentWorkersJson.decodeFromJsonElement(NoOutputEventDataDto.serializer(), rawData)
+                        val sinceAt = dto.sinceAt?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+                        AgentWorkerTimelineEventData.NoOutput(
+                            sinceAt = sinceAt,
+                            lastActionAt = dto.lastActionAt?.trim()?.takeIf { it.isNotEmpty() },
+                            doing = AgentWorkerQuietDoing.fromWire(dto.doing?.trim()),
+                            tool = dto.tool?.trim()?.takeIf { it.isNotEmpty() },
                         )
                     }
                     AgentWorkerEventKind.HumanWaiting -> {

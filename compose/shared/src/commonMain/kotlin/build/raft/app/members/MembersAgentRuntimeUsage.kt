@@ -89,6 +89,8 @@ internal class MembersRuntimeAccountUsageAccess(
     val canViewMachine: ((serverId: String, machineId: String) -> Boolean)? = null,
     /** Explicit override for Computer display name (`name` or `hostname`); when null, reads [computersStateFlow]. */
     val machineName: ((serverId: String, machineId: String) -> String?)? = null,
+    /** Inline Computer upgrade host for `computer_feature_too_old` agent badge & model picker (`slock#18264`). */
+    val computerUpgrade: build.raft.app.ComputerFeatureUpgradeHost? = null,
 )
 
 /**

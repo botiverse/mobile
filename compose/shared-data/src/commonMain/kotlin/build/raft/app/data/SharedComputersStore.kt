@@ -1302,6 +1302,7 @@ private fun List<ComputerSummary>.toCreateAgentMachineOptions(userId: String?): 
             mine = machine.isMyComputer(userId),
             description = machine.description,
             runtimeVersions = machine.runtimeVersions,
+            computerVersion = machine.computerVersion ?: machine.daemonVersion,
         )
     }
 

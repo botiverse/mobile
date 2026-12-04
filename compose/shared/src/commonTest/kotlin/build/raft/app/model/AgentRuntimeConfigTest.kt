@@ -172,17 +172,21 @@ class AgentRuntimeConfigTest {
             ),
             RUNTIME_MODELS.getValue("grok")
         )
-        // Built-in Pi: every Pi provider's models (slock PI_BUILTIN_PROVIDER_MODELS, Pi SDK 1.7.0 / OAR 0.141.1), all launchable.
+        // Built-in Pi: every Pi provider's models (slock PI_BUILTIN_PROVIDER_MODELS, Pi SDK 1.8.0 / OAR 0.144.0), all launchable.
         val builtin = RUNTIME_MODELS.getValue("builtin")
         val builtinIds = builtin.map { it.id }.toSet()
-        assertEquals(1173, builtin.size)
+        assertEquals(1162, builtin.size)
         assertEquals(builtin.size, builtinIds.size)
         assertTrue(builtin.all { it.verified == "launchable" && it.label.isNotBlank() })
         assertEquals("DeepSeek V4.1 Flash", getModelLabel("builtin", "deepseek/deepseek-flash"))
+        assertEquals("MiniMax-M4", getModelLabel("builtin", "minimax/MiniMax-M4"))
+        assertEquals("MiniMax-M4", getModelLabel("builtin", "minimax-cn/MiniMax-M4"))
         assertTrue("ant-ling/Ling-3.1-flash" in builtinIds)
         assertTrue("qwen-token-plan-individual/qwen4-max" in builtinIds)
         assertTrue("qwen-token-plan-individual-cn/qwen4-max" in builtinIds)
         assertEquals("Hy4 Flash", getModelLabel("builtin", "vercel-ai-gateway/tencent/hy4-flash"))
+        assertTrue("vercel-ai-gateway/subquadratic/subq-savant-1.4" in builtinIds)
+        assertFalse("vercel-ai-gateway/recursive/flint-v1.0" in builtinIds)
         assertFalse("ant-ling/Ring-2.6-1T" in builtinIds)
         assertFalse("ant-ling/Ling-2.6-1T" in builtinIds)
         assertFalse("qwen-token-plan/qwen4-max-preview" in builtinIds)

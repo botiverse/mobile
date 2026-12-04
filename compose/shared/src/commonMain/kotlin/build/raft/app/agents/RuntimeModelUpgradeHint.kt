@@ -1,6 +1,7 @@
 package build.raft.app
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.remember
 import build.raft.app.data.RuntimeAuthCall
@@ -329,6 +330,8 @@ internal data class RuntimeModelUpgradeTarget(
     val machineId: String,
     val runtimeId: String,
     val runtimeVersion: String? = null,
+    /** Raft Computer version (`computerVersion`, falling back to `daemonVersion`; `slock#18264`). */
+    val computerVersion: String? = null,
     /**
      * `true` = viewer may manage/upgrade this Computer; `false` = non-owner/non-admin (skips
      * `GET …/runtime-auth`, shows owner guidance); `null` = unknown/loading (no fetch yet, no
@@ -355,10 +358,19 @@ internal fun rememberRuntimeModelUpgradeTarget(
     val computersState = access.computersStateFlow?.collectAsState()?.value
     val serverSlice = computersState?.selectComputerServerSlice(cleanServerId)
     val matchedMachine = serverSlice?.machines?.firstOrNull { it.id == cleanMachineId }
+    LaunchedEffect(access.computerUpgrade, cleanServerId, cleanMachineId, matchedMachine) {
+        if (matchedMachine == null) {
+            access.computerUpgrade?.ensureMachinesLoaded(cleanServerId)
+        }
+    }
     // Prefer live ComputersStore snapshot (updates right after an upgrade) over static option snapshot.
     val runtimeVersion =
         matchedMachine?.runtimeVersions?.get(cleanRuntimeId)
             ?: machineOption?.runtimeVersions?.get(cleanRuntimeId)
+    val computerVersion =
+        matchedMachine?.computerVersion
+            ?: matchedMachine?.daemonVersion
+            ?: machineOption?.computerVersion
     val canManage: Boolean? =
         when {
             access.canViewMachine != null -> access.canViewMachine.invoke(cleanServerId, cleanMachineId)
@@ -390,12 +402,13 @@ internal fun rememberRuntimeModelUpgradeTarget(
                 null
             }
         }
-    return remember(cleanServerId, cleanMachineId, cleanRuntimeId, runtimeVersion, canManage, ops) {
+    return remember(cleanServerId, cleanMachineId, cleanRuntimeId, runtimeVersion, computerVersion, canManage, ops) {
         RuntimeModelUpgradeTarget(
             serverId = cleanServerId,
             machineId = cleanMachineId,
             runtimeId = cleanRuntimeId,
             runtimeVersion = runtimeVersion,
+            computerVersion = computerVersion,
             canManage = canManage,
             ops = ops,
         )

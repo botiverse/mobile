@@ -369,7 +369,17 @@ internal fun rememberShellRuntimeAccountUsageAccess(): MembersRuntimeAccountUsag
                 openUrl = { url -> bridge.openUrl(url, inBrowser = true) },
             )
         }
-    return remember(store, computersStore, owner, serverId, viewer, tracker, authHost) {
+    val computerUpgradeHost =
+        remember(sharedStores, storeScope, computersStore) {
+            StoreComputerFeatureUpgradeHost(
+                computersStore = computersStore,
+                computersApiClient =
+                    build.raft.app.data.RaftComputersApiClient(
+                        build.raft.app.data.RaftComputersNetworkApi(sharedStores.networkClient(storeScope))
+                    ),
+            )
+        }
+    return remember(store, computersStore, owner, serverId, viewer, tracker, authHost, computerUpgradeHost) {
         MembersRuntimeAccountUsageAccess(
             store = store,
             owner = owner,
@@ -380,6 +390,7 @@ internal fun rememberShellRuntimeAccountUsageAccess(): MembersRuntimeAccountUsag
             auth = authHost,
             serverFeatureFlags = sharedStores.serverFeatureFlags,
             computersStateFlow = computersStore.state,
+            computerUpgrade = computerUpgradeHost,
         )
     }
 }
@@ -815,18 +826,23 @@ internal class ComputerRuntimeUsageController(
                             if (open) claudeLimitResetsDialog = opened.copy(phase = ComputerRuntimeClaudeLimitResetsPhase.Read(read))
                             return
                         }
-                        when (val step = claudeLimitResetReadStep(read, opened.atFiveHourLimit)) {
+                        val atLimit = opened.atFiveHourLimit || consent
+                        when (val step = claudeLimitResetReadStep(read, atLimit)) {
                             is ComputerRuntimeClaudeLimitResetReadStep.Note -> {
                                 if (open || step.usageChanged) claudeLimitResetNote = step.text
                                 if (open) claudeLimitResetsDialog = null
                                 // Never redeemed after it: the older program's read was the command. The usage says what is left.
                                 if (step.usageChanged) startManualCheck()
                             }
-                            is ComputerRuntimeClaudeLimitResetReadStep.Confirm -> if (open) openClaudeLimitResetConfirm(step.status)
+                            is ComputerRuntimeClaudeLimitResetReadStep.Confirm -> if (open) openClaudeLimitResetConfirm(step.status, atLimitOverride = atLimit)
                             // Nothing chosen for the person: Use stays off until they pick a kind.
                             is ComputerRuntimeClaudeLimitResetReadStep.Choose ->
                                 if (open) {
-                                    claudeLimitResetsDialog = opened.copy(phase = ComputerRuntimeClaudeLimitResetsPhase.Choose(step.usable), selected = null)
+                                    claudeLimitResetsDialog = opened.copy(
+                                        phase = ComputerRuntimeClaudeLimitResetsPhase.Choose(step.usable),
+                                        atFiveHourLimit = atLimit,
+                                        selected = null,
+                                    )
                                 }
                         }
                     }
@@ -861,10 +877,13 @@ internal class ComputerRuntimeUsageController(
         claudeLimitResetsDialog = null
     }
 
-    private fun openClaudeLimitResetConfirm(status: RuntimeLimitResetKindStatus.Available) {
+    private fun openClaudeLimitResetConfirm(
+        status: RuntimeLimitResetKindStatus.Available,
+        atLimitOverride: Boolean? = null,
+    ) {
         val from = claudeLimitResetsDialog
         val account = claudeAccount?.identityLabel
-        val atLimit = load.claudeAtFiveHourLimit()
+        val atLimit = atLimitOverride ?: from?.atFiveHourLimit ?: load.claudeAtFiveHourLimit()
         scope.launch {
             val idempotencyKey = store.claudeLimitResetAttemptKey(key, status.kind)
             // Closed meanwhile: nothing to confirm.

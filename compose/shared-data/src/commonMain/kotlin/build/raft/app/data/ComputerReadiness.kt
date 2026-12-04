@@ -43,6 +43,7 @@ import kotlinx.serialization.json.doubleOrNull
         "computer_restarting",
         "computer_updating",
         "computer_too_old",
+        "computer_feature_too_old",
         "runtime_missing",
         "verification_required",
         "model_unavailable",
@@ -144,10 +145,18 @@ private val READINESS_CODE_PATTERN = Regex("^[a-z][a-z0-9_]{0,63}$")
     val behaviour: ComputerReadinessBehaviour,
     val sinceMs: Long,
     val untilMs: Long? = null,
-    /** `params.managedByDesktop` for `computer_too_old` (Raft Desktop bundled Computer). */
+    /** `params.managedByDesktop` for `computer_too_old` / `computer_feature_too_old` (Raft Desktop bundled Computer). */
     val managedByDesktop: Boolean? = null,
-    /** `params.model` for `model_unavailable` (configured model that left the runtime catalog). */
+    /** `params.model` for `model_unavailable` / `computer_feature_too_old`. */
     val model: String? = null,
+    /** `params.featureKind` for `computer_feature_too_old` (`antigravity_model_selection` | `builtin_catalog_model`). */
+    val featureKind: String? = null,
+    /** `params.runtime` for `computer_feature_too_old`. */
+    val runtime: String? = null,
+    /** `params.minVersion` for `computer_feature_too_old`. */
+    val minVersion: String? = null,
+    /** `params.currentVersion` for `computer_feature_too_old`. */
+    val currentVersion: String? = null,
 )
 
 /** Shared `Readiness`: composed conclusion for one chain (the Computer itself or one runtime on it). */
@@ -372,6 +381,10 @@ private fun parseComputerReadinessAttentionItem(element: JsonElement): ComputerR
             ?.takeIf { !it.isString }
             ?.booleanOrNull
     val model = paramsObj?.get("model").nonBlankStringOrNull()?.takeIf { it.length <= 200 }
+    val featureKind = paramsObj?.get("featureKind").nonBlankStringOrNull()?.takeIf { it.length <= 80 }
+    val runtime = paramsObj?.get("runtime").nonBlankStringOrNull()?.takeIf { it.length <= 80 }
+    val minVersion = paramsObj?.get("minVersion").nonBlankStringOrNull()?.takeIf { it.length <= 80 }
+    val currentVersion = paramsObj?.get("currentVersion").nonBlankStringOrNull()?.takeIf { it.length <= 80 }
     return ComputerReadinessFact(
         resource = resource,
         code = code,
@@ -380,6 +393,10 @@ private fun parseComputerReadinessAttentionItem(element: JsonElement): ComputerR
         untilMs = untilMs,
         managedByDesktop = managedByDesktop,
         model = model,
+        featureKind = featureKind,
+        runtime = runtime,
+        minVersion = minVersion,
+        currentVersion = currentVersion,
     )
 }
 

@@ -35,8 +35,17 @@ import build.raft.app.data.DataResult
 import build.raft.app.data.PROFILE_DESCRIPTION_INVALID_CODE
 import build.raft.app.data.PROFILE_DESCRIPTION_MAX_LENGTH
 import build.raft.app.data.profileDescriptionTooLong
+import build.raft.app.AgentComputerFeatureAdvisoryNotice
+import build.raft.app.AgentComputerFeatureBlockedSection
+import build.raft.app.AgentComputerFeatureTestTags
+import build.raft.app.ComputerFeatureUpgradeResolution
 import build.raft.app.dotColor
 import build.raft.app.effectiveHoldingReadiness
+import build.raft.app.parseComputerFeatureTooOldParams
+import build.raft.app.rememberComputerFeatureUpgradeUiState
+import build.raft.app.resolutionShowsUpgradeButton
+import build.raft.app.model.isComputerFeatureTooOldAdvisory
+import build.raft.app.model.isComputerFeatureTooOldBlocked
 import build.raft.app.fill
 import build.raft.app.iconName
 import build.raft.app.localized
@@ -708,6 +717,19 @@ internal fun MembersAgentProfileStatus(
             paused = !member.assistantPausedAt.isNullOrBlank(),
             appBot = appBot,
         )
+    if (holdingReadiness != null && holdingReadiness.isComputerFeatureTooOldBlocked()) {
+        AgentComputerFeatureBlockedSection(
+            readiness = holdingReadiness,
+            runtimeId = summary?.runtime ?: agentStatusIndicatorState?.runtime ?: member.roleDescription,
+            machineId = summary?.machineId ?: agentStatusIndicatorState?.machineId,
+            showDetail = showActivityDetail,
+            onChangeModel = onChangeModel,
+            onOpenComputer = onOpenComputer,
+            timeContext = timeContext,
+            itemTop = itemTop,
+        )
+        return
+    }
     val readinessCopy =
         rememberAgentReadinessDisplayCopy(
             readiness = holdingReadiness,
@@ -1024,6 +1046,38 @@ internal fun MembersAgentProfileStatus(
                 Modifier.semantics { contentDescription = startFailureAttention.detail.ifBlank { startFailureAttention.short } }
             else -> Modifier
         }
+    val advisoryReadiness = (effectiveIndicator ?: effectiveObserved)?.readiness ?: member.agentReadiness
+    val computerFeatureAdvisory =
+        if (showActivityDetail && !appBot && runtimeRetired == null && blocked == null && advisoryReadiness.isComputerFeatureTooOldAdvisory()) {
+            advisoryReadiness
+        } else {
+            null
+        }
+    val computerFeatureAdvisoryUpgrade =
+        if (computerFeatureAdvisory != null && computerFeatureAdvisory.primary != null) {
+            val advisoryParams =
+                parseComputerFeatureTooOldParams(
+                    fact = computerFeatureAdvisory.primary!!,
+                    fallbackRuntimeId = summary?.runtime ?: effectiveIndicator?.runtime ?: member.roleDescription,
+                )
+            val usageAccess = LocalMembersRuntimeAccountUsageAccess.current
+            rememberComputerFeatureUpgradeUiState(
+                access = usageAccess,
+                serverId = usageAccess?.serverId,
+                machineId = summary?.machineId ?: effectiveIndicator?.machineId,
+                minVersion = advisoryParams.minVersion,
+                currentVersionHint = advisoryParams.currentVersion,
+                managedByDesktopHint = advisoryParams.managedByDesktop,
+                fallbackOwnerName = computerFeatureAdvisory.actorName,
+                timeContext = timeContext,
+            )
+        } else {
+            null
+        }
+    val rowHasExistingAction =
+        runtimeSignIn?.offered == true ||
+            (showChangeModel && onChangeModel != null) ||
+            (showRetry && onRetry != null)
     // Nothing known about its presence (e.g. a joint channel's agent of another server
     // whose profile read failed): no chip, never an empty "—" one.
     if (!appBot && statusLabel != MembersUnknownAgentStatusLabel) {
@@ -1062,6 +1116,21 @@ internal fun MembersAgentProfileStatus(
                 )
             } else if (showRetry && onRetry != null) {
                 AgentStatusRetryLink(inProgress = retryInProgress, onRetry = onRetry)
+            } else if (
+                computerFeatureAdvisoryUpgrade != null &&
+                resolutionShowsUpgradeButton(computerFeatureAdvisoryUpgrade.resolution) &&
+                (
+                    computerFeatureAdvisoryUpgrade.resolution is ComputerFeatureUpgradeResolution.Upgrading ||
+                        computerFeatureAdvisoryUpgrade.onStartUpgrade != null
+                    )
+            ) {
+                AgentStatusRowActionButton(
+                    text = stringResource(Res.string.agent_status_upgrade_computer),
+                    onClick = { computerFeatureAdvisoryUpgrade.onStartUpgrade?.invoke() },
+                    loading = computerFeatureAdvisoryUpgrade.resolution is ComputerFeatureUpgradeResolution.Upgrading,
+                    loadingLabel = stringResource(Res.string.settings_computers_runtime_upgrade_running),
+                    modifier = Modifier.testTag(AgentComputerFeatureTestTags.UpgradeComputer),
+                )
             }
         }
     }
@@ -1121,6 +1190,16 @@ internal fun MembersAgentProfileStatus(
         AgentReadinessAdvisoryNotice(
             text = modelAdvisory.detail,
             onChangeModel = onChangeModel,
+            modifier = Modifier.padding(top = itemTop),
+        )
+    }
+    if (computerFeatureAdvisory != null && computerFeatureAdvisoryUpgrade != null) {
+        AgentComputerFeatureAdvisoryNotice(
+            readiness = computerFeatureAdvisory,
+            runtimeId = summary?.runtime ?: effectiveIndicator?.runtime ?: member.roleDescription,
+            upgradeState = computerFeatureAdvisoryUpgrade,
+            showUpgradeBesideNotice = rowHasExistingAction || statusLabel == MembersUnknownAgentStatusLabel,
+            onOpenComputer = onOpenComputer,
             modifier = Modifier.padding(top = itemTop),
         )
     }
