@@ -433,13 +433,27 @@ class AgentStateHistoryTest {
         assertIs<AgentStateHistoryListResult.Forbidden>(repo.listGrants(serverId))
 
         // Malformed HTML proxy page or missing grants list -> Failed (never throws)
-        api.listGrantsHandler = { _, _ -> HomeNetworkResponse(code = 200, bodyText = "<html>Bad Gateway</html>", traceId = "tr-1") }
+        val trace1 = "11111111111111111111111111111111"
+        val trace2 = "22222222222222222222222222222222"
+        api.listGrantsHandler = { _, _ ->
+            HomeNetworkResponse(
+                code = 200,
+                bodyText = "<html>Bad Gateway</html>",
+                responseHeaders = mapOf("X-Trace-Id" to listOf(trace1)),
+            )
+        }
         val htmlFailure = assertIs<AgentStateHistoryListResult.Failed>(repo.listGrants(serverId))
-        assertEquals("tr-1", htmlFailure.traceId)
+        assertEquals(trace1, htmlFailure.traceId)
 
-        api.listGrantsHandler = { _, _ -> HomeNetworkResponse(code = 200, bodyText = """{"ok":true}""", traceId = "tr-2") }
+        api.listGrantsHandler = { _, _ ->
+            HomeNetworkResponse(
+                code = 200,
+                bodyText = """{"ok":true}""",
+                responseHeaders = mapOf("X-Trace-Id" to listOf(trace2)),
+            )
+        }
         val missingArrayFailure = assertIs<AgentStateHistoryListResult.Failed>(repo.listGrants(serverId))
-        assertEquals("tr-2", missingArrayFailure.traceId)
+        assertEquals(trace2, missingArrayFailure.traceId)
 
         // Valid reads list with pagination cursor
         api.listReadsHandler = { _, _, _, _ ->
@@ -513,6 +527,7 @@ class AgentStateHistoryTest {
         api.createGrantHandler = { _, _ ->
             HomeNetworkResponse(
                 code = 404,
+                bodyText = null,
                 errorBodyText = """{"code":"state_history_grant_agent_not_found","error":"Not grantable"}""",
             )
         }
@@ -525,6 +540,7 @@ class AgentStateHistoryTest {
         api.createGrantHandler = { _, _ ->
             HomeNetworkResponse(
                 code = 400,
+                bodyText = null,
                 errorBodyText = """{"code":"state_history_grant_self","error":"Pick two different agents"}""",
             )
         }
@@ -551,6 +567,7 @@ class AgentStateHistoryTest {
         api.revokeGrantHandler = { _, _ ->
             HomeNetworkResponse(
                 code = 404,
+                bodyText = null,
                 errorBodyText = """{"code":"state_history_grant_not_found","error":"No grant"}""",
             )
         }
@@ -560,9 +577,17 @@ class AgentStateHistoryTest {
         )
 
         // Revoke 500 -> Failed
-        api.revokeGrantHandler = { _, _ -> HomeNetworkResponse(code = 500, errorBodyText = """{"error":"Boom"}""", traceId = "tr-9") }
+        val trace9 = "99999999999999999999999999999999"
+        api.revokeGrantHandler = { _, _ ->
+            HomeNetworkResponse(
+                code = 500,
+                bodyText = null,
+                errorBodyText = """{"error":"Boom"}""",
+                responseHeaders = mapOf("X-Trace-Id" to listOf(trace9)),
+            )
+        }
         val revokeErr = assertIs<AgentStateHistoryRevokeResult.Failed>(repo.revokeGrant(serverId, "g-1"))
         assertEquals("Boom", revokeErr.serverMessage)
-        assertEquals("tr-9", revokeErr.traceId)
+        assertEquals(trace9, revokeErr.traceId)
     }
 }
