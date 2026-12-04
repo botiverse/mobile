@@ -1083,7 +1083,7 @@ private fun ThreadPageScreen(
                         { serverId -> store.snapshotLookupFor(serverId) }
                     },
                 channelProfileUpdateSink = { result ->
-                    sharedHomeStore?.accept(
+                    sharedHomeStore?.dispatch(
                         SharedHomeIntent.ChannelProfileUpdated(
                             channelId = result.channelId,
                             name = result.name,

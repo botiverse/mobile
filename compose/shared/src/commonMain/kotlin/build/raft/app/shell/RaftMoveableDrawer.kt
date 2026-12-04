@@ -4,7 +4,6 @@ import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.MutatePriority
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.DraggableState
 import androidx.compose.foundation.gestures.Orientation
@@ -19,15 +18,20 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.invisibleToUser
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -120,6 +124,7 @@ internal fun rememberRaftMoveableDrawerState(
  * @param userScrollEnabled enables the horizontal swipe gesture; programmatic
  * [RaftMoveableDrawerState.open]/[RaftMoveableDrawerState.close] always work.
  */
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 internal fun RaftMoveableDrawer(
     state: RaftMoveableDrawerState,
@@ -131,6 +136,7 @@ internal fun RaftMoveableDrawer(
 ) {
     val scope = rememberCoroutineScope()
     val widthPx = with(LocalDensity.current) { state.drawerWidth.toPx() }
+    val isDrawerVisible by remember(state) { derivedStateOf { state.progress > 0.01f } }
     Box(
         modifier
             .fillMaxSize()
@@ -147,12 +153,16 @@ internal fun RaftMoveableDrawer(
                 .offset { IntOffset((widthPx * state.progress).roundToInt(), 0) }
         ) {
             content()
-            val progress = state.progress
-            if (progress > 0.01f) {
+            if (isDrawerVisible) {
                 Box(
                     Modifier
                         .fillMaxSize()
-                        .background(scrimColor.copy(alpha = scrimColor.alpha * progress))
+                        .drawBehind {
+                            val alpha = scrimColor.alpha * state.progress
+                            if (alpha > 0f) {
+                                drawRect(scrimColor.copy(alpha = alpha))
+                            }
+                        }
                         // raw-click: scrim, a tap outside only dismisses; not a control
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
@@ -163,12 +173,21 @@ internal fun RaftMoveableDrawer(
                 )
             }
         }
-        // Always composed (Kuikly kept the drawer page alive via beyondViewportPageCount = 1).
+        // Always composed (Kuikly kept the drawer page alive via beyondViewportPageCount = 1),
+        // but hidden from accessibility traversal while closed off-screen so TalkBack/VoiceOver
+        // cannot focus controls at negative x coordinates.
+        val drawerAccessibilityModifier =
+            if (isDrawerVisible) {
+                Modifier
+            } else {
+                Modifier.clearAndSetSemantics { invisibleToUser() }
+            }
         Box(
             Modifier
                 .width(state.drawerWidth)
                 .fillMaxHeight()
                 .offset { IntOffset((widthPx * (state.progress - 1f)).roundToInt(), 0) }
+                .then(drawerAccessibilityModifier)
                 // Swallow taps that land on empty drawer areas so they never reach the content.
                 // raw-click: tap sink, keeps taps on its blank space from reaching what is under it; not a control
                 .pointerInput(Unit) { detectTapGestures { } }
