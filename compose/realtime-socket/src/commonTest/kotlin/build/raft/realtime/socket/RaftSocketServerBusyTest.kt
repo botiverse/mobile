@@ -7,6 +7,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -18,6 +19,7 @@ import kotlinx.coroutines.test.runTest
  * refusal that respects `Retry-After` + jitter + growing backoff, never invokes `onConnectError`,
  * never sets `forceRefresh`, and resumes cleanly once admitted.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class RaftSocketServerBusyTest {
     @Test
     fun parseSocketRetryAfterMillisHandlesDeltaSecondsDecimalHttpDateAndInvalidValues() {
@@ -127,7 +129,7 @@ class RaftSocketServerBusyTest {
             advanceTimeBy(expectedDelay - 1)
             runCurrent()
             assertEquals(0, sessions.size, "must not retry before Retry-After/backoff expires")
-            advanceTimeBy(2)
+            advanceTimeBy(1)
             runCurrent()
         }
 

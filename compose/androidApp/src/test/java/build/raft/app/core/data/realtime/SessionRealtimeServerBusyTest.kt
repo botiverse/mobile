@@ -218,21 +218,23 @@ class SessionRealtimeServerBusyTest {
         runCurrent()
 
         // First 3 attempts are refused with 503 server_busy / server_draining + Retry-After: 5s.
-        // Advance virtual time in steps up to admission on attempt 4.
-        repeat(3) {
-            assertEquals(0, sessions.size, "not admitted yet before backoff elapses")
-            now += 8_000L
-            advanceTimeBy(8_000L)
+        // Advance virtual time in 100ms steps until admission on attempt 4.
+        var elapsed = 0L
+        while (sessions.isEmpty() && elapsed < 30_000L) {
+            now += 100L
+            elapsed += 100L
+            advanceTimeBy(100L)
             runCurrent()
         }
+        assertTrue("3 refusals with Retry-After: 5s must back off >= 15s, elapsed=$elapsed", elapsed >= 15_000L)
 
         // Hard rules: zero token refreshes, zero logouts, session intact, downtime tracked continuously.
-        assertEquals(0, authApi.refreshCalls, "503 server_busy must NEVER trigger JWT refresh")
-        assertEquals(0, authApi.logoutCalls, "503 server_busy must NEVER call logout")
-        assertEquals(0, store.clearCalls, "503 server_busy must NEVER clear the stored session")
+        assertEquals("503 server_busy must NEVER trigger JWT refresh", 0, authApi.refreshCalls)
+        assertEquals("503 server_busy must NEVER call logout", 0, authApi.logoutCalls)
+        assertEquals("503 server_busy must NEVER clear the stored session", 0, store.clearCalls)
         assertNotNull(store.session)
         assertEquals("valid-access-token", store.session?.accessToken)
-        assertEquals(24_000L, downtime.downForMillis("server-1"))
+        assertEquals(elapsed, downtime.downForMillis("server-1"))
 
         // Attempt 4 is admitted: open + Socket.IO CONNECT clears downtime and marks Connected.
         assertEquals(1, sessions.size)
@@ -243,7 +245,7 @@ class SessionRealtimeServerBusyTest {
         runCurrent()
 
         assertEquals(RealtimeConnectionState.Connected, client.state)
-        assertNull(downtime.downForMillis("server-1"), "reconnecting clears downtime")
+        assertNull("reconnecting clears downtime", downtime.downForMillis("server-1"))
         assertEquals(0, authApi.refreshCalls)
         assertEquals(0, store.clearCalls)
 

@@ -306,12 +306,20 @@ class SocketDownRereadsBehaviorTest {
         var now = 1_000_000L
         val downtime = RaftSocketDowntimeTracker(nowMillis = { now })
         var apiCalls = 0
-        val target = EngineRaftVersionedBadgeTarget(VersionedBadgeEngine())
+        val prefs =
+            object : SharedPreferenceStore {
+                private val values = mutableMapOf<String, String>()
+                override fun getString(key: String): String? = values[key]
+                override fun putString(key: String, value: String?) {
+                    if (value == null) values.remove(key) else values[key] = value
+                }
+            }
+        val target = EngineRaftVersionedBadgeTarget(VersionedBadgeEngine(preferenceStore = prefs, nowEpochMillis = { now }))
         val controller =
             RaftVersionedBadgeSyncController(
                 api =
                     object : RaftVersionedBadgeApi {
-                        override suspend fun fetchBadge(priority: DataRequestPriority): VersionedBadgeFetchResult {
+                        override suspend fun fetchVersionedBadgeSnapshot(priority: DataRequestPriority): VersionedBadgeFetchResult {
                             apiCalls += 1
                             return VersionedBadgeFetchResult.Snapshot(
                                 RaftVersionedBadgeSnapshot(
