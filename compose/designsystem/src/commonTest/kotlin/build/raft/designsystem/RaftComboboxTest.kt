@@ -13,7 +13,9 @@ import build.raft.designsystem.components.raftComboboxFocusesSearch
 import build.raft.designsystem.components.raftComboboxPresentation
 import build.raft.designsystem.components.raftComboboxLabelOf
 import build.raft.designsystem.components.raftComboboxPopoverFocusRows
+import build.raft.designsystem.components.raftComboboxPopoverItemKeys
 import build.raft.designsystem.components.raftComboboxPopoverItems
+import build.raft.designsystem.components.raftComboboxRowKeys
 import build.raft.designsystem.components.raftComboboxRows
 import build.raft.designsystem.components.raftComboboxSearchPresentation
 import build.raft.designsystem.components.raftComboboxToggled
@@ -252,5 +254,40 @@ class RaftComboboxToggledTest {
     fun aChosenValueIsRemovedKeepingTheOrder() {
         assertEquals(listOf("a", "c"), raftComboboxToggled(listOf("a", "b", "c"), "b"))
         assertEquals(emptyList<String>(), raftComboboxToggled(listOf("a"), "a"))
+    }
+
+    @Test
+    fun lazyRowKeysFollowTheOptionNotItsPosition() {
+        val options =
+            listOf(
+                RaftComboboxOption("opus", "Claude Opus", group = "Anthropic"),
+                RaftComboboxOption("sonnet", "Claude Sonnet", group = "Anthropic"),
+                RaftComboboxOption("gpt", "GPT", group = "OpenAI"),
+            )
+        val rows = raftComboboxRows(options)
+        assertEquals(listOf("g:Anthropic", "o:opus", "o:sonnet", "g:OpenAI", "o:gpt"), raftComboboxRowKeys(rows, options))
+        // Filtered, an option keeps its key.
+        val filtered = options.drop(1)
+        assertEquals(listOf("g:Anthropic", "o:sonnet", "g:OpenAI", "o:gpt"), raftComboboxRowKeys(raftComboboxRows(filtered), filtered))
+        val items = raftComboboxPopoverItems(filtered, createQuery = "my-model", hasAction = true)
+        assertEquals(
+            listOf("create", "g:Anthropic", "o:sonnet", "g:OpenAI", "o:gpt", "s", "action"),
+            raftComboboxPopoverItemKeys(items, filtered),
+        )
+        assertEquals(listOf("empty"), raftComboboxPopoverItemKeys(raftComboboxPopoverItems(emptyList(), createQuery = null, hasAction = false), emptyList()))
+    }
+
+    @Test
+    fun repeatedLazyRowKeysStayUnique() {
+        // Two options with one value, two runs of one group: a lazy list would crash on a repeated key.
+        val options =
+            listOf(
+                RaftComboboxOption("a", "A", group = "G"),
+                RaftComboboxOption("b", "B", group = "H"),
+                RaftComboboxOption("a", "A again", group = "G"),
+            )
+        val keys = raftComboboxRowKeys(raftComboboxRows(options), options)
+        assertEquals(keys.size, keys.toSet().size)
+        assertEquals(listOf("g:G", "o:a", "g:H", "o:b", "g:G#4", "o:a#5"), keys)
     }
 }

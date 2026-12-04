@@ -2078,8 +2078,6 @@ COMPOSE_PERF_LEGACY_COMPOSED_CEILINGS: dict[str, int] = {}
 # compose/{designsystem,shared,ui-cmp}/src/commonMain. Counts may decrease to 0; adding any new
 # unkeyed items(...) call fails CI unless explicitly marked `// unkeyed-items: <reason>`.
 COMPOSE_PERF_LEGACY_UNKEYED_ITEMS_CEILINGS: dict[str, int] = {
-    "compose/designsystem/src/commonMain/kotlin/build/raft/designsystem/components/RaftCombobox.kt": 2,
-    "compose/designsystem/src/commonMain/kotlin/build/raft/designsystem/components/RaftWorkspaceStrip.kt": 1,
     "compose/shared/src/commonMain/kotlin/build/raft/app/tasks/SharedTasksPage.kt": 2,
 }
 
@@ -2088,6 +2086,8 @@ _LAZY_ITEMS_CALL_RE = re.compile(r"(?<![A-Za-z0-9_.])(items|itemsIndexed)\s*\(")
 _LAZY_KEY_ARG_RE = re.compile(r"(?<![A-Za-z0-9_])key\s*=")
 _COMPOSED_OK_RE = re.compile(r"//\s*composed-ok:\s*\S")
 _UNKEYED_ITEMS_OK_RE = re.compile(r"//\s*unkeyed-items:\s*\S")
+# A declaration, not a call: `fun items(`, `fun <T> items(` (a generic helper named like the Lazy DSL).
+_FUN_DECLARATION_PREFIX_RE = re.compile(r"\bfun\s+(?:<[^<>()]*>\s*)?$")
 
 
 def _strip_kotlin_comments_and_strings(text: str) -> str:
@@ -2188,8 +2188,8 @@ def check_compose_perf_guardrails(
 
         composed_lines: list[int] = []
         for match in _MODIFIER_COMPOSED_CALL_RE.finditer(cleaned):
-            prefix = cleaned[max(0, match.start() - 12) : match.start()]
-            if re.search(r"\bfun\s+$", prefix):
+            prefix = cleaned[max(0, match.start() - 40) : match.start()]
+            if _FUN_DECLARATION_PREFIX_RE.search(prefix):
                 continue
             ln = cleaned.count("\n", 0, match.start()) + 1
             if _has_line_escape_comment(raw_lines, ln, _COMPOSED_OK_RE):
@@ -2204,8 +2204,8 @@ def check_compose_perf_guardrails(
 
         unkeyed_lines: list[int] = []
         for match in _LAZY_ITEMS_CALL_RE.finditer(cleaned):
-            prefix = cleaned[max(0, match.start() - 12) : match.start()]
-            if re.search(r"\bfun\s+$", prefix):
+            prefix = cleaned[max(0, match.start() - 40) : match.start()]
+            if _FUN_DECLARATION_PREFIX_RE.search(prefix):
                 continue
             start = match.end()
             depth = 1
@@ -3089,6 +3089,9 @@ com.apple.SignInWithApple = {
             "}\n"
             "// composed-ok: temporary platform bridge\n"
             "fun Modifier.okMod() = composed { this }\n"
+            "object Defaults {\n"
+            "    fun <T> items(servers: List<T>, shown: Int): List<T> = servers.take(shown)\n"
+            "}\n"
         ),
         "compose/shared/src/commonMain/kotlin/build/raft/app/LegacyFile.kt": (
             "fun Modifier.legacy() = composed { this }\n"
