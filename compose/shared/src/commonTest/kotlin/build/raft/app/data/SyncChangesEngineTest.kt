@@ -2,6 +2,7 @@ package build.raft.app.data
 
 import build.raft.app.network.RaftDeviceMonotonicClockSnapshot
 import build.raft.app.network.RaftProcessVisibilitySnapshot
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
@@ -10,6 +11,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonPrimitive
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
@@ -692,7 +694,7 @@ class SyncChangesEngineTest {
         // and released after returning to foreground.
         entered = CompletableDeferred()
         release = CompletableDeferred()
-        val crossedBgHolder = async { engine.pullWithOutcome(syncTestScope, trigger = "reconnect") }
+        val crossedBgHolder = async { engine.pullWithOutcome(syncTestScope, trigger = "realtime") }
         entered.await()
         visibility = RaftProcessVisibilitySnapshot(processForeground = true, generation = 5L, backgroundEntryCount = 2L)
         val waiterB = async { engine.pullWithOutcome(syncTestScope, trigger = "foreground") }
@@ -701,13 +703,13 @@ class SyncChangesEngineTest {
         crossedBgHolder.await()
         val outcomeB = waiterB.await()
         assertEquals(1_200L, outcomeB.timing.mutexWaitMillis)
-        assertEquals("reconnect", outcomeB.timing.mutexHolderTrigger)
+        assertEquals("realtime", outcomeB.timing.mutexHolderTrigger)
         assertEquals(true, outcomeB.timing.mutexHolderBackgrounded)
 
         // Case C: foreground visibility unchanged, but device monotonic clock shows OS deep sleep >= 1 s.
         entered = CompletableDeferred()
         release = CompletableDeferred()
-        val sleptHolder = async { engine.pullWithOutcome(syncTestScope, trigger = "reconnect") }
+        val sleptHolder = async { engine.pullWithOutcome(syncTestScope, trigger = "realtime") }
         entered.await()
         deviceClock = RaftDeviceMonotonicClockSnapshot(uptimeMs = 1_500L, boottimeMs = 16_500L)
         val waiterC = async { engine.pullWithOutcome(syncTestScope, trigger = "foreground") }
@@ -716,7 +718,7 @@ class SyncChangesEngineTest {
         sleptHolder.await()
         val outcomeC = waiterC.await()
         assertEquals(1_200L, outcomeC.timing.mutexWaitMillis)
-        assertEquals("reconnect", outcomeC.timing.mutexHolderTrigger)
+        assertEquals("realtime", outcomeC.timing.mutexHolderTrigger)
         assertEquals(true, outcomeC.timing.mutexHolderBackgrounded)
     }
 
@@ -1087,5 +1089,287 @@ class SyncChangesEngineTest {
         assertEquals(1_000L, trackedOutcome.timing.mutexWaitMillis)
         assertEquals("realtime", trackedOutcome.timing.mutexHolderTrigger)
         assertEquals(true, trackedOutcome.timing.mutexHolderBackgrounded)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `foreground pull preempts stale background reconnect and transient_retry holders without dropping cursor`() = runTest {
+        cursors.write(syncTestScope, "c1.1.1")
+        val clock = TestTimeSource()
+        var visibility = RaftProcessVisibilitySnapshot(processForeground = false, generation = 1L, backgroundEntryCount = 1L)
+        var deviceClock = RaftDeviceMonotonicClockSnapshot(uptimeMs = 1_000L, boottimeMs = 1_000L)
+        val logs = mutableListOf<String>()
+        var entered = CompletableDeferred<Unit>()
+        var cancelledCalls = 0
+        var calls = 0
+        val engine =
+            RaftSyncChangesEngine(
+                api =
+                    RaftSyncChangesApi { _, _, _ ->
+                        calls += 1
+                        if (calls % 2 == 1) {
+                            entered.complete(Unit)
+                            try {
+                                CompletableDeferred<Unit>().await()
+                                error("unreachable")
+                            } catch (cancellation: CancellationException) {
+                                cancelledCalls += 1
+                                throw cancellation
+                            }
+                        } else {
+                            clock += 30.milliseconds
+                            syncPage(syncChangesBody("c1.${calls + 1}.1"))
+                        }
+                    },
+                cursors = cursors,
+                sink = RecordingSyncChangesSink(),
+                logger = { logs += it },
+                timeSource = clock,
+                visibilitySnapshot = { visibility },
+                deviceClockSnapshot = { deviceClock },
+            )
+
+        // 1. reconnect started in background: foreground preempts immediately without clearing cursor or fallback.
+        val bgReconnect = async { engine.pullWithOutcome(syncTestScope, trigger = "reconnect") }
+        entered.await()
+        visibility = RaftProcessVisibilitySnapshot(processForeground = true, generation = 2L, backgroundEntryCount = 1L)
+        val fgOutcome1 = engine.pullWithOutcome(syncTestScope, trigger = "foreground")
+        val reconnectOutcome1 = bgReconnect.await()
+        assertEquals(1, cancelledCalls)
+        assertIs<RaftSyncPullResult.Synced>(fgOutcome1.result)
+        assertEquals(0L, fgOutcome1.timing.mutexWaitMillis)
+        val preempted1 = assertIs<RaftSyncPullResult.Failed>(reconnectOutcome1.result)
+        assertEquals(RaftSyncPullResult.Failed.PREEMPTED, preempted1.code)
+        assertFalse(preempted1.cursorKept)
+        assertFalse(preempted1.needsFullRefetchFallback)
+        assertEquals(false, reconnectOutcome1.firstSync)
+        assertEquals("c1.3.1", cursors.read(syncTestScope))
+        assertTrue(logs.any { it.contains("sync_changes_preempt") && it.contains("preemptedTrigger=reconnect role=holder") })
+
+        // 2. transient_retry crossed a background transition: foreground preempts cleanly.
+        entered = CompletableDeferred()
+        val crossedRetry = async { engine.pullWithOutcome(syncTestScope, trigger = "transient_retry") }
+        entered.await()
+        visibility = RaftProcessVisibilitySnapshot(processForeground = true, generation = 4L, backgroundEntryCount = 2L)
+        val fgOutcome2 = engine.pullWithOutcome(syncTestScope, trigger = "foreground")
+        val retryOutcome = crossedRetry.await()
+        assertEquals(2, cancelledCalls)
+        assertIs<RaftSyncPullResult.Synced>(fgOutcome2.result)
+        val preempted2 = assertIs<RaftSyncPullResult.Failed>(retryOutcome.result)
+        assertEquals(RaftSyncPullResult.Failed.PREEMPTED, preempted2.code)
+        assertFalse(preempted2.needsFullRefetchFallback)
+        assertEquals("c1.5.1", cursors.read(syncTestScope))
+        assertTrue(logs.any { it.contains("sync_changes_preempt") && it.contains("preemptedTrigger=transient_retry role=holder") })
+
+        // 3. reconnect crossed OS deep sleep (>= 1 s): foreground preempts cleanly.
+        entered = CompletableDeferred()
+        val sleptReconnect = async { engine.pullWithOutcome(syncTestScope, trigger = "reconnect") }
+        entered.await()
+        deviceClock = RaftDeviceMonotonicClockSnapshot(uptimeMs = 1_200L, boottimeMs = 14_200L)
+        val fgOutcome3 = engine.pullWithOutcome(syncTestScope, trigger = "foreground")
+        val sleptOutcome = sleptReconnect.await()
+        assertEquals(3, cancelledCalls)
+        assertIs<RaftSyncPullResult.Synced>(fgOutcome3.result)
+        assertEquals(RaftSyncPullResult.Failed(RaftSyncPullResult.Failed.PREEMPTED), sleptOutcome.result)
+        assertEquals("c1.7.1", cursors.read(syncTestScope))
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `foreground pull does not preempt fresh foreground reconnect and still preempts queued stale background reconnect`() = runTest {
+        cursors.write(syncTestScope, "c1.1.1")
+        val clock = TestTimeSource()
+        var visibility = RaftProcessVisibilitySnapshot(processForeground = true, generation = 1L, backgroundEntryCount = 0L)
+        val fgReconnectEntered = CompletableDeferred<Unit>()
+        val releaseFgReconnect = CompletableDeferred<Unit>()
+        val freshnessEntered = CompletableDeferred<Unit>()
+        val releaseFreshness = CompletableDeferred<Unit>()
+        var calls = 0
+        val engine =
+            RaftSyncChangesEngine(
+                api =
+                    RaftSyncChangesApi { _, _, _ ->
+                        val callNo = ++calls
+                        when (callNo) {
+                            1 -> {
+                                fgReconnectEntered.complete(Unit)
+                                releaseFgReconnect.await()
+                                clock += 200.milliseconds
+                                syncPage(syncChangesBody("c1.2.1"))
+                            }
+                            2 -> syncPage(syncChangesBody("c1.3.1"))
+                            3 -> {
+                                freshnessEntered.complete(Unit)
+                                releaseFreshness.await()
+                                clock += 150.milliseconds
+                                syncPage(syncChangesBody("c1.4.1"))
+                            }
+                            else -> syncPage(syncChangesBody("c1.${callNo + 1}.1"))
+                        }
+                    },
+                cursors = cursors,
+                sink = RecordingSyncChangesSink(),
+                timeSource = clock,
+                visibilitySnapshot = { visibility },
+            )
+
+        // Fresh foreground reconnect must NOT be preempted.
+        val freshReconnect = async { engine.pullWithOutcome(syncTestScope, trigger = "reconnect") }
+        fgReconnectEntered.await()
+        val fgWaiter = async { engine.pullWithOutcome(syncTestScope, trigger = "foreground") }
+        runCurrent()
+        releaseFgReconnect.complete(Unit)
+        assertIs<RaftSyncPullResult.Synced>(freshReconnect.await().result)
+        val fgWaiterOutcome = fgWaiter.await()
+        assertIs<RaftSyncPullResult.Synced>(fgWaiterOutcome.result)
+        assertEquals(200L, fgWaiterOutcome.timing.mutexWaitMillis)
+        assertEquals("reconnect", fgWaiterOutcome.timing.mutexHolderTrigger)
+        assertEquals(false, fgWaiterOutcome.timing.mutexHolderBackgrounded)
+
+        // Queued stale background reconnect waiting behind freshness_foreground IS preempted before acquiring lock.
+        val holder = async { engine.pullWithOutcome(syncTestScope, trigger = "freshness_foreground") }
+        freshnessEntered.await()
+        visibility = RaftProcessVisibilitySnapshot(processForeground = false, generation = 2L, backgroundEntryCount = 1L)
+        val queuedBgReconnect = async { engine.pullWithOutcome(syncTestScope, trigger = "reconnect") }
+        runCurrent()
+        visibility = RaftProcessVisibilitySnapshot(processForeground = true, generation = 3L, backgroundEntryCount = 1L)
+        val incomingFg = async { engine.pullWithOutcome(syncTestScope, trigger = "foreground") }
+        runCurrent()
+        releaseFreshness.complete(Unit)
+
+        assertIs<RaftSyncPullResult.Synced>(holder.await().result)
+        val queuedOutcome = queuedBgReconnect.await()
+        assertEquals(RaftSyncPullResult.Failed(RaftSyncPullResult.Failed.PREEMPTED), queuedOutcome.result)
+        assertNull(queuedOutcome.firstSync)
+        assertIs<RaftSyncPullResult.Synced>(incomingFg.await().result)
+        // Only 4 API calls total (freshReconnect, fgWaiter, freshness_foreground, incomingFg): queued reconnect never ran.
+        assertEquals(4, calls)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `outer cancellation of a background reconnect still propagates CancellationException`() = runTest {
+        cursors.write(syncTestScope, "c1.1.1")
+        val entered = CompletableDeferred<Unit>()
+        val engine =
+            RaftSyncChangesEngine(
+                api =
+                    RaftSyncChangesApi { _, _, _ ->
+                        entered.complete(Unit)
+                        CompletableDeferred<Unit>().await()
+                        error("unreachable")
+                    },
+                cursors = cursors,
+                sink = RecordingSyncChangesSink(),
+                visibilitySnapshot = { RaftProcessVisibilitySnapshot(processForeground = false, generation = 1L, backgroundEntryCount = 1L) },
+            )
+        val job = async { engine.pullWithOutcome(syncTestScope, trigger = "reconnect") }
+        entered.await()
+        job.cancel()
+        assertFailsWith<CancellationException> { job.await() }
+    }
+
+    @Test
+    fun `pullWithOutcome reports firstSync accurately on failed pulls`() = runTest {
+        val logs = mutableListOf<String>()
+
+        // 1. No cursor -> initial fetch fails: firstSync = true.
+        val firstFetchFailEngine =
+            RaftSyncChangesEngine(
+                api = ScriptedSyncChangesApi(RaftSyncChangesFetch.Failed("timeout")),
+                cursors = cursors,
+                sink = RecordingSyncChangesSink(),
+                logger = { logs += it },
+            )
+        val firstFetchFail = firstFetchFailEngine.pullWithOutcome(syncTestScope, trigger = "foreground")
+        assertEquals(RaftSyncPullResult.Failed("timeout"), firstFetchFail.result)
+        assertEquals(true, firstFetchFail.firstSync)
+        assertTrue(logs.last().contains("result=failed code=timeout cursorKept=false firstSync=true"))
+
+        // 2. No cursor -> snapshot reload fails: firstSync = true.
+        val snapshotFailSink =
+            object : RaftSyncChangesSink {
+                override suspend fun reloadSnapshots(scope: RaftSyncScope, snapshots: Set<RaftSyncSnapshot>, reason: String): Boolean = false
+                override suspend fun apply(scope: RaftSyncScope, plan: RaftSyncApplyPlan) = Unit
+            }
+        val snapshotFailEngine =
+            RaftSyncChangesEngine(
+                api = ScriptedSyncChangesApi(syncPage(syncChangesBody("c1.10.1"))),
+                cursors = cursors,
+                sink = snapshotFailSink,
+                logger = { logs += it },
+            )
+        val snapshotFail = snapshotFailEngine.pullWithOutcome(syncTestScope, trigger = "foreground")
+        assertEquals(RaftSyncPullResult.Failed("snapshot_failed"), snapshotFail.result)
+        assertEquals(true, snapshotFail.firstSync)
+        assertTrue(logs.last().contains("firstSync=true"))
+
+        // 3. Stored cursor -> incremental pull fails: firstSync = false.
+        cursors.write(syncTestScope, "c1.20.1")
+        val incrementalFailEngine =
+            RaftSyncChangesEngine(
+                api = ScriptedSyncChangesApi(RaftSyncChangesFetch.Failed("timeout")),
+                cursors = cursors,
+                sink = RecordingSyncChangesSink(),
+                logger = { logs += it },
+            )
+        val incrementalFail = incrementalFailEngine.pullWithOutcome(syncTestScope, trigger = "foreground")
+        assertEquals(RaftSyncPullResult.Failed("timeout", cursorKept = true), incrementalFail.result)
+        assertEquals(false, incrementalFail.firstSync)
+        assertTrue(logs.last().contains("result=failed code=timeout cursorKept=true firstSync=false"))
+
+        // 4. Stored cursor -> invalid_cursor triggers re-bootstrap which then fails: firstSync = true.
+        val rebootstrapFailEngine =
+            RaftSyncChangesEngine(
+                api = ScriptedSyncChangesApi(RaftSyncChangesFetch.InvalidCursor, RaftSyncChangesFetch.Failed("http_503")),
+                cursors = cursors,
+                sink = RecordingSyncChangesSink(),
+                logger = { logs += it },
+            )
+        val rebootstrapFail = rebootstrapFailEngine.pullWithOutcome(syncTestScope, trigger = "foreground")
+        assertEquals(RaftSyncPullResult.Failed("http_503"), rebootstrapFail.result)
+        assertEquals(true, rebootstrapFail.firstSync)
+        assertTrue(logs.last().contains("firstSync=true"))
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `cursor clear on failure completes before releasing scope mutex to a waiting pull`() = runTest {
+        cursors.write(syncTestScope, "c1.1.1")
+        val firstApiEntered = CompletableDeferred<Unit>()
+        val releaseFirstApi = CompletableDeferred<Unit>()
+        var calls = 0
+        val observedSince = mutableListOf<String?>()
+        val engine =
+            RaftSyncChangesEngine(
+                api =
+                    RaftSyncChangesApi { _, since, _ ->
+                        observedSince += since
+                        calls += 1
+                        when (calls) {
+                            1 -> {
+                                firstApiEntered.complete(Unit)
+                                releaseFirstApi.await()
+                                RaftSyncChangesFetch.Failed("http_401")
+                            }
+                            2 -> syncPage(syncChangesBody("c1.50.1"))
+                            else -> syncPage(syncChangesBody("c1.51.1"))
+                        }
+                    },
+                cursors = cursors,
+                sink = RecordingSyncChangesSink(),
+            )
+
+        val failingPull = async { engine.pullWithOutcome(syncTestScope, trigger = "reconnect") }
+        firstApiEntered.await()
+        val waitingForeground = async { engine.pullWithOutcome(syncTestScope, trigger = "foreground") }
+        runCurrent()
+        releaseFirstApi.complete(Unit)
+
+        assertEquals(RaftSyncPullResult.Failed("http_401"), failingPull.await().result)
+        val fgSynced = assertIs<RaftSyncPullResult.Synced>(waitingForeground.await().result)
+        assertTrue(fgSynced.firstSync)
+        assertEquals(listOf("c1.1.1", null, "c1.50.1"), observedSince)
+        assertEquals("c1.51.1", cursors.read(syncTestScope))
     }
 }

@@ -11,7 +11,21 @@ import build.raft.app.model.ServerSummary
 import build.raft.app.model.TaskId
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.json.JsonPrimitive
+
+/**
+ * Maximum number of awaited snapshot groups (`roster`, `machines`, `channel_members`, `tasks`)
+ * that [RaftSyncChangesStoreRouter] reloads concurrently during `first_sync` / `reset` /
+ * `resnapshot` / `retake` (`#proj-mobile:#269`). Home and Activity already dispatch non-blocking
+ * coalesced loads alongside these awaited groups, so capping awaited concurrency at 2 cuts serial
+ * `first_sync` latency without saturating weak mobile networks or causing backend bursts.
+ */
+@RaftCoreInternalApi const val SYNC_CHANGES_SNAPSHOT_RELOAD_MAX_CONCURRENCY: Int = 2
 
 /**
  * The stores incremental sync writes into, each through its own reducer (MVI: no UI state is
@@ -316,7 +330,9 @@ import kotlinx.serialization.json.JsonPrimitive
     private val targets: RaftSyncStoreTargets,
     private val ledger: RaftSyncReloadLedger = RaftSyncReloadLedger(),
     private val logger: (String) -> Unit = {},
+    snapshotReloadMaxConcurrency: Int = SYNC_CHANGES_SNAPSHOT_RELOAD_MAX_CONCURRENCY,
 ) : RaftSyncChangesSink {
+    private val maxReloadConcurrency: Int = snapshotReloadMaxConcurrency.coerceAtLeast(1)
     override suspend fun reloadSnapshots(scope: RaftSyncScope, snapshots: Set<RaftSyncSnapshot>, reason: String): Boolean {
         val failures = reload(scope.serverId, snapshots, channelIds = null, reason = "sync_$reason")
         // The cursor stands on the roster and machine lists (the change log patches them row by
@@ -633,6 +649,14 @@ import kotlinx.serialization.json.JsonPrimitive
         }
     }
 
+    private sealed interface SnapshotReloadOutcome {
+        data object Ok : SnapshotReloadOutcome
+
+        data class FailedSnapshots(val snapshots: Set<RaftSyncSnapshot>) : SnapshotReloadOutcome
+
+        data class FailedChannelMembers(val channelIds: Set<String>) : SnapshotReloadOutcome
+    }
+
     /** Takes [snapshots]; returns the awaited ones that failed (Home / Activity settle in the ledger). */
     private suspend fun reload(
         serverId: String,
@@ -641,38 +665,101 @@ import kotlinx.serialization.json.JsonPrimitive
         reason: String,
         taskChannelIds: Set<String>? = channelIds,
     ): ReloadFailures {
-        val failed = LinkedHashSet<RaftSyncSnapshot>()
-        val failedChannelMemberIds = LinkedHashSet<String>()
         if (snapshots.any { it in HomeSnapshots }) refreshHome(serverId, reason)
         if (snapshots.any { it in ActivitySnapshots }) refreshActivity(serverId, reason)
         // The roster load reads members, agents and machine names together.
         val rosterSnapshots = snapshots.filterTo(LinkedHashSet()) { it == RaftSyncSnapshot.ServerMembers || it == RaftSyncSnapshot.Agents }
+        val tasks = ArrayList<suspend () -> SnapshotReloadOutcome>(4)
         if (rosterSnapshots.isNotEmpty()) {
-            when (targets.reloadRoster(serverId, reason)) {
-                RaftSyncSnapshotRead.Taken -> Unit
-                RaftSyncSnapshotRead.NotReadable -> logger("sync_changes_snapshot_not_readable serverId=$serverId snapshot=roster reason=$reason")
-                RaftSyncSnapshotRead.Failed -> failed += rosterSnapshots
+            tasks += {
+                when (targets.reloadRoster(serverId, reason)) {
+                    RaftSyncSnapshotRead.Taken -> SnapshotReloadOutcome.Ok
+                    RaftSyncSnapshotRead.NotReadable -> {
+                        logger("sync_changes_snapshot_not_readable serverId=$serverId snapshot=roster reason=$reason")
+                        SnapshotReloadOutcome.Ok
+                    }
+                    RaftSyncSnapshotRead.Failed -> SnapshotReloadOutcome.FailedSnapshots(rosterSnapshots)
+                }
             }
         }
         if (RaftSyncSnapshot.Machines in snapshots) {
-            when (targets.reloadMachines(serverId, reason)) {
-                RaftSyncSnapshotRead.Taken -> Unit
-                RaftSyncSnapshotRead.NotReadable -> logger("sync_changes_snapshot_not_readable serverId=$serverId snapshot=machines reason=$reason")
-                RaftSyncSnapshotRead.Failed -> failed += RaftSyncSnapshot.Machines
+            tasks += {
+                when (targets.reloadMachines(serverId, reason)) {
+                    RaftSyncSnapshotRead.Taken -> SnapshotReloadOutcome.Ok
+                    RaftSyncSnapshotRead.NotReadable -> {
+                        logger("sync_changes_snapshot_not_readable serverId=$serverId snapshot=machines reason=$reason")
+                        SnapshotReloadOutcome.Ok
+                    }
+                    RaftSyncSnapshotRead.Failed -> SnapshotReloadOutcome.FailedSnapshots(setOf(RaftSyncSnapshot.Machines))
+                }
             }
         }
         if (RaftSyncSnapshot.ChannelMembers in snapshots) {
-            when (val refresh = targets.refreshChannelMembers(serverId, channelIds, reason)) {
-                RaftSyncChannelMembersRefreshResult.AllSucceeded -> Unit
-                is RaftSyncChannelMembersRefreshResult.FailedChannels -> {
-                    val clean = refresh.channelIds.mapNotNullTo(LinkedHashSet()) { it.trim().takeIf(String::isNotEmpty) }
-                    if (clean.isEmpty()) failed += RaftSyncSnapshot.ChannelMembers else failedChannelMemberIds += clean
+            tasks += {
+                when (val refresh = targets.refreshChannelMembers(serverId, channelIds, reason)) {
+                    RaftSyncChannelMembersRefreshResult.AllSucceeded -> SnapshotReloadOutcome.Ok
+                    is RaftSyncChannelMembersRefreshResult.FailedChannels -> {
+                        val clean = refresh.channelIds.mapNotNullTo(LinkedHashSet()) { it.trim().takeIf(String::isNotEmpty) }
+                        if (clean.isEmpty()) {
+                            SnapshotReloadOutcome.FailedSnapshots(setOf(RaftSyncSnapshot.ChannelMembers))
+                        } else {
+                            SnapshotReloadOutcome.FailedChannelMembers(clean)
+                        }
+                    }
+                    RaftSyncChannelMembersRefreshResult.FailedAll ->
+                        SnapshotReloadOutcome.FailedSnapshots(setOf(RaftSyncSnapshot.ChannelMembers))
                 }
-                RaftSyncChannelMembersRefreshResult.FailedAll -> failed += RaftSyncSnapshot.ChannelMembers
             }
         }
-        if (RaftSyncSnapshot.Tasks in snapshots && !targets.refreshTasks(serverId, taskChannelIds, reason)) {
-            failed += RaftSyncSnapshot.Tasks
+        if (RaftSyncSnapshot.Tasks in snapshots) {
+            tasks += {
+                if (targets.refreshTasks(serverId, taskChannelIds, reason)) {
+                    SnapshotReloadOutcome.Ok
+                } else {
+                    SnapshotReloadOutcome.FailedSnapshots(setOf(RaftSyncSnapshot.Tasks))
+                }
+            }
+        }
+        if (tasks.isEmpty()) {
+            return ReloadFailures(snapshots = emptySet(), failedChannelMemberIds = emptySet())
+        }
+        val outcomes: List<SnapshotReloadOutcome> =
+            if (tasks.size == 1 || maxReloadConcurrency == 1) {
+                tasks.map { it() }
+            } else {
+                val semaphore = Semaphore(permits = maxReloadConcurrency)
+                supervisorScope {
+                    val deferreds =
+                        tasks.map { task ->
+                            async {
+                                semaphore.withPermit {
+                                    task()
+                                }
+                            }
+                        }
+                    val collected = ArrayList<SnapshotReloadOutcome>(deferreds.size)
+                    var firstError: Throwable? = null
+                    for (deferred in deferreds) {
+                        try {
+                            collected += deferred.await()
+                        } catch (cancellation: CancellationException) {
+                            throw cancellation
+                        } catch (error: Throwable) {
+                            if (firstError == null) firstError = error
+                        }
+                    }
+                    if (firstError != null) throw firstError
+                    collected
+                }
+            }
+        val failed = LinkedHashSet<RaftSyncSnapshot>()
+        val failedChannelMemberIds = LinkedHashSet<String>()
+        for (outcome in outcomes) {
+            when (outcome) {
+                SnapshotReloadOutcome.Ok -> Unit
+                is SnapshotReloadOutcome.FailedSnapshots -> failed += outcome.snapshots
+                is SnapshotReloadOutcome.FailedChannelMembers -> failedChannelMemberIds += outcome.channelIds
+            }
         }
         return ReloadFailures(snapshots = failed, failedChannelMemberIds = failedChannelMemberIds)
     }

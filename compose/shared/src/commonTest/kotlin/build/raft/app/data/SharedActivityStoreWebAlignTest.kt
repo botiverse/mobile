@@ -804,5 +804,43 @@ class SharedActivityStoreWebAlignTest {
             "duration_ms=300;inbox_rows_applied=0;synced_ok=1;mutex_wait_ms=250;mutex_holder_trigger=freshness_bad_1;mutex_holder_bg=0",
             sanitizedHolderAttrs.getValue("meta").jsonObject.getValue("outcomeDetail").jsonPrimitive.content,
         )
+
+        // Failed pulls with known firstSync emit first_sync in both top-level attrs and outcomeDetail (#proj-mobile:#269).
+        val failedFirstSyncAttrs =
+            activityForegroundSyncUpdatedOf(
+                serverId = "server-1",
+                durationMillis = 5_100L,
+                outcome =
+                    RaftSyncPullOutcome(
+                        result = RaftSyncPullResult.Failed(code = "snapshot_failed", cursorKept = false),
+                        timing = RaftSyncPullTiming(mutexWaitMillis = 0L, snapshotJitterMillis = 0L, pullDurationMillis = 5_080L),
+                        firstSync = true,
+                    ),
+                timestampMillis = 1_700_007L,
+            ).stateTransitionTraceAttrs()
+        assertEquals("failed", failedFirstSyncAttrs.getValue("key").jsonObject.getValue("outcome").jsonPrimitive.content)
+        assertEquals("true", failedFirstSyncAttrs.getValue("first_sync").jsonPrimitive.content)
+        assertEquals(
+            "duration_ms=5100;inbox_rows_applied=0;synced_ok=0;failure_code=snapshot_failed;cursor_kept=0;mutex_wait_ms=0;snapshot_jitter_ms=0;pull_duration_ms=5080;first_sync=1",
+            failedFirstSyncAttrs.getValue("meta").jsonObject.getValue("outcomeDetail").jsonPrimitive.content,
+        )
+
+        val failedIncrementalAttrs =
+            activityForegroundSyncUpdatedOf(
+                serverId = "server-1",
+                durationMillis = 5_050L,
+                outcome =
+                    RaftSyncPullOutcome(
+                        result = RaftSyncPullResult.Failed(code = "timeout", cursorKept = true),
+                        timing = RaftSyncPullTiming(mutexWaitMillis = 0L, snapshotJitterMillis = 0L, pullDurationMillis = 5_020L),
+                        firstSync = false,
+                    ),
+                timestampMillis = 1_700_008L,
+            ).stateTransitionTraceAttrs()
+        assertEquals("false", failedIncrementalAttrs.getValue("first_sync").jsonPrimitive.content)
+        assertEquals(
+            "duration_ms=5050;inbox_rows_applied=0;synced_ok=0;failure_code=timeout;cursor_kept=1;mutex_wait_ms=0;snapshot_jitter_ms=0;pull_duration_ms=5020;first_sync=0",
+            failedIncrementalAttrs.getValue("meta").jsonObject.getValue("outcomeDetail").jsonPrimitive.content,
+        )
     }
 }

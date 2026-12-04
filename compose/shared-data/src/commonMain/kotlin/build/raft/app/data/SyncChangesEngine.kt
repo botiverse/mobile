@@ -9,6 +9,10 @@ import build.raft.app.network.RaftProcessVisibilitySnapshot
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.serialization.json.JsonObject
@@ -341,10 +345,12 @@ import kotlin.time.TimeSource
          * gone (signed out, server switched).
          */
         val needsFullRefetchFallback: Boolean
-            get() = code != SCOPE_RETIRED && !cursorKept
+            get() = code != SCOPE_RETIRED && code != PREEMPTED && !cursorKept
 
         companion object {
             const val SCOPE_RETIRED: String = "scope_retired"
+            /** Preempted by a newly arrived foreground pull while running or queued as a stale background pull. */
+            const val PREEMPTED: String = "preempted"
         }
     }
 }
@@ -369,6 +375,8 @@ import kotlin.time.TimeSource
 @RaftCoreInternalApi data class RaftSyncPullOutcome(
     val result: RaftSyncPullResult,
     val timing: RaftSyncPullTiming = RaftSyncPullTiming(),
+    /** Whether the pull ran or attempted a first-sync bootstrap (`null` when unavailable). */
+    val firstSync: Boolean? = (result as? RaftSyncPullResult.Synced)?.firstSync,
 )
 
 /**
@@ -430,9 +438,18 @@ import kotlin.time.TimeSource
     private val visibilitySnapshot: () -> RaftProcessVisibilitySnapshot? = { null },
     private val deviceClockSnapshot: () -> RaftDeviceMonotonicClockSnapshot? = { null },
 ) {
+    /** Per-pull preemption coordination, guarded by [lock]. */
+    private class PullPreemptionState {
+        var preempted: Boolean = false
+        /** True once `synced()` has entered its final non-suspending cursor commit + return path. */
+        var committing: Boolean = false
+    }
+
     private class ActiveMutexHolder(
         val state: ScopeMutexState,
         val trigger: String,
+        val pullJob: Job?,
+        val preemptionState: PullPreemptionState,
         val startVisibility: RaftProcessVisibilitySnapshot?,
         val startDeviceClock: RaftDeviceMonotonicClockSnapshot?,
     ) {
@@ -441,6 +458,11 @@ import kotlin.time.TimeSource
     }
 
     private class MutexWaiter(
+        val trigger: String,
+        val pullJob: Job?,
+        val preemptionState: PullPreemptionState,
+        val startVisibility: RaftProcessVisibilitySnapshot?,
+        val startDeviceClock: RaftDeviceMonotonicClockSnapshot?,
         var segmentStart: TimeMark,
     ) {
         var longestBlocker: ActiveMutexHolder? = null
@@ -449,9 +471,16 @@ import kotlin.time.TimeSource
 
     private class ScopeMutexState {
         val mutex: Mutex = Mutex()
+        var activeHolder: ActiveMutexHolder? = null
         var lastCompletedHolder: ActiveMutexHolder? = null
         val waiters: MutableList<MutexWaiter> = mutableListOf()
     }
+
+    private data class PreemptTarget(
+        val trigger: String,
+        val role: String,
+        val job: Job,
+    )
 
     private data class MutexAcquisition(
         val holder: ActiveMutexHolder,
@@ -465,6 +494,9 @@ import kotlin.time.TimeSource
 
     /** Scopes whose cursor a failed pull dropped: their re-bootstrap snapshots wait the jitter. */
     private val droppedAfterFailure = mutableSetOf<RaftSyncScope>()
+
+    private fun isPreemptableBackgroundTrigger(trigger: String): Boolean =
+        trigger == "reconnect" || trigger == "transient_retry"
 
     private fun evaluateHolderBackgrounded(
         startVisibility: RaftProcessVisibilitySnapshot?,
@@ -494,16 +526,94 @@ import kotlin.time.TimeSource
         return null
     }
 
-    private suspend fun acquireScopeMutex(scope: RaftSyncScope, trigger: String): MutexAcquisition {
+    /**
+     * When a foreground return pull arrives, cancel any in-flight or queued `reconnect` /
+     * `transient_retry` pull on the same scope that started in background or crossed a background
+     * transition / OS deep sleep (`#proj-mobile:#269`). Cancellation is performed outside [lock]
+     * to avoid re-entrant lock inversion with cancellation handlers.
+     */
+    private fun preemptStaleBackgroundPulls(scope: RaftSyncScope, state: ScopeMutexState, trigger: String) {
+        if (trigger != "foreground") return
+        val nowVisibility = runCatching { visibilitySnapshot() }.getOrNull()
+        val nowDeviceClock = runCatching { deviceClockSnapshot() }.getOrNull()
+        val targets =
+            synchronized(lock) {
+                var list: MutableList<PreemptTarget>? = null
+                val holder = state.activeHolder
+                if (
+                    holder != null &&
+                    isPreemptableBackgroundTrigger(holder.trigger) &&
+                    holder.pullJob != null &&
+                    !holder.preemptionState.committing &&
+                    !holder.preemptionState.preempted &&
+                    evaluateHolderBackgrounded(
+                        startVisibility = holder.startVisibility,
+                        endVisibility = nowVisibility,
+                        startDeviceClock = holder.startDeviceClock,
+                        endDeviceClock = nowDeviceClock,
+                    ) == true
+                ) {
+                    holder.preemptionState.preempted = true
+                    list = mutableListOf(PreemptTarget(holder.trigger, "holder", holder.pullJob))
+                }
+                for (waiter in state.waiters) {
+                    if (
+                        isPreemptableBackgroundTrigger(waiter.trigger) &&
+                        waiter.pullJob != null &&
+                        !waiter.preemptionState.committing &&
+                        !waiter.preemptionState.preempted &&
+                        evaluateHolderBackgrounded(
+                            startVisibility = waiter.startVisibility,
+                            endVisibility = nowVisibility,
+                            startDeviceClock = waiter.startDeviceClock,
+                            endDeviceClock = nowDeviceClock,
+                        ) == true
+                    ) {
+                        waiter.preemptionState.preempted = true
+                        if (list == null) list = mutableListOf()
+                        list += PreemptTarget(waiter.trigger, "waiter", waiter.pullJob)
+                    }
+                }
+                list
+            } ?: return
+        for (target in targets) {
+            logger(
+                "sync_changes_preempt serverId=${scope.serverId} trigger=$trigger " +
+                    "preemptedTrigger=${target.trigger} role=${target.role}"
+            )
+            target.job.cancel(CancellationException("preempted_by_foreground"))
+        }
+    }
+
+    private suspend fun acquireScopeMutex(
+        scope: RaftSyncScope,
+        trigger: String,
+        pullJob: Job?,
+        preemptionState: PullPreemptionState,
+    ): MutexAcquisition {
         val state = synchronized(lock) { scopeStates.getOrPut(scope) { ScopeMutexState() } }
+        preemptStaleBackgroundPulls(scope, state, trigger)
         var waitStarted: TimeMark? = null
         var waiter: MutexWaiter? = null
         if (!state.mutex.tryLock()) {
             val started = timeSource.markNow()
             waitStarted = started
-            val registered = MutexWaiter(segmentStart = started)
+            val waitStartVisibility = runCatching { visibilitySnapshot() }.getOrNull()
+            val waitStartDeviceClock = runCatching { deviceClockSnapshot() }.getOrNull()
+            val registered =
+                MutexWaiter(
+                    trigger = trigger,
+                    pullJob = pullJob,
+                    preemptionState = preemptionState,
+                    startVisibility = waitStartVisibility,
+                    startDeviceClock = waitStartDeviceClock,
+                    segmentStart = started,
+                )
             waiter = registered
             synchronized(lock) { state.waiters += registered }
+            // Re-check after registering as waiter to close the TOCTOU window if a stale background
+            // pull acquired the mutex between our pre-check and `tryLock()`.
+            preemptStaleBackgroundPulls(scope, state, trigger)
             try {
                 state.mutex.lock()
             } catch (error: Throwable) {
@@ -512,30 +622,78 @@ import kotlin.time.TimeSource
             }
         }
         try {
+            currentCoroutineContext().ensureActive()
             val waitMillis = waitStarted?.elapsedNow()?.inWholeMilliseconds?.coerceAtLeast(0L) ?: 0L
             var blockingTrigger: String? = null
             var blockingBackgrounded: Boolean? = null
             val startVisibility = runCatching { visibilitySnapshot() }.getOrNull()
             val startDeviceClock = runCatching { deviceClockSnapshot() }.getOrNull()
+            var yieldedToForeground = false
             val holder =
                 synchronized(lock) {
                     if (waiter != null) {
                         state.waiters.remove(waiter)
-                        if (waitMillis > 0L) {
+                    }
+                    // Close the TOCTOU gap between `mutex.lock()`/`tryLock()` and `activeHolder`
+                    // installation: if already marked preempted (or outer job cancelled), yield now
+                    // before entering `pullLocked`.
+                    if (preemptionState.preempted || pullJob?.isActive == false) {
+                        throw CancellationException("preempted_by_foreground")
+                    }
+                    // If a foreground pull queued while we were between `tryLock()` and installing
+                    // `activeHolder`, yield immediately when we are a stale background pull.
+                    if (isPreemptableBackgroundTrigger(trigger)) {
+                        val fgWaiter = state.waiters.firstOrNull { it.trigger == "foreground" }
+                        if (fgWaiter != null) {
+                            val stale =
+                                evaluateHolderBackgrounded(
+                                    startVisibility = startVisibility,
+                                    endVisibility = fgWaiter.startVisibility ?: startVisibility,
+                                    startDeviceClock = startDeviceClock,
+                                    endDeviceClock = fgWaiter.startDeviceClock ?: startDeviceClock,
+                                ) == true ||
+                                    (
+                                        waiter != null &&
+                                            evaluateHolderBackgrounded(
+                                                startVisibility = waiter.startVisibility,
+                                                endVisibility = fgWaiter.startVisibility ?: startVisibility,
+                                                startDeviceClock = waiter.startDeviceClock,
+                                                endDeviceClock = fgWaiter.startDeviceClock ?: startDeviceClock,
+                                            ) == true
+                                    )
+                            if (stale) {
+                                preemptionState.preempted = true
+                                yieldedToForeground = true
+                            }
+                        }
+                    }
+                    if (yieldedToForeground) {
+                        null
+                    } else {
+                        if (waiter != null && waitMillis > 0L) {
                             val blocker = waiter.longestBlocker ?: state.lastCompletedHolder
                             if (blocker != null) {
                                 blockingTrigger = blocker.trigger
                                 blockingBackgrounded = blocker.backgrounded
                             }
                         }
+                        ActiveMutexHolder(
+                            state = state,
+                            trigger = trigger,
+                            pullJob = pullJob,
+                            preemptionState = preemptionState,
+                            startVisibility = startVisibility,
+                            startDeviceClock = startDeviceClock,
+                        ).also { state.activeHolder = it }
                     }
-                    ActiveMutexHolder(
-                        state = state,
-                        trigger = trigger,
-                        startVisibility = startVisibility,
-                        startDeviceClock = startDeviceClock,
-                    )
                 }
+            if (holder == null) {
+                logger(
+                    "sync_changes_preempt serverId=${scope.serverId} trigger=foreground " +
+                        "preemptedTrigger=$trigger role=holder"
+                )
+                throw CancellationException("preempted_by_foreground")
+            }
             return MutexAcquisition(
                 holder = holder,
                 waitMillis = waitMillis,
@@ -565,6 +723,9 @@ import kotlin.time.TimeSource
                 )
             val releasedAt = runCatching { timeSource.markNow() }.getOrNull()
             synchronized(lock) {
+                if (state.activeHolder === holder) {
+                    state.activeHolder = null
+                }
                 holder.backgrounded = backgrounded
                 state.lastCompletedHolder = holder
                 for (waiter in state.waiters) {
@@ -596,98 +757,141 @@ import kotlin.time.TimeSource
     ): RaftSyncPullOutcome {
         // Before the scope's lock: a trigger arriving meanwhile is not held behind this wait.
         if (jitterPull) pullJitterDelay()
-        val initialAcquire = acquireScopeMutex(scope, trigger)
-        var heldHolder: ActiveMutexHolder? = initialAcquire.holder
-        try {
-            var mutexWaitMillis = initialAcquire.waitMillis
-            var longestWaitMillis = initialAcquire.waitMillis
-            var mutexHolderTrigger = initialAcquire.blockingTrigger
-            var mutexHolderBackgrounded = initialAcquire.blockingBackgrounded
-            val startedAt = timeSource.markNow()
-            var snapshotJitterMillis = 0L
-            // Release the scope mutex across the 0–20 s snapshot jitter sleep (#proj-mobile:#269)
-            // so a concurrent non-jittered foreground pull is never stalled behind a reconnect's
-            // jitter wait.
-            val awaitSnapshotJitterUnlocked: suspend () -> Unit = {
-                val releasing = heldHolder
-                heldHolder = null
-                if (releasing != null) releaseScopeMutex(releasing)
-                var jitterError: Throwable? = null
-                val jitterStarted = timeSource.markNow()
-                try {
-                    snapshotJitterDelay()
-                } catch (cancellation: CancellationException) {
+        val preemptionState = PullPreemptionState()
+        var mutexWaitMillis = 0L
+        var longestWaitMillis = 0L
+        var mutexHolderTrigger: String? = null
+        var mutexHolderBackgrounded: Boolean? = null
+        var snapshotJitterMillis = 0L
+        var startedAt: TimeMark? = null
+        var trackedFirstSync: Boolean? = null
+        val result: RaftSyncPullResult =
+            try {
+                coroutineScope {
+                    val pullJob = coroutineContext[Job]
+                    val initialAcquire = acquireScopeMutex(scope, trigger, pullJob, preemptionState)
+                    var heldHolder: ActiveMutexHolder? = initialAcquire.holder
+                    try {
+                        mutexWaitMillis = initialAcquire.waitMillis
+                        longestWaitMillis = initialAcquire.waitMillis
+                        mutexHolderTrigger = initialAcquire.blockingTrigger
+                        mutexHolderBackgrounded = initialAcquire.blockingBackgrounded
+                        startedAt = timeSource.markNow()
+                        // Release the scope mutex across the 0–20 s snapshot jitter sleep (#proj-mobile:#269)
+                        // so a concurrent non-jittered foreground pull is never stalled behind a reconnect's
+                        // jitter wait.
+                        val awaitSnapshotJitterUnlocked: suspend () -> Unit = {
+                            val releasing = heldHolder
+                            heldHolder = null
+                            if (releasing != null) releaseScopeMutex(releasing)
+                            var jitterError: Throwable? = null
+                            val jitterStarted = timeSource.markNow()
+                            try {
+                                snapshotJitterDelay()
+                            } catch (cancellation: CancellationException) {
+                                throw cancellation
+                            } catch (error: Throwable) {
+                                jitterError = error
+                            } finally {
+                                snapshotJitterMillis += jitterStarted.elapsedNow().inWholeMilliseconds.coerceAtLeast(0L)
+                            }
+                            val relock = acquireScopeMutex(scope, trigger, pullJob, preemptionState)
+                            heldHolder = relock.holder
+                            mutexWaitMillis += relock.waitMillis
+                            if (
+                                relock.blockingTrigger != null &&
+                                (relock.waitMillis > longestWaitMillis || (mutexHolderTrigger == null && relock.waitMillis > 0L))
+                            ) {
+                                longestWaitMillis = relock.waitMillis
+                                mutexHolderTrigger = relock.blockingTrigger
+                                mutexHolderBackgrounded = relock.blockingBackgrounded
+                            }
+                            if (jitterError != null) throw jitterError
+                        }
+                        // Atomically gate final cursor commit against late foreground preemption so a
+                        // committed Synced result (including delayed inboxReset / retryAfterMs) can
+                        // never be converted into PREEMPTED after `cursors.write`.
+                        val beginCommit: () -> Unit = {
+                            synchronized(lock) {
+                                if (preemptionState.preempted || pullJob?.isActive == false) {
+                                    throw CancellationException("preempted_by_foreground")
+                                }
+                                preemptionState.committing = true
+                            }
+                        }
+                        val lockedResult =
+                            try {
+                                pullLocked(
+                                    scope = scope,
+                                    jitterSnapshots = jitterSnapshots,
+                                    awaitSnapshotJitter = awaitSnapshotJitterUnlocked,
+                                    onFirstSyncChanged = { trackedFirstSync = it },
+                                    beginCommit = beginCommit,
+                                )
+                            } catch (cancellation: CancellationException) {
+                                throw cancellation
+                            } catch (error: Throwable) {
+                                RaftSyncPullResult.Failed("exception_${error::class.simpleName ?: "unknown"}")
+                            }
+                        // Keep cursor clear & droppedAfterFailure updates inside the scope mutex so
+                        // the next waiting pull never races against stale cursor state.
+                        when {
+                            lockedResult is RaftSyncPullResult.Failed && lockedResult.needsFullRefetchFallback -> {
+                                cursors.clear(scope)
+                                synchronized(lock) { droppedAfterFailure += scope }
+                            }
+                            lockedResult is RaftSyncPullResult.Synced -> synchronized(lock) { droppedAfterFailure -= scope }
+                        }
+                        lockedResult
+                    } finally {
+                        val releasing = heldHolder
+                        heldHolder = null
+                        if (releasing != null) releaseScopeMutex(releasing)
+                    }
+                }
+            } catch (cancellation: CancellationException) {
+                // Re-throw genuine outer caller cancellation (e.g. unselected server / sign-out).
+                currentCoroutineContext().ensureActive()
+                val wasPreempted = synchronized(lock) { preemptionState.preempted }
+                if (wasPreempted) {
+                    RaftSyncPullResult.Failed(RaftSyncPullResult.Failed.PREEMPTED, cursorKept = false)
+                } else {
                     throw cancellation
-                } catch (error: Throwable) {
-                    jitterError = error
-                } finally {
-                    snapshotJitterMillis += jitterStarted.elapsedNow().inWholeMilliseconds.coerceAtLeast(0L)
                 }
-                val relock = acquireScopeMutex(scope, trigger)
-                heldHolder = relock.holder
-                mutexWaitMillis += relock.waitMillis
-                if (
-                    relock.blockingTrigger != null &&
-                    (relock.waitMillis > longestWaitMillis || (mutexHolderTrigger == null && relock.waitMillis > 0L))
-                ) {
-                    longestWaitMillis = relock.waitMillis
-                    mutexHolderTrigger = relock.blockingTrigger
-                    mutexHolderBackgrounded = relock.blockingBackgrounded
-                }
-                if (jitterError != null) throw jitterError
             }
-            val result =
-                try {
-                    pullLocked(scope, jitterSnapshots, awaitSnapshotJitterUnlocked)
-                } catch (cancellation: CancellationException) {
-                    throw cancellation
-                } catch (error: Throwable) {
-                    RaftSyncPullResult.Failed("exception_${error::class.simpleName ?: "unknown"}")
-                }
-            // A first transient failure keeps the cursor (cursorKept: no fallback either); the
-            // caller schedules one retry ([RaftSyncTransientRetry], #proj-mobile:#112).
-            when {
-                result is RaftSyncPullResult.Failed && result.needsFullRefetchFallback -> {
-                    cursors.clear(scope)
-                    synchronized(lock) { droppedAfterFailure += scope }
-                }
-                result is RaftSyncPullResult.Synced -> synchronized(lock) { droppedAfterFailure -= scope }
-            }
-            val pullDurationMillis = startedAt.elapsedNow().inWholeMilliseconds.coerceAtLeast(0L)
-            val timing =
-                RaftSyncPullTiming(
-                    mutexWaitMillis = mutexWaitMillis,
-                    mutexHolderTrigger = if (mutexWaitMillis > 0L) mutexHolderTrigger else null,
-                    mutexHolderBackgrounded = if (mutexWaitMillis > 0L) mutexHolderBackgrounded else null,
-                    snapshotJitterMillis = snapshotJitterMillis,
-                    pullDurationMillis = pullDurationMillis,
-                )
-            logger(
-                "sync_changes_pull serverId=${scope.serverId} trigger=$trigger " + when (result) {
-                    is RaftSyncPullResult.Synced ->
-                        "result=synced pages=${result.pages} changes=${result.changes} firstSync=${result.firstSync} " +
-                            "reset=${result.resetReason ?: "none"} truncated=${result.truncated} " +
-                            "cursorAdvanced=${result.cursorAdvanced}" +
-                            (result.inboxResetReason?.let { " inboxReset=$it" } ?: "") +
-                            (result.retryAfterMillis?.let { " retryAfterMs=$it" } ?: "") +
-                            (result.inboxReloadAfterMillis?.let { " inboxReloadAfterMs=$it" } ?: "") +
-                            // `ignored=task:3`: one count per pull instead of a line per row.
-                            (result.ignoredEntities.entries.joinToString(",") { (entity, count) -> "$entity:$count" }
-                                .takeIf { it.isNotEmpty() }?.let { " ignored=$it" } ?: "")
-                    is RaftSyncPullResult.Failed -> "result=failed code=${result.code} cursorKept=${result.cursorKept}"
-                } +
-                    " mutexWaitMs=$mutexWaitMillis" +
-                    (timing.mutexHolderTrigger?.let { " mutexHolderTrigger=$it" } ?: "") +
-                    (timing.mutexHolderBackgrounded?.let { " mutexHolderBg=$it" } ?: "") +
-                    (if (snapshotJitterMillis > 0L) " snapshotJitterMs=$snapshotJitterMillis" else "") +
-                    " durationMs=$pullDurationMillis"
+        val pullDurationMillis = startedAt?.elapsedNow()?.inWholeMilliseconds?.coerceAtLeast(0L) ?: 0L
+        val effectiveFirstSync = (result as? RaftSyncPullResult.Synced)?.firstSync ?: trackedFirstSync
+        val timing =
+            RaftSyncPullTiming(
+                mutexWaitMillis = mutexWaitMillis,
+                mutexHolderTrigger = if (mutexWaitMillis > 0L) mutexHolderTrigger else null,
+                mutexHolderBackgrounded = if (mutexWaitMillis > 0L) mutexHolderBackgrounded else null,
+                snapshotJitterMillis = snapshotJitterMillis,
+                pullDurationMillis = pullDurationMillis,
             )
-            return RaftSyncPullOutcome(result = result, timing = timing)
-        } finally {
-            val releasing = heldHolder
-            heldHolder = null
-            if (releasing != null) releaseScopeMutex(releasing)
-        }
+        logger(
+            "sync_changes_pull serverId=${scope.serverId} trigger=$trigger " + when (result) {
+                is RaftSyncPullResult.Synced ->
+                    "result=synced pages=${result.pages} changes=${result.changes} firstSync=${result.firstSync} " +
+                        "reset=${result.resetReason ?: "none"} truncated=${result.truncated} " +
+                        "cursorAdvanced=${result.cursorAdvanced}" +
+                        (result.inboxResetReason?.let { " inboxReset=$it" } ?: "") +
+                        (result.retryAfterMillis?.let { " retryAfterMs=$it" } ?: "") +
+                        (result.inboxReloadAfterMillis?.let { " inboxReloadAfterMs=$it" } ?: "") +
+                        // `ignored=task:3`: one count per pull instead of a line per row.
+                        (result.ignoredEntities.entries.joinToString(",") { (entity, count) -> "$entity:$count" }
+                            .takeIf { it.isNotEmpty() }?.let { " ignored=$it" } ?: "")
+                is RaftSyncPullResult.Failed ->
+                    "result=failed code=${result.code} cursorKept=${result.cursorKept}" +
+                        (effectiveFirstSync?.let { " firstSync=$it" } ?: "")
+            } +
+                " mutexWaitMs=$mutexWaitMillis" +
+                (timing.mutexHolderTrigger?.let { " mutexHolderTrigger=$it" } ?: "") +
+                (timing.mutexHolderBackgrounded?.let { " mutexHolderBg=$it" } ?: "") +
+                (if (snapshotJitterMillis > 0L) " snapshotJitterMs=$snapshotJitterMillis" else "") +
+                " durationMs=$pullDurationMillis"
+        )
+        return RaftSyncPullOutcome(result = result, timing = timing, firstSync = effectiveFirstSync)
     }
 
     private suspend fun fetch(serverId: ServerId, since: String?): RaftSyncChangesFetch =
@@ -713,6 +917,8 @@ import kotlin.time.TimeSource
         scope: RaftSyncScope,
         jitterSnapshots: Boolean,
         awaitSnapshotJitter: suspend () -> Unit,
+        onFirstSyncChanged: (Boolean) -> Unit,
+        beginCommit: () -> Unit,
     ): RaftSyncPullResult {
         val serverId = ServerId(scope.serverId)
         var firstSync = false
@@ -733,11 +939,14 @@ import kotlin.time.TimeSource
         var stored = cursors.read(scope)
         var cursor = stored
         var startCursor = stored
+        firstSync = stored == null
+        onFirstSyncChanged(firstSync)
         val rebootstrap = synchronized(lock) { scope in droppedAfterFailure }
 
         fun synced(truncated: Boolean): RaftSyncPullResult {
             if (!isCurrent(scope)) return RaftSyncPullResult.Failed(RaftSyncPullResult.Failed.SCOPE_RETIRED)
             val end = cursor ?: return RaftSyncPullResult.Failed("no_cursor")
+            beginCommit()
             // Also when [end] is the stored cursor: a pull that succeeded sets the failure count back to 0.
             cursors.write(scope, end)
             return RaftSyncPullResult.Synced(
@@ -766,6 +975,7 @@ import kotlin.time.TimeSource
             if (!isCurrent(scope)) return RaftSyncPullResult.Failed("scope_retired")
             if (cursor == null) {
                 firstSync = true
+                onFirstSyncChanged(true)
                 val start =
                     when (val fetch = fetch(serverId, since = null)) {
                         is RaftSyncChangesFetch.Page -> fetch.page
@@ -786,6 +996,7 @@ import kotlin.time.TimeSource
                 val concurrentCursor = if (waitedJitter) cursors.read(scope) else null
                 if (concurrentCursor != null) {
                     firstSync = false
+                    onFirstSyncChanged(false)
                     stored = concurrentCursor
                     cursor = concurrentCursor
                     startCursor = concurrentCursor
