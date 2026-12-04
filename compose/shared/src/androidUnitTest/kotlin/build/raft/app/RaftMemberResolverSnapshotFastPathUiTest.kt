@@ -15,6 +15,7 @@ import build.raft.app.data.RaftModelLabelCatalogs
 import build.raft.app.data.ResolvedActor
 import build.raft.app.data.ServerModelLabelCatalog
 import build.raft.app.data.SharedServerMembersStore
+import build.raft.app.members.EmptyRaftMemberAvatarResolver
 import build.raft.app.members.LocalRaftMemberAppBotResolver
 import build.raft.app.members.RaftAppBotIdentity
 import build.raft.app.members.RaftMemberAppBotResolver
@@ -497,7 +498,7 @@ class RaftMemberResolverSnapshotFastPathUiTest {
 
     @Test
     fun explicitNullMembersStoreDoesNotFallBackToProcessRegistryOrMarkAgentPending() =
-        runComposeUiTest {
+        runRobolectricComposeUiTest {
             var resolved: RaftMemberAvatarResolver? = null
             var agentPending: Boolean? = null
 
