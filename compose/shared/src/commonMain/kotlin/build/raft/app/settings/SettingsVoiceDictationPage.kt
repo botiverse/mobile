@@ -2,7 +2,9 @@ package build.raft.app.settings
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -121,7 +123,9 @@ internal fun SettingsVoiceDictationContent(
     }
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize().background(RaftColor.Canvas).raftSafeAreaHorizontalPadding().padding(16.dp),
+        state = rememberSettingsSearchListState(),
+        modifier = Modifier.fillMaxSize().background(RaftColor.Canvas).raftSafeAreaHorizontalPadding().padding(horizontal = settingsPageHorizontalPadding()),
+        contentPadding = PaddingValues(vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(RaftTheme.controls.settingsCardGap),
     ) {
         item {
@@ -132,29 +136,33 @@ internal fun SettingsVoiceDictationContent(
                 // the server refused an edit as disabled, the card stays so that error stays readable.
                 snapshot != null && flagServerId == null && snapshot.entries.isEmpty() -> Unit
                 snapshot != null ->
-                    SettingsVoiceDictionaryCard(
-                        store = store,
-                        snapshotSettingsEnabled = snapshot.settings.enabled,
-                        autoLearnEnabled = snapshot.settings.autoLearnEnabled,
-                        entries = snapshot.entries.map { it.id to it.term },
-                        limits = snapshot.limits,
-                        deletingIds = state.deletingIds,
-                        adding = state.adding,
-                        clearing = state.clearing,
-                        savingSettings = state.savingSettings,
-                        canEdit = canEdit,
-                        flagServerId = flagServerId,
-                        onServerSaysDisabled = { serverSaysDisabled = true },
-                    )
+                    Box(Modifier.fillMaxWidth().settingsSearchAnchor("voice-dictation-personal-dictionary", SettingsSearchSectionShape)) {
+                        SettingsVoiceDictionaryCard(
+                            store = store,
+                            snapshotSettingsEnabled = snapshot.settings.enabled,
+                            autoLearnEnabled = snapshot.settings.autoLearnEnabled,
+                            entries = snapshot.entries.map { it.id to it.term },
+                            limits = snapshot.limits,
+                            deletingIds = state.deletingIds,
+                            adding = state.adding,
+                            clearing = state.clearing,
+                            savingSettings = state.savingSettings,
+                            canEdit = canEdit,
+                            flagServerId = flagServerId,
+                            onServerSaysDisabled = { serverSaysDisabled = true },
+                        )
+                    }
                 loadFailure != null && !state.loading ->
-                    SettingsLoadStateCard(
-                        iconName = RaftLucideIconName.BookOpenText,
-                        title = stringResource(Res.string.settings_voice_dictionary_title),
-                        detail = stringResource(Res.string.settings_voice_dictionary_load_failed),
-                        retryLabel = stringResource(Res.string.common_retry),
-                        onRetry = { store.load(DataRequestPriority.Foreground, force = true) },
-                        traceId = loadFailure.traceId,
-                    )
+                    Box(Modifier.fillMaxWidth().settingsSearchAnchor("voice-dictation-personal-dictionary", SettingsSearchSectionShape)) {
+                        SettingsLoadStateCard(
+                            iconName = RaftLucideIconName.BookOpenText,
+                            title = stringResource(Res.string.settings_voice_dictionary_title),
+                            detail = stringResource(Res.string.settings_voice_dictionary_load_failed),
+                            retryLabel = stringResource(Res.string.common_retry),
+                            onRetry = { store.load(DataRequestPriority.Foreground, force = true) },
+                            traceId = loadFailure.traceId,
+                        )
+                    }
                 else ->
                     SettingsLoadStateCard(
                         iconName = RaftLucideIconName.BookOpenText,

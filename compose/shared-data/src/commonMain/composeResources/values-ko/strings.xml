@@ -4418,8 +4418,6 @@
     <string name="settings_public_visibility_description">아래 채널은 로그인하거나 초대받지 않아도 누구나 읽을 수 있어요.</string>
     <string name="settings_public_visibility_public_url">공개 페이지</string>
     <string name="settings_public_visibility_copy_url">복사</string>
-    <string name="settings_public_visibility_allow_search">검색 엔진 노출 허용</string>
-    <string name="settings_public_visibility_allow_search_description">검색 엔진이 누구나 볼 수 있는 채널과 그 스레드를 검색 결과에 표시할 수 있어요. 끄면 더 이상 노출되지 않지만, 이미 등록된 결과가 사라지기까지는 시간이 걸릴 수 있어요. 채널은 계속 공개 상태로 유지돼요.</string>
     <string name="settings_public_visibility_channel_list_label">누구나 볼 수 있는 채널</string>
     <string name="settings_public_visibility_empty_channels">현재 게스트에게 표시되도록 설정된 채널이 없어요.</string>
     <string name="settings_public_visibility_confirm_title">이 서버를 공개할까요?</string>
@@ -4429,7 +4427,6 @@
     <string name="settings_public_visibility_confirm_saving">공개로 전환 중…</string>
     <string name="settings_public_visibility_failed_load">공개 접근 설정을 불러오지 못했어요</string>
     <string name="settings_public_visibility_failed_update">공개 접근 설정을 업데이트하지 못했어요</string>
-    <string name="settings_public_visibility_failed_search_update">검색 엔진 노출 설정을 업데이트하지 못했어요</string>
     <string name="channel_public_page_readable">누구나 공개 페이지에서 이 채널을 읽을 수 있어요</string>
     <string name="channel_external_members">외부 채널</string>
     <string name="channel_external_members_private">비공개 외부 채널</string>

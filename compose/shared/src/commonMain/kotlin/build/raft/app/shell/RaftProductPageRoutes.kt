@@ -72,11 +72,10 @@ internal fun SettingsNativeDetailPage.productSettingsTab(): RaftSettingsTab? =
         SettingsNativeDetailPage.Appearance -> RaftSettingsTab.Appearance
         SettingsNativeDetailPage.Theme -> RaftSettingsTab.Theme
         SettingsNativeDetailPage.Notifications -> RaftSettingsTab.Notifications
+        SettingsNativeDetailPage.VoiceDictation -> RaftSettingsTab.VoiceDictation
         SettingsNativeDetailPage.Server -> RaftSettingsTab.Server
         SettingsNativeDetailPage.ServerNotifications -> RaftSettingsTab.ServerNotifications
         SettingsNativeDetailPage.About -> RaftSettingsTab.About
-        // Not a `page_viewed.settings_tab` value until slock's SETTINGS_PAGE_TABS has "voice-dictation" (#17796).
-        SettingsNativeDetailPage.VoiceDictation,
         SettingsNativeDetailPage.Developer,
         SettingsNativeDetailPage.OpenSourceLicenses,
         SettingsNativeDetailPage.ApiEnvironment,

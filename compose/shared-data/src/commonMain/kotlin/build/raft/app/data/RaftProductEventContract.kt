@@ -210,6 +210,7 @@ enum class RaftSettingsTab(val wire: String) {
     @SerialName("appearance") Appearance("appearance"),
     @SerialName("theme") Theme("theme"),
     @SerialName("notifications") Notifications("notifications"),
+    @SerialName("voice-dictation") VoiceDictation("voice-dictation"),
     @SerialName("server") Server("server"),
     @SerialName("server-notifications") ServerNotifications("server-notifications"),
     @SerialName("billing") Billing("billing"),

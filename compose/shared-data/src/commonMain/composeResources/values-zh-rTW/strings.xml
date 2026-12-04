@@ -4418,8 +4418,6 @@
     <string name="settings_public_visibility_description">任何人都能閱讀下列頻道，無須登入或受邀。</string>
     <string name="settings_public_visibility_public_url">公開頁面</string>
     <string name="settings_public_visibility_copy_url">複製</string>
-    <string name="settings_public_visibility_allow_search">允許搜尋引擎索引</string>
-    <string name="settings_public_visibility_allow_search_description">搜尋引擎可在搜尋結果中顯示任何人皆可見的頻道及其討論串。關閉後即停止，但已列出的結果可能需要一段時間才會消失。頻道仍會保持公開。</string>
     <string name="settings_public_visibility_channel_list_label">任何人皆可見的頻道</string>
     <string name="settings_public_visibility_empty_channels">目前沒有標記為「對訪客可見」的頻道。</string>
     <string name="settings_public_visibility_confirm_title">要將此伺服器設為公開嗎？</string>
@@ -4429,7 +4427,6 @@
     <string name="settings_public_visibility_confirm_saving">正在設為公開…</string>
     <string name="settings_public_visibility_failed_load">無法載入公開存取設定</string>
     <string name="settings_public_visibility_failed_update">無法更新公開存取設定</string>
-    <string name="settings_public_visibility_failed_search_update">無法更新搜尋引擎存取設定</string>
     <string name="channel_public_page_readable">任何人都能在公開頁面閱讀這個頻道</string>
     <string name="channel_external_members">外部頻道</string>
     <string name="channel_external_members_private">私人外部頻道</string>
