@@ -29,6 +29,7 @@ import build.raft.app.components.RaftDesignSystemTheme
 import build.raft.app.data.AppLocale
 import build.raft.app.data.stringDescLocaleType
 import build.raft.app.resources.*
+import build.raft.designsystem.components.RaftChoiceListMetaTestTags
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -301,9 +302,11 @@ class AgentParity300UiTest {
             }
 
             onNodeWithTag("agent-migration-target-description-m-noted", useUnmergedTree = true).assertTextEquals(note)
-            onNodeWithTag("agent-migration-target-info-m-noted", useUnmergedTree = true).assertTextEquals("2 agents")
+            onNode(hasTestTag(RaftChoiceListMetaTestTags.Fact) and hasAnyAncestor(hasTestTag("agent-migration-target-info-m-noted")), useUnmergedTree = true)
+                .assertTextEquals("2 agents")
             onNodeWithTag("agent-migration-target-description-m-plain", useUnmergedTree = true).assertDoesNotExist()
-            onNodeWithTag("agent-migration-target-info-m-plain", useUnmergedTree = true).assertTextEquals("1 agent")
+            onNode(hasTestTag(RaftChoiceListMetaTestTags.Fact) and hasAnyAncestor(hasTestTag("agent-migration-target-info-m-plain")), useUnmergedTree = true)
+                .assertTextEquals("1 agent")
         }
 
     @Test
