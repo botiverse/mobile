@@ -52,10 +52,19 @@ private suspend fun RaftNetworkClient.directMessages(
     request(priority, "channels/dm", serverIdOverride = serverId)
 
 private suspend fun RaftNetworkClient.channelUnreadCounts(priority: DataRequestPriority): HomeNetworkResponse =
-    request(priority, "channels/unread", query = CHANNEL_UNREAD_SUMMARY_QUERY)
+    requestWithHeaders(
+        priority = priority,
+        path = "channels/unread",
+        headers = RaftStaleMaxAgeRequestHeaders,
+        query = CHANNEL_UNREAD_SUMMARY_QUERY,
+    )
 
 private suspend fun RaftNetworkClient.serverUnreadSummary(priority: DataRequestPriority): HomeNetworkResponse =
-    request(priority, "servers/unread-summary")
+    requestWithHeaders(
+        priority = priority,
+        path = "servers/unread-summary",
+        headers = RaftStaleMaxAgeRequestHeaders,
+    )
 
 private suspend fun RaftNetworkClient.createChannel(priority: DataRequestPriority, bodyText: String): HomeNetworkResponse =
     request(priority, "channels", method = "POST", bodyText = bodyText)
@@ -526,15 +535,21 @@ class RealChannelRepository @RaftCoreInternalApi constructor(
         )
 
     override suspend fun channelUnreadCounts(serverId: ServerId, priority: DataRequestPriority): HomeNetworkResponse =
-        networkClient.request(
-            priority,
-            "channels/unread",
+        networkClient.requestWithHeaders(
+            priority = priority,
+            path = "channels/unread",
+            headers = RaftStaleMaxAgeRequestHeaders,
             query = CHANNEL_UNREAD_SUMMARY_QUERY,
             serverIdOverride = serverId
         )
 
     override suspend fun serverUnreadSummary(serverId: ServerId, priority: DataRequestPriority): HomeNetworkResponse =
-        networkClient.request(priority, "servers/unread-summary", serverIdOverride = serverId)
+        networkClient.requestWithHeaders(
+            priority = priority,
+            path = "servers/unread-summary",
+            headers = RaftStaleMaxAgeRequestHeaders,
+            serverIdOverride = serverId
+        )
 }
 
 @Serializable

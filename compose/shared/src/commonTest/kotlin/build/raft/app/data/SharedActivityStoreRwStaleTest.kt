@@ -1,7 +1,10 @@
 package build.raft.app.data
 
+import build.raft.app.model.ServerId
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
@@ -339,6 +342,191 @@ class SharedActivityStoreRwStaleTest {
         assertEquals(listOf("channel:general"), state.items.map(InboxItem::key))
         assertEquals(4, state.totalUnreadCount)
         assertTrue(state.stale)
+    }
+
+    /**
+     * `#wg-rbac:#146` regression 1: an older server stale page (`X-Raft-Stale-Age`, including
+     * `rw_unreachable` > 5m) must never overwrite a newer in-session fresh page; a genuinely newer
+     * stale page may advance the display without advancing freshness or clearing `stale`.
+     */
+    @Test
+    fun olderServerStalePageWithAgeHeaderNeverOverwritesNewerShownPage() = runTest {
+        val network =
+            ScriptedInboxNetwork(
+                this,
+                listOf(
+                    fresh("general" to 3),
+                    // 20 minutes old vs our 6-minute-old fresh page -> MUST keep shown (3).
+                    rwStaleInboxResponse(fresh("general" to 9), reason = "rw_unreachable", ageSeconds = 1_200L),
+                    // No age header with rw_unreachable -> falls back to 30m upper bound -> MUST keep shown (3).
+                    rwStaleInboxResponse(fresh("general" to 11), reason = "rw_unreachable"),
+                    // 2 minutes old vs our 6-minute-old fresh page -> genuinely newer, advances display as stale.
+                    rwStaleInboxResponse(fresh("general" to 5), reason = "rw_unreachable", ageSeconds = 120L),
+                ),
+            )
+        val store = store(network, recoveryDelayMillis = 3_600_000L)
+        store.dispatch(SharedActivityIntent.LoadInitial)
+        runCurrent()
+        assertEquals(3, store.state.value.totalUnreadCount)
+        assertFalse(store.state.value.stale)
+
+        // Advance 6 minutes (past the old 5-minute hardcoded window).
+        advanceTimeBy(360_000L)
+
+        store.dispatch(SharedActivityIntent.Refresh)
+        runCurrent()
+        assertEquals(3, store.state.value.totalUnreadCount, "20m-old stale page must not overwrite 6m-old fresh page")
+        assertTrue(store.state.value.stale)
+
+        store.dispatch(SharedActivityIntent.Refresh)
+        runCurrent()
+        assertEquals(3, store.state.value.totalUnreadCount, "headerless rw_unreachable falls back to 30m window")
+        assertTrue(store.state.value.stale)
+
+        store.dispatch(SharedActivityIntent.Refresh)
+        runCurrent()
+        assertEquals(5, store.state.value.totalUnreadCount, "2m-old stale page is genuinely newer than 6m-old read")
+        assertTrue(store.state.value.stale)
+    }
+
+    /**
+     * `#wg-rbac:#146` regression 2: cold start receiving an `X-Raft-Stale` remembered page must
+     * NEVER persist it to disk or read it back as fresh after restart (both from empty disk cache
+     * and when an earlier fresh disk cache existed).
+     */
+    @Test
+    fun coldStartStalePageIsNeverPersistedOrReadBackAsFreshAfterRestart() = runTest {
+        // Case A: empty disk cache -> cold start gets stale page -> restart sees NO persisted rows.
+        val emptyStorage = InMemoryPersistStorage()
+        val firstCold =
+            store(
+                network = ScriptedInboxNetwork(this, listOf(rwStaleInboxResponse(fresh("stale-only" to 7), reason = "rw_unreachable", ageSeconds = 600L))),
+                storage = emptyStorage,
+                recoveryDelayMillis = 3_600_000L,
+            )
+        firstCold.dispatch(SharedActivityIntent.LoadInitial)
+        runCurrent()
+        assertEquals(listOf("channel:stale-only"), firstCold.state.value.items.map(InboxItem::key))
+        assertTrue(firstCold.state.value.stale)
+
+        val gateA = CompletableDeferred<Unit>()
+        val restartA =
+            store(
+                network = ScriptedInboxNetwork(this, listOf(fresh("live" to 1)), gate = gateA),
+                storage = emptyStorage,
+                recoveryDelayMillis = 3_600_000L,
+            )
+        restartA.dispatch(SharedActivityIntent.LoadInitial)
+        runCurrent()
+        assertNull(restartA.state.value.snapshot, "cold-start stale page must not be read back from disk as fresh")
+        gateA.complete(Unit)
+        runCurrent()
+        assertEquals(listOf("channel:live"), restartA.state.value.items.map(InboxItem::key))
+        assertFalse(restartA.state.value.stale)
+
+        // Case B: prior fresh disk cache -> cold start displays stale page in memory -> restart still
+        // hydrates ONLY the prior fresh disk cache, never the stale page.
+        val seededStorage = InMemoryPersistStorage()
+        val seeded = store(ScriptedInboxNetwork(this, listOf(fresh("fresh-disk" to 2))), seededStorage)
+        seeded.dispatch(SharedActivityIntent.LoadInitial)
+        runCurrent()
+
+        val staleVisit =
+            store(
+                network = ScriptedInboxNetwork(this, listOf(rwStaleInboxResponse(fresh("stale-page" to 9), reason = "rw_unreachable", ageSeconds = 900L))),
+                storage = seededStorage,
+                recoveryDelayMillis = 3_600_000L,
+            )
+        staleVisit.dispatch(SharedActivityIntent.LoadInitial)
+        runCurrent()
+        assertEquals(listOf("channel:stale-page"), staleVisit.state.value.items.map(InboxItem::key))
+        assertTrue(staleVisit.state.value.stale)
+
+        val gateB = CompletableDeferred<Unit>()
+        val restartB =
+            store(
+                network = ScriptedInboxNetwork(this, listOf(fresh("fresh-after" to 1)), gate = gateB),
+                storage = seededStorage,
+                recoveryDelayMillis = 3_600_000L,
+            )
+        restartB.dispatch(SharedActivityIntent.LoadInitial)
+        runCurrent()
+        assertEquals(
+            listOf("channel:fresh-disk"),
+            restartB.state.value.items.map(InboxItem::key),
+            "restart must restore prior fresh disk snapshot, not the unpersisted stale page",
+        )
+        assertEquals(2, restartB.state.value.totalUnreadCount)
+        gateB.complete(Unit)
+        runCurrent()
+    }
+
+    @Test
+    fun processActivityUnreadStoreNeverPersistsColdStartStaleSummaryToDisk() = runTest {
+        val owner = ProcessActivityUnreadOwner("https://api.raft.build/api", "user-1", "server-1")
+        val kv = InMemoryRaftKeyValueStore()
+        val cache = ProcessActivityUnreadProjectionCache(kv)
+        val first =
+            ProcessActivityUnreadStore(
+                fetchSummary = { _, _ ->
+                    DataResult.Content(
+                        ActivityUnreadSummarySnapshot(
+                            totalUnreadCount = 8,
+                            totalCount = 10,
+                            staleReason = RaftStaleReason.RwUnreachable,
+                        )
+                    )
+                },
+                ownerResolver = { serverId -> owner.takeIf { it.serverId == serverId } },
+                scope = backgroundScope,
+                projectionCache = cache,
+                nowMillis = { testScheduler.currentTime },
+                appForeground = MutableStateFlow(true),
+            )
+        first.ensure(ServerId("server-1"), reason = "initial")
+        runCurrent()
+        val projection = first.projectionFlow(ServerId("server-1")).first()
+        assertEquals(ActivityUnreadSummaryFreshness.Stale, projection.freshness)
+        assertEquals(8, projection.totalUnreadCount)
+        assertNull(
+            cache.read(owner.environmentId, owner.accountId, owner.serverId),
+            "cold-start stale unread summary must never be persisted to disk",
+        )
+    }
+
+    @Test
+    fun parsesStaleAgeHeaderAndRwUnreachableReasonSafely() {
+        val unreachableWithAge =
+            HomeNetworkResponse(
+                code = 200,
+                bodyText = "{}",
+                responseHeaders = mapOf("X-Raft-Stale" to listOf("rw_unreachable"), "X-Raft-Stale-Age" to listOf("1200")),
+            )
+        assertEquals(RaftStaleReason.RwUnreachable, unreachableWithAge.raftStaleReason())
+        assertEquals(1_200_000L, unreachableWithAge.raftStaleAgeMillis())
+        assertEquals(1_200_000L, RaftStaleReason.RwUnreachable.effectiveServerCacheAgeMillis(unreachableWithAge.raftStaleAgeMillis()))
+
+        val freshWithStrayAge =
+            HomeNetworkResponse(
+                code = 200,
+                bodyText = "{}",
+                responseHeaders = mapOf("X-Raft-Stale-Age" to listOf("60")),
+            )
+        assertNull(freshWithStrayAge.raftStaleReason())
+        assertNull(freshWithStrayAge.raftStaleAgeMillis())
+
+        val malformedAge =
+            HomeNetworkResponse(
+                code = 200,
+                bodyText = "{}",
+                responseHeaders = mapOf("X-Raft-Stale" to listOf("rw_unreachable"), "X-Raft-Stale-Age" to listOf("-5")),
+            )
+        assertEquals(RaftStaleReason.RwUnreachable, malformedAge.raftStaleReason())
+        assertNull(malformedAge.raftStaleAgeMillis())
+        assertEquals(
+            RaftStaleUnreachableMaxAgeMillis,
+            RaftStaleReason.RwUnreachable.effectiveServerCacheAgeMillis(malformedAge.raftStaleAgeMillis()),
+        )
     }
 
     private fun TestScope.store(

@@ -5939,20 +5939,24 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
     ): Boolean {
         val current = _state.value
         val staleReason = (result as? DataResult.Content)?.data?.staleReason
+        val staleAgeMillis = (result as? DataResult.Content)?.data?.staleAgeMillis
+        val effectiveStaleAgeMillis = staleReason?.effectiveServerCacheAgeMillis(staleAgeMillis)
         val projectedContentData =
             (result as? DataResult.Content)?.data?.projectActivityFilter(current.selectedFilter)
         val currentFreshReadAt = freshFilterReadAtMillis[server.id.value to current.selectedFilter]
         val freshReadAgeMillis = currentFreshReadAt?.let { nowMillis() - it }
         val shownFreshWithinStaleWindow =
             staleReason != null &&
+                effectiveStaleAgeMillis != null &&
                 freshReadAgeMillis != null &&
-                freshReadAgeMillis in 0L until staleReason.maxServerCacheAgeMillis()
-        // Task #164 + Hands 46bd7a6b: a server-remembered (`X-Raft-Stale`) first page never turns
-        // populated rows into an empty list, and never regresses a filter that already got a fresh
-        // read within that stale header's server cache window (60s for rw_slow, 5m for rw_overloaded).
+                freshReadAgeMillis in 0L until effectiveStaleAgeMillis
+        // Task #164 + Hands 46bd7a6b + #wg-rbac:#146: a server-remembered (`X-Raft-Stale`) first page
+        // never turns populated rows into an empty list, and never regresses a filter that already got
+        // a fresher read than the server's remembered copy (`X-Raft-Stale-Age` when present, else
+        // 60s for rw_slow / 5m for rw_overloaded / 30m for rw_unreachable).
         // When the shown rows came from a cold-start disk cache (unknown age) or an older read past
-        // that window, apply the non-empty remembered page so local read/done/realtime overlays
-        // reconcile on top of it instead of pinning Activity to hours-old cached data.
+        // that age, apply the non-empty remembered page in memory (without persisting stale to disk)
+        // so local read/done/realtime overlays reconcile on top of it.
         val keepShownOverStale =
             !append &&
                 result is DataResult.Content &&

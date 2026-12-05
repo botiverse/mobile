@@ -39,11 +39,34 @@ import kotlin.random.Random
  */
 @RaftCoreInternalApi const val RaftStaleResponseHeader = "X-Raft-Stale"
 
+/**
+ * Request header declaring the maximum stale age in non-negative integer seconds this client
+ * accepts when RisingWave is unreachable (`#wg-rbac:#146`). Sent only on surfaces guarded against
+ * stale overwrite and stale disk persistence.
+ */
+@RaftCoreInternalApi const val RaftStaleMaxAgeRequestHeader = "X-Raft-Stale-Max-Age"
+
+/**
+ * Response header sent alongside [RaftStaleResponseHeader] carrying the actual age in seconds
+ * (ceiling, from the server cache read-start time) of the remembered payload (`#wg-rbac:#146`).
+ */
+@RaftCoreInternalApi const val RaftStaleAgeResponseHeader = "X-Raft-Stale-Age"
+
 /** Max age of a `X-Raft-Stale: rw_slow` remembered page on the server (`rwStaleRead.ts` `SOFT_MAX_AGE_MS`). */
 @RaftCoreInternalApi const val RaftStaleSoftMaxAgeMillis: Long = 60_000L
 
 /** Max age of a `X-Raft-Stale: rw_overloaded` remembered page on the server (`rwStaleRead.ts` `OVERLOAD_MAX_AGE_MS`). */
 @RaftCoreInternalApi const val RaftStaleOverloadMaxAgeMillis: Long = 300_000L
+
+/** Max age declared for `X-Raft-Stale: rw_unreachable` in seconds (`#wg-rbac:#146`, 30 minutes). */
+@RaftCoreInternalApi const val RaftStaleUnreachableMaxAgeSeconds: Long = 1_800L
+
+/** Max age of a `X-Raft-Stale: rw_unreachable` remembered page when `X-Raft-Stale-Age` is absent. */
+@RaftCoreInternalApi const val RaftStaleUnreachableMaxAgeMillis: Long = RaftStaleUnreachableMaxAgeSeconds * 1_000L
+
+/** Request headers declaring extended `rw_unreachable` stale-read support (`#wg-rbac:#146`). */
+@RaftCoreInternalApi val RaftStaleMaxAgeRequestHeaders: Map<String, String> =
+    mapOf(RaftStaleMaxAgeRequestHeader to RaftStaleUnreachableMaxAgeSeconds.toString())
 
 /** `code` of the server's overload body (`errorResponse.ts` `respondToRisingWaveOverload`). */
 @RaftCoreInternalApi const val RwOverloadedErrorCode = "rw_overloaded"
@@ -60,6 +83,7 @@ import kotlin.random.Random
 enum class RaftStaleReason(val wireValue: String?) {
     RwOverloaded("rw_overloaded"),
     RwSlow("rw_slow"),
+    RwUnreachable("rw_unreachable"),
     Unknown(null);
 
     companion object {
@@ -69,15 +93,24 @@ enum class RaftStaleReason(val wireValue: String?) {
 }
 
 /**
- * Upper bound on the age of the server's remembered payload for this `X-Raft-Stale` reason
- * (`rwStaleRead.ts`: `SOFT_MAX_AGE_MS = 60s` for `rw_slow`, `OVERLOAD_MAX_AGE_MS = 300s` for
- * `rw_overloaded` / unknown).
+ * Fallback upper bound on the age of the server's remembered payload for this `X-Raft-Stale` reason
+ * when the server omits [RaftStaleAgeResponseHeader] (`rwStaleRead.ts`: `SOFT_MAX_AGE_MS = 60s` for
+ * `rw_slow`, `OVERLOAD_MAX_AGE_MS = 300s` for `rw_overloaded` / unknown, `1800s` for `rw_unreachable`).
  */
 @RaftCoreInternalApi fun RaftStaleReason.maxServerCacheAgeMillis(): Long =
     when (this) {
         RaftStaleReason.RwSlow -> RaftStaleSoftMaxAgeMillis
+        RaftStaleReason.RwUnreachable -> RaftStaleUnreachableMaxAgeMillis
         RaftStaleReason.RwOverloaded, RaftStaleReason.Unknown -> RaftStaleOverloadMaxAgeMillis
     }
+
+/**
+ * Effective age in milliseconds of a remembered payload: uses the server-reported
+ * `X-Raft-Stale-Age` when present and non-negative, otherwise falls back to
+ * [maxServerCacheAgeMillis].
+ */
+@RaftCoreInternalApi fun RaftStaleReason.effectiveServerCacheAgeMillis(reportedAgeMillis: Long?): Long =
+    reportedAgeMillis?.takeIf { it >= 0L } ?: maxServerCacheAgeMillis()
 
 /** The stale reason of a successful answer the server served from its remembered body; null when fresh. */
 @RaftCoreInternalApi fun HomeNetworkResponse.raftStaleReason(): RaftStaleReason? {
@@ -90,6 +123,25 @@ enum class RaftStaleReason(val wireValue: String?) {
             ?.takeIf { it.isNotBlank() }
             ?: return null
     return RaftStaleReason.fromWire(value)
+}
+
+/**
+ * The server-reported age in milliseconds of a stale response (`X-Raft-Stale-Age`, non-negative
+ * decimal integer seconds, `#wg-rbac:#146`). Null when the response is fresh or the header is
+ * absent/malformed.
+ */
+@RaftCoreInternalApi fun HomeNetworkResponse.raftStaleAgeMillis(): Long? {
+    if (!isSuccessful || raftStaleReason() == null) return null
+    val raw =
+        responseHeaders.entries
+            .firstOrNull { (name, _) -> name.equals(RaftStaleAgeResponseHeader, ignoreCase = true) }
+            ?.value
+            ?.firstOrNull()
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() && it.all(Char::isDigit) }
+            ?: return null
+    val seconds = raw.toLongOrNull() ?: return null
+    return if (seconds > Long.MAX_VALUE / 1_000L) Long.MAX_VALUE else seconds * 1_000L
 }
 
 private val rwOverloadJson = Json { ignoreUnknownKeys = true }

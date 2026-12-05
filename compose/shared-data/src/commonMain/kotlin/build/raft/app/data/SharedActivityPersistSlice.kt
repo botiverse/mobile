@@ -93,7 +93,10 @@ private object SharedActivityPersistSpec :
         intent: SharedActivityIntent,
         next: SharedActivityState
     ): Boolean =
-        next.loaded &&
+        // `#wg-rbac:#146`: never persist an `X-Raft-Stale` remembered snapshot to disk, or a cold
+        // start after restart would read stale rows back as fresh without a stale marker.
+        !next.stale &&
+            next.loaded &&
             next.snapshot != null &&
             (
                 intent is SharedActivityIntent.LoadInitial ||

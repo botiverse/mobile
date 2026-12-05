@@ -779,7 +779,9 @@ import kotlinx.coroutines.sync.withLock
                             }
                         }
                         publish(owner, entry)
-                        if (result is DataResult.Content || result is DataResult.Empty) {
+                        // `#wg-rbac:#146`: never persist a cold-start `X-Raft-Stale` summary to disk,
+                        // or restarting the app would hydrate stale counts without a stale flag.
+                        if ((result is DataResult.Content && result.data.staleReason == null) || result is DataResult.Empty) {
                             persist(owner, entry.projection)
                         }
                     } else {

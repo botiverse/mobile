@@ -179,7 +179,7 @@ private suspend fun RaftNetworkClient.followedThreads(
             if (cursor != null) {
                 mapOf(RaftFetchReasonHeader to InboxFetchReason.Page.wireValue)
             } else {
-                currentInboxFetchReasonHeaders()
+                currentInboxFetchReasonHeaders() + RaftStaleMaxAgeRequestHeaders
             },
         query =
             buildList {
@@ -1375,8 +1375,12 @@ class RealConversationRepository private constructor(
             block = { networkClient.followedThreadsWithRwOverloadRetry(DataRequestPriority.Visible, limit, context.server.id) },
             emptyWhen = { it.threads.isEmpty() },
             source = "followed_threads",
-            markStale = { snapshot, reason, retryAfter ->
-                snapshot.copy(staleReason = reason, staleRetryAfterMillis = retryAfter)
+            markStale = { snapshot, reason, retryAfter, ageMillis ->
+                snapshot.copy(
+                    staleReason = reason,
+                    staleRetryAfterMillis = retryAfter,
+                    staleAgeMillis = ageMillis,
+                )
             },
             mapper = { bodyText -> parseFollowedThreadListSnapshotFromBody(bodyText, context) }
         )
@@ -1394,8 +1398,12 @@ class RealConversationRepository private constructor(
             },
             emptyWhen = { it.threads.isEmpty() },
             source = "followed_threads_unread",
-            markStale = { snapshot, reason, retryAfter ->
-                snapshot.copy(staleReason = reason, staleRetryAfterMillis = retryAfter)
+            markStale = { snapshot, reason, retryAfter, ageMillis ->
+                snapshot.copy(
+                    staleReason = reason,
+                    staleRetryAfterMillis = retryAfter,
+                    staleAgeMillis = ageMillis,
+                )
             },
             mapper = { bodyText -> parseFollowedThreadListSnapshotFromBody(bodyText, context) }
         )
@@ -2135,7 +2143,7 @@ class RealConversationRepository private constructor(
         emptyWhen: (T) -> Boolean = { false },
         source: String? = null,
         bodyEventFields: ((String) -> String)? = null,
-        markStale: ((T, RaftStaleReason, Long?) -> T)? = null,
+        markStale: ((T, RaftStaleReason, Long?, Long?) -> T)? = null,
         mapper: (String) -> T
     ): DataResult<T> =
         executeConversationWithDiagnostics(
@@ -2749,7 +2757,7 @@ private suspend fun <T> executeConversationWithDiagnostics(
     diagnosticsLogger: (String) -> Unit = {},
     bodyEventFields: ((String) -> String)? = null,
     /** Task #164: tags a body the server served from its remembered copy (`X-Raft-Stale`); always Content. */
-    markStale: ((T, RaftStaleReason, Long?) -> T)? = null,
+    markStale: ((T, RaftStaleReason, Long?, Long?) -> T)? = null,
     mapper: (String) -> T
 ): DataResult<T> {
     var statusCode: Int? = null
@@ -2778,7 +2786,10 @@ private suspend fun <T> executeConversationWithDiagnostics(
         val staleReason = markStale?.let { response.raftStaleReason() }
         val dataResult =
             when {
-                staleReason != null -> DataResult.Content(markStale(result, staleReason, response.raftRetryAfterMillis()))
+                staleReason != null ->
+                    DataResult.Content(
+                        markStale(result, staleReason, response.raftRetryAfterMillis(), response.raftStaleAgeMillis())
+                    )
                 emptyWhen(result) -> DataResult.Empty(emptyReason)
                 else -> DataResult.Content(result)
             }

@@ -82,6 +82,12 @@ import kotlinx.coroutines.launch
 @RaftCoreInternalApi fun parseUnreadFollowedTaskConversationIds(bodyText: String?): Set<String>? =
     parseUnreadFollowedTaskEntries(bodyText)?.mapTo(linkedSetOf()) { it.conversationId }
 
+@RaftCoreInternalApi data class FollowedTaskUnreadFetchResult(
+    val entries: Set<FollowedTaskUnreadEntry>,
+    /** `#wg-rbac:#146`: non-null when the server answered from its remembered copy (`X-Raft-Stale`). */
+    val staleReason: RaftStaleReason? = null,
+)
+
 @RaftCoreInternalApi interface FollowedTaskUnreadDataSource {
     suspend fun readUnreadTaskConversationIds(
         serverId: ServerId,
@@ -93,6 +99,12 @@ import kotlinx.coroutines.launch
         fetchReason: InboxFetchReason,
     ): Set<FollowedTaskUnreadEntry>? =
         readUnreadTaskConversationIds(serverId, fetchReason)?.mapTo(linkedSetOf()) { FollowedTaskUnreadEntry(conversationId = it) }
+
+    suspend fun readUnreadTaskFetchResult(
+        serverId: ServerId,
+        fetchReason: InboxFetchReason,
+    ): FollowedTaskUnreadFetchResult? =
+        readUnreadTaskEntries(serverId, fetchReason)?.let { FollowedTaskUnreadFetchResult(entries = it) }
 }
 
 /**
@@ -112,12 +124,18 @@ import kotlinx.coroutines.launch
     override suspend fun readUnreadTaskEntries(
         serverId: ServerId,
         fetchReason: InboxFetchReason,
-    ): Set<FollowedTaskUnreadEntry>? {
+    ): Set<FollowedTaskUnreadEntry>? =
+        readUnreadTaskFetchResult(serverId, fetchReason)?.entries
+
+    override suspend fun readUnreadTaskFetchResult(
+        serverId: ServerId,
+        fetchReason: InboxFetchReason,
+    ): FollowedTaskUnreadFetchResult? {
         suspend fun fetchOnce(): HomeNetworkResponse =
             networkClient.requestWithHeaders(
                 priority = DataRequestPriority.Background,
                 path = "channels/threads/followed",
-                headers = mapOf(RaftFetchReasonHeader to fetchReason.wireValue),
+                headers = mapOf(RaftFetchReasonHeader to fetchReason.wireValue) + RaftStaleMaxAgeRequestHeaders,
                 query = listOf("unreadOnly" to "1"),
                 serverIdOverride = serverId,
             )
@@ -129,7 +147,11 @@ import kotlinx.coroutines.launch
                 fetchOnce()
             } ?: first
         if (response.code !in 200..299) return null
-        return parseUnreadFollowedTaskEntries(response.bodyText)
+        val parsed = parseUnreadFollowedTaskEntries(response.bodyText) ?: return null
+        return FollowedTaskUnreadFetchResult(
+            entries = parsed,
+            staleReason = response.raftStaleReason(),
+        )
     }
 }
 
@@ -480,9 +502,9 @@ import kotlinx.coroutines.launch
         slot.locallyClearedTaskIdsDuringFlight.clear()
         slot.loadJob =
             scope.launch {
-                val unreadEntries =
+                val fetched =
                     try {
-                        dataSource.readUnreadTaskEntries(ServerId(serverId), reason)
+                        dataSource.readUnreadTaskFetchResult(ServerId(serverId), reason)
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (_: Throwable) {
@@ -491,23 +513,32 @@ import kotlinx.coroutines.launch
                 if (slots[serverId] !== slot || slot.generation != requestGeneration) {
                     return@launch
                 }
-                if (unreadEntries != null) {
-                    slot.loaded = true
-                    slot.unreadEntries.clear()
-                    unreadEntries.forEach { entry ->
-                        val cleanConversationId = entry.conversationId.trim()
-                        if (cleanConversationId.isEmpty()) return@forEach
-                        val cleanTaskId = entry.taskId?.trim()?.takeIf(String::isNotEmpty)
-                        if (cleanTaskId != null) {
-                            slot.knownConversationToTaskId[cleanConversationId] = cleanTaskId
+                if (fetched != null) {
+                    val isStale = fetched.staleReason != null
+                    // `#wg-rbac:#146`: never overwrite already-loaded live task unread dots with an
+                    // `X-Raft-Stale` remembered response (avoids resurrecting read task dots while
+                    // RisingWave is degraded). On a cold start (`!slot.loaded`), accept best-effort
+                    // entries without marking `slot.loaded = true` so recovery refreshes fresh.
+                    if (!isStale || !slot.loaded) {
+                        if (!isStale) {
+                            slot.loaded = true
                         }
-                        val clearedByConversation = cleanConversationId in slot.locallyClearedDuringFlight
-                        val clearedByTask = cleanTaskId != null && cleanTaskId in slot.locallyClearedTaskIdsDuringFlight
-                        if (!clearedByConversation && !clearedByTask) {
-                            slot.unreadEntries[cleanConversationId] = cleanTaskId
+                        slot.unreadEntries.clear()
+                        fetched.entries.forEach { entry ->
+                            val cleanConversationId = entry.conversationId.trim()
+                            if (cleanConversationId.isEmpty()) return@forEach
+                            val cleanTaskId = entry.taskId?.trim()?.takeIf(String::isNotEmpty)
+                            if (cleanTaskId != null) {
+                                slot.knownConversationToTaskId[cleanConversationId] = cleanTaskId
+                            }
+                            val clearedByConversation = cleanConversationId in slot.locallyClearedDuringFlight
+                            val clearedByTask = cleanTaskId != null && cleanTaskId in slot.locallyClearedTaskIdsDuringFlight
+                            if (!clearedByConversation && !clearedByTask) {
+                                slot.unreadEntries[cleanConversationId] = cleanTaskId
+                            }
                         }
+                        publishServerSlot(serverId, slot)
                     }
-                    publishServerSlot(serverId, slot)
                 }
                 slot.locallyClearedDuringFlight.clear()
                 slot.locallyClearedTaskIdsDuringFlight.clear()
