@@ -221,20 +221,21 @@ internal fun AgentComputerFeatureAdvisoryNotice(
                     appendRaftTextLink(
                         text = linkLabel,
                         onClick = onOpenComputer,
-                        variant = RaftTextLinkVariant.Strong,
+                        // raft-ui TextLink's default (web `agent-advisory-open-computer`).
+                        variant = RaftTextLinkVariant.Muted,
                     )
                     append(suffix)
                 }
             RaftText(
                 text = annotated,
-                style = RaftTheme.typography.footnote,
+                style = RaftTheme.typography.callout,
                 color = RaftTheme.colors.foregroundMuted,
                 modifier = Modifier.testTag(AgentComputerFeatureTestTags.AdvisoryOpenComputerLink),
             )
         } else {
             RaftText(
                 text = leadDetail,
-                style = RaftTheme.typography.footnote,
+                style = RaftTheme.typography.callout,
                 color = RaftTheme.colors.foregroundMuted,
                 modifier = Modifier.semantics { contentDescription = leadDetail },
             )

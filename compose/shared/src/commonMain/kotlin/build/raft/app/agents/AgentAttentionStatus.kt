@@ -143,7 +143,7 @@ internal fun AgentStartFailureDetailNotice(
     ) {
         RaftText(
             text = text,
-            style = RaftTheme.typography.footnote,
+            style = RaftTheme.typography.callout,
             color = RaftTheme.colors.foregroundMuted,
             modifier =
                 Modifier
