@@ -221,6 +221,7 @@ internal fun Pager.openTaskPendingPage(
     channelJoined: Boolean? = null,
     canWriteChannel: Boolean? = null,
     discussionElsewhere: Boolean = false,
+    clearToShellRoot: Boolean = false,
 ): Boolean {
     val resolvedServerId = serverId?.trim()?.takeIf { it.isNotEmpty() } ?: storeScope.initialServerId
     val targetStoreScope =
@@ -249,7 +250,9 @@ internal fun Pager.openTaskPendingPage(
                 compactConsecutiveMessages = compactConsecutiveMessages,
                 focusedMessageId = focusedMessageId,
                 discussionElsewhere = discussionElsewhere,
-            ),
+            ).let { data ->
+                if (clearToShellRoot) data.put(build.raft.app.shell.RAFT_CLEAR_TO_SHELL_ROOT, true) else data
+            },
         storeScopeOverride = targetStoreScope,
     )
 }

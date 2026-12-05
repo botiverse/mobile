@@ -97,4 +97,52 @@ class RaftPageStackTest {
         assertTrue(logs.any { "https://app.raft.build/integration-invites" in it }, "expected redacted origin+first segment in $logs")
         assertTrue(logs.none { "secret-token-xyz" in it || "ticket=abc" in it }, "secret path/query leaked into logs: $logs")
     }
+
+    @Test fun `clearToShellRoot replaces stale pages above live shell root without recreating root`() {
+        val root = stack.pages.single()
+        stack.open("compose_thread", data("id" to "server-a-channel"), from = root)
+        stack.open("compose_thread", data("id" to "server-a-reply"), from = stack.pages.last())
+        assertEquals(listOf(RAFT_APP_SHELL_PAGE, "compose_thread", "compose_thread"), names())
+
+        // Cross-server open clears Server A's pages and places Server B's page directly over the live AppShell.
+        stack.open(
+            "compose_thread",
+            data("id" to "server-b-channel", build.raft.app.shell.RAFT_CLEAR_TO_SHELL_ROOT to true),
+            from = root,
+        )
+        assertEquals(listOf(RAFT_APP_SHELL_PAGE, "compose_thread"), names())
+        assertTrue(stack.pages.first() === root, "AppShell root instance must be preserved")
+        assertEquals("server-b-channel", (stack.pages.last().key.pageData["id"] as JsonPrimitive).content)
+
+        // Activity-target pop to root clears pushed pages back to the live AppShell alone.
+        stack.open(
+            RAFT_APP_SHELL_PAGE,
+            data(build.raft.app.shell.RAFT_CLEAR_TO_SHELL_ROOT to true),
+            from = root,
+        )
+        assertEquals(listOf(RAFT_APP_SHELL_PAGE), names())
+        assertTrue(stack.pages.single() === root, "pop-to-root must preserve the live AppShell instance")
+
+        // Nav3 allowlist routes clear-to-root shell pop onto the stack rather than relaunching Host Activity.
+        assertEquals(
+            RaftStackOpenRoute.Stack,
+            raftStackOpenRoute(
+                stackEnabled = true,
+                allowlist = RaftMobileStackPages,
+                pageName = RAFT_APP_SHELL_PAGE,
+                pageData = data(build.raft.app.shell.RAFT_CLEAR_TO_SHELL_ROOT to true),
+                fromRoot = true,
+            ),
+        )
+        assertEquals(
+            RaftStackOpenRoute.Host,
+            raftStackOpenRoute(
+                stackEnabled = true,
+                allowlist = RaftMobileStackPages,
+                pageName = RAFT_APP_SHELL_PAGE,
+                pageData = data(),
+                fromRoot = true,
+            ),
+        )
+    }
 }

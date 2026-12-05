@@ -187,4 +187,33 @@ final class RaftIosPageOpenGateTests: XCTestCase {
         XCTAssertEqual(titles, ["compose_thread t1"])
         XCTAssertEqual(navigation.pushCount, 2)
     }
+
+    func testBypassTopRouteCheckOpensAndCancelPendingDropsQueuedTransitionOpen() {
+        XCTAssertTrue(open("compose_thread", thread: "t1"))
+        XCTAssertTrue(
+            RaftIosPageOpenGate.open(
+                pageName: "compose_thread",
+                pageData: ["threadId": "t1", "nowEpochMillis": 2],
+                navigationController: navigation,
+                bypassTopRouteCheck: true
+            ) { [navigation] in
+                let page = UIViewController()
+                page.title = "compose_thread t1-replaced"
+                if let root = navigation?.viewControllers.first {
+                    navigation?.setViewControllers([root, page], animated: false)
+                }
+                return page
+            }
+        )
+        XCTAssertEqual(titles, ["compose_thread t1-replaced"])
+
+        let coordinator = FakeTransitionCoordinator()
+        navigation.fakeCoordinator = coordinator
+        XCTAssertFalse(open("compose_thread", thread: "t2"))
+        RaftIosPageOpenGate.cancelPending(for: navigation)
+        coordinator.finish()
+        navigation.fakeCoordinator = nil
+        drainDeferredTransitionEnds()
+        XCTAssertEqual(titles, ["compose_thread t1-replaced"], "cancelled pending open must not push after transition")
+    }
 }

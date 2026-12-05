@@ -14,6 +14,8 @@ internal fun Pager.openSettingsMarketplacePage(
     mcpAppId: String? = null,
     /** Optional account row to highlight on the MCP App's Accounts tab (`&mcp_account=shared|<accountId>`). */
     mcpAccountParam: String? = null,
+    /** True: clears stale pages above the live app shell root before showing Marketplace. */
+    clearToShellRoot: Boolean = false,
 ) {
     openSettingsWebViewPage(
         surface = SettingsWebViewSurface.Marketplace,
@@ -21,6 +23,7 @@ internal fun Pager.openSettingsMarketplacePage(
         installedAppId = installedAppId,
         mcpAppId = mcpAppId,
         mcpAccountParam = mcpAccountParam,
+        clearToShellRoot = clearToShellRoot,
     )
 }
 

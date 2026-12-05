@@ -4458,24 +4458,17 @@ private fun SharedThreadRouteContentContent(
     val foregroundBannerServerId = currentSession?.currentServerId?.let(::ServerId)
     val foregroundBannerTopSafeArea = raftTopSafeAreaPadding()
     val onForegroundBannerClick: (RaftForegroundMessageBanner) -> Unit = { target ->
-        target.beginDeferredPushOpen()
-        foregroundBannerStore.dismiss(target.id)
-        val request = target.openRequest
-        val bannerPayload =
-            buildAppShellThreadPayload(
-                conversation = request.conversationIdentity,
-                timeContext = renderedPayload.toRaftTimeCapabilities().staticContext(),
-                alignOwnMessagesRight = renderedPayload.alignOwnMessagesRight,
-                compactConsecutiveMessages = renderedPayload.compactConsecutiveMessages,
-                anchorMessageId = request.anchorMessageId ?: target.focusedMessageId,
-                originFallback = request.originFallback,
-                onWarn = bridge::logWarn
-            )
-        if (bannerPayload == null) {
-            bridge.logWarn("foreground_banner_open_rejected reason=reply_identity_incomplete")
-        } else {
-            onOpenThreadPayload(bannerPayload)
-        }
+        handleThreadForegroundBannerClick(
+            target = target,
+            currentServerId = currentServerId,
+            renderedPayload = renderedPayload,
+            foregroundBannerStore = foregroundBannerStore,
+            sharedStores = sharedStores,
+            storeScope = storeScope,
+            threadViewModel = threadViewModel,
+            bridge = bridge,
+            onOpenThreadPayload = onOpenThreadPayload,
+        )
     }
     val onForegroundBannerDismiss: (RaftForegroundMessageBanner) -> Unit = { target -> foregroundBannerStore.dismiss(target.id) }
 
@@ -5637,4 +5630,68 @@ private fun rememberThreadComposerMentionScope(
         baseMemberScopedMentions = baseMemberScopedMentions,
         addFromPrivateMention = addFromPrivateMention,
     )
+}
+
+private fun handleThreadForegroundBannerClick(
+    target: RaftForegroundMessageBanner,
+    currentServerId: String?,
+    renderedPayload: RaftThreadScreenPayload,
+    foregroundBannerStore: SharedForegroundBannerStore,
+    sharedStores: RaftSharedStoreProvider,
+    storeScope: RaftShellStoreScope,
+    threadViewModel: SharedThreadViewModel,
+    bridge: build.raft.app.base.BridgeModule,
+    onOpenThreadPayload: (RaftThreadScreenPayload) -> Unit,
+) {
+    target.beginDeferredPushOpen()
+    foregroundBannerStore.dismiss(target.id)
+    when (
+        val action =
+            build.raft.app.shell.resolveThreadForegroundBannerClickAction(
+                target = target,
+                currentServerId = currentServerId,
+                currentRouteIdentity = renderedPayload.resolveThreadRouteIdentity(),
+            )
+    ) {
+        is build.raft.app.shell.ThreadForegroundBannerClickAction.CrossServerNavigation -> {
+            val enqueued = sharedStores.windowNavigationCoordinator(storeScope).enqueue(action.intent)
+            bridge.log(
+                "window_navigation_received source=foreground_banner enqueued=$enqueued " +
+                    "targetServerId=${action.intent.serverId}"
+            )
+        }
+        is build.raft.app.shell.ThreadForegroundBannerClickAction.FocusCurrentConversation -> {
+            val focusId = action.messageId?.trim()?.takeIf(String::isNotBlank)
+            bridge.log(
+                "foreground_banner_focus_in_place threadId=${renderedPayload.sourceThreadId.orEmpty()} " +
+                    "focusedMessageId=${focusId.orEmpty()}"
+            )
+            if (focusId != null) {
+                threadViewModel.dispatch(
+                    SharedThreadIntent.JumpToMessage(
+                        messageId = focusId,
+                        switchToTab = RaftThreadTab.Chat.wireValue,
+                        unreadThreadPill = false,
+                    )
+                )
+            }
+        }
+        is build.raft.app.shell.ThreadForegroundBannerClickAction.OpenConversation -> {
+            val bannerPayload =
+                buildAppShellThreadPayload(
+                    conversation = action.request.conversationIdentity,
+                    timeContext = renderedPayload.toRaftTimeCapabilities().staticContext(),
+                    alignOwnMessagesRight = renderedPayload.alignOwnMessagesRight,
+                    compactConsecutiveMessages = renderedPayload.compactConsecutiveMessages,
+                    anchorMessageId = action.anchorMessageId,
+                    originFallback = action.request.originFallback,
+                    onWarn = bridge::logWarn
+                )
+            if (bannerPayload == null) {
+                bridge.logWarn("foreground_banner_open_rejected reason=reply_identity_incomplete")
+            } else {
+                onOpenThreadPayload(bannerPayload)
+            }
+        }
+    }
 }

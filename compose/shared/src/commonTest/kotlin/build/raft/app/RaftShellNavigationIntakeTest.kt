@@ -12,15 +12,23 @@ import build.raft.app.resolveThreadRouteIdentity
 import build.raft.app.settings.MessageLinkNavigationSource
 import build.raft.app.settings.RAFT_APP_SHELL_PAGE
 import build.raft.app.settings.RaftPendingDataExportLink
+import build.raft.app.settings.appShellLiveNavigationHomeStartAllowed
+import build.raft.app.settings.appShellShouldClearToShellRoot
 import build.raft.app.settings.buildStandaloneConversationThreadLaunchPayload
+import build.raft.app.shell.RAFT_CLEAR_TO_SHELL_ROOT
+import build.raft.app.shell.RAFT_SHELL_SERVER_ID
+import build.raft.app.shell.RaftForegroundMessageBanner
+import build.raft.app.shell.RaftForegroundMessageBannerIconKind
 import build.raft.app.shell.RaftIncomingNavigationSignal
 import build.raft.app.shell.RaftNavigationTopPageCheck
 import build.raft.app.shell.RaftPaneNavigator
 import build.raft.app.shell.RaftShellNavigationIntake
 import build.raft.app.shell.RaftShellNavigationIntakeHost
+import build.raft.app.shell.ThreadForegroundBannerClickAction
 import build.raft.app.shell.raftAdaptiveNavRailActive
 import build.raft.app.shell.raftResolveNavigationTopPageRoute
 import build.raft.app.shell.raftWindowNavigationTargetIsTopPage
+import build.raft.app.shell.resolveThreadForegroundBannerClickAction
 import build.raft.app.shell.withRaftOpenAnimation
 import build.raft.app.shell.withRaftShellStoreScope
 import build.raft.app.thread.RaftArtifactLinkInbox
@@ -53,6 +61,11 @@ import build.raft.app.ShellNavigationIntakeFixtures.SERVER
 import build.raft.app.ShellNavigationIntakeFixtures.channelRoute
 import build.raft.app.ShellNavigationIntakeFixtures.notificationIntent
 import build.raft.app.ShellNavigationIntakeFixtures.pendingTask
+import build.raft.app.data.SharedAuthGateState
+import build.raft.app.data.SharedAuthReadyPhase
+import build.raft.app.data.StoredAuthServer
+import build.raft.app.data.StoredAuthSession
+import build.raft.app.data.StoredAuthUser
 import build.raft.app.data.ThreadApiResult
 import build.raft.app.data.SharedTasksDataSource
 import build.raft.app.data.HomeNetworkResponse
@@ -64,6 +77,8 @@ import build.raft.app.model.TaskStatus
 import build.raft.app.model.TaskSummary
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -644,6 +659,501 @@ class RaftShellNavigationIntakeTest {
         assertEquals("On it", flow.draft(SERVER, task.id.value), "the unsent text stays as the draft")
     }
 
+    @Test
+    fun coveredShellCrossServerNotificationActivatesHomePoppingStaleServerPagesWithoutRecomposition() = runTest {
+        val serverB = "server-b"
+        val authServerFlow = MutableStateFlow(SERVER)
+        val homeServerFlow = MutableStateFlow<String?>(SERVER)
+        val directoriesFlow = MutableStateFlow(mapOf(SERVER to ShellNavigationIntakeFixtures.directory()))
+        val homeLoadGate = CompletableDeferred<Unit>()
+        val stack = RaftPageStack()
+        val shell = stack.pages.single()
+        stack.open(
+            THREAD_PAGE,
+            JsonObject(
+                mapOf(
+                    "instanceId" to JsonPrimitive("channel:channel-1"),
+                    RAFT_SHELL_SERVER_ID to JsonPrimitive(SERVER),
+                    "payload" to JsonPrimitive("""{"instanceId":"channel:channel-1","surfaceKind":"channel","streamChannelId":"channel-1"}"""),
+                )
+            ),
+            from = shell,
+        )
+        assertEquals(2, stack.pages.size, "shell is covered by Server A ThreadPage")
+
+        host.readinessProvider = {
+            val activeServer = authServerFlow.value
+            val loadedHomeServer = homeServerFlow.value
+            WindowNavigationReadiness(
+                knownServerIds = setOf(SERVER, serverB),
+                canonicalServerId = activeServer,
+                homeSnapshotServerId = loadedHomeServer,
+                homeSessionServerId = loadedHomeServer,
+                conversationDirectory = directoriesFlow.value[activeServer] ?: SharedConversationDirectoryState(),
+            )
+        }
+        host.liveUpdatesObserver = { wake ->
+            coroutineScope {
+                launch { authServerFlow.collect { wake() } }
+                launch { homeServerFlow.collect { wake() } }
+                launch { directoriesFlow.collect { wake() } }
+            }
+        }
+        host.topPageProvider = {
+            raftResolveNavigationTopPageRoute(
+                wideSplitPaneActive = false,
+                hostTopPage = stack.navigatorFor(shell).topPage(),
+                fallbackVisibleRoute = { null },
+            )
+        }
+        host.onPerform = { action ->
+            when (action) {
+                is WindowNavigationAction.ActivateServer -> {
+                    // Mimics authDataSource.selectServer + ServerReady + resetAppShellSessionState while covered.
+                    authServerFlow.value = action.intent.serverId
+                    homeServerFlow.value = null
+                }
+                is WindowNavigationAction.EnsureHome -> {
+                    launch {
+                        homeLoadGate.await()
+                        directoriesFlow.value =
+                            directoriesFlow.value +
+                                (
+                                    serverB to
+                                        listOf(
+                                            SharedConversationDirectoryProjection(
+                                                serverId = serverB,
+                                                canonicalChannelId = "channel-b",
+                                                aliases = setOf("channel-b"),
+                                                conversationKind = ConversationKind.Channel,
+                                                surfaceKind = RaftThreadSurfaceKind.Channel,
+                                                channelKind = RaftThreadSurfaceKind.Channel,
+                                                title = "Server B General",
+                                            )
+                                        ).toSharedConversationDirectoryState()
+                                )
+                        homeServerFlow.value = serverB
+                    }
+                }
+                is WindowNavigationAction.OpenConversation -> {
+                    val clearToShellRoot =
+                        appShellShouldClearToShellRoot(
+                            switchedServer = action.switchedServer,
+                            targetServerId = action.intent.serverId,
+                            hostTopPage = stack.navigatorFor(shell).topPage(),
+                        )
+                    assertTrue(clearToShellRoot, "cross-server open must clear stale Server A pages")
+                    val id = action.request.conversationIdentity.threadId.value
+                    stack.open(
+                        THREAD_PAGE,
+                        JsonObject(
+                            mapOf(
+                                "instanceId" to JsonPrimitive("channel:$id"),
+                                RAFT_SHELL_SERVER_ID to JsonPrimitive(action.intent.serverId),
+                                RAFT_CLEAR_TO_SHELL_ROOT to JsonPrimitive(clearToShellRoot),
+                                "payload" to JsonPrimitive("""{"instanceId":"channel:$id","surfaceKind":"channel","streamChannelId":"$id"}"""),
+                            )
+                        ),
+                        from = shell,
+                    )
+                }
+                is WindowNavigationAction.Reject -> Unit
+            }
+        }
+
+        val running = launch { intake.run(host) }
+        advanceUntilIdle()
+
+        // Cross-server notification arrives while AppShell is covered (ZERO recompositions, ZERO manual wake()).
+        assertTrue(
+            intake.enqueue(
+                WindowNavigationIntent(
+                    serverId = serverB,
+                    source = "system_notification",
+                    sourceIdentity =
+                        ConversationOpenSourceMessageIdentity(
+                            source = ConversationOpenSource.Notification,
+                            messageId = "msg-b-1",
+                            channelId = "channel-b",
+                            threadChannelId = "channel-b",
+                            conversationKind = ConversationKind.Channel,
+                        ),
+                )
+            )
+        )
+        advanceUntilIdle()
+        assertEquals(2, host.performed.size, "ActivateServer + EnsureHome ran while covered")
+        assertIs<WindowNavigationAction.ActivateServer>(host.performed[0])
+        assertIs<WindowNavigationAction.EnsureHome>(host.performed[1])
+
+        // Async Home load finishes for Server B -> live flows wake intake automatically and open ThreadB!
+        homeLoadGate.complete(Unit)
+        advanceUntilIdle()
+
+        val opened = assertIs<WindowNavigationAction.OpenConversation>(host.performed[2])
+        assertTrue(opened.switchedServer)
+        assertEquals("channel-b", opened.request.conversationIdentity.channelId?.value)
+        assertEquals(2, stack.pages.size, "stale Server A page must be popped leaving [AppShell, ThreadB]")
+        assertTrue(stack.pages.first() === shell, "live AppShell instance preserved")
+        assertEquals(
+            serverB,
+            (stack.pages.last().key.pageData[RAFT_SHELL_SERVER_ID] as JsonPrimitive).content,
+            "opened page must carry Server B's live scope",
+        )
+        running.cancel()
+    }
+
+    @Test
+    fun coveredShellSameServerNotificationWakesWhenConversationAppearsInLiveDirectoryAfterCover() = runTest {
+        val directoryFlow = MutableStateFlow(ShellNavigationIntakeFixtures.directory())
+        host.readinessProvider = {
+            WindowNavigationReadiness(
+                knownServerIds = setOf(SERVER),
+                canonicalServerId = SERVER,
+                homeSnapshotServerId = SERVER,
+                homeSessionServerId = SERVER,
+                conversationDirectory = directoryFlow.value,
+            )
+        }
+        host.liveUpdatesObserver = { wake ->
+            directoryFlow.collect { wake() }
+        }
+
+        val running = launch { intake.run(host) }
+        advanceUntilIdle()
+
+        // Notification arrives for a reply thread whose directory row has not synced yet.
+        assertTrue(
+            intake.enqueue(
+                WindowNavigationIntent(
+                    serverId = SERVER,
+                    source = "system_notification",
+                    sourceIdentity =
+                        ConversationOpenSourceMessageIdentity(
+                            source = ConversationOpenSource.Notification,
+                            messageId = "reply-msg-1",
+                            channelId = "reply-stream-new",
+                            threadChannelId = "reply-stream-new",
+                            conversationKind = ConversationKind.Thread,
+                        ),
+                )
+            )
+        )
+        advanceUntilIdle()
+        assertTrue(host.performed.isEmpty(), "stays pending until live directory emits reply row")
+
+        // Live directory emits the reply thread row while shell stays covered (no recomposition, no manual wake).
+        directoryFlow.value =
+            ShellNavigationIntakeFixtures.directoryWith(
+                SharedConversationDirectoryProjection(
+                    serverId = SERVER,
+                    canonicalChannelId = "reply-stream-new",
+                    aliases = setOf("reply-stream-new"),
+                    conversationKind = ConversationKind.Thread,
+                    surfaceKind = RaftThreadSurfaceKind.ReplyThread,
+                    channelKind = RaftThreadSurfaceKind.ReplyThread,
+                    title = "Thread reply",
+                    parentChannelId = "channel-1",
+                    parentMessageId = "root-msg-1",
+                )
+            )
+        advanceUntilIdle()
+
+        val opened = assertIs<WindowNavigationAction.OpenConversation>(host.performed.single())
+        assertFalse(opened.switchedServer)
+        assertEquals("reply-msg-1", opened.request.anchorMessageId)
+        running.cancel()
+    }
+
+    @Test
+    fun coveredShellHandlesActivityAndAppNotificationTargetsAfterSessionReady() = runTest {
+        val readyFlow = MutableStateFlow(false)
+        val stack = RaftPageStack()
+        val shell = stack.pages.single()
+        stack.open(THREAD_PAGE, JsonObject(mapOf(RAFT_SHELL_SERVER_ID to JsonPrimitive(SERVER))), from = shell)
+
+        host.liveUpdatesObserver = { wake -> readyFlow.collect { wake() } }
+        host.onOpenActivityTarget = { serverId ->
+            if (!readyFlow.value) {
+                false
+            } else {
+                stack.open(RAFT_APP_SHELL_PAGE, JsonObject(mapOf(RAFT_CLEAR_TO_SHELL_ROOT to JsonPrimitive(true))), from = shell)
+                true
+            }
+        }
+        host.onOpenAppTarget = { serverId, appId ->
+            if (!readyFlow.value) {
+                false
+            } else {
+                stack.open(
+                    "compose_settings_web_view",
+                    JsonObject(
+                        mapOf(
+                            RAFT_SHELL_SERVER_ID to JsonPrimitive(serverId),
+                            RAFT_CLEAR_TO_SHELL_ROOT to JsonPrimitive(true),
+                            "installedAppId" to JsonPrimitive(appId),
+                        )
+                    ),
+                    from = shell,
+                )
+                true
+            }
+        }
+
+        val running = launch { intake.run(host) }
+        advanceUntilIdle()
+
+        // Enqueue while session not ready yet -> waits until live auth flow emits ready.
+        intake.enqueueActivityTarget("server-b")
+        advanceUntilIdle()
+        assertTrue(host.openedActivityServers.isEmpty())
+        assertEquals(2, stack.pages.size)
+
+        readyFlow.value = true
+        advanceUntilIdle()
+        assertEquals(listOf("server-b"), host.openedActivityServers)
+        assertEquals(1, stack.pages.size, "Activity notification must pop covering pages back to live AppShell")
+        assertTrue(stack.pages.single() === shell)
+
+        // App notification while covered by a Server A page clears stale pages and opens Marketplace App detail.
+        stack.open(THREAD_PAGE, JsonObject(mapOf(RAFT_SHELL_SERVER_ID to JsonPrimitive(SERVER))), from = shell)
+        intake.enqueueAppTarget("server-b", "app-42")
+        advanceUntilIdle()
+        assertEquals(listOf("server-b" to "app-42"), host.openedAppTargets)
+        assertEquals(2, stack.pages.size)
+        assertEquals("compose_settings_web_view", stack.pages.last().args.pageName)
+        assertEquals("server-b", (stack.pages.last().key.pageData[RAFT_SHELL_SERVER_ID] as JsonPrimitive).content)
+        running.cancel()
+    }
+
+    @Test
+    fun threadPageForegroundBannerRoutesCrossServerThroughCoordinatorAndFocusesSameConversationInPlace() = runTest {
+        val serverB = "server-b"
+        val channelAIdentity =
+            ThreadLaunchConversationIdentity(
+                threadId = ThreadId("channel-1"),
+                channelId = ChannelId("channel-1"),
+                kind = ConversationKind.Channel,
+            )
+        val crossServerSource =
+            ConversationOpenSourceMessageIdentity(
+                source = ConversationOpenSource.ForegroundBanner,
+                messageId = "msg-b-9",
+                channelId = "channel-b",
+                threadChannelId = "channel-b",
+                conversationKind = ConversationKind.Channel,
+            )
+        val crossServerBanner =
+            RaftForegroundMessageBanner(
+                id = "banner-cross-1",
+                serverId = serverB,
+                focusedMessageId = "msg-b-9",
+                conversation =
+                    ThreadLaunchConversationIdentity(
+                        threadId = ThreadId("channel-b"),
+                        channelId = ChannelId("channel-b"),
+                        kind = ConversationKind.Channel,
+                    ),
+                openRequest = HomeMessageOpenRequest(channelAIdentity, anchorMessageId = "msg-b-9"),
+                title = "#general · Server B",
+                context = "Server B",
+                threadContext = null,
+                body = "hello",
+                iconKind = RaftForegroundMessageBannerIconKind.Channel,
+                iconName = null,
+                senderMemberId = null,
+                avatarWireValue = null,
+                avatarLabel = "A",
+                crossServerSource = crossServerSource,
+            )
+
+        // 1. Cross-server banner inside ThreadPage resolves to CrossServerNavigation and wakes intake via coordinator.stateVersion.
+        val crossAction =
+            assertIs<ThreadForegroundBannerClickAction.CrossServerNavigation>(
+                resolveThreadForegroundBannerClickAction(
+                    target = crossServerBanner,
+                    currentServerId = SERVER,
+                    currentRouteIdentity = channelAIdentity.resolveThreadRouteIdentity(),
+                )
+            )
+        assertEquals(serverB, crossAction.intent.serverId)
+        assertEquals("foreground_banner", crossAction.intent.source)
+        assertEquals("banner-cross-1", crossAction.intent.launchId)
+
+        val activeServerFlow = MutableStateFlow(SERVER)
+        host.readinessProvider = {
+            val active = activeServerFlow.value
+            WindowNavigationReadiness(
+                knownServerIds = setOf(SERVER, serverB),
+                canonicalServerId = active,
+                homeSnapshotServerId = active,
+                homeSessionServerId = active,
+                conversationDirectory =
+                    listOf(
+                        SharedConversationDirectoryProjection(
+                            serverId = active,
+                            canonicalChannelId = if (active == serverB) "channel-b" else "channel-1",
+                            aliases = setOf(if (active == serverB) "channel-b" else "channel-1"),
+                            conversationKind = ConversationKind.Channel,
+                            surfaceKind = RaftThreadSurfaceKind.Channel,
+                            channelKind = RaftThreadSurfaceKind.Channel,
+                            title = "General",
+                        )
+                    ).toSharedConversationDirectoryState(),
+            )
+        }
+        host.liveUpdatesObserver = { wake -> activeServerFlow.collect { wake() } }
+        host.onPerform = { action ->
+            if (action is WindowNavigationAction.ActivateServer) {
+                activeServerFlow.value = action.intent.serverId
+            }
+        }
+        val running = launch { intake.run(host) }
+        advanceUntilIdle()
+
+        // ThreadPage enqueues directly onto coordinator without a reference to intake -> stateVersion wakes intake!
+        assertTrue(coordinator.enqueue(crossAction.intent))
+        advanceUntilIdle()
+        assertIs<WindowNavigationAction.ActivateServer>(host.performed[0])
+        val opened = assertIs<WindowNavigationAction.OpenConversation>(host.performed[1])
+        assertTrue(opened.switchedServer)
+        assertEquals("channel-b", opened.request.conversationIdentity.channelId?.value)
+        assertEquals("msg-b-9", opened.request.anchorMessageId)
+        running.cancel()
+
+        // 2. Same-server banner targeting the conversation already on top focuses in place instead of pushing a duplicate.
+        val sameConvBanner =
+            crossServerBanner.copy(
+                id = "banner-same-1",
+                serverId = SERVER,
+                focusedMessageId = "msg-a-42",
+                conversation = channelAIdentity,
+                openRequest = HomeMessageOpenRequest(channelAIdentity, anchorMessageId = "msg-a-42"),
+                crossServerSource = null,
+            )
+        val focusAction =
+            assertIs<ThreadForegroundBannerClickAction.FocusCurrentConversation>(
+                resolveThreadForegroundBannerClickAction(
+                    target = sameConvBanner,
+                    currentServerId = SERVER,
+                    currentRouteIdentity = channelAIdentity.resolveThreadRouteIdentity(),
+                )
+            )
+        assertEquals("msg-a-42", focusAction.messageId)
+
+        // 3. Same-server banner targeting a different conversation opens that conversation normally.
+        val otherChannel =
+            ThreadLaunchConversationIdentity(
+                threadId = ThreadId("channel-2"),
+                channelId = ChannelId("channel-2"),
+                kind = ConversationKind.Channel,
+            )
+        val otherConvBanner =
+            sameConvBanner.copy(
+                id = "banner-other-1",
+                conversation = otherChannel,
+                openRequest = HomeMessageOpenRequest(otherChannel, anchorMessageId = "msg-2-1"),
+            )
+        val openAction =
+            assertIs<ThreadForegroundBannerClickAction.OpenConversation>(
+                resolveThreadForegroundBannerClickAction(
+                    target = otherConvBanner,
+                    currentServerId = SERVER,
+                    currentRouteIdentity = channelAIdentity.resolveThreadRouteIdentity(),
+                )
+            )
+        assertEquals("channel-2", openAction.request.conversationIdentity.channelId?.value)
+        assertEquals("msg-2-1", openAction.anchorMessageId)
+    }
+
+    @Test
+    fun liveNavigationHomeStartGateAndClearToShellRootDecisions() {
+        val session =
+            StoredAuthSession(
+                user = StoredAuthUser(id = "user-1", email = "a@raft.build", displayName = "Artin"),
+                accessToken = "tok",
+                refreshToken = "ref",
+                selectedServerId = "server-b",
+                selectedServerSlug = "b",
+                servers =
+                    listOf(
+                        StoredAuthServer(id = "server-a", name = "A", slug = "a"),
+                        StoredAuthServer(id = "server-b", name = "B", slug = "b"),
+                    ),
+            )
+        val ready = SharedAuthGateState.Ready(session, phase = SharedAuthReadyPhase.Confirmed)
+        val pendingRestore = SharedAuthGateState.Ready(session, phase = SharedAuthReadyPhase.CachedRestorePending)
+
+        // CachedRestorePending and non-Ready gates never allow authoritative home start.
+        assertFalse(
+            appShellLiveNavigationHomeStartAllowed(
+                authGateState = pendingRestore,
+                liveServerId = "server-a",
+                composedServerId = "server-a",
+                composedSetupAdmissionAllowsHome = true,
+                composedSetupAdmissionBlocksHome = false,
+                serverPreviouslyAdmitted = true,
+                shellPageVisible = false,
+            )
+        )
+        assertFalse(
+            appShellLiveNavigationHomeStartAllowed(
+                authGateState = SharedAuthGateState.AuthRequired,
+                liveServerId = "server-a",
+                composedServerId = "server-a",
+                composedSetupAdmissionAllowsHome = true,
+                composedSetupAdmissionBlocksHome = false,
+                serverPreviouslyAdmitted = true,
+                shellPageVisible = false,
+            )
+        )
+        // Visible shell enforces composed setup admission when server has not been admitted yet.
+        assertFalse(
+            appShellLiveNavigationHomeStartAllowed(
+                authGateState = ready,
+                liveServerId = "server-b",
+                composedServerId = "server-b",
+                composedSetupAdmissionAllowsHome = false,
+                composedSetupAdmissionBlocksHome = false,
+                serverPreviouslyAdmitted = false,
+                shellPageVisible = true,
+            )
+        )
+        // Covered shell allows confirmed server switch to an unvisited Server B without waiting for recomposition.
+        assertTrue(
+            appShellLiveNavigationHomeStartAllowed(
+                authGateState = ready,
+                liveServerId = "server-b",
+                composedServerId = "server-a",
+                composedSetupAdmissionAllowsHome = false,
+                composedSetupAdmissionBlocksHome = false,
+                serverPreviouslyAdmitted = false,
+                shellPageVisible = false,
+            )
+        )
+        // Explicit setup block still blocks even when covered.
+        assertFalse(
+            appShellLiveNavigationHomeStartAllowed(
+                authGateState = ready,
+                liveServerId = "server-a",
+                composedServerId = "server-a",
+                composedSetupAdmissionAllowsHome = false,
+                composedSetupAdmissionBlocksHome = true,
+                serverPreviouslyAdmitted = false,
+                shellPageVisible = false,
+            )
+        )
+
+        // Clear-to-shell-root triggers on switchedServer or mismatched top page server id, never on same server.
+        val topServerA =
+            RaftCmpPageArgs(THREAD_PAGE, JsonObject(mapOf(RAFT_SHELL_SERVER_ID to JsonPrimitive("server-a"))))
+        val topShell = RaftCmpPageArgs(RAFT_APP_SHELL_PAGE, JsonObject(emptyMap()))
+        assertTrue(appShellShouldClearToShellRoot(switchedServer = true, targetServerId = "server-b", hostTopPage = topShell))
+        assertTrue(appShellShouldClearToShellRoot(switchedServer = false, targetServerId = "server-b", hostTopPage = topServerA))
+        assertFalse(appShellShouldClearToShellRoot(switchedServer = false, targetServerId = "server-a", hostTopPage = topServerA))
+        assertFalse(appShellShouldClearToShellRoot(switchedServer = false, targetServerId = "server-b", hostTopPage = topShell))
+    }
+
     /** [body] with the intake running (a foreground child, so advanceUntilIdle runs it), stopped after. */
     private fun intakeTest(body: suspend TestScope.() -> Unit) = runTest {
         val running = launch { intake.run(host) }
@@ -680,7 +1190,13 @@ internal class FakeShellNavigationIntakeHost : RaftShellNavigationIntakeHost {
     val openedInvites = mutableListOf<RaftPendingExternalInviteLink>()
     val openedDataExports = mutableListOf<RaftPendingDataExportLink>()
     val openedDownloadCenters = mutableListOf<RaftPendingDownloadCenterLaunch>()
+    val openedActivityServers = mutableListOf<String>()
+    val openedAppTargets = mutableListOf<Pair<String, String>>()
     var directory: SharedConversationDirectoryState = ShellNavigationIntakeFixtures.directory()
+    var readinessProvider: (() -> WindowNavigationReadiness?)? = null
+    var liveUpdatesObserver: (suspend (() -> Unit) -> Unit)? = null
+    var onOpenActivityTarget: (suspend (String) -> Boolean)? = null
+    var onOpenAppTarget: (suspend (String, String) -> Boolean)? = null
     var accountId: String? = "account-a"
     var shellId: String? = "shell:default"
     val logs = mutableListOf<String>()
@@ -724,14 +1240,15 @@ internal class FakeShellNavigationIntakeHost : RaftShellNavigationIntakeHost {
 
     override fun shellInstanceId(): String? = shellId
 
-    override fun readiness(): WindowNavigationReadiness =
-        WindowNavigationReadiness(
-            knownServerIds = setOf(SERVER),
-            canonicalServerId = SERVER,
-            homeSnapshotServerId = SERVER,
-            homeSessionServerId = SERVER,
-            conversationDirectory = directory,
-        )
+    override fun readiness(): WindowNavigationReadiness? =
+        readinessProvider?.invoke()
+            ?: WindowNavigationReadiness(
+                knownServerIds = setOf(SERVER),
+                canonicalServerId = SERVER,
+                homeSnapshotServerId = SERVER,
+                homeSessionServerId = SERVER,
+                conversationDirectory = directory,
+            )
 
     override fun topPageRoute(): ThreadRouteIdentity? = topPageCheckProvider?.invoke()?.route ?: topPageProvider()
 
@@ -743,6 +1260,22 @@ internal class FakeShellNavigationIntakeHost : RaftShellNavigationIntakeHost {
     }
 
     override suspend fun closeIncomingNavigationCover(): Boolean = cover?.closeAll() ?: false
+
+    override suspend fun observeLiveUpdates(wake: () -> Unit) {
+        liveUpdatesObserver?.invoke(wake)
+    }
+
+    override suspend fun openNotificationActivityTarget(serverId: String): Boolean {
+        val handled = onOpenActivityTarget?.invoke(serverId) ?: true
+        if (handled) openedActivityServers += serverId
+        return handled
+    }
+
+    override suspend fun openNotificationAppTarget(serverId: String, appId: String): Boolean {
+        val handled = onOpenAppTarget?.invoke(serverId, appId) ?: true
+        if (handled) openedAppTargets += serverId to appId
+        return handled
+    }
 
     override suspend fun perform(action: WindowNavigationAction) {
         performed += action

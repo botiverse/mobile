@@ -69,4 +69,5 @@ private data class RaftThreadRouteIdentity(
     val selectedTab: String,
 )
 
-private val RaftPageRouteIgnoredKeys: Set<String> = RaftPageKeyContentFields + RAFT_REPLACE_CURRENT_PAGE
+private val RaftPageRouteIgnoredKeys: Set<String> =
+    RaftPageKeyContentFields + RAFT_REPLACE_CURRENT_PAGE + build.raft.app.shell.RAFT_CLEAR_TO_SHELL_ROOT

@@ -51,6 +51,7 @@ import build.raft.app.toConversationOpenSourceMessageIdentity
 import build.raft.app.toRaftTimeCapabilities
 import build.raft.app.typedReplyParentConversationKindOrNull
 import build.raft.app.usesMemberScopedMentions
+import build.raft.app.shell.withRaftClearToShellRoot
 import build.raft.app.shell.withRaftOpenAnimation
 import androidx.compose.foundation.layout.offset
 import build.raft.app.ConversationOpenResolution
@@ -502,11 +503,31 @@ internal fun Pager.openStandaloneThreadLaunchPayload(
     storeScope: RaftShellStoreScope,
     /** False: shown without the push ([RAFT_OPEN_WITHOUT_ANIMATION]). */
     animated: Boolean = true,
+    /** True: clears stale pages above the live app shell root before showing this page. */
+    clearToShellRoot: Boolean = false,
 ) {
     openRaftPage(
         pageName = THREAD_PAGE,
-        pageData = threadLaunchPageData(launchPayload).withRaftOpenAnimation(animated),
+        pageData =
+            threadLaunchPageData(launchPayload)
+                .withRaftOpenAnimation(animated)
+                .withRaftClearToShellRoot(clearToShellRoot),
         storeScopeOverride = storeScope
+    )
+}
+
+/** Pops any pages stacked over the live app shell root without recreating the shell itself. */
+internal fun Pager.popToAppShellRoot(
+    storeScope: RaftShellStoreScope,
+    animated: Boolean = true,
+) {
+    openRaftPage(
+        pageName = RAFT_APP_SHELL_PAGE,
+        pageData =
+            JSONObject()
+                .withRaftOpenAnimation(animated)
+                .withRaftClearToShellRoot(true),
+        storeScopeOverride = storeScope,
     )
 }
 

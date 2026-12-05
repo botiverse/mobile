@@ -145,6 +145,7 @@ internal fun settingsWebViewPageData(
     /** Optional server UUID for a server data-export deep link (`&data_export_server=<id>`, botiverse/slock #15451). */
     dataExportServerId: String? = null,
     replaceCurrentPage: Boolean = false,
+    clearToShellRoot: Boolean = false,
 ): JSONObject =
     JSONObject().apply {
         put("pageName", SETTINGS_WEB_VIEW_PAGE)
@@ -153,6 +154,7 @@ internal fun settingsWebViewPageData(
         put(RAFT_SHELL_INSTANCE_ID, storeScope.shellInstanceId)
         storeScope.initialServerId?.let { put(RAFT_SHELL_SERVER_ID, it) }
         if (replaceCurrentPage) put(RAFT_REPLACE_CURRENT_PAGE, true)
+        if (clearToShellRoot) put(build.raft.app.shell.RAFT_CLEAR_TO_SHELL_ROOT, true)
         if (surface == SettingsWebViewSurface.ReleaseNotes) {
             releaseNotesSanitizeVersionCode(versionCode).takeIf { it.isNotBlank() }?.let {
                 put(SETTINGS_WEB_VIEW_VERSION_CODE, it)
@@ -206,6 +208,7 @@ internal fun Pager.openSettingsWebViewPage(
     dataExportId: String? = null,
     dataExportServerId: String? = null,
     replaceCurrentPage: Boolean = false,
+    clearToShellRoot: Boolean = false,
 ) {
     acquireModule<RouterModule>(RouterModule.MODULE_NAME).openPage(
         SETTINGS_WEB_VIEW_PAGE,
@@ -220,6 +223,7 @@ internal fun Pager.openSettingsWebViewPage(
             dataExportId = dataExportId,
             dataExportServerId = dataExportServerId,
             replaceCurrentPage = replaceCurrentPage,
+            clearToShellRoot = clearToShellRoot,
         ),
     )
 }
