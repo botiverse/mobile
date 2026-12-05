@@ -8233,8 +8233,8 @@
     <string name="agent_readiness_computer_feature_too_old_advisory_antigravity">%2$s 上的 %1$s 现在用的是默认模型，不是你选的那个：选模型需要 Raft Computer v%3$s 或更高。</string>
     <string name="agent_readiness_computer_feature_too_old_advisory_session_keeps_going">这次会话可以继续；结束后，%1$s 升级之前 Agent 启动不了。</string>
     <string name="agent_readiness_computer_feature_too_old_ending_desktop">在 %1$s 上更新 Raft Desktop。</string>
-    <string name="agent_readiness_computer_feature_too_old_ending_no_control">请 %2$s 的所有者 %1$s 升级它。</string>
-    <string name="agent_readiness_computer_feature_too_old_ending_no_control_unknown_owner">请 %1$s 的所有者升级它。</string>
+    <string name="agent_readiness_computer_feature_too_old_ending_no_control">请 %2$s 的主人 %1$s 升级它。</string>
+    <string name="agent_readiness_computer_feature_too_old_ending_no_control_unknown_owner">请 %1$s 的主人升级它。</string>
     <string name="agent_readiness_computer_feature_too_old_ending_target_below_min">目前还没有支持它的 Raft Computer 版本。</string>
     <string name="agent_readiness_computer_feature_too_old_ending_open_computer">去 %1$s看怎么升级。</string>
     <string name="agent_readiness_computer_feature_too_old_computer_page_link">%1$s 的页面</string>
