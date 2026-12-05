@@ -1,6 +1,12 @@
 package build.raft.app
 
+import build.raft.app.data.ConversationRepository
+import build.raft.app.data.DataResult
 import build.raft.app.data.InMemoryRaftAuthSessionStore
+import build.raft.app.data.PermissionBlocker
+import build.raft.app.data.RaftFreshnessEvent
+import build.raft.app.data.RaftFreshnessTrigger
+import build.raft.app.data.ScreenError
 import build.raft.app.data.SharedServerMembersStore
 import build.raft.app.data.StoredAuthSession
 import build.raft.app.data.StoredAuthUser
@@ -20,6 +26,7 @@ import build.raft.app.network.sync.SyncScopeKey
 import build.raft.app.network.sync.ThreadDurableLastKnownFrame
 import build.raft.app.network.sync.ThreadDurableLastKnownReader
 import build.raft.app.network.sync.TopLevelScopeRefV2
+import build.raft.app.thread.OfflineStandInRecoveryAction
 import build.raft.app.thread.RaftThreadScreenPayload
 import build.raft.app.thread.SharedThreadDataSource
 import build.raft.app.thread.SharedThreadIntent
@@ -28,18 +35,25 @@ import build.raft.app.thread.SharedThreadPayloadStore
 import build.raft.app.thread.SharedThreadStore
 import build.raft.app.thread.ThreadAccessResolution
 import build.raft.app.thread.dispatch
+import build.raft.app.thread.offlineStandInRecoveryAction
+import build.raft.app.thread.shouldRenderThreadAccessRetry
+import build.raft.app.thread.shouldRenderThreadLoadingShell
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -114,13 +128,17 @@ class SharedThreadStoreDurableLastKnownTest {
                 scope = failingScope,
             )
         failingStore.accept(SharedThreadIntent.Start(basePayload()))
-        val afterFailure = failingStore.state.value.payload
+        val afterFailureState = failingStore.state.value
+        val afterFailure = afterFailureState.payload
         assertEquals(1, failingApi.channelMessageCalls)
         assertEquals("content", afterFailure.status)
         assertTrue(afterFailure.durableLastKnown)
         assertFalse(afterFailure.backgroundRefreshing)
         assertEquals(listOf("durable body"), afterFailure.messages.map { it.body })
         assertTrue(afterFailure.mainLoadFailed, "a failed main load is flagged for recovery")
+        assertNotEquals(ThreadAccessResolution.Error, afterFailureState.accessResolution)
+        assertFalse(afterFailureState.accessResolution.shouldRenderThreadAccessRetry())
+        assertFalse(afterFailure.shouldRenderThreadLoadingShell(afterFailureState.timelineSlice, afterFailureState.accessResolution))
         failingScope.cancel()
 
         val emptyScope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
@@ -285,6 +303,146 @@ class SharedThreadStoreDurableLastKnownTest {
         smallScope.cancel()
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun anchoredOpenWithCachedDurableMessagesStaysVisibleOnTransientDnsFailureAndRecoversOnNetworkRestored() = runTest {
+        val scope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val freshness = MutableSharedFlow<RaftFreshnessEvent>(extraBufferCapacity = 16)
+        val repository =
+            SharedThreadStoreTestFakes.FakeConversationRepository(
+                threadResult = DataResult.Error(ScreenError(code = "network_dns_failed", retryable = true)),
+                messageContextResult = DataResult.Error(ScreenError(code = "network_dns_failed", retryable = true)),
+            )
+        val store =
+            SharedThreadStore(
+                dataSource =
+                    dataSource(
+                        storeScope = backgroundScope,
+                        api = SharedThreadStoreTest.FakeThreadApi(failChannelMessages = true),
+                        reader = FakeReader(frames = mapOf(partition(ownerA) to largeFrame(count = 30))),
+                        identity = { ownerA },
+                        conversationRepository = repository,
+                    ),
+                scope = scope,
+                freshness = freshness,
+                freshnessNowMillis = { 1_000L },
+                freshnessLiveConnectionToken = { null },
+            )
+        try {
+            // Notification tap focused on a brand-new message not yet in the 30 cached durable messages.
+            store.accept(SharedThreadIntent.Start(basePayload().copy(focusedMessageId = "m-push-31")))
+            val failed = store.state.value
+            assertEquals("content", failed.payload.status)
+            assertEquals(30, failed.payload.messages.size)
+            assertTrue(failed.payload.durableLastKnown)
+            assertTrue(failed.payload.mainLoadFailed)
+            assertEquals(ThreadAccessResolution.Loading, failed.accessResolution)
+            assertFalse(failed.accessResolution.shouldRenderThreadAccessRetry())
+            assertFalse(failed.payload.shouldRenderThreadLoadingShell(failed.timelineSlice, failed.accessResolution))
+            assertEquals(OfflineStandInRecoveryAction.Refresh, offlineStandInRecoveryAction(failed.payload))
+
+            // Network restores: store freshness observer retries the failed main load and resolves access.
+            val recoveredSnapshot =
+                SharedThreadStoreTest.threadSnapshot(body = "fresh push message", id = "m-push-31", seq = 31)
+            repository.messageContextResult = DataResult.Content(recoveredSnapshot)
+            repository.threadResult = DataResult.Content(recoveredSnapshot)
+            store.setFreshnessObserver(serverId = "server-1", active = true)
+            freshness.tryEmit(RaftFreshnessEvent(RaftFreshnessTrigger.NetworkRestored))
+            runCurrent()
+
+            val recovered = store.state.value
+            assertEquals("content", recovered.payload.status)
+            assertFalse(recovered.payload.durableLastKnown)
+            assertFalse(recovered.payload.mainLoadFailed)
+            assertEquals(ThreadAccessResolution.Resolved, recovered.accessResolution)
+            assertTrue(recovered.payload.messages.any { it.id == "m-push-31" && it.body == "fresh push message" })
+        } finally {
+            store.clear()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun coldOpenWithoutCachedMessagesStillSurfacesFullScreenErrorOnTransientFailure() = runTest {
+        val scope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val repository =
+            SharedThreadStoreTestFakes.FakeConversationRepository(
+                threadResult = DataResult.Error(ScreenError(code = "network_dns_failed", retryable = true)),
+            )
+        val store =
+            SharedThreadStore(
+                dataSource =
+                    dataSource(
+                        storeScope = backgroundScope,
+                        api = SharedThreadStoreTest.FakeThreadApi(failChannelMessages = true),
+                        reader = FakeReader(frames = emptyMap()),
+                        identity = { ownerA },
+                        conversationRepository = repository,
+                    ),
+                scope = scope,
+            )
+        store.accept(SharedThreadIntent.Start(basePayload()))
+        val failed = store.state.value
+        assertEquals("error", failed.payload.status)
+        assertTrue(failed.payload.messages.isEmpty())
+        assertEquals(ThreadAccessResolution.Error, failed.accessResolution)
+        assertTrue(failed.accessResolution.shouldRenderThreadAccessRetry())
+        scope.cancel()
+    }
+
+    @Test
+    fun permanent404And403ErrorsStillFailClosedOverCachedDurableMessages() = runTest {
+        // 404 / unavailable: clears durable stand-in and enters ThreadAccessResolution.Error.
+        val notFoundScope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val notFoundStore =
+            SharedThreadStore(
+                dataSource =
+                    dataSource(
+                        storeScope = backgroundScope,
+                        api = SharedThreadStoreTest.FakeThreadApi(failChannelMessages = true),
+                        reader = FakeReader(frames = mapOf(partition(ownerA) to frame("durable body"))),
+                        identity = { ownerA },
+                        conversationRepository =
+                            SharedThreadStoreTestFakes.FakeConversationRepository(
+                                threadResult = DataResult.Error(ScreenError(code = "http_404", retryable = false)),
+                            ),
+                    ),
+                scope = notFoundScope,
+            )
+        notFoundStore.accept(SharedThreadIntent.Start(basePayload()))
+        val notFound = notFoundStore.state.value
+        assertEquals(ThreadAccessResolution.Error, notFound.accessResolution)
+        assertTrue(notFound.accessResolution.shouldRenderThreadAccessRetry())
+        assertFalse(notFound.payload.durableLastKnown)
+        assertEquals(OfflineStandInRecoveryAction.None, offlineStandInRecoveryAction(notFound.payload))
+        notFoundScope.cancel()
+
+        // 403 / NoPermission: clears durable stand-in and enters ThreadAccessResolution.NoPermission.
+        val forbiddenScope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val forbiddenStore =
+            SharedThreadStore(
+                dataSource =
+                    dataSource(
+                        storeScope = backgroundScope,
+                        api = SharedThreadStoreTest.FakeThreadApi(failChannelMessages = true),
+                        reader = FakeReader(frames = mapOf(partition(ownerA) to frame("durable body"))),
+                        identity = { ownerA },
+                        conversationRepository =
+                            SharedThreadStoreTestFakes.FakeConversationRepository(
+                                threadResult = DataResult.NoPermission(PermissionBlocker(code = "thread_forbidden")),
+                            ),
+                    ),
+                scope = forbiddenScope,
+            )
+        forbiddenStore.accept(SharedThreadIntent.Start(basePayload()))
+        val forbidden = forbiddenStore.state.value
+        assertEquals(ThreadAccessResolution.NoPermission, forbidden.accessResolution)
+        assertEquals("no_permission", forbidden.payload.status)
+        assertTrue(forbidden.payload.messages.isEmpty())
+        assertFalse(forbidden.payload.durableLastKnown)
+        forbiddenScope.cancel()
+    }
+
     private class FakeReader(
         private val frames: Map<DurablePartitionKey, ThreadDurableLastKnownFrame>,
     ) : ThreadDurableLastKnownReader {
@@ -314,6 +472,7 @@ class SharedThreadStoreDurableLastKnownTest {
         identity: () -> ThreadReplyCacheIdentitySnapshot,
         diagnosticsLogger: (String) -> Unit = {},
         serverMembersStore: SharedServerMembersStore? = null,
+        conversationRepository: ConversationRepository? = null,
     ): SharedThreadDataSource =
         SharedThreadDataSource(
             threadParseDispatcher = storeScope.testDispatcher(),
@@ -326,6 +485,7 @@ class SharedThreadStoreDurableLastKnownTest {
             durableLastKnownReader = reader,
             diagnosticsLogger = diagnosticsLogger,
             serverMembersStore = serverMembersStore,
+            conversationRepository = conversationRepository,
         )
 
     private fun partition(identity: ThreadReplyCacheIdentitySnapshot): DurablePartitionKey =

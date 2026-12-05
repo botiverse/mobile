@@ -13,6 +13,8 @@ import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
 import androidx.test.runner.lifecycle.Stage
 import java.util.concurrent.atomic.AtomicReference
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
 import org.junit.Test
 import org.json.JSONException
 import org.json.JSONObject
@@ -96,19 +98,34 @@ class AndroidShellTaskReuseConnectedTest {
         val taskId = initialActivity.taskId
         val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
         try {
+            waitForNotificationOpenReadiness(initialTarget.shellInstanceId)
             val notificationIntent =
                 AndroidUnreadNotificationPoster.unreadNotificationLaunchIntent(
                     context,
                     notificationRequest(messageId = "message-notification-reuse"),
                 )
             context.startActivity(requireNotNull(notificationIntent))
-            waitForReplacementAppShell(instrumentation, initialActivity)
+            instrumentation.waitForIdleSync()
 
             assertEquals(1, waitForTaskActivityCount(activityManager, taskId, expectedCount = 1))
+            assertFalse(initialActivity.isDestroyed)
+            assertSame(initialActivity, waitForResumedAppShell(instrumentation))
         } finally {
             activityManager.appTasks.firstOrNull { it.taskInfo?.taskId == taskId }?.finishAndRemoveTask()
             AndroidShellWindowRegistry.clearForTest()
         }
+    }
+
+    private fun waitForNotificationOpenReadiness(
+        shellInstanceId: String,
+        timeoutMillis: Long = 5_000,
+    ) {
+        val deadline = SystemClock.uptimeMillis() + timeoutMillis
+        while (SystemClock.uptimeMillis() < deadline) {
+            if (AndroidSystemNotificationOpenReadiness.isReady(shellInstanceId)) return
+            SystemClock.sleep(10)
+        }
+        error("Timed out waiting for notification open readiness for $shellInstanceId")
     }
 
     private fun appShellIntent(
