@@ -96,6 +96,47 @@ internal fun homeSearchChannelFilters(state: SharedHomeState): List<SearchChanne
         .distinctBy { it.id }
 }
 
+/** What a conversation's own search is limited to (web MessageSearchPage `scopePlace`, slock #18340). */
+internal enum class SearchScopeKind { Channel, DirectMessage, Lounge }
+
+/**
+ * A conversation's own search's scope as its chip draws it (web SearchFilterBar, slock #18340): the
+ * place's own icon (a channel's kind glyph, the lock of a private one; @ for a DM; the Lounge's
+ * sofa) and its bare [name], with no "#" or "@" (the icon says it). [conversationLabel] names it as
+ * the hits name theirs (#channel, @person, a Lounge's title), for screen readers.
+ */
+internal data class SearchScopePlace(
+    val id: String,
+    val kind: SearchScopeKind,
+    val name: String,
+    val icon: RaftLucideIconName,
+) {
+    val conversationLabel: String
+        get() =
+            when (kind) {
+                SearchScopeKind.Channel -> "#$name"
+                SearchScopeKind.DirectMessage -> "@$name"
+                SearchScopeKind.Lounge -> name
+            }
+}
+
+/** The scope of a search limited to [channelId]: a Home channel, a DM or an agent's Lounge; null when none holds it. */
+internal fun homeSearchScopePlace(state: SharedHomeState, channelId: String?): SearchScopePlace? {
+    val id = channelId?.takeIf { it.isNotBlank() } ?: return null
+    val snapshot = (state.content as? SharedHomeContentState.Content)?.snapshot
+    if (snapshot != null) {
+        snapshot.channels.firstOrNull { it.channelId?.value == id }?.let { channel ->
+            // web `ChannelIcon`: the glyph the sidebar draws for it (a private channel's lock).
+            val glyph = RaftChannelKinds.from(snapshot).glyph(id, channel.channelType)
+            return SearchScopePlace(id, SearchScopeKind.Channel, channel.name.removePrefix("#"), glyph.iconName)
+        }
+        snapshot.directMessages
+            .firstOrNull { (it.channelId?.value ?: it.threadId.value) == id }
+            ?.let { dm -> return SearchScopePlace(id, SearchScopeKind.DirectMessage, dm.name.removePrefix("@"), RaftLucideIconName.AtSign) }
+    }
+    return agentLoungeSearchScopeOrNull(id)?.let { lounge -> SearchScopePlace(id, SearchScopeKind.Lounge, lounge.label, lounge.icon) }
+}
+
 internal enum class SearchEntityType {
     Channel,
     DirectMessage,

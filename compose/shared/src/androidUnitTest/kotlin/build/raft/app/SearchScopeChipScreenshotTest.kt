@@ -14,6 +14,8 @@ import build.raft.app.compat.pager.Pager
 import build.raft.app.compat.pager.RaftPageActivity
 import build.raft.app.data.SharedHomeSearchPanelState
 import build.raft.app.settings.SearchChannelFilterItem
+import build.raft.app.settings.SearchScopeKind
+import build.raft.app.settings.SearchScopePlace
 import build.raft.app.settings.SharedHomeSearchFilters
 import build.raft.designsystem.theme.RaftAppearance
 import build.raft.designsystem.theme.RaftTheme
@@ -29,8 +31,9 @@ import org.robolectric.annotation.GraphicsMode
  * the scope where the Channel chip sits. artin (#proj-mobile:#563): it was a 22dp badge among
  * the 32dp chips. It is the Channel chip applied (`info-soft`, the conversation's icon, an ×),
  * 32dp like the rest, and pressing it is Search everywhere (Jasper's raft-design rule: every item
- * in a filter strip is a control of the strip's height). A channel and a DM, at a 412dp phone,
- * English and Chinese. Verify / record as [RaftRobolectricScreenshot].
+ * in a filter strip is a control of the strip's height). Its icon is the place's own and its name
+ * bare (slock #18340): a private channel's lock, a DM's @, a Lounge's sofa and title. At a 412dp
+ * phone, English and Chinese. Verify / record as [RaftRobolectricScreenshot].
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -38,10 +41,10 @@ class SearchScopeChipScreenshotTest {
     @get:Rule
     val activities = RobolectricComposeActivityRule()
 
-    @Test @Config(sdk = [34], qualifiers = "w412dp-h160dp-xxhdpi")
+    @Test @Config(sdk = [34], qualifiers = "w412dp-h220dp-xxhdpi")
     fun scopeChipEnglish() = capture("search.scope-chip.en")
 
-    @Test @Config(sdk = [34], qualifiers = "zh-rCN-w412dp-h160dp-xxhdpi")
+    @Test @Config(sdk = [34], qualifiers = "zh-rCN-w412dp-h220dp-xxhdpi")
     fun scopeChipChinese() = capture("search.scope-chip.zh")
 
     private fun capture(name: String) {
@@ -55,8 +58,9 @@ class SearchScopeChipScreenshotTest {
             CompositionLocalProvider(LocalActivity provides RaftPageActivity(pager)) {
                 RaftTheme(appearance = RaftAppearance.Light) {
                     Column(Modifier.fillMaxSize().background(RaftTheme.colors.layerCanvas)) {
-                        ScopedFilterRow(stageChannel)
+                        ScopedFilterRow(stageScope)
                         ScopedFilterRow(dmScope)
+                        ScopedFilterRow(loungeScope)
                     }
                 }
             }
@@ -66,13 +70,19 @@ class SearchScopeChipScreenshotTest {
 
 private val stageChannel = SearchChannelFilterItem(id = "c-stage", label = "wg-stage", icon = RaftLucideIconName.Hash)
 
-private val dmScope = SearchChannelFilterItem(id = "c-dm", label = "@Remy", icon = RaftLucideIconName.Bot)
+private val dmChannel = SearchChannelFilterItem(id = "c-dm", label = "@Remy", icon = RaftLucideIconName.Bot)
+
+private val stageScope = SearchScopePlace(id = "c-stage", kind = SearchScopeKind.Channel, name = "wg-stage", icon = RaftLucideIconName.Private)
+
+private val dmScope = SearchScopePlace(id = "c-dm", kind = SearchScopeKind.DirectMessage, name = "Remy", icon = RaftLucideIconName.AtSign)
+
+private val loungeScope = SearchScopePlace(id = "c-lounge", kind = SearchScopeKind.Lounge, name = "Atlas's Lounge", icon = RaftLucideIconName.Sofa)
 
 @Composable
-private fun ScopedFilterRow(scope: SearchChannelFilterItem) {
+private fun ScopedFilterRow(scope: SearchScopePlace) {
     SharedHomeSearchFilters(
         state = SharedHomeSearchPanelState(serverId = "server-1", selectedChannelId = scope.id),
-        channelFilters = listOf(stageChannel, dmScope),
+        channelFilters = listOf(stageChannel, dmChannel),
         senderAnchorChanged = {},
         channelAnchorChanged = {},
         timeAnchorChanged = {},

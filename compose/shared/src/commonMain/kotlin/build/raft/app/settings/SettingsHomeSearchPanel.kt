@@ -576,10 +576,9 @@ internal fun SharedHomeSearchPanel(
     }
     // Nav spec §7.2 / web MessageSearchPage `scopeConversation`: a conversation's own search
     // ("In #general" in the filter strip, "Search everywhere" atop the results).
-    val scope: SearchChannelFilterItem? =
+    val scope: SearchScopePlace? =
         if (onExpandToSearchTab != null) {
-            channelFilters.firstOrNull { it.id == state.selectedChannelId }
-                ?: agentLoungeSearchScopeOrNull(state.selectedChannelId)
+            remember(homeState, state.selectedChannelId) { homeSearchScopePlace(homeState, state.selectedChannelId) }
         } else {
             null
         }
