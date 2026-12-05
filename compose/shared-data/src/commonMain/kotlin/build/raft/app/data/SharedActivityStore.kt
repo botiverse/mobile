@@ -1978,7 +1978,8 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                             selectedFilter = targetFilter,
                             loading = false,
                             refreshing = true,
-                            error = null,
+                            errorCode = null,
+                            loadMoreErrorCode = null,
                         )
                     } else {
                         SharedActivityState(
@@ -2005,7 +2006,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         warmServerStates[serverId] =
             WarmActivityServerState(
                 ownerUserId = state.ownerUserId,
-                state = state.copy(loading = false, refreshing = false, error = null),
+                state = state.copy(loading = false, refreshing = false, errorCode = null, loadMoreErrorCode = null),
                 realtimeHighWater = realtimeHighWater.toMap(),
                 optimisticSendBaselines = optimisticSendBaselines.toMap(),
                 pendingOptimisticLocalIds = pendingOptimisticLocalIds.mapValues { (_, ids) -> ids.toList() },
