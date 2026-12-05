@@ -32,7 +32,10 @@ import build.raft.designsystem.components.RaftBannerStatus
 import build.raft.designsystem.components.RaftButton
 import build.raft.designsystem.components.RaftButtonSize
 import build.raft.designsystem.components.RaftButtonVariant
+import build.raft.designsystem.components.RaftGlyph
+import build.raft.designsystem.components.RaftGlyphIcon
 import build.raft.designsystem.components.RaftIconButton
+import build.raft.designsystem.components.RaftTextLink
 import build.raft.designsystem.components.RaftRadioGroup
 import build.raft.designsystem.components.RaftRadioRow
 import build.raft.designsystem.components.RaftTab
@@ -132,6 +135,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 import androidx.compose.ui.unit.sp
 import build.raft.app.data.map
 import build.raft.app.fill
@@ -1511,30 +1515,50 @@ internal fun MembersAgentRuntimeErrorBanner(
         )
         return
     }
-    // raft-ui PanelNotice under the header: the runtime error, then Copy Info and View Logs.
+    // raft-ui PanelNotice under the header, as web AgentRuntimeErrorNotice: the runtime error, then
+    // its actions on the right, centred on the first line (PanelNoticeActions): a ghost icon button
+    // that copies the diagnostic info (web CopyableCodeAction, `icon-md` with the 16px Copy, turning
+    // to a check once copied) and a `text-footnote` View logs TextLink (raft-design "When something
+    // fails": a button that copies, and a View logs link). Web `line-clamp-2`, with the whole text
+    // in a tooltip on the notice (a long press here).
     RaftPanelNotice(
         message = if (canViewPrivate || coded != null) errorText else stringResource(Res.string.member_state_agent_error),
         modifier = modifier,
         // Web: a manager's detail goes under the code's headline (muted).
         details = listOfNotNull(coded?.detail?.trim()?.takeIf { canViewPrivate && it.isNotEmpty() }),
         status = RaftBannerStatus.Warning,
-        // The error text gets the full width; the actions go underneath. Web `line-clamp-2`, with
-        // the whole text in a tooltip on the notice (a long press here).
         maxLines = 2,
         messageTooltip = true,
-        stackActions = true,
         actions = if (canViewPrivate) {
             {
-                RaftButton(
-                    text = stringResource(Res.string.member_action_copy_info),
-                    onClick = onCopyInfo,
-                    variant = RaftButtonVariant.Ghost
-                )
+                // Web CopyableCodeAction: a check and "Copied" for a moment after a copy, then back.
+                var copied by remember { mutableStateOf(false) }
+                LaunchedEffect(copied) {
+                    if (copied) {
+                        delay(MembersAgentCopyFeedbackMillis)
+                        copied = false
+                    }
+                }
+                val copyLabel = stringResource(if (copied) Res.string.common_copied else Res.string.member_action_copy_info)
+                RaftIconButton(
+                    onClick = {
+                        onCopyInfo()
+                        copied = true
+                    },
+                    tooltip = copyLabel,
+                    modifier = Modifier.testTag(MembersAgentRuntimeErrorNoticeTestTags.CopyInfo),
+                    variant = RaftButtonVariant.Ghost,
+                    size = RaftIconButtonSize.Md,
+                ) {
+                    RaftGlyphIcon(if (copied) RaftGlyph.Check else RaftGlyph.Copy, size = 16.dp)
+                }
                 if (showViewLogs) {
-                    RaftButton(
+                    RaftTextLink(
                         text = stringResource(Res.string.member_action_view_logs),
                         onClick = onViewLogs,
-                        variant = RaftButtonVariant.Ghost
+                        modifier = Modifier.testTag(MembersAgentRuntimeErrorNoticeTestTags.ViewLogs),
+                        style = RaftTheme.typography.footnote,
+                        maxLines = 1,
                     )
                 }
             }
@@ -1542,6 +1566,14 @@ internal fun MembersAgentRuntimeErrorBanner(
             null
         }
     )
+}
+
+/** raft-ui `useCopyToClipboard({ timeout: 1400 })` in CopyableCodeRoot. */
+private const val MembersAgentCopyFeedbackMillis = 1_400L
+
+internal object MembersAgentRuntimeErrorNoticeTestTags {
+    const val CopyInfo = "agent-runtime-error-copy-info"
+    const val ViewLogs = "agent-runtime-error-view-logs"
 }
 
 internal object MembersAgentBillingBannerTestTags {
