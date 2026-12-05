@@ -3,6 +3,7 @@ package build.raft.app.thread
 import build.raft.app.RaftThreadSurfaceKind
 import build.raft.app.canRetainThreadPageFor
 import build.raft.app.data.DataResult
+import build.raft.app.data.isAuthSessionError
 import build.raft.app.data.isOlderMessageCardRevision
 import build.raft.app.data.isRegressingActionCardState
 import build.raft.app.data.EmptyReason
@@ -10,6 +11,7 @@ import build.raft.app.data.MessageMutationSummary
 import build.raft.app.data.MessageReactionSummary
 import build.raft.app.data.map
 import build.raft.app.data.realtime.RealtimeSocketEvents
+import build.raft.app.isConversationAccessLost
 import build.raft.app.keepKnownDelegatedBy
 import build.raft.app.messages
 import build.raft.app.model.Message
@@ -221,13 +223,25 @@ internal fun RaftThreadScreenPayload.withInitialHomeConversationAccessFallbackUn
         withInitialHomeConversationAccessFallback(candidate)
     }
 
+/**
+ * Distinguishes transient transport/DNS/reachability-gate/5xx failures from permanent access,
+ * auth, or unavailable (404/deleted) errors when deciding whether cached durable content may
+ * stay visible while awaiting background recovery (#proj-mobile:#555).
+ */
+internal fun DataResult.Error.isTransientThreadRefreshError(): Boolean =
+    error.retryable &&
+        !isConversationAccessLost() &&
+        !isConversationUnavailableErrorCode(error.code) &&
+        !error.isAuthSessionError()
+
 internal fun ThreadAccessResolution.afterRefreshResult(
     result: DataResult<*>,
     canonicalAccessResolved: Boolean,
     homeLookupComplete: Boolean,
     homeAccessCandidate: ConversationAccessCandidate?,
     requiresParentAccessCandidate: Boolean,
-    hasReadableCanonicalReplyContent: Boolean
+    hasReadableCanonicalReplyContent: Boolean,
+    preserveCachedContentOnTransientError: Boolean = false
 ): ThreadAccessResolution =
     when (result) {
         is DataResult.Content ->
@@ -262,7 +276,13 @@ internal fun ThreadAccessResolution.afterRefreshResult(
                 else -> ThreadAccessResolution.Loading
             }
         is DataResult.NoPermission -> ThreadAccessResolution.NoPermission
-        is DataResult.Error -> if (this == ThreadAccessResolution.Resolved) this else ThreadAccessResolution.Error
+        is DataResult.Error ->
+            when {
+                this == ThreadAccessResolution.Resolved -> this
+                preserveCachedContentOnTransientError && result.isTransientThreadRefreshError() ->
+                    ThreadAccessResolution.Loading
+                else -> ThreadAccessResolution.Error
+            }
     }
 
 // Canonical reply content proves read access independently of parent/origin

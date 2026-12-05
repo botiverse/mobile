@@ -461,17 +461,18 @@ import kotlin.time.TimeSource
             return routeEnvironmentChangedResponse()
         }
         val gate = reachabilityGates.forBaseUrl(requestBaseUrl)
-        val probe =
-            when (val admission = gate.admit()) {
+        val allowForegroundProbe = priority == DataRequestPriority.Foreground
+        val admission =
+            when (val result = gate.admit(allowForegroundProbe = allowForegroundProbe)) {
                 is RaftHostReachabilityGate.Admission.Blocked -> {
                     warningLogger(
                         "endpoint category=$category path=$normalizedPath method=${method.uppercase()} " +
                             "code=0 durationMs=0 result=network_error" +
-                            admission.response.transportDiagnosticsLogSuffix()
+                            result.response.transportDiagnosticsLogSuffix()
                     )
-                    return admission.response
+                    return result.response
                 }
-                is RaftHostReachabilityGate.Admission.Proceed -> admission.probe
+                is RaftHostReachabilityGate.Admission.Proceed -> result
             }
         var recorded = false
         return try {
@@ -573,7 +574,12 @@ import kotlin.time.TimeSource
                 if (ssoRequiredSignal.observe(response.code, response.errorBodyText, response.responseHeaders.raftResponseTraceIdOrNull())) {
                     criticalWarningLogger("sso_required path=$normalizedPath action=sign_in_again")
                 }
-                gate.record(response, probe)
+                gate.record(
+                    response = response,
+                    probe = admission.probe,
+                    epoch = admission.epoch,
+                    isForeground = allowForegroundProbe,
+                )
                 recorded = true
                 response
             }
@@ -588,7 +594,7 @@ import kotlin.time.TimeSource
             )
         } finally {
             // Cancelled, timed out or thrown: a probe that never reported must not keep the gate shut.
-            if (!recorded) gate.abandon(probe)
+            if (!recorded) gate.abandon(probe = admission.probe, epoch = admission.epoch)
         }
     }
 

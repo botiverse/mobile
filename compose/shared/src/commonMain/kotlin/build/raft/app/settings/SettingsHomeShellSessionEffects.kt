@@ -707,13 +707,13 @@ internal fun AppShellWindowNavigationEventEffects(
             }
         eventBus.post(
             eventName = RaftSystemNotificationContract.OpenReadyEventName,
-            eventData = JSONObject(),
+            eventData = JSONObject().put(RAFT_SHELL_INSTANCE_ID, storeScope.shellInstanceId),
             source = "app_shell_notification_navigation_ready"
         )
         onDispose {
             eventBus.post(
                 eventName = RaftSystemNotificationContract.OpenNotReadyEventName,
-                eventData = JSONObject(),
+                eventData = JSONObject().put(RAFT_SHELL_INSTANCE_ID, storeScope.shellInstanceId),
                 source = "app_shell_notification_navigation_not_ready"
             )
             subscription.close()

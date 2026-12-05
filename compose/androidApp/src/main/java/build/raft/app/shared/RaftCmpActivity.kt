@@ -1649,16 +1649,26 @@ internal open class RaftCmpActivity :
         // Activities above it finish onDestroy(): trim stale entries synchronously.
         RaftActivityPageOpens.Process.broughtToFront(this, taskId)
         AndroidAppScopeRealtimeOwner.onActivityNewIntent(intent)
+        val incomingPageName = resolvedPageName(intent)
+        val incomingPageDataText = resolvedPageData(intent).text
+        val notificationEvent = systemNotificationOpenEventFromPageDataOrNull(incomingPageDataText)
+        val currentShellId = androidShellLaunchTarget?.shellInstanceId ?: DEFAULT_ANDROID_SHELL_INSTANCE_ID
+        val incomingShellId = shellInstanceIdFromPageDataOrNull(incomingPageDataText)
         if (
             shouldPreserveLiveAppShellOnNewIntent(
                 currentPageName = pageName,
-                incomingPageName = resolvedPageName(intent),
+                incomingPageName = incomingPageName,
                 preserveRequested = intent.getBooleanExtra(KEY_PRESERVE_LIVE_SHELL_ON_NEW_INTENT, false),
                 recreatePending = recreateOnResume,
+                hostAttached = hostAttached,
+                notificationOpenEventPresent = notificationEvent != null,
+                notificationOpenReady = AndroidSystemNotificationOpenReadiness.isReady(currentShellId),
+                currentShellInstanceId = currentShellId,
+                incomingShellInstanceId = incomingShellId,
             )
         ) {
             val externalShareToken =
-                externalShareTokenFromPageDataOrNull(resolvedPageData(intent).text)
+                externalShareTokenFromPageDataOrNull(incomingPageDataText)
             if (externalShareToken != null) {
                 nav3Stack?.let { stack ->
                     if (stack.pages.size > 1) {
@@ -1671,18 +1681,38 @@ internal open class RaftCmpActivity :
                 )
             }
             val openDownloadCenter =
-                shouldOpenDownloadCenterFromPageData(resolvedPageData(intent).text)
+                shouldOpenDownloadCenterFromPageData(incomingPageDataText)
             if (openDownloadCenter) {
                 build.raft.app.RaftDownloadCenterLaunchIngress.submit(
                     source = "android_download_notification",
                     targetShellInstanceId = androidShellLaunchTarget?.shellInstanceId,
                 )
             }
+            if (notificationEvent != null) {
+                nav3Stack?.let { stack ->
+                    if (
+                        shouldClearNav3StackForNotificationTap(
+                            stackPageCount = stack.pages.size,
+                            topPage = stack.pages.lastOrNull()?.args,
+                            notificationEvent = notificationEvent,
+                        )
+                    ) {
+                        raftAndroidNav3ClearForWindowReplace(stack, nav3Results)
+                    }
+                }
+                notificationEvent.put(ANDROID_SHELL_INSTANCE_ID_KEY, currentShellId)
+                postAndroidAppScopeEvent(
+                    eventName = build.raft.app.data.RaftSystemNotificationContract.OpenEventName,
+                    eventData = notificationEvent,
+                    source = "android_notification_new_intent",
+                )
+            }
             val line =
-                "host_new_intent page=${resolvedPageName(intent)} currentPage=${pageSpec?.pageName.orEmpty()} " +
+                "host_new_intent page=$incomingPageName currentPage=${pageSpec?.pageName.orEmpty()} " +
                     "state=${lifecycle.currentState} recreate=preserved" +
                     (if (externalShareToken != null) " externalShare=delivered" else "") +
-                    (if (openDownloadCenter) " downloadCenter=delivered" else "")
+                    (if (openDownloadCenter) " downloadCenter=delivered" else "") +
+                    (if (notificationEvent != null) " notification=delivered" else "")
             RaftAppLog.record("SlockKuiklyActivity", line)
             RaftAndroidLocalDiagnostics.recordLog("info", "SlockKuiklyActivity", line)
             return
@@ -4222,6 +4252,7 @@ internal object RaftAdapters {
         installAndroidAppScopeSharedKeyValueStores(context)
         installAndroidAppScopePlatformFileResolver(context)
         installAndroidAppScopeEventBus(context)
+        AndroidSystemNotificationOpenReadiness.install()
         installAndroidThreadComposerTemporaryFileRetirement(context)
         RaftAndroidSqlDatabaseContext.init(context)
         SharedBinaryDownloader.setDiagnosticsLogger { tag, message ->
