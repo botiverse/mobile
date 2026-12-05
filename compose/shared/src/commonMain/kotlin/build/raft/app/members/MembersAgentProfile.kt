@@ -4,7 +4,6 @@ import androidx.compose.ui.platform.testTag
 import build.raft.designsystem.components.raftTouchTarget
 import build.raft.designsystem.components.RaftTextFieldDefaults
 import build.raft.app.data.AgentBlockedState
-import build.raft.app.agents.AgentStateHistorySection
 import build.raft.app.agents.AgentVoiceSection
 import build.raft.app.assistant.AssistantProfilePausedNotice
 import build.raft.app.assistant.AssistantOwnerSection
@@ -2363,20 +2362,6 @@ private fun MembersAgentSkillsSectionHost(
 @Composable
 internal fun MembersAgentVoiceSectionHost(agentId: MemberId) {
     AgentVoiceSection(agentId = agentId.value) { content ->
-        Column(modifier = Modifier.fillMaxWidth()) {
-            MembersProfileFullBleedDivider()
-            Column(modifier = Modifier.fillMaxWidth().padding(top = MembersProfileSectionPaddingY), content = content)
-        }
-    }
-}
-
-/**
- * Agent state-history read grants & read log (web AgentDetailPanel `AgentStateHistory`), framed as
- * the profile's other sections: a full-bleed separator, then the section's own padding.
- */
-@Composable
-internal fun MembersAgentStateHistorySectionHost(agentId: MemberId) {
-    AgentStateHistorySection(agentId = agentId.value) { content ->
         Column(modifier = Modifier.fillMaxWidth()) {
             MembersProfileFullBleedDivider()
             Column(modifier = Modifier.fillMaxWidth().padding(top = MembersProfileSectionPaddingY), content = content)
