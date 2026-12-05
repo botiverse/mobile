@@ -28,6 +28,52 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class LazyViewportControllerTest {
+    /**
+     * raft-ui 0.115.0 VirtualList (raft-design #1609): the reader's own scroll (a finger, or a mouse
+     * wheel or trackpad, which ThreadMessagesList reports as PointerDown too) drops a Latest command
+     * still pending, and a streaming reply that grows meanwhile does not re-pin the bottom; settled
+     * away from the end, growth replays the row being read, never Latest.
+     */
+    @Test
+    fun readerScrollDuringStreamingGrowthIsNotPutBackAtTheBottom() {
+        val following =
+            reduceLazyViewport(
+                LazyViewportControllerState(),
+                LazyViewportEvent.FollowLatest(canOverrideUserDragging = true)
+            )
+        val grew = reduceLazyViewport(following, LazyViewportEvent.ContentMutated(LazyViewportMutation.HeightChange))
+        val pendingLatest = grew.pendingCommand!!
+        assertEquals(LazyViewportCommandTarget.Latest, pendingLatest.target)
+
+        val scrolling = reduceLazyViewport(grew, LazyViewportEvent.PointerDown)
+        assertNull(scrolling.pendingCommand)
+        assertFalse(scrolling.accepts(pendingLatest))
+
+        val grewWhileScrolling =
+            reduceLazyViewport(scrolling, LazyViewportEvent.ContentMutated(LazyViewportMutation.HeightChange))
+        assertNull(grewWhileScrolling.pendingCommand)
+        assertEquals(
+            LazyViewportIntent.UserDragging,
+            reduceLazyViewport(grewWhileScrolling, LazyViewportEvent.FollowLatest(canOverrideUserDragging = false)).intent
+        )
+
+        val settled =
+            reduceLazyViewport(
+                grewWhileScrolling,
+                LazyViewportEvent.PointerSettled(
+                    epoch = grewWhileScrolling.epoch,
+                    atRenderedBottom = false,
+                    anchorMessageId = "message-3",
+                    anchorOffset = 12,
+                    layoutGeneration = 4L
+                )
+            )
+        assertIs<LazyViewportIntent.Anchored>(settled.intent)
+        val grewAfterSettle =
+            reduceLazyViewport(settled, LazyViewportEvent.ContentMutated(LazyViewportMutation.HeightChange))
+        assertIs<LazyViewportCommandTarget.Anchor>(grewAfterSettle.pendingCommand?.target)
+    }
+
     @Test
     fun pinnedTopPrependKeepsAbsoluteTopAndNeverRestoresOldAnchor() {
         val pinned = reduceLazyViewport(LazyViewportControllerState(), LazyViewportEvent.PinTop)

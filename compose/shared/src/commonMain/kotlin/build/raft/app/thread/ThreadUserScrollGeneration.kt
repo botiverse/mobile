@@ -45,9 +45,16 @@ internal class ThreadUserScrollGeneration {
      * wide code block or table), which moves no row of the list.
      */
     fun onListPointerEvent(eventType: PointerEventType, scrollDeltaY: Float) {
-        if (eventType == PointerEventType.Scroll && scrollDeltaY.isFinite() && scrollDeltaY != 0f) value += 1
+        if (isReaderWheelScroll(eventType, scrollDeltaY)) value += 1
     }
 }
+
+/**
+ * A mouse wheel or trackpad scroll up or down over the list: the reader's own scroll, as a finger's
+ * drag is. Hover and a sideways swipe are not.
+ */
+internal fun isReaderWheelScroll(eventType: PointerEventType, scrollDeltaY: Float): Boolean =
+    eventType == PointerEventType.Scroll && scrollDeltaY.isFinite() && scrollDeltaY != 0f
 
 /**
  * Feeds every pointer event over the thread list to [ThreadUserScrollGeneration.onListPointerEvent]
@@ -57,8 +64,9 @@ internal class ThreadUserScrollGeneration {
 internal fun Modifier.threadListWheelScroll(
     userScrollGeneration: ThreadUserScrollGeneration,
     newerGestureDemandTracker: ThreadNewerGestureDemandTracker? = null,
+    onReaderWheelScroll: (() -> Unit)? = null,
 ): Modifier =
-    pointerInput(userScrollGeneration, newerGestureDemandTracker) {
+    pointerInput(userScrollGeneration, newerGestureDemandTracker, onReaderWheelScroll) {
         awaitPointerEventScope {
             while (true) {
                 val event = awaitPointerEvent()
@@ -67,6 +75,7 @@ internal fun Modifier.threadListWheelScroll(
                     eventType = event.type,
                     scrollDeltaY = scrollDeltaY,
                 )
+                if (isReaderWheelScroll(event.type, scrollDeltaY)) onReaderWheelScroll?.invoke()
                 newerGestureDemandTracker?.onListPointerEvent(
                     eventType = event.type,
                     scrollDeltaY = scrollDeltaY,

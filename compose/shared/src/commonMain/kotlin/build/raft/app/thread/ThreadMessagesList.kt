@@ -100,6 +100,7 @@ import build.raft.app.MemberDetailIdentity
 import build.raft.app.RAFT_ADAPTIVE_DETAIL_GENERATION
 import build.raft.app.compat.json.JSONObject
 import build.raft.app.compat.pager.Pager
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
@@ -2427,6 +2428,71 @@ private fun ThreadMessagesListContent(
                 // No longer a row of this list: the bar does not keep a summary for it (web).
                 DisposableEffect(taskHeadRow) { onDispose { taskHeadRow.scrollState.updateHeadInView(true) } }
             }
+            // The reader's scroll settled (a finger let go, or a wheel or trackpad stopped): follow the
+            // latest row again when it rests at the end, else hold the row being read.
+            val settleReaderScroll: suspend (Long) -> Unit = settle@{ settlingEpoch ->
+                withFrameNanos { }
+                snapshotFlow { listState.isScrollInProgress }
+                    .first { inProgress -> !inProgress }
+                if (
+                    viewportControllerState.epoch != settlingEpoch ||
+                    viewportControllerState.intent != LazyViewportIntent.UserDragging
+                ) {
+                    return@settle
+                }
+                val anchor =
+                    listState.threadFirstVisibleMessageAnchor(
+                        timelineSlice = currentPayloadState.value,
+                        userScrollGeneration = userScrollGeneration.value
+                    )
+                newerPageCycle
+                    ?.takeIf { cycle ->
+                        cycle.requestViewportEpoch == settlingEpoch
+                    }
+                    ?.let { cycle ->
+                        newerPageCycle = cycle.copy(anchor = anchor)
+                    }
+                // The row being read (top in view), which the reading-anchor
+                // keeper and the HeightChange replays then hold in place.
+                val readingAnchor =
+                    listState.threadReadingAnchorMessage(
+                        timelineSlice = currentPayloadState.value,
+                        userScrollGeneration = userScrollGeneration.value
+                    )
+                val settledAtBottom =
+                    listState.isLatestItemAtRenderedBottom(
+                        latestItemIndex = currentLatestItemIndexState.value,
+                        allowSparseTopFit = currentSparseTopAnchoredState.value,
+                    )
+                dispatchViewportEvent(
+                    LazyViewportEvent.PointerSettled(
+                        epoch = settlingEpoch,
+                        atRenderedBottom = settledAtBottom,
+                        anchorMessageId = readingAnchor?.messageId,
+                        anchorOffset = readingAnchor?.offset ?: 0,
+                        layoutGeneration = viewportLayoutGeneration
+                    )
+                )
+            }
+            // A mouse wheel or trackpad scroll is the reader's own, as a finger's drag is (raft-ui
+            // 0.115.0 VirtualList, raft-design #1609): it ends following the latest row and drops a
+            // Latest command still pending, so a streaming reply that grows while the reader scrolls
+            // up does not put them back at the bottom. It settles like a drag let go; scrolled back
+            // to the end, the list follows the latest row again.
+            val wheelSettleJob = remember(threadInstanceKey) { arrayOfNulls<Job>(1) }
+            val onReaderWheelScrollState =
+                rememberUpdatedState {
+                    dispatchViewportEvent(LazyViewportEvent.PointerDown)
+                    val settlingEpoch = viewportControllerState.epoch
+                    wheelSettleJob[0]?.cancel()
+                    wheelSettleJob[0] =
+                        coroutineScope.launch {
+                            // The wheel's scroll starts after this event reaches the list.
+                            withFrameNanos { }
+                            settleReaderScroll(settlingEpoch)
+                        }
+                }
+            val onReaderWheelScroll = remember(threadInstanceKey) { { onReaderWheelScrollState.value() } }
             // Drag the list toward its start to see message times (ThreadMessageTimeReveal.kt): where
             // no tab pager surrounds the list, and not while messages are being selected.
             val timeRevealState = rememberThreadTimeRevealState(threadInstanceKey)
@@ -2526,7 +2592,11 @@ private fun ThreadMessagesListContent(
                     .keyboardDismissModeInteractiveIOS()
                     // A mouse wheel or trackpad scrolls without a touch: the touch listener below
                     // never sees it (task #253 / #258).
-                    .threadListWheelScroll(userScrollGeneration, newerGestureDemandTracker)
+                    .threadListWheelScroll(
+                        userScrollGeneration = userScrollGeneration,
+                        newerGestureDemandTracker = newerGestureDemandTracker,
+                        onReaderWheelScroll = onReaderWheelScroll,
+                    )
                     .touchListenerWithConfiguration { type, position, touchSlop ->
                         newerGestureDemandTracker.onTouch(
                             type = type,
@@ -2566,50 +2636,7 @@ private fun ThreadMessagesListContent(
                             TouchType.Up -> {
                                 newerPointerGestureActive = false
                                 val settlingEpoch = viewportControllerState.epoch
-                                coroutineScope.launch {
-                                    withFrameNanos { }
-                                    snapshotFlow { listState.isScrollInProgress }
-                                        .first { inProgress -> !inProgress }
-                                    if (
-                                        viewportControllerState.epoch != settlingEpoch ||
-                                        viewportControllerState.intent != LazyViewportIntent.UserDragging
-                                    ) {
-                                        return@launch
-                                    }
-                                    val anchor =
-                                        listState.threadFirstVisibleMessageAnchor(
-                                            timelineSlice = currentPayloadState.value,
-                                            userScrollGeneration = userScrollGeneration.value
-                                        )
-                                    newerPageCycle
-                                        ?.takeIf { cycle ->
-                                            cycle.requestViewportEpoch == settlingEpoch
-                                        }
-                                        ?.let { cycle ->
-                                            newerPageCycle = cycle.copy(anchor = anchor)
-                                        }
-                                    // The row being read (top in view), which the reading-anchor
-                                    // keeper and the HeightChange replays then hold in place.
-                                    val readingAnchor =
-                                        listState.threadReadingAnchorMessage(
-                                            timelineSlice = currentPayloadState.value,
-                                            userScrollGeneration = userScrollGeneration.value
-                                        )
-                                    val settledAtBottom =
-                                        listState.isLatestItemAtRenderedBottom(
-                                            latestItemIndex = currentLatestItemIndexState.value,
-                                            allowSparseTopFit = currentSparseTopAnchoredState.value,
-                                        )
-                                    dispatchViewportEvent(
-                                        LazyViewportEvent.PointerSettled(
-                                            epoch = settlingEpoch,
-                                            atRenderedBottom = settledAtBottom,
-                                            anchorMessageId = readingAnchor?.messageId,
-                                            anchorOffset = readingAnchor?.offset ?: 0,
-                                            layoutGeneration = viewportLayoutGeneration
-                                        )
-                                    )
-                                }
+                                coroutineScope.launch { settleReaderScroll(settlingEpoch) }
                             }
                         }
                     }
