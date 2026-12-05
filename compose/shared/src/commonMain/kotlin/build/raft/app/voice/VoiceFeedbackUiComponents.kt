@@ -3,6 +3,7 @@ package build.raft.app.voice
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -27,7 +28,12 @@ import build.raft.designsystem.tokens.RaftStroke
 // Shared UI primitives for voice dictation & agent voice call feedback (`#wg-call:#7`,
 // parity with `botiverse/slock#17246`).
 
-/** Compact selectable issue-tag chip used in post-dictation and post-call feedback forms. */
+/**
+ * Selectable issue tag of the post-dictation and post-call feedback forms. web
+ * ComposerVoiceDictationFeedbackOverlay draws each tag as a raft-ui `Button size="xs"`
+ * (`h-control-small` 32px, control radius, 12px ends, `text-control`), the height of the form's
+ * other buttons, so it is that box here too (#proj-mobile:#563: a 26dp chip among 32dp buttons).
+ */
 @Composable
 internal fun VoiceFeedbackTagChip(
     label: String,
@@ -37,7 +43,7 @@ internal fun VoiceFeedbackTagChip(
     modifier: Modifier = Modifier,
 ) {
     val colors = RaftTheme.colors
-    val shape = RoundedCornerShape(RaftRadius.Chip)
+    val shape = RoundedCornerShape(RaftRadius.Control)
     val fill =
         when {
             !enabled -> colors.fillMuted
@@ -70,12 +76,13 @@ internal fun VoiceFeedbackTagChip(
                     selected = selected,
                 )
                 .semantics { toggleableState = ToggleableState(selected) }
-                .padding(horizontal = 10.dp, vertical = 5.dp),
+                .heightIn(min = 32.dp)
+                .padding(horizontal = 12.dp),
         contentAlignment = Alignment.Center,
     ) {
         RaftText(
             text = label,
-            style = RaftTheme.typography.caption.copy(fontWeight = FontWeight.Medium),
+            style = RaftTheme.typography.control.copy(fontWeight = FontWeight.SemiBold),
             color = textColor,
             maxLines = 1,
             softWrap = false,

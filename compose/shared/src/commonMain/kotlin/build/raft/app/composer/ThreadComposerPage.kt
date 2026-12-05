@@ -5843,24 +5843,10 @@ private fun ComposerMentionSuggestionContent(
     }
 }
 
-/** raft-ui `Badge appearance="soft" variant="muted"`: 22dp, chip radius, caption semibold. */
+/** web MentionSuggestionList's actor-type tag: raft-ui `Badge appearance="soft" variant="muted"`. */
 @Composable
 private fun ComposerSuggestionSoftBadge(label: String) {
-    Box(
-        modifier =
-            Modifier
-                .height(22.dp)
-                .background(RaftColor.InactiveSoft, RoundedCornerShape(RaftAppRadius.Chip))
-                .padding(horizontal = 6.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text = label,
-            style = RaftType.Caption.withRaftFontWeight(FontWeight.SemiBold),
-            color = RaftColor.TextBlack,
-            maxLines = 1
-        )
-    }
+    RaftBadge(text = label, appearance = RaftBadgeAppearance.Soft, variant = RaftBadgeVariant.Muted)
 }
 
 /** Web hides the "Not notified" banner in a DM composer (`isDmComposer`: the composer's own channel is a DM). */

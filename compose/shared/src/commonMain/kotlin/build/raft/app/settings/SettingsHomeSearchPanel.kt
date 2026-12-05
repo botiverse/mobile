@@ -1,5 +1,7 @@
 package build.raft.app.settings
 
+import build.raft.designsystem.components.RaftTextLinkVariant
+import build.raft.designsystem.components.RaftTextLink
 import build.raft.designsystem.components.raftSafeAreaHorizontalPadding
 import build.raft.app.resources.*
 import build.raft.app.settings.iconName
@@ -1265,8 +1267,9 @@ private fun SharedHomeSearchHistorySection(
     onRemove: (String) -> Unit,
     onClear: () -> Unit,
 ) {
-    // The history heading reads as a search `sectionHeading` (footnote bold hint); the
-    // entries are raft-ui Combobox chips (`h-7` chip radius, `fill-muted`, footnote semibold).
+    // web SearchHistorySection: the heading reads as a search `sectionHeading` (footnote bold
+    // hint) with its actions as muted footnote TextLinks 16dp apart; the entries are raft-ui
+    // soft Badges (22dp, chip radius, `fill-muted`, caption semibold, 14dp clock), 6dp apart.
     Column(
         modifier =
             Modifier
@@ -1298,6 +1301,7 @@ private fun SharedHomeSearchHistorySection(
                 color = RaftColor.ForegroundHint,
                 modifier = Modifier.weight(1f),
             )
+            Spacer(Modifier.width(12.dp))
             SharedHomeSearchHistoryTextAction(
                 label =
                     if (editing) {
@@ -1308,6 +1312,7 @@ private fun SharedHomeSearchHistorySection(
                 onClick = { onEditingChange(!editing) },
                 visualTextScale = visualTextScale,
             )
+            Spacer(Modifier.width(16.dp))
             SharedHomeSearchHistoryTextAction(
                 label = stringResource(Res.string.search_home_clear),
                 onClick = onClear,
@@ -1316,8 +1321,8 @@ private fun SharedHomeSearchHistorySection(
         }
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             history.forEach { query ->
                 SharedHomeSearchHistoryTag(
@@ -1338,21 +1343,13 @@ private fun SharedHomeSearchHistoryTextAction(
     onClick: () -> Unit,
     visualTextScale: Float = 1f,
 ) {
-    Box(
-        modifier =
-            Modifier
-                .height(44.dp)
-                .raftClickable(onClick = onClick)
-                .padding(horizontal = 8.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        RaftText(
+    // web `<TextLink className="text-footnote">` (muted); the row keeps its 44dp height.
+    Box(Modifier.heightIn(min = 44.dp), contentAlignment = Alignment.Center) {
+        RaftTextLink(
             text = label,
-            style =
-                RaftTheme.typography.footnote
-                    .copy(fontWeight = FontWeight.Bold)
-                    .withHomeSearchVisualTextScale(visualTextScale),
-            color = RaftColor.TextBlack,
+            onClick = onClick,
+            variant = RaftTextLinkVariant.Muted,
+            style = RaftTheme.typography.footnote.withHomeSearchVisualTextScale(visualTextScale),
             maxLines = 1,
         )
     }
@@ -1375,35 +1372,35 @@ private fun SharedHomeSearchHistoryTag(
     Box(
         modifier =
             Modifier
-                .height(if (editing) 44.dp else 28.dp)
+                .height(if (editing) 44.dp else 22.dp)
                 .widthIn(max = 260.dp),
         contentAlignment = Alignment.Center,
     ) {
         Row(
             modifier =
                 Modifier
-                    .height(28.dp)
+                    .height(22.dp)
                     .background(RaftColor.FillMuted, RoundedCornerShape(RaftAppRadius.Chip)),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Row(
                 modifier =
                     Modifier
-                        .height(28.dp)
+                        .height(22.dp)
                         .weight(1f, fill = false)
-                        .padding(start = 8.dp, end = if (editing) 0.dp else 8.dp),
+                        .padding(start = 6.dp, end = if (editing) 0.dp else 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 RaftLucideIcon(
                     RaftLucideIconName.Clock,
                     color = raftArgbHex(RaftColor.ForegroundHint),
-                    modifier = Modifier.size(12.dp),
+                    modifier = Modifier.size(14.dp),
                 )
                 RaftText(
                     text = query,
                     style =
-                        RaftTheme.typography.footnote
+                        RaftTheme.typography.caption
                             .copy(fontWeight = FontWeight.SemiBold)
                             .withHomeSearchVisualTextScale(visualTextScale),
                     color = RaftColor.TextBlack,
@@ -1412,9 +1409,9 @@ private fun SharedHomeSearchHistoryTag(
                 )
             }
             if (editing) {
-                // `chipRemove`: a 14dp hint X; the slot keeps the 44dp remove target.
+                // web's `size-5.5` remove: a 14dp hint X; the slot keeps the 44dp remove target.
                 Box(
-                    modifier = Modifier.size(width = 44.dp, height = 28.dp),
+                    modifier = Modifier.size(width = 28.dp, height = 22.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     RaftLucideIcon(
@@ -1427,7 +1424,7 @@ private fun SharedHomeSearchHistoryTag(
         }
         if (editing) {
             // Raw clickables on purpose: while editing, the two targets are 44dp tall over the
-            // 28dp chip, so raftClickable's press would spill past the chip's edges.
+            // 22dp chip, so raftClickable's press would spill past the chip's edges.
             Row(modifier = Modifier.matchParentSize()) {
                 Box(
                     modifier =

@@ -1,5 +1,7 @@
 package build.raft.app
 
+import androidx.compose.runtime.CompositionLocalProvider
+import build.raft.designsystem.components.LocalRaftBarButtons
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -201,6 +203,9 @@ internal fun RaftAppBrowserTopBar(
                     )
                 }
             }
+            // The head's icon-lg More is a bar button, as Back and Close beside it (web
+            // WebPreviewHead: every action a PanelAction): 28dp under a mouse or trackpad.
+            CompositionLocalProvider(LocalRaftBarButtons provides true) {
             Row(
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -315,6 +320,7 @@ internal fun RaftAppBrowserTopBar(
                         size = RaftCloseButtonSize.Bar,
                     )
                 }
+            }
             }
         }
         Box(
