@@ -129,7 +129,7 @@ class AgentMigrationTargetInfoTest {
     }
 
     @Test
-    fun rowRuntimeMarksDeduplicateByBrandMergeSignedOutAndCapAtFive() {
+    fun rowRuntimeMarksDeduplicateByBrandMergeSignedOutAndKeepEveryMark() {
         val mixedPi =
             collapseAgentMigrationTargetRuntimeMarks(
                 listOf(
@@ -149,9 +149,8 @@ class AgentMigrationTargetInfoTest {
                 AgentMigrationTargetRuntimeMarkState("custom-a", signedOut = false),
                 AgentMigrationTargetRuntimeMarkState("custom-b", signedOut = false),
             ),
-            mixedPi.visible,
+            mixedPi,
         )
-        assertEquals(0, mixedPi.overflowCount)
 
         // Reverse order (ready first, signed-out second) still stays ready.
         val readyThenSignedOut =
@@ -161,28 +160,18 @@ class AgentMigrationTargetInfoTest {
                     AgentMigrationTargetRuntimeMarkState("builtin", signedOut = true),
                 ),
             )
-        assertEquals(listOf(AgentMigrationTargetRuntimeMarkState("pi", signedOut = false)), readyThenSignedOut.visible)
+        assertEquals(listOf(AgentMigrationTargetRuntimeMarkState("pi", signedOut = false)), readyThenSignedOut)
 
-        // Exactly 5 distinct marks show no "+N"; 8 distinct marks cap at 5 with "+3".
-        val five =
-            collapseAgentMigrationTargetRuntimeMarks(
-                listOf("claude", "codex", "grok", "pi", "antigravity").map {
-                    AgentMigrationTargetRuntimeMarkState(it, signedOut = false)
-                },
-            )
-        assertEquals(5, five.visible.size)
-        assertEquals(0, five.overflowCount)
-
-        val eightWithDuplicates =
+        // #proj-mobile:#572: no cap. Nine runtimes with pi + builtin sharing one mark keep all 8 distinct marks.
+        val nineWithDuplicates =
             collapseAgentMigrationTargetRuntimeMarks(
                 listOf("claude", "codex", "grok", "pi", "builtin", "antigravity", "kimi-sdk", "opencode", "cursor").map {
                     AgentMigrationTargetRuntimeMarkState(it, signedOut = false)
                 },
             )
         assertEquals(
-            listOf("claude", "codex", "grok", "pi", "antigravity"),
-            eightWithDuplicates.visible.map { it.runtime },
+            listOf("claude", "codex", "grok", "pi", "antigravity", "kimi-sdk", "opencode", "cursor"),
+            nineWithDuplicates.map { it.runtime },
         )
-        assertEquals(3, eightWithDuplicates.overflowCount)
     }
 }

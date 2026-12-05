@@ -10,6 +10,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import build.raft.designsystem.text.RaftText
+import build.raft.app.data.RuntimeQuotaLinePart
+import androidx.compose.ui.text.TextLayoutResult
+import build.raft.designsystem.theme.RaftTheme
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
@@ -483,7 +489,7 @@ class AgentMigrationTargetListUiTest {
         }
 
     @Test
-    fun targetRowDeduplicatesMarksHidesDeprecatedCapsAtFiveAndWrapsInfoWhole() =
+    fun targetRowDeduplicatesMarksHidesDeprecatedShowsEveryMarkAndWrapsInfoWhole() =
         runRobolectricComposeUiTest {
             val gb = 1024.0 * 1024.0 * 1024.0
             val memory = ComputerSizeStatus(12 * gb, 32 * gb)
@@ -500,8 +506,8 @@ class AgentMigrationTargetListUiTest {
                         agentCount = 1,
                         runtimes = listOf("claude", "gemini", "copilot", "kimi", "pi-sdk"),
                     ),
-                    // Overflow + dedup + wrap: 12 raw runtimes -> 4 deprecated hidden (kimi/copilot/gemini/pi-sdk),
-                    // pi + builtin collapse to 1 Pi mark -> 7 distinct marks -> 5 shown + "+2",
+                    // Dedup + wrap: 12 raw runtimes -> 4 deprecated hidden (kimi/copilot/gemini/pi-sdk),
+                    // pi + builtin collapse to 1 Pi mark -> all 7 distinct marks shown, no "+N" (#proj-mobile:#572),
                     // and full "3 agents · RAM 63% used · Disk 76% used" drops cleanly onto line 2 without ellipsis.
                     AgentMigrationComputer(
                         id = "m-many",
@@ -559,8 +565,6 @@ class AgentMigrationTargetListUiTest {
                 .assertCountEquals(1)
             onAllNodesWithTag(AgentMigrationTargetTestTags.runtimeMarkItem("m-inline", "pi"), useUnmergedTree = true)
                 .assertCountEquals(0)
-            onAllNodesWithTag(AgentMigrationTargetTestTags.runtimeMarksMore("m-inline"), useUnmergedTree = true)
-                .assertCountEquals(0)
             val inlineMarksBounds = onNodeWithTag(AgentMigrationTargetTestTags.runtimeMarks("m-inline"), useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
             val inlineInfoBounds = onNodeWithTag(AgentMigrationTargetTestTags.info("m-inline"), useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
             assertTrue(
@@ -569,17 +573,14 @@ class AgentMigrationTargetListUiTest {
             )
             assertEquals(1, placedFactsSeparators("m-inline"), "the \"·\" between the marks and the info shows")
 
-            // Many Box: 5 visible marks (claude, codex, grok, pi, antigravity) + "+2" (kimi-sdk, opencode),
-            // pi + builtin collapsed to a single Pi mark, and deprecated runtimes excluded.
-            onAllNodesWithTag(AgentMigrationTargetTestTags.runtimeMarkItem("m-many", "pi"), useUnmergedTree = true)
-                .assertCountEquals(1)
-            onAllNodesWithTag(AgentMigrationTargetTestTags.runtimeMarkItem("m-many", "antigravity"), useUnmergedTree = true)
-                .assertCountEquals(1)
-            onAllNodesWithTag(AgentMigrationTargetTestTags.runtimeMarkItem("m-many", "kimi"), useUnmergedTree = true)
-                .assertCountEquals(0)
-            onNodeWithTag(AgentMigrationTargetTestTags.runtimeMarksMore("m-many"), useUnmergedTree = true)
-                .assertIsDisplayed()
-            // Spoken label lists every non-deprecated runtime including overflowed ones.
+            // Many Box: every distinct mark (claude, codex, grok, pi, antigravity, kimi-sdk, opencode),
+            // pi + builtin collapsed to a single Pi mark, and deprecated runtimes excluded; no "+N".
+            for (markKey in listOf("claude", "codex", "grok", "pi", "antigravity", "kimi", "opencode")) {
+                onAllNodesWithTag(AgentMigrationTargetTestTags.runtimeMarkItem("m-many", markKey), useUnmergedTree = true)
+                    .assertCountEquals(1)
+            }
+            onNodeWithText("+", substring = true, useUnmergedTree = true).assertDoesNotExist()
+            // Spoken label lists every non-deprecated runtime.
             onNodeWithTag(AgentMigrationTargetTestTags.runtimeMarks("m-many"), useUnmergedTree = true)
                 .assertContentDescriptionEquals("Claude Code, Codex CLI, Grok Build, Pi, Built-in Pi, Antigravity CLI, Kimi Code, OpenCode")
             // Info line drops as a whole onto line 2 without the inline separator dot.
@@ -597,6 +598,79 @@ class AgentMigrationTargetListUiTest {
             assertTrue(mark.height > 0f && mark.bottom <= manyInfoBounds.top, "a mark is drawn whole above the facts (mark=$mark, info=$manyInfoBounds)")
             // Each fact is its own, whole (RaftChoiceListMetaLine facts, slock#18260).
             assertEquals(listOf("3 agents", "RAM 63% used", "Disk 76% used"), infoFacts("m-many"))
+        }
+
+    /** #proj-mobile:#572 (Jasper, 2786f208 b88ea302; web slock #18348): the quota line is shown whole, never breaking inside a window. */
+    @Test
+    fun usageLineWrapsBetweenPartsAndNeverInsideAWindow() =
+        runRobolectricComposeUiTest {
+            val parts =
+                listOf(
+                    RuntimeQuotaLinePart("Claude Max 20x Team Premium seat, annual billing"),
+                    RuntimeQuotaLinePart("5 小时 已用 30%"),
+                    RuntimeQuotaLinePart("本周 已用完 · 3 天后", usedUp = true),
+                )
+            val line = agentMigrationQuotaLine(parts, Color.Red)
+            var layout: TextLayoutResult? = null
+            setContent {
+                MigrationFixtureHost {
+                    Box(Modifier.width(150.dp)) {
+                        RaftText(line, style = RaftTheme.typography.footnote, color = Color.Black, onTextLayout = { layout = it })
+                    }
+                }
+            }
+            waitForIdle()
+
+            val result = checkNotNull(layout)
+            assertTrue(!result.hasVisualOverflow, "nothing is cut")
+            val text = line.text
+            val planEnd = text.indexOf('\u00A0')
+            assertTrue(result.getLineForOffset(planEnd - 1) > 0, "the plan, wider than the row alone, breaks inside itself")
+            var start = planEnd
+            parts.drop(1).forEach { part ->
+                val from = text.indexOf(part.text.first(), start)
+                val to = from + keepRunWhole(part.text).length - 1
+                assertEquals(result.getLineForOffset(from), result.getLineForOffset(to), "\"${part.text}\" stays on one line")
+                start = to + 1
+            }
+            (0 until result.lineCount).forEach { lineIndex ->
+                val lineText = text.substring(result.getLineStart(lineIndex), result.getLineEnd(lineIndex)).trimStart()
+                assertTrue(!lineText.startsWith("·"), "no line starts with the \"·\": \"$lineText\"")
+            }
+            // The used-up window keeps the warning colour.
+            assertTrue(line.spanStyles.any { it.item.color == Color.Red && text.substring(it.start, it.end).startsWith("本") })
+        }
+
+    /** #proj-mobile:#572 (Kirby, 2786f208 c51020b3): marks wider than the row wrap only between two marks, none cut. */
+    @Test
+    fun runtimeMarksWiderThanTheRowWrapBetweenMarks() =
+        runRobolectricComposeUiTest {
+            val runtimes =
+                listOf("claude", "codex", "grok", "pi", "antigravity", "kimi-sdk", "cursor", "opencode", "qwen")
+                    .map { AgentMigrationTargetRuntimeMarkState(it, signedOut = false) }
+            setContent {
+                MigrationFixtureHost {
+                    // 14dp marks, 6dp apart: three fit in 60dp.
+                    Box(Modifier.width(60.dp).testTag("marks-frame")) {
+                        AgentMigrationTargetRuntimeMarks(machineId = "m-wrap", runtimes = runtimes, color = Color.Black)
+                    }
+                }
+            }
+            waitForIdle()
+
+            val frame = onNodeWithTag("marks-frame").fetchSemanticsNode().boundsInRoot
+            val keys = listOf("claude", "codex", "grok", "pi", "antigravity", "kimi", "cursor", "opencode", "qwen")
+            val marks =
+                keys.map { key ->
+                    onNodeWithTag(AgentMigrationTargetTestTags.runtimeMarkItem("m-wrap", key), useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+                }
+            marks.forEachIndexed { index, mark ->
+                assertTrue(mark.left >= frame.left && mark.right <= frame.right + 0.5f, "mark ${keys[index]} is whole inside the row ($mark, row $frame)")
+                assertEquals(marks[0].width, mark.width, 0.5f, "mark ${keys[index]} is not cut")
+            }
+            val lineTops = marks.map { it.top }.distinct()
+            assertEquals(3, lineTops.size, "nine marks wrap onto three lines of three: $marks")
+            onNodeWithText("+", substring = true, useUnmergedTree = true).assertDoesNotExist()
         }
 
     @Test

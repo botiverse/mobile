@@ -38,6 +38,9 @@ import org.robolectric.annotation.GraphicsMode
  * - twelve computers: the search field above the list, which scrolls inside its frame; and the
  *   same with "tyz" typed, the chosen computer staying first above the matches;
  * - a Computer older than the memory report: no memory part on its line;
+ * - quota lines in full (#proj-mobile:#572): breaking only between parts, a long plan inside
+ *   itself, and artin's row (note, quota, seven marks, facts), in English and Chinese;
+ * - nine runtimes on a row: all nine marks, no "+N" (#proj-mobile:#572), in English and Chinese;
  * - the details sheet of an online computer (its usage card, agents, memory and disk) and of an
  *   offline one (how long it has been offline, 2 agents, no memory or disk data).
  * Quota lines come through the real usage store from a fake transport ([PickerUsageApi]).
@@ -59,14 +62,40 @@ class AgentMigrationTargetListScreenshotTest {
     @Test
     fun describedLight() = dialog("agent.migration.targets.described", RaftAppAppearance.Light, describedComputers)
 
-    private fun dialog(name: String, appearance: RaftAppAppearance, computers: List<AgentMigrationComputer>, query: String = "") =
+    /** #proj-mobile:#572: a row with nine runtimes draws all nine marks, no "+N"; English and Chinese. */
+    @Test
+    fun nineMarksLight() = dialog("agent.migration.targets.nine-marks", RaftAppAppearance.Light, nineMarkComputers)
+
+    @Test
+    @Config(sdk = [34], qualifiers = "zh-rCN-w390dp-h760dp-xxhdpi")
+    fun nineMarksChinese() = dialog("agent.migration.targets.nine-marks.zh", RaftAppAppearance.Light, nineMarkComputers)
+
+    /**
+     * #proj-mobile:#572 (Jasper, 2786f208 b88ea302): the quota line in full, breaking only between
+     * its parts, each window on one line; a plan wider than the row breaks inside itself. With an
+     * artin-like row: an owner's note, the quota line, seven marks and the facts.
+     */
+    @Test
+    @Config(sdk = [34], qualifiers = "zh-rCN-w390dp-h760dp-xxhdpi")
+    fun usageLineChinese() = dialog("agent.migration.targets.usage-line.zh", RaftAppAppearance.Light, usageLineComputers, usage = usageLineUsage)
+
+    @Test
+    fun usageLineLight() = dialog("agent.migration.targets.usage-line", RaftAppAppearance.Light, usageLineComputers, usage = usageLineUsage)
+
+    private fun dialog(
+        name: String,
+        appearance: RaftAppAppearance,
+        computers: List<AgentMigrationComputer>,
+        query: String = "",
+        usage: Map<String, String> = targetUsage,
+    ) =
         RaftRobolectricScreenshot.capture(name, appearance, reportDir = "build/reports/home-screenshots", activities = activities) {
             TargetsFixtureHost {
                 val inputs = targetInputs(computers)
                 val state = AgentMigrationState(agentId = MemberId("agent-ada"), loaded = true)
                 val targets = agentMigrationTargets(inputs)
                 val selected = agentMigrationResolvedTarget(null, targets, inputs.hostedAvailable)
-                val usage = rememberPickerAccess(targetUsage)
+                val usageAccess = rememberPickerAccess(usage)
                 Column(Modifier.fillMaxSize().background(RaftTheme.colors.foreground.copy(alpha = 0.6f)).padding(top = 76.dp)) {
                     RaftDialogSheetSurface(
                         title = agentMigrationStartDialogTitle(inputs),
@@ -76,7 +105,7 @@ class AgentMigrationTargetListScreenshotTest {
                         modifier = Modifier.fillMaxSize(),
                         commitVariant = RaftButtonVariant.Warning
                     ) {
-                        AgentMigrationStartForm(state, inputs, targets, selected, onSelect = {}, usage = usage, initialQuery = query)
+                        AgentMigrationStartForm(state, inputs, targets, selected, onSelect = {}, usage = usageAccess, initialQuery = query)
                     }
                 }
             }
@@ -152,14 +181,14 @@ private val threeComputers =
     listOf(
         target(SOURCE, "artin-debian-agent", agents = 4),
         target("m-1", "Studio Mac", memory = size(12.0, 32.0), disk = size(120.0, 500.0), agents = 3, mine = true, runtimes = listOf("claude", "codex")),
-        // Seven runtimes: five marks and "+2", so its facts wrap whole under the marks (#proj-mobile:#533).
+        // Seven runtimes: seven marks (#proj-mobile:#572), so its facts wrap whole under the marks (#proj-mobile:#533).
         target("m-2", "Lab Box", memory = size(3.4, 16.0), disk = size(48.2, 256.0), agents = 1, mine = false, ownerName = "Tao", runtimes = listOf("claude", "codex", "grok", "pi", "antigravity", "kimi-sdk", "opencode")),
         // Offline for three hours at the fixture's now (2026-10-22T02:10Z).
         target("m-3", "Build Box", memory = size(8.0, 16.0), disk = size(30.0, 120.0), agents = 2, online = false, lastHeartbeat = "2026-10-21T23:10:00.000Z", mine = true, runtimes = listOf("claude"))
     )
 
 // A row with every line (#proj-mobile 2786f208): the owner's note, the quota line, seven runtimes
-// (five marks and "+2") and the facts, each wrapping onto its own line; and a plain row.
+// (seven marks) and the facts, each wrapping onto its own line; and a plain row.
 private val describedComputers =
     listOf(
         target(SOURCE, "artin-debian-agent", agents = 4),
@@ -173,6 +202,66 @@ private val describedComputers =
             runtimes = listOf("claude", "codex", "grok", "pi", "antigravity", "kimi-sdk", "opencode"),
             description = "claude dev@example.com",
         ),
+    )
+
+// #proj-mobile:#572: nine runtimes, nine marks (no "+N"); one row with an owner's note, one plain.
+private val nineMarkRuntimes = listOf("claude", "codex", "grok", "pi", "antigravity", "kimi-sdk", "cursor", "opencode", "qwen")
+
+private val nineMarkComputers =
+    listOf(
+        target(SOURCE, "artin-debian-agent", agents = 4),
+        target("m-1", "Studio Mac", memory = size(12.0, 32.0), disk = size(120.0, 500.0), agents = 3, runtimes = nineMarkRuntimes),
+        target(
+            "m-2",
+            "Lab Box",
+            memory = size(3.4, 16.0),
+            disk = size(48.2, 256.0),
+            agents = 1,
+            mine = false,
+            ownerName = "Tao",
+            runtimes = nineMarkRuntimes,
+            description = "claude dev@example.com",
+        ),
+    )
+
+// #proj-mobile:#572: quota lines in full. m-1's plan is wider than the row by itself; m-2's plan
+// fits and its windows move whole; m-artin is the row artin reported (note, quota, seven marks, facts).
+private val usageLineComputers =
+    listOf(
+        target(SOURCE, "artin-debian-agent", agents = 4),
+        target("m-1", "Studio Mac", memory = size(12.0, 32.0), disk = size(120.0, 500.0), agents = 3, runtimes = listOf("claude", "codex")),
+        target("m-2", "Lab Box", memory = size(3.4, 16.0), disk = size(48.2, 256.0), agents = 1, runtimes = listOf("claude")),
+        target(
+            "m-artin",
+            "artin-fluence-claude",
+            memory = size(24.6, 32.0),
+            disk = size(230.0, 500.0),
+            agents = 5,
+            runtimes = listOf("claude", "codex", "grok", "pi", "antigravity", "kimi-sdk", "opencode"),
+            description = "claude dev@example.com",
+        ),
+    )
+
+private val usageLineUsage =
+    mapOf(
+        "m-1" to
+            claudeUsage(
+                """{"id":"w0_a","label":"Current session","status":"ok","usedRatio":0.3,"resetsAt":"2026-10-22T05:10:00.000Z"}""",
+                """{"id":"w1_b","label":"Current week (all models)","status":"ok","usedRatio":0.12,"resetsAt":"2026-10-27T04:10:00.000Z"}""",
+                plan = "Max 20x · Opus 4.7 (1M context) · Team Premium seat, annual billing",
+            ),
+        "m-2" to
+            claudeUsage(
+                """{"id":"w0_a","label":"Current session","status":"limit_reached","usedRatio":1,"resetsAt":"2026-10-22T05:10:00.000Z"}""",
+                """{"id":"w1_b","label":"Current week (all models)","status":"ok","usedRatio":0.45,"resetsAt":"2026-10-27T04:10:00.000Z"}""",
+                plan = "Max 20x Team Premium seat",
+            ),
+        "m-artin" to
+            claudeUsage(
+                """{"id":"w0_a","label":"Current session","status":"ok","usedRatio":0.3,"resetsAt":"2026-10-22T05:10:00.000Z"}""",
+                """{"id":"w1_b","label":"Current week (all models)","status":"ok","usedRatio":0.12,"resetsAt":"2026-10-27T04:10:00.000Z"}""",
+                plan = "Max 20x Team Premium seat",
+            ),
     )
 
 // Labels as the Computer sends them for Claude (OAR); ids are opaque.

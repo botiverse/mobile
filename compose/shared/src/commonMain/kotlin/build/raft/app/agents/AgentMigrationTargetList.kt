@@ -32,6 +32,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -261,17 +262,39 @@ private fun agentMigrationTargetInfoFactLines(info: List<String>, diskLow: Strin
         )
 }
 
-/** The quota line with a used-up window in `warning-strong` (raft-ui ChoiceList > Content). */
+/**
+ * The quota line in full (#proj-mobile:#572, Jasper in 2786f208 b88ea302; web
+ * `RuntimeUsageLineText`, slock #18348): the plan, then each window, " · " between them, a
+ * used-up window in `warning-strong` (raft-ui ChoiceList > Content). It wraps like any text but
+ * never inside a window (web `whitespace-nowrap`): each window's spaces are no-break spaces and
+ * its characters are joined by word joiners, so "5 小时 已用 30%" stays on one line. The plan
+ * breaks only where text would (when it alone is wider than the row), and a line never starts
+ * with the "·".
+ */
 @Composable
-private fun agentMigrationQuotaLine(parts: List<RuntimeQuotaLinePart>): AnnotatedString {
+internal fun agentMigrationQuotaLine(parts: List<RuntimeQuotaLinePart>): AnnotatedString {
     val warning = RaftTheme.colors.warningStrong
-    return buildAnnotatedString {
+    return agentMigrationQuotaLine(parts, warning)
+}
+
+internal fun agentMigrationQuotaLine(parts: List<RuntimeQuotaLinePart>, warning: Color): AnnotatedString =
+    buildAnnotatedString {
         parts.forEachIndexed { index, part ->
-            if (index > 0) append(" · ")
-            if (part.usedUp) withStyle(SpanStyle(color = warning)) { append(part.text) } else append(part.text)
+            if (index > 0) append("\u00A0· ")
+            // The first part is the plan (or the plan's "needs attention" alone): it may wrap.
+            val text = if (index == 0) part.text else keepRunWhole(part.text)
+            if (part.usedUp) withStyle(SpanStyle(color = warning)) { append(text) } else append(text)
         }
     }
-}
+
+/** [text] with no break opportunity inside: no-break spaces, a word joiner between characters. */
+internal fun keepRunWhole(text: String): String =
+    buildString {
+        text.forEachIndexed { index, char ->
+            if (index > 0 && !char.isLowSurrogate()) append('\u2060')
+            append(if (char == ' ') '\u00A0' else char)
+        }
+    }
 
 /**
  * Web `targetMetaLines` (botiverse/slock #16578): joins usage and computer info on one line when
@@ -1130,17 +1153,18 @@ private fun AgentMigrationGroupedTargetRow(
                         )
                     }
                     row.usageLine?.let { usageText ->
+                        // Shown whole (#proj-mobile:#572): no line cap, no ellipsis.
                         RaftText(
                             text = usageText,
                             style = typography.footnote,
                             color = metaColor,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag(AgentMigrationTargetTestTags.usage(row.value)),
                         )
                     }
                     // #proj-mobile:#533: the runtime marks, then the info as one group, on one line
                     // while both fit; otherwise the whole info wraps under the marks, uncut, and
-                    // breaks only between its facts when wider than the row by itself.
+                    // breaks only between its facts when wider than the row by itself. Every mark
+                    // is drawn (#proj-mobile:#572); marks wider than the row break only between marks.
                     RaftChoiceListMetaLine(
                         groups =
                             listOfNotNull(
