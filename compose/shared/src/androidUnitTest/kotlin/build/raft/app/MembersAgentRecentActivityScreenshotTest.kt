@@ -19,6 +19,7 @@ import build.raft.app.data.AgentActivityTurn
 import build.raft.app.data.AgentDetailSummary
 import build.raft.app.members.MembersAgentProfileStatus
 import build.raft.app.members.MembersAgentRecentActivityCard
+import build.raft.app.members.MembersAgentStatusPartGap
 import build.raft.app.members.membersAgentRecentActivityOtter
 import build.raft.app.model.AgentStatus
 import build.raft.app.model.MemberId
@@ -157,6 +158,7 @@ private fun RecentActivityContent(case: AgentRecentActivityCase) {
                 agentStatusObservedState = working,
                 agentStatusIndicatorState = working,
                 itemTop = 0.dp,
+                partGap = MembersAgentStatusPartGap,
             )
         }
     }

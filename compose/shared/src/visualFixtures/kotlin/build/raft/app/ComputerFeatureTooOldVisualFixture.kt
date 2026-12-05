@@ -42,6 +42,7 @@ import build.raft.app.data.runtimeform.v2.parseRuntimeFormV2
 import build.raft.app.data.runtimeform.v2.parseRuntimeFormV2Source
 import build.raft.app.members.LocalMembersRuntimeAccountUsageAccess
 import build.raft.app.members.MembersAgentProfileStatus
+import build.raft.app.members.MembersAgentStatusPartGap
 import build.raft.app.members.MembersRuntimeAccountUsageAccess
 import build.raft.app.model.AgentReadiness
 import build.raft.app.model.AgentReadinessFact
@@ -296,6 +297,7 @@ private fun CftoBadgesScene(now: Long, timeContext: RaftTimeContext) {
                 onOpenComputer = {},
                 timeContext = timeContext,
                 itemTop = 0.dp,
+                partGap = MembersAgentStatusPartGap,
             )
         }
     }

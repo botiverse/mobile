@@ -306,6 +306,9 @@ internal val MembersInfoStatusGapX = 6.dp // web gap-1.5: term to its icons, dot
 
 internal val MembersInfoItemGap = 10.dp // between a section's blocks
 
+/** Web AgentStatusBadge `flex flex-col gap-1`: status row to its detail, and between later parts. */
+internal val MembersAgentStatusPartGap = 4.dp
+
 internal val MembersProfileSectionPaddingY = 16.dp // web section py-4, separator to eyebrow
 
 internal val MembersProfileEyebrowGap = 12.dp // web SectionEyebrow mb-3
@@ -679,8 +682,8 @@ internal fun MembersAgentProfileHeader(
  * The agent's status as the profile shows it (web AgentStatusBadge): the status chip, with Retry
  * or the Computer link beside it, then a held agent's sentence, a failed start and a tool call it
  * is stuck on, each on its own lines. It sits in the hero, or first in the Recent activity card
- * when the profile shows one ([MembersAgentRecentActivity]). Each part is [itemTop] below the one
- * above it.
+ * when the profile shows one ([MembersAgentRecentActivity]). The status row is [itemTop] below
+ * what is above it; each later part is [partGap] below the one above it.
  */
 @Composable
 internal fun MembersAgentProfileStatus(
@@ -699,6 +702,7 @@ internal fun MembersAgentProfileStatus(
     retryInProgress: Boolean = false,
     onOpenComputer: (() -> Unit)? = null,
     itemTop: Dp = 6.dp,
+    partGap: Dp = itemTop,
     computerRevokedNote: MembersAgentComputerRevokedNoteState? = null,
     viewerIsGuest: Boolean = false,
 ) {
@@ -726,6 +730,7 @@ internal fun MembersAgentProfileStatus(
             onOpenComputer = onOpenComputer,
             timeContext = timeContext,
             itemTop = itemTop,
+            partGap = partGap,
         )
         return
     }
@@ -785,7 +790,7 @@ internal fun MembersAgentProfileStatus(
                 } else {
                     null
                 },
-            modifier = Modifier.padding(top = itemTop),
+            modifier = Modifier.padding(top = partGap),
         )
         return
     }
@@ -1137,15 +1142,15 @@ internal fun MembersAgentProfileStatus(
             canChangeRuntime = onChangeModel != null,
             onChangeRuntime = onChangeModel,
             onOpenComputer = onOpenComputer,
-            modifier = Modifier.padding(top = itemTop),
+            modifier = Modifier.padding(top = partGap),
         )
     } else if (blocked != null && blocked != AgentBlockedState.ComputerUpdateRequired && blocked != AgentBlockedState.RuntimeRetired) {
-        AgentBlockedStatusNotice(blocked = blocked, modifier = Modifier.padding(top = itemTop))
+        AgentBlockedStatusNotice(blocked = blocked, modifier = Modifier.padding(top = partGap))
         if (blocked == AgentBlockedState.ComputerAccessRevoked && computerRevokedNote != null) {
             MembersAgentComputerRevokedNote(
                 state = computerRevokedNote,
                 timeContext = timeContext,
-                modifier = Modifier.padding(top = itemTop),
+                modifier = Modifier.padding(top = partGap),
             )
         }
     }
@@ -1155,12 +1160,12 @@ internal fun MembersAgentProfileStatus(
         AgentSpawnFailureStatusNotice(
             status = spawnFailureStatus,
             timeContext = timeContext,
-            modifier = Modifier.padding(top = itemTop)
+            modifier = Modifier.padding(top = partGap)
         )
     } else if (showActivityDetail && startFailureAttention != null && startFailureAttention.detail.isNotBlank()) {
         AgentStartFailureDetailNotice(
             text = startFailureAttention.detail,
-            modifier = Modifier.padding(top = itemTop),
+            modifier = Modifier.padding(top = partGap),
         )
     }
     if (toolStuck != null && member.managedByAppInstallId.isNullOrBlank()) {
@@ -1168,7 +1173,7 @@ internal fun MembersAgentProfileStatus(
             toolStuck = toolStuck,
             onStopTurn = onStopTurn,
             stopTurnEnabled = !stopTurnInProgress,
-            modifier = Modifier.padding(top = itemTop)
+            modifier = Modifier.padding(top = partGap)
         )
     }
     // Web AgentStatusBadge (#17127): while a warm session is still live on a removed model,
@@ -1187,7 +1192,7 @@ internal fun MembersAgentProfileStatus(
         AgentReadinessAdvisoryNotice(
             text = modelAdvisory.detail,
             onChangeModel = onChangeModel,
-            modifier = Modifier.padding(top = itemTop),
+            modifier = Modifier.padding(top = partGap),
         )
     }
     if (computerFeatureAdvisory != null && computerFeatureAdvisoryUpgrade != null) {
@@ -1197,7 +1202,7 @@ internal fun MembersAgentProfileStatus(
             upgradeState = computerFeatureAdvisoryUpgrade,
             showUpgradeBesideNotice = rowHasExistingAction || statusLabel == MembersUnknownAgentStatusLabel,
             onOpenComputer = onOpenComputer,
-            modifier = Modifier.padding(top = itemTop),
+            modifier = Modifier.padding(top = partGap),
         )
     }
 }
@@ -2496,6 +2501,8 @@ private fun MembersAgentProfileIdentity(
                             retryInProgress = lifecycle.retryRestartInProgress,
                             onOpenComputer = lifecycle.onOpenComputer,
                             itemTop = 0.dp,
+                            // Web AgentStatusBadge `flex flex-col gap-1`.
+                            partGap = MembersAgentStatusPartGap,
                             computerRevokedNote = lifecycle.computerRevokedNote,
                         )
                     }

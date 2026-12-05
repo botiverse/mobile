@@ -144,7 +144,8 @@ internal fun AgentStartFailureDetailNotice(
         RaftText(
             text = text,
             style = RaftTheme.typography.callout,
-            color = RaftTheme.colors.foregroundMuted,
+            // Web `text-foreground-secondary`: not a raft-ui token, so the sentence keeps the ink.
+            color = RaftTheme.colors.foreground,
             modifier =
                 Modifier
                     .weight(1f, fill = false)
