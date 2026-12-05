@@ -27,6 +27,10 @@ import build.raft.app.network.sync.ReadStateV1ProductionCanary
 import build.raft.app.network.sync.ReadStateV1ProductionDisposition
 import build.raft.app.network.sync.ReadStateV1ProductionOwner
 import build.raft.app.network.sync.SyncCoreLocalMessageWrite
+import build.raft.app.network.sync.SyncCoreLocalWriteOwner
+import build.raft.app.network.sync.SyncCoreViewerStateWrite
+import build.raft.app.network.sync.SyncCoreViewerStateWriteCoordinator
+import build.raft.app.network.sync.SyncCoreViewerWriteSource
 import build.raft.app.network.sync.reduceReadStateSyncState
 import build.raft.app.model.DirectMessageCreated
 import build.raft.app.model.MemberId
@@ -170,6 +174,7 @@ private data class HomeNotificationAuthority(
     private var readReceiptCoordinator: ReadReceiptCoordinator? = null,
     private var readReceiptOwnerFactory: ((String, String) -> ReadReceiptOwner)? = null,
     private var readStateV1Canary: ReadStateV1ProductionCanary? = null,
+    private var viewerStateWriteCoordinator: SyncCoreViewerStateWriteCoordinator? = null,
     /**
      * #211: callback invoked when a pin/unpin or pinned-sort-mode PATCH
      * fails. The host (SettingsHomePage) typically wires this to
@@ -514,6 +519,7 @@ private data class HomeNotificationAuthority(
         readReceiptCoordinator: ReadReceiptCoordinator? = this.readReceiptCoordinator,
         readReceiptOwnerFactory: ((String, String) -> ReadReceiptOwner)? = this.readReceiptOwnerFactory,
         readStateV1Canary: ReadStateV1ProductionCanary? = this.readStateV1Canary,
+        viewerStateWriteCoordinator: SyncCoreViewerStateWriteCoordinator? = this.viewerStateWriteCoordinator,
         pinUpdateFailureCallback: (String) -> Unit = {},
         pinUpdateFailureWithTraceCallback: ((String, String?) -> Unit)? = null,
         onConversationReadAllAcknowledged: (accountId: String, event: PerReceiverReadStateChanged) -> Unit =
@@ -543,6 +549,7 @@ private data class HomeNotificationAuthority(
         this.readReceiptCoordinator = readReceiptCoordinator
         this.readReceiptOwnerFactory = readReceiptOwnerFactory
         this.readStateV1Canary = readStateV1Canary
+        this.viewerStateWriteCoordinator = viewerStateWriteCoordinator
         this.pinUpdateFailureCallback = pinUpdateFailureCallback
         this.pinUpdateFailureWithTraceCallback = pinUpdateFailureWithTraceCallback
         this.onConversationReadAllAcknowledged = onConversationReadAllAcknowledged
@@ -5461,6 +5468,138 @@ private data class HomeNotificationAuthority(
     }
 
     /**
+     * Synchronous Sync Core ViewerState local-write projection into Home (`dm:@artin:#191`).
+     *
+     * Projects cross-surface `MarkedUnread` (from Activity/Thread), `MarkedDone` (from Activity),
+     * and `ThreadFollowChanged` onto the matching `(serverId, principalId)` Home snapshot across
+     * active state and cached [contentByServer].
+     */
+    @RaftCoreInternalApi fun applyLocalViewerStateWrite(write: SyncCoreViewerStateWrite) {
+        if (write is SyncCoreViewerStateWrite.ThreadFollowChanged) {
+            if (write.following && write.parentChannelId != null) {
+                dispatch(
+                    SharedHomeIntent.NoteLoungeThreadFollowed(
+                        serverId = write.owner.serverId,
+                        parentChannelId = write.parentChannelId.value,
+                        threadChannelId = write.channelId.value,
+                    )
+                )
+            }
+            return
+        }
+        synchronized(readProjectionOwnerLock) {
+            applyLocalViewerStateWriteLocked(write)
+        }
+    }
+
+    private fun applyLocalViewerStateWriteLocked(write: SyncCoreViewerStateWrite) {
+        val targetServerId = ServerId(write.owner.serverId)
+        val principalId = write.owner.principalId
+        val currentState = _state.value
+        val activeContent =
+            (currentState.content as? SharedHomeContentState.Content)?.takeIf {
+                it.baseSnapshot.server.id == targetServerId &&
+                    it.baseSnapshot.currentMember.id.value == principalId
+            }
+        val cachedContent =
+            contentByServer[targetServerId]?.takeIf {
+                it.baseSnapshot.server.id == targetServerId &&
+                    it.baseSnapshot.currentMember.id.value == principalId
+            }
+        if (activeContent == null && cachedContent == null) return
+
+        val transform: (HomeSnapshot) -> HomeSnapshot =
+            when (write) {
+                is SyncCoreViewerStateWrite.MarkedUnread -> {
+                    if (write.source == SyncCoreViewerWriteSource.Home) return
+                    val floorUnread = write.unreadCount.coerceAtLeast(1)
+                    val markUnreadTransform: (HomeSnapshot) -> HomeSnapshot = { snapshot ->
+                        val existing = snapshot.findTopLevelConversationRow(write.channelId)
+                        when {
+                            existing == null -> snapshot
+                            write.markedUnread ->
+                                snapshot.copy(markedUnreadIds = snapshot.markedUnreadIds + write.channelId.value)
+                            else ->
+                                snapshot.withConversationUnread(
+                                    write.channelId.value,
+                                    maxOf(existing.unreadCount, floorUnread),
+                                )
+                        }
+                    }
+                    markUnreadTransform
+                }
+
+                is SyncCoreViewerStateWrite.MarkedDone -> {
+                    val markDoneTransform: (HomeSnapshot) -> HomeSnapshot = { snapshot ->
+                        val cleared = snapshot.withConversationUnread(write.channelId.value, 0)
+                        cleared.copy(markedUnreadIds = cleared.markedUnreadIds - write.channelId.value)
+                    }
+                    markDoneTransform
+                }
+
+                is SyncCoreViewerStateWrite.ReadPredicted,
+                is SyncCoreViewerStateWrite.ReadAcknowledged,
+                is SyncCoreViewerStateWrite.ReadFailed,
+                is SyncCoreViewerStateWrite.ThreadFollowChanged -> return
+            }
+
+        fun transformContent(content: SharedHomeContentState.Content): SharedHomeContentState.Content? {
+            val nextSnapshot = transform(content.snapshot)
+            val nextBaseSnapshot = transform(content.baseSnapshot)
+            if (nextSnapshot == content.snapshot && nextBaseSnapshot == content.baseSnapshot) return null
+            return content.copy(snapshot = nextSnapshot, baseSnapshot = nextBaseSnapshot)
+        }
+
+        val nextActiveContent = activeContent?.let(::transformContent)
+        val nextCachedContent =
+            when {
+                nextActiveContent != null -> nextActiveContent
+                cachedContent != null -> transformContent(cachedContent)
+                else -> null
+            }
+        if (nextCachedContent != null) {
+            contentByServer[targetServerId] = nextCachedContent
+        }
+        val existingDrawerSection = currentState.serverDrawer.sections[targetServerId]
+        val nextDrawerContent =
+            when {
+                existingDrawerSection?.content == null -> null
+                nextCachedContent != null -> nextCachedContent
+                else -> transformContent(existingDrawerSection.content)
+            }
+        val nextServerDrawer =
+            if (existingDrawerSection != null && nextDrawerContent != null && nextDrawerContent != existingDrawerSection.content) {
+                val updatedSection = existingDrawerSection.copy(content = nextDrawerContent)
+                currentState.serverDrawer.copy(
+                    sections = currentState.serverDrawer.sections + (targetServerId to updatedSection),
+                )
+            } else {
+                currentState.serverDrawer
+            }
+
+        if (nextActiveContent != null) {
+            updateConversationIdentity(nextActiveContent.baseSnapshot)
+            beforeRealtimeHomeStateCommit()
+            reduceState(
+                currentState.copy(
+                    content = nextActiveContent,
+                    serverDrawer = nextServerDrawer,
+                    serverUnreadCounts = nextActiveContent.baseSnapshot.serverUnreadCounts,
+                    appBadgeCount =
+                        snapshotToBadgeCount(
+                            snapshot = nextActiveContent.baseSnapshot,
+                            selectedServerId = nextActiveContent.baseSnapshot.server.id,
+                            isStale = false,
+                            nowMillis = nowMillis,
+                        ),
+                ),
+            )
+        } else if (nextServerDrawer != currentState.serverDrawer) {
+            reduceState(currentState.copy(serverDrawer = nextServerDrawer))
+        }
+    }
+
+    /**
      * What this network Home says about each scope's read state: the base of a read made from here on.
      * Without the summary the marks are unknown, so nothing is noted.
      */
@@ -5695,6 +5834,25 @@ private data class HomeNotificationAuthority(
                         readStateVersion = result.data.readStateVersion,
                         maxReadSeq = result.data.maxReadSeq,
                     )
+                }
+                val markOutcome = result.data.markUnreadOutcome()
+                if (readOwner != null && markOutcome != MarkUnreadOutcome.NothingToMark) {
+                    SyncCoreLocalWriteOwner.orNull(
+                        environmentId = readOwner.environmentId,
+                        serverId = readOwner.serverId,
+                        principalId = readOwner.accountId,
+                    )?.let { writeOwner ->
+                        val isDotOnly = markOutcome == MarkUnreadOutcome.Marked
+                        viewerStateWriteCoordinator?.publish(
+                            SyncCoreViewerStateWrite.MarkedUnread(
+                                owner = writeOwner,
+                                channelId = channelId,
+                                unreadCount = if (isDotOnly) 0 else nextUnread,
+                                markedUnread = isDotOnly,
+                                source = SyncCoreViewerWriteSource.Home,
+                            )
+                        )
+                    }
                 }
             }
             is DataResult.Empty -> Unit
