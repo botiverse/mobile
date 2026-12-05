@@ -5308,7 +5308,7 @@ private data class HomeNotificationAuthority(
                         )
                     val senderName =
                         write.author.displayName.ifBlank { write.author.handle }.ifBlank { null }
-                    { snapshot ->
+                    val optimisticTransform: (HomeSnapshot) -> HomeSnapshot = { snapshot ->
                         snapshot
                             .withLocalOptimisticPreview(
                                 streamChannelId = write.streamChannelId,
@@ -5319,6 +5319,7 @@ private data class HomeNotificationAuthority(
                             )
                             .withConversationUnread(write.streamChannelId.value, 0)
                     }
+                    optimisticTransform
                 }
 
                 is SyncCoreLocalMessageWrite.SendConfirmed -> {
@@ -5330,7 +5331,7 @@ private data class HomeNotificationAuthority(
                             messages = listOf(write.message),
                             incrementUnread = true,
                         )
-                    { snapshot ->
+                    val confirmedTransform: (HomeSnapshot) -> HomeSnapshot = { snapshot ->
                         snapshot
                             .withRealtimeMessages(
                                 patch = patch,
@@ -5338,6 +5339,7 @@ private data class HomeNotificationAuthority(
                             )
                             .withConversationUnread(write.streamChannelId.value, 0)
                     }
+                    confirmedTransform
                 }
 
                 is SyncCoreLocalMessageWrite.OptimisticSendReverted -> {
@@ -5347,44 +5349,48 @@ private data class HomeNotificationAuthority(
                         localOptimisticRowBaselines.remove(baselineKey)
                     }
                     if (baseline == null) return
-                    { snapshot ->
+                    val revertTransform: (HomeSnapshot) -> HomeSnapshot = { snapshot ->
                         snapshot.withRevertedLocalOptimisticPreview(
                             streamChannelId = write.streamChannelId,
                             localMessageId = write.localMessageId,
                             baseline = baseline,
                         )
                     }
+                    revertTransform
                 }
 
                 is SyncCoreLocalMessageWrite.MessageEdited -> {
-                    { snapshot ->
+                    val editTransform: (HomeSnapshot) -> HomeSnapshot = { snapshot ->
                         snapshot.withLocalLatestMessagePreviewPatch(
                             streamChannelId = write.streamChannelId,
                             messageId = write.messageId,
                             nextPreview = write.body,
                         )
                     }
+                    editTransform
                 }
 
                 is SyncCoreLocalMessageWrite.MessageRetracted -> {
-                    { snapshot ->
+                    val retractTransform: (HomeSnapshot) -> HomeSnapshot = { snapshot ->
                         snapshot.withLocalLatestMessagePreviewPatch(
                             streamChannelId = write.streamChannelId,
                             messageId = write.messageId,
                             nextPreview = write.tombstoneBody,
                         )
                     }
+                    retractTransform
                 }
 
                 is SyncCoreLocalMessageWrite.MessageHiddenForMe -> {
                     markHomeDirty = true
-                    { snapshot ->
+                    val hideTransform: (HomeSnapshot) -> HomeSnapshot = { snapshot ->
                         snapshot.withLocalLatestMessagePreviewPatch(
                             streamChannelId = write.streamChannelId,
                             messageId = write.messageId,
                             nextPreview = null,
                         )
                     }
+                    hideTransform
                 }
             }
 

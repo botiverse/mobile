@@ -420,5 +420,6 @@ private fun MemberKind.toCanonicalSenderType(): String =
     when (this) {
         MemberKind.Agent -> "agent"
         MemberKind.System -> "system"
-        MemberKind.Human -> "user"
+        MemberKind.Human,
+        MemberKind.External -> "user"
     }
