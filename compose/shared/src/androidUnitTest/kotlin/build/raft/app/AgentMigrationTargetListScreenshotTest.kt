@@ -38,6 +38,7 @@ import org.robolectric.annotation.GraphicsMode
  * - twelve computers: the search field above the list, which scrolls inside its frame; and the
  *   same with "tyz" typed, the chosen computer staying first above the matches;
  * - a Computer older than the memory report: no memory part on its line;
+ * - nine runtimes on a row: all nine marks, no "+N" (#proj-mobile:#572), in English and Chinese;
  * - the details sheet of an online computer (its usage card, agents, memory and disk) and of an
  *   offline one (how long it has been offline, 2 agents, no memory or disk data).
  * Quota lines come through the real usage store from a fake transport ([PickerUsageApi]).
@@ -58,6 +59,14 @@ class AgentMigrationTargetListScreenshotTest {
     /** #proj-mobile 2786f208 (artin): a row with an owner note, a quota line, marks and facts keeps its marks whole. */
     @Test
     fun describedLight() = dialog("agent.migration.targets.described", RaftAppAppearance.Light, describedComputers)
+
+    /** #proj-mobile:#572: a row with nine runtimes draws all nine marks, no "+N"; English and Chinese. */
+    @Test
+    fun nineMarksLight() = dialog("agent.migration.targets.nine-marks", RaftAppAppearance.Light, nineMarkComputers)
+
+    @Test
+    @Config(sdk = [34], qualifiers = "zh-rCN-w390dp-h760dp-xxhdpi")
+    fun nineMarksChinese() = dialog("agent.migration.targets.nine-marks.zh", RaftAppAppearance.Light, nineMarkComputers)
 
     private fun dialog(name: String, appearance: RaftAppAppearance, computers: List<AgentMigrationComputer>, query: String = "") =
         RaftRobolectricScreenshot.capture(name, appearance, reportDir = "build/reports/home-screenshots", activities = activities) {
@@ -152,14 +161,14 @@ private val threeComputers =
     listOf(
         target(SOURCE, "artin-debian-agent", agents = 4),
         target("m-1", "Studio Mac", memory = size(12.0, 32.0), disk = size(120.0, 500.0), agents = 3, mine = true, runtimes = listOf("claude", "codex")),
-        // Seven runtimes: five marks and "+2", so its facts wrap whole under the marks (#proj-mobile:#533).
+        // Seven runtimes: seven marks (#proj-mobile:#572), so its facts wrap whole under the marks (#proj-mobile:#533).
         target("m-2", "Lab Box", memory = size(3.4, 16.0), disk = size(48.2, 256.0), agents = 1, mine = false, ownerName = "Tao", runtimes = listOf("claude", "codex", "grok", "pi", "antigravity", "kimi-sdk", "opencode")),
         // Offline for three hours at the fixture's now (2026-10-22T02:10Z).
         target("m-3", "Build Box", memory = size(8.0, 16.0), disk = size(30.0, 120.0), agents = 2, online = false, lastHeartbeat = "2026-10-21T23:10:00.000Z", mine = true, runtimes = listOf("claude"))
     )
 
 // A row with every line (#proj-mobile 2786f208): the owner's note, the quota line, seven runtimes
-// (five marks and "+2") and the facts, each wrapping onto its own line; and a plain row.
+// (seven marks) and the facts, each wrapping onto its own line; and a plain row.
 private val describedComputers =
     listOf(
         target(SOURCE, "artin-debian-agent", agents = 4),
@@ -171,6 +180,26 @@ private val describedComputers =
             disk = size(230.0, 500.0),
             agents = 5,
             runtimes = listOf("claude", "codex", "grok", "pi", "antigravity", "kimi-sdk", "opencode"),
+            description = "claude dev@example.com",
+        ),
+    )
+
+// #proj-mobile:#572: nine runtimes, nine marks (no "+N"); one row with an owner's note, one plain.
+private val nineMarkRuntimes = listOf("claude", "codex", "grok", "pi", "antigravity", "kimi-sdk", "cursor", "opencode", "qwen")
+
+private val nineMarkComputers =
+    listOf(
+        target(SOURCE, "artin-debian-agent", agents = 4),
+        target("m-1", "Studio Mac", memory = size(12.0, 32.0), disk = size(120.0, 500.0), agents = 3, runtimes = nineMarkRuntimes),
+        target(
+            "m-2",
+            "Lab Box",
+            memory = size(3.4, 16.0),
+            disk = size(48.2, 256.0),
+            agents = 1,
+            mine = false,
+            ownerName = "Tao",
+            runtimes = nineMarkRuntimes,
             description = "claude dev@example.com",
         ),
     )

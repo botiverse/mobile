@@ -1140,7 +1140,8 @@ private fun AgentMigrationGroupedTargetRow(
                     }
                     // #proj-mobile:#533: the runtime marks, then the info as one group, on one line
                     // while both fit; otherwise the whole info wraps under the marks, uncut, and
-                    // breaks only between its facts when wider than the row by itself.
+                    // breaks only between its facts when wider than the row by itself. Every mark
+                    // is drawn (#proj-mobile:#572); marks wider than the row break only between marks.
                     RaftChoiceListMetaLine(
                         groups =
                             listOfNotNull(
