@@ -10,6 +10,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import build.raft.designsystem.theme.RaftTheme
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -594,6 +597,33 @@ class AgentMigrationTargetListUiTest {
             assertTrue(mark.height > 0f && mark.bottom <= manyInfoBounds.top, "a mark is drawn whole above the facts (mark=$mark, info=$manyInfoBounds)")
             // Each fact is its own, whole (RaftChoiceListMetaLine facts, slock#18260).
             assertEquals(listOf("3 agents", "RAM 63% used", "Disk 76% used"), infoFacts("m-many"))
+        }
+
+    /** #proj-mobile:#572 (Jasper, 2786f208 b88ea302): the quota line is shown in full, breaking only between parts. */
+    @Test
+    fun usageLineWrapsBetweenPartsAndNeverCuts() =
+        runRobolectricComposeUiTest {
+            val parts = listOf("Claude Max 20x Team Premium seat, annual billing", "5h 30% used", "Week 12% used").map { AnnotatedString(it) }
+            setContent {
+                MigrationFixtureHost {
+                    Box(Modifier.width(160.dp).testTag("usage-frame")) {
+                        AgentMigrationUsageLine(parts = parts, style = RaftTheme.typography.footnote, color = Color.Black)
+                    }
+                }
+            }
+            waitForIdle()
+
+            val frame = onNodeWithTag("usage-frame").fetchSemanticsNode().boundsInRoot
+            val bounds = parts.map { onNodeWithText(it.text, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot }
+            bounds.forEachIndexed { index, part ->
+                assertTrue(part.left >= frame.left && part.right <= frame.right + 0.5f, "part $index is inside the row ($part, row $frame)")
+            }
+            val window = bounds[1].height
+            assertTrue(bounds[0].height > window * 1.5f, "the plan, wider than the row alone, breaks inside itself: ${bounds[0]}")
+            assertEquals(window, bounds[2].height, 0.5f, "each window stays on one line")
+            assertTrue(bounds[1].top >= bounds[0].bottom - 0.5f, "a window moves whole under the plan: ${bounds[1]} vs ${bounds[0]}")
+            // Every part is read, the "·" between them is not.
+            onAllNodesWithText("·", substring = true, useUnmergedTree = true).assertCountEquals(0)
         }
 
     /** #proj-mobile:#572 (Kirby, 2786f208 c51020b3): marks wider than the row wrap only between two marks, none cut. */

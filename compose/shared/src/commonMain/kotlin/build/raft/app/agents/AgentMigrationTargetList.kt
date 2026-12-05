@@ -32,7 +32,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.Placeable
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.constrainHeight
+import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -261,14 +269,79 @@ private fun agentMigrationTargetInfoFactLines(info: List<String>, diskLow: Strin
         )
 }
 
-/** The quota line with a used-up window in `warning-strong` (raft-ui ChoiceList > Content). */
+/** The quota line's parts, a used-up window in `warning-strong` (raft-ui ChoiceList > Content). */
 @Composable
-private fun agentMigrationQuotaLine(parts: List<RuntimeQuotaLinePart>): AnnotatedString {
+private fun agentMigrationQuotaParts(parts: List<RuntimeQuotaLinePart>): List<AnnotatedString> {
     val warning = RaftTheme.colors.warningStrong
-    return buildAnnotatedString {
-        parts.forEachIndexed { index, part ->
-            if (index > 0) append(" · ")
-            if (part.usedUp) withStyle(SpanStyle(color = warning)) { append(part.text) } else append(part.text)
+    return parts.map { part ->
+        if (part.usedUp) buildAnnotatedString { withStyle(SpanStyle(color = warning)) { append(part.text) } } else AnnotatedString(part.text)
+    }
+}
+
+/**
+ * A target row's quota line in full (#proj-mobile:#572, Jasper in 2786f208 b88ea302): the plan,
+ * then each window ("5 小时 已用 30%"), with " · " after all but the last. It never ends in a
+ * cut: it breaks only between two parts, a part moving whole to the next line when it does not
+ * fit. A window never breaks inside itself; the plan (first) breaks inside itself only when it
+ * alone is wider than the row.
+ */
+@Composable
+internal fun AgentMigrationUsageLine(
+    parts: List<AnnotatedString>,
+    style: TextStyle,
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    val gap = with(LocalDensity.current) { (style.fontSize * 0.25f).roundToPx() }
+    Layout(
+        modifier = modifier,
+        content = {
+            parts.forEachIndexed { index, part ->
+                val last = index == parts.lastIndex
+                Row(verticalAlignment = Alignment.Bottom) {
+                    RaftText(
+                        part,
+                        Modifier.weight(1f, fill = false),
+                        style = style,
+                        color = color,
+                        softWrap = index == 0,
+                        maxLines = if (index == 0) Int.MAX_VALUE else 1,
+                    )
+                    if (!last) {
+                        RaftText("\u00A0·", Modifier.clearAndSetSemantics {}, style = style, color = color, maxLines = 1, softWrap = false)
+                    }
+                }
+            }
+        },
+    ) { measurables, constraints ->
+        val maxWidth = constraints.maxWidth
+        val bounded = constraints.hasBoundedWidth
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val positions = mutableListOf<Pair<Int, Int>>()
+        val placeables = mutableListOf<Placeable>()
+        var x = 0
+        var y = 0
+        var lineHeight = 0
+        var widest = 0
+        measurables.forEach { measurable ->
+            if (x > 0 && bounded && x + gap + measurable.maxIntrinsicWidth(Constraints.Infinity) > maxWidth) {
+                y += lineHeight
+                x = 0
+                lineHeight = 0
+            }
+            val left = if (x == 0) 0 else x + gap
+            val placeable = measurable.measure(if (bounded) loose.copy(maxWidth = (maxWidth - left).coerceAtLeast(0)) else loose)
+            placeables += placeable
+            positions += left to y
+            x = left + placeable.width
+            widest = maxOf(widest, x)
+            lineHeight = maxOf(lineHeight, placeable.height)
+        }
+        layout(constraints.constrainWidth(widest), constraints.constrainHeight(y + lineHeight)) {
+            placeables.forEachIndexed { index, placeable ->
+                val (left, top) = positions[index]
+                placeable.placeRelative(left, top)
+            }
         }
     }
 }
@@ -422,7 +495,8 @@ internal data class AgentMigrationTargetOption(
     val description: String? = null,
     val reason: String? = null,
     val warning: String? = null,
-    val usageLine: AnnotatedString? = null,
+    /** The quota line's parts (plan, then each window); empty: no quota line. */
+    val usageParts: List<AnnotatedString> = emptyList(),
     /** The computer's facts (agents, memory, disk, a low-disk warning last), one entry each. */
     val infoFacts: List<AnnotatedString> = emptyList(),
     val runtimes: List<AgentMigrationTargetRuntimeMarkState> = emptyList(),
@@ -582,7 +656,7 @@ internal fun rememberAgentMigrationTargetPickerModel(
                     description = computer.description?.trim()?.takeIf { it.isNotEmpty() },
                     reason = reason,
                     warning = warning,
-                    usageLine = quotaLines[computer.id]?.let { agentMigrationQuotaLine(it) },
+                    usageParts = quotaLines[computer.id]?.let { agentMigrationQuotaParts(it) }.orEmpty(),
                     infoFacts =
                         agentMigrationTargetInfoFactLines(
                             info = agentMigrationTargetInfoFacts(computer, infoCopy),
@@ -1129,13 +1203,12 @@ private fun AgentMigrationGroupedTargetRow(
                             modifier = Modifier.testTag(AgentMigrationTargetTestTags.warning(row.value)),
                         )
                     }
-                    row.usageLine?.let { usageText ->
-                        RaftText(
-                            text = usageText,
+                    if (row.usageParts.isNotEmpty()) {
+                        AgentMigrationUsageLine(
+                            parts = row.usageParts,
                             style = typography.footnote,
                             color = metaColor,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.fillMaxWidth().testTag(AgentMigrationTargetTestTags.usage(row.value)),
                         )
                     }
                     // #proj-mobile:#533: the runtime marks, then the info as one group, on one line
