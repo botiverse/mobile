@@ -389,6 +389,24 @@ internal class SharedThreadDataSource(
         )
     }
 
+    /**
+     * Formatted task title (`#channel:#N title`) that Activity already holds for this task
+     * conversation route (Hands 60eace4a); null when not a task conversation, missing, or owner changed.
+     */
+    internal fun activityOpenSeedTaskTitleIfCurrent(
+        routeIdentity: ThreadRouteIdentity,
+        context: ReplyCacheProducerContext,
+    ): String? {
+        val source = activityOpenSeedSource?.invoke() ?: return null
+        if (!isCurrentReplyCacheProvenance(context.provenance)) return null
+        return threadActivityOpenSeedTaskTitle(
+            source = source,
+            routeIdentity = routeIdentity,
+            serverId = context.provenance.serverId,
+            principalId = context.provenance.principalId,
+        )
+    }
+
     private val payloadCache = payloadStore ?: SharedThreadPayloadStore()
     /** Shared with Activity reply prewarm through the process-wide [SharedThreadPayloadStore]. */
     internal val foregroundLoadGate: SharedForegroundLoadGate get() = payloadCache.foregroundLoadGate

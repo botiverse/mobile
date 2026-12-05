@@ -903,6 +903,7 @@ internal fun LazyListScope.threadMessageItems(
                                 translationStore?.retryTranslation(displayMessage.toTranslationCandidate())
                             },
                             onOpenForwardBundle = onOpenForwardBundle,
+                            activityPreviewRefreshing = renderConfig.backgroundRefreshing,
                             longMessageCollapse =
                                 longMessageCollapseController.takeIf {
                                     longMessageCollapseEnabled && !shareSelectionCaptureActive

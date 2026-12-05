@@ -271,6 +271,27 @@ internal fun mergeUnifiedThreadLocalMessages(
  * When [unifiedMessageStoreEnabled] is false, returns [baseDurablePayload] completely untouched
  * with ZERO reads from `messagePreviewEntity` or `syncCursorEntity.knownReplyCount`.
  */
+/**
+ * Whether focusing on the latest local message may suppress first-frame loading chrome
+ * (Hands 60eace4a). Never silences a preview-only stand-in or a lone 1-message loose anchor
+ * whose older history has not been proved yet, nor a thread known to have missing older replies.
+ */
+internal fun canUseFocusedLatestSilentCalibration(
+    messages: List<RaftThreadMessageItem>,
+    focusedMessageId: String?,
+    durableReachedOldest: Boolean,
+    effectiveKnownReplyCount: Int?,
+): Boolean {
+    val anchor = focusedMessageId?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+    if (messages.lastOrNull()?.id != anchor) return false
+    if (messages.none { !it.activityPreviewSeed }) return false
+    if (durableReachedOldest) return true
+    if (effectiveKnownReplyCount != null && effectiveKnownReplyCount > 0) {
+        return messages.size >= effectiveKnownReplyCount
+    }
+    return messages.size > 1
+}
+
 internal suspend fun applyUnifiedLocalThreadOpen(
     routePayload: RaftThreadScreenPayload,
     baseDurablePayload: RaftThreadScreenPayload?,
@@ -393,14 +414,19 @@ internal suspend fun applyUnifiedLocalThreadOpen(
 
     val originReady = !isReplyThread || (resolvedOrigin != null && resolvedOriginStatus == "loaded")
     val hasTruncatedLocalReply = mergedTimeline.messages.any { it.activityPreviewTruncated }
-    val focusedId = routePayload.focusedMessageId?.trim()?.takeIf { it.isNotEmpty() }
+    val baseReachedOldest = baseDurablePayload?.durableReachedOldest == true
     val focusedAtLatestReply =
-        focusedId != null && mergedTimeline.messages.lastOrNull()?.id == focusedId
+        canUseFocusedLatestSilentCalibration(
+            messages = mergedTimeline.messages,
+            focusedMessageId = routePayload.focusedMessageId,
+            durableReachedOldest = baseReachedOldest,
+            effectiveKnownReplyCount = effectiveKnownReplyCount,
+        )
     val silentCalibration =
         shouldUseSilentFirstFrameCalibration(
             unifiedMessageStoreEnabled = true,
             durableLastKnown = true,
-            durableReachedOldest = baseDurablePayload?.durableReachedOldest == true,
+            durableReachedOldest = baseReachedOldest,
             mainLoadFailed = workingBase.mainLoadFailed,
             localReplyCount = mergedTimeline.messages.size,
             knownReplyCount = effectiveKnownReplyCount,
@@ -408,6 +434,10 @@ internal suspend fun applyUnifiedLocalThreadOpen(
             originReady = originReady,
             focusedAtLatestReply = focusedAtLatestReply,
         )
+    val knownRepliesCoveredLocally =
+        effectiveKnownReplyCount != null &&
+            effectiveKnownReplyCount > 0 &&
+            mergedTimeline.messages.size >= effectiveKnownReplyCount
 
     val hasContent = mergedTimeline.messages.isNotEmpty() || resolvedOrigin != null
     return workingBase.copy(
@@ -418,8 +448,13 @@ internal suspend fun applyUnifiedLocalThreadOpen(
         originNeedsSilentHydration = originNeedsSilentHydration,
         messages = mergedTimeline.messages,
         durableLastKnown = true,
-        durableReachedOldest = baseDurablePayload?.durableReachedOldest == true,
-        canLoadMoreBefore = if (silentCalibration && isReplyThread) false else (baseDurablePayload?.canLoadMoreBefore ?: false),
+        durableReachedOldest = baseReachedOldest,
+        canLoadMoreBefore =
+            if (isReplyThread && (baseReachedOldest || knownRepliesCoveredLocally)) {
+                false
+            } else {
+                baseDurablePayload?.canLoadMoreBefore ?: false
+            },
         canLoadMoreAfter =
             if (silentCalibration && isReplyThread && baseDurablePayload?.canLoadMoreAfter != true) {
                 false

@@ -399,7 +399,7 @@ internal fun RaftThreadScreenPayload.threadHeaderDisplayModelFromDirectory(
 }
 
 private fun RaftThreadScreenPayload.loadedConversationHeaderTitleOrNull(): String? {
-    if (!hasLoadedConversationHeaderContent()) return null
+    if (!hasLoadedConversationHeaderContent() && !isTaskConversationSurface()) return null
     return threadHeaderSafeTitleOrNull(title, conversationHeaderLookupIds().toSet())
         ?.takeUnless { it.isGenericThreadHeaderFallbackLabel() }
 }

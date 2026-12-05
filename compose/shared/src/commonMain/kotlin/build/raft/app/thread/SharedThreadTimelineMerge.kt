@@ -143,6 +143,20 @@ internal fun RaftThreadScreenPayload.preserveStableTimelineFrom(
         if (preservePreviousOrigin) previous.originStatus.takeIf { it == "loaded" } ?: "loaded" else originStatus
     val stableOriginErrorCode =
         if (preservePreviousOrigin) previous.originErrorCode else originErrorCode
+    // Hands 60eace4a: while a task conversation refresh returns `taskPending = true` (blank or
+    // generic "Channel" title while `GET /api/tasks/channel/:parentChannelId` is in flight), keep
+    // the already-resolved task title instead of flashing generic "Channel" ("频道") on reopen.
+    val stableTitle =
+        if (
+            isTaskConversationSurface() &&
+            (title.isBlank() || title.isGenericThreadHeaderFallbackLabel()) &&
+            previous.title.isNotBlank() &&
+            !previous.title.isGenericThreadHeaderFallbackLabel()
+        ) {
+            previous.title
+        } else {
+            title
+        }
     if (
         stableMessages === messages &&
         stableTasks === tasks &&
@@ -151,11 +165,13 @@ internal fun RaftThreadScreenPayload.preserveStableTimelineFrom(
         stableOriginPreview == originPreview &&
         stableOriginStatus == originStatus &&
         stableOriginErrorCode == originErrorCode &&
-        stableStatus == status
+        stableStatus == status &&
+        stableTitle == title
     ) {
         return this
     }
     return copy(
+        title = stableTitle,
         status = stableStatus,
         messages = stableMessages,
         originMessage = reactionStableOrigin,
