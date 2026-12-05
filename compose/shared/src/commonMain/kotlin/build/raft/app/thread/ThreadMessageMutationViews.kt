@@ -1,5 +1,7 @@
 package build.raft.app.thread
 
+import build.raft.app.ComposerIconButton
+import build.raft.app.RaftLucideIconName
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -9,7 +11,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -62,7 +63,6 @@ import build.raft.designsystem.components.raftClickable
 import build.raft.designsystem.components.raftTouchTarget
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
-import build.raft.designsystem.tokens.RaftRadius
 import build.raft.designsystem.components.rememberRaftInteractionSource
 import kotlinx.coroutines.delay
 
@@ -262,54 +262,42 @@ internal fun ThreadMessageEditAccessory(host: ThreadMessageMutationHost, modifie
             modifier.fillMaxWidth().testTag(ThreadMessageEditBarTag),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
+            // web PhoneMessageEdit (ConversationMessageInput.tsx): no wash, a 16dp pencil,
+            // "Editing" over the text, and the composer's own 32dp icon button for cancel, so the
+            // bar's × is the height of the composer's other buttons (#proj-mobile:#563).
             Row(
-                Modifier
-                    .fillMaxWidth()
-                    .background(colors.infoSoft, RoundedCornerShape(RaftRadius.Chip))
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                Modifier.fillMaxWidth().padding(start = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (current.loading) {
                     // Fetching the current text and version (`GET /api/messages/:id/edit`).
-                    RaftSpinner(Modifier.testTag(ThreadMessageEditLoadingTag), size = RaftSpinnerSize.Xs)
+                    RaftSpinner(Modifier.testTag(ThreadMessageEditLoadingTag), size = RaftSpinnerSize.Sm)
                 } else {
-                    RaftGlyphIcon(RaftGlyph.Pencil, size = 12.dp, color = colors.foreground)
+                    RaftGlyphIcon(RaftGlyph.Pencil, size = 16.dp, color = colors.foreground)
                 }
-                RaftText(
-                    stringResource(Res.string.message_editing_label),
-                    style = typography.caption.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.foreground,
-                    maxLines = 1,
-                )
-                RaftText(
-                    current.originalBody.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty(),
-                    Modifier.weight(1f),
-                    style = typography.caption,
-                    color = colors.foregroundMuted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                val cancel = stringResource(Res.string.message_editing_cancel)
-                val source = rememberRaftInteractionSource()
-                Box(
-                    Modifier
-                        .size(16.dp)
-                        .semantics { contentDescription = cancel }
-                        .raftTouchTarget(enabled = !current.saving, interactionSource = source, onClick = host::cancelEdit)
-                        .raftClickable(
-                            onClick = host::cancelEdit,
-                            enabled = !current.saving,
-                            shape = CircleShape,
-                            tier = RaftHoverTier.Subtle,
-                            interactionSource = source,
-                            touchTargetOptOut = "explicit raftTouchTarget above",
-                        )
-                        .testTag(ThreadMessageEditCancelTag),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    RaftGlyphIcon(RaftGlyph.X, size = 12.dp, color = colors.foregroundMuted)
+                Column(Modifier.weight(1f)) {
+                    RaftText(
+                        stringResource(Res.string.message_editing_label),
+                        style = typography.caption.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.foreground,
+                        maxLines = 1,
+                    )
+                    RaftText(
+                        current.originalBody.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty(),
+                        style = typography.caption,
+                        color = colors.foreground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
+                ComposerIconButton(
+                    icon = RaftLucideIconName.X,
+                    enabled = !current.saving,
+                    modifier = Modifier.testTag(ThreadMessageEditCancelTag),
+                    contentDescription = stringResource(Res.string.message_editing_cancel),
+                    onClick = host::cancelEdit,
+                )
             }
             current.conflict?.let {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {

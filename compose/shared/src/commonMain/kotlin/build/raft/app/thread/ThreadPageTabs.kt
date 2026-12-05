@@ -1182,20 +1182,22 @@ internal fun ThreadTaskDetailDialog(
                                 .padding(start = 6.dp)
                                 .widthIn(max = 160.dp),
                             trailingIconName = RaftLucideIconName.Pencil,
-                            minHeight = 24.dp,
-                            horizontalPadding = 8.dp,
+                            minHeight = 22.dp,
+                            horizontalPadding = 6.dp,
+                            verticalPadding = 0.dp,
                             labelFontSize = 12.sp,
                             labelLineHeight = 16.sp,
+                            labelFontWeight = FontWeight.SemiBold,
                             borderWidth = RaftAppStroke.Thin,
                             borderColor = RaftColor.BorderHairline,
                             anchorPlacement = RaftAnchorPlacement.BottomEnd
                         )
                     }
                     task.creator?.let { creator ->
-                        // Same 24dp chip height as the status/assignee rows above so all
-                        // three wrap units center-align on a shared FlowRow line.
+                        // The status/assignee chips' 22dp (the task card's) so all three
+                        // wrap units center-align on a shared FlowRow line.
                         Row(
-                            modifier = Modifier.height(24.dp),
+                            modifier = Modifier.height(22.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(

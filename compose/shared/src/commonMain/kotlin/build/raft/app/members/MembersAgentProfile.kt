@@ -1020,12 +1020,16 @@ internal fun MembersAgentProfileStatus(
             workersBusy != null -> RaftColor.BrandYellow
             else -> effectiveObserved?.color
         }
-    val statusChip: @Composable (Modifier) -> Unit = { chipModifier ->
+    val statusChip: @Composable (Modifier, (() -> Unit)?) -> Unit = { chipModifier, onChipClick ->
         RaftBadge(
             text = statusLabel,
             appearance = RaftBadgeAppearance.Soft,
             variant = chipVariant,
             modifier = chipModifier.testTag(AgentReadinessTestTags.ProfileChip),
+            // A badge rendered as a button (raft-ui `render={<button />}`): the chip's own
+            // radius on press and a 44dp touch target round it.
+            onClick = onChipClick,
+            onClickLabel = onChipClick?.let { stringResource(Res.string.agent_status_open_computer) },
             icon = if (chipColor != null) {
                 {
                     // raft-ui Status in a Badge (`lead-dot`): the 10dp light, never an animation.
@@ -1081,18 +1085,9 @@ internal fun MembersAgentProfileStatus(
     // Nothing known about its presence (e.g. a joint channel's agent of another server
     // whose profile read failed): no chip, never an empty "—" one.
     if (!appBot && statusLabel != MembersUnknownAgentStatusLabel) {
-        val chipModifier =
-            if (openComputer != null) {
-                // The step is on the Computer: the chip itself opens it (web #14585
-                // AgentStatusBadge `agent-status-computer-too-old`).
-                chipDetailSemantics.raftClickable(
-                    onClick = openComputer,
-                    onClickLabel = stringResource(Res.string.agent_status_open_computer),
-                    shape = RoundedCornerShape(RaftAppRadius.Control),
-                )
-            } else {
-                chipDetailSemantics
-            }
+        // The step is on the Computer: the chip itself opens it (web #14585
+        // AgentStatusBadge `agent-status-computer-too-old`).
+        val chipModifier = chipDetailSemantics
         // Web `flex min-w-0 items-center gap-2` (botiverse/slock #17546): chip and its single
         // action stay on one line, 8dp apart; when both don't fit, the chip shrinks and ends in
         // an ellipsis while the action stays whole.
@@ -1105,7 +1100,7 @@ internal fun MembersAgentProfileStatus(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            statusChip(Modifier.weight(1f, fill = false).then(chipModifier))
+            statusChip(Modifier.weight(1f, fill = false).then(chipModifier), openComputer)
             if (runtimeSignIn?.offered == true) {
                 AgentRuntimeSignInAction(signIn = runtimeSignIn, testTag = AgentRuntimeSignInTestTags.ProfileAction)
             } else if (showChangeModel && onChangeModel != null) {

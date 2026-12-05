@@ -1,7 +1,6 @@
 package build.raft.app.members
 
 import build.raft.app.resources.*
-import build.raft.designsystem.components.raftTouchTarget
 import build.raft.app.runtimeLabelWithStatus
 import build.raft.app.thread.localizedLabel
 import build.raft.app.traceId
@@ -56,7 +55,6 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.layout.layout
 import build.raft.designsystem.components.RaftAvatarSize
@@ -75,7 +73,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -86,7 +83,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -102,7 +98,6 @@ import build.raft.app.MemberDetailAccessMode
 import build.raft.app.RaftAgentStatusIndicatorState
 import build.raft.app.RaftAgentStatusResolver
 import build.raft.app.RaftAppAvatarSticker
-import build.raft.app.RaftAppRadius
 import build.raft.app.RaftAppSpacing
 import build.raft.app.RaftColor
 import build.raft.app.RaftLucideIcon
@@ -116,8 +111,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import build.raft.app.data.map
 import kotlinx.coroutines.launch
-import build.raft.designsystem.components.raftClickable
-import build.raft.designsystem.components.rememberRaftInteractionSource
 import androidx.compose.ui.semantics.selected
 
 internal const val MembersHumanDescriptionEditButtonTag = "human-profile-description-edit"
@@ -828,8 +821,7 @@ private fun MembersHumanInfoSection(
                             variant = RaftBadgeVariant.Muted
                         )
                     editingRole && canEditRole ->
-                        // TODO(human-profile): the inline role editor is shared with the agent
-                        // profile and still uses the older chip/button styling.
+                        // The inline role editor, shared with the agent profile.
                         MembersServerRoleEditor(
                             displayValue = draftRole.localizedLabel(),
                             expanded = roleMenuExpanded,
@@ -996,42 +988,23 @@ internal fun MembersServerRoleEditor(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(RaftAppSpacing.Xs)
     ) {
-        val roleChipShape = RoundedCornerShape(RaftAppRadius.Chip)
-        val roleChipInteractionSource = rememberRaftInteractionSource()
-        Row(
-            modifier = Modifier
-                .widthIn(min = 160.dp)
-                .height(33.dp)
-                .raftTouchTarget(enabled = enabled, interactionSource = roleChipInteractionSource, onClick = onToggle)
-                // Web InlineBadgeEditor with the roles' `default` soft badge: the fill-muted wash, no border.
-                .clip(roleChipShape)
-                .background(RaftColor.FillMuted, roleChipShape)
-                .raftClickable(
-                    onClick = onToggle,
-                    enabled = enabled,
-                    role = Role.Button,
-                    shape = roleChipShape,
-                    interactionSource = roleChipInteractionSource,
-                    touchTargetOptOut = "explicit raftTouchTarget above",
+        // Web InlineBadgeEditor: the roles' `default` soft Badge as a button (22dp, fill-muted,
+        // caption semibold) with a 12dp chevron, the read-only badge's size (#proj-mobile:#563).
+        RaftBadge(
+            text = displayValue,
+            appearance = RaftBadgeAppearance.Soft,
+            variant = RaftBadgeVariant.Default,
+            enabled = enabled,
+            trailing = {
+                RaftLucideIcon(
+                    RaftLucideIconName.ChevronDown,
+                    modifier = Modifier.size(12.dp),
+                    color = RaftColor.TextBlackArgb,
+                    rotationDegrees = if (expanded) 180f else 0f
                 )
-                .padding(horizontal = RaftAppSpacing.Sm, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(RaftAppSpacing.Xs),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = displayValue,
-                // Web InlineBadgeEditor soft Badge: text-caption font-semibold (12/16 600).
-                style = RaftType.Caption.withRaftFontWeight(FontWeight.SemiBold),
-                color = RaftColor.TextBlack,
-                modifier = Modifier.weight(1f)
-            )
-            RaftLucideIcon(
-                RaftLucideIconName.ChevronDown,
-                modifier = Modifier.size(14.dp),
-                color = RaftColor.TextBlackArgb,
-                rotationDegrees = if (expanded) 180f else 0f
-            )
-        }
+            },
+            onClick = onToggle,
+        )
         if (expanded && enabled) {
             RaftUiSelectionPopover(
                 title = stringResource(Res.string.member_label_role),

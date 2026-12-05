@@ -87,7 +87,6 @@ import build.raft.designsystem.components.RaftCloseButton
 import build.raft.designsystem.components.RaftCloseButtonSize
 import build.raft.designsystem.components.RaftHoverTier
 import build.raft.designsystem.components.RaftIconButton
-import build.raft.designsystem.components.RaftIconButtonSize
 import build.raft.designsystem.components.RaftSheet
 import build.raft.designsystem.components.raftClickable
 import build.raft.designsystem.gesture.raftKeepsEdgeTouches
@@ -1054,10 +1053,10 @@ private fun RaftAppBrowserSwitcherRow(
                 onClick = onExpand,
                 tooltip = stringResource(Res.string.floating_mini_window_expand_full_screen),
                 variant = RaftButtonVariant.Ghost,
-                size = RaftIconButtonSize.Sm,
+                // The close button's size beside it (RaftCloseButtonSize.Dialog: Md, 18dp glyph).
                 modifier = Modifier.testTag(raftFloatingSwitcherExpandTag("app_${tab.tabId}")),
             ) {
-                RaftSlotIcon(RaftLucideIconName.Maximize2, size = 16.dp)
+                RaftSlotIcon(RaftLucideIconName.Maximize2, size = 18.dp)
             }
         }
         Spacer(Modifier.width(2.dp))
@@ -1154,10 +1153,10 @@ private fun RaftFloatingArtifactSwitcherRow(
                 onClick = onExpand,
                 tooltip = stringResource(Res.string.floating_mini_window_expand_full_screen),
                 variant = RaftButtonVariant.Ghost,
-                size = RaftIconButtonSize.Sm,
+                // The close button's size beside it (RaftCloseButtonSize.Dialog: Md, 18dp glyph).
                 modifier = Modifier.testTag(raftFloatingSwitcherExpandTag("artifact_${artifact.windowKey}")),
             ) {
-                RaftSlotIcon(RaftLucideIconName.Maximize2, size = 16.dp)
+                RaftSlotIcon(RaftLucideIconName.Maximize2, size = 18.dp)
             }
         }
         Spacer(Modifier.width(2.dp))

@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -27,7 +26,6 @@ import build.raft.designsystem.components.RaftSpinner
 import build.raft.designsystem.components.RaftSpinnerSize
 import build.raft.designsystem.components.RaftTextLinkVariant
 import build.raft.designsystem.components.appendRaftTextLink
-import build.raft.designsystem.components.raftClickable
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
 
@@ -104,16 +102,9 @@ internal fun AgentComputerFeatureBlockedSection(
         Modifier
             .testTag(if (chipClickable) AgentComputerFeatureTestTags.OpenComputerChip else AgentReadinessTestTags.ProfileChip)
             .semantics { contentDescription = detail }
-    val chipModifier =
-        if (chipClickable && onOpenComputer != null) {
-            baseChipModifier.raftClickable(
-                onClick = onOpenComputer,
-                onClickLabel = stringResource(Res.string.agent_status_open_computer),
-                shape = RoundedCornerShape(RaftAppRadius.Control),
-            )
-        } else {
-            baseChipModifier
-        }
+    // A badge rendered as a button (raft-ui `render={<button />}`, web AgentStatusBadge): the
+    // chip's own radius on press and a 44dp touch target round it.
+    val chipOnClick = onOpenComputer?.takeIf { chipClickable }
 
     Row(
         modifier =
@@ -128,8 +119,10 @@ internal fun AgentComputerFeatureBlockedSection(
             text = title,
             appearance = RaftBadgeAppearance.Soft,
             variant = light.badgeVariant(),
-            modifier = Modifier.weight(1f, fill = false).then(chipModifier),
+            modifier = Modifier.weight(1f, fill = false).then(baseChipModifier),
             icon = { RaftStatusIndicator(color = light.dotColor()) },
+            onClick = chipOnClick,
+            onClickLabel = chipOnClick?.let { stringResource(Res.string.agent_status_open_computer) },
         )
         if (showUpgrade) {
             AgentStatusRowActionButton(
