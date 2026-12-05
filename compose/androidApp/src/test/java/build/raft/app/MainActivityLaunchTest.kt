@@ -346,4 +346,48 @@ class MainActivityLaunchTest {
         assertFalse(shouldPreferDefaultCustomTabs(inBrowser = false, mimeType = null, scheme = "tel"))
         assertFalse(shouldPreferDefaultCustomTabs(inBrowser = false, mimeType = null, scheme = null))
     }
+
+    @Test
+    fun mainActivityPreservesLiveShellForTargetlessNotificationReturns() {
+        assertTrue(
+            shouldPreserveExistingShellInMainActivity(
+                hasLiveShellInTask = true,
+                openSource = build.raft.app.shared.RAFT_APP_OPEN_SOURCE_APP_NOTIFICATION,
+                hasAppShellPageData = false,
+                pageDataEmpty = true,
+            )
+        )
+        assertTrue(
+            shouldPreserveExistingShellInMainActivity(
+                hasLiveShellInTask = true,
+                openSource = build.raft.app.shared.RAFT_APP_OPEN_SOURCE_PUSH_NOTIFICATION,
+                hasAppShellPageData = false,
+                pageDataEmpty = true,
+            )
+        )
+        assertFalse(
+            shouldPreserveExistingShellInMainActivity(
+                hasLiveShellInTask = false,
+                openSource = build.raft.app.shared.RAFT_APP_OPEN_SOURCE_APP_NOTIFICATION,
+                hasAppShellPageData = false,
+                pageDataEmpty = true,
+            )
+        )
+        assertFalse(
+            shouldPreserveExistingShellInMainActivity(
+                hasLiveShellInTask = true,
+                openSource = null,
+                hasAppShellPageData = false,
+                pageDataEmpty = true,
+            )
+        )
+        assertFalse(
+            shouldPreserveExistingShellInMainActivity(
+                hasLiveShellInTask = true,
+                openSource = build.raft.app.shared.RAFT_APP_OPEN_SOURCE_PUSH_NOTIFICATION,
+                hasAppShellPageData = false,
+                pageDataEmpty = false,
+            )
+        )
+    }
 }

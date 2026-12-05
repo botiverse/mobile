@@ -357,13 +357,14 @@ internal object AndroidUnreadNotificationPoster {
                 ?: UnreadConversationHistory.EMPTY
         val incomingMessageId = request.optString("messageId").trim()
         val duplicateMessage = incomingMessageId.isNotEmpty() && incomingMessageId in previous.messageIds
+        val resolvedContentIntent = contentIntent(notificationId)
         val notification =
             buildUnreadNotification(
                 context = appContext,
                 channelId = channelId,
                 request = request,
                 previewMode = previewMode,
-                contentIntent = contentIntent(notificationId),
+                contentIntent = resolvedContentIntent,
                 whenMillis = whenMillis,
                 previous = previous,
                 deleteIntent = unreadNotificationDismissIntent(appContext, notificationId)
@@ -392,7 +393,8 @@ internal object AndroidUnreadNotificationPoster {
                         notification.extras
                             .getString(AndroidUnreadNotificationGrouping.EXTRA_SERVER_NAME)
                             ?.trim()
-                            ?.takeIf { it.isNotEmpty() }
+                            ?.takeIf { it.isNotEmpty() },
+                    contentIntent = resolvedContentIntent,
                 )
         )
         refreshServerSummary(appContext, serverId, SummaryRefresh.AfterPost)
@@ -472,6 +474,7 @@ internal object AndroidUnreadNotificationPoster {
                         ?.takeIf { it.isNotEmpty() }
                 if (
                     posted != null &&
+                        postedSummaryConversations[serverId] == conversations &&
                         posted.notification.number == summaryNumber(serverId, entries) &&
                         postedServerName == summaryServerName(entries)
                 ) {
@@ -489,7 +492,13 @@ internal object AndroidUnreadNotificationPoster {
                 serverId = serverId,
                 channelId = summaryChannelId(context, entries),
                 entries = entries,
-                contentIntent = unreadSummaryContentIntent(context, summaryId),
+                contentIntent =
+                    unreadSummaryContentIntent(
+                        context = context,
+                        serverId = serverId,
+                        summaryId = summaryId,
+                        entries = entries,
+                    ),
                 number = summaryNumber(serverId, entries)
             )
         )
@@ -580,7 +589,8 @@ internal object AndroidUnreadNotificationPoster {
                                 extras
                                     .getString(AndroidUnreadNotificationGrouping.EXTRA_SERVER_NAME)
                                     ?.trim()
-                                    ?.takeIf { it.isNotEmpty() }
+                                    ?.takeIf { it.isNotEmpty() },
+                            contentIntent = posted.notification.contentIntent,
                         )
                 }
         return (fromTray + recentPosts.entries(serverId)).values.sortedByDescending { it.postedAtMillis }
@@ -959,19 +969,68 @@ internal object AndroidUnreadNotificationPoster {
         )
     }
 
-    /** A tap on a server's summary opens the app where it was: the summary has no single conversation. */
-    private fun unreadSummaryContentIntent(context: Context, summaryId: Int): PendingIntent? {
+    /**
+     * A tap on a server's group summary opens the single conversation directly when only one
+     * conversation is in the group (OEMs such as Huawei/EMUI collapse even a single grouped
+     * notification onto its summary card), or switches to that server's Activity tab when multiple
+     * conversations are grouped — always preserving a live app shell instead of bouncing through
+     * MainActivity with `clearTask=true` (Hands `3fef070a`).
+     */
+    internal fun unreadSummaryContentIntent(
+        context: Context,
+        serverId: String,
+        summaryId: Int,
+        entries: List<UnreadSummaryEntry>,
+    ): PendingIntent? {
+        val appContext = context.applicationContext
+        if (entries.size == 1) {
+            entries.single().contentIntent?.let { return it }
+        }
         val intent =
-            context.packageManager.getLaunchIntentForPackage(context.packageName)?.apply {
+            unreadSummaryLaunchIntent(
+                context = appContext,
+                serverId = serverId,
+                summaryId = summaryId,
+            ) ?: appContext.packageManager.getLaunchIntentForPackage(appContext.packageName)?.apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
                 putExtra(EXTRA_RAFT_APP_OPEN_SOURCE, RAFT_APP_OPEN_SOURCE_PUSH_NOTIFICATION)
             } ?: return null
         return PendingIntent.getActivity(
-            context,
+            appContext,
             summaryId,
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+    }
+
+    internal fun unreadSummaryLaunchIntent(
+        context: Context,
+        serverId: String,
+        summaryId: Int,
+        multiShellHostEnabled: Boolean =
+            runCatching {
+                KeyValueChatLayoutPreferenceStore(raftSharedPreferenceStore())
+                    .readMultiShellHostEnabledSync()
+            }.getOrDefault(false),
+        currentOwner: AndroidShellRouteOwner? = currentAndroidShellRouteOwner(context.applicationContext),
+        appTasksProvider: () -> List<AndroidAppTaskSnapshot>? = { snapshotAndroidAppTasks(context.applicationContext) },
+    ): Intent? {
+        val cleanServerId = serverId.trim().takeIf { it.isNotEmpty() } ?: return null
+        val basePageData =
+            RaftCmpActivity.buildNotificationActivityAppShellPageData(
+                serverId = cleanServerId,
+                notificationId = "summary-$summaryId",
+            )
+        return buildAppShellNotificationIntent(
+            context = context.applicationContext,
+            basePageData = basePageData,
+            notificationServerId = cleanServerId,
+            multiShellHostEnabled = multiShellHostEnabled,
+            currentOwner = currentOwner,
+            appTasksProvider = appTasksProvider,
+        ).apply {
+            putExtra(EXTRA_RAFT_APP_OPEN_SOURCE, RAFT_APP_OPEN_SOURCE_PUSH_NOTIFICATION)
+        }
     }
 
     /**
@@ -1004,6 +1063,25 @@ internal object AndroidUnreadNotificationPoster {
         val notificationServerId =
             basePageData.optString(RaftCmpActivity.KEY_APP_SHELL_NOTIFICATION_SERVER_ID).trim().takeIf { it.isNotEmpty() }
                 ?: request.optString("serverId").trim().takeIf { it.isNotEmpty() }
+        return buildAppShellNotificationIntent(
+            context = appContext,
+            basePageData = basePageData,
+            notificationServerId = notificationServerId,
+            multiShellHostEnabled = multiShellHostEnabled,
+            currentOwner = currentOwner,
+            appTasksProvider = appTasksProvider,
+        )
+    }
+
+    private fun buildAppShellNotificationIntent(
+        context: Context,
+        basePageData: JSONObject,
+        notificationServerId: String?,
+        multiShellHostEnabled: Boolean,
+        currentOwner: AndroidShellRouteOwner?,
+        appTasksProvider: () -> List<AndroidAppTaskSnapshot>?,
+    ): Intent {
+        val appContext = context.applicationContext
         val routeOwner = notificationAndroidShellRouteOwner(currentOwner, notificationServerId)
         val launcherOwnsNotificationServer =
             multiShellHostEnabled &&

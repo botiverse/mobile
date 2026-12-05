@@ -381,10 +381,18 @@ class MainActivity : ComponentActivity() {
         pageData: JSONObject,
         launchIntent: Intent? = intent
     ) {
+        val preserveExistingShell =
+            shouldPreserveExistingShellInMainActivity(
+                hasLiveShellInTask = AndroidShellWindowRegistry.hasShellInTask(taskId),
+                openSource = launchIntent?.getStringExtra(build.raft.app.shared.EXTRA_RAFT_APP_OPEN_SOURCE),
+                hasAppShellPageData = launchIntent.isAppShellPageDataIntent(),
+                pageDataEmpty = pageData.length() == 0,
+            )
         RaftCmpActivity.startAppShell(
             this,
             pageData = pageData,
-            clearTask = launchIntent.shouldClearTaskForSharedShell(),
+            clearTask = if (preserveExistingShell) false else launchIntent.shouldClearTaskForSharedShell(),
+            preserveLiveShell = preserveExistingShell,
         )
         finish()
     }
@@ -765,6 +773,25 @@ internal fun shouldClearTaskForSharedShell(
     appShellPageData: Boolean = false
 ): Boolean =
     !appShellPageData && !isRaftAppWebViewIntent(action, dataScheme, dataHost)
+
+/**
+ * Tapping an app-owned notification with no specific target (for example the persistent background
+ * connection notification or a legacy fallback) while an app shell is already live in this task
+ * should bring the existing shell to the front instead of tearing it down with `clearTask=true`.
+ */
+internal fun shouldPreserveExistingShellInMainActivity(
+    hasLiveShellInTask: Boolean,
+    openSource: String?,
+    hasAppShellPageData: Boolean,
+    pageDataEmpty: Boolean,
+): Boolean =
+    hasLiveShellInTask &&
+        !hasAppShellPageData &&
+        pageDataEmpty &&
+        (
+            openSource == build.raft.app.shared.RAFT_APP_OPEN_SOURCE_APP_NOTIFICATION ||
+                openSource == build.raft.app.shared.RAFT_APP_OPEN_SOURCE_PUSH_NOTIFICATION
+        )
 
 internal fun raftLaunchSource(
     action: String?,
