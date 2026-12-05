@@ -470,6 +470,7 @@ internal class ThreadRouteAttachmentActions(
             states = inlineVideoPreviewStates,
             requestPreview = ::requestInlineVideoPreview,
             peekCachedUrl = ::peekCachedInlineAttachmentUrl,
+            probeLocalDownload = ::probeLocalInlineVideoDownload,
         )
 
     fun inlineAudioPreviewHost(): ThreadInlineAudioPreviewHost =
@@ -477,7 +478,61 @@ internal class ThreadRouteAttachmentActions(
             states = inlineAudioPreviewStates,
             requestPreview = ::requestInlineAudioPreview,
             peekCachedUrl = ::peekCachedInlineAttachmentUrl,
+            probeLocalDownload = ::probeLocalInlineAudioDownload,
         )
+
+    fun probeLocalInlineVideoDownload(attachmentId: String) {
+        val cleanId = attachmentId.trim()
+        val leaseOwner = attachmentOwner ?: return
+        if (cleanId.isEmpty() || inlineVideoPreviewStates[attachmentId]?.url?.isLocalAttachmentPlaybackUri() == true) return
+        val startOwner = routeOwnerProvider()?.normalizedOrNull()
+        val attachmentMeta = renderedTimelineSlice.findAttachmentCommentTarget(cleanId)?.attachment
+        coroutineScope.launch {
+            val localUri =
+                resolveLocalAttachmentPlaybackUri(
+                    bridge = bridge,
+                    attachmentId = cleanId,
+                    fileName = attachmentMeta?.name.orEmpty(),
+                    owner = leaseOwner,
+                    mimeType = attachmentMeta?.mimeType,
+                ) ?: return@launch
+            if (startOwner != null && routeOwnerProvider()?.normalizedOrNull() != startOwner) return@launch
+            if (inlineVideoPreviewStates[attachmentId]?.url == localUri) return@launch
+            inlineVideoPreviewJobs.remove(attachmentId)?.cancel()
+            inlineVideoPreviewStates =
+                inlineVideoPreviewStates +
+                    (attachmentId to ThreadInlineVideoPreviewUiState(
+                        status = ThreadInlineVideoPreviewStatus.Ready,
+                        url = localUri,
+                    ))
+        }
+    }
+
+    fun probeLocalInlineAudioDownload(attachmentId: String) {
+        val cleanId = attachmentId.trim()
+        val leaseOwner = attachmentOwner ?: return
+        if (cleanId.isEmpty() || inlineAudioPreviewStates[attachmentId]?.url?.isLocalAttachmentPlaybackUri() == true) return
+        val startOwner = routeOwnerProvider()?.normalizedOrNull()
+        val attachmentMeta = renderedTimelineSlice.findAttachmentCommentTarget(cleanId)?.attachment
+        coroutineScope.launch {
+            val localUri =
+                resolveLocalAttachmentPlaybackUri(
+                    bridge = bridge,
+                    attachmentId = cleanId,
+                    fileName = attachmentMeta?.name.orEmpty(),
+                    owner = leaseOwner,
+                    mimeType = attachmentMeta?.mimeType,
+                ) ?: return@launch
+            if (startOwner != null && routeOwnerProvider()?.normalizedOrNull() != startOwner) return@launch
+            if (inlineAudioPreviewStates[attachmentId]?.url == localUri) return@launch
+            inlineAudioPreviewStates =
+                inlineAudioPreviewStates +
+                    (attachmentId to ThreadInlineAudioPreviewUiState(
+                        status = ThreadInlineAudioPreviewStatus.Ready,
+                        url = localUri,
+                    ))
+        }
+    }
 
     fun inlineImageFallbackHost(): ThreadInlineImageFallbackHost =
         ThreadInlineImageFallbackHost(

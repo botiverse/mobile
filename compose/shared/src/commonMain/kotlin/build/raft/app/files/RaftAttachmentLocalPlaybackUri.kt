@@ -154,7 +154,7 @@ internal suspend fun resolveLocalAttachmentPlaybackUri(
     fileName: String,
     owner: AttachmentOwnerLease?,
     mimeType: String? = null,
-    downloadCenter: RaftDownloadCenter = RaftDownloadCenterProcess.center,
+    downloadCenter: RaftDownloadCenter? = null,
     savedFileHost: RaftSavedFileHost? = raftPlatformSavedFileHost(),
 ): String? {
     val cleanId = attachmentId.trim()
@@ -162,7 +162,8 @@ internal suspend fun resolveLocalAttachmentPlaybackUri(
     val resolvedFileName = fileName.ifBlank { "attachment-${cleanId.take(8)}" }
 
     if (savedFileHost != null) {
-        val entry = downloadCenter.attachmentEntry(owner.principalKey.value, cleanId).firstOrNull()
+        val center = downloadCenter ?: RaftDownloadCenterProcess.center
+        val entry = center.attachmentEntry(owner.principalKey.value, cleanId).firstOrNull()
         val savedUri = entry?.takeIf { it.status == RaftDownloadStatus.Completed }?.localUri?.trim()
         if (!savedUri.isNullOrBlank() && savedFileHost.exists(savedUri)) {
             val normalized =
@@ -226,7 +227,7 @@ internal suspend fun RaftFilePreviewPayload.resolveLocalThreadMediaPreviewIfAvai
     bridge: BridgeModule,
     owner: AttachmentOwnerLease?,
     bypassedLocalUris: Set<String> = emptySet(),
-    downloadCenter: RaftDownloadCenter = RaftDownloadCenterProcess.center,
+    downloadCenter: RaftDownloadCenter? = null,
     savedFileHost: RaftSavedFileHost? = raftPlatformSavedFileHost(),
 ): RaftFilePreviewPayload? {
     val mediaKind = threadAttachmentMediaPreviewKind() ?: return null
@@ -261,7 +262,7 @@ internal suspend fun RaftFilePreviewPayload.upgradeVideoToLocalDownloadIfAvailab
     bridge: BridgeModule,
     owner: AttachmentOwnerLease?,
     bypassedLocalUris: Set<String> = emptySet(),
-    downloadCenter: RaftDownloadCenter = RaftDownloadCenterProcess.center,
+    downloadCenter: RaftDownloadCenter? = null,
     savedFileHost: RaftSavedFileHost? = raftPlatformSavedFileHost(),
 ): RaftFilePreviewPayload {
     if (source != RaftFilePreviewSourceThreadAttachment || kind != "video" || attachmentId.isBlank()) return this

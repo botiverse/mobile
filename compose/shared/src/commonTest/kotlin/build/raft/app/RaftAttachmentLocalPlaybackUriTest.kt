@@ -11,8 +11,12 @@ import build.raft.app.compat.pager.PageData
 import build.raft.app.compat.pager.Pager
 import build.raft.app.compat.pager.PagerManager
 import build.raft.app.data.RaftShellStoreScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
 import kotlinx.serialization.json.JsonObject
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -115,6 +119,8 @@ class RaftAttachmentLocalPlaybackUriTest {
 
     @Test
     fun resolveLocalThreadMediaPreviewHydratesDirectlyFromLocalCacheAndUpgradesRemotePreview() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
         val owner = bindOwner("shell-local-video", "server-1")
         var statusPayload =
             JSONObject()
@@ -186,6 +192,7 @@ class RaftAttachmentLocalPlaybackUriTest {
             assertNull(RaftAttachmentLocalPlaybackUriCache.get(owner, "att-video-99"))
         } finally {
             PagerManager.unregister(pager)
+            Dispatchers.resetMain()
         }
     }
 
