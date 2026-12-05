@@ -419,6 +419,45 @@
     XCTAssertTrue(newShell.raftIsAppShellPage);
 }
 
+- (void)testClearToShellRootPopsStaleServerPagesAndPreservesLiveShellRoot {
+    RaftPageViewController *shell = [self renderPage:@"compose_slock_app_shell"];
+    RaftPageViewController *threadA = [self renderPage:@"compose_thread"];
+    RaftPageViewController *replyA = [self renderPage:@"compose_thread"];
+    RaftRouterRecordingNavigationController *navigation =
+        [self navigationWithPages:@[shell, threadA, replyA]];
+
+    // Cross-server open clears Server A's channel + reply thread and places Server B's page over the live shell.
+    [self.router openPageWithName:@"compose_thread"
+                         pageData:@{
+                             @"slockClearToShellRoot": @YES,
+                             @"slockShellServerId": @"server-b",
+                             @"instanceId": @"channel:b-1",
+                         }
+                       controller:shell];
+    XCTAssertEqual(navigation.replacementCount, 1u);
+    XCTAssertEqual(navigation.pushCount, 0u);
+    XCTAssertEqual(navigation.viewControllers.count, 2u,
+                   @"Cross-server open must leave [AppShell, ThreadB] without stale Server A pages");
+    XCTAssertEqual(navigation.viewControllers[0], shell,
+                   @"Live AppShell root must be preserved across clear-to-shell-root");
+    XCTAssertNotEqual(navigation.viewControllers[1], threadA);
+    XCTAssertNotEqual(navigation.viewControllers[1], replyA);
+    XCTAssertEqualObjects(((RaftPageViewController *)navigation.viewControllers[1]).raftPageName, @"compose_thread");
+
+    // Activity-target clear-to-shell-root pops back to the live shell root without recreating it.
+    [self.router openPageWithName:@"compose_slock_app_shell"
+                         pageData:@{
+                             @"slockClearToShellRoot": @YES,
+                             @"slockShellServerId": @"server-b",
+                         }
+                       controller:shell];
+    XCTAssertEqual(navigation.replacementCount, 2u);
+    XCTAssertEqual(navigation.viewControllers.count, 1u,
+                   @"Activity pop-to-root must clear covering pages above AppShell");
+    XCTAssertEqual(navigation.topViewController, shell,
+                   @"Activity pop-to-root must preserve the live AppShell instance");
+}
+
 - (void)testViewWillDisappearSkipsCoverHookWhenPresentingSafariViewController {
     RaftStubPresentedPageViewController *page =
         [[RaftStubPresentedPageViewController alloc] initWithPageName:@"compose_settings_computers" pageData:@{}];

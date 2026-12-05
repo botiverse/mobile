@@ -1643,22 +1643,33 @@ internal open class RaftCmpActivity :
         RaftAppLog.d("SlockBoot", "home_content_splash_hold_view_removed reason=$reason")
     }
 
+    @OptIn(build.raft.app.RaftCoreInternalApi::class)
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         // singleTask + FLAG_ACTIVITY_CLEAR_TOP brings this Activity to front before cleared
         // Activities above it finish onDestroy(): trim stale entries synchronously.
         RaftActivityPageOpens.Process.broughtToFront(this, taskId)
         AndroidAppScopeRealtimeOwner.onActivityNewIntent(intent)
+        val incomingPageName = resolvedPageName(intent)
+        val incomingPageDataText = resolvedPageData(intent).text
+        val notificationEvent = systemNotificationOpenEventFromPageDataOrNull(incomingPageDataText)
+        val currentShellId = androidShellLaunchTarget?.shellInstanceId ?: DEFAULT_ANDROID_SHELL_INSTANCE_ID
+        val incomingShellId = shellInstanceIdFromPageDataOrNull(incomingPageDataText)
         if (
             shouldPreserveLiveAppShellOnNewIntent(
                 currentPageName = pageName,
-                incomingPageName = resolvedPageName(intent),
+                incomingPageName = incomingPageName,
                 preserveRequested = intent.getBooleanExtra(KEY_PRESERVE_LIVE_SHELL_ON_NEW_INTENT, false),
                 recreatePending = recreateOnResume,
+                hostAttached = hostAttached,
+                notificationOpenEventPresent = notificationEvent != null,
+                notificationOpenReady = AndroidSystemNotificationOpenReadiness.isReady(currentShellId),
+                currentShellInstanceId = currentShellId,
+                incomingShellInstanceId = incomingShellId,
             )
         ) {
             val externalShareToken =
-                externalShareTokenFromPageDataOrNull(resolvedPageData(intent).text)
+                externalShareTokenFromPageDataOrNull(incomingPageDataText)
             if (externalShareToken != null) {
                 nav3Stack?.let { stack ->
                     if (stack.pages.size > 1) {
@@ -1671,18 +1682,38 @@ internal open class RaftCmpActivity :
                 )
             }
             val openDownloadCenter =
-                shouldOpenDownloadCenterFromPageData(resolvedPageData(intent).text)
+                shouldOpenDownloadCenterFromPageData(incomingPageDataText)
             if (openDownloadCenter) {
                 build.raft.app.RaftDownloadCenterLaunchIngress.submit(
                     source = "android_download_notification",
                     targetShellInstanceId = androidShellLaunchTarget?.shellInstanceId,
                 )
             }
+            if (notificationEvent != null) {
+                nav3Stack?.let { stack ->
+                    if (
+                        shouldClearNav3StackForNotificationTap(
+                            stackPageCount = stack.pages.size,
+                            topPage = stack.pages.lastOrNull()?.args,
+                            notificationEvent = notificationEvent,
+                        )
+                    ) {
+                        raftAndroidNav3ClearForWindowReplace(stack, nav3Results)
+                    }
+                }
+                notificationEvent.put(ANDROID_SHELL_INSTANCE_ID_KEY, currentShellId)
+                postAndroidAppScopeEvent(
+                    eventName = build.raft.app.data.RaftSystemNotificationContract.OpenEventName,
+                    eventData = notificationEvent,
+                    source = "android_notification_new_intent",
+                )
+            }
             val line =
-                "host_new_intent page=${resolvedPageName(intent)} currentPage=${pageSpec?.pageName.orEmpty()} " +
+                "host_new_intent page=$incomingPageName currentPage=${pageSpec?.pageName.orEmpty()} " +
                     "state=${lifecycle.currentState} recreate=preserved" +
                     (if (externalShareToken != null) " externalShare=delivered" else "") +
-                    (if (openDownloadCenter) " downloadCenter=delivered" else "")
+                    (if (openDownloadCenter) " downloadCenter=delivered" else "") +
+                    (if (notificationEvent != null) " notification=delivered" else "")
             RaftAppLog.record("SlockKuiklyActivity", line)
             RaftAndroidLocalDiagnostics.recordLog("info", "SlockKuiklyActivity", line)
             return
@@ -2242,12 +2273,31 @@ internal open class RaftCmpActivity :
      * path, where `slockReplaceCurrentPage` from a stack page closes that page instead of the window.
      */
     private fun openPageFrom(from: RaftStackPage?, pageName: String, pageData: JsonObject) {
+        val data = JSONObject(pageData.toRaftJsonString())
+        val clearToShellRoot = shouldClearToShellRoot(data)
         val stack = nav3Stack
+        if (clearToShellRoot) {
+            RaftActivityPageOpens.Process.popHostsAbove(this, taskId).forEach { host ->
+                if (!host.isFinishing && !host.isDestroyed) {
+                    host.finish()
+                }
+            }
+            if (pageName == RaftPages.APP_SHELL) {
+                if (stack != null) {
+                    stack.open(pageName, pageData, from = from ?: stack.pages.first())
+                }
+                return
+            }
+        }
         if (stack != null && raftAndroidNav3OpenRoute(stack, pageName, pageData, from) == RaftStackOpenRoute.Stack) {
             stack.open(pageName, pageData, from = from ?: stack.pages.first())
             return
         }
-        val data = JSONObject(pageData.toRaftJsonString())
+        if (clearToShellRoot && stack != null) {
+            while (stack.pages.size > 1) {
+                stack.close(stack.pages.last())
+            }
+        }
         val replaceCurrent = shouldReplaceCurrentPage(data)
         if (pageName == RaftPages.LOGIN && replaceCurrent) {
             AndroidShellWindowStore.clear()
@@ -3679,6 +3729,7 @@ internal open class RaftCmpActivity :
         internal const val KEY_APP_SHELL_NOTIFICATION_TASK_MESSAGE_ID = "slockNotificationTaskMessageId"
         private const val KEY_REPLACE_CURRENT_PAGE = "slockReplaceCurrentPage"
         private const val KEY_OPEN_WITHOUT_ANIMATION = build.raft.app.shell.RAFT_OPEN_WITHOUT_ANIMATION
+        private const val KEY_CLEAR_TO_SHELL_ROOT = build.raft.app.shell.RAFT_CLEAR_TO_SHELL_ROOT
         private const val KEY_VERIFY_KUIKLY_THREAD = "slockKuiklyVerifyThread"
         private const val KEY_VERIFY_KUIKLY_REACTIVE_OBSERVER = "slockKuiklyVerifyReactiveObserver"
         internal const val KEY_HOST_EXCLUDES_NAVIGATION_BAR = "slockHostExcludesNavigationBar"
@@ -4032,6 +4083,10 @@ internal open class RaftCmpActivity :
         internal fun shouldOpenWithoutAnimation(pageData: JSONObject): Boolean =
             pageData.optBoolean(KEY_OPEN_WITHOUT_ANIMATION, false)
 
+        /** Shared `RAFT_CLEAR_TO_SHELL_ROOT`: pop stale pages stacked above the live app shell root. */
+        internal fun shouldClearToShellRoot(pageData: JSONObject): Boolean =
+            pageData.optBoolean(KEY_CLEAR_TO_SHELL_ROOT, false)
+
         internal fun buildUnreadNotificationAppShellPageData(request: JSONObject): JSONObject? {
             val threadId = request.optTrimmedString("threadId") ?: return null
             val messageId = request.optTrimmedString("messageId") ?: return null
@@ -4222,6 +4277,7 @@ internal object RaftAdapters {
         installAndroidAppScopeSharedKeyValueStores(context)
         installAndroidAppScopePlatformFileResolver(context)
         installAndroidAppScopeEventBus(context)
+        AndroidSystemNotificationOpenReadiness.install()
         installAndroidThreadComposerTemporaryFileRetirement(context)
         RaftAndroidSqlDatabaseContext.init(context)
         SharedBinaryDownloader.setDiagnosticsLogger { tag, message ->

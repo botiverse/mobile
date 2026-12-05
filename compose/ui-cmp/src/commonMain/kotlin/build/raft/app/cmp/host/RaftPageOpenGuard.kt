@@ -18,7 +18,15 @@ fun interface RaftPageRouteIdentity {
 object RaftPageRouteIdentities {
     /** pageData keys that differ between two opens of the same page (clock, nonces, motion hints). */
     val volatileKeys: Set<String> =
-        setOf("nowEpochMillis", "todayEpochDay", "localOffsetMinutes", "slockOpenWithoutAnimation", "requestId", "openedAt")
+        setOf(
+            "nowEpochMillis",
+            "todayEpochDay",
+            "localOffsetMinutes",
+            "slockOpenWithoutAnimation",
+            "slockClearToShellRoot",
+            "requestId",
+            "openedAt",
+        )
 
     /** Page name plus the pageData minus [volatileKeys]. */
     val default: RaftPageRouteIdentity =
@@ -112,6 +120,7 @@ class RaftPageOpenGuard(
             return
         }
         when {
+            (pageData[CLEAR_TO_SHELL_ROOT] as? JsonPrimitive)?.booleanOrNull == true -> admit(open)
             open.identity == last -> log("open_dropped page=$pageName reason=same_route_in_transition")
             open.identity == pending?.identity -> log("open_dropped page=$pageName reason=same_route_queued")
             (pageData[REPLACE_CURRENT_PAGE] as? JsonPrimitive)?.booleanOrNull == true -> admit(open)
@@ -149,6 +158,7 @@ class RaftPageOpenGuard(
 
     private companion object {
         const val REPLACE_CURRENT_PAGE = "slockReplaceCurrentPage"
+        const val CLEAR_TO_SHELL_ROOT = "slockClearToShellRoot"
     }
 }
 

@@ -865,7 +865,26 @@ internal class SharedThreadStore(
             scope.launch {
                 var succeeded = false
                 try {
-                    succeeded = refreshLatestAfterVisibleMaxSeq()
+                    val currentState = _state.value
+                    val recoverFailedMainLoad =
+                        (currentState.payload.durableLastKnown || currentState.payload.mainLoadFailed) &&
+                            currentState.accessResolution != ThreadAccessResolution.NoPermission &&
+                            !isConversationUnavailableErrorCode(currentState.payload.errorCode)
+                    if (recoverFailedMainLoad) {
+                        val basePayload = lastRoutePayload ?: currentState.payload
+                        val nextStaleToken = advanceRouteStaleToken()
+                        if (!currentState.initialHomeAccessLookupComplete) {
+                            launchInitialAccessResolution(basePayload, nextStaleToken)
+                        }
+                        refresh(basePayload, nextStaleToken)
+                        val settled = _state.value
+                        succeeded =
+                            !settled.payload.durableLastKnown &&
+                                !settled.payload.mainLoadFailed &&
+                                settled.accessResolution != ThreadAccessResolution.Error
+                    } else {
+                        succeeded = refreshLatestAfterVisibleMaxSeq()
+                    }
                 } catch (cancellation: CancellationException) {
                     throw cancellation
                 } catch (_: Throwable) {
@@ -2397,6 +2416,7 @@ internal class SharedThreadStore(
                 )
                 ?.asLoadedEmptyReplyThreadPayload()
         val errorBase = anchorPendingFallbackFor(latest) ?: latest
+        val fellBackFromAnchorPending = result is DataResult.Error && errorBase !== latest
         val nextPayload =
             when (result) {
                 is DataResult.Content ->
@@ -2426,11 +2446,12 @@ internal class SharedThreadStore(
                 }
             }.let { base ->
                 // A durable last-known frame survives only a transient failure; any canonical answer
-                // (content, empty, no permission) replaces it and clears the stand-in flag.
+                // (content, empty, no permission) or permanent/unavailable error replaces it and clears
+                // the stand-in flag.
                 val nextDurableLastKnown =
                     (if (result is DataResult.Error) errorBase else latest).durableLastKnown &&
                         when (result) {
-                            is DataResult.Error -> true
+                            is DataResult.Error -> !result.isPermanentThreadAccessOrUnavailableError()
                             is DataResult.Empty -> result.reason != EmptyReason.NoMessages
                             else -> false
                         }
@@ -2641,6 +2662,9 @@ internal class SharedThreadStore(
                                             !nextPayload.canonicalAccessKnown &&
                                             projectedPayload.surfaceKind != RaftThreadSurfaceKind.ReplyThread &&
                                             !canonicalAccessResolved
+                                    val preserveCachedContentOnTransientError =
+                                        (projectedPayload.durableLastKnown || fellBackFromAnchorPending) &&
+                                            projectedPayload.status in ThreadResolvedContentStatuses
                                     val projectedAccessResolution =
                                         if (
                                             unknownCanonicalContentAccess &&
@@ -2658,6 +2682,8 @@ internal class SharedThreadStore(
                                                     projectedPayload.surfaceKind == RaftThreadSurfaceKind.ReplyThread,
                                                 hasReadableCanonicalReplyContent =
                                                     projectedPayload.hasReadableCanonicalReplyContent(),
+                                                preserveCachedContentOnTransientError =
+                                                    preserveCachedContentOnTransientError,
                                             )
                                         }
                                     val authorityProjectedPayload =

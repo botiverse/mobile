@@ -4,9 +4,12 @@ import android.app.Application
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
 /**
@@ -62,5 +65,57 @@ class RaftNotificationTapTargetTest {
         assertEquals("server-3", pageData.optString(RaftCmpActivity.KEY_APP_SHELL_NOTIFICATION_SERVER_ID))
         assertEquals(RaftCmpActivity.NOTIFICATION_TARGET_APP, pageData.optString(RaftCmpActivity.KEY_APP_SHELL_NOTIFICATION_TARGET))
         assertEquals("app-42", pageData.optString(RaftCmpActivity.KEY_APP_SHELL_NOTIFICATION_APP_ID))
+    }
+
+    @Test
+    fun unreadNotificationLaunchIntentRequestsLiveShellPreservationForSelfContainedTargets() {
+        val context = RuntimeEnvironment.getApplication()
+        val channelIntent =
+            AndroidUnreadNotificationPoster.unreadNotificationLaunchIntent(
+                context = context,
+                request =
+                    JSONObject()
+                        .put("serverId", "server-1")
+                        .put("threadId", "chan-1")
+                        .put("channelId", "chan-1")
+                        .put("messageId", "msg-1")
+                        .put("kind", "channel"),
+                multiShellHostEnabled = false,
+                currentOwner = null,
+                appTasksProvider = { emptyList() },
+            )
+        assertNotNull(channelIntent)
+        assertTrue(channelIntent!!.getBooleanExtra(RaftCmpActivity.KEY_PRESERVE_LIVE_SHELL_ON_NEW_INTENT, false))
+
+        val activityIntent =
+            AndroidUnreadNotificationPoster.unreadNotificationLaunchIntent(
+                context = context,
+                request =
+                    JSONObject()
+                        .put("serverId", "server-2")
+                        .put("category", "agent_attention")
+                        .put("route", """{"type":"agent","serverId":"server-3","agentId":"a1"}"""),
+                multiShellHostEnabled = false,
+                currentOwner = null,
+                appTasksProvider = { emptyList() },
+            )
+        assertNotNull(activityIntent)
+        assertTrue(activityIntent!!.getBooleanExtra(RaftCmpActivity.KEY_PRESERVE_LIVE_SHELL_ON_NEW_INTENT, false))
+
+        // Legacy payload missing kind cannot be delivered through the live event bus, so it stays recreate-safe.
+        val legacyIntent =
+            AndroidUnreadNotificationPoster.unreadNotificationLaunchIntent(
+                context = context,
+                request =
+                    JSONObject()
+                        .put("serverId", "server-1")
+                        .put("threadId", "chan-1")
+                        .put("messageId", "msg-1"),
+                multiShellHostEnabled = false,
+                currentOwner = null,
+                appTasksProvider = { emptyList() },
+            )
+        assertNotNull(legacyIntent)
+        assertFalse(legacyIntent!!.getBooleanExtra(RaftCmpActivity.KEY_PRESERVE_LIVE_SHELL_ON_NEW_INTENT, false))
     }
 }

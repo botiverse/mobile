@@ -75,8 +75,19 @@ class RaftPageStack(
     fun open(pageName: String, pageData: JsonObject, from: RaftStackPage?) {
         log("open page=$pageName from=${from?.args?.pageName} data=${raftRedactedPageDataForLog(pageData).take(200)}")
         val replace = (pageData[RAFT_REPLACE_CURRENT_PAGE] as? JsonPrimitive)?.booleanOrNull == true
+        val clearToShellRoot =
+            (pageData[build.raft.app.shell.RAFT_CLEAR_TO_SHELL_ROOT] as? JsonPrimitive)?.booleanOrNull == true
+        if (clearToShellRoot && pageName == RAFT_APP_SHELL_PAGE) {
+            if (pages.size > 1) {
+                onChangeRequested?.invoke()
+                while (pages.size > 1) {
+                    pages.removeAt(pages.lastIndex)
+                }
+            }
+            return
+        }
         val top = pages.lastOrNull()
-        if (!replace && pageName != RAFT_APP_SHELL_PAGE && top != null &&
+        if (!replace && !clearToShellRoot && pageName != RAFT_APP_SHELL_PAGE && top != null &&
             raftPageRouteIdentity(top.key.pageName, top.key.pageData) == raftPageRouteIdentity(pageName, pageData)
         ) {
             // task #151: the page is already on screen (a double tap, a notification or link for
@@ -89,6 +100,12 @@ class RaftPageStack(
         when {
             pageName == RAFT_APP_SHELL_PAGE -> {
                 pages.clear()
+                pages.add(next)
+            }
+            clearToShellRoot -> {
+                while (pages.size > 1) {
+                    pages.removeAt(pages.lastIndex)
+                }
                 pages.add(next)
             }
             replace && from != null && pages.contains(from) -> pages[pages.indexOf(from)] = next

@@ -1028,10 +1028,15 @@ internal object AndroidUnreadNotificationPoster {
             }
         val target = resolveAndroidShellLaunchTarget(pageData, multiShellHostEnabled)
         val resolvedPageData = pageData.withAndroidShellLaunchTarget(target)
+        val resolvedPageDataText = RaftPageData.fromJson(resolvedPageData).text
+        val preserveLiveShell = systemNotificationOpenEventFromPageDataOrNull(resolvedPageDataText) != null
         return Intent(appContext, raftAppShellHostActivityClass(target))
             .putExtra(RaftCmpActivity.KEY_PAGE_NAME, RaftCmpActivity.PAGE_APP_SHELL)
-            .putExtra(RaftCmpActivity.KEY_PAGE_DATA, RaftPageData.fromJson(resolvedPageData).text)
+            .putExtra(RaftCmpActivity.KEY_PAGE_DATA, resolvedPageDataText)
             .apply {
+                if (preserveLiveShell) {
+                    putExtra(RaftCmpActivity.KEY_PRESERVE_LIVE_SHELL_ON_NEW_INTENT, true)
+                }
                 if (target.documentShell) {
                     data = Uri.parse(target.shellInstanceId)
                     addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT or Intent.FLAG_ACTIVITY_RETAIN_IN_RECENTS)

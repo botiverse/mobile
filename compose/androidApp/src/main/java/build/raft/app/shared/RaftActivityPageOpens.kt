@@ -98,6 +98,21 @@ internal class RaftActivityPageOpens<P : Any>(
         task.gate.transitionEnded()
     }
 
+    /**
+     * Removes and returns all tracked Activity hosts currently recorded above [host] in [taskId]
+     * (top-down) so the caller can finish stale pages above the live shell root synchronously.
+     */
+    fun popHostsAbove(host: P, taskId: Int): List<P> {
+        val task = tasks[taskId] ?: return emptyList()
+        val index = task.pages.indexOfLast { it.host == host }
+        if (index < 0 || index == task.pages.lastIndex) return emptyList()
+        val above = task.pages.subList(index + 1, task.pages.size).map { it.host }.asReversed()
+        task.pages.subList(index + 1, task.pages.size).clear()
+        task.gate.cancelPending()
+        task.gate.transitionEnded()
+        return above
+    }
+
     /** [host]'s enter animation completed: a push into its task has ended. */
     fun entered(host: P) {
         tasks.values.firstOrNull { task -> task.pages.any { it.host == host } }?.gate?.transitionEnded()

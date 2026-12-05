@@ -325,6 +325,8 @@ internal class ThreadAccessResolver(
                                             projectedPayload.surfaceKind != RaftThreadSurfaceKind.ReplyThread &&
                                             currentPayload.status in ThreadResolvedContentStatuses ->
                                             ThreadAccessResolution.Resolved
+                                        currentPayload.isDurableEmptyStandIn() ->
+                                            ThreadAccessResolution.Loading
                                         currentPayload.status == "error" ->
                                             ThreadAccessResolution.Error
                                         currentPayload.status == "empty" ->

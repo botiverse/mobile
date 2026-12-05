@@ -6,6 +6,8 @@
 static NSString *const RaftRouterReplaceCurrentPageKey = @"slockReplaceCurrentPage";
 /// Shared `AUTH_REPLACE_SHELL_ROOT`: same-shell server selection replaces down to one shell root.
 static NSString *const RaftRouterReplaceShellRootKey = @"slockReplaceShellRoot";
+/// Shared `RAFT_CLEAR_TO_SHELL_ROOT`: clear pages stacked above the live shell root before showing the target page (or pop to the shell root itself).
+static NSString *const RaftRouterClearToShellRootKey = @"slockClearToShellRoot";
 /// Shared `RAFT_OPEN_WITHOUT_ANIMATION`: the page takes the place of what its source shows over itself.
 static NSString *const RaftRouterOpenWithoutAnimationKey = @"slockOpenWithoutAnimation";
 static char RaftRouterRetiredByLoginKey;
@@ -74,6 +76,60 @@ static BOOL RaftRouterBool(id value) {
         }
     }
     if (navigationController) {
+        BOOL clearToShellRoot = RaftRouterBool(sanitizedPageData[RaftRouterClearToShellRootKey]);
+        if (clearToShellRoot && navigationController.viewControllers.count > 0) {
+            if (navigationController.presentedViewController != nil &&
+                !navigationController.presentedViewController.isBeingDismissed) {
+                [navigationController dismissViewControllerAnimated:NO completion:nil];
+            }
+            BOOL animated = !RaftRouterBool(sanitizedPageData[RaftRouterOpenWithoutAnimationKey]);
+            UIViewController *shellRoot =
+                [navigationController.viewControllers containsObject:controller]
+                    ? controller
+                    : navigationController.viewControllers.firstObject;
+            if ([pageName isEqualToString:@"compose_slock_app_shell"]) {
+                [RaftIosPageOpenGate cancelPendingForNavigationController:navigationController];
+                if (shellRoot != nil &&
+                    (navigationController.viewControllers.count > 1 ||
+                     navigationController.topViewController != shellRoot)) {
+                    if (animated) {
+                        [RaftIosDisplayLinkJankTracker noteNavTransitionRequested];
+                    }
+                    [navigationController setViewControllers:@[shellRoot] animated:animated];
+                }
+                return;
+            }
+            __weak UINavigationController *weakNavigationController = navigationController;
+            __weak UIViewController *weakController = controller;
+            [RaftIosPageOpenGate openPageWithName:pageName
+                                         pageData:sanitizedPageData
+                             navigationController:navigationController
+                              bypassTopRouteCheck:YES
+                                             push:^UIViewController *{
+                UINavigationController *strongNavigationController = weakNavigationController;
+                if (!strongNavigationController) {
+                    return nil;
+                }
+                if (animated) {
+                    [RaftIosDisplayLinkJankTracker noteNavTransitionRequested];
+                }
+                UIViewController *renderViewController =
+                    [RaftPageControllerFactory controllerForPageName:pageName pageData:sanitizedPageData];
+                UIViewController *strongController = weakController;
+                UIViewController *root =
+                    (strongController != nil &&
+                     [strongNavigationController.viewControllers containsObject:strongController])
+                        ? strongController
+                        : strongNavigationController.viewControllers.firstObject;
+                if (root != nil && strongNavigationController.viewControllers.count > 1) {
+                    [strongNavigationController setViewControllers:@[root, renderViewController] animated:animated];
+                } else {
+                    [strongNavigationController pushViewController:renderViewController animated:animated];
+                }
+                return renderViewController;
+            }];
+            return;
+        }
         if (replaceCurrent && navigationController.viewControllers.count > 0) {
             NSMutableArray<UIViewController *> *viewControllers = [navigationController.viewControllers mutableCopy];
             BOOL openWithoutAnimation = RaftRouterBool(sanitizedPageData[RaftRouterOpenWithoutAnimationKey]);

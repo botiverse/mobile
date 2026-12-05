@@ -77,12 +77,14 @@ import kotlinx.coroutines.flow.asStateFlow
 
     data class OpenConversation(
         override val intent: WindowNavigationIntent,
-        val request: HomeMessageOpenRequest
+        val request: HomeMessageOpenRequest,
+        val switchedServer: Boolean = false,
     ) : WindowNavigationAction
 
     data class Reject(
         override val intent: WindowNavigationIntent,
-        val reason: String
+        val reason: String,
+        val switchedServer: Boolean = false,
     ) : WindowNavigationAction
 }
 
@@ -104,11 +106,23 @@ import kotlinx.coroutines.flow.asStateFlow
     val requestCount: Int
         get() = synchronized(lock) { requests.size }
 
+    /** Cheap O(1) check whether any non-terminal navigation request is waiting to advance. */
+    fun hasPendingRequest(): Boolean = synchronized(lock) {
+        !released && requests.values.any { !it.stage.terminal }
+    }
+
     fun enqueue(intent: WindowNavigationIntent): Boolean = synchronized(lock) {
         if (released) return false
         if (requests.containsKey(intent.key)) {
             false
         } else {
+            // A newer explicit navigation supersedes any older request that never resolved,
+            // preventing an unresolvable/stalled route from head-of-line blocking future taps.
+            for (existing in requests.values) {
+                if (!existing.stage.terminal) {
+                    existing.stage = RequestStage.Superseded
+                }
+            }
             requests[intent.key] = RequestState(intent = intent)
             _stateVersion.value += 1
             true
@@ -204,7 +218,11 @@ import kotlinx.coroutines.flow.asStateFlow
             is build.raft.app.ConversationOpenResolution.Resolved -> {
                 state.stage = RequestStage.Opened
                 _stateVersion.value += 1
-                WindowNavigationAction.OpenConversation(intent, resolution.request)
+                WindowNavigationAction.OpenConversation(
+                    intent = intent,
+                    request = resolution.request,
+                    switchedServer = state.activationRequested,
+                )
             }
             // Directory snapshots can lag a ready Home/server projection. Keep this request
             // pending and let the next directory emission retry rather than irreversibly
@@ -220,7 +238,7 @@ import kotlinx.coroutines.flow.asStateFlow
         if (state.stage.terminal) return null
         state.stage = RequestStage.Rejected
         _stateVersion.value += 1
-        WindowNavigationAction.Reject(state.intent, reason)
+        WindowNavigationAction.Reject(state.intent, reason, switchedServer = false)
     }
 
     /**
@@ -243,6 +261,7 @@ import kotlinx.coroutines.flow.asStateFlow
     private enum class RequestStage(val terminal: Boolean) {
         Pending(false),
         Opened(true),
-        Rejected(true)
+        Rejected(true),
+        Superseded(true),
     }
 }
