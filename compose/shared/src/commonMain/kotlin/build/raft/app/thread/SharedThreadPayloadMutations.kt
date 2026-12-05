@@ -224,15 +224,21 @@ internal fun RaftThreadScreenPayload.withInitialHomeConversationAccessFallbackUn
     }
 
 /**
+ * Permanent access, auth, or unavailable (404/deleted) errors that invalidate cached durable
+ * thread stand-in state and must always fail closed (#proj-mobile:#555).
+ */
+internal fun DataResult.Error.isPermanentThreadAccessOrUnavailableError(): Boolean =
+    isConversationAccessLost() ||
+        isConversationUnavailableErrorCode(error.code) ||
+        error.isAuthSessionError()
+
+/**
  * Distinguishes transient transport/DNS/reachability-gate/5xx failures from permanent access,
  * auth, or unavailable (404/deleted) errors when deciding whether cached durable content may
  * stay visible while awaiting background recovery (#proj-mobile:#555).
  */
 internal fun DataResult.Error.isTransientThreadRefreshError(): Boolean =
-    error.retryable &&
-        !isConversationAccessLost() &&
-        !isConversationUnavailableErrorCode(error.code) &&
-        !error.isAuthSessionError()
+    error.retryable && !isPermanentThreadAccessOrUnavailableError()
 
 internal fun ThreadAccessResolution.afterRefreshResult(
     result: DataResult<*>,

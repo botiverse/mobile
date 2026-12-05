@@ -35,6 +35,7 @@ internal object AndroidSystemNotificationOpenReadiness {
     private val readyCounts = mutableMapOf<String, Int>()
     private var wildcardReadyCount = 0
 
+    @OptIn(build.raft.app.RaftCoreInternalApi::class)
     fun install() {
         synchronized(lock) {
             if (installed) return

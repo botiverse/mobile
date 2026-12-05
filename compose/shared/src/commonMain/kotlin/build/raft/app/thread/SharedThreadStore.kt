@@ -2451,7 +2451,7 @@ internal class SharedThreadStore(
                 val nextDurableLastKnown =
                     (if (result is DataResult.Error) errorBase else latest).durableLastKnown &&
                         when (result) {
-                            is DataResult.Error -> result.isTransientThreadRefreshError()
+                            is DataResult.Error -> !result.isPermanentThreadAccessOrUnavailableError()
                             is DataResult.Empty -> result.reason != EmptyReason.NoMessages
                             else -> false
                         }

@@ -1643,6 +1643,7 @@ internal open class RaftCmpActivity :
         RaftAppLog.d("SlockBoot", "home_content_splash_hold_view_removed reason=$reason")
     }
 
+    @OptIn(build.raft.app.RaftCoreInternalApi::class)
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         // singleTask + FLAG_ACTIVITY_CLEAR_TOP brings this Activity to front before cleared
