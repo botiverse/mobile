@@ -971,7 +971,7 @@ class MessageSyncEnginePhase1bTest {
             previewKnownReplyCountFallback = engine::cachedPreviewKnownReplyCount,
         )
         val part = partition(principal = userA, server = serverA)
-        val gen = engine.currentPartitionGeneration(part)
+        val gen = engine.partitionGeneration(part)
 
         // 1. Seed a child thread in SQLite with 1 canonical reply + 1 newer Activity preview reply.
         val childScope = SyncScopeKey(partition = part, scopeId = "th-inline", scopeKind = "thread")
