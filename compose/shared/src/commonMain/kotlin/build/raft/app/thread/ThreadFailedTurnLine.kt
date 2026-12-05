@@ -58,6 +58,7 @@ import build.raft.app.RaftPopoverLocalPoint
 import build.raft.app.RaftWorkingFaces
 import build.raft.app.RaftWorkingNowPopover
 import build.raft.app.raftCaptureLiveRootAnchor
+import build.raft.app.resolveCurrentPlacement
 import build.raft.app.workingNowFaces
 import build.raft.app.data.AgentFailedTurnRetryResult
 import build.raft.app.data.AgentFailedTurnStrings
