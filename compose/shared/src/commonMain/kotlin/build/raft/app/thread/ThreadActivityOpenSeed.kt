@@ -318,8 +318,12 @@ internal fun threadActivityOpenSeedTaskTitle(
             val raw =
                 item.parentMessagePreview?.trim()?.takeIf { it.isNotBlank() }
                     ?: item.taskConversation?.taskTitle?.trim()?.takeIf { it.isNotBlank() }
-            threadHeaderSafeTitleOrNull(raw, setOf(stream))
-                ?.takeUnless { it.isGenericThreadHeaderFallbackLabel() }
+                    ?: return@mapNotNull null
+            val safe =
+                threadHeaderSafeTitleOrNull(raw, setOf(stream))
+                    ?.takeUnless { it.isGenericThreadHeaderFallbackLabel() }
+                    ?: return@mapNotNull null
+            if (raw.startsWith("#")) raw else safe
         }
         .firstOrNull()
 }

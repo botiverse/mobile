@@ -160,7 +160,7 @@ class ThreadHands60eace4aRegressionTest {
 
         val loadingHeader = taskRoute.copy(title = requireNotNull(seededTitle)).threadHeaderFallbackDisplayModel()
         assertEquals(
-            "#proj-mobile:#554 Release 1.35.2 train",
+            "proj-mobile:#554 Release 1.35.2 train",
             loadingHeader.title,
             "task conversation must display its seeded title even while messages are still loading",
         )
