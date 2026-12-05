@@ -1430,6 +1430,7 @@ internal fun MembersDetailContent(
                     showViewLogs = runtimeErrorBanner.showViewLogs,
                     onViewLogs = { selectedTabOverride = MembersAgentDetailTab.Activity },
                     onCopyInfo = { copyDiagnostics() },
+                    copied = effectiveDiagnosticActionState?.takeIf { it.actionKey == "copy" }?.successLabel != null,
                     billingAgentName = member.displayName.takeIf { runtimeErrorBanner.billingExhausted },
                     onOpenModelSettings = openModelSettings,
                     coded = runtimeErrorDisplay as? AgentRuntimeErrorDisplay.Coded
