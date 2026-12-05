@@ -1077,7 +1077,7 @@ fun BannerGallery() {
  * (380) they take their own line under the text, from where the text starts, and the text is
  * never clamped, however many lines it takes; from 480 (520 here) they stay on the right of
  * the first line. The actions are the agent error notice's: a ghost copy icon button and a
- * footnote View logs link.
+ * footnote View logs link; Copy alone (icon only) stays on the first line at every width.
  */
 @VCase("ds.panel-notice.actions-by-width")
 @Composable
@@ -1098,6 +1098,17 @@ fun PanelNoticeActionsByWidth() {
                 "the missing dependency, then restart the agent and try the turn again.",
             Modifier.width(380.dp),
             actions = actions,
+        )
+        Caption("380: Copy alone stays on the first line")
+        RaftPanelNotice(
+            "Claude Code turn failed: You've hit your weekly limit · resets 7am (UTC)",
+            Modifier.width(380.dp),
+            iconOnlyActions = true,
+            actions = {
+                RaftIconButton(onClick = {}, tooltip = "Copy info", variant = RaftButtonVariant.Ghost, size = RaftIconButtonSize.Md) {
+                    RaftGlyphIcon(RaftGlyph.Copy, size = 16.dp)
+                }
+            },
         )
         Caption("520: actions on the right of the first line")
         RaftPanelNotice("Claude Code turn failed: You've hit your weekly limit · resets 7am (UTC)", Modifier.width(520.dp), actions = actions)

@@ -29,7 +29,8 @@ import org.robolectric.annotation.GraphicsMode
  * error in full, then its Copy info button and View logs link on their own line under it, from
  * where the text starts; #proj-mobile:#575) and the actions card at the end of the profile (web
  * AgentActionRows). Also a long error that wraps 4+ lines, never clamped, and a 600dp window,
- * where the notice is 480dp or wider and the actions stay on the right of the first line.
+ * where the notice is 480dp or wider and the actions stay on the right of the first line, and Copy
+ * alone, which stays there at phone width too.
  * Verify / record as [RaftRobolectricScreenshot].
  */
 @RunWith(RobolectricTestRunner::class)
@@ -58,14 +59,19 @@ class AgentProfileErrorNoticeActionsScreenshotTest {
     @Config(sdk = [34], qualifiers = "w600dp-h520dp-xxhdpi")
     fun englishWide() = capture("agent.profile.error-notice-actions.wide")
 
-    private fun capture(name: String, errorDetail: String = ErrorDetail) {
+    /** Copy alone (no View logs, as on the Activity tab): it stays at the end of the first line. */
+    @Test
+    @Config(sdk = [34], qualifiers = "w390dp-h520dp-xxhdpi")
+    fun englishCopyOnly() = capture("agent.profile.error-notice-actions.copy-only", showViewLogs = false)
+
+    private fun capture(name: String, errorDetail: String = ErrorDetail, showViewLogs: Boolean = true) {
         RaftRobolectricScreenshot.capture(name, RaftAppAppearance.Light, reportDir = "build/reports/home-screenshots", activities = activities) {
             RaftDesignSystemTheme {
                 Column(Modifier.fillMaxSize().background(RaftColor.SurfaceWhite)) {
                     MembersAgentRuntimeErrorBanner(
                         errorText = agentRuntimeErrorDisplayText(AgentRuntimeErrorDisplay.Raw(errorDetail)),
                         canViewPrivate = true,
-                        showViewLogs = true,
+                        showViewLogs = showViewLogs,
                         onViewLogs = {},
                         onCopyInfo = {},
                         modifier = Modifier.fillMaxWidth(),

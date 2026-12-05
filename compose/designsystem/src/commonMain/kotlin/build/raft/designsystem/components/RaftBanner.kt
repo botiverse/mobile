@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentHeight
@@ -337,6 +338,9 @@ private fun RaftBannerBody(
  */
 internal val RaftNoticeInlineActionsMinWidth = 480.dp
 
+/** A ghost control's inset from its box to its glyph or label (a 32dp icon button's 16dp icon). */
+private val RaftPanelNoticeActionInset = 8.dp
+
 /** [RaftNoticeInlineActionsMinWidth] as banner content: 452dp inside a `md` banner's 14dp sides. */
 private val RaftBannerInlineActionMinWidth = RaftNoticeInlineActionsMinWidth - raftBannerMetrics(RaftBannerSize.Md).paddingX * 2
 
@@ -354,9 +358,10 @@ private val RaftBannerInlineActionMinWidth = RaftNoticeInlineActionsMinWidth - r
  * line). In a narrower notice, such as any on a phone, they take a line of their own under the
  * text, starting where the text starts (not under the icon), so the message keeps the full
  * width (#proj-mobile:#575, web #574; raft-design "Banner › Inside a panel"). [stackActions]
- * puts them there at every width. Either way they are read after the text. These are actions
- * with a label (Retry, Copy + View logs); the rule's one exception, a lone dismiss × that stays
- * at the end of the first line, has no place here: this notice has no dismiss.
+ * puts them there at every width. Either way they are read after the text. Only actions with a
+ * label move (Retry, Copy + View logs): with [iconOnlyActions], such as a lone Copy icon button,
+ * they stay at the end of the first line at every width, as a lone dismiss × does (raft-design
+ * "Banner › Inside a panel", raft-ui 0.116.0).
  * [status] is [RaftBannerStatus.Warning] for something to fix, `Destructive` only for
  * what cannot be undone.
  *
@@ -375,6 +380,7 @@ fun RaftPanelNotice(
     modifier: Modifier = Modifier,
     status: RaftBannerStatus = RaftBannerStatus.Warning,
     stackActions: Boolean = false,
+    iconOnlyActions: Boolean = false,
     pending: Boolean = false,
     details: List<String> = emptyList(),
     actions: (@Composable RowScope.() -> Unit)? = null,
@@ -406,7 +412,7 @@ fun RaftPanelNotice(
         }
     }
     BoxWithConstraints(modifier.fillMaxWidth()) {
-        val stacked = stackActions || maxWidth < RaftNoticeInlineActionsMinWidth
+        val stacked = stackActions || (!iconOnlyActions && maxWidth < RaftNoticeInlineActionsMinWidth)
         Row(
             Modifier
                 .fillMaxWidth()
@@ -435,15 +441,23 @@ fun RaftPanelNotice(
                 }
             }
             if (stacked && actions != null) {
-                // Under the text, from where the text starts; the same 12dp between actions.
+                // Under the text (web PanelNotice, raft-ui 0.116.0): 10dp below it, a line one 20dp
+                // line tall that 32dp controls overhang (`-my-1.5`), so the strip keeps 10dp under
+                // it; pulled back by a ghost control's 8dp inset so a lone glyph or label lines up
+                // with the text start. The same 12dp between actions.
                 Column(Modifier.weight(1f)) {
                     messageText(Modifier)
-                    CompositionLocalProvider(LocalRaftSurfaceColor provides raftBannerFill(status, colors).compositeOver(RaftTheme.surfaceColor)) {
-                        Row(
-                            Modifier.padding(top = 4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) { actions() }
+                    Box(
+                        Modifier.padding(top = 10.dp).height(20.dp).offset(x = -RaftPanelNoticeActionInset),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        CompositionLocalProvider(LocalRaftSurfaceColor provides raftBannerFill(status, colors).compositeOver(RaftTheme.surfaceColor)) {
+                            Row(
+                                Modifier.wrapContentHeight(unbounded = true),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) { actions() }
+                        }
                     }
                 }
                 return@Row
