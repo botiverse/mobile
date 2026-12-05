@@ -47,7 +47,10 @@ class InboxFetchReasonHeaderTest {
 
         withInboxFetchReason(InboxFetchReason.Visibility) { repository.loadInitial(ServerId("server-1")) }
 
-        assertEquals(listOf(mapOf("X-Raft-Fetch-Reason" to "visibility")), network.headers)
+        assertEquals(
+            listOf(mapOf("X-Raft-Fetch-Reason" to "visibility") + RaftStaleMaxAgeRequestHeaders),
+            network.headers
+        )
     }
 
     @Test
@@ -72,10 +75,10 @@ class InboxFetchReasonHeaderTest {
 
         assertEquals(
             listOf(
-                emptyMap(),
+                RaftStaleMaxAgeRequestHeaders,
                 mapOf("X-Raft-Fetch-Reason" to "page"),
                 mapOf("X-Raft-Fetch-Reason" to "page"),
-                emptyMap(),
+                RaftStaleMaxAgeRequestHeaders,
             ),
             network.headers
         )
@@ -96,7 +99,10 @@ class InboxFetchReasonHeaderTest {
             repository.load(owner, DataRequestPriority.Foreground)
         }
 
-        assertEquals(listOf(mapOf("X-Raft-Fetch-Reason" to "realtime_fallback")), network.headers)
+        assertEquals(
+            listOf(mapOf("X-Raft-Fetch-Reason" to "realtime_fallback") + RaftStaleMaxAgeRequestHeaders),
+            network.headers
+        )
         assertEquals(listOf(listOf("filter" to "all", "limit" to "1", "offset" to "0")), network.queries)
     }
 
@@ -156,15 +162,15 @@ class InboxFetchReasonHeaderTest {
 
         assertEquals(
             listOf(
-                emptyMap(),
-                mapOf("X-Raft-Fetch-Reason" to "initial"),
-                mapOf("X-Raft-Fetch-Reason" to "visibility"),
+                RaftStaleMaxAgeRequestHeaders,
+                mapOf("X-Raft-Fetch-Reason" to "initial") + RaftStaleMaxAgeRequestHeaders,
+                mapOf("X-Raft-Fetch-Reason" to "visibility") + RaftStaleMaxAgeRequestHeaders,
                 mapOf(
                     "X-Raft-Fetch-Reason" to "realtime_fallback",
                     "X-Raft-Fetch-Trigger" to "thread_reply",
                     "X-Raft-Fetch-Coalesced" to "2"
-                ),
-                mapOf("X-Raft-Fetch-Reason" to "manual"),
+                ) + RaftStaleMaxAgeRequestHeaders,
+                mapOf("X-Raft-Fetch-Reason" to "manual") + RaftStaleMaxAgeRequestHeaders,
             ),
             network.followedHeaders
         )

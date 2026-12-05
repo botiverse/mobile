@@ -42,7 +42,7 @@ private suspend fun RaftNetworkClient.inbox(
         "channels/inbox",
         headers =
             if (offset == 0) {
-                currentInboxFetchReasonHeaders()
+                currentInboxFetchReasonHeaders() + RaftStaleMaxAgeRequestHeaders
             } else {
                 mapOf(RaftFetchReasonHeader to InboxFetchReason.Page.wireValue)
             },
@@ -301,8 +301,12 @@ class RealInboxRepository(
             parseDispatcher = parseDispatcher,
             diagnosticsLogger = logger,
             warningLogger = warningLogger,
-            markStale = { snapshot, reason, retryAfter ->
-                snapshot.copy(staleReason = reason, staleRetryAfterMillis = retryAfter)
+            markStale = { snapshot, reason, retryAfter, ageMillis ->
+                snapshot.copy(
+                    staleReason = reason,
+                    staleRetryAfterMillis = retryAfter,
+                    staleAgeMillis = ageMillis,
+                )
             },
             annotate = { snapshot, response -> snapshot.copy(inboxBackend = response.raftInboxBackend()) },
             mapper = { bodyText ->
@@ -368,7 +372,7 @@ class RealInboxRepository(
             parseDispatcher = parseDispatcher,
             diagnosticsLogger = logger,
             warningLogger = warningLogger,
-            markStale = { snapshot, reason, _ -> snapshot.copy(staleReason = reason) },
+            markStale = { snapshot, reason, _, _ -> snapshot.copy(staleReason = reason) },
             mapper = { bodyText ->
                 val parsed = parseSharedInboxSnapshot(bodyText)
                     ?: throw IllegalStateException("Activity unread response missing summary")
@@ -628,7 +632,7 @@ private suspend fun <T> executeInboxLike(
      * page is always Content, even when it has no rows: the store keeps what it showed instead of
      * replacing it with "nothing".
      */
-    markStale: ((T, RaftStaleReason, Long?) -> T)? = null,
+    markStale: ((T, RaftStaleReason, Long?, Long?) -> T)? = null,
     /** What the answer's headers add to it (the `X-Raft-Inbox-Backend` of an Activity read). */
     annotate: ((T, HomeNetworkResponse) -> T)? = null,
     mapper: (String) -> T
@@ -655,7 +659,10 @@ private suspend fun <T> executeInboxLike(
             ).let { parsed -> annotate?.invoke(parsed, response) ?: parsed }
         val staleReason = markStale?.let { response.raftStaleReason() }
         when {
-            staleReason != null -> DataResult.Content(markStale(result, staleReason, response.raftRetryAfterMillis()))
+            staleReason != null ->
+                DataResult.Content(
+                    markStale(result, staleReason, response.raftRetryAfterMillis(), response.raftStaleAgeMillis())
+                )
             emptyWhen(result) -> DataResult.Empty(emptyReason)
             else -> DataResult.Content(result)
         }

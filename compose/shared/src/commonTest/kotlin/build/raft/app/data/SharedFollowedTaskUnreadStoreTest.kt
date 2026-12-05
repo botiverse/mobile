@@ -167,7 +167,10 @@ class SharedFollowedTaskUnreadStoreTest {
         assertEquals(setOf("task-conv-42"), result)
         assertEquals(listOf(listOf("unreadOnly" to "1")), recordedQueries)
         assertTrue(recordedQueries.single().none { it.first == "limit" || it.first == "offset" })
-        assertEquals(listOf(mapOf(RaftFetchReasonHeader to "initial")), recordedHeaders)
+        assertEquals(
+            listOf(mapOf(RaftFetchReasonHeader to "initial") + RaftStaleMaxAgeRequestHeaders),
+            recordedHeaders,
+        )
         assertEquals<List<ServerId?>>(listOf(ServerId("srv-1")), recordedServers)
     }
 
@@ -201,6 +204,81 @@ class SharedFollowedTaskUnreadStoreTest {
         // Unfollowing task-2 clears the dot immediately.
         store.markConversationUnfollowed("srv-1", ChannelId("task-2"))
         assertFalse(store.state.value.hasUnreadFor("srv-1"))
+    }
+
+    @Test
+    fun staleFollowedThreadsDoesNotOverwriteLoadedLiveTaskUnreadOrMarkColdStartLoaded() = runTest {
+        val responses =
+            ArrayDeque(
+                listOf(
+                    // 1. Cold start gets an X-Raft-Stale response -> applies best-effort, does NOT mark loaded.
+                    HomeNetworkResponse(
+                        code = 200,
+                        bodyText =
+                            """{"threads":[{"kind":"task","threadChannelId":"task-conv-stale","parentChannelId":"ch-1","parentChannelName":"triage","taskId":"task-stale","taskNumber":1,"taskTitle":"Stale","unreadCount":1,"replyCount":1,"isFollowing":true}]}""",
+                        responseHeaders = mapOf("X-Raft-Stale" to listOf("rw_unreachable"), "X-Raft-Stale-Age" to listOf("900")),
+                    ),
+                    // 2. Fresh recovery lands -> marks loaded with task-conv-fresh.
+                    HomeNetworkResponse(
+                        code = 200,
+                        bodyText =
+                            """{"threads":[{"kind":"task","threadChannelId":"task-conv-fresh","parentChannelId":"ch-1","parentChannelName":"triage","taskId":"task-fresh","taskNumber":2,"taskTitle":"Fresh","unreadCount":1,"replyCount":1,"isFollowing":true}]}""",
+                    ),
+                    // 3. Subsequent X-Raft-Stale response after loaded -> MUST NOT overwrite live state.
+                    HomeNetworkResponse(
+                        code = 200,
+                        bodyText =
+                            """{"threads":[{"kind":"task","threadChannelId":"task-conv-resurrected","parentChannelId":"ch-1","parentChannelName":"triage","taskId":"task-resurrected","taskNumber":3,"taskTitle":"Old","unreadCount":1,"replyCount":1,"isFollowing":true}]}""",
+                        responseHeaders = mapOf("X-Raft-Stale" to listOf("rw_unreachable"), "X-Raft-Stale-Age" to listOf("1200")),
+                    ),
+                )
+            )
+        val network =
+            object : RaftNetworkClient {
+                override suspend fun request(
+                    priority: DataRequestPriority,
+                    path: String,
+                    method: String,
+                    query: List<Pair<String, String>>,
+                    serverIdOverride: ServerId?,
+                    bodyText: String?,
+                ): HomeNetworkResponse = responses.removeFirst()
+
+                override suspend fun requestWithHeaders(
+                    priority: DataRequestPriority,
+                    path: String,
+                    headers: Map<String, String>,
+                    method: String,
+                    query: List<Pair<String, String>>,
+                    serverIdOverride: ServerId?,
+                    bodyText: String?,
+                ): HomeNetworkResponse = responses.removeFirst()
+            }
+        val store =
+            SharedFollowedTaskUnreadStore(
+                dataSource = NetworkFollowedTaskUnreadDataSource(network),
+                scope = this,
+                appForeground = MutableStateFlow(true),
+                realtimeThrottleMillis = 0L,
+            )
+
+        store.load("srv-1")
+        advanceUntilIdle()
+        assertEquals(setOf("task-conv-stale"), store.state.value.unreadConversationIdsFor("srv-1"))
+        assertFalse(store.state.value.isLoadedFor("srv-1"), "cold-start stale must not mark slot loaded")
+
+        store.refresh("srv-1", InboxFetchReason.Visibility)
+        advanceUntilIdle()
+        assertTrue(store.state.value.isLoadedFor("srv-1"))
+        assertEquals(setOf("task-conv-fresh"), store.state.value.unreadConversationIdsFor("srv-1"))
+
+        store.markConversationRead("srv-1", ChannelId("task-conv-fresh"), TaskId("task-fresh"))
+        assertFalse(store.state.value.hasUnreadFor("srv-1"))
+
+        store.refresh("srv-1", InboxFetchReason.Manual)
+        advanceUntilIdle()
+        assertFalse(store.state.value.hasUnreadFor("srv-1"), "stale response must not resurrect read task dots")
+        assertTrue(store.state.value.unreadConversationIdsFor("srv-1").isEmpty())
     }
 
     @Test

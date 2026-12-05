@@ -392,7 +392,7 @@ class InboxFetchTriggerHeaderTest {
             bodyText: String?
         ): HomeNetworkResponse {
             check(path == "channels/inbox" && method == "GET") { "unexpected $method $path" }
-            this.headers += headers
+            this.headers += headers.filterKeys { it.startsWith("X-Raft-Fetch-") }
             if (delayMillis > 0L) delay(delayMillis)
             return HomeNetworkResponse(
                 200,

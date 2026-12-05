@@ -521,8 +521,17 @@ internal class InMemoryPersistStorage : MviPersistStorage {
 internal fun rwStaleInboxResponse(
     response: HomeNetworkResponse,
     reason: String = "rw_overloaded",
+    ageSeconds: Long? = null,
 ): HomeNetworkResponse =
-    response.copy(responseHeaders = mapOf("X-Raft-Stale" to listOf(reason)))
+    response.copy(
+        responseHeaders =
+            buildMap {
+                put("X-Raft-Stale", listOf(reason))
+                if (ageSeconds != null) {
+                    put("X-Raft-Stale-Age", listOf(ageSeconds.toString()))
+                }
+            }
+    )
 
 /** slock `routes/errorResponse.ts`: `503` + `Retry-After: 2` + code `rw_overloaded`. */
 internal fun rwOverloadedInboxResponse(): HomeNetworkResponse =

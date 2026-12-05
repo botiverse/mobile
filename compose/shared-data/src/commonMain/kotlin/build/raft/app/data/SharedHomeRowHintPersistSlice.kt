@@ -145,7 +145,10 @@ private object SharedHomeRowHintPersistSpec :
     }
 
     override fun shouldPersist(previous: SharedHomeState, intent: SharedHomeIntent, next: SharedHomeState): Boolean =
-        next.content is SharedHomeContentState.Content &&
+        // `#wg-rbac:#146`: never persist `X-Raft-Stale` unread counts into `home:hints`, or a cold
+        // start after restart would treat remembered stale counts as last-known fresh counts.
+        !next.unreadStale &&
+            next.content is SharedHomeContentState.Content &&
             (
                 intent is SharedHomeIntent.Start ||
                     intent is SharedHomeIntent.Refresh ||

@@ -161,6 +161,38 @@ class SharedHomeStoreRwStaleTest {
         assertTrue(state.unreadStale)
     }
 
+    /**
+     * `#wg-rbac:#146` regression: cold start receiving `X-Raft-Stale` unread counts must not persist
+     * those stale counts into `home:hints` disk cache so a restart never reads them back as fresh.
+     */
+    @Test
+    fun coldStartStaleUnreadCountsAreNeverPersistedToRowHintsDiskCache() = runTest {
+        val storage = InMemoryRaftKeyValueStore()
+        val first = homeStore(ScriptedUnreadHomeApi(channelUnread = mutableListOf(stale(channelUnread(9)))), storage)
+        first.accept(SharedHomeIntent.Start)
+        runCurrent()
+        assertTrue(first.state.value.unreadStale)
+        assertEquals(9, first.rowUnread())
+
+        val gate = CompletableDeferred<Unit>()
+        val reopened =
+            homeStore(
+                ScriptedUnreadHomeApi(channelUnread = mutableListOf(channelUnread(1)), gate = gate),
+                storage,
+            )
+        val start = backgroundScope.launch { reopened.accept(SharedHomeIntent.Start) }
+        runCurrent()
+        assertEquals(
+            null,
+            reopened.content().displayRowHints()["channel-1"]?.unreadCount,
+            "restart must not hydrate unpersisted stale unread counts as fresh",
+        )
+        gate.complete(Unit)
+        start.join()
+        assertEquals(1, reopened.rowUnread())
+        assertFalse(reopened.state.value.unreadStale)
+    }
+
     private fun TestScope.homeDataSource(api: ScriptedUnreadHomeApi): SharedHomeDataSource {
         val authStore = InMemoryRaftAuthSessionStore(session())
         return SharedHomeDataSource(

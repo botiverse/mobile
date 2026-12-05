@@ -1028,7 +1028,9 @@ data class ThreadListSnapshot(
     /** Task #164: the server answered from its remembered followed-threads body (`X-Raft-Stale`). */
     val staleReason: RaftStaleReason? = null,
     /** Task #164: the server's `Retry-After` with that remembered body. */
-    val staleRetryAfterMillis: Long? = null
+    val staleRetryAfterMillis: Long? = null,
+    /** `#wg-rbac:#146`: actual age in ms from `X-Raft-Stale-Age` when present. */
+    val staleAgeMillis: Long? = null
 )
 
 data class ThreadReplySummariesSnapshot(
@@ -1691,6 +1693,9 @@ data class InboxSnapshot(
     /** Task #164: the server's `Retry-After` with that remembered page. Never persisted. */
     @Transient
     val staleRetryAfterMillis: Long? = null,
+    /** `#wg-rbac:#146`: actual age in ms from `X-Raft-Stale-Age` when present. Never persisted. */
+    @Transient
+    val staleAgeMillis: Long? = null,
     /**
      * The answer's `X-Raft-Inbox-Backend` (`risingwave` / `postgres`), unchanged; web copies it into
      * its drift check (`inbox.inplace.backend`). Null when the server sent none. Never persisted.
