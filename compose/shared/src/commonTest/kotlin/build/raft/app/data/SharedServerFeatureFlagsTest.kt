@@ -19,6 +19,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
@@ -1546,7 +1547,7 @@ class SharedServerFeatureFlagsTest {
     }
 
     @Test
-    fun clearAllFencesPreClearFailedForceRefreshAndCancelsUnstartedSharedPrefetchWithoutHanging(): Unit = runBlocking {
+    fun clearAllFencesPreClearFailedForceRefreshAndCancelsUnstartedSharedPrefetchWithoutHanging(): Unit = runBlocking<Unit> {
         val failingStarted = CompletableDeferred<Unit>()
         val releaseFailing = CompletableDeferred<Unit>()
         val unstartedBlock = CompletableDeferred<Unit>()
@@ -1588,7 +1589,6 @@ class SharedServerFeatureFlagsTest {
             assertFalse(flags.snapshotFor(target).resolved)
         }
         unstartedBlock.complete(Unit)
-        Unit
     }
 
     @Test
@@ -1658,6 +1658,61 @@ class SharedServerFeatureFlagsTest {
         assertTrue(fresh.resolved)
         assertTrue(fresh.isEnabled(WORKER_V1_FEATURE_FLAG_KEY))
         assertEquals(0, evaluateCalls)
+    }
+
+    @Test
+    fun clearAllFencesConcurrentClientConfig404FallbackAndChildStorePrefetchesWithoutHanging(): Unit = runBlocking<Unit> {
+        val gateLock = SynchronizedObject()
+        var entered404 = CompletableDeferred<Unit>()
+        val unstartedBlock = CompletableDeferred<Unit>()
+        val api =
+            object : RaftFeatureFlagsApi {
+                override suspend fun fetchClientConfig(
+                    serverId: ServerId?,
+                    ifNoneMatch: String?,
+                ): HomeNetworkResponse {
+                    synchronized(gateLock) { entered404 }.complete(Unit)
+                    return HomeNetworkResponse(code = 404, bodyText = null)
+                }
+
+                override suspend fun evaluate(serverId: ServerId, keys: List<String>): HomeNetworkResponse {
+                    unstartedBlock.await()
+                    return ok("""{"evaluations":[{"key":"$WORKER_V1_FEATURE_FLAG_KEY","enabled":true}]}""")
+                }
+            }
+        val flags = SharedServerFeatureFlags(api)
+
+        // Race clearAll() directly against the client-config 404 -> legacy/child-store fallback window
+        // across all three prefetch entry points; none may register a post-clear flight and hang.
+        try {
+            repeat(64) { index ->
+                val target = ServerId("s-fallback-race-$index")
+                val gate = CompletableDeferred<Unit>()
+                synchronized(gateLock) { entered404 = gate }
+                val waiter =
+                    async(Dispatchers.Default) {
+                        runCatching {
+                            when (index % 3) {
+                                0 -> flags.prefetch(target)
+                                1 -> flags.prefetchTraceSampling(target)
+                                else -> flags.prefetchVoiceDictationCoreLegacy(target)
+                            }
+                        }
+                    }
+                gate.await()
+                flags.clearAll()
+                val outcome = withTimeout(5_000L) { waiter.await() }
+                assertTrue(
+                    outcome.isFailure && outcome.exceptionOrNull() is CancellationException,
+                    "fallback race iteration $index must cancel cleanly rather than hang or resolve",
+                )
+                assertFalse(flags.snapshotFor(target).resolved)
+                assertFalse(flags.traceSampleSnapshotFor(target).resolved)
+                assertFalse(flags.isVoiceDictationCoreLegacyEnabled(target))
+            }
+        } finally {
+            unstartedBlock.complete(Unit)
+        }
     }
 
     @Test
