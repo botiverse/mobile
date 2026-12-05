@@ -324,6 +324,7 @@ internal class SharedThreadDataSource(
         isDurableReadBlockedByReLoginReconcile: (environmentId: String, serverId: String, principalId: String) -> Boolean = { _, _, _ -> false },
         onIngestChannelSummaries: ((ReplyCacheProvenance, Collection<ThreadRepliesAcceptedProjection>) -> Unit)? = null,
         onReplyThreadMaterialized: ((ReplyCacheProvenance, oldThreadId: String, resolvedThreadId: String) -> Unit)? = null,
+        prewarmDurableMessageCards: (suspend (ReplyCacheProvenance, RaftThreadScreenPayload) -> Unit)? = null,
     ) : this(
         api = RaftThreadApiClient(networkApi, diagnosticsLogger, threadParseDispatcher),
         sessionStore = sessionStore,
@@ -364,6 +365,7 @@ internal class SharedThreadDataSource(
         isDurableReadBlockedByReLoginReconcile = isDurableReadBlockedByReLoginReconcile,
         onIngestChannelSummaries = onIngestChannelSummaries,
         onReplyThreadMaterialized = onReplyThreadMaterialized,
+        prewarmDurableMessageCards = prewarmDurableMessageCards,
     )
 
     /**
