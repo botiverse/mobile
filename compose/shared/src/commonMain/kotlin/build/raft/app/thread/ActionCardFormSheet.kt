@@ -47,7 +47,6 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import build.raft.app.AgentStatusRowActionButton
 import build.raft.app.EmptyRaftAgentStatusResolver
 import build.raft.app.KmmResourceLocaleRuntime
 import build.raft.app.RaftAgentStatusResolver
@@ -483,7 +482,8 @@ private fun ActionCardQuestionSubmittedUndoContent(
             style = RaftTheme.typography.callout,
             color = RaftTheme.colors.foregroundMuted,
         )
-        AgentStatusRowActionButton(
+        RaftButton(
+            size = RaftButtonSize.Compact,
             text = stringResource(Res.string.action_card_question_undo),
             onClick = onUndo,
         )

@@ -24,6 +24,8 @@ import build.raft.app.data.ServerRuntimeCatalog
 import build.raft.app.data.SettingsComputerRuntimeDetection
 import build.raft.app.data.SettingsComputerRuntimeDetectionReason
 import build.raft.app.data.SettingsComputerRuntimeDetectionStatus
+import build.raft.designsystem.components.RaftButton
+import build.raft.designsystem.components.RaftButtonSize
 import build.raft.designsystem.components.RaftSpinner
 import build.raft.designsystem.components.RaftSpinnerSize
 import build.raft.designsystem.text.RaftText
@@ -237,7 +239,8 @@ internal fun ComputerRuntimeDetectionLine(
             )
         }
         if (!detecting && canRetry) {
-            AgentStatusRowActionButton(
+            RaftButton(
+                size = RaftButtonSize.Compact,
                 text = stringResource(Res.string.status_line_retry),
                 onClick = { controller?.rescan() },
                 modifier = Modifier.testTag(COMPUTER_RUNTIME_DETECTION_RETRY_TAG),

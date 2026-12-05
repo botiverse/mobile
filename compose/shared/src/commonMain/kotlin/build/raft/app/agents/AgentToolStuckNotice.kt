@@ -16,6 +16,8 @@ import build.raft.app.data.AgentActivityDetailKindWakeCrashLoopBlocked
 import build.raft.app.data.defaultNowMillis
 import build.raft.app.model.AgentStatus
 import build.raft.app.model.AgentToolStuck
+import build.raft.designsystem.components.RaftButton
+import build.raft.designsystem.components.RaftButtonSize
 import build.raft.designsystem.components.RaftTooltip
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
@@ -112,8 +114,8 @@ internal fun localizedAgentToolStuckText(toolStuck: AgentToolStuck): String {
  * one line, the stuck line in the warning colour and, for whoever can control the agent, Stop
  * Current Turn right after it — the agent itself stays. The text gives up the width first (it
  * ends in "…"); its tooltip (tap or long press) holds the full line and then what it means. Stop
- * is the status row's chip-height outline button ([AgentStatusRowActionButton]) and never shrinks
- * or wraps.
+ * is the status line's action, a [RaftButtonSize.Compact] button (web `size="compact"`, slock
+ * #18343), and never shrinks or wraps.
  */
 @Composable
 internal fun AgentToolStuckNotice(
@@ -147,7 +149,8 @@ internal fun AgentToolStuckNotice(
             )
         }
         if (onStopTurn != null) {
-            AgentStatusRowActionButton(
+            RaftButton(
+                size = RaftButtonSize.Compact,
                 text = stringResource(Res.string.agent_stop_turn),
                 onClick = onStopTurn,
                 enabled = stopTurnEnabled,

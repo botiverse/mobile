@@ -49,6 +49,8 @@ import build.raft.app.model.RaftRelativeTimeUnit
 import build.raft.app.resources.*
 import build.raft.app.thread.key
 import build.raft.designsystem.components.RaftBadgeVariant
+import build.raft.designsystem.components.RaftButton
+import build.raft.designsystem.components.RaftButtonSize
 import build.raft.designsystem.components.RaftPresence
 import build.raft.designsystem.components.RaftSeparator
 import build.raft.designsystem.components.RaftStatusVariant
@@ -694,7 +696,8 @@ internal fun RaftComputersAttentionSummary(
                             )
                         }
                         if (itemCode != null) {
-                            AgentStatusRowActionButton(
+                            RaftButton(
+                                size = RaftButtonSize.Compact,
                                 text = raftReadinessDoLabel(item.action),
                                 onClick = { onOpenComputer(line.machineId) },
                                 modifier = Modifier.testTag(COMPUTERS_ATTENTION_ACTION_TAG),

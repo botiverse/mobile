@@ -1,27 +1,14 @@
 package build.raft.app
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import build.raft.app.data.AgentActivityDetailKindRuntimeUnavailable
 import build.raft.app.data.AgentActivityDetailKindWakeCrashLoopBlocked
@@ -34,18 +21,10 @@ import build.raft.app.model.AgentProviderLimitHoldKind
 import build.raft.app.model.AgentSpawnFailure
 import build.raft.app.model.AgentStatus
 import build.raft.app.resources.*
-import build.raft.designsystem.components.RaftHoverTier
-import build.raft.designsystem.components.RaftPressSurface
-import build.raft.designsystem.components.RaftSpinner
-import build.raft.designsystem.components.RaftTouchTargetSize
-import build.raft.designsystem.components.raftClickable
-import build.raft.designsystem.components.raftTouchTarget
+import build.raft.designsystem.components.RaftButton
+import build.raft.designsystem.components.RaftButtonSize
 import build.raft.designsystem.text.RaftText
-import build.raft.designsystem.theme.LocalRaftContentColor
 import build.raft.designsystem.theme.RaftTheme
-import build.raft.designsystem.tokens.RaftRadius
-import build.raft.designsystem.tokens.RaftStroke
-import build.raft.designsystem.components.rememberRaftInteractionSource
 
 /** RFC 071 §9: the terminal-failure breaker paused automatic wakes; a manual start lifts it. */
 internal const val AgentActivityDetailKindTerminalFailurePaused = "terminal_failure_paused"
@@ -146,72 +125,9 @@ internal object AgentStatusRetryTestTags {
 }
 
 /**
- * Web AgentStatusBadge's chip-height outline action button (botiverse/slock #17546):
- * sits on the same line right after the status chip (`22.dp` tall, `RaftRadius.Chip` radius,
- * `RaftTouchTargetSize` hit overhang) and overlays a spinner without resizing while [loading].
- */
-@Composable
-internal fun AgentStatusRowActionButton(
-    text: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    enabled: Boolean = true,
-    loading: Boolean = false,
-    loadingLabel: String = "",
-) {
-    val colors = RaftTheme.colors
-    val shape = RoundedCornerShape(RaftRadius.Chip)
-    val interactionSource = rememberRaftInteractionSource()
-    val interactive = enabled && !loading
-    val visualEnabled = enabled || loading
-    val borderColor = if (visualEnabled) colors.lineStrong else colors.lineHairline
-    val inkColor = if (visualEnabled) colors.foreground else colors.foregroundDisabled
-    Box(
-        modifier =
-            modifier
-                .height(22.dp)
-                .background(colors.layerCard, shape)
-                .semantics { if (!interactive) disabled() }
-                .raftTouchTarget(
-                    enabled = interactive,
-                    interactionSource = interactionSource,
-                    onClick = onClick,
-                    minSize = RaftTouchTargetSize,
-                )
-                .raftClickable(
-                    onClick = onClick,
-                    enabled = interactive,
-                    role = Role.Button,
-                    shape = shape,
-                    tier = RaftHoverTier.Medium,
-                    surface = RaftPressSurface.Paper,
-                    interactionSource = interactionSource,
-                    touchTargetOptOut = "explicit raftTouchTarget above",
-                )
-                .border(RaftStroke.Control, borderColor, shape)
-                .padding(horizontal = 8.dp + RaftStroke.Control),
-        contentAlignment = Alignment.Center,
-    ) {
-        CompositionLocalProvider(LocalRaftContentColor provides inkColor) {
-            RaftText(
-                text = text,
-                style = RaftTheme.typography.caption.copy(fontWeight = FontWeight.Bold),
-                color = inkColor,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.alpha(if (loading) 0f else 1f),
-            )
-            if (loading) {
-                RaftSpinner(contentDescription = loadingLabel)
-            }
-        }
-    }
-}
-
-/**
- * Web AgentStatusBadge's Retry button (botiverse/slock #17546): chip-height outline button beside
- * the status chip; while the restart runs, keeps its width and shows a spinner.
+ * Web AgentStatusBadge's Retry button (botiverse/slock #17546, `size="compact"` since #18343): a
+ * [RaftButtonSize.Compact] button beside the status chip (raft-design button.md › Status-line
+ * actions); while the restart runs, keeps its width and shows a spinner.
  */
 @Composable
 internal fun AgentStatusRetryLink(
@@ -219,7 +135,8 @@ internal fun AgentStatusRetryLink(
     onRetry: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    AgentStatusRowActionButton(
+    RaftButton(
+        size = RaftButtonSize.Compact,
         text = stringResource(Res.string.agent_status_retry),
         onClick = onRetry,
         loading = inProgress,

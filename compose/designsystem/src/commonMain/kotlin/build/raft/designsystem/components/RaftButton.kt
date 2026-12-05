@@ -99,6 +99,17 @@ enum class RaftButtonSize {
 
     /** `--control-height-cta`, 52dp (40dp on a desktop): only the full-width pink button of a sign-in, sign-up or setup form. */
     Xl,
+
+    /**
+     * raft-ui 0.115.1 `compact`: `--control-height-compact`, 22dp (20dp under a fine pointer), as
+     * tall as the status chip beside it; `text-caption` bold, 8dp padding, 14dp icons 6dp from the
+     * label, `radius-chip` (`radius-sticker` under a fine pointer). Its touch target still reaches
+     * 44dp without changing its layout. Only for an action on a dense status line (the line under
+     * an agent's name, the line under a row): Retry after an agent's status chip, Recheck, a
+     * question card's Undo. raft-design button.md › Status-line actions (#triage:01ad51b6); the
+     * size follows the line, never the label beside it. A row or a dialog with room keeps [Md].
+     */
+    Compact,
 }
 
 /**
@@ -286,13 +297,15 @@ internal fun raftButtonLook(
     }
 }
 
-/** Text-button metrics of one size (button.tsx `textMd`, `lg`, `xl`, on-frame compound). */
+/** Text-button metrics of one size (button.tsx `textMd`, `textCompact`, `lg`, `xl`, on-frame compound). */
 internal data class RaftButtonMetrics(
     val height: Dp,
     val paddingX: Dp,
     /** Padding on the side of a leading / trailing icon (`has-data-[icon=…]`). */
     val iconSidePaddingX: Dp,
     val iconSize: Dp,
+    /** Between the icon and the label (`gap-2`; `gap-1.5` at `compact`). */
+    val gap: Dp = 8.dp,
 )
 
 internal fun raftButtonMetrics(
@@ -306,6 +319,9 @@ internal fun raftButtonMetrics(
         size == RaftButtonSize.Md && variant == RaftButtonVariant.OnFrame -> RaftButtonMetrics(controls.topBarItemSize, 10.dp, 10.dp, 16.dp)
         // 32dp with a finger; the shared 34dp row height under a fine pointer (sizing v12).
         size == RaftButtonSize.Md -> RaftButtonMetrics(controls.rowHeight ?: 32.dp, 12.dp, 10.dp, 16.dp)
+        // `textCompact`: `h-control-compact` (22dp, 20 under a fine pointer), `px-2` on both sides
+        // (no tighter icon side), `size-3.5` icons, `gap-1.5`. Every variant, on the frame too.
+        size == RaftButtonSize.Compact -> RaftButtonMetrics(controls.compactHeight, 8.dp, 8.dp, 14.dp, gap = 6.dp)
         // `h-control`: 44dp, 34dp on a desktop.
         size == RaftButtonSize.Lg -> RaftButtonMetrics(controls.height, 16.dp, 14.dp, 18.dp)
         // `h-control-cta`: 52dp, 40dp on a desktop. xl centres its content in the full width:
@@ -321,6 +337,7 @@ internal fun raftButtonTextStyle(size: RaftButtonSize, variant: RaftButtonVarian
             size == RaftButtonSize.Md && variant == RaftButtonVariant.OnFrame -> typography.subhead
             size == RaftButtonSize.Md -> typography.control
             size == RaftButtonSize.Lg -> typography.subhead
+            size == RaftButtonSize.Compact -> typography.caption
             else -> typography.body
         }
     return base.copy(fontWeight = FontWeight.Bold)
@@ -612,7 +629,9 @@ val LocalRaftButtonsStacked = staticCompositionLocalOf { false }
  *
  * - Box: 1.5dp border, `radius-control`, Space Grotesk bold, one line. `md` 32dp tall,
  *   12dp padding (10dp on an icon's side), 13/18 text, 16dp icons; `lg` 44dp, 16dp
- *   (14dp), 15/20, 18dp icons; `xl` 52dp, 20dp, 16/24, 18dp icons; gap 8dp. Under
+ *   (14dp), 15/20, 18dp icons; `xl` 52dp, 20dp, 16/24, 18dp icons; gap 8dp; `compact`
+ *   ([RaftButtonSize.Compact], raft-ui 0.115.1) 22dp (20 under a fine pointer), 8dp, caption
+ *   12/16, 14dp icons, gap 6dp, `radius-chip`, for an action on a dense status line only. Under
  *   [build.raft.designsystem.theme.RaftScale.Wide] `md` text is 14/22 (raft-ui
  *   `text-control`); with a mouse or trackpad in use
  *   ([build.raft.designsystem.theme.RaftPointerInput.Fine]) `lg` is 34dp and `xl` 40dp
@@ -690,12 +709,19 @@ fun RaftButton(
         interactionSource = interactionSource,
         // A button under 44dp (md 32, the frame's 36) always takes touches up to 44 (#proj-mobile:#547).
         widenTouchTarget = widenTouchTarget || metrics.height < RaftTouchTargetSize,
-        // `lg` rounds at `--control-radius` (10, 8 under a fine pointer); `md` and `xl` keep `radius-control`.
-        cornerRadius = if (size == RaftButtonSize.Lg) controls.controlRadius else null,
+        // `lg` rounds at `--control-radius` (10, 8 under a fine pointer); `md` and `xl` keep
+        // `radius-control`; `compact` `radius-chip`, `md:pointer-fine:rounded-sticker` (the desktop
+        // context, the only one with a shared row height).
+        cornerRadius =
+            when (size) {
+                RaftButtonSize.Lg -> controls.controlRadius
+                RaftButtonSize.Compact -> if (controls.rowHeight != null) RaftRadius.Sticker else RaftRadius.Chip
+                else -> null
+            },
     ) {
         Row(
             modifier = Modifier.padding(start = start, end = end),
-            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+            horizontalArrangement = Arrangement.spacedBy(metrics.gap, Alignment.CenterHorizontally),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (leadingIcon != null) {

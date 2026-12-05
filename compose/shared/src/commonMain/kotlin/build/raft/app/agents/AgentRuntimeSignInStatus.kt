@@ -26,6 +26,8 @@ import build.raft.app.members.LocalMembersRuntimeAccountUsageAccess
 import build.raft.app.model.AgentAttention
 import build.raft.app.model.AgentStatus
 import build.raft.app.resources.*
+import build.raft.designsystem.components.RaftButton
+import build.raft.designsystem.components.RaftButtonSize
 
 internal object AgentRuntimeSignInTestTags {
     const val SidebarShort = "sidebar_agent_sign_in_needed"
@@ -295,8 +297,8 @@ internal fun rememberAgentRuntimeSignInState(
 
 /**
  * Web `RuntimeSignInAction` (`packages/web/src/components/machine/RuntimeSignInAction.tsx`,
- * slock #15282, #17639): chip-height outline `Sign in` button (`AgentStatusRowActionButton`,
- * matching `STATUS_ROW_ACTION_CLASS_NAME`) right after an agent's "Sign-in needed" status in the
+ * slock #15282, #17639, #18343): an outline `Sign in` button at [RaftButtonSize.Compact] (web
+ * `size="compact"`, raft-design button.md › Status-line actions) right after an agent's "Sign-in needed" status in the
  * member list, DM header, and agent profile, opening the Computer's `ComputerRuntimeSignInDialog`
  * in place (hosted by [rememberAgentRuntimeSignInState]).
  * Accessible name names the runtime (`"Sign in to Kimi Code"`).
@@ -313,7 +315,8 @@ internal fun AgentRuntimeSignInAction(
     // DM header and other legacy shells render outside RaftDesignSystemTheme; wrap the status-row
     // action button here so RaftTheme.typography / RaftTheme.colors are always provided.
     RaftDesignSystemTheme {
-        AgentStatusRowActionButton(
+        RaftButton(
+            size = RaftButtonSize.Compact,
             text = stringResource(Res.string.settings_computers_runtime_auth_sign_in_action),
             onClick = controller::openSignIn,
             modifier = modifier.testTag(testTag).semantics { contentDescription = signInTitle },
