@@ -20,6 +20,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import build.raft.designsystem.components.RaftButtonSize
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -41,7 +42,6 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import build.raft.app.ACTION_CARD_QUESTION_ANSWER_LINE_KEYS
-import build.raft.app.AgentStatusRowActionButton
 import build.raft.app.RAFT_LINK_SLOT
 import build.raft.app.RaftCardTree
 import build.raft.app.RaftCardTreeContext
@@ -241,7 +241,8 @@ internal fun ActionCardQuestionCloseControl(
                 style = RaftTheme.typography.callout,
                 color = RaftTheme.colors.foregroundMuted,
             )
-            AgentStatusRowActionButton(
+            RaftButton(
+                size = RaftButtonSize.Compact,
                 text = stringResource(Res.string.action_card_question_undo),
                 onClick = onUndo,
             )
@@ -999,7 +1000,7 @@ private fun QuestionButtons(
     if (waiting && canSubmit) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             RaftText(stringResource(Res.string.action_card_question_submitted), style = RaftTheme.typography.callout, color = RaftTheme.colors.foregroundMuted)
-            AgentStatusRowActionButton(text = stringResource(Res.string.action_card_question_undo), onClick = { undoable.undo() })
+            RaftButton(text = stringResource(Res.string.action_card_question_undo), onClick = { undoable.undo() }, size = RaftButtonSize.Compact)
         }
     } else {
         if (hint != null) QuestionHint(hint)

@@ -232,6 +232,62 @@ fun ButtonGallery() {
     }
 }
 
+/**
+ * raft-ui 0.115.1 Button `compact` (raft-design button.md › Status-line actions): 22dp, caption
+ * bold, 8dp padding, `radius-chip`, on a dense status line beside the 20dp status chip; every
+ * variant and state, then the lines it is for (an agent's status line, a question card's Undo).
+ */
+@VCase("ds.button.compact")
+@Composable
+fun ButtonCompactGallery() {
+    StillSpinner {
+        val states = listOf("Rest", "Pressed", "Focused", "Disabled", "Busy")
+        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                Caption("", Modifier.width(72.dp))
+                states.forEach { Caption(it, Modifier.width(96.dp)) }
+            }
+            RaftButtonVariant.entries.forEach { variant ->
+                val onFrame = variant == RaftButtonVariant.OnFrame
+                Row(
+                    Modifier.then(if (onFrame) Modifier.background(RaftTheme.colors.layerFrame).padding(vertical = 6.dp) else Modifier),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Caption(variant.name, Modifier.width(72.dp))
+                    states.forEach { state ->
+                        Box(Modifier.width(96.dp)) {
+                            StateCell(pressed = state == "Pressed", focused = state == "Focused") {
+                                RaftButton(
+                                    text = "Retry",
+                                    onClick = {},
+                                    variant = variant,
+                                    size = RaftButtonSize.Compact,
+                                    enabled = state != "Disabled",
+                                    loading = state == "Busy",
+                                    loadingLabel = "Retrying…",
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            Caption("On a status line: as tall as the chip beside it, never squashed by hand")
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                RaftBadge("Error", variant = RaftBadgeVariant.Danger)
+                RaftButton("Retry", onClick = {}, size = RaftButtonSize.Compact)
+                RaftButton("Change model", onClick = {}, size = RaftButtonSize.Compact)
+                RaftButton("Stop", onClick = {}, variant = RaftButtonVariant.Ghost, size = RaftButtonSize.Compact)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                RaftText("Answered: Ship it", style = RaftTheme.typography.caption, color = RaftTheme.colors.foregroundMuted)
+                RaftButton("Undo", onClick = {}, variant = RaftButtonVariant.Ghost, size = RaftButtonSize.Compact)
+                RaftButton("Recheck", onClick = {}, size = RaftButtonSize.Compact, leadingIcon = { Glyph(RaftGlyph.Clock, 14.dp) })
+            }
+        }
+    }
+}
+
 @VCase("ds.icon-button.gallery")
 @Composable
 fun IconButtonGallery() {

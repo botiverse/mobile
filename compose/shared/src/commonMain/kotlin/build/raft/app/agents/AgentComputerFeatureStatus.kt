@@ -22,6 +22,8 @@ import build.raft.app.model.light
 import build.raft.app.resources.*
 import build.raft.designsystem.components.RaftBadge
 import build.raft.designsystem.components.RaftBadgeAppearance
+import build.raft.designsystem.components.RaftButton
+import build.raft.designsystem.components.RaftButtonSize
 import build.raft.designsystem.components.RaftSpinner
 import build.raft.designsystem.components.RaftSpinnerSize
 import build.raft.designsystem.components.RaftTextLinkVariant
@@ -125,7 +127,8 @@ internal fun AgentComputerFeatureBlockedSection(
             onClickLabel = chipOnClick?.let { stringResource(Res.string.agent_status_open_computer) },
         )
         if (showUpgrade) {
-            AgentStatusRowActionButton(
+            RaftButton(
+                size = RaftButtonSize.Compact,
                 text = stringResource(Res.string.agent_status_upgrade_computer),
                 onClick = { upgradeState.onStartUpgrade?.invoke() },
                 loading = resolution is ComputerFeatureUpgradeResolution.Upgrading,
@@ -133,7 +136,8 @@ internal fun AgentComputerFeatureBlockedSection(
                 modifier = Modifier.testTag(AgentComputerFeatureTestTags.UpgradeComputer),
             )
         } else if (showChangeModel && onChangeModel != null) {
-            AgentStatusRowActionButton(
+            RaftButton(
+                size = RaftButtonSize.Compact,
                 text = stringResource(Res.string.agent_status_change_model),
                 onClick = onChangeModel,
                 modifier = Modifier.testTag(AgentSpawnFailureStatusTestTags.ChangeModel),
@@ -236,7 +240,8 @@ internal fun AgentComputerFeatureAdvisoryNotice(
             )
         }
         if (showUpgradeButton) {
-            AgentStatusRowActionButton(
+            RaftButton(
+                size = RaftButtonSize.Compact,
                 text = stringResource(Res.string.agent_status_upgrade_computer),
                 onClick = { upgradeState.onStartUpgrade?.invoke() },
                 loading = resolution is ComputerFeatureUpgradeResolution.Upgrading,

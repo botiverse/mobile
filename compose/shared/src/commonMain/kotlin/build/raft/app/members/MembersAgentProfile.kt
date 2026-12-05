@@ -161,7 +161,6 @@ import build.raft.app.AgentSpawnFailureStatusTestTags
 import build.raft.app.AgentStartFailureDetailNotice
 import build.raft.app.AgentStatusRetryLink
 import build.raft.app.AgentStatusRetryTestTags
-import build.raft.app.AgentStatusRowActionButton
 import build.raft.app.AgentStatusSpawnFailure
 import build.raft.app.AgentToolStuckNotice
 import build.raft.app.EmptyRaftAgentStatusResolver
@@ -765,7 +764,8 @@ internal fun MembersAgentProfileStatus(
                 icon = { RaftStatusIndicator(color = readinessCopy.light.dotColor()) },
             )
             if (showReadinessChangeModel && onChangeModel != null) {
-                AgentStatusRowActionButton(
+                RaftButton(
+                    size = RaftButtonSize.Compact,
                     text = stringResource(Res.string.agent_status_change_model),
                     onClick = onChangeModel,
                     modifier = Modifier.testTag(AgentSpawnFailureStatusTestTags.ChangeModel),
@@ -1104,7 +1104,8 @@ internal fun MembersAgentProfileStatus(
             if (runtimeSignIn?.offered == true) {
                 AgentRuntimeSignInAction(signIn = runtimeSignIn, testTag = AgentRuntimeSignInTestTags.ProfileAction)
             } else if (showChangeModel && onChangeModel != null) {
-                AgentStatusRowActionButton(
+                RaftButton(
+                    size = RaftButtonSize.Compact,
                     text = stringResource(Res.string.agent_status_change_model),
                     onClick = onChangeModel,
                     modifier = Modifier.testTag(AgentSpawnFailureStatusTestTags.ChangeModel),
@@ -1119,7 +1120,8 @@ internal fun MembersAgentProfileStatus(
                         computerFeatureAdvisoryUpgrade.onStartUpgrade != null
                     )
             ) {
-                AgentStatusRowActionButton(
+                RaftButton(
+                    size = RaftButtonSize.Compact,
                     text = stringResource(Res.string.agent_status_upgrade_computer),
                     onClick = { computerFeatureAdvisoryUpgrade.onStartUpgrade?.invoke() },
                     loading = computerFeatureAdvisoryUpgrade.resolution is ComputerFeatureUpgradeResolution.Upgrading,

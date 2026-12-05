@@ -22,7 +22,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import build.raft.app.AgentStatusRowActionButton
 import build.raft.app.RaftTraceIdNote
 import build.raft.app.data.ActionCardFormIssue
 import build.raft.app.data.ActionCardFormValue
@@ -49,6 +48,7 @@ import build.raft.designsystem.components.RaftBanner
 import build.raft.designsystem.components.RaftBannerSize
 import build.raft.designsystem.components.RaftBannerStatus
 import build.raft.designsystem.components.RaftButton
+import build.raft.designsystem.components.RaftButtonSize
 import build.raft.designsystem.components.RaftButtonVariant
 import build.raft.designsystem.components.RaftMessageActionCardActions
 import build.raft.designsystem.text.RaftText
@@ -446,7 +446,8 @@ internal fun ActionCardQuestionInlineForm(
                         style = RaftTheme.typography.callout,
                         color = RaftTheme.colors.foregroundMuted,
                     )
-                    AgentStatusRowActionButton(
+                    RaftButton(
+                        size = RaftButtonSize.Compact,
                         text = stringResource(Res.string.action_card_question_undo),
                         onClick = { undoable.undo() },
                     )

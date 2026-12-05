@@ -21,6 +21,8 @@ import build.raft.designsystem.components.RaftAppRailDefaults
 import build.raft.designsystem.components.RaftAppRailItem
 import build.raft.designsystem.components.RaftBackButton
 import build.raft.designsystem.components.RaftBackButtonDefaults
+import build.raft.designsystem.components.RaftBadge
+import build.raft.designsystem.components.RaftBadgeVariant
 import build.raft.designsystem.components.RaftButton
 import build.raft.designsystem.components.RaftButtonSize
 import build.raft.designsystem.components.RaftButtonVariant
@@ -202,5 +204,20 @@ fun PointerDensityRail() {
                 icon = { ink -> AppIconImage(AppIcon.Activity, RaftAppRailDefaults.IconSize, ink) },
             )
         }
+    }
+}
+
+/**
+ * Button `compact` under a mouse or trackpad (raft-ui 0.115.1, `--control-height-compact`): 20dp
+ * at `radius-sticker`, beside the status chip.
+ */
+@VCase("ds.pointer-density.button-compact", viewport = ["wide"], pointer = ["fine"])
+@Composable
+fun PointerDensityButtonCompact() {
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+        RaftBadge("Error", variant = RaftBadgeVariant.Danger)
+        RaftButton(text = "Retry", onClick = {}, size = RaftButtonSize.Compact)
+        RaftButton(text = "Change model", onClick = {}, size = RaftButtonSize.Compact)
+        RaftButton(text = "Undo", onClick = {}, variant = RaftButtonVariant.Ghost, size = RaftButtonSize.Compact)
     }
 }

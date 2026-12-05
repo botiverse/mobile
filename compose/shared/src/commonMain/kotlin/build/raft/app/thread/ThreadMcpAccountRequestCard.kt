@@ -25,7 +25,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import build.raft.app.AgentStatusRowActionButton
 import build.raft.app.RaftTraceIdNote
 import build.raft.app.components.RaftDesignSystemTheme
 import build.raft.app.data.ActionCardSpecCard
@@ -806,7 +805,8 @@ private fun McpAccountRequestActions(
                         style = RaftTheme.typography.callout,
                         color = RaftTheme.colors.foregroundMuted,
                     )
-                    AgentStatusRowActionButton(
+                    RaftButton(
+                        size = RaftButtonSize.Compact,
                         text = stringResource(Res.string.action_card_question_undo),
                         onClick = { notNowUndoable.undo() },
                         modifier = Modifier.testTag(ThreadActionCardMcpAccountRequestUndoTag),

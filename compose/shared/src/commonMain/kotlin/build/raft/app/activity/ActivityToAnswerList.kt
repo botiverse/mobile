@@ -1336,7 +1336,8 @@ internal fun ActivityToAnswerRow(
                             style = typography.callout,
                             color = colors.foregroundMuted,
                         )
-                        AgentStatusRowActionButton(
+                        RaftButton(
+                            size = RaftButtonSize.Compact,
                             text = stringResource(Res.string.action_card_question_undo),
                             onClick = { onUndoClose?.invoke() },
                             modifier = Modifier.testTag(TO_ANSWER_CLOSING_UNDO_TAG),
