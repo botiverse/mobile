@@ -41,7 +41,18 @@ private final class RaftIosVlcKitPlayer: NSObject, RaftIosVlcVideoPlayer {
     init(url: String, labels: RaftIosVlcVideoLabels) {
         let chrome = RaftIosVlcPlayerChrome(labels: labels)
         self.chrome = chrome
-        engine = URL(string: url).map { RaftIosVlcEngine(url: $0, drawable: chrome.videoView) }
+        let trimmed = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedUrl: URL?
+        if trimmed.hasPrefix("/") {
+            resolvedUrl = URL(fileURLWithPath: trimmed)
+        } else if let parsed = URL(string: trimmed) {
+            resolvedUrl = parsed
+        } else if trimmed.lowercased().hasPrefix("file://") {
+            resolvedUrl = URL(fileURLWithPath: String(trimmed.dropFirst("file://".count)))
+        } else {
+            resolvedUrl = nil
+        }
+        engine = resolvedUrl.map { RaftIosVlcEngine(url: $0, drawable: chrome.videoView) }
         super.init()
         hostView.backgroundColor = .black
         hostView.clipsToBounds = true

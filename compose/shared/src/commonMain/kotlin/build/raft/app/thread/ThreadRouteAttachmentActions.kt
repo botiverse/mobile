@@ -60,6 +60,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import build.raft.app.AttachmentOperationToken
 import build.raft.app.AttachmentOwnerLease
+import build.raft.app.RaftAttachmentLocalPlaybackUriCache
 import build.raft.app.RaftAttachmentSaveDestination
 import build.raft.app.RaftAttachmentSaveFailure
 import build.raft.app.RaftFilePreviewAttachmentUrlCacheKey
@@ -74,6 +75,8 @@ import build.raft.app.SharedThreadComposerDraftViewModel
 import build.raft.app.ThreadAttachmentUploadAttemptIdentity
 import build.raft.app.ThreadComposerImageEventSessionTracker
 import build.raft.app.attachmentOperationCommitAllowed
+import build.raft.app.isLocalAttachmentPlaybackUri
+import build.raft.app.resolveLocalAttachmentPlaybackUri
 
 /**
  * Retires page-local attachment operation tokens when the active owner changes or when a reused
@@ -467,6 +470,7 @@ internal class ThreadRouteAttachmentActions(
             states = inlineVideoPreviewStates,
             requestPreview = ::requestInlineVideoPreview,
             peekCachedUrl = ::peekCachedInlineAttachmentUrl,
+            probeLocalDownload = ::probeLocalInlineVideoDownload,
         )
 
     fun inlineAudioPreviewHost(): ThreadInlineAudioPreviewHost =
@@ -474,7 +478,61 @@ internal class ThreadRouteAttachmentActions(
             states = inlineAudioPreviewStates,
             requestPreview = ::requestInlineAudioPreview,
             peekCachedUrl = ::peekCachedInlineAttachmentUrl,
+            probeLocalDownload = ::probeLocalInlineAudioDownload,
         )
+
+    fun probeLocalInlineVideoDownload(attachmentId: String) {
+        val cleanId = attachmentId.trim()
+        val leaseOwner = attachmentOwner ?: return
+        if (cleanId.isEmpty() || inlineVideoPreviewStates[attachmentId]?.url?.isLocalAttachmentPlaybackUri() == true) return
+        val startOwner = routeOwnerProvider()?.normalizedOrNull()
+        val attachmentMeta = renderedTimelineSlice.findAttachmentCommentTarget(cleanId)?.attachment
+        coroutineScope.launch {
+            val localUri =
+                resolveLocalAttachmentPlaybackUri(
+                    bridge = bridge,
+                    attachmentId = cleanId,
+                    fileName = attachmentMeta?.name.orEmpty(),
+                    owner = leaseOwner,
+                    mimeType = attachmentMeta?.mimeType,
+                ) ?: return@launch
+            if (startOwner != null && routeOwnerProvider()?.normalizedOrNull() != startOwner) return@launch
+            if (inlineVideoPreviewStates[attachmentId]?.url == localUri) return@launch
+            inlineVideoPreviewJobs.remove(attachmentId)?.cancel()
+            inlineVideoPreviewStates =
+                inlineVideoPreviewStates +
+                    (attachmentId to ThreadInlineVideoPreviewUiState(
+                        status = ThreadInlineVideoPreviewStatus.Ready,
+                        url = localUri,
+                    ))
+        }
+    }
+
+    fun probeLocalInlineAudioDownload(attachmentId: String) {
+        val cleanId = attachmentId.trim()
+        val leaseOwner = attachmentOwner ?: return
+        if (cleanId.isEmpty() || inlineAudioPreviewStates[attachmentId]?.url?.isLocalAttachmentPlaybackUri() == true) return
+        val startOwner = routeOwnerProvider()?.normalizedOrNull()
+        val attachmentMeta = renderedTimelineSlice.findAttachmentCommentTarget(cleanId)?.attachment
+        coroutineScope.launch {
+            val localUri =
+                resolveLocalAttachmentPlaybackUri(
+                    bridge = bridge,
+                    attachmentId = cleanId,
+                    fileName = attachmentMeta?.name.orEmpty(),
+                    owner = leaseOwner,
+                    mimeType = attachmentMeta?.mimeType,
+                ) ?: return@launch
+            if (startOwner != null && routeOwnerProvider()?.normalizedOrNull() != startOwner) return@launch
+            if (inlineAudioPreviewStates[attachmentId]?.url == localUri) return@launch
+            inlineAudioPreviewStates =
+                inlineAudioPreviewStates +
+                    (attachmentId to ThreadInlineAudioPreviewUiState(
+                        status = ThreadInlineAudioPreviewStatus.Ready,
+                        url = localUri,
+                    ))
+        }
+    }
 
     fun inlineImageFallbackHost(): ThreadInlineImageFallbackHost =
         ThreadInlineImageFallbackHost(
@@ -488,9 +546,44 @@ internal class ThreadRouteAttachmentActions(
     fun peekCachedInlineAttachmentUrl(attachmentId: String): String? {
         val cleanId = attachmentId.trim()
         if (cleanId.isEmpty()) return null
+        RaftAttachmentLocalPlaybackUriCache.get(attachmentOwner, cleanId)?.let { return it }
         val owner = routeOwnerProvider()?.normalizedOrNull() ?: return null
         return raftFilePreviewAttachmentUrlCache()
             .get(RaftFilePreviewAttachmentUrlCacheKey(owner, cleanId, "inline"))
+    }
+
+    private suspend fun promoteInlineMediaToLocalIfDownloaded(
+        attachment: RaftThreadAttachmentItem,
+        owner: AttachmentOwnerLease,
+    ) {
+        val wantsVideo = attachment.id in inlineVideoPreviewStates || attachment.isPreviewableVideoAttachment()
+        val wantsAudio = attachment.id in inlineAudioPreviewStates || attachment.isPreviewableAudioAttachment()
+        if (!wantsVideo && !wantsAudio) return
+        val localUri =
+            resolveLocalAttachmentPlaybackUri(
+                bridge = bridge,
+                attachmentId = attachment.id,
+                fileName = attachment.name,
+                owner = owner,
+                mimeType = attachment.mimeType,
+            ) ?: return
+        if (wantsVideo && inlineVideoPreviewStates[attachment.id]?.url != localUri) {
+            inlineVideoPreviewJobs.remove(attachment.id)?.cancel()
+            inlineVideoPreviewStates =
+                inlineVideoPreviewStates +
+                    (attachment.id to ThreadInlineVideoPreviewUiState(
+                        status = ThreadInlineVideoPreviewStatus.Ready,
+                        url = localUri,
+                    ))
+        }
+        if (wantsAudio && inlineAudioPreviewStates[attachment.id]?.url != localUri) {
+            inlineAudioPreviewStates =
+                inlineAudioPreviewStates +
+                    (attachment.id to ThreadInlineAudioPreviewUiState(
+                        status = ThreadInlineAudioPreviewStatus.Ready,
+                        url = localUri,
+                    ))
+        }
     }
 
     fun peekCachedInlineImageUrl(attachmentId: String): String? =
@@ -686,6 +779,9 @@ internal class ThreadRouteAttachmentActions(
             if (result.status == "opened" || result.status == "save_cancelled") {
                 attachmentOpenStates = attachmentOpenStates - attachment.id
                 attachmentOperationTokens = attachmentOperationTokens - attachment.id
+                if (result.status == "opened") {
+                    promoteInlineMediaToLocalIfDownloaded(attachment, owner)
+                }
             } else {
                 attachmentOpenStates =
                     attachmentOpenStates +
@@ -765,6 +861,7 @@ internal class ThreadRouteAttachmentActions(
                 "saved" -> {
                     attachmentOpenStates = attachmentOpenStates - attachment.id
                     attachmentOperationTokens = attachmentOperationTokens - attachment.id
+                    promoteInlineMediaToLocalIfDownloaded(attachment, owner)
                     if (toast is ThreadAttachmentSaveToast.Info) {
                         raftShowSavedDownloadToast(
                             bridge = bridge,
@@ -882,23 +979,47 @@ internal class ThreadRouteAttachmentActions(
         if (inlineAudioPreviewStates[attachmentId]?.status == ThreadInlineAudioPreviewStatus.Loading) return
         if (!force && !inlineAudioPreviewStates.canRequestInlineAudioPreview(attachmentId)) return
         val startOwner = routeOwnerProvider()?.normalizedOrNull()
+        val leaseOwner = attachmentOwner
         val urlCache = raftFilePreviewAttachmentUrlCache()
-        if (!force && startOwner != null) {
-            urlCache.get(RaftFilePreviewAttachmentUrlCacheKey(startOwner, cleanId, "inline"))?.let { cachedUrl ->
+        if (force && inlineAudioPreviewStates[attachmentId]?.url?.isLocalAttachmentPlaybackUri() == true) {
+            RaftAttachmentLocalPlaybackUriCache.evict(leaseOwner, cleanId)
+        }
+        if (!force) {
+            RaftAttachmentLocalPlaybackUriCache.get(leaseOwner, cleanId)?.let { localUri ->
                 inlineAudioPreviewStates =
                     inlineAudioPreviewStates +
                         (attachmentId to ThreadInlineAudioPreviewUiState(
                             status = ThreadInlineAudioPreviewStatus.Ready,
-                            url = cachedUrl,
+                            url = localUri,
                         ))
                 return
             }
         }
+        val attachmentMeta = renderedTimelineSlice.findAttachmentCommentTarget(cleanId)?.attachment
         // Mark Loading synchronously to prevent duplicate concurrent launches before the coroutine starts.
         inlineAudioPreviewStates =
             inlineAudioPreviewStates +
                 (attachmentId to ThreadInlineAudioPreviewUiState(status = ThreadInlineAudioPreviewStatus.Loading))
         coroutineScope.launch {
+            if (!force && leaseOwner != null) {
+                val localUri =
+                    resolveLocalAttachmentPlaybackUri(
+                        bridge = bridge,
+                        attachmentId = cleanId,
+                        fileName = attachmentMeta?.name.orEmpty(),
+                        owner = leaseOwner,
+                        mimeType = attachmentMeta?.mimeType,
+                    )
+                if (localUri != null && (startOwner == null || routeOwnerProvider()?.normalizedOrNull() == startOwner)) {
+                    inlineAudioPreviewStates =
+                        inlineAudioPreviewStates +
+                            (attachmentId to ThreadInlineAudioPreviewUiState(
+                                status = ThreadInlineAudioPreviewStatus.Ready,
+                                url = localUri,
+                            ))
+                    return@launch
+                }
+            }
             runThreadInlineAudioPreviewFetch(
                 attachmentId = attachmentId,
                 force = force,
@@ -914,9 +1035,15 @@ internal class ThreadRouteAttachmentActions(
         val cleanId = attachmentId.trim()
         if (cleanId.isEmpty()) return
         val startOwner = routeOwnerProvider()?.normalizedOrNull()
+        val leaseOwner = attachmentOwner
         val urlCache = raftFilePreviewAttachmentUrlCache()
-        if (force && startOwner != null) {
-            urlCache.invalidate(RaftFilePreviewAttachmentUrlCacheKey(startOwner, cleanId, "inline"))
+        if (force) {
+            if (inlineVideoPreviewStates[attachmentId]?.url?.isLocalAttachmentPlaybackUri() == true) {
+                RaftAttachmentLocalPlaybackUriCache.evict(leaseOwner, cleanId)
+            }
+            if (startOwner != null) {
+                urlCache.invalidate(RaftFilePreviewAttachmentUrlCacheKey(startOwner, cleanId, "inline"))
+            }
         }
         val running = inlineVideoPreviewJobs[attachmentId]?.isActive == true
         if (running) {
@@ -925,19 +1052,50 @@ internal class ThreadRouteAttachmentActions(
             return
         }
         if (!force && !inlineVideoPreviewStates.canRequestInlineVideoPreview(attachmentId)) return
-        if (!force && startOwner != null) {
-            urlCache.get(RaftFilePreviewAttachmentUrlCacheKey(startOwner, cleanId, "inline"))?.let { cachedUrl ->
+        if (!force) {
+            RaftAttachmentLocalPlaybackUriCache.get(leaseOwner, cleanId)?.let { localUri ->
                 inlineVideoPreviewStates =
                     inlineVideoPreviewStates +
                         (attachmentId to ThreadInlineVideoPreviewUiState(
                             status = ThreadInlineVideoPreviewStatus.Ready,
-                            url = cachedUrl,
+                            url = localUri,
                         ))
                 return
             }
         }
+        val attachmentMeta = renderedTimelineSlice.findAttachmentCommentTarget(cleanId)?.attachment
         inlineVideoPreviewJobs[attachmentId] =
             coroutineScope.launch {
+                if (!force && leaseOwner != null) {
+                    val localUri =
+                        resolveLocalAttachmentPlaybackUri(
+                            bridge = bridge,
+                            attachmentId = cleanId,
+                            fileName = attachmentMeta?.name.orEmpty(),
+                            owner = leaseOwner,
+                            mimeType = attachmentMeta?.mimeType,
+                        )
+                    if (localUri != null && (startOwner == null || routeOwnerProvider()?.normalizedOrNull() == startOwner)) {
+                        inlineVideoPreviewStates =
+                            inlineVideoPreviewStates +
+                                (attachmentId to ThreadInlineVideoPreviewUiState(
+                                    status = ThreadInlineVideoPreviewStatus.Ready,
+                                    url = localUri,
+                                ))
+                        return@launch
+                    }
+                }
+                if (!force && startOwner != null) {
+                    urlCache.get(RaftFilePreviewAttachmentUrlCacheKey(startOwner, cleanId, "inline"))?.let { cachedUrl ->
+                        inlineVideoPreviewStates =
+                            inlineVideoPreviewStates +
+                                (attachmentId to ThreadInlineVideoPreviewUiState(
+                                    status = ThreadInlineVideoPreviewStatus.Ready,
+                                    url = cachedUrl,
+                                ))
+                        return@launch
+                    }
+                }
                 val outcome =
                     runThreadInlineVideoPreviewFetch(
                         policy = ThreadInlineVideoRetryPolicy.Default,

@@ -50,6 +50,7 @@ import build.raft.app.compat.ui.VideoPlayControl
 import build.raft.app.components.RaftDesignSystemTheme
 import build.raft.app.components.RaftSlotIcon
 import build.raft.app.get
+import build.raft.app.isLocalAttachmentPlaybackUri
 import build.raft.app.raftArgbHex
 import build.raft.app.raftFilePreviewVideoPlaybackEngine
 import build.raft.app.raftPlatformUsesNativeVideoController
@@ -122,6 +123,7 @@ internal data class ThreadInlineVideoPreviewHost(
     val states: Map<String, ThreadInlineVideoPreviewUiState>,
     val requestPreview: (attachmentId: String, force: Boolean) -> Unit,
     val peekCachedUrl: ((attachmentId: String) -> String?)? = null,
+    val probeLocalDownload: ((attachmentId: String) -> Unit)? = null,
 )
 
 internal val LocalThreadInlineVideoPreviewHost =
@@ -184,6 +186,12 @@ internal fun ThreadInlineVideoAttachmentCard(
     LaunchedEffect(attachment.id, host != null, previewState == null) {
         if (previewState == null) {
             host?.requestPreview?.invoke(attachment.id, false)
+        }
+    }
+    val hasResolvedHostState = host?.states?.containsKey(attachment.id) == true
+    LaunchedEffect(attachment.id, host != null, hasResolvedHostState, previewState?.url) {
+        if (host != null && previewState != null && !hasResolvedHostState && !previewState.url.isLocalAttachmentPlaybackUri()) {
+            host.probeLocalDownload?.invoke(attachment.id)
         }
     }
     // A realtime update to this attachment (metadata filled in once the server finishes processing)

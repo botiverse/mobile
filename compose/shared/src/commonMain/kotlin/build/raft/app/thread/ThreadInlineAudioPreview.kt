@@ -1,5 +1,6 @@
 package build.raft.app.thread
 
+import build.raft.app.isLocalAttachmentPlaybackUri
 import build.raft.app.resources.*
 import build.raft.app.threadInlineMediaShouldMountPlayer
 import androidx.compose.foundation.background
@@ -124,6 +125,7 @@ internal data class ThreadInlineAudioPreviewHost(
     val states: Map<String, ThreadInlineAudioPreviewUiState>,
     val requestPreview: (attachmentId: String, force: Boolean) -> Unit,
     val peekCachedUrl: ((attachmentId: String) -> String?)? = null,
+    val probeLocalDownload: ((attachmentId: String) -> Unit)? = null,
 )
 
 /**
@@ -270,6 +272,12 @@ internal fun ThreadInlineAudioAttachmentCard(
     LaunchedEffect(attachment.id, host != null, previewState == null) {
         if (previewState == null) {
             host?.requestPreview?.invoke(attachment.id, false)
+        }
+    }
+    val hasResolvedHostState = host?.states?.containsKey(attachment.id) == true
+    LaunchedEffect(attachment.id, host != null, hasResolvedHostState, previewState?.url) {
+        if (host != null && previewState != null && !hasResolvedHostState && !previewState.url.isLocalAttachmentPlaybackUri()) {
+            host.probeLocalDownload?.invoke(attachment.id)
         }
     }
 
