@@ -30,6 +30,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.yield
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
@@ -93,6 +94,9 @@ class SharedThreadSecondaryTimelineProvenanceTest {
             assertEquals("account A canonical message", store.state.value.payload.messages.single().body)
             assertNull(store.state.value.payload.errorCode)
             val accountA = requireNotNull(dataSource.captureReplyCacheProducerContext()).provenance
+            // Drain Start's immediate secondary timeline refresh under account-a before clearing
+            // the cache and blocking the subsequent Refresh across an account switch.
+            repeat(2) { yield() }
             payloadStore.clearForTest()
             val abortCountBeforeRefresh = aborted.size
 

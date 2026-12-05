@@ -404,7 +404,13 @@ class SharedThreadStoreFetchAndSummaryTest {
                         ThreadId("channel-2") to
                             DataResult.Content(threadSnapshot(threadId = "channel-2", body = "route two")),
                     ),
-                threadReplySummariesResult = replySummaries(replyCount = 7),
+                threadReplySummariesProvider = { threadId, _ ->
+                    if (threadId == ThreadId("channel-1")) {
+                        replySummaries(replyCount = 7)
+                    } else {
+                        DataResult.Content(ThreadReplySummariesSnapshot(threads = emptyList()))
+                    }
+                },
             ).also {
                 it.threadReplySummariesStarted = CompletableDeferred()
                 it.releaseThreadReplySummaries = CompletableDeferred()
