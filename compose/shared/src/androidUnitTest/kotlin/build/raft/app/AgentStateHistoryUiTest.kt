@@ -59,7 +59,7 @@ class AgentStateHistoryUiTest {
     @BeforeTest
     fun setUpLocale() {
         previousLocale = StringDesc.localeType
-        StringDesc.localeType = AppLocale.English.stringDescLocaleType()
+        StringDesc.localeType = AppLocale.English.stringDescLocaleType
     }
 
     @AfterTest
@@ -68,7 +68,7 @@ class AgentStateHistoryUiTest {
     }
 
     @Test
-    fun memberAndGuestDoNotSeeServerStateReadsSection() = activities.runComposeUiTest {
+    fun memberAndGuestDoNotSeeServerStateReadsSection() = runRobolectricComposeUiTest {
         var apiCalls = 0
         val repo =
             AgentStateHistoryRepository(
@@ -86,7 +86,7 @@ class AgentStateHistoryUiTest {
             )
 
         setContent {
-            RaftDesignSystemTheme(darkTheme = false) {
+            RaftDesignSystemTheme {
                 Column(modifier = Modifier.fillMaxSize()) {
                     AgentStateReadsSection(
                         serverId = serverId,
@@ -112,7 +112,7 @@ class AgentStateHistoryUiTest {
     }
 
     @Test
-    fun adminSeesReadOnlyRoleBasedDescriptionAndReadLogWithNoGrantControls() = activities.runComposeUiTest {
+    fun adminSeesReadOnlyRoleBasedDescriptionAndReadLogWithNoGrantControls() = runRobolectricComposeUiTest {
         val repo =
             AgentStateHistoryRepository(
                 object : RaftAgentStateHistoryApi {
@@ -130,7 +130,7 @@ class AgentStateHistoryUiTest {
             )
 
         setContent {
-            RaftDesignSystemTheme(darkTheme = false) {
+            RaftDesignSystemTheme {
                 Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
                     AgentStateReadsSection(
                         serverId = serverId,
@@ -153,7 +153,7 @@ class AgentStateHistoryUiTest {
     }
 
     @Test
-    fun forbiddenResponseHidesServerStateReadsSectionCleanly() = activities.runComposeUiTest {
+    fun forbiddenResponseHidesServerStateReadsSectionCleanly() = runRobolectricComposeUiTest {
         val repo =
             AgentStateHistoryRepository(
                 object : RaftAgentStateHistoryApi {
@@ -167,7 +167,7 @@ class AgentStateHistoryUiTest {
             )
 
         setContent {
-            RaftDesignSystemTheme(darkTheme = false) {
+            RaftDesignSystemTheme {
                 AgentStateReadsSection(
                     serverId = serverId,
                     serverRole = "owner",
@@ -184,11 +184,15 @@ class AgentStateHistoryUiTest {
     }
 
     @Test
-    fun failedLoadShowsRetryAndRecoversToEmptyReadLog() = activities.runComposeUiTest {
+    fun failedLoadShowsRetryAndRecoversToEmptyReadLog() = runRobolectricComposeUiTest {
         val responses =
             ArrayDeque(
                 listOf(
-                    HomeNetworkResponse(500, """{"error":"boom"}""", traceId = "trace-reads-500"),
+                    HomeNetworkResponse(
+                        500,
+                        """{"error":"boom"}""",
+                        responseHeaders = mapOf("X-Trace-Id" to listOf("0123456789abcdef0123456789abcdef")),
+                    ),
                     HomeNetworkResponse(200, """{"reads":[],"nextBefore":null}"""),
                 ),
             )
@@ -205,7 +209,7 @@ class AgentStateHistoryUiTest {
             )
 
         setContent {
-            RaftDesignSystemTheme(darkTheme = false) {
+            RaftDesignSystemTheme {
                 Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
                     AgentStateReadsSection(
                         serverId = serverId,
@@ -227,7 +231,7 @@ class AgentStateHistoryUiTest {
     }
 
     @Test
-    fun readLogSectionShowsMoreFailedWarningAndPaginationButton() = activities.runComposeUiTest {
+    fun readLogSectionShowsMoreFailedWarningAndPaginationButton() = runRobolectricComposeUiTest {
         val entry =
             AgentStateReadLogEntry(
                 id = "r-2",
@@ -239,7 +243,7 @@ class AgentStateHistoryUiTest {
                 readAt = "2026-12-04T02:05:00.000Z",
             )
         setContent {
-            RaftDesignSystemTheme(darkTheme = false) {
+            RaftDesignSystemTheme {
                 Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
                     StateReadLogSection(
                         state =
@@ -266,7 +270,7 @@ class AgentStateHistoryUiTest {
     }
 
     @Test
-    fun loadMoreAppendsPageTwoShowsFailureWarningAndHidesOn403() = activities.runComposeUiTest {
+    fun loadMoreAppendsPageTwoShowsFailureWarningAndHidesOn403() = runRobolectricComposeUiTest {
         val responses =
             ArrayDeque(
                 listOf(
@@ -295,7 +299,7 @@ class AgentStateHistoryUiTest {
             )
 
         setContent {
-            RaftDesignSystemTheme(darkTheme = false) {
+            RaftDesignSystemTheme {
                 Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
                     AgentStateReadsSection(
                         serverId = serverId,

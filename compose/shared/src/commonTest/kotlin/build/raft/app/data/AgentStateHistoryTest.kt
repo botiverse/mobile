@@ -126,6 +126,8 @@ class AgentStateHistoryTest {
     @Test
     fun repositoryListReadsHandlesSuccessPaginationForbiddenFailureAndCancellation() = runTest {
         val calls = mutableListOf<Triple<String?, AgentStateReadLogCursor?, Int>>()
+        val trace500 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        val traceHtml = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
         val responses =
             ArrayDeque(
                 listOf(
@@ -135,8 +137,16 @@ class AgentStateHistoryTest {
                             """{"reads":[{"id":"r-1","reader":{"id":"w","name":"Warden"},"target":{"id":"k","name":"Kirby"},"from":"2026-12-04T00:00:00.000Z","to":"2026-12-04T01:00:00.000Z","eventCount":1,"readAt":"2026-12-04T01:05:00.000Z"}],"nextBefore":{"readAt":"2026-12-04T01:05:00.000Z","id":"r-1"}}""",
                     ),
                     HomeNetworkResponse(code = 403, bodyText = """{"error":"Forbidden"}"""),
-                    HomeNetworkResponse(code = 500, bodyText = """{"error":"Server error"}""", traceId = "trace-500"),
-                    HomeNetworkResponse(code = 200, bodyText = "<html>not json</html>", traceId = "trace-html"),
+                    HomeNetworkResponse(
+                        code = 500,
+                        bodyText = """{"error":"Server error"}""",
+                        responseHeaders = mapOf("X-Trace-Id" to listOf(trace500)),
+                    ),
+                    HomeNetworkResponse(
+                        code = 200,
+                        bodyText = "<html>not json</html>",
+                        responseHeaders = mapOf("X-Trace-Id" to listOf(traceHtml)),
+                    ),
                 ),
             )
         val api =
@@ -161,10 +171,10 @@ class AgentStateHistoryTest {
         assertIs<AgentStateHistoryListResult.Forbidden>(repo.listReads(serverId))
 
         val failed500 = assertIs<AgentStateHistoryListResult.Failed>(repo.listReads(serverId))
-        assertEquals("trace-500", failed500.traceId)
+        assertEquals(trace500, failed500.traceId)
 
         val failedHtml = assertIs<AgentStateHistoryListResult.Failed>(repo.listReads(serverId))
-        assertEquals("trace-html", failedHtml.traceId)
+        assertEquals(traceHtml, failedHtml.traceId)
 
         val cancellingRepo =
             AgentStateHistoryRepository(
