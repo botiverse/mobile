@@ -30,6 +30,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -38,6 +39,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -49,7 +52,13 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import build.raft.app.RaftLiveRootAnchorRef
+import build.raft.app.RaftPopoverAnchorResolver
+import build.raft.app.RaftPopoverLocalPoint
 import build.raft.app.RaftWorkingFaces
+import build.raft.app.RaftWorkingNowPopover
+import build.raft.app.raftCaptureLiveRootAnchor
+import build.raft.app.workingNowFaces
 import build.raft.app.data.AgentFailedTurnRetryResult
 import build.raft.app.data.AgentFailedTurnStrings
 import build.raft.app.data.DataRequestPriority
@@ -486,6 +495,10 @@ internal fun ThreadFailedTurnLine(
     var resetTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
     var resetting by remember { mutableStateOf(false) }
 
+    var workingPopoverOpen by remember { mutableStateOf(false) }
+    val workingAnchorRef = remember { RaftLiveRootAnchorRef(identity = "thread-failed-turn-working-line") }
+    var workingAnchorResolver by remember { mutableStateOf<RaftPopoverAnchorResolver?>(null) }
+
     val selectedDetailRow =
         remember(detailTurnId, failedTurns.rows) {
             detailTurnId?.let { id -> failedTurns.rows.firstOrNull { it.notice.turnId == id } }
@@ -590,7 +603,17 @@ internal fun ThreadFailedTurnLine(
                 )
             }
 
-            if (workingSentence.isNotEmpty()) {
+            if (workingSentence.isNotEmpty() && agentTyping != null) {
+                val workingNow = agentTyping.workingNow
+                val toggleWorkingPopover: (() -> Unit)? =
+                    if (workingNow != null && workingLine != null) {
+                        {
+                            workingAnchorResolver = workingAnchorRef.resolver(RaftPopoverLocalPoint.Exact(Offset.Zero))
+                            workingPopoverOpen = !workingPopoverOpen
+                        }
+                    } else {
+                        null
+                    }
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -601,15 +624,64 @@ internal fun ThreadFailedTurnLine(
                         color = RaftTheme.colors.foregroundMuted,
                         maxLines = 1,
                     )
-                    RaftText(
-                        text = workingSentence,
-                        style = RaftTheme.typography.footnote,
-                        color = RaftTheme.colors.foregroundMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    val segmentModifier =
+                        if (toggleWorkingPopover != null) {
+                            Modifier
+                                .raftCaptureLiveRootAnchor(workingAnchorRef)
+                                .clip(RoundedCornerShape(6.dp))
+                                .raftClickable(
+                                    onClick = toggleWorkingPopover,
+                                    shape = RoundedCornerShape(6.dp),
+                                    tier = RaftHoverTier.Subtle,
+                                )
+                                .clearAndSetSemantics {
+                                    contentDescription = workingSentence
+                                    role = Role.Button
+                                    onClick {
+                                        toggleWorkingPopover()
+                                        true
+                                    }
+                                }
+                                .padding(horizontal = 2.dp)
+                        } else {
+                            Modifier
+                        }
+                    Row(
+                        modifier = segmentModifier,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (workingLine != null && workingLine.faces.isNotEmpty()) {
+                            RaftWorkingFaces(workingLine.faces.workingNowFaces(), still = true)
+                        } else {
+                            ThreadAgentTypingFaces(serverId = agentTyping.serverId, agents = agentTyping.agents)
+                        }
+                        RaftText(
+                            text = workingSentence,
+                            style = RaftTheme.typography.footnote,
+                            color = RaftTheme.colors.foregroundMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
+        }
+    }
+
+    if (workingPopoverOpen && workingLine != null && agentTyping?.workingNow != null) {
+        val anchor = workingAnchorResolver?.resolveCurrentPlacement()
+        if (anchor == null) {
+            LaunchedEffect(Unit) { workingPopoverOpen = false }
+        } else {
+            RaftWorkingNowPopover(
+                anchor = anchor,
+                items = workingLine.faces,
+                source = agentTyping.workingNow,
+                onDismiss = { workingPopoverOpen = false },
+                typingAgentIds = workingLine.typingIds,
+                upward = true,
+            )
         }
     }
 

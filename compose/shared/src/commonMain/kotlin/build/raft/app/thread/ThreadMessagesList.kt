@@ -1647,23 +1647,40 @@ private fun ThreadMessagesListContent(
         val listItemIndex = renderPayload.threadMessageListItemIndex(summaryMessageId)
         val summaryItem = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == listItemIndex }
         val ownsViewport = listItemIndex >= 0 && summaryItem != null && !listState.isScrollInProgress
-        if (ownsViewport && summaryItem != null) {
-            listState.noteUserNavigation()
-            keepTappedRowForToggle(summaryMessageId, summaryItem.offset, expanding)
-        }
-        if (expanding && ownsViewport && summaryItem != null) {
-            expandRevealOwner.request(
-                firstMessageId = summaryMessageId,
-                lastMessageId = lastMemberId,
-                rowSizeBefore = summaryItem.size,
-                userScrollGeneration = userScrollGeneration.value,
+        val keepBottomOwnership =
+            shouldKeepBottomOwnershipForSystemGroupToggle(
+                reverseLayout = reverseLayout,
+                canLoadMoreAfter = renderPayload.canLoadMoreAfter,
+                canScrollForward = listState.canScrollForward,
+                viewportIntent = viewportControllerState.intent,
+                lastMemberId = lastMemberId,
+                newestMessageId = renderPayload.messages.lastOrNull()?.id,
             )
-        } else if (!expanding) {
+        if (keepBottomOwnership && ownsViewport) {
             expandRevealOwner.cancel()
+            listState.noteUserNavigation()
+            if (viewportControllerState.intent != LazyViewportIntent.FollowingLatest) {
+                dispatchViewportEvent(LazyViewportEvent.FollowLatest(canOverrideUserDragging = false))
+            }
+        } else {
+            if (ownsViewport && summaryItem != null) {
+                listState.noteUserNavigation()
+                keepTappedRowForToggle(summaryMessageId, summaryItem.offset, expanding)
+            }
+            if (expanding && ownsViewport && summaryItem != null) {
+                expandRevealOwner.request(
+                    firstMessageId = summaryMessageId,
+                    lastMessageId = lastMemberId,
+                    rowSizeBefore = summaryItem.size,
+                    userScrollGeneration = userScrollGeneration.value,
+                )
+            } else if (!expanding) {
+                expandRevealOwner.cancel()
+            }
         }
         diagnosticsLogger(
             "thread_system_group_toggle messageId=${summaryMessageId.take(8)} expanded=$expanding " +
-                "anchored=$ownsViewport reverse=$reverseLayout"
+                "anchored=$ownsViewport keepBottom=$keepBottomOwnership reverse=$reverseLayout"
         )
     }
     // A row's own disclosure (a system line's details): direct user action, like the group toggle.
@@ -2275,6 +2292,7 @@ private fun ThreadMessagesListContent(
         latestLocalSendBottomAnchorStartUserScrollGenerationState = latestLocalSendBottomAnchorStartUserScrollGenerationState,
         activeFocusedMessageIdState = activeFocusedMessageIdState,
         liveComposerKeyboardInsetDpState = liveComposerKeyboardInsetDpState,
+        liveBottomAnchorTrailingPaddingPxState = rememberUpdatedState(initialBottomAnchorTrailingPaddingPx),
         focusedAnchorState = focusedAnchorState,
         timelinePlacementTracker = timelinePlacementTracker,
         outlineOriginJumpRequestState = outlineOriginJumpRequestState,
@@ -3128,3 +3146,23 @@ internal fun ThreadScrollAheadWindowEffect(
         )
     }
 }
+
+/**
+ * Expanding or collapsing a folded system-message group that ends at the very bottom of a
+ * bottom-up (`reverseLayout`) thread while resting at the bottom needs no ReadingAnchorKeeper
+ * shove-down or ExpandReveal bounce: staying in [LazyViewportIntent.FollowingLatest] lets the
+ * reversed list grow/shrink upward natively in one single frame.
+ */
+internal fun shouldKeepBottomOwnershipForSystemGroupToggle(
+    reverseLayout: Boolean,
+    canLoadMoreAfter: Boolean,
+    canScrollForward: Boolean,
+    viewportIntent: LazyViewportIntent,
+    lastMemberId: String,
+    newestMessageId: String?,
+): Boolean =
+    reverseLayout &&
+        !canLoadMoreAfter &&
+        newestMessageId != null &&
+        lastMemberId == newestMessageId &&
+        (viewportIntent == LazyViewportIntent.FollowingLatest || !canScrollForward)
