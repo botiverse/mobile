@@ -631,11 +631,7 @@ internal fun AppShellWindowNavigationEventEffects(
     windowNavigationCoordinator: build.raft.app.data.SharedWindowNavigationCoordinator,
     eventBus: build.raft.app.data.RaftEventBusRelay,
     navigationIntake: RaftShellNavigationIntake,
-    pendingNotificationActivityServerIdState: MutableState<String?>,
-    pendingNotificationAppTargetState: MutableState<AppShellNotificationAppTarget?>,
 ) {
-    var pendingNotificationActivityServerId by pendingNotificationActivityServerIdState
-    var pendingNotificationAppTarget by pendingNotificationAppTargetState
     DisposableEffect(eventBus, windowNavigationCoordinator, bridge) {
         val subscription =
             eventBus.observe(build.raft.app.data.RaftDesktopShortcutContract.OpenEventName) { eventData ->
@@ -685,13 +681,13 @@ internal fun AppShellWindowNavigationEventEffects(
                 val appTarget = notificationJson?.appShellNotificationAppTarget()
                 if (appTarget != null) {
                     bridge.log("notification_open_app source=system_notification targetServerId=${appTarget.serverId} appId=${appTarget.appId}")
-                    pendingNotificationAppTarget = appTarget
+                    navigationIntake.enqueueAppTarget(appTarget.serverId, appTarget.appId)
                     return@observe
                 }
                 val activityServerId = notificationJson?.appShellNotificationActivityServerId()
                 if (activityServerId != null) {
                     bridge.log("notification_open_activity source=system_notification targetServerId=$activityServerId")
-                    pendingNotificationActivityServerId = activityServerId
+                    navigationIntake.enqueueActivityTarget(activityServerId)
                     return@observe
                 }
                 val intent = notificationJson.appShellSystemNotificationNavigationIntent()
@@ -804,6 +800,8 @@ internal fun AppShellChatLayoutEffect(
     myMessageAlignmentState: MutableState<MyMessageAlignmentPreference>,
     notificationWindowNavigationIntent: WindowNavigationIntent?,
     desktopShortcutWindowNavigationIntent: WindowNavigationIntent?,
+    initialNotificationActivityServerId: String? = null,
+    initialNotificationAppTarget: AppShellNotificationAppTarget? = null,
     navigationIntake: RaftShellNavigationIntake,
     homeState: SharedHomeState,
     readySession: StoredAuthSession?,
@@ -812,6 +810,14 @@ internal fun AppShellChatLayoutEffect(
     threadTimeContext: RaftTimeContext?,
 ) {
     var myMessageAlignment by myMessageAlignmentState
+    LaunchedEffect(initialNotificationActivityServerId) {
+        initialNotificationActivityServerId?.let(navigationIntake::enqueueActivityTarget)
+    }
+    LaunchedEffect(initialNotificationAppTarget) {
+        initialNotificationAppTarget?.let { target ->
+            navigationIntake.enqueueAppTarget(target.serverId, target.appId)
+        }
+    }
     LaunchedEffect(
         notificationWindowNavigationIntent?.key,
         desktopShortcutWindowNavigationIntent?.key,

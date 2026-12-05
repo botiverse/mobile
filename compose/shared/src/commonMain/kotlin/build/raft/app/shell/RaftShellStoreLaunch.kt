@@ -55,6 +55,18 @@ const val RAFT_OPEN_WITHOUT_ANIMATION = "slockOpenWithoutAnimation"
 internal fun JSONObject.withRaftOpenAnimation(animated: Boolean): JSONObject =
     if (animated) this else put(RAFT_OPEN_WITHOUT_ANIMATION, true)
 
+/**
+ * Page data flag: pop every page stacked above the app shell root (preserving the live shell
+ * instance) before showing this page, or pop back to the live shell root itself when
+ * `pageName == RAFT_APP_SHELL_PAGE`. Used for cross-server navigation and Activity-tab
+ * notifications so stale pages from the previous server never remain on the back stack.
+ */
+const val RAFT_CLEAR_TO_SHELL_ROOT = "slockClearToShellRoot"
+
+/** [RAFT_CLEAR_TO_SHELL_ROOT] when [clearToShellRoot] is true; the data unchanged otherwise. */
+internal fun JSONObject.withRaftClearToShellRoot(clearToShellRoot: Boolean): JSONObject =
+    if (clearToShellRoot) put(RAFT_CLEAR_TO_SHELL_ROOT, true) else this
+
 internal fun appLifecycleEventTargetsShell(
     eventShellInstanceId: String,
     routeShellInstanceId: String

@@ -71,7 +71,7 @@ import shared
     private static var routeKey: UInt8 = 0
 
     private weak var navigationController: UINavigationController?
-    private var pending: (route: RaftIosPageRoute, push: () -> UIViewController?)?
+    private var pending: (route: RaftIosPageRoute, bypassTopRouteCheck: Bool, push: () -> UIViewController?)?
     private var waitingForTransition = false
 
     private init(navigationController: UINavigationController) {
@@ -86,6 +86,16 @@ import shared
         let gate = RaftIosPageOpenGate(navigationController: navigationController)
         objc_setAssociatedObject(navigationController, &gateKey, gate, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
         return gate
+    }
+
+    /// Drops any queued open waiting on an in-flight transition for [navigationController]
+    /// (for example when clearing the stack back to the app shell root).
+    @objc(cancelPendingForNavigationController:)
+    static func cancelPending(for navigationController: UINavigationController) {
+        guard let gate = objc_getAssociatedObject(navigationController, &gateKey) as? RaftIosPageOpenGate else {
+            return
+        }
+        gate.pending = nil
     }
 
     /// The route [controller] was pushed with through a gate, if any.
@@ -108,34 +118,62 @@ import shared
         navigationController: UINavigationController,
         push: @escaping () -> UIViewController?
     ) -> Bool {
+        open(
+            pageName: pageName,
+            pageData: pageData,
+            navigationController: navigationController,
+            bypassTopRouteCheck: false,
+            push: push
+        )
+    }
+
+    /// Like [open(pageName:pageData:navigationController:push:)], optionally bypassing the
+    /// same-route-on-top check when clearing stale pages above the shell root (cross-server open).
+    @objc(openPageWithName:pageData:navigationController:bypassTopRouteCheck:push:)
+    @discardableResult
+    static func open(
+        pageName: String,
+        pageData: [AnyHashable: Any],
+        navigationController: UINavigationController,
+        bypassTopRouteCheck: Bool,
+        push: @escaping () -> UIViewController?
+    ) -> Bool {
         if ungatedPageNames.contains(pageName) {
             _ = push()
             return true
         }
-        return gate(for: navigationController).open(RaftIosPageRoute(pageName: pageName, pageData: pageData), push: push)
+        return gate(for: navigationController).open(
+            RaftIosPageRoute(pageName: pageName, pageData: pageData),
+            bypassTopRouteCheck: bypassTopRouteCheck,
+            push: push
+        )
     }
 
     private func open(
         _ route: RaftIosPageRoute,
+        bypassTopRouteCheck: Bool = false,
         push: @escaping () -> UIViewController?,
         ignoringCoordinator completedCoordinator: UIViewControllerTransitionCoordinator? = nil
     ) -> Bool {
         guard let navigationController else { return false }
-        if let top = RaftIosPageOpenGate.route(of: navigationController.topViewController),
+        if !bypassTopRouteCheck,
+           let top = RaftIosPageOpenGate.route(of: navigationController.topViewController),
            RaftIosPageOpenGate.sameRoute(top, route) {
             log("open_dropped page=\(route.pageName) reason=same_route_on_top")
             return false
         }
         if let coordinator = navigationController.transitionCoordinator,
            coordinator !== completedCoordinator {
-            if let queued = pending, RaftIosPageOpenGate.sameRoute(queued.route, route) {
+            if let queued = pending,
+               queued.bypassTopRouteCheck == bypassTopRouteCheck,
+               RaftIosPageOpenGate.sameRoute(queued.route, route) {
                 log("open_dropped page=\(route.pageName) reason=same_route_queued")
                 return false
             }
             if let superseded = pending {
                 log("open_dropped page=\(superseded.route.pageName) reason=superseded_in_transition")
             }
-            pending = (route, push)
+            pending = (route, bypassTopRouteCheck, push)
             log("open_queued page=\(route.pageName)")
             if !waitingForTransition {
                 waitingForTransition = true
@@ -158,7 +196,12 @@ import shared
         waitingForTransition = false
         guard let queued = pending else { return }
         pending = nil
-        _ = open(queued.route, push: queued.push, ignoringCoordinator: completedCoordinator)
+        _ = open(
+            queued.route,
+            bypassTopRouteCheck: queued.bypassTopRouteCheck,
+            push: queued.push,
+            ignoringCoordinator: completedCoordinator
+        )
     }
 
     private func log(_ line: String) {

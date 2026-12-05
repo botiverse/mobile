@@ -194,6 +194,7 @@ import build.raft.app.shell.rememberRaftSidebarCollapseState
 import build.raft.app.rememberRaftUnifiedDialogHostState
 import build.raft.app.shell.rememberRaftWideSideColumns
 import build.raft.app.rememberServerSetupAdmissionHost
+import build.raft.app.serverSetupBlocksHome
 import build.raft.app.rememberSharedTasksRoute
 import build.raft.app.members.rememberShellProfileDescriptionArtifactHost
 import build.raft.app.rememberShellRuntimeAccountUsageAccess
@@ -1643,16 +1644,16 @@ private fun RaftAppShellReadyContent(
         remember(windowNavigationCoordinator) { RaftShellNavigationIntake(windowNavigationCoordinator) }
     // A notification without a conversation (reminder, notice, test, agent route; contract §4.5):
     // switch to its server and open Activity. From the launch pageData (Android) or the open event (iOS).
-    val pendingNotificationActivityServerIdState = remember(pager.pageData.params.toString()) {
-        mutableStateOf(pager.pageData.params.appShellNotificationActivityServerId())
-    }
-    var pendingNotificationActivityServerId by pendingNotificationActivityServerIdState
+    val initialNotificationActivityServerId =
+        remember(pager.pageData.params.toString()) {
+            pager.pageData.params.appShellNotificationActivityServerId()
+        }
     // An App permission update push (`{ type: "app" }`, slock #16546): switch to its server and
     // open the installed App's detail in the authenticated Apps WebView.
-    val pendingNotificationAppTargetState = remember(pager.pageData.params.toString()) {
-        mutableStateOf(pager.pageData.params.appShellNotificationAppTarget())
-    }
-    var pendingNotificationAppTarget by pendingNotificationAppTargetState
+    val initialNotificationAppTarget =
+        remember(pager.pageData.params.toString()) {
+            pager.pageData.params.appShellNotificationAppTarget()
+        }
     // #proj-mobile #25/#26: external message links wait in the process inbox (through sign-in)
     // and, once resolved for this account, enter the same window navigation queue as a
     // notification tap ([navigationIntake]).
@@ -1664,8 +1665,6 @@ private fun RaftAppShellReadyContent(
         windowNavigationCoordinator = windowNavigationCoordinator,
         eventBus = eventBus,
         navigationIntake = navigationIntake,
-        pendingNotificationActivityServerIdState = pendingNotificationActivityServerIdState,
-        pendingNotificationAppTargetState = pendingNotificationAppTargetState,
     )
     val homeSearchSavedViewModel: SharedHomeSearchSavedViewModel =
         viewModel(key = "shared-home-search-saved") {
@@ -2443,6 +2442,9 @@ private fun RaftAppShellReadyContent(
     val latestReadySession by latestReadySessionState
     val latestAuthoritativeHomeStartAllowedState = rememberUpdatedState(authoritativeHomeStartAllowed)
     val latestAuthoritativeHomeStartAllowed by latestAuthoritativeHomeStartAllowedState
+    val latestComposedServerIdState = rememberUpdatedState(readyServerId)
+    val latestSetupAdmissionAllowsHomeState = rememberUpdatedState(setupAdmissionAllowsHome)
+    val latestSetupAdmissionBlocksHomeState = rememberUpdatedState(serverSetupBlocksHome(setupAdmissionHost?.state))
     val latestCachedRestoreUsable by rememberUpdatedState(cachedRestoreUsable)
     // Hands 6134cf15: a Home tap made while neither gate allows opening is kept (newest wins) and
     // opened as soon as one does, instead of being dropped without any feedback.
@@ -2479,7 +2481,8 @@ private fun RaftAppShellReadyContent(
     val latestSelectedHomeDestinationState = rememberUpdatedState(selectedHomeDestination)
     val latestSelectedHomeDestination by latestSelectedHomeDestinationState
     val latestVisibleAppearanceGeneration by rememberUpdatedState(visibleAppearanceGeneration)
-    val latestPageVisible by rememberUpdatedState(pageVisible)
+    val latestPageVisibleState = rememberUpdatedState(pageVisible)
+    val latestPageVisible by latestPageVisibleState
     val homeConversationDirectoryFlow =
         remember(homeStore, readyServerId) {
             val serverId = readyServerId?.takeIf { it.isNotBlank() }
@@ -2928,12 +2931,53 @@ private fun RaftAppShellReadyContent(
      * could write back parentVisible=false (pre-switch), leaving the new detail inactive while the
      * previous conversation (e.g. Home's #all) stayed on screen.
      */
+    val liveNav =
+        remember(
+            sharedStores,
+            storeScope,
+            authGateViewModel,
+            selectedServerStore,
+            homeStore,
+            homeActivityStore,
+            homeShellStore,
+            authDataSource,
+            foregroundBannerStore,
+            pager,
+            bridge,
+            appShellAgentDetailStore,
+        ) {
+            AppShellLiveNavigationState(
+                sharedStores = sharedStores,
+                storeScope = storeScope,
+                authGateViewModel = authGateViewModel,
+                selectedServerStore = selectedServerStore,
+                homeStore = homeStore,
+                homeActivityStore = homeActivityStore,
+                homeShellStore = homeShellStore,
+                authDataSource = authDataSource,
+                foregroundBannerStore = foregroundBannerStore,
+                pager = pager,
+                bridge = bridge,
+                appShellAgentDetailStore = appShellAgentDetailStore,
+                latestComposedServerIdState = latestComposedServerIdState,
+                latestSetupAdmissionAllowsHomeState = latestSetupAdmissionAllowsHomeState,
+                latestSetupAdmissionBlocksHomeState = latestSetupAdmissionBlocksHomeState,
+                latestPageVisibleState = latestPageVisibleState,
+                realtimeConnectionFamilyIdState = realtimeConnectionFamilyIdState,
+                pendingRealtimeAuthRefreshReasonState = pendingRealtimeAuthRefreshReasonState,
+                pendingRealtimeAuthRefreshPreviousFamilyIdState = pendingRealtimeAuthRefreshPreviousFamilyIdState,
+                realtimeReconciledOwnerGenerationState = realtimeReconciledOwnerGenerationState,
+            )
+        }
+
     fun openLaunchPayloadInAdaptiveDetail(
         launchPayload: WireThreadLaunchPayload,
         defaultLanding: Boolean = false,
+        serverIdOverride: String? = null,
     ): RaftAdaptiveDetailSelection? {
-        val adaptiveIdentity = readyServerId?.let(launchPayload::toRaftAdaptiveDetailIdentity)
-        if (!desktopModeOnLargeScreen || adaptiveIdentity == null) return null
+        val effectiveServerId = serverIdOverride ?: liveNav.liveReadyServerId()
+        val adaptiveIdentity = effectiveServerId?.let(launchPayload::toRaftAdaptiveDetailIdentity)
+        if (!desktopModeOnLargeScreenState.value || adaptiveIdentity == null) return null
         var before: SharedAdaptiveWorkspaceSession? = null
         val after =
             adaptiveWorkspaceStore.update { current ->
@@ -2958,10 +3002,12 @@ private fun RaftAppShellReadyContent(
         // Shell-initiated wide default landing: only ever fills the visible empty pane; it must
         // never fall back to a standalone push or park a compact selection the user did not pick.
         adaptiveDefaultLanding: Boolean = false,
+        clearToShellRoot: Boolean = false,
     ) {
+        val liveHomeStartAllowed = liveNav.liveAuthoritativeHomeStartAllowed()
         if (
             !appShellHomeConversationOpenAllowed(
-                authoritativeHomeStartAllowed = latestAuthoritativeHomeStartAllowed,
+                authoritativeHomeStartAllowed = liveHomeStartAllowed,
                 cachedRestoreUsable = latestCachedRestoreUsable
             )
         ) {
@@ -2987,7 +3033,7 @@ private fun RaftAppShellReadyContent(
                 )
             return
         }
-        if (!latestAuthoritativeHomeStartAllowed) {
+        if (!liveHomeStartAllowed) {
             bridge.log(
                 "home_open_conversation_during_cached_restore threadId=${conversation.threadId.value} source=$source"
             )
@@ -3009,13 +3055,20 @@ private fun RaftAppShellReadyContent(
                 )
         )
         homeShellStore.dispatch(SharedHomeShellIntent.SetSelectedConversation(conversation.threadId.value))
+        val liveTimeFormat =
+            RaftTimeFormatRuntime.currentOrNull
+                ?: liveNav.liveReadySession().appShellThreadTimeFormat()
+                ?: RaftTimeFormat24Hour
+        val liveTimeContext =
+            currentHostThreadTimeContextProvider.value.dateContext?.withTimeFormat(liveTimeFormat)
+                ?: threadTimeContext
         val launchPayload =
             buildStandaloneConversationThreadLaunchPayload(
                 conversation = conversation,
-                timeContext = threadTimeContext,
-                alignOwnMessagesRight = myMessageAlignment == MyMessageAlignmentPreference.Right,
-                compactConsecutiveMessages = compactConsecutiveMessages,
-                    onWarn = { bridge.logWarn(it) },
+                timeContext = liveTimeContext,
+                alignOwnMessagesRight = myMessageAlignmentState.value == MyMessageAlignmentPreference.Right,
+                compactConsecutiveMessages = compactConsecutiveMessagesState.value,
+                onWarn = { bridge.logWarn(it) },
                 anchorMessageId = anchorMessageId,
                 originFallback = originFallback
             ) ?: return
@@ -3025,8 +3078,9 @@ private fun RaftAppShellReadyContent(
                 "parentChannelId=${launchPayload.parentChannelId.orEmpty()} parentMessageId=${launchPayload.parentMessageId.orEmpty()} " +
                 "anchorMessageId=${anchorMessageId.orEmpty()} originParentMessageId=${launchPayload.originParentMessageId.orEmpty()}"
         )
-        val adaptiveIdentity = readyServerId?.let(launchPayload::toRaftAdaptiveDetailIdentity)
-        if (openLaunchPayloadInAdaptiveDetail(launchPayload, adaptiveDefaultLanding) != null) return
+        val effectiveServerId = liveNav.liveReadyServerId()
+        val adaptiveIdentity = effectiveServerId?.let(launchPayload::toRaftAdaptiveDetailIdentity)
+        if (openLaunchPayloadInAdaptiveDetail(launchPayload, adaptiveDefaultLanding, effectiveServerId) != null) return
         if (adaptiveDefaultLanding) {
             bridge.log("home_open_conversation_landing_refused threadId=${conversation.threadId.value}")
             return
@@ -3034,7 +3088,7 @@ private fun RaftAppShellReadyContent(
         // task #45: while desktop mode is OFF the standalone push still owns the screen,
         // but a parked workspace (same server) must track the user's current selection —
         // otherwise the next ON tick would resurrect a stale pre-OFF detail.
-        if (!desktopModeOnLargeScreen && adaptiveIdentity != null) {
+        if (!desktopModeOnLargeScreenState.value && adaptiveIdentity != null) {
             adaptiveWorkspaceStore.update { current ->
                 val workspace = current.workspace ?: return@update current
                 if (workspace.serverId != adaptiveIdentity.serverId) return@update current
@@ -3052,7 +3106,11 @@ private fun RaftAppShellReadyContent(
             }
         }
         foregroundBannerStore.topPageFocus.clearPending()
-        pager.openStandaloneThreadLaunchPayload(launchPayload, navigationStoreScope)
+        pager.openStandaloneThreadLaunchPayload(
+            launchPayload = launchPayload,
+            storeScope = liveNav.liveNavigationStoreScope(effectiveServerId),
+            clearToShellRoot = clearToShellRoot,
+        )
     }
 
     DeferredHomeConversationOpenReplayEffect(
@@ -3068,25 +3126,32 @@ private fun RaftAppShellReadyContent(
         )
     }
 
-    fun openHomeMessageRequest(request: HomeMessageOpenRequest, source: String, fallbackAnchorMessageId: String? = null) {
+    fun openHomeMessageRequest(
+        request: HomeMessageOpenRequest,
+        source: String,
+        fallbackAnchorMessageId: String? = null,
+        clearToShellRoot: Boolean = false,
+    ) {
         openHomeConversation(
             conversation = request.conversationIdentity,
             source = source,
             anchorMessageId = request.anchorMessageId ?: fallbackAnchorMessageId,
-            originFallback = request.originFallback
+            originFallback = request.originFallback,
+            clearToShellRoot = clearToShellRoot,
         )
     }
 
     // External sources only transport this typed identity envelope in pageData. The queue and
     // its consumed/opened markers live with the window's RaftShellStoreScope, so an AppShell
     // recreation or duplicate PendingIntent cannot replay the route. #4260: the opens themselves
-    // run in [navigationIntake], which reads the latest shell state below; this effect only wakes
-    // it when that state changes while the shell composes.
+    // run in [navigationIntake], which reads the latest live store state below even while covered.
     AppShellChatLayoutEffect(
         windowNavigationCoordinator = windowNavigationCoordinator,
         myMessageAlignmentState = myMessageAlignmentState,
         notificationWindowNavigationIntent = notificationWindowNavigationIntent,
         desktopShortcutWindowNavigationIntent = desktopShortcutWindowNavigationIntent,
+        initialNotificationActivityServerId = initialNotificationActivityServerId,
+        initialNotificationAppTarget = initialNotificationAppTarget,
         navigationIntake = navigationIntake,
         homeState = homeState,
         readySession = readySession,
@@ -3094,30 +3159,21 @@ private fun RaftAppShellReadyContent(
         appShellConversationDirectory = appShellConversationDirectory,
         threadTimeContext = threadTimeContext,
     )
-    val latestNavigationReadinessState = rememberUpdatedState {
-        if (!authoritativeHomeStartAllowed) return@rememberUpdatedState null
-        val content = homeState.content as? SharedHomeContentState.Content
-        WindowNavigationReadiness(
-            knownServerIds = readySession?.servers.orEmpty().mapTo(linkedSetOf()) { server -> server.id },
-            canonicalServerId = readySession?.currentServerId,
-            homeSnapshotServerId = content?.snapshot?.server?.id?.value,
-            homeSessionServerId = content?.session?.currentServerId,
-            conversationDirectory = appShellConversationDirectory
-        )
-    }
+    val latestNavigationReadinessState = rememberUpdatedState { liveNav.liveNavigationReadiness() }
     val latestNavigationReadiness by latestNavigationReadinessState
     val latestNavigationPerformState = rememberUpdatedState<suspend (WindowNavigationAction) -> Unit> { action ->
-        val content = homeState.content as? SharedHomeContentState.Content
+        val content = homeStore.state.value.content as? SharedHomeContentState.Content
         when (action) {
             is WindowNavigationAction.ActivateServer -> {
                 bridge.log(
                     "window_navigation_server_activate source=${action.intent.source} " +
-                        "targetServerId=${action.intent.serverId} currentServerId=${readySession?.currentServerId.orEmpty()}"
+                        "targetServerId=${action.intent.serverId} currentServerId=${liveNav.liveReadySession()?.currentServerId.orEmpty()}"
                 )
                 when (val result = authDataSource.selectServer(action.intent.serverId)) {
                     is SharedAuthResult.Success -> {
                         authGateViewModel.dispatch(SharedAuthGateIntent.ServerReady(result.data))
                         resetAppShellSessionState()
+                        liveNav.reconcileLiveRealtimeForServer(action.intent.serverId)
                         bridge.log("window_navigation_server_activated targetServerId=${action.intent.serverId}")
                         if (action.intent.source == MessageLinkNavigationSource) {
                             result.data.servers.firstOrNull { it.id == action.intent.serverId }?.name
@@ -3132,7 +3188,7 @@ private fun RaftAppShellReadyContent(
                             ?.let { rejection ->
                                 bridge.logWarn("window_navigation_drop reason=${rejection.reason}")
                                 if (rejection.intent.source == MessageLinkNavigationSource) {
-                                    pager.openRaftMessageLinkNotFoundPage(navigationStoreScope)
+                                    pager.openRaftMessageLinkNotFoundPage(liveNav.liveNavigationStoreScope())
                                 } else {
                                     bridge.errorToast(notificationServerUnavailableMessage, result.traceId)
                                 }
@@ -3159,20 +3215,34 @@ private fun RaftAppShellReadyContent(
                 selectAppShellTab("home")
                 retainedAppShellTabs = retainedAppShellTabs + "home"
                 homeShellStore.dispatch(SharedHomeShellIntent.CloseSecondaryDestination)
+                val clearToShellRoot =
+                    appShellShouldClearToShellRoot(
+                        switchedServer = action.switchedServer,
+                        targetServerId = action.intent.serverId,
+                        hostTopPage = pager.host?.navigator?.topPage(),
+                    )
                 bridge.log(
                     "window_navigation_open source=${action.intent.source} " +
                         "threadId=${action.request.conversationIdentity.threadId.value} " +
-                        "focusedMessageId=${action.request.anchorMessageId.orEmpty()}"
+                        "focusedMessageId=${action.request.anchorMessageId.orEmpty()} " +
+                        "clearToShellRoot=$clearToShellRoot"
                 )
-                openHomeMessageRequest(action.request, source = action.intent.source)
+                openHomeMessageRequest(
+                    request = action.request,
+                    source = action.intent.source,
+                    clearToShellRoot = clearToShellRoot,
+                )
             }
             is WindowNavigationAction.Reject -> {
                 bridge.logWarn(
                     "window_navigation_drop source=${action.intent.source} reason=${action.reason} " +
                         "targetServerId=${action.intent.serverId}"
                 )
+                if (action.switchedServer) {
+                    pager.popToAppShellRoot(liveNav.liveNavigationStoreScope())
+                }
                 if (action.intent.source == MessageLinkNavigationSource) {
-                    pager.openRaftMessageLinkNotFoundPage(navigationStoreScope)
+                    pager.openRaftMessageLinkNotFoundPage(liveNav.liveNavigationStoreScope())
                     return@rememberUpdatedState
                 }
                 bridge.toast(
@@ -3197,10 +3267,9 @@ private fun RaftAppShellReadyContent(
         navigationIntake = navigationIntake,
         messageLinkSessionReady = messageLinkSessionReady,
     )
-    val latestMessageLinkSessionReadyState = rememberUpdatedState(messageLinkSessionReady)
-    val latestMessageLinkSessionReady by latestMessageLinkSessionReadyState
     val latestResolveMessageLinkState = rememberUpdatedState<suspend (RaftPendingMessageLink) -> WindowNavigationIntent?> { taken ->
-        val servers = readySession?.servers.orEmpty()
+        val liveSession = liveNav.liveReadySession()
+        val servers = liveSession?.servers.orEmpty()
         bridge.log("message_link_resolve id=${taken.id} servers=${servers.size}")
         val resolver = RaftMessageLinkResolver(
             appShellNetworkClient,
@@ -3216,11 +3285,14 @@ private fun RaftAppShellReadyContent(
                     launchId = "message-link-${taken.id}"
                 )
             is RaftMessageLinkResolution.OpenPendingTask -> {
-                if (resolution.serverId != readySession?.currentServerId) {
+                var switchedServer = false
+                if (resolution.serverId != liveNav.liveReadyServerId()) {
                     when (val switched = authDataSource.selectServer(resolution.serverId)) {
                         is SharedAuthResult.Success -> {
+                            switchedServer = true
                             authGateViewModel.dispatch(SharedAuthGateIntent.ServerReady(switched.data))
                             resetAppShellSessionState()
+                            liveNav.reconcileLiveRealtimeForServer(resolution.serverId)
                             switched.data.servers.firstOrNull { it.id == resolution.serverId }?.name
                                 ?.takeIf { it.isNotBlank() }
                                 ?.let { name ->
@@ -3228,7 +3300,7 @@ private fun RaftAppShellReadyContent(
                                 }
                         }
                         is SharedAuthResult.Failure -> {
-                            pager.openRaftMessageLinkNotFoundPage(navigationStoreScope)
+                            pager.openRaftMessageLinkNotFoundPage(liveNav.liveNavigationStoreScope())
                             return@rememberUpdatedState null
                         }
                         SharedAuthResult.Unauthenticated -> {
@@ -3238,18 +3310,25 @@ private fun RaftAppShellReadyContent(
                     }
                 }
                 foregroundBannerStore.incomingNavigation.closeAll()
+                val clearToShellRoot =
+                    appShellShouldClearToShellRoot(
+                        switchedServer = switchedServer,
+                        targetServerId = resolution.serverId,
+                        hostTopPage = pager.host?.navigator?.topPage(),
+                    )
                 pager.openTaskPendingPage(
                     taskId = resolution.taskId,
                     channelId = resolution.channelId,
                     serverId = resolution.serverId,
-                    storeScope = navigationStoreScope,
+                    storeScope = liveNav.liveNavigationStoreScope(resolution.serverId),
                     foregroundBannerStore = foregroundBannerStore,
                     task = resolution.task,
                     focusedMessageId = resolution.focusedMessageId,
-                    timeContext = threadTimeContext,
-                    alignOwnMessagesRight = myMessageAlignment == MyMessageAlignmentPreference.Right,
-                    compactConsecutiveMessages = compactConsecutiveMessages,
+                    timeContext = currentHostThreadTimeContextProvider.value.dateContext ?: threadTimeContext,
+                    alignOwnMessagesRight = myMessageAlignmentState.value == MyMessageAlignmentPreference.Right,
+                    compactConsecutiveMessages = compactConsecutiveMessagesState.value,
                     discussionElsewhere = resolution.discussionElsewhere,
+                    clearToShellRoot = clearToShellRoot,
                 )
                 null
             }
@@ -3259,53 +3338,46 @@ private fun RaftAppShellReadyContent(
                 selectAppShellTab("home")
                 retainedAppShellTabs = retainedAppShellTabs + "home"
                 homeShellStore.dispatch(SharedHomeShellIntent.CloseSecondaryDestination)
-                pager.openRaftConversationUnavailablePage(navigationStoreScope)
+                pager.openRaftConversationUnavailablePage(liveNav.liveNavigationStoreScope())
                 null
             }
             is RaftMessageLinkResolution.PublicPreview -> {
-                pager.openRaftMessageLinkPublicPreviewPage(resolution.link, navigationStoreScope)
+                pager.openRaftMessageLinkPublicPreviewPage(resolution.link, liveNav.liveNavigationStoreScope())
                 null
             }
             is RaftMessageLinkResolution.PublicNotFound -> {
                 // A server the account is not in, with nothing public for this link: the neutral
                 // "Message not found" page over whatever is shown, as a rejected link opens it (not
                 // the conversation-unavailable page, which is for one of the account's servers).
-                pager.openRaftMessageLinkNotFoundPage(navigationStoreScope)
+                pager.openRaftMessageLinkNotFoundPage(liveNav.liveNavigationStoreScope())
                 null
             }
         }
     }
-    val latestResolveMessageLink by latestResolveMessageLinkState
     // An external Artifact link (`/s/{slug}/artifacts?artifact=…`, slock #13670): the in-app
     // viewer, over whatever is shown; its web page in the browser only when no page can open here.
     AppShellExternalLinkNavigationEffects(
-        sharedStores = sharedStores,
-        pager = pager,
+        liveNav = liveNav,
         adaptivePane = adaptivePane,
         desktopModeOnLargeScreenState = desktopModeOnLargeScreenState,
-        bridge = bridge,
-        storeScope = storeScope,
         processRealtimeAuthorityState = processRealtimeAuthorityState,
-        appShellAgentDetailStore = appShellAgentDetailStore,
-        selectedServerIdState = selectedServerIdState,
         canonicalFinalSelectedServerId = canonicalFinalSelectedServerId,
         linkNavigator = linkNavigator,
         navigationIntake = navigationIntake,
-        readySession = readySession,
         authoritativeHomeStartAllowed = authoritativeHomeStartAllowed,
-        navigationStoreScope = navigationStoreScope,
-        realtimeConnectionFamilyIdState = realtimeConnectionFamilyIdState,
-        pendingRealtimeAuthRefreshReasonState = pendingRealtimeAuthRefreshReasonState,
-        pendingRealtimeAuthRefreshPreviousFamilyIdState = pendingRealtimeAuthRefreshPreviousFamilyIdState,
         realtimeAuthorityConnectTickState = realtimeAuthorityConnectTickState,
         realtimeShellForegroundTickState = realtimeShellForegroundTickState,
-        realtimeReconciledOwnerGenerationState = realtimeReconciledOwnerGenerationState,
-        foregroundBannerStore = foregroundBannerStore,
         latestNavigationReadinessState = latestNavigationReadinessState,
         latestNavigationPerformState = latestNavigationPerformState,
-        messageLinkSessionReady = messageLinkSessionReady,
-        latestMessageLinkSessionReadyState = latestMessageLinkSessionReadyState,
         latestResolveMessageLinkState = latestResolveMessageLinkState,
+        onSelectActivityTab = { serverId ->
+            userPickedTabServerIdState.value = serverId
+            selectAppShellTab("activity", directChildSwitch = true)
+            retainedAppShellTabs = retainedAppShellTabs + "activity"
+        },
+        onDismissServerMenu = { serverMenuState.dismiss() },
+        serverUnavailableMessage = notificationServerUnavailableMessage,
+        signInMessage = notificationSignInMessage,
         sendPromptHostState = sendPromptHostState,
     )
 
@@ -5382,51 +5454,6 @@ private fun RaftAppShellReadyContent(
         userPickedTabServerIdState.value = plan.serverId
         if (selectedTab != plan.tab) selectAppShellTab(plan.tab, directChildSwitch = true)
         bridge.log("app_shell_server_menu_switch to=${plan.serverId} tab=${plan.tab}")
-    }
-
-    LaunchedEffect(pendingNotificationActivityServerId, readySession?.currentServerId) {
-        val target = pendingNotificationActivityServerId ?: return@LaunchedEffect
-        val session = readySession ?: return@LaunchedEffect
-        pendingNotificationActivityServerId = null
-        if (session.servers.none { it.id == target }) {
-            bridge.logWarn("notification_open_activity_drop reason=unknown_server targetServerId=$target")
-            return@LaunchedEffect
-        }
-        if (session.currentServerId != target) {
-            session.withAppShellSelectedServer(target)
-                ?.let { switched -> authGateViewModel.dispatch(SharedAuthGateIntent.ServerReady(switched)) }
-            homeShellStore.dispatch(SharedHomeShellIntent.SetSelectedConversation(null))
-            homeShellStore.dispatch(SharedHomeShellIntent.Home(SharedHomeIntent.SelectServer(target)))
-        }
-        userPickedTabServerIdState.value = target
-        selectAppShellTab("activity", directChildSwitch = true)
-        bridge.log("notification_open_activity_done targetServerId=$target")
-    }
-
-    LaunchedEffect(pendingNotificationAppTarget, readySession?.currentServerId) {
-        val target = pendingNotificationAppTarget ?: return@LaunchedEffect
-        val session = readySession ?: return@LaunchedEffect
-        if (session.servers.none { it.id == target.serverId }) {
-            pendingNotificationAppTarget = null
-            bridge.logWarn("notification_open_app_drop reason=unknown_server targetServerId=${target.serverId}")
-            return@LaunchedEffect
-        }
-        if (session.currentServerId != target.serverId) {
-            val switched = session.withAppShellSelectedServer(target.serverId)
-            if (switched == null) {
-                pendingNotificationAppTarget = null
-                bridge.logWarn("notification_open_app_drop reason=server_switch_unavailable targetServerId=${target.serverId}")
-                return@LaunchedEffect
-            }
-            authGateViewModel.dispatch(SharedAuthGateIntent.ServerReady(switched))
-            homeShellStore.dispatch(SharedHomeShellIntent.SetSelectedConversation(null))
-            homeShellStore.dispatch(SharedHomeShellIntent.Home(SharedHomeIntent.SelectServer(target.serverId)))
-            return@LaunchedEffect
-        }
-        pendingNotificationAppTarget = null
-        serverMenuState.dismiss()
-        pager.openSettingsMarketplacePage(storeScope = storeScope, installedAppId = target.appId)
-        bridge.log("notification_open_app_done targetServerId=${target.serverId} appId=${target.appId}")
     }
 
     // D1a: the server panel's pages open the pages the More rows opened, as pushed pages that
@@ -8932,7 +8959,8 @@ private fun AppShellBannerAndExternalShareHosts(
                             WindowNavigationIntent(
                                 serverId = target.serverId,
                                 sourceIdentity = crossServerSource,
-                                source = "foreground_banner"
+                                source = "foreground_banner",
+                                launchId = target.id,
                             )
                         )
                     bridge.log("window_navigation_received source=foreground_banner enqueued=$enqueued targetServerId=${target.serverId}")
