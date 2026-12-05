@@ -6799,28 +6799,37 @@ internal class RaftBridgeModule(
                         languageTag = languageTag
                 )
         val status: HandsUpdateStatus
-        val checkResult: Result<HandsUpdateCheck>
+        val checkResult: Result<HandsUpdateCheck>?
         if (install) {
             status = installHandsDeltaUpdate(checker, languageTag)
             checkResult =
                     runCatching { checker.check(languageTag) }
                             .onFailure { if (it is CancellationException) throw it }
         } else {
-            checkResult =
-                    runCatching { checker.check(languageTag) }
-                            .onFailure { if (it is CancellationException) throw it }
-            status = checkResult.getOrNull()?.status ?: checker.statusUpdates().first()
+            val localStatus = checker.statusUpdates().first()
+            if (handsDeltaStatusSkipsNetworkCheck(localStatus.state)) {
+                // Skip blocking status refresh on a network check while a delta patch or APK download
+                // is already active so AppUpdatePage receives its progress token immediately even on slow links.
+                checkResult = null
+                status = localStatus
+            } else {
+                checkResult =
+                        runCatching { checker.check(languageTag) }
+                                .onFailure { if (it is CancellationException) throw it }
+                status = checkResult.getOrNull()?.status ?: localStatus
+            }
         }
         val currentVersionCode = status.installedVersionCode ?: BuildConfig.VERSION_CODE.toLong()
-        val check = checkResult.getOrNull()
+        val check = checkResult?.getOrNull()
         val offer = check?.offer
-        checkResult.exceptionOrNull()?.let { error ->
+        checkResult?.exceptionOrNull()?.let { error ->
             RaftAppLog.infoAlways(
                     "SlockHandsUpdate",
                     "offer_check_failed action=${if (install) "install" else "status"} " +
                             "state=${status.state.wireValue} error=${error.javaClass.simpleName}"
             )
         }
+        val offerChecked = checkResult?.isSuccess == true
         val offerAvailable = check?.updateAvailable == true && offer != null
         val offerTargetVersionCode = offer?.versionCode
         val decision =
@@ -6834,7 +6843,7 @@ internal class RaftBridgeModule(
                                 ),
                         sdkInstalledVersionCode = status.installedVersionCode,
                         sdkRetryable = status.retryable,
-                        offerChecked = checkResult.isSuccess,
+                        offerChecked = offerChecked,
                         offerAvailable = offerAvailable,
                         offerTarget =
                                 HandsUpdateTargetIdentity(
@@ -6932,7 +6941,7 @@ internal class RaftBridgeModule(
                                         state = decision.state,
                                         targetVersionCode = decision.targetVersionCode
                                 ),
-                        "updateDownloadSizesResolved" to checkResult.isSuccess,
+                        "updateDownloadSizesResolved" to offerChecked,
                         "updateFullDownloadSizeBytes" to (displaySizes.fullSizeBytes ?: 0L),
                         "updatePatchDownloadSizeBytes" to (displaySizes.patchSizeBytes ?: 0L),
                         "updateCheckedAtLabel" to System.currentTimeMillis().toString(),

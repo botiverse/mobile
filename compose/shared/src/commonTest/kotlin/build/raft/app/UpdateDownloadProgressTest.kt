@@ -62,4 +62,19 @@ class UpdateDownloadProgressTest {
         val current = SharedSettingsUpdateCheckSnapshot(downloadProgressToken = "new")
         assertEquals(current, current.withLocalDownloadTerminal(SharedUpdateDownloadProgress("old", 100, 100, "failed")))
     }
+
+    @Test fun patchingDeltaDownloadShowsDownloadingWhileTransferringAndPreparingWhenApplying() {
+        val patching =
+            SharedSettingsUpdateCheckSnapshot(
+                supported = true,
+                updateAvailable = true,
+                transactionState = SharedSettingsUpdateTransactionState.Patching,
+                downloadProgressToken = "hands_sdk:raft-android:beta:13501001"
+            )
+        val transferring = SharedUpdateDownloadProgress("hands_sdk:raft-android:beta:13501001", 1_500_000L, 4_500_000L, "downloading")
+        val applying = SharedUpdateDownloadProgress("hands_sdk:raft-android:beta:13501001", 4_500_000L, 4_500_000L, "downloading")
+        assertEquals("Downloading", appUpdatePrimaryActionLabel(patching, actionRunning = true, progress = transferring))
+        assertEquals("Preparing", appUpdatePrimaryActionLabel(patching, actionRunning = true, progress = applying))
+        assertEquals("Preparing", appUpdatePrimaryActionLabel(patching, actionRunning = true, progress = null))
+    }
 }

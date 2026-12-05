@@ -1322,13 +1322,17 @@ class HandsDeltaUpdateGateTest {
             )
         )
         assertEquals(
-            "",
+            "hands_sdk:raft-android:main:13000002",
             handsDeltaDownloadProgressToken(
                 updateRoute = mainRoute,
                 state = SharedSettingsUpdateTransactionState.Patching,
                 targetVersionCode = 13_000_002L
             )
         )
+        assertTrue(handsDeltaStatusSkipsNetworkCheck(HandsUpdateState.PATCHING))
+        assertTrue(handsDeltaStatusSkipsNetworkCheck(HandsUpdateState.DOWNLOADING))
+        assertFalse(handsDeltaStatusSkipsNetworkCheck(HandsUpdateState.IDLE))
+        assertFalse(handsDeltaStatusSkipsNetworkCheck(HandsUpdateState.READY_TO_INSTALL))
         assertEquals(
             "",
             handsDeltaDownloadProgressToken(
@@ -1353,6 +1357,24 @@ class HandsDeltaUpdateGateTest {
                         state = HandsUpdateState.DOWNLOADING,
                         targetVersionCode = 13_000_002L,
                         progress = HandsUpdateProgress(downloadedBytes = 12_000_000L, totalBytes = 45_000_000L)
+                    )
+            )
+        )
+        assertEquals(
+            mapOf(
+                "status" to "ok",
+                "token" to token,
+                "phase" to "downloading",
+                "downloadedBytes" to 1_500_000L,
+                "totalBytes" to 4_500_000L
+            ),
+            handsDeltaProgressPayload(
+                token = token,
+                status =
+                    HandsUpdateStatus(
+                        state = HandsUpdateState.PATCHING,
+                        targetVersionCode = 13_000_002L,
+                        progress = HandsUpdateProgress(downloadedBytes = 1_500_000L, totalBytes = 4_500_000L)
                     )
             )
         )
