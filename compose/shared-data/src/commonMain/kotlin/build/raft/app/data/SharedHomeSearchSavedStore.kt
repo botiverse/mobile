@@ -2144,7 +2144,8 @@ data class SearchSenderFilterItem(
     val kind: MemberKind,
     val sourceServerId: ServerId,
     val isSelf: Boolean = false,
-    val avatarWireValue: String? = null
+    val avatarWireValue: String? = null,
+    val description: String? = null
 )
 
 @RaftCoreInternalApi fun List<MemberProfile>.toSearchSenderFilters(
@@ -2161,7 +2162,8 @@ data class SearchSenderFilterItem(
             kind = member.kind,
             sourceServerId = sourceServerId,
             isSelf = memberId == currentUserId,
-            avatarWireValue = member.avatarWireValueForAvatarSlot()
+            avatarWireValue = member.avatarWireValueForAvatarSlot(),
+            description = member.description
         )
     }
         .distinctBy { "${it.kind}:${it.id}" }

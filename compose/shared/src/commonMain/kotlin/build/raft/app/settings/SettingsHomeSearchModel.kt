@@ -21,6 +21,7 @@ import build.raft.app.RaftChannelKindGlyph
 import build.raft.app.RaftChannelKinds
 import build.raft.app.RaftFilterOption
 import build.raft.app.RaftLucideIconName
+import build.raft.app.SearchEntitySelfAliases
 import build.raft.app.SearchEntityStatus
 import build.raft.app.SettingsComputerRouteIdentity
 import build.raft.app.ThreadComposerSuggestionSearchEntry
@@ -570,11 +571,18 @@ internal fun homeSearchEntityCandidates(
             HomeSearchEntityCandidate(
                 result = suggestion,
                 searchFields =
-                    listOf(
-                        HomeSearchEntitySearchField(sender.displayLabel, priority = 0),
-                        HomeSearchEntitySearchField(sender.handle, priority = 1),
-                        HomeSearchEntitySearchField(sender.id, priority = 5),
-                    ) + absorbedDm?.searchFields.orEmpty()
+                    buildList {
+                        add(HomeSearchEntitySearchField(sender.displayLabel, priority = 0))
+                        add(HomeSearchEntitySearchField(sender.handle, priority = 1))
+                        add(HomeSearchEntitySearchField(sender.description.orEmpty(), priority = 3))
+                        if (sender.isSelf) {
+                            SearchEntitySelfAliases.forEach { alias ->
+                                add(HomeSearchEntitySearchField(alias, priority = 4))
+                            }
+                        }
+                        add(HomeSearchEntitySearchField(sender.id, priority = 5))
+                        addAll(absorbedDm?.searchFields.orEmpty())
+                    }
             )
         }
     val computerEntries =
