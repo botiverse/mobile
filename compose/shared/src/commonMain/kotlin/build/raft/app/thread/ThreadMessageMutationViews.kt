@@ -1,6 +1,7 @@
 package build.raft.app.thread
 
-import build.raft.app.composer.ComposerIconButton
+import build.raft.app.ComposerIconButton
+import build.raft.app.RaftLucideIconName
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
