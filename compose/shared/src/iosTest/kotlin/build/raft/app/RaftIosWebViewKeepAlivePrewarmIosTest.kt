@@ -28,7 +28,7 @@ import kotlin.test.assertTrue
  * Artifact `WKWebView` prewarm (`/artifacts/raft-app-warm`) and the default production reuse pool
  * ([RaftIosWebViewKeepAlive] + [RaftIosSandboxWebView]).
  */
-class RaftIosWebViewKeepAlivePrewarmTest {
+class RaftIosWebViewKeepAlivePrewarmIosTest {
     private val warmOrigin = "https://app.raft.build"
     private val envId = "https://api.raft.build/api"
     private val scope = RaftArtifactViewerScope(warmOrigin, envId, "user-1", "server-1")
@@ -86,7 +86,6 @@ class RaftIosWebViewKeepAlivePrewarmTest {
         RaftIosWebViewKeepAlive.clearAll("test_cleanup")
         RaftIosWebViewKeepAlive.resetTestHooks()
         WebContainerIosKeepAlive.clearAll()
-        WebContainerIosKeepAlive.resetTestHooks()
         RaftAppThemeState.apply(initialAppearance)
     }
 
