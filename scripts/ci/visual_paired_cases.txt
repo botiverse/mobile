@@ -21,6 +21,14 @@ components.members.agent-detail.profile
 components.members.agent-lifecycle-actions
 components.members.agent-now-card.held-retry-narrow
 components.members.avatar-management
+components.members.computer-feature-too-old.badges.narrow.en
+components.members.computer-feature-too-old.badges.narrow.zh
+components.members.computer-feature-too-old.badges.wide.en
+components.members.computer-feature-too-old.badges.wide.zh
+components.members.computer-feature-too-old.picker.narrow.en
+components.members.computer-feature-too-old.picker.narrow.zh
+components.members.computer-feature-too-old.picker.wide.en
+components.members.computer-feature-too-old.picker.wide.zh
 components.members.create-agent.dialog
 components.members.create-agent.dialog-empty
 components.members.create-agent.dialog-error
