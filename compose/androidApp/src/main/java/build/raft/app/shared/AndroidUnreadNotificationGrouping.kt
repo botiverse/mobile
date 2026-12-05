@@ -1,5 +1,6 @@
 package build.raft.app.shared
 
+import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -187,7 +188,8 @@ internal data class UnreadSummaryEntry(
     val latestLine: String,
     val count: Int,
     val postedAtMillis: Long,
-    val serverName: String? = null
+    val serverName: String? = null,
+    val contentIntent: PendingIntent? = null,
 )
 
 /**
