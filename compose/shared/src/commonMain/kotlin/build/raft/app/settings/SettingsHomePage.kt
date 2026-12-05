@@ -7020,6 +7020,15 @@ private fun RaftAppShellReadyContent(
                                 bridge.logWarn("tasks_open_rejected task=${task.id.value} reason=launch_unresolved")
                                 return
                             }
+                            // Remember local conversationChannelId -> taskId (including joint-channel
+                            // local conversations) so read receipts clear the task's unread pixel immediately.
+                            (resolvedConversationChannelId ?: task.conversationChannelId)?.let { convId ->
+                                sharedStores.followedTaskUnreadStore.rememberTaskConversationMapping(
+                                    serverId = latestTasksOpenServerId,
+                                    conversationId = convId,
+                                    taskId = task.id,
+                                )
+                            }
                             // page_viewed: the thread page this opens counts as `task`.
                             RaftProductEvents.recorder.markTaskThreadOpening(taskLaunchPayload.instanceId)
                             // Rating prompt (task_result_viewed): counts when the list shows again. With a
@@ -7362,6 +7371,7 @@ private fun RaftAppShellReadyContent(
                             serverId = readyServerId,
                             conversationDirectory = appShellConversationDirectory,
                             loungesEnabled = tasksLoungesEnabled,
+                            followedTaskUnread = followedTaskUnreadState,
                         )
                         TaskCreateMessageDialogHost(
                             flow = taskCreateMessageFlow,

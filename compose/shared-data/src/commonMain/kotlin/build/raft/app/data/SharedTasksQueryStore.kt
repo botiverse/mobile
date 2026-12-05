@@ -588,7 +588,17 @@ class SharedTasksQueryStore(
         }
         val next = current.copy(tasks = tasks, laneStates = laneStates)
         if (next != current) mutableState.value = next
-        if ((isLiveChange && changed.isNotEmpty()) || (!bulk && left.isNotEmpty())) {
+        val hasCountRelevantChange =
+            changed.any { task ->
+                val prior = previous[task.id.value]
+                prior == null ||
+                    prior.copy(
+                        conversationUnreadCount = task.conversationUnreadCount,
+                        conversationUnreadReported = task.conversationUnreadReported,
+                        conversationFollowed = task.conversationFollowed,
+                    ) != task
+            }
+        if ((isLiveChange && hasCountRelevantChange) || (!bulk && left.isNotEmpty())) {
             countsLiveRevision++
             if (visible) scheduleCountsRefresh() else pendingCountsRefreshWhileHidden = true
         }

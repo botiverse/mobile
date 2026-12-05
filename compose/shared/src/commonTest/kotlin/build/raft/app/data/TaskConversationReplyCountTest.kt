@@ -36,6 +36,13 @@ class TaskConversationReplyCountTest {
             val variant = task.copy(conversationChannelId = conversation?.let(::ChannelId), conversationReplyCount = count)
             assertEquals(shown, variant.taskCardReplyCount(), "conversation=$conversation count=$count")
         }
+
+        // detail=summary board rows omit conversationChannelId (!conversationDetailsLoaded) for Task v2 rows:
+        // align with web `hasOwnConversation` so `💬 N` still renders on summary rows, while legacy tasks stay hidden.
+        val summaryV2 = task.copy(conversationChannelId = null, conversationDetailsLoaded = false, isLegacy = false, conversationReplyCount = 35)
+        assertEquals(35, summaryV2.taskCardReplyCount())
+        val summaryLegacy = summaryV2.copy(isLegacy = true)
+        assertNull(summaryLegacy.taskCardReplyCount())
     }
 
     @Test

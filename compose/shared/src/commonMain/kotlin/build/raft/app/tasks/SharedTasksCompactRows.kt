@@ -67,7 +67,6 @@ import build.raft.app.model.MillisPerDay
 import build.raft.app.model.RaftTimeContext
 import build.raft.app.model.TaskStatus
 import build.raft.app.model.TaskSummary
-import build.raft.app.model.showsConversationUnread
 import build.raft.app.model.avatarWireValueForRenderedAvatar
 import build.raft.app.model.parseRaftTimestampEpochMillisOrNull
 import build.raft.app.resources.*
@@ -244,7 +243,7 @@ internal fun SharedTasksCompactRow(
     val leadingRef = task.tasksCompactLeadingRef(showChannel = showChannel, narrow = narrow, dmPeerName = dmPeerName)
     val channelTag = task.tasksCompactChannelTag(showChannel = showChannel, narrow = narrow, dmPeerName = dmPeerName)
     val replyCount = task.taskCardReplyCount() ?: 0
-    val repliesUnread = task.showsConversationUnread
+    val repliesUnread = LocalSharedFollowedTaskUnread.current.showsConversationUnread(task, fallbackServerId = serverId)
     val statusLabel = task.status.localizedLabel()
     val assigneeName = task.tasksAssigneeDisplayName()
     val assignee = task.assignee?.takeIf { showAssignee && assigneeName != null }

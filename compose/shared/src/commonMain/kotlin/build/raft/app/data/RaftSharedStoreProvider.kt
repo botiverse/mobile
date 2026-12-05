@@ -75,6 +75,7 @@ import build.raft.app.model.RaftServerThemeLook
 import build.raft.app.model.SyncResumeResponse
 import build.raft.app.model.TaskCreated
 import build.raft.app.model.TaskDeleted
+import build.raft.app.model.TaskId
 import build.raft.app.model.ConversationKind
 import build.raft.app.model.MessageType
 import build.raft.app.model.TaskSummary
@@ -4917,6 +4918,23 @@ internal class RaftSharedStoreProvider private constructor(
         }
     }
 
+    /**
+     * Resolves a local task conversation channel ID to its canonical [TaskId] for read-clearing
+     * (`#proj-mobile:#576`): consults `followedTaskUnreadStore` (which has all unread followed task
+     * entries plus joint-channel local conversation mappings) first, then falls back to Activity's
+     * currently loaded rows.
+     */
+    internal fun resolveTaskIdForConversation(serverId: String, conversationId: ChannelId): TaskId? =
+        followedTaskUnreadStore.taskIdForConversation(serverId, conversationId)
+            ?: homeActivityStores.entries().firstNotNullOfOrNull { (_, store) ->
+                store.state.value
+                    .takeIf { it.ownerServerId == serverId }
+                    ?.items
+                    ?.firstOrNull { it.isTaskConversation && it.threadChannelId == conversationId }
+                    ?.taskConversation
+                    ?.taskId
+            }
+
     private fun publishConversationReadAllAck(accountId: String, event: PerReceiverReadStateChanged) {
         val serverId = event.serverId?.value ?: return
         activityUnreadSummaryStore.invalidate(
@@ -4986,24 +5004,17 @@ internal class RaftSharedStoreProvider private constructor(
             onPrediction = { prediction ->
                 // The user read it here: its system notification (Android) goes too.
                 RaftConversationReadHost.conversationRead(prediction.owner.serverId, prediction.channelId.value)
+                // Resolve taskId before clearing followedTaskUnreadStore so `detail=summary` board
+                // rows (without conversationChannelId) and joint-channel local conversation IDs
+                // both clear immediately on Tasks tab/rail and Tasks list (#proj-mobile:#576).
+                val resolvedTaskId = resolveTaskIdForConversation(prediction.owner.serverId, prediction.channelId)
                 // A task conversation read here (from Tasks board or Activity): clear the Tasks
-                // tab/rail unread dot at once (#triage:#757, web slock#18014).
-                followedTaskUnreadStore.markConversationRead(prediction.owner.serverId, prediction.channelId)
+                // tab/rail unread dot and live followed-task-unread index at once (#triage:#757, web slock#18014).
+                followedTaskUnreadStore.markConversationRead(prediction.owner.serverId, prediction.channelId, resolvedTaskId)
                 // A task conversation read here: the Tasks board's unread pixel on that task goes too
                 // (slock #17919; the same read clears the server's count).
                 threadSendScope.launch {
-                    // Board rows leave the conversation id out: Activity's row for this conversation
-                    // names its task.
-                    val taskId =
-                        homeActivityStores.entries().firstNotNullOfOrNull { (_, store) ->
-                            store.state.value
-                                .takeIf { it.ownerServerId == prediction.owner.serverId }
-                                ?.items
-                                ?.firstOrNull { it.isTaskConversation && it.threadChannelId == prediction.channelId }
-                                ?.taskConversation
-                                ?.taskId
-                        }
-                    tasksDataStore.markTaskConversationRead(prediction.owner.serverId, prediction.channelId, taskId)
+                    tasksDataStore.markTaskConversationRead(prediction.owner.serverId, prediction.channelId, resolvedTaskId)
                 }
                 // No summary read here: the prediction adjusts the count locally (Activity's fact) and the
                 // receipt's result ("read_result") is the mark-read's one summary read.
@@ -6251,6 +6262,9 @@ internal class RaftSharedStoreProvider private constructor(
                         }
                         owner.installTaskUpdatedSink { serverId, previous, task ->
                             provider.onTaskUpdatedRealtimeEvent(serverId, previous, task)
+                        }
+                        owner.installTaskConversationIdResolver { serverId, conversationId ->
+                            provider.resolveTaskIdForConversation(serverId, conversationId)
                         }
                         owner.installChannelAuthorityUpdatedSink { serverId, event ->
                             provider.channelAuthorityStore.onChannelAuthorityUpdated(serverId, event)
