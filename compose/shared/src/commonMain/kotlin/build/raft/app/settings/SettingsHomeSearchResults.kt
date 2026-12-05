@@ -77,6 +77,8 @@ import androidx.compose.foundation.layout.widthIn
 import build.raft.designsystem.components.RaftBadge
 import build.raft.designsystem.components.RaftBadgeAppearance
 import build.raft.designsystem.components.RaftBadgeVariant
+import build.raft.designsystem.components.RaftPickerTriggerButton
+import build.raft.designsystem.components.RaftPickerTriggerEndMark
 import build.raft.designsystem.components.RaftIconTile
 import build.raft.designsystem.components.RaftIconTileSize
 import build.raft.designsystem.text.RaftText
@@ -241,10 +243,13 @@ internal fun SharedHomeSearchFilters(
     onIntent: (SharedHomeSearchSavedIntent) -> Unit,
     showSenderFilter: Boolean = true,
     horizontalPadding: Dp = SearchControlsHorizontalPadding,
-    // web SearchFilterBar `scopeConversation`: a conversation's own search names its scope
-    // ("#general", a DM's name) in a soft information badge where the Channel chip sits. It is
-    // the page's scope, not a filter: nothing here clears it ("Search everywhere" is the way out).
-    scopeConversation: String? = null,
+    // A conversation's own search (web SearchFilterBar `scopeConversation`) names its scope where
+    // the Channel chip sits, drawn as that chip applied: `info-soft`, the conversation's icon,
+    // "In general", 32dp, with an ×. Pressing it leaves the scope ([onLeaveScope], "Search
+    // everywhere"); Clear all keeps it, as it is the page's scope, not a filter. raft-design: every
+    // item in a filter strip is a control of the strip's height (Jasper, #proj-mobile:#563).
+    scope: SearchChannelFilterItem? = null,
+    onLeaveScope: () -> Unit = {},
     // The popup a chip opens under itself (the sender and channel comboboxes), composed in the
     // chip's own box so it anchors to it; given the filter id.
     chipPopover: @Composable (String) -> Unit = {},
@@ -255,7 +260,7 @@ internal fun SharedHomeSearchFilters(
         state.selectedScopes.isNotEmpty() ||
             state.myMessagesOnly ||
             state.selectedSenderId != null ||
-            (state.selectedChannelId != null && scopeConversation == null) ||
+            (state.selectedChannelId != null && scope == null) ||
             state.timeRange != SearchTimeRange.Any
     val selectedChannel = channelFilters.firstOrNull { it.id == state.selectedChannelId }
     val scopeActive = state.selectedScopes.isNotEmpty()
@@ -361,12 +366,15 @@ internal fun SharedHomeSearchFilters(
                                 )
                             }
                             HomeSearchFilter.Channel ->
-                                if (scopeConversation != null) {
-                                    RaftBadge(
-                                        text = Res.string.search_scope_in_channel.format(listOf(scopeConversation)).localized(),
+                                if (scope != null) {
+                                    RaftPickerTriggerButton(
+                                        text = Res.string.search_scope_in_channel.format(listOf(scope.label)).localized(),
+                                        onClick = onLeaveScope,
                                         modifier = chipModifier.testTag("search-scope-chip"),
-                                        appearance = RaftBadgeAppearance.Soft,
-                                        variant = RaftBadgeVariant.Information,
+                                        hasValue = true,
+                                        leadingIcon = { RaftSlotIcon(scope.iconName) },
+                                        endMark = RaftPickerTriggerEndMark.Remove,
+                                        onClickLabel = stringResource(Res.string.search_scope_everywhere),
                                     )
                                 } else Box(chipModifier.raftScrollIntoViewWhen(channelActive, stripReveal)) {
                                     RaftAnchoredPickerTrigger(
@@ -402,7 +410,7 @@ internal fun SharedHomeSearchFilters(
                 RaftButton(
                     text = stringResource(Res.string.search_filter_clear_all),
                     onClick = {
-                        val scopeChannelId = state.selectedChannelId.takeIf { scopeConversation != null }
+                        val scopeChannelId = state.selectedChannelId.takeIf { scope != null }
                         onIntent(SharedHomeSearchSavedIntent.ClearSearchFilters)
                         // The scope is not a filter: Clear all keeps the conversation.
                         scopeChannelId?.let { onIntent(SharedHomeSearchSavedIntent.SetSearchChannel(it)) }
