@@ -2673,7 +2673,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                     val scopeId = existing.activityRowScopeId()
                     if (scopeId != null) {
                         val before = rowPositions.stateOf(existing)
-                        val live = reduceActivityRow(before, ActivityRowEvent.Live(incomingSeq, counts = false, mention = false, moves = true))
+                        val live = reduceActivityRow(before, ActivityRowEvent.Live(incomingSeq, counts = false, mentionsViewer = false, moves = true))
                         if (!live.reread) {
                             val read = reduceActivityRow(live.row, ActivityRowEvent.Read(incomingSeq))
                             rowPositions.keep(scopeId, if (read.reread) live.row else read.row)
