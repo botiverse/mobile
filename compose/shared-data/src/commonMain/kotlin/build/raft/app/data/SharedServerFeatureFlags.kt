@@ -1055,6 +1055,66 @@ class SharedServerFeatureFlags(
         if (lastKnown != null) snapshotRevisionState.value = featureFlagSnapshotRevision.incrementAndGet()
     }
 
+    private class ClearedFlights(
+        val legacyFlights: List<Pair<InFlightFeatureFlagRequest, Job?>>,
+        val clientConfigFlights: List<Pair<InFlightClientConfigRequest, Job?>>,
+    )
+
+    private fun clearOwnStateUnderLock(): ClearedFlights {
+        clearEpoch += 1L
+        snapshots = emptyMap()
+        settledWithoutSnapshot.clear()
+        loggedLastKnownUses.clear()
+        nextRequestGenerationByServer.clear()
+        acceptedGenerationByServer.clear()
+        clientConfigUnsupportedServers.clear()
+        clientConfigEtagByServer.clear()
+        val flights = inFlightByServer.values.toList()
+        inFlightByServer.clear()
+        val cancelledFlights =
+            flights.map { flight ->
+                val job = flight.ownerJob
+                if (job == null) {
+                    flight.cancelWhenStarted = true
+                }
+                flight to job
+            }
+        val ccFlights = inFlightClientConfigByServer.values.toList()
+        inFlightClientConfigByServer.clear()
+        val cancelledClientConfigFlights =
+            ccFlights.map { flight ->
+                val job = flight.ownerJob
+                if (job == null) {
+                    flight.cancelWhenStarted = true
+                }
+                flight to job
+            }
+        return ClearedFlights(
+            legacyFlights = cancelledFlights,
+            clientConfigFlights = cancelledClientConfigFlights,
+        )
+    }
+
+    private fun cancelClearedFlights(cleared: ClearedFlights) {
+        if (cleared.legacyFlights.isEmpty() && cleared.clientConfigFlights.isEmpty()) return
+        val cause = CancellationException("feature_flags_cleared")
+        for ((flight, jobToCancel) in cleared.legacyFlights) {
+            jobToCancel?.cancel(cause)
+            // Always cancel flight.result directly: if ownerJob was still LAZY/unstarted or
+            // had not yet entered its try/catch on Dispatchers.Default, cancelling ownerJob
+            // alone would never run the catch block and awaiters would hang forever.
+            flight.result.cancel(cause)
+        }
+        for ((flight, jobToCancel) in cleared.clientConfigFlights) {
+            jobToCancel?.cancel(cause)
+            flight.result.cancel(cause)
+        }
+    }
+
+    private fun bumpSnapshotRevision() {
+        snapshotRevisionState.value = featureFlagSnapshotRevision.incrementAndGet()
+    }
+
     /**
      * Drops all in-memory per-server flag snapshots, settled-without-snapshot markers, and
      * in-flight evaluations (and cascades to [traceSampleStore] and [dictationCoreLegacyStore]).
@@ -1066,55 +1126,28 @@ class SharedServerFeatureFlags(
      * arrival; any unstarted or active shared [prefetch] waiters are cancelled immediately.
      */
     fun clearAll() {
-        traceSampleStore?.clearAll()
-        dictationCoreLegacyStore?.clearAll()
-        var cancelledFlights: List<Pair<InFlightFeatureFlagRequest, Job?>> = emptyList()
-        var cancelledClientConfigFlights: List<Pair<InFlightClientConfigRequest, Job?>> = emptyList()
-        synchronized(stateLock) {
-            clearEpoch += 1L
-            snapshots = emptyMap()
-            settledWithoutSnapshot.clear()
-            loggedLastKnownUses.clear()
-            nextRequestGenerationByServer.clear()
-            acceptedGenerationByServer.clear()
-            clientConfigUnsupportedServers.clear()
-            clientConfigEtagByServer.clear()
-            val flights = inFlightByServer.values.toList()
-            inFlightByServer.clear()
-            cancelledFlights =
-                flights.map { flight ->
-                    val job = flight.ownerJob
-                    if (job == null) {
-                        flight.cancelWhenStarted = true
+        val (parentCleared, traceCleared, dictationCleared) =
+            synchronized(stateLock) {
+                val parent = clearOwnStateUnderLock()
+                // Parent -> child lock order is a strict DAG: child stores hold no reference to the
+                // parent and never acquire the parent's stateLock. Clearing child state inside the
+                // parent lock keeps parent/child clearEpoch increments atomic for fallback paths.
+                val trace =
+                    traceSampleStore?.let { child ->
+                        synchronized(child.stateLock) { child.clearOwnStateUnderLock() }
                     }
-                    flight to job
-                }
-            val ccFlights = inFlightClientConfigByServer.values.toList()
-            inFlightClientConfigByServer.clear()
-            cancelledClientConfigFlights =
-                ccFlights.map { flight ->
-                    val job = flight.ownerJob
-                    if (job == null) {
-                        flight.cancelWhenStarted = true
+                val dictation =
+                    dictationCoreLegacyStore?.let { child ->
+                        synchronized(child.stateLock) { child.clearOwnStateUnderLock() }
                     }
-                    flight to job
-                }
-        }
-        if (cancelledFlights.isNotEmpty() || cancelledClientConfigFlights.isNotEmpty()) {
-            val cause = CancellationException("feature_flags_cleared")
-            for ((flight, jobToCancel) in cancelledFlights) {
-                jobToCancel?.cancel(cause)
-                // Always cancel flight.result directly: if ownerJob was still LAZY/unstarted or
-                // had not yet entered its try/catch on Dispatchers.Default, cancelling ownerJob
-                // alone would never run the catch block and awaiters would hang forever.
-                flight.result.cancel(cause)
+                Triple(parent, trace, dictation)
             }
-            for ((flight, jobToCancel) in cancelledClientConfigFlights) {
-                jobToCancel?.cancel(cause)
-                flight.result.cancel(cause)
-            }
-        }
-        snapshotRevisionState.value = featureFlagSnapshotRevision.incrementAndGet()
+        cancelClearedFlights(parentCleared)
+        traceCleared?.let { traceSampleStore?.cancelClearedFlights(it) }
+        dictationCleared?.let { dictationCoreLegacyStore?.cancelClearedFlights(it) }
+        bumpSnapshotRevision()
+        traceSampleStore?.bumpSnapshotRevision()
+        dictationCoreLegacyStore?.bumpSnapshotRevision()
     }
 
     private fun markAttemptSettledWithoutSnapshot(serverId: ServerId, expectedClearEpoch: Long) {
@@ -1141,23 +1174,55 @@ class SharedServerFeatureFlags(
         evaluationContext: String? = null,
         forceRefresh: Boolean = false,
     ): ServerFeatureFlagSnapshot {
-        val startClearEpoch = synchronized(stateLock) { clearEpoch }
-        if (enableClientConfig && !isClientConfigUnsupported(serverId)) {
+        var startClearEpoch = 0L
+        var clientConfigUnsupported = false
+        var childStartClearEpoch = 0L
+        synchronized(stateLock) {
+            startClearEpoch = clearEpoch
+            clientConfigUnsupported = serverId.value in clientConfigUnsupportedServers
+            childStartClearEpoch =
+                traceSampleStore?.let { child ->
+                    synchronized(child.stateLock) { child.clearEpoch }
+                } ?: 0L
+        }
+        if (enableClientConfig && !clientConfigUnsupported) {
             if (!forceRefresh) {
                 val cached = snapshots[serverId.value]
                 if (cached != null && cached.resolved && cached.fromClientConfig) {
+                    if (synchronized(stateLock) { clearEpoch != startClearEpoch }) {
+                        throw CancellationException("feature_flags_cleared")
+                    }
                     return cached
                 }
             }
-            when (val outcome = fetchClientConfigShared(serverId, evaluationContext, forceRefresh)) {
-                is ClientConfigFetchOutcome.Success -> return outcome.snapshot
+            when (
+                val outcome =
+                    fetchClientConfigShared(
+                        serverId = serverId,
+                        evaluationContext = evaluationContext,
+                        forceRefresh = forceRefresh,
+                        expectedClearEpoch = startClearEpoch,
+                    )
+            ) {
+                is ClientConfigFetchOutcome.Success -> {
+                    if (synchronized(stateLock) { clearEpoch != startClearEpoch }) {
+                        if (!forceRefresh) throw CancellationException("feature_flags_cleared")
+                        return traceSampleSnapshotFor(serverId)
+                    }
+                    return outcome.snapshot
+                }
                 ClientConfigFetchOutcome.NotSupported -> {
                     if (synchronized(stateLock) { clearEpoch != startClearEpoch }) {
                         if (!forceRefresh) throw CancellationException("feature_flags_cleared_before_fallback")
                         return traceSampleSnapshotFor(serverId)
                     }
                 }
-                is ClientConfigFetchOutcome.Failed -> return traceSampleSnapshotFor(serverId)
+                is ClientConfigFetchOutcome.Failed -> {
+                    if (synchronized(stateLock) { clearEpoch != startClearEpoch }) {
+                        if (!forceRefresh) throw CancellationException("feature_flags_cleared")
+                    }
+                    return traceSampleSnapshotFor(serverId)
+                }
                 ClientConfigFetchOutcome.Fenced -> {
                     if (!forceRefresh) throw CancellationException("feature_flags_cleared")
                     return traceSampleSnapshotFor(serverId)
@@ -1165,11 +1230,17 @@ class SharedServerFeatureFlags(
                 is ClientConfigFetchOutcome.Threw -> throw outcome.error
             }
         }
-        return traceSampleStore?.prefetch(
+        if (synchronized(stateLock) { clearEpoch != startClearEpoch }) {
+            if (!forceRefresh) throw CancellationException("feature_flags_cleared_before_fallback")
+            return traceSampleSnapshotFor(serverId)
+        }
+        val childStore = traceSampleStore ?: return ServerFeatureFlagSnapshot.Unresolved
+        return childStore.prefetchWithExpectedClearEpoch(
             serverId = serverId,
             evaluationContext = evaluationContext,
             forceRefresh = forceRefresh,
-        ) ?: ServerFeatureFlagSnapshot.Unresolved
+            expectedClearEpoch = childStartClearEpoch,
+        )
     }
 
     /**
@@ -1324,23 +1395,55 @@ class SharedServerFeatureFlags(
         evaluationContext: String? = null,
         forceRefresh: Boolean = false,
     ): ServerFeatureFlagSnapshot {
-        val startClearEpoch = synchronized(stateLock) { clearEpoch }
-        if (enableClientConfig && !isClientConfigUnsupported(serverId)) {
+        var startClearEpoch = 0L
+        var clientConfigUnsupported = false
+        var childStartClearEpoch = 0L
+        synchronized(stateLock) {
+            startClearEpoch = clearEpoch
+            clientConfigUnsupported = serverId.value in clientConfigUnsupportedServers
+            childStartClearEpoch =
+                dictationCoreLegacyStore?.let { child ->
+                    synchronized(child.stateLock) { child.clearEpoch }
+                } ?: 0L
+        }
+        if (enableClientConfig && !clientConfigUnsupported) {
             if (!forceRefresh) {
                 val cached = snapshots[serverId.value]
                 if (cached != null && cached.resolved && cached.fromClientConfig) {
+                    if (synchronized(stateLock) { clearEpoch != startClearEpoch }) {
+                        throw CancellationException("feature_flags_cleared")
+                    }
                     return cached
                 }
             }
-            when (val outcome = fetchClientConfigShared(serverId, evaluationContext, forceRefresh)) {
-                is ClientConfigFetchOutcome.Success -> return outcome.snapshot
+            when (
+                val outcome =
+                    fetchClientConfigShared(
+                        serverId = serverId,
+                        evaluationContext = evaluationContext,
+                        forceRefresh = forceRefresh,
+                        expectedClearEpoch = startClearEpoch,
+                    )
+            ) {
+                is ClientConfigFetchOutcome.Success -> {
+                    if (synchronized(stateLock) { clearEpoch != startClearEpoch }) {
+                        if (!forceRefresh) throw CancellationException("feature_flags_cleared")
+                        return snapshotFor(serverId)
+                    }
+                    return outcome.snapshot
+                }
                 ClientConfigFetchOutcome.NotSupported -> {
                     if (synchronized(stateLock) { clearEpoch != startClearEpoch }) {
                         if (!forceRefresh) throw CancellationException("feature_flags_cleared_before_fallback")
                         return snapshotFor(serverId)
                     }
                 }
-                is ClientConfigFetchOutcome.Failed -> return snapshotFor(serverId)
+                is ClientConfigFetchOutcome.Failed -> {
+                    if (synchronized(stateLock) { clearEpoch != startClearEpoch }) {
+                        if (!forceRefresh) throw CancellationException("feature_flags_cleared")
+                    }
+                    return snapshotFor(serverId)
+                }
                 ClientConfigFetchOutcome.Fenced -> {
                     if (!forceRefresh) throw CancellationException("feature_flags_cleared")
                     return snapshotFor(serverId)
@@ -1348,15 +1451,26 @@ class SharedServerFeatureFlags(
                 is ClientConfigFetchOutcome.Threw -> throw outcome.error
             }
         }
-        return dictationCoreLegacyStore?.prefetch(
-            serverId = serverId,
-            evaluationContext = evaluationContext,
-            forceRefresh = forceRefresh,
-        )?.also { snapshot ->
-            if (snapshot.resolved) {
-                snapshotRevisionState.value = featureFlagSnapshotRevision.incrementAndGet()
-            }
-        } ?: ServerFeatureFlagSnapshot.Unresolved
+        if (synchronized(stateLock) { clearEpoch != startClearEpoch }) {
+            if (!forceRefresh) throw CancellationException("feature_flags_cleared_before_fallback")
+            return snapshotFor(serverId)
+        }
+        val childStore = dictationCoreLegacyStore ?: return ServerFeatureFlagSnapshot.Unresolved
+        val snapshot =
+            childStore.prefetchWithExpectedClearEpoch(
+                serverId = serverId,
+                evaluationContext = evaluationContext,
+                forceRefresh = forceRefresh,
+                expectedClearEpoch = childStartClearEpoch,
+            )
+        if (synchronized(stateLock) { clearEpoch != startClearEpoch }) {
+            if (!forceRefresh) throw CancellationException("feature_flags_cleared")
+            return snapshotFor(serverId)
+        }
+        if (snapshot.resolved) {
+            snapshotRevisionState.value = featureFlagSnapshotRevision.incrementAndGet()
+        }
+        return snapshot
     }
 
     /**
@@ -1538,9 +1652,6 @@ class SharedServerFeatureFlags(
     private fun applyDiagnosticOverride(serverId: ServerId?, key: String, serverEffective: Boolean): Boolean =
         diagnosticOverride?.finalEffective(serverId, key, serverEffective) ?: serverEffective
 
-    private fun isClientConfigUnsupported(serverId: ServerId): Boolean =
-        synchronized(stateLock) { serverId.value in clientConfigUnsupportedServers }
-
     /**
      * Evaluates the registered flags for [serverId] and caches the snapshot. Prefers the single-shot
      * `GET /api/client-config` endpoint (with `If-None-Match` / `304 Not Modified`), seamlessly
@@ -1551,18 +1662,54 @@ class SharedServerFeatureFlags(
         evaluationContext: String? = null,
         forceRefresh: Boolean = false,
     ): ServerFeatureFlagSnapshot {
-        val startClearEpoch = synchronized(stateLock) { clearEpoch }
-        if (enableClientConfig && !isClientConfigUnsupported(serverId)) {
-            when (val outcome = fetchClientConfigShared(serverId, evaluationContext, forceRefresh)) {
-                is ClientConfigFetchOutcome.Success -> return outcome.snapshot
+        val (startClearEpoch, clientConfigUnsupported) =
+            synchronized(stateLock) {
+                clearEpoch to (serverId.value in clientConfigUnsupportedServers)
+            }
+        return prefetchWithExpectedClearEpoch(
+            serverId = serverId,
+            evaluationContext = evaluationContext,
+            forceRefresh = forceRefresh,
+            expectedClearEpoch = startClearEpoch,
+            clientConfigUnsupported = clientConfigUnsupported,
+        )
+    }
+
+    private suspend fun prefetchWithExpectedClearEpoch(
+        serverId: ServerId,
+        evaluationContext: String?,
+        forceRefresh: Boolean,
+        expectedClearEpoch: Long,
+        clientConfigUnsupported: Boolean = false,
+    ): ServerFeatureFlagSnapshot {
+        if (enableClientConfig && !clientConfigUnsupported) {
+            when (
+                val outcome =
+                    fetchClientConfigShared(
+                        serverId = serverId,
+                        evaluationContext = evaluationContext,
+                        forceRefresh = forceRefresh,
+                        expectedClearEpoch = expectedClearEpoch,
+                    )
+            ) {
+                is ClientConfigFetchOutcome.Success -> {
+                    if (synchronized(stateLock) { clearEpoch != expectedClearEpoch }) {
+                        if (!forceRefresh) throw CancellationException("feature_flags_cleared")
+                        return snapshotFor(serverId)
+                    }
+                    return outcome.snapshot
+                }
                 ClientConfigFetchOutcome.NotSupported -> {
-                    if (synchronized(stateLock) { clearEpoch != startClearEpoch }) {
+                    if (synchronized(stateLock) { clearEpoch != expectedClearEpoch }) {
                         if (!forceRefresh) throw CancellationException("feature_flags_cleared_before_fallback")
                         return snapshotFor(serverId)
                     }
                 }
                 is ClientConfigFetchOutcome.Failed -> {
                     markAttemptSettledWithoutSnapshot(serverId, outcome.clearEpoch)
+                    if (synchronized(stateLock) { clearEpoch != expectedClearEpoch }) {
+                        if (!forceRefresh) throw CancellationException("feature_flags_cleared")
+                    }
                     return snapshotFor(serverId)
                 }
                 ClientConfigFetchOutcome.Fenced -> {
@@ -1575,18 +1722,31 @@ class SharedServerFeatureFlags(
                 }
             }
         }
-        return prefetchLegacyEvaluate(serverId, evaluationContext, forceRefresh)
+        return prefetchLegacyEvaluate(
+            serverId = serverId,
+            evaluationContext = evaluationContext,
+            forceRefresh = forceRefresh,
+            expectedClearEpoch = expectedClearEpoch,
+        )
     }
 
     private suspend fun fetchClientConfigShared(
         serverId: ServerId,
         evaluationContext: String?,
         forceRefresh: Boolean,
+        expectedClearEpoch: Long,
     ): ClientConfigFetchOutcome {
         if (forceRefresh) {
-            return fetchClientConfigUnshared(serverId, evaluationContext)
+            return fetchClientConfigUnshared(
+                serverId = serverId,
+                evaluationContext = evaluationContext,
+                expectedClearEpoch = expectedClearEpoch,
+            )
         }
         val selection = synchronized(stateLock) {
+            if (clearEpoch != expectedClearEpoch) {
+                return@synchronized null
+            }
             val current = inFlightClientConfigByServer[serverId.value]
             if (current != null && !current.result.isCompleted) {
                 if (current.evaluationContext == null && evaluationContext != null) {
@@ -1604,7 +1764,7 @@ class SharedServerFeatureFlags(
                 inFlightClientConfigByServer[serverId.value] = created
                 ClientConfigFlightSelection.Owner(created)
             }
-        }
+        } ?: return ClientConfigFetchOutcome.Fenced
         val flight = selection.flight
 
         if (selection is ClientConfigFlightSelection.Owner) {
@@ -1616,6 +1776,7 @@ class SharedServerFeatureFlags(
                             fetchClientConfigUnshared(
                                 serverId = serverId,
                                 evaluationContext = context,
+                                expectedClearEpoch = expectedClearEpoch,
                                 shouldPublish = {
                                     synchronized(stateLock) {
                                         flight.waiters > 0 && inFlightClientConfigByServer[serverId.value] === flight
@@ -1681,24 +1842,27 @@ class SharedServerFeatureFlags(
     private suspend fun fetchClientConfigUnshared(
         serverId: ServerId,
         evaluationContext: String?,
+        expectedClearEpoch: Long,
         shouldPublish: () -> Boolean = { true },
     ): ClientConfigFetchOutcome {
         val globalRequestGeneration = featureFlagRequestGeneration.incrementAndGet()
         val lastKnownScope = lastKnown?.scopeFor(serverId)
         val appBuild = runCatching { currentFeatureFlagClientContext().buildNumber.orEmpty() }.getOrDefault("")
         var requestGeneration = 0L
-        var requestClearEpoch = 0L
         var inMemoryEtag: String? = null
         var inMemorySnapshot: ServerFeatureFlagSnapshot? = null
-        synchronized(stateLock) {
+        val epochMatches = synchronized(stateLock) {
+            if (clearEpoch != expectedClearEpoch) return@synchronized false
             requestGeneration =
                 (nextRequestGenerationByServer[serverId.value] ?: 0L).plus(1L).also { next ->
                     nextRequestGenerationByServer[serverId.value] = next
                 }
-            requestClearEpoch = clearEpoch
             inMemoryEtag = clientConfigEtagByServer[serverId.value]
             inMemorySnapshot = snapshots[serverId.value]?.takeIf { it.resolved && it.fromClientConfig }
+            true
         }
+        if (!epochMatches) return ClientConfigFetchOutcome.Fenced
+        val requestClearEpoch = expectedClearEpoch
         val persistedCandidate =
             if (inMemorySnapshot == null && lastKnown != null && lastKnownScope != null) {
                 lastKnown.readClientConfigCache(lastKnownScope, appBuild)
@@ -1966,13 +2130,21 @@ class SharedServerFeatureFlags(
 
     private suspend fun prefetchLegacyEvaluate(
         serverId: ServerId,
-        evaluationContext: String? = null,
-        forceRefresh: Boolean = false,
+        evaluationContext: String?,
+        forceRefresh: Boolean,
+        expectedClearEpoch: Long,
     ): ServerFeatureFlagSnapshot {
         if (forceRefresh) {
-            return prefetchUnshared(serverId, evaluationContext)
+            return prefetchUnshared(
+                serverId = serverId,
+                evaluationContext = evaluationContext,
+                expectedClearEpoch = expectedClearEpoch,
+            )
         }
         val selection = synchronized(stateLock) {
+            if (clearEpoch != expectedClearEpoch) {
+                return@synchronized null
+            }
             val current = inFlightByServer[serverId.value]
             if (current != null && !current.result.isCompleted) {
                 // A collector may know the environment while the admission
@@ -1993,7 +2165,7 @@ class SharedServerFeatureFlags(
                 inFlightByServer[serverId.value] = created
                 FeatureFlagFlightSelection.Owner(created)
             }
-        }
+        } ?: throw CancellationException("feature_flags_cleared_before_fallback")
         val flight = selection.flight
 
         if (selection is FeatureFlagFlightSelection.Owner) {
@@ -2009,6 +2181,7 @@ class SharedServerFeatureFlags(
                             prefetchUnshared(
                                 serverId = serverId,
                                 evaluationContext = context,
+                                expectedClearEpoch = expectedClearEpoch,
                                 shouldPublish = {
                                     synchronized(stateLock) {
                                         flight.waiters > 0 && inFlightByServer[serverId.value] === flight
@@ -2054,39 +2227,45 @@ class SharedServerFeatureFlags(
             diagnosticsLogger?.invoke("feature_flags evaluate_join server=${serverId.value}")
         }
 
-        return try {
-            flight.result.await()
-        } finally {
-            synchronized(stateLock) {
-                flight.waiters = (flight.waiters - 1).coerceAtLeast(0)
-                if (
-                    flight.waiters == 0 &&
-                    !flight.result.isCompleted &&
-                    inFlightByServer[serverId.value] === flight
-                ) {
-                    inFlightByServer.remove(serverId.value)
-                    flight.ownerJob?.cancel() ?: run { flight.cancelWhenStarted = true }
+        val snapshot =
+            try {
+                flight.result.await()
+            } finally {
+                synchronized(stateLock) {
+                    flight.waiters = (flight.waiters - 1).coerceAtLeast(0)
+                    if (
+                        flight.waiters == 0 &&
+                        !flight.result.isCompleted &&
+                        inFlightByServer[serverId.value] === flight
+                    ) {
+                        inFlightByServer.remove(serverId.value)
+                        flight.ownerJob?.cancel() ?: run { flight.cancelWhenStarted = true }
+                    }
                 }
             }
+        if (synchronized(stateLock) { clearEpoch != expectedClearEpoch }) {
+            throw CancellationException("feature_flags_cleared")
         }
+        return snapshot
     }
 
     /** Performs one network evaluation. Callers normally enter through [prefetch]. */
     private suspend fun prefetchUnshared(
         serverId: ServerId,
         evaluationContext: String?,
+        expectedClearEpoch: Long,
         shouldPublish: () -> Boolean = { true },
     ): ServerFeatureFlagSnapshot {
         val globalRequestGeneration = featureFlagRequestGeneration.incrementAndGet()
         // Captured before the request: the result is stored as last-known only for the binding that asked.
         val lastKnownScope = lastKnown?.scopeFor(serverId)
-        val (requestGeneration, requestClearEpoch) = synchronized(stateLock) {
-            val generation =
-                (nextRequestGenerationByServer[serverId.value] ?: 0L).plus(1L).also { next ->
-                    nextRequestGenerationByServer[serverId.value] = next
-                }
-            generation to clearEpoch
-        }
+        val requestGeneration = synchronized(stateLock) {
+            if (clearEpoch != expectedClearEpoch) return@synchronized null
+            (nextRequestGenerationByServer[serverId.value] ?: 0L).plus(1L).also { next ->
+                nextRequestGenerationByServer[serverId.value] = next
+            }
+        } ?: return snapshotFor(serverId)
+        val requestClearEpoch = expectedClearEpoch
         val response =
             try {
                 api.evaluate(serverId, keys)
@@ -2193,6 +2372,7 @@ class SharedServerFeatureFlags(
             )
             return snapshotFor(serverId)
         }
+        if (synchronized(stateLock) { clearEpoch != requestClearEpoch }) return snapshotFor(serverId)
         return snapshot
     }
 
