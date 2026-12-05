@@ -165,8 +165,10 @@ internal fun raftTextLinkLook(variant: RaftTextLinkVariant, enabled: Boolean, ac
  * - Title Case, starting with a verb or naming the place. It is a button for
  *   accessibility (raft-ui renders `button type="button"`).
  *
- * Its target is only its text: don't make it the only thing a finger must hit on a phone;
- * that needs a [RaftButton].
+ * Its look is only its text, but a finger's target reaches 44dp round it ([raftTouchTarget],
+ * raft-design spacing.md › Hit targets: a control or text button that looks smaller than 44 gets
+ * an invisible extension), without changing its layout; keep the space round it free, as a
+ * neighbour hit directly wins. A link inside prose ([appendRaftTextLink]) is not extended.
  */
 @Composable
 fun RaftTextLink(
@@ -215,6 +217,7 @@ fun RaftTextLink(
         inlineContent = marks,
         modifier =
             modifier
+                .raftTouchTarget(enabled, source, onClick)
                 .raftFocusRing(focused, RaftTextLinkMetrics.FocusRadius, colors)
                 .raftPointerHover(source)
                 .clickable(interactionSource = source, indication = null, enabled = enabled, role = Role.Button, onClick = onClick)
