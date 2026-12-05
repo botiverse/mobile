@@ -14,11 +14,13 @@ class ThreadBottomOwnershipAndFocusRetireTest {
                     target = LazyViewportAnchorTarget.Message("m1"),
                     offset = 0,
                     layoutGeneration = 1L,
+                    placement = LazyViewportAnchorPlacement.Focused,
+                    fallback = LazyViewportAnchorFallback.Free,
                 )
             )
         )
         assertFalse(shouldRetireFocusedAnchorForFollowingLatest(LazyViewportIntent.UserDragging))
-        assertFalse(shouldRetireFocusedAnchorForFollowingLatest(LazyViewportIntent.Free))
+        assertFalse(shouldRetireFocusedAnchorForFollowingLatest(LazyViewportIntent.PinnedTop))
     }
 
     @Test
@@ -44,6 +46,8 @@ class ThreadBottomOwnershipAndFocusRetireTest {
                     target = LazyViewportAnchorTarget.Message("m-last"),
                     offset = 0,
                     layoutGeneration = 1L,
+                    placement = LazyViewportAnchorPlacement.Focused,
+                    fallback = LazyViewportAnchorFallback.Free,
                 ),
                 lastMemberId = "m-last",
                 newestMessageId = "m-last",
