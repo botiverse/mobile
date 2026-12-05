@@ -71,6 +71,7 @@ internal class ThreadDurableCacheGateway(
     private val isUnifiedMessageStoreEnabled: (serverId: String?) -> Boolean = { false },
     private val isDurableReadBlockedByReLoginReconcile: (environmentId: String, serverId: String, principalId: String) -> Boolean = { _, _, _ -> false },
     private val onIngestChannelSummaries: ((ReplyCacheProvenance, Collection<ThreadRepliesAcceptedProjection>) -> Unit)? = null,
+    private val resolveLocalMemberProfile: (serverId: String, memberId: String) -> UnifiedLocalMemberProfile? = { _, _ -> null },
 ) {
     private val replyCacheProvenanceLock: SynchronizedObject get() = provenanceOwner.replyCacheProvenanceLock
     private val replyCacheProvenance: StateFlow<ReplyCacheProvenance?> get() = provenanceOwner.replyCacheProvenanceState
@@ -514,6 +515,9 @@ internal class ThreadDurableCacheGateway(
             return null
         }
         val unifiedEnabled = isUnifiedMessageStoreEnabled(partition.serverId)
+        val memberResolver: (String) -> UnifiedLocalMemberProfile? = { memberId ->
+            resolveLocalMemberProfile(partition.serverId, memberId)
+        }
         return RaftStoreThreading.runOffStoreDispatcher {
             val canonicalResult =
                 readCanonicalDurableLastKnownResultIfCurrent(
@@ -526,6 +530,8 @@ internal class ThreadDurableCacheGateway(
                     partition = partition,
                     context = context,
                     allowNewestFallbackForMissingAnchor = allowNewestFallbackForMissingAnchor,
+                    unifiedMessageStoreEnabled = unifiedEnabled,
+                    memberResolver = memberResolver,
                 )
             if (!unifiedEnabled) {
                 return@runOffStoreDispatcher canonicalResult
@@ -540,6 +546,7 @@ internal class ThreadDurableCacheGateway(
                     currentUserId = context.provenance.principalId,
                     unifiedMessageStoreEnabled = true,
                     fallbackKnownReplyCount = fallbackKnownReplyCount,
+                    memberResolver = memberResolver,
                     diagnostics = diagnosticsLogger,
                 ) ?: return@runOffStoreDispatcher null
             if (!isCurrentReplyCacheProvenance(context.provenance)) return@runOffStoreDispatcher null
@@ -560,6 +567,8 @@ internal class ThreadDurableCacheGateway(
         partition: build.raft.app.network.sync.DurablePartitionKey,
         context: ReplyCacheProducerContext,
         allowNewestFallbackForMissingAnchor: Boolean,
+        unifiedMessageStoreEnabled: Boolean = false,
+        memberResolver: (String) -> UnifiedLocalMemberProfile? = { null },
     ): SharedThreadDurableLastKnownResult? {
         val pageSize = threadPageSize(partition.serverId)
         val focusedId = routePayload.focusedMessageId?.trim()?.takeIf { it.isNotEmpty() }
@@ -619,17 +628,67 @@ internal class ThreadDurableCacheGateway(
                     scope = timelinePage.scope,
                 )
             }
+            // First-principles monotonic cold open (Hands f8ac7fc2): when opening from Activity onto
+            // a newly arrived loose realtime message (not inside a proven segment yet), include the
+            // stored proven head segment strictly below it so Frame 1 renders full history + anchor
+            // instead of flashing 1 -> 30 messages when the network refresh completes.
+            val supplementedHeadPage =
+                if (
+                    unifiedMessageStoreEnabled &&
+                    focusedId != null &&
+                    !fellBackToNewestForMissingAnchor &&
+                    !timelinePage.insideProvenSegment &&
+                    timelinePage.envelopes.size < pageSize &&
+                    allowNewestFallbackForMissingAnchor
+                ) {
+                    val anchorMinSeq = timelinePage.envelopes.minOf { it.fact.seq }
+                    readTimelineFor(ThreadDurableTimelineAnchor.Newest(limit = pageSize))
+                        ?.takeIf { headPage ->
+                            headPage.scope.scopeKind in allowedScopeKinds &&
+                                headPage.insideProvenSegment &&
+                                headPage.envelopes.isNotEmpty() &&
+                                headPage.envelopes.maxOf { it.fact.seq } < anchorMinSeq
+                        }
+                } else {
+                    null
+                }
+            val effectiveEnvelopes =
+                if (supplementedHeadPage != null) {
+                    val combined = LinkedHashMap<String, build.raft.app.network.sync.CanonicalMessageEnvelopeV2>()
+                    supplementedHeadPage.envelopes.forEach { combined[it.fact.id] = it }
+                    timelinePage.envelopes.forEach { combined[it.fact.id] = it }
+                    val sorted = combined.values.sortedBy { it.fact.seq }
+                    val maxRenderCount = (pageSize + timelinePage.envelopes.size).coerceAtLeast(pageSize)
+                    if (sorted.size > maxRenderCount) sorted.takeLast(maxRenderCount) else sorted
+                } else {
+                    timelinePage.envelopes
+                }
             val messages =
-                timelinePage.envelopes
+                effectiveEnvelopes
                     .mapNotNull { envelope ->
                         envelope.toThreadMessageItem(
                             currentUserId = context.provenance.principalId,
                             diagnostics = diagnosticsLogger,
+                        )?.withUnifiedLocalMemberFallback(
+                            sourceSenderNameBlank = envelope.fact.senderName.isBlank(),
+                            memberResolver = memberResolver,
                         )
                     }
                     .sortedByThreadTimeline()
             if (messages.isEmpty()) return null
-            val canLoadMoreBefore = timelinePage.hasOlderStored || !timelinePage.reachesOldest
+            val effectiveHasOlderStored =
+                if (supplementedHeadPage != null) {
+                    false
+                } else {
+                    timelinePage.hasOlderStored
+                }
+            val effectiveReachesOldest =
+                if (supplementedHeadPage != null) {
+                    supplementedHeadPage.reachesOldest && !supplementedHeadPage.hasOlderStored
+                } else {
+                    timelinePage.reachesOldest
+                }
+            val canLoadMoreBefore = effectiveHasOlderStored || !effectiveReachesOldest
             val canLoadMoreAfter =
                 if (focusedId != null && !fellBackToNewestForMissingAnchor) {
                     timelinePage.hasNewerStored || !timelinePage.reachesHead
@@ -650,7 +709,7 @@ internal class ThreadDurableCacheGateway(
                         messages = messages,
                         canLoadMoreBefore = canLoadMoreBefore,
                         durableReachedOldest = !canLoadMoreBefore,
-                        durableHasOlderStored = timelinePage.hasOlderStored,
+                        durableHasOlderStored = effectiveHasOlderStored,
                         durableHasNewerStored =
                             if (focusedId != null && !fellBackToNewestForMissingAnchor) {
                                 timelinePage.hasNewerStored

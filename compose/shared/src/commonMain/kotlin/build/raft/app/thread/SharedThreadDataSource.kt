@@ -1,6 +1,7 @@
 package build.raft.app.thread
 
 import build.raft.app.RaftThreadSurfaceKind
+import build.raft.app.memberKindWireValue
 import build.raft.app.ReplyCacheProducerContext
 import build.raft.app.ReplyCacheProvenance
 import build.raft.app.ReplyResolutionScope
@@ -438,6 +439,31 @@ internal class SharedThreadDataSource(
             readReceiptOwnerFactory = readReceiptOwnerFactory,
             readSession = ::readSession,
         )
+    internal fun resolveLocalMemberProfile(
+        serverId: String?,
+        memberId: String,
+    ): UnifiedLocalMemberProfile? {
+        val cleanServerId = serverId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val cleanMemberId = memberId.trim().takeIf { it.isNotEmpty() } ?: return null
+        val profile = serverMembersStore?.currentMemberProfile(ServerId(cleanServerId), cleanMemberId)
+        if (profile != null) {
+            return UnifiedLocalMemberProfile(
+                displayName = profile.displayName,
+                handle = profile.handle,
+                kind = profile.kind.memberKindWireValue(),
+                avatarWireValue = profile.avatar?.wireValue,
+            )
+        }
+        val activityName =
+            activityOpenSeedSource?.invoke()
+                ?.takeIf { it.ownerServerId == cleanServerId }
+                ?.senderNames
+                ?.get(cleanMemberId)
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() && it != cleanMemberId }
+        return activityName?.let { UnifiedLocalMemberProfile(displayName = it, handle = it) }
+    }
+
     /** Durable page reads, writes and eviction, and which scopes they may use; see [ThreadDurableCacheGateway]. */
     private val durableCacheGateway: ThreadDurableCacheGateway =
         ThreadDurableCacheGateway(
@@ -454,6 +480,7 @@ internal class SharedThreadDataSource(
             isUnifiedMessageStoreEnabled = isUnifiedMessageStoreEnabled,
             isDurableReadBlockedByReLoginReconcile = isDurableReadBlockedByReLoginReconcile,
             onIngestChannelSummaries = onIngestChannelSummaries,
+            resolveLocalMemberProfile = ::resolveLocalMemberProfile,
         )
     /** Reply-count facts and the cached parent-conversation updates; see [ThreadReplyCountProjection]. */
     private val replyCountProjection =
