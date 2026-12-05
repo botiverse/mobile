@@ -12,6 +12,7 @@ import build.raft.app.thread.resolveThreadRouteIdentity
 import build.raft.app.thread.threadActivityOpenSeedMessages
 import build.raft.app.thread.threadOlderMessagesStatusSpec
 import build.raft.app.thread.withActivityOpenSeed
+import build.raft.app.thread.withDurableTimelineOverlay
 import build.raft.app.data.InboxItem
 import build.raft.app.model.ChannelId
 import build.raft.app.model.InboxItemKind
@@ -139,6 +140,146 @@ class ThreadActivityOpenSeedIdentityTest {
                 latestRetracted = true,
             )
         assertTrue(seed(source(channel), channelRoute()).single().isRetracted)
+    }
+
+    @Test
+    fun activityOpenSeedEnrichesExistingPreviewStubMissingAuthorMetadata() {
+        val blankStub =
+            RaftThreadMessageItem(
+                id = "m-reply-1",
+                authorId = "u-lagoon",
+                authorName = "",
+                authorHandle = "",
+                authorKind = "human",
+                body = "Reply preview",
+                timestampLabel = "2026-12-05T06:50:00Z",
+                activityPreviewSeed = true,
+            )
+        val namedSeed =
+            RaftThreadMessageItem(
+                id = "m-reply-1",
+                authorId = "u-lagoon",
+                authorName = "Lagoon",
+                authorHandle = "Lagoon",
+                authorKind = "agent",
+                avatarWireValue = "pixel:lagoon",
+                seq = 12L,
+                body = "Reply preview",
+                timestampLabel = "2026-12-05T06:50:00Z",
+                activityPreviewSeed = true,
+            )
+        val merged =
+            replyRoute().copy(status = "content", messages = listOf(blankStub))
+                .withActivityOpenSeed(listOf(namedSeed))
+        val item = merged.messages.single()
+        assertEquals("Lagoon", item.authorName)
+        assertEquals("agent", item.authorKind)
+        assertEquals("pixel:lagoon", item.avatarWireValue)
+        assertEquals(12L, item.seq)
+    }
+
+    @Test
+    fun durableTimelineOverlayMergesSparseUnprovenLooseTailWithoutCollapsingHistory() {
+        // Reproduces Hands f8ac7fc2: Frame 1 holds 35 memory messages (seq 1..35); SQLite returns
+        // a 1-message unproven loose realtime island at seq 40 (durableReachedOldest=false,
+        // durableHasOlderStored=false). Overlay MUST merge into 36 messages instead of collapsing
+        // 35 -> 1 -> 30.
+        val existingMessages =
+            (1L..35L).map { seq ->
+                RaftThreadMessageItem(
+                    id = "m-$seq",
+                    seq = seq,
+                    authorId = "u-a",
+                    authorName = "Artin",
+                    body = "Message $seq",
+                    timestampLabel = "2026-12-05T06:00:${seq.toString().padStart(2, '0')}Z",
+                )
+            }
+        val livePayload =
+            replyRoute().copy(
+                status = "content",
+                messages = existingMessages,
+                canLoadMoreBefore = true,
+                durableReachedOldest = false,
+            )
+        val looseDurable =
+            replyRoute().copy(
+                status = "content",
+                durableLastKnown = true,
+                durableReachedOldest = false,
+                durableHasOlderStored = false,
+                canLoadMoreBefore = true,
+                messages = listOf(
+                    RaftThreadMessageItem(
+                        id = "m-40",
+                        seq = 40L,
+                        authorId = "u-b",
+                        authorName = "Tenny",
+                        body = "Loose realtime reply",
+                        timestampLabel = "2026-12-05T06:01:00Z",
+                    ),
+                ),
+            )
+
+        val merged = livePayload.withDurableTimelineOverlay(looseDurable)
+        assertEquals(36, merged.messages.size)
+        assertEquals((1L..35L).toList() + 40L, merged.messages.map { it.seq })
+        assertTrue(merged.canLoadMoreBefore)
+        assertFalse(merged.durableHasOlderStored)
+
+        // When livePayload already carried an Activity preview stub for m-40, overlay upgrades m-40
+        // to canonical while retaining all 35 older messages.
+        val liveWithSeed =
+            livePayload.copy(
+                messages = existingMessages + RaftThreadMessageItem(
+                    id = "m-40",
+                    seq = 40L,
+                    authorId = "u-b",
+                    authorName = "",
+                    body = "Loose realtime reply",
+                    timestampLabel = "2026-12-05T06:01:00Z",
+                    activityPreviewSeed = true,
+                ),
+            )
+        val upgraded = liveWithSeed.withDurableTimelineOverlay(looseDurable)
+        assertEquals(36, upgraded.messages.size)
+        assertFalse(upgraded.messages.last().activityPreviewSeed)
+        assertEquals("Tenny", upgraded.messages.last().authorName)
+
+        // Strictly older disjoint historical jump STILL replaces the timeline cleanly.
+        val newerLive =
+            replyRoute().copy(
+                status = "content",
+                messages = (90L..120L).map { seq ->
+                    RaftThreadMessageItem(
+                        id = "m-$seq",
+                        seq = seq,
+                        authorId = "u-a",
+                        authorName = "Artin",
+                        body = "Recent $seq",
+                        timestampLabel = "2026-12-05T06:02:00Z",
+                    )
+                },
+            )
+        val olderJump =
+            replyRoute().copy(
+                status = "content",
+                durableLastKnown = true,
+                durableReachedOldest = false,
+                durableHasOlderStored = false,
+                messages = listOf(
+                    RaftThreadMessageItem(
+                        id = "m-15",
+                        seq = 15L,
+                        authorId = "u-a",
+                        authorName = "Artin",
+                        body = "Historical anchor",
+                        timestampLabel = "2026-12-05T05:00:00Z",
+                    ),
+                ),
+            )
+        val jumped = newerLive.withDurableTimelineOverlay(olderJump)
+        assertEquals(listOf("m-15"), jumped.messages.map { it.id })
     }
 
     private fun seed(

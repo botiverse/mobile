@@ -4,6 +4,7 @@ import build.raft.app.RaftCoreInternalApi
 import build.raft.app.data.InboxItem
 import build.raft.app.model.ConversationKind
 import build.raft.app.model.InboxItemKind
+import build.raft.app.model.MemberKind
 import build.raft.messagesync.core.InboxPreviewExtractInput
 import build.raft.messagesync.core.MessageFactCompleteness as CoreMessageFactCompleteness
 import build.raft.messagesync.core.MessagePreviewSource as CoreMessagePreviewSource
@@ -96,6 +97,7 @@ fun evaluateThreadIdNonBodyEvolution(
             parentMessagePreview = item.parentMessagePreview,
             parentMessageBodyRevision = item.parentMessageBodyRevision,
             parentMessageSenderId = item.parentMessageSenderId,
+            parentMessageSenderType = item.parentMessageSenderKind?.toPreviewSenderTypeWireValue(),
             parentMessageCreatedAt = item.parentMessageCreatedAt,
             parentRetracted = item.parentRetracted,
             hiddenForMe = item.hiddenForMe,
@@ -104,12 +106,14 @@ fun evaluateThreadIdNonBodyEvolution(
             lastMessageBodyRevision = item.lastMessageBodyRevision,
             lastMessageSenderId = item.lastMessageSenderId,
             lastMessageSenderName = item.lastMessageSenderName,
+            lastMessageSenderType = item.lastMessageSenderKind?.toPreviewSenderTypeWireValue(),
             lastMessageAt = item.lastMessageAt,
             latestActivityMessageId = item.latestActivityMessageId?.value,
             latestActivityPreview = item.latestActivityPreview,
             latestActivityBodyRevision = item.latestActivityBodyRevision,
             latestActivitySenderId = item.latestActivitySenderId,
             latestActivitySenderName = item.latestActivitySenderName,
+            latestActivitySenderType = item.latestActivitySenderKind?.toPreviewSenderTypeWireValue(),
             latestActivityAt = item.latestActivityAt,
             latestRetracted = item.latestRetracted,
             latestHiddenForMe = item.latestHiddenForMe,
@@ -131,6 +135,14 @@ fun evaluateThreadIdNonBodyEvolution(
         writtenAtMs = writtenAtMs,
     )
 }
+
+private fun MemberKind.toPreviewSenderTypeWireValue(): String =
+    when (this) {
+        MemberKind.Human -> "user"
+        MemberKind.Agent -> "agent"
+        MemberKind.System -> "system"
+        MemberKind.External -> "external"
+    }
 
 /**
  * Telemetry counters & diagnostic hook for RFC v9 Phase 1 metrics:

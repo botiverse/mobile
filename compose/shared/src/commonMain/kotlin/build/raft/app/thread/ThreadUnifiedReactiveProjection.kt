@@ -19,6 +19,7 @@ internal fun applyUnifiedScopeProjectionToPayload(
     currentPayload: RaftThreadScreenPayload,
     projection: UnifiedScopeProjection,
     currentUserId: String,
+    memberResolver: (memberId: String) -> UnifiedLocalMemberProfile? = { null },
     diagnostics: (String) -> Unit = {},
 ): RaftThreadScreenPayload {
     if (projection.evicted) {
@@ -45,6 +46,9 @@ internal fun applyUnifiedScopeProjectionToPayload(
             envelope.toThreadMessageItem(
                 currentUserId = currentUserId,
                 diagnostics = diagnostics,
+            )?.withUnifiedLocalMemberFallback(
+                sourceSenderNameBlank = envelope.fact.senderName.isBlank(),
+                memberResolver = memberResolver,
             ) ?: return@forEach
         canonicalById[projected.id] = projected
     }
@@ -95,7 +99,15 @@ internal fun applyUnifiedScopeProjectionToPayload(
                 projection.parentCanonicalFact
                     ?.takeIf { it.envelope.fact.id == targetParentId }
                     ?.envelope
-                    ?.toThreadMessageItem(currentUserId = currentUserId, diagnostics = diagnostics)
+                    ?.let { envelope ->
+                        envelope.toThreadMessageItem(
+                            currentUserId = currentUserId,
+                            diagnostics = diagnostics,
+                        )?.withUnifiedLocalMemberFallback(
+                            sourceSenderNameBlank = envelope.fact.senderName.isBlank(),
+                            memberResolver = memberResolver,
+                        )
+                    }
             val matchingParentPreview =
                 projection.parentPreview?.takeIf { it.preview.id == targetParentId }
             when {
@@ -138,6 +150,7 @@ internal fun applyUnifiedScopeProjectionToPayload(
                     val stub =
                         matchingParentPreview.preview.toUnifiedPreviewThreadMessageItem(
                             currentUserId = currentUserId,
+                            memberResolver = memberResolver,
                         )
                     if (stub != null) {
                         nextOrigin = stub

@@ -12,6 +12,9 @@ import build.raft.app.model.InboxItemKind
 import build.raft.app.model.MemberKind
 import build.raft.app.model.MessageId
 import build.raft.app.model.ServerId
+import build.raft.app.network.sync.CanonicalConversationContextV2
+import build.raft.app.network.sync.CanonicalMessageEnvelopeV2
+import build.raft.app.network.sync.CanonicalMessageNodeV2
 import build.raft.app.network.sync.CanonicalMessageV2BaselineCoordinator
 import build.raft.app.network.sync.CanonicalMessageV2Coverage
 import build.raft.app.network.sync.CanonicalMessageV2DurableAccessEvictor
@@ -25,15 +28,21 @@ import build.raft.app.network.sync.DurablePartitionKey
 import build.raft.app.network.sync.MessagePreviewIngestionCoordinator
 import build.raft.app.network.sync.MessagePreviewRecord
 import build.raft.app.network.sync.MessagePreviewSource
+import build.raft.app.network.sync.MessageRefV2
 import build.raft.app.network.sync.RaftThreadReplyWindowCache
+import build.raft.app.network.sync.ReplyMembershipV2
 import build.raft.app.network.sync.ReplyPreview
+import build.raft.app.network.sync.ReplyScopeRefV2
 import build.raft.app.network.sync.SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID
+import build.raft.app.network.sync.ScopedMessagePreviewCandidate
 import build.raft.app.network.sync.SqlDelightCanonicalMessageV2Store
 import build.raft.app.network.sync.SyncScopeKey
 import build.raft.app.network.sync.ThreadRepliesAcceptedProjection
 import build.raft.app.network.sync.ThreadRepliesPageIdentity
 import build.raft.app.network.sync.ThreadRepliesReadModel
 import build.raft.app.network.sync.ThreadRepliesScopeIdentity
+import build.raft.app.network.sync.TopLevelScopeRefV2
+import build.raft.app.network.sync.UnifiedScopeProjection
 import build.raft.app.network.sync.extractInboxItemMessagePreviews
 import build.raft.app.resolveThreadRouteIdentity
 import build.raft.app.shared.data.local.RaftDatabase
@@ -49,11 +58,14 @@ import build.raft.app.thread.ThreadOpenFrameInputs
 import build.raft.app.thread.ThreadOpenFrameRows
 import build.raft.app.thread.ThreadOpenTraceSession
 import build.raft.app.thread.ThreadUnifiedLoadingSlot
+import build.raft.app.thread.UnifiedLocalMemberProfile
 import build.raft.app.thread.applyUnifiedLocalThreadOpen
+import build.raft.app.thread.applyUnifiedScopeProjectionToPayload
 import build.raft.app.thread.resolveThreadUnifiedLoadingState
 import build.raft.app.thread.shouldUseSilentFirstFrameCalibration
 import build.raft.messagesync.core.MessageWindowDirection
 import build.raft.messagesync.core.MessageWindowProof
+import build.raft.messagesync.core.ScopeCoverageSummary
 import build.raft.messagesync.core.evaluateMessageWindowSegment
 import build.raft.messagesync.core.evaluateThreadIdNonBodyEvolution
 import build.raft.messagesync.core.isMessageBehindServerHistoryCutoff
@@ -746,6 +758,197 @@ class MessageSyncEnginePhase1bTest {
         } finally {
             scope.cancel()
         }
+    }
+
+    @Test
+    fun canonicalLooseRealtimeFactBeatsPreviewStubAndMemberResolverPopulatesPreviewAuthors() = withDatabase { driver, db ->
+        val store = SqlDelightCanonicalMessageV2Store(database = db, now = { 60_000L })
+        val engine = CanonicalMessageV2GenerationEngine(
+            coordinator = CanonicalMessageV2BaselineCoordinator(),
+            store = store,
+            snapshotCommitObserver = CanonicalMessageV2SnapshotCommitObserver {},
+        )
+        val coordinator = MessagePreviewIngestionCoordinator(engine = engine, nowMillis = { 60_000L })
+        val reader = CanonicalMessageV2DurableLastKnownReader(
+            store = store,
+            previewKnownReplyCountFallback = engine::cachedPreviewKnownReplyCount,
+        )
+        val part = partition()
+        val gen = engine.partitionGeneration(part)
+        val threadScope = SyncScopeKey(part, "th-3f83", "thread")
+
+        // 1. Realtime writes a canonical loose fact for m-loose-reply into messageEntity
+        //    (coverage = null -> outside any proven segment).
+        val canonicalLooseReply =
+            CanonicalMessageEnvelopeV2(
+                fact = CanonicalMessageNodeV2(
+                    id = "m-loose-reply",
+                    seq = 50L,
+                    senderType = "agent",
+                    senderId = "agent-tenny",
+                    content = "Full canonical loose realtime reply",
+                    messageType = "chat",
+                    createdAt = "2026-12-05T06:00:00Z",
+                    senderName = "Tenny",
+                    bodyRevision = "1",
+                ),
+                context = CanonicalConversationContextV2.Thread(
+                    replyScope = ReplyScopeRefV2(serverA, "th-3f83"),
+                    parentTopLevelScope = TopLevelScopeRefV2.Channel(serverA, "ch-1"),
+                    rootMessageRef = MessageRefV2(serverA, "m-parent-3f83"),
+                ),
+                replyMembership = ReplyMembershipV2(
+                    root = MessageRefV2(serverA, "m-parent-3f83"),
+                    parentScope = ReplyScopeRefV2(serverA, "th-3f83"),
+                ),
+            )
+        store.applyCoverage(
+            scope = threadScope,
+            envelopes = listOf(canonicalLooseReply),
+            coverage = null,
+            revAtRequest = 0L,
+            userDriven = false,
+            threadParent = CanonicalMessageV2ThreadParent(
+                parentScopeKind = "channel",
+                parentScopeId = "ch-1",
+                rootMessageId = "m-parent-3f83",
+            ),
+        )
+
+        // 2. Activity row carries parent preview (no senderName, only senderId+senderKind)
+        //    + a lossy preview for m-loose-reply with a newer non-body timestamp (no bodyRevision),
+        //    triggering KeepStoredBodyMarkNeedsFullHydration so BOTH the canonical loose fact in
+        //    messageEntity and the lossy stub in messagePreviewEntity coexist on disk (Hands 3f83b320).
+        val item = InboxItem(
+            key = "thread-3f83",
+            kind = InboxItemKind.Thread,
+            channelId = ChannelId("ch-1"),
+            channelName = "proj-mobile",
+            threadChannelId = ChannelId("th-3f83"),
+            parentChannelId = ChannelId("ch-1"),
+            parentChannelKind = ConversationKind.Channel,
+            parentChannelType = "channel",
+            parentMessageId = MessageId("m-parent-3f83"),
+            parentMessagePreview = "Parent question needing member join",
+            parentMessageBodyRevision = "1",
+            parentMessageSenderId = "u-artin",
+            parentMessageSenderKind = MemberKind.Human,
+            parentMessageCreatedAt = "2026-12-05T05:59:00Z",
+            latestActivityMessageId = MessageId("m-loose-reply"),
+            latestActivityPreview = "Full canonical loose realtime reply",
+            latestActivityBodyRevision = "2",
+            latestActivityAt = "2026-12-05T06:01:00Z",
+            latestActivitySenderId = "agent-tenny",
+            latestActivitySenderName = null,
+            latestActivitySenderKind = MemberKind.Agent,
+            replyCount = 1,
+        )
+
+        // Verify extractInboxItemMessagePreviews preserves senderType for parent & latestActivity.
+        val extracted = extractInboxItemMessagePreviews(item, writtenAtMs = 60_000L)
+        assertEquals("user", extracted.first { it.preview.id == "m-parent-3f83" }.preview.senderType)
+        assertEquals("agent", extracted.first { it.preview.id == "m-loose-reply" }.preview.senderType)
+
+        coordinator.ingestActivityItems(
+            partition = part,
+            items = listOf(item),
+            expectedPartitionGeneration = gen,
+            unifiedMessageStoreEnabled = true,
+        )
+        assertEquals(1L, countPreviewRows(driver, serverA, "th-3f83"), "preview stub coexists with canonical loose fact")
+
+        val members = mapOf(
+            "u-artin" to UnifiedLocalMemberProfile(
+                displayName = "Artin",
+                handle = "artin",
+                kind = "human",
+                avatarWireValue = "https://cdn.raft.build/artin.png",
+            ),
+            "agent-tenny" to UnifiedLocalMemberProfile(
+                displayName = "Tenny",
+                handle = "Tenny",
+                kind = "agent",
+                avatarWireValue = "pixel:tenny",
+            ),
+        )
+        val routePayload = RaftThreadScreenPayload(
+            surfaceKind = RaftThreadSurfaceKind.ReplyThread,
+            instanceId = "th-3f83",
+            sourceThreadId = "th-3f83",
+            streamChannelId = "th-3f83",
+            parentChannelId = "ch-1",
+            parentMessageId = "m-parent-3f83",
+            originParentMessageId = "m-parent-3f83",
+            originStatus = "loading",
+            status = "loading",
+        )
+
+        // Base durable payload is null (simulating loose fact outside proven segment); unified open MUST:
+        // (a) serve canonical loose fact for m-loose-reply (NOT the lossy preview stub), and
+        // (b) resolve Artin's displayName & avatar on the ActivityParent preview stub via memberResolver.
+        val opened = applyUnifiedLocalThreadOpen(
+            routePayload = routePayload,
+            baseDurablePayload = null,
+            reader = reader,
+            partition = part,
+            threadChannelId = "th-3f83",
+            currentUserId = userA,
+            unifiedMessageStoreEnabled = true,
+            fallbackKnownReplyCount = 1,
+            memberResolver = { memberId -> members[memberId] },
+        )
+        assertNotNull(opened)
+        val origin = assertNotNull(opened.originMessage)
+        assertEquals("Artin", origin.authorName)
+        assertEquals("artin", origin.authorHandle)
+        assertEquals("human", origin.authorKind)
+        assertEquals("https://cdn.raft.build/artin.png", origin.avatarWireValue)
+
+        val reply = opened.messages.single()
+        assertEquals("m-loose-reply", reply.id)
+        assertFalse(reply.activityPreviewSeed, "canonical loose fact must beat preview stub")
+        assertEquals("Full canonical loose realtime reply", reply.body)
+        assertEquals("Tenny", reply.authorName)
+        assertEquals("agent", reply.authorKind)
+        assertEquals("pixel:tenny", reply.avatarWireValue)
+        assertEquals(50L, reply.seq)
+
+        // Verify reactive parent preview projection also joins memberResolver.
+        val reactiveProjection = UnifiedScopeProjection(
+            scope = threadScope,
+            canonicalEnvelopes = emptyList(),
+            coverageSummary = ScopeCoverageSummary(
+                reachesOldest = false,
+                headAtVerify = false,
+                highestCoveredSeq = null,
+                lowestCoveredSeq = null,
+                hasOlderGap = true,
+                hasNewerGap = true,
+                segmentCount = 0,
+                hasLocalCoverage = false,
+            ),
+            parentPreview = ScopedMessagePreviewCandidate(
+                scopeKind = "channel",
+                scopeId = "ch-1",
+                preview = MessagePreviewRecord(
+                    id = "m-parent-3f83",
+                    content = "Parent question needing member join",
+                    senderId = "u-artin",
+                    senderName = null,
+                    senderType = "user",
+                    source = MessagePreviewSource.ActivityParent,
+                    writtenAtMs = 60_000L,
+                ),
+            ),
+        )
+        val projected = applyUnifiedScopeProjectionToPayload(
+            currentPayload = routePayload,
+            projection = reactiveProjection,
+            currentUserId = userA,
+            memberResolver = { memberId -> members[memberId] },
+        )
+        assertEquals("Artin", projected.originMessage?.authorName)
+        assertEquals("https://cdn.raft.build/artin.png", projected.originMessage?.avatarWireValue)
     }
 }
 

@@ -221,9 +221,56 @@ internal fun RaftThreadScreenPayload.withActivityOpenSeed(
             errorCode = null,
         )
     }
-    val knownIds = messages.mapTo(mutableSetOf()) { it.id }
-    val newestSeq = newestServerSeqOrNull()
-    val newestCreatedAt = messages.mapNotNull { it.createdAtEpochMillis }.maxOrNull()
+    val seedById = seed.associateBy { it.id }
+    var enrichedExisting = false
+    val enrichedMessages =
+        messages.map { existing ->
+            val candidate = seedById[existing.id]
+            if (candidate == null || !existing.activityPreviewSeed) {
+                existing
+            } else {
+                val resolvedName =
+                    existing.authorName.takeIf { it.isNotBlank() }
+                        ?: candidate.authorName.takeIf { it.isNotBlank() }
+                        ?: existing.authorName
+                val resolvedHandle =
+                    existing.authorHandle.takeIf { it.isNotBlank() }
+                        ?: candidate.authorHandle.takeIf { it.isNotBlank() }
+                        ?: resolvedName
+                val resolvedAvatar =
+                    existing.avatarWireValue?.takeIf { it.isNotBlank() }
+                        ?: candidate.avatarWireValue?.takeIf { it.isNotBlank() }
+                val resolvedKind =
+                    if (existing.authorName.isBlank() && candidate.authorKind.isNotBlank()) {
+                        candidate.authorKind
+                    } else {
+                        existing.authorKind
+                    }
+                val resolvedSeq = existing.seq ?: candidate.seq
+                if (
+                    resolvedName == existing.authorName &&
+                    resolvedHandle == existing.authorHandle &&
+                    resolvedAvatar == existing.avatarWireValue &&
+                    resolvedKind == existing.authorKind &&
+                    resolvedSeq == existing.seq
+                ) {
+                    existing
+                } else {
+                    enrichedExisting = true
+                    existing.copy(
+                        authorName = resolvedName,
+                        authorHandle = resolvedHandle,
+                        authorKind = resolvedKind,
+                        avatarLabel = resolvedName.toRaftAvatarLabel(),
+                        avatarWireValue = resolvedAvatar,
+                        seq = resolvedSeq,
+                    )
+                }
+            }
+        }
+    val knownIds = enrichedMessages.mapTo(mutableSetOf()) { it.id }
+    val newestSeq = enrichedMessages.mapNotNull { it.seq }.maxOrNull()
+    val newestCreatedAt = enrichedMessages.mapNotNull { it.createdAtEpochMillis }.maxOrNull()
     val newer =
         seed.filter { message ->
             message.id !in knownIds &&
@@ -234,9 +281,11 @@ internal fun RaftThreadScreenPayload.withActivityOpenSeed(
                     else -> false
                 }
         }
-    if (newer.isEmpty()) return this
+    if (newer.isEmpty()) {
+        return if (enrichedExisting) copy(messages = enrichedMessages.sortedByThreadTimeline()) else this
+    }
     return copy(
-        messages = (messages + newer).sortedByThreadTimeline(),
+        messages = (enrichedMessages + newer).sortedByThreadTimeline(),
         durableLastKnown = true,
         canLoadMoreAfter = false,
     )

@@ -16,6 +16,58 @@ import build.raft.app.network.sync.evaluateVersionFirstMerge
 import build.raft.app.network.sync.toThreadMessageItem
 import build.raft.app.toRaftAvatarLabel
 
+internal data class UnifiedLocalMemberProfile(
+    val displayName: String,
+    val handle: String = displayName,
+    val kind: String? = null,
+    val avatarWireValue: String? = null,
+)
+
+internal fun RaftThreadMessageItem.withUnifiedLocalMemberFallback(
+    sourceSenderNameBlank: Boolean,
+    memberResolver: (memberId: String) -> UnifiedLocalMemberProfile?,
+): RaftThreadMessageItem {
+    if (authorKind == "system" || authorKind == "external") return this
+    val cleanAuthorId = authorId.trim().takeIf { it.isNotEmpty() && it != "unknown" } ?: return this
+    val needsName = sourceSenderNameBlank || authorName.isBlank() || authorName == cleanAuthorId
+    val needsAvatar = avatarWireValue.isNullOrBlank()
+    if (!needsName && !needsAvatar) return this
+    val member = memberResolver(cleanAuthorId) ?: return this
+    val resolvedName =
+        if (needsName) {
+            listOf(member.displayName, member.handle)
+                .mapNotNull { candidate -> candidate.trim().takeIf { it.isNotEmpty() && it != cleanAuthorId } }
+                .firstOrNull()
+                ?: authorName
+        } else {
+            authorName
+        }
+    val resolvedHandle =
+        if (needsName || authorHandle.isBlank()) {
+            listOf(member.handle, resolvedName)
+                .mapNotNull { candidate -> candidate.trim().takeIf { it.isNotEmpty() && it != cleanAuthorId } }
+                .firstOrNull()
+                ?: authorHandle
+        } else {
+            authorHandle
+        }
+    val resolvedAvatar =
+        if (needsAvatar) {
+            member.avatarWireValue?.trim()?.takeIf { it.isNotEmpty() } ?: avatarWireValue
+        } else {
+            avatarWireValue
+        }
+    if (resolvedName == authorName && resolvedHandle == authorHandle && resolvedAvatar == avatarWireValue) {
+        return this
+    }
+    return copy(
+        authorName = resolvedName,
+        authorHandle = resolvedHandle,
+        avatarLabel = resolvedName.toRaftAvatarLabel(),
+        avatarWireValue = resolvedAvatar,
+    )
+}
+
 internal data class UnifiedOriginLookupResult(
     val message: RaftThreadMessageItem,
     val needsSilentHydration: Boolean,
@@ -45,6 +97,7 @@ internal suspend fun resolveUnifiedReplyOriginFromLocalStore(
     parentMessageId: String,
     currentUserId: String,
     unifiedMessageStoreEnabled: Boolean,
+    memberResolver: (memberId: String) -> UnifiedLocalMemberProfile? = { null },
     diagnostics: (String) -> Unit = {},
 ): UnifiedOriginLookupResult? {
     if (!unifiedMessageStoreEnabled) return null
@@ -64,6 +117,9 @@ internal suspend fun resolveUnifiedReplyOriginFromLocalStore(
             fact?.envelope?.toThreadMessageItem(
                 currentUserId = currentUserId,
                 diagnostics = diagnostics,
+            )?.withUnifiedLocalMemberFallback(
+                sourceSenderNameBlank = fact.envelope.fact.senderName.isBlank(),
+                memberResolver = memberResolver,
             )
         if (projected != null) {
             return UnifiedOriginLookupResult(
@@ -81,7 +137,11 @@ internal suspend fun resolveUnifiedReplyOriginFromLocalStore(
             parentChannelId?.trim()?.takeIf { it.isNotEmpty() }?.let { expectedChannelId ->
                 previewHits.firstOrNull { it.scopeId == expectedChannelId }
             } ?: previewHits.first()
-        val projected = preferred.preview.toUnifiedPreviewThreadMessageItem(currentUserId = currentUserId)
+        val projected =
+            preferred.preview.toUnifiedPreviewThreadMessageItem(
+                currentUserId = currentUserId,
+                memberResolver = memberResolver,
+            )
         if (projected != null) {
             return UnifiedOriginLookupResult(
                 message = projected,
@@ -105,6 +165,7 @@ internal fun mergeUnifiedThreadLocalMessages(
     canonicalMessages: List<RaftThreadMessageItem>,
     previews: List<MessagePreviewRecord>,
     currentUserId: String,
+    memberResolver: (memberId: String) -> UnifiedLocalMemberProfile? = { null },
 ): UnifiedMergedTimelineResult {
     if (previews.isEmpty()) {
         return UnifiedMergedTimelineResult(
@@ -132,7 +193,11 @@ internal fun mergeUnifiedThreadLocalMessages(
                 truncated = preview.truncated,
             )
         if (existing == null) {
-            val projected = preview.toUnifiedPreviewThreadMessageItem(currentUserId = currentUserId) ?: return@forEach
+            val projected =
+                preview.toUnifiedPreviewThreadMessageItem(
+                    currentUserId = currentUserId,
+                    memberResolver = memberResolver,
+                ) ?: return@forEach
             byId[cleanId] = projected
             previewSuppliedIds += cleanId
             if (preview.needsFullHydration || preview.truncated) {
@@ -167,13 +232,17 @@ internal fun mergeUnifiedThreadLocalMessages(
             MessageVersionMergeDecision.ReplaceDisplayedBodyWithPreviewAndHydrate,
             is MessageVersionMergeDecision.AcceptIncoming,
             -> {
-                byId[cleanId] =
+                val updated =
                     existing.copy(
                         body = preview.content,
                         bodyRevision = preview.bodyRevision?.toLongOrNull() ?: existing.bodyRevision,
                         activityPreviewSeed = true,
                         activityPreviewTruncated = preview.truncated,
+                    ).withUnifiedLocalMemberFallback(
+                        sourceSenderNameBlank = existing.authorName.isBlank(),
+                        memberResolver = memberResolver,
                     )
+                byId[cleanId] = updated
                 previewSuppliedIds += cleanId
                 hydrationNeededIds += cleanId
             }
@@ -188,7 +257,7 @@ internal fun mergeUnifiedThreadLocalMessages(
 }
 
 /**
- * Applies the Unified Read Path (cross-scope parent lookup + isolated preview pre-population +
+ * Applies the Unified Read Path (cross-scope parent lookup + canonical-first preview merge +
  * `knownReplyCount` soft-hint silent calibration) to a first-frame thread open payload.
  *
  * When [unifiedMessageStoreEnabled] is false, returns [baseDurablePayload] completely untouched
@@ -203,6 +272,7 @@ internal suspend fun applyUnifiedLocalThreadOpen(
     currentUserId: String,
     unifiedMessageStoreEnabled: Boolean,
     fallbackKnownReplyCount: Int? = null,
+    memberResolver: (memberId: String) -> UnifiedLocalMemberProfile? = { null },
     diagnostics: (String) -> Unit = {},
 ): RaftThreadScreenPayload? {
     if (!unifiedMessageStoreEnabled) return baseDurablePayload
@@ -228,6 +298,7 @@ internal suspend fun applyUnifiedLocalThreadOpen(
                     parentMessageId = parentMessageId,
                     currentUserId = currentUserId,
                     unifiedMessageStoreEnabled = true,
+                    memberResolver = memberResolver,
                     diagnostics = diagnostics,
                 )
             if (originHit != null) {
@@ -270,11 +341,38 @@ internal suspend fun applyUnifiedLocalThreadOpen(
             resolvedOrigin?.replyCount?.takeIf { it > 0 },
         ).maxOrNull()
 
+    // First-principles invariant (Hands 3f83b320): a canonical fact already stored in messageEntity
+    // (including loose realtime rows outside the segmented timeline window) ALWAYS beats a lossy
+    // messagePreviewEntity stub of the same or older version.
+    val canonicalMessages =
+        buildList {
+            val baseMessages = baseDurablePayload?.messages.orEmpty()
+            addAll(baseMessages)
+            if (threadScope != null && scopePreviews.isNotEmpty()) {
+                val presentIds = baseMessages.mapTo(HashSet(baseMessages.size)) { it.id }
+                scopePreviews.forEach { preview ->
+                    val cleanId = preview.id.trim().takeIf { it.isNotEmpty() } ?: return@forEach
+                    if (!presentIds.add(cleanId)) return@forEach
+                    val canonicalFact = reader.readFactById(threadScope, cleanId) ?: return@forEach
+                    val projected =
+                        canonicalFact.envelope.toThreadMessageItem(
+                            currentUserId = currentUserId,
+                            diagnostics = diagnostics,
+                        )?.withUnifiedLocalMemberFallback(
+                            sourceSenderNameBlank = canonicalFact.envelope.fact.senderName.isBlank(),
+                            memberResolver = memberResolver,
+                        ) ?: return@forEach
+                    add(projected)
+                }
+            }
+        }
+
     val mergedTimeline =
         mergeUnifiedThreadLocalMessages(
-            canonicalMessages = baseDurablePayload?.messages.orEmpty(),
+            canonicalMessages = canonicalMessages,
             previews = scopePreviews,
             currentUserId = currentUserId,
+            memberResolver = memberResolver,
         )
 
     val hasAnyLocalData =
@@ -331,33 +429,54 @@ internal suspend fun applyUnifiedLocalThreadOpen(
 
 internal fun MessagePreviewRecord.toUnifiedPreviewThreadMessageItem(
     currentUserId: String,
+    memberResolver: (memberId: String) -> UnifiedLocalMemberProfile? = { null },
 ): RaftThreadMessageItem? {
     val cleanId = id.trim().takeIf { it.isNotEmpty() } ?: return null
     if (content.isBlank() && attachmentCount <= 0) return null
-    val rawKind = senderType?.trim()?.lowercase()
+    val authorId = senderId?.trim().orEmpty()
+    val member = authorId.takeIf { it.isNotEmpty() && it != ActivitySeedSystemSenderId }?.let(memberResolver)
+    val rawKind = senderType?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: member?.kind?.trim()?.lowercase()
     val kind =
         when (rawKind) {
             "agent" -> "agent"
             "system" -> "system"
             "external", "external_projection" -> "external"
             else -> "human"
-        }.let { projected -> if (senderId?.trim() == ActivitySeedSystemSenderId) "system" else projected }
-    val authorId = senderId?.trim().orEmpty()
+        }.let { projected -> if (authorId == ActivitySeedSystemSenderId) "system" else projected }
     val authorName =
         if (kind == "system") {
             ActivitySeedSystemAuthorName
         } else {
-            senderName?.trim()?.takeIf { it.isNotEmpty() }.orEmpty()
+            listOf(senderName, member?.displayName, member?.handle)
+                .mapNotNull { candidate -> candidate?.trim()?.takeIf { it.isNotEmpty() && it != authorId } }
+                .firstOrNull()
+                .orEmpty()
+        }
+    val authorHandle =
+        if (kind == "system") {
+            ActivitySeedSystemAuthorName
+        } else {
+            listOf(member?.handle, authorName)
+                .mapNotNull { candidate -> candidate?.trim()?.takeIf { it.isNotEmpty() && it != authorId } }
+                .firstOrNull()
+                .orEmpty()
+        }
+    val avatarWireValue =
+        if (kind == "system") {
+            null
+        } else {
+            member?.avatarWireValue?.trim()?.takeIf { it.isNotEmpty() }
         }
     val timestamp = createdAt?.trim()?.takeIf { it.isNotEmpty() } ?: updatedAt?.trim().orEmpty()
     return RaftThreadMessageItem(
         id = cleanId,
         authorId = authorId,
         authorName = authorName,
-        authorHandle = authorName,
+        authorHandle = authorHandle,
         authorKind = kind,
         isOwn = kind != "system" && authorId.isNotEmpty() && authorId == currentUserId,
         avatarLabel = authorName.toRaftAvatarLabel(),
+        avatarWireValue = avatarWireValue,
         timestampLabel = timestamp,
         createdAtEpochMillis = timestamp.takeIf { it.isNotEmpty() }?.let(::parseRaftTimestampEpochMillisOrNull),
         bodyRevision = bodyRevision?.toLongOrNull(),

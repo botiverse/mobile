@@ -2913,6 +2913,9 @@ internal class SharedThreadStore(
                                     currentPayload = current.payload,
                                     projection = projection,
                                     currentUserId = context.provenance.principalId,
+                                    memberResolver = { memberId ->
+                                        dataSource.resolveLocalMemberProfile(context.provenance.serverId, memberId)
+                                    },
                                     diagnostics = { msg -> diagnosticsLogger?.invoke(msg) },
                                 )
                             val lostAccess = projection.lastChangeReason == MessageSyncScopeChangeReason.ScopeEvicted
@@ -2932,6 +2935,9 @@ internal class SharedThreadStore(
                             currentPayload = currentPayload,
                             projection = projection,
                             currentUserId = context.provenance.principalId,
+                            memberResolver = { memberId ->
+                                dataSource.resolveLocalMemberProfile(context.provenance.serverId, memberId)
+                            },
                             diagnostics = { msg -> diagnosticsLogger?.invoke(msg) },
                         )
                     }
@@ -4572,22 +4578,76 @@ internal class SharedThreadViewModel(
 }
 
 /**
- * #proj-mobile:#265: overlay a durable last-known timeline (newest page or anchored SQLite island)
- * onto an owner-verified in-memory payload so header metadata (title/subtitle/members/tasks/
- * settingsActions), live channelArchived state, membership/send capabilities, and ReplyThread
- * originMessage are never wiped by a bare routePayload disk copy.
+ * #proj-mobile:#265 & Hands f8ac7fc2: overlay a durable last-known timeline (newest page or
+ * anchored SQLite island) onto an owner-verified in-memory payload so header metadata
+ * (title/subtitle/members/tasks/settingsActions), live channelArchived state, membership/send
+ * capabilities, and ReplyThread originMessage are never wiped by a bare routePayload disk copy.
+ *
+ * Monotonic convergence invariant (Hands f8ac7fc2): when [durable] is a sparse, unproven loose
+ * tail (`durableLastKnown && !durableReachedOldest && !durableHasOlderStored`, e.g., 1 loose
+ * realtime row anchored from Activity) that is NOT strictly older than [this.messages], union
+ * [this.messages] with [durable.messages] instead of collapsing a rendered 35-message timeline
+ * down to 1 message (which caused a 35 -> 1 -> 30 layout bounce). Proven segments and strictly
+ * older historical jumps still replace [this.messages] cleanly.
  */
-private fun RaftThreadScreenPayload.withDurableTimelineOverlay(
+internal fun RaftThreadScreenPayload.withDurableTimelineOverlay(
     durable: RaftThreadScreenPayload,
-): RaftThreadScreenPayload =
-    copy(
+): RaftThreadScreenPayload {
+    val existingMinSeq = messages.mapNotNull { it.seq }.minOrNull()
+    val durableMinSeq = durable.messages.mapNotNull { it.seq }.minOrNull()
+    val isSparseUnprovenDurableTail =
+        durable.durableLastKnown &&
+            !durable.durableReachedOldest &&
+            !durable.durableHasOlderStored &&
+            durable.messages.isNotEmpty() &&
+            messages.size > durable.messages.size
+    val sharesAnyMessageId =
+        if (isSparseUnprovenDurableTail) {
+            val existingIds = messages.mapTo(HashSet(messages.size)) { it.id }
+            durable.messages.any { it.id in existingIds }
+        } else {
+            false
+        }
+    val durableIsNotStrictlyOlder =
+        existingMinSeq != null && durableMinSeq != null && durableMinSeq >= existingMinSeq
+    val mergeSparseTailWithExisting =
+        isSparseUnprovenDurableTail && (sharesAnyMessageId || durableIsNotStrictlyOlder)
+    val resolvedMessages =
+        if (mergeSparseTailWithExisting) {
+            mergeDurableOverlayMessages(existing = messages, incoming = durable.messages)
+        } else {
+            durable.messages
+        }
+    val retainedOlderThanDurable =
+        mergeSparseTailWithExisting &&
+            existingMinSeq != null &&
+            (durableMinSeq == null || existingMinSeq < durableMinSeq)
+    val resolvedCanLoadMoreBefore =
+        if (retainedOlderThanDurable) {
+            canLoadMoreBefore || durable.canLoadMoreBefore
+        } else {
+            durable.canLoadMoreBefore
+        }
+    val resolvedDurableReachedOldest =
+        if (retainedOlderThanDurable) {
+            durableReachedOldest
+        } else {
+            durable.durableReachedOldest
+        }
+    val resolvedDurableHasOlderStored =
+        if (retainedOlderThanDurable) {
+            false
+        } else {
+            durable.durableHasOlderStored
+        }
+    return copy(
         status = durable.status,
         backgroundRefreshing = durable.backgroundRefreshing,
         durableLastKnown = durable.durableLastKnown,
-        messages = durable.messages,
-        canLoadMoreBefore = durable.canLoadMoreBefore,
-        durableReachedOldest = durable.durableReachedOldest,
-        durableHasOlderStored = durable.durableHasOlderStored,
+        messages = resolvedMessages,
+        canLoadMoreBefore = resolvedCanLoadMoreBefore,
+        durableReachedOldest = resolvedDurableReachedOldest,
+        durableHasOlderStored = resolvedDurableHasOlderStored,
         durableHasNewerStored = durable.durableHasNewerStored,
         canLoadMoreAfter = durable.canLoadMoreAfter,
         olderMessagesStatus = durable.olderMessagesStatus,
@@ -4621,3 +4681,48 @@ private fun RaftThreadScreenPayload.withDurableTimelineOverlay(
         silentFirstFrameCalibration = durable.silentFirstFrameCalibration,
         unifiedMessageStoreEnabled = durable.unifiedMessageStoreEnabled || unifiedMessageStoreEnabled,
     ).withOriginReplyCountAtLeastLoadedReplies()
+}
+
+private fun mergeDurableOverlayMessages(
+    existing: List<RaftThreadMessageItem>,
+    incoming: List<RaftThreadMessageItem>,
+): List<RaftThreadMessageItem> {
+    val byId = LinkedHashMap<String, RaftThreadMessageItem>(existing.size + incoming.size)
+    existing.forEach { byId[it.id] = it }
+    incoming.forEach { candidate ->
+        val current = byId[candidate.id]
+        if (current == null) {
+            byId[candidate.id] = candidate
+            return@forEach
+        }
+        if (current.hasLocalSendState()) {
+            return@forEach
+        }
+        val currentRev = current.bodyRevision
+        val candidateRev = candidate.bodyRevision
+        val adoptCandidate =
+            when {
+                current.activityPreviewSeed && !candidate.activityPreviewSeed -> true
+                !current.activityPreviewSeed && candidate.activityPreviewSeed ->
+                    candidateRev != null && currentRev != null && candidateRev > currentRev
+                candidateRev != null && currentRev != null -> candidateRev >= currentRev
+                else -> true
+            }
+        if (adoptCandidate) {
+            byId[candidate.id] =
+                candidate.copy(
+                    authorName = candidate.authorName.takeIf { it.isNotBlank() } ?: current.authorName,
+                    authorHandle = candidate.authorHandle.takeIf { it.isNotBlank() } ?: current.authorHandle,
+                    avatarWireValue = candidate.avatarWireValue?.takeIf { it.isNotBlank() } ?: current.avatarWireValue,
+                    replyCount = maxOf(current.replyCount, candidate.replyCount),
+                    unreadReplyCount = maxOf(current.unreadReplyCount, candidate.unreadReplyCount),
+                    firstUnreadReplyMessageId = candidate.firstUnreadReplyMessageId ?: current.firstUnreadReplyMessageId,
+                    isThreadFollowed = current.isThreadFollowed || candidate.isThreadFollowed,
+                    inlineReplies = candidate.inlineReplies ?: current.inlineReplies,
+                    threadChannelId = candidate.threadChannelId ?: current.threadChannelId,
+                    isSaved = current.isSaved || candidate.isSaved,
+                )
+        }
+    }
+    return byId.values.toList().sortedByThreadTimeline()
+}
