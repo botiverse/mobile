@@ -21,7 +21,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
@@ -46,6 +45,7 @@ import build.raft.designsystem.components.RaftIconButtonSize
 import build.raft.designsystem.components.RaftMenuItem
 import build.raft.designsystem.components.RaftMenuSeparator
 import build.raft.designsystem.components.RaftSiteDomain
+import build.raft.designsystem.components.RaftTouchTargetSize
 import build.raft.designsystem.components.raftClickable
 import build.raft.designsystem.components.raftSafeAreaHorizontalPadding
 import build.raft.designsystem.text.RaftText
@@ -333,7 +333,14 @@ internal fun RaftAppBrowserTopBar(
     }
 }
 
-/** Compact `[N]` badge trigger in the App top bar opening the multi-page switcher sheet. */
+/**
+ * Compact `[N]` badge trigger in the App top bar opening the multi-page switcher sheet. The pill
+ * draws 32dp; [raftClickable] takes a finger's taps 44dp round it, and the 6dp each side of it here
+ * keep that 44dp square clear of the More button 2dp beside it, where the neighbour would win.
+ */
+/** (44 - 32) / 2: the room each side of the 32dp tab-count pill its 44dp touch target reaches into. */
+private val RaftAppBrowserTabCountReach = (RaftTouchTargetSize - 32.dp) / 2
+
 @Composable
 private fun RaftAppBrowserTabCountButton(
     count: Int,
@@ -345,11 +352,13 @@ private fun RaftAppBrowserTabCountButton(
     Box(
         modifier =
             Modifier
+                .padding(horizontal = RaftAppBrowserTabCountReach)
                 .heightIn(min = 32.dp) // app-only: top-bar tab count pill target
                 .widthIn(min = 32.dp)
                 .testTag(RAFT_APP_BROWSER_SWITCHER_BUTTON_TAG)
                 .semantics { contentDescription = label }
-                .clip(shape)
+                // No clip before raftClickable: it would cut its touch target and focus ring to
+                // the pill. The fill and edge follow the shape; raftClickable clips its press.
                 .background(colors.fillSubtle, shape)
                 .border(RaftStroke.Hairline, colors.lineSeam, shape)
                 .raftClickable(onClick = onClick, shape = shape, tier = RaftHoverTier.Subtle)

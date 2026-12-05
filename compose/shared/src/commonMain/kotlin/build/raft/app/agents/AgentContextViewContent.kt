@@ -93,6 +93,12 @@ import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
 import build.raft.designsystem.tokens.RaftRadius
 import build.raft.designsystem.tokens.RaftStroke
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
+import build.raft.designsystem.components.RaftSeparator
+import build.raft.designsystem.components.RaftTextLink
+import build.raft.designsystem.components.RaftTextLinkVariant
 
 internal const val AGENT_CONTEXT_SECTION_SYSTEM_TAG = "agent-context-section-system"
 internal const val AGENT_CONTEXT_SECTION_TOOLS_TAG = "agent-context-section-tools"
@@ -103,6 +109,8 @@ internal const val AGENT_CONTEXT_JUMP_TRIGGER_TAG = "agent-context-jump-trigger"
 internal const val AGENT_CONTEXT_JUMP_TOP_TAG = "agent-context-jump-top"
 internal const val AGENT_CONTEXT_JUMP_END_TAG = "agent-context-jump-end"
 internal const val AGENT_CONTEXT_TRIGGER_ROW_TAG = "agent-context-trigger-row"
+internal const val AGENT_CONTEXT_SEND_STEP_TAG = "agent-context-send-step"
+internal const val AGENT_CONTEXT_SHOW_COMMAND_TAG = "agent-context-show-command"
 
 private const val CONTEXT_TEXT_FOLD_THRESHOLD_LINES = 14
 private const val CONTEXT_TEXT_FOLD_PREVIEW_LINES = 10
@@ -163,6 +171,7 @@ internal fun AgentContextViewBodySections(
     timeContext: RaftTimeContext?,
     onCopyText: (String) -> Unit,
     onCopyCallId: (String) -> Unit,
+    sent: AgentContextViewSentMessage? = null,
     onJumpToTop: () -> Unit = {},
     onJumpToEnd: () -> Unit = {},
     modifier: Modifier = Modifier,
@@ -353,6 +362,7 @@ internal fun AgentContextViewBodySections(
                                         row = row,
                                         toolPairs = toolPairs,
                                         agentName = agentName,
+                                        sent = sent,
                                         timeContext = timeContext,
                                         isActiveMatch = isActiveMatch || highlightedMessageIndex == row.messageIndex,
                                         isSearchMatch = isMatch,
@@ -841,6 +851,7 @@ private fun AgentContextMessageRowCard(
     row: AgentContextViewDisplayRow,
     toolPairs: AgentContextViewToolPairs,
     agentName: String,
+    sent: AgentContextViewSentMessage?,
     timeContext: RaftTimeContext?,
     isActiveMatch: Boolean,
     isSearchMatch: Boolean,
@@ -871,16 +882,18 @@ private fun AgentContextMessageRowCard(
             stringResource(Res.string.agent_context_view_message_index, row.messageIndex + 1)
         }
     val shape = RoundedCornerShape(RaftRadius.Control)
+    // The send step carries the info wash (web AgentContextViewSendStep), so its row stays plain,
+    // also when it is the row the panel opened at.
     val bgColor =
         when {
-            containsTrigger -> colors.infoSoft
+            containsTrigger -> colors.layerCanvas
             isActiveMatch -> colors.warningSoft
             isSearchMatch -> colors.fillSubtle
             else -> colors.layerCanvas
         }
     val borderColor =
         when {
-            containsTrigger -> colors.infoStrong
+            containsTrigger -> colors.lineHairline
             isActiveMatch -> colors.warningStrong
             else -> colors.lineHairline
         }
@@ -942,6 +955,8 @@ private fun AgentContextMessageRowCard(
                 timeContext = timeContext,
                 isTrigger = isTriggerPart,
                 stepNumber = stepNumber,
+                messageIndex = row.messageIndex,
+                sent = sent,
                 pairedResult = pairedResult,
                 onCopyText = onCopyText,
                 onCopyCallId = onCopyCallId,
@@ -960,6 +975,8 @@ private fun AgentContextMessageRowCard(
                         timeContext = timeContext,
                         isTrigger = false,
                         stepNumber = null,
+                        messageIndex = member.messageIndex,
+                        sent = null,
                         pairedResult = null,
                         onCopyText = onCopyText,
                         onCopyCallId = onCopyCallId,
@@ -977,6 +994,8 @@ private fun AgentContextMessagePartView(
     timeContext: RaftTimeContext?,
     isTrigger: Boolean,
     stepNumber: Int?,
+    messageIndex: Int,
+    sent: AgentContextViewSentMessage?,
     pairedResult: AgentContextViewPart.ToolResult?,
     onCopyText: (String) -> Unit,
     onCopyCallId: (String) -> Unit,
@@ -1046,6 +1065,8 @@ private fun AgentContextMessagePartView(
                 AgentContextTriggerToolUseCard(
                     part = part,
                     stepNumber = stepNumber,
+                    messageIndex = messageIndex,
+                    sent = sent,
                     onCopyText = onCopyText,
                 )
             } else {
@@ -1156,64 +1177,202 @@ private fun AgentContextMessagePartView(
     }
 }
 
+/**
+ * The message the context sent, for the send step (web `sent`): its text and time as the panel's
+ * excerpt has them, and its author's avatar.
+ */
+internal data class AgentContextViewSentMessage(
+    val body: String,
+    val timeLabel: String,
+    val agentId: String,
+    val agentName: String,
+    val agentAvatarWireValue: String?,
+    val serverId: String?,
+)
+
+/** The command's name, as code (not copy to translate). */
+private const val AGENT_CONTEXT_SEND_COMMAND = "raft message send"
+
+private val agentContextSendTargetPattern = Regex("""--(?:target|channel)[= ](?:'([^']*)'|"([^"]*)"|(\S+))""")
+
+/** `raft message send`'s target, as the command names it (web `sendTarget`); null when it doesn't. */
+internal fun agentContextViewSendTarget(part: AgentContextViewPart.ToolUse): String? {
+    val command = part.flatArguments?.firstOrNull { it.first == "command" }?.second ?: part.inputJson
+    val match = agentContextSendTargetPattern.find(command) ?: return null
+    return match.groupValues.drop(1).firstOrNull { it.isNotEmpty() }
+}
+
+/**
+ * The call that sent the message, the turn's last step (web AgentContextViewSendStep): "Step N ·
+ * Sent this message" and the message index on the info wash; in a canvas card ringed in ink, the
+ * command's name and target, the message as the channel shows it with a Show command text link,
+ * and the command behind it. Without the message's text, the command shows at once.
+ */
 @Composable
 private fun AgentContextTriggerToolUseCard(
     part: AgentContextViewPart.ToolUse,
     stepNumber: Int?,
+    messageIndex: Int,
+    sent: AgentContextViewSentMessage?,
     onCopyText: (String) -> Unit,
 ) {
     var showCommand by remember(part.toolUseId, part.inputJson) { mutableStateOf(false) }
     val colors = RaftTheme.colors
+    val typography = RaftTheme.typography
+    val sentMessage = sent?.takeIf { it.body.isNotBlank() }
+    val commandShown = showCommand || sentMessage == null
+    val target = remember(part.inputJson, part.flatArguments) { agentContextViewSendTarget(part) }
     val heading =
         if (stepNumber != null) {
             stringResource(Res.string.agent_context_view_step_sent, stepNumber)
         } else {
             stringResource(Res.string.agent_context_view_step_sent_no_step)
         }
+    // Web `rounded-xl bg-info-soft p-2`.
+    val washShape = RoundedCornerShape(12.dp)
+    val cardShape = RoundedCornerShape(RaftRadius.Control)
     Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .testTag(AGENT_CONTEXT_SEND_STEP_TAG)
+                .background(colors.infoSoft, washShape)
+                .padding(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            RaftBadge(
+            RaftText(
                 text = heading,
-                appearance = RaftBadgeAppearance.Soft,
-                variant = RaftBadgeVariant.Information,
-                icon = { RaftSlotIcon(RaftLucideIconName.Send) },
+                style = typography.footnote.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.foreground,
+                modifier = Modifier.weight(1f),
             )
-            Spacer(Modifier.weight(1f))
-            RaftButton(
-                text =
-                    stringResource(
-                        if (showCommand) {
-                            Res.string.agent_context_view_step_hide_command
-                        } else {
-                            Res.string.agent_context_view_step_show_command
-                        }
-                    ),
-                onClick = { showCommand = !showCommand },
-                variant = RaftButtonVariant.Ghost,
-                size = RaftButtonSize.Md,
+            RaftText(
+                text = stringResource(Res.string.agent_context_view_message_index, messageIndex + 1),
+                style = typography.monoMeta.copy(fontFeatureSettings = "tnum"),
+                color = colors.foregroundHint,
+                maxLines = 1,
             )
         }
-        if (showCommand) {
-            RaftCodeBlock(
-                text = part.inputJson,
-                action = {
-                    RaftIconButton(
-                        onClick = { onCopyText(part.inputJson) },
-                        tooltip = stringResource(Res.string.common_copy),
-                        variant = RaftButtonVariant.Ghost,
-                        size = RaftIconButtonSize.Sm,
+        // Web `rounded-lg bg-layer-canvas ring-2 ring-foreground`.
+        Column(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .clip(cardShape)
+                    .background(colors.layerCanvas, cardShape)
+                    .border(2.dp, colors.foreground, cardShape),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RaftLucideIcon(
+                    name = RaftLucideIconName.LocateFixed,
+                    modifier = Modifier.size(16.dp),
+                    color = raftArgbHex(colors.foregroundMuted),
+                )
+                RaftText(
+                    text =
+                        buildAnnotatedString {
+                            withStyle(typography.monoMeta.toSpanStyle()) {
+                                append(if (part.toolName == "Bash" || target != null) AGENT_CONTEXT_SEND_COMMAND else part.toolName)
+                            }
+                            if (target != null) {
+                                append(" ")
+                                withStyle(SpanStyle(color = colors.foregroundMuted)) {
+                                    append(stringResource(Res.string.agent_context_view_step_send_to, target))
+                                }
+                            }
+                        },
+                    style = typography.callout,
+                    color = colors.foreground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            RaftSeparator()
+            if (sentMessage != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    RaftMemberAvatar(
+                        identity =
+                            RaftMemberAvatarIdentity(
+                                kind = MemberKind.Agent,
+                                memberId = sentMessage.agentId,
+                                serverId = sentMessage.serverId,
+                            ),
+                        label = sentMessage.agentName,
+                        avatarSize = 28.dp,
+                        carriedAvatarWireValue = sentMessage.agentAvatarWireValue,
+                    )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        RaftSlotIcon(RaftLucideIconName.Copy)
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RaftText(
+                                text = sentMessage.agentName,
+                                style = typography.footnote.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.foreground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            RaftText(
+                                text = sentMessage.timeLabel,
+                                style = typography.monoMeta,
+                                color = colors.foregroundHint,
+                                maxLines = 1,
+                            )
+                        }
+                        AgentContextFoldableText(text = sentMessage.body.trim(), mono = false)
+                        RaftTextLink(
+                            text =
+                                stringResource(
+                                    if (showCommand) {
+                                        Res.string.agent_context_view_step_hide_command
+                                    } else {
+                                        Res.string.agent_context_view_step_show_command
+                                    }
+                                ),
+                            onClick = { showCommand = !showCommand },
+                            variant = RaftTextLinkVariant.Strong,
+                            style = typography.caption,
+                            modifier = Modifier.testTag(AGENT_CONTEXT_SHOW_COMMAND_TAG),
+                        )
                     }
-                },
-            )
+                }
+            }
+            if (commandShown) {
+                Box(Modifier.fillMaxWidth().padding(8.dp)) {
+                    RaftCodeBlock(
+                        text = part.inputJson,
+                        action = {
+                            RaftIconButton(
+                                onClick = { onCopyText(part.inputJson) },
+                                tooltip = stringResource(Res.string.common_copy),
+                                variant = RaftButtonVariant.Ghost,
+                                size = RaftIconButtonSize.Sm,
+                            ) {
+                                RaftSlotIcon(RaftLucideIconName.Copy)
+                            }
+                        },
+                    )
+                }
+            }
         }
     }
 }

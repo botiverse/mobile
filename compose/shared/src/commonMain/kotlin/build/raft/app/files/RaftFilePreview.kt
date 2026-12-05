@@ -5523,10 +5523,12 @@ internal fun RaftFilePreviewComposerImageEditor(
                         // RaftTextField's box (layer-card, 1dp line-field, control radius): this
                         // field stays the platform TextField for its autofocus and keyboard-height
                         // callback, which the editor's bottom padding follows.
+                        // As tall as the Lg Add beside it (a field is control height: 44dp by
+                        // touch, 34dp under a fine pointer); its look is unchanged.
                         modifier =
                             Modifier
                                 .weight(1f)
-                                .heightIn(min = 36.dp)
+                                .heightIn(min = RaftTheme.controls.height)
                                 .background(RaftTheme.colors.layerCard, RoundedCornerShape(RaftRadius.Control))
                                 .border(RaftStroke.Hairline, RaftTheme.colors.lineField, RoundedCornerShape(RaftRadius.Control))
                                 .padding(horizontal = 10.dp, vertical = 8.dp)
@@ -5535,7 +5537,7 @@ internal fun RaftFilePreviewComposerImageEditor(
                         onClick = { addTextAnnotation() },
                         tooltip = stringResource(Res.string.common_add),
                         variant = RaftButtonVariant.Primary,
-                        size = RaftIconButtonSize.Md,
+                        size = RaftIconButtonSize.Lg,
                         enabled = !saving && !editorFinishing && textDraft.text.isNotBlank()
                     ) {
                         RaftSlotIcon(RaftLucideIconName.Check)

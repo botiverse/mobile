@@ -70,6 +70,16 @@ class ComposerImageEditorScreenshotTest {
         EditorPage(image = image, history = penHistory(), tool = RaftComposerImageEditorTool.Pencil, penOptions = true)
     }
 
+    // The text tool's field and its Lg Add, one height (#proj-mobile:#566 B4).
+    @Test
+    fun textToolLight() = capture("file.preview.image-editor.text", RaftAppAppearance.Light) { image ->
+        EditorPage(
+            image = image,
+            history = RaftComposerImageEditorHistory(content = RaftComposerImageEditorContent()),
+            tool = RaftComposerImageEditorTool.Text,
+        )
+    }
+
     private fun penHistory(): RaftComposerImageEditorHistory {
         // Canvas pixels of the turned 4:3 picture on the 390dp stage; the exact spot only matters
         // for the golden.

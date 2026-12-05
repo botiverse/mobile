@@ -780,6 +780,15 @@ fun SelectGallery() {
                 endMark = RaftPickerTriggerEndMark.Remove,
                 leadingIcon = { RaftGlyphIcon(RaftGlyph.Hash, size = 14.dp) },
             )
+            Caption("Control height, icon only (web h-control w-control): rest, applied, two marks")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                RaftPickerTriggerButton(onClick = {}) { RaftGlyphIcon(RaftGlyph.ArrowUpDown, size = 18.dp) }
+                RaftPickerTriggerButton(onClick = {}, hasValue = true) { RaftGlyphIcon(RaftGlyph.ArrowUpDown, size = 18.dp) }
+                RaftPickerTriggerButton(onClick = {}, horizontalPadding = 8.dp) {
+                    RaftGlyphIcon(RaftGlyph.Hash, size = 16.dp)
+                    RaftGlyphIcon(RaftGlyph.AtSign, size = 16.dp)
+                }
+            }
             // A scrolling filter row measures its triggers at an unbounded width: each keeps
             // its whole label (a weighted label once measured to nothing, icon-only chips).
             Caption("In a scrolling row; capped at 200dp, the label ellipsizes")

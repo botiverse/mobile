@@ -416,7 +416,9 @@ internal fun raftPickerTriggerLook(
  * [size] [RaftPickerTriggerSize.Chip] is the same trigger at the editable chip's metrics
  * ([RaftTaskStatusBadge] `Md`: 22dp, chip radius, 7dp ends, 6dp gap, 12/16 semibold, 12dp
  * chevron and icon), for a value picker that sits beside a status badge (web
- * InlineBadgeEditor: task Status and Assignee are both 22px chips).
+ * InlineBadgeEditor: task Status and Assignee are both 22px chips). [RaftPickerTriggerSize.Control]
+ * is the trigger as tall as the field beside it (web `h-control`), as the icon-only triggers of
+ * the overload with a `content` face are.
  *
  * [endMark] [RaftPickerTriggerEndMark.Remove] ends it in a 14dp × in its ink instead of the
  * chevron: an applied filter whose press takes it away (web SearchFilterBar's channel chip,
@@ -441,37 +443,25 @@ fun RaftPickerTriggerButton(
     endMark: RaftPickerTriggerEndMark = RaftPickerTriggerEndMark.Chevron,
     onClickLabel: String? = null,
 ) {
-    val colors = RaftTheme.colors
-    val source = interactionSource ?: remember { RaftDirectInteractionSource() }
-    val look = raftPickerTriggerLook(hasValue, invalid, enabled, colors)
-    // `hover:bg-fill-medium` (`overlay-medium` over an applied filter's `info-soft`), and the
-    // same on press: a button, not a field.
-    val overlay = rememberRaftStateOverlay(source, RaftHoverTier.Medium, enabled = enabled)
-    val isFocused = raftIsFocused(source)
-    val focused = enabled && isFocused
-    val radius = size.radius
-    val shape = RoundedCornerShape(radius)
-    Row(
-        modifier.raftSlot("picker-trigger-button")
-            // At least the size's height: large text grows the chip instead of clipping its label.
-            .heightIn(min = size.height)
-            .raftTouchTarget(enabled, source, onClick)
-            .raftFocusRing(focused, radius, colors)
-            .background(look.fill, shape)
-            .raftStateOverlay(overlay, shape)
-            .border(RaftStroke.Hairline, look.ring, shape)
-            .raftPointerHover(source)
-            .clickable(source, indication = null, enabled = enabled, onClickLabel = onClickLabel, role = Role.Button, onClick = onClick)
-            .padding(horizontal = horizontalPadding, vertical = size.verticalPadding),
-        verticalAlignment = Alignment.CenterVertically,
+    val look = raftPickerTriggerLook(hasValue, invalid, enabled, RaftTheme.colors)
+    RaftPickerTriggerFrame(
+        onClick = onClick,
+        modifier = modifier,
+        look = look,
+        enabled = enabled,
+        size = size,
+        interactionSource = interactionSource,
+        horizontalPadding = horizontalPadding,
+        onClickLabel = onClickLabel,
     ) {
+        val iconSize = size.iconSize
         RaftPickerTriggerContent(
             gap = contentGap,
             leading =
                 leadingIcon?.let { icon ->
                     {
                         CompositionLocalProvider(LocalRaftContentColor provides look.ink) {
-                            Box(Modifier.size(size.iconSize), contentAlignment = Alignment.Center) { icon() }
+                            Box(Modifier.size(iconSize), contentAlignment = Alignment.Center) { icon() }
                         }
                     }
                 },
@@ -495,16 +485,111 @@ fun RaftPickerTriggerButton(
                 if (showIndicator) {
                     when (endMark) {
                         RaftPickerTriggerEndMark.Chevron -> {
-                            { RaftGlyphIcon(RaftGlyph.ChevronDown, size = size.iconSize, color = look.indicator) }
+                            { RaftGlyphIcon(RaftGlyph.ChevronDown, size = iconSize, color = look.indicator) }
                         }
                         RaftPickerTriggerEndMark.Remove -> {
-                            { RaftGlyphIcon(RaftGlyph.X, size = size.iconSize, color = look.ink) }
+                            { RaftGlyphIcon(RaftGlyph.X, size = iconSize, color = look.ink) }
                         }
                     }
                 } else {
                     null
                 },
         )
+    }
+}
+
+/**
+ * A [RaftPickerTriggerButton] whose face is [content] instead of a label and a chevron (web
+ * `<PickerTriggerButton>` with its own children): an icon-only sort, a runtime filter that shows
+ * the chosen runtimes' marks. The same frame, fill, ring, press, focus and touch target; [content]
+ * is centred, [contentGap] apart, with [LocalRaftContentColor] set to the trigger's ink (web
+ * `text-foreground` on such a trigger: `foreground`, `foreground-disabled` when disabled). At
+ * [RaftPickerTriggerSize.Control] with the default 0dp [horizontalPadding] it is at least
+ * square (web `h-control w-control px-0`); a wider face (two marks and "+1") grows it, so give
+ * that one its ends (web `w-auto px-2`). Name it with [onClickLabel] and a content description:
+ * the face has no words.
+ */
+@Composable
+fun RaftPickerTriggerButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    hasValue: Boolean = false,
+    invalid: Boolean = false,
+    enabled: Boolean = true,
+    size: RaftPickerTriggerSize = RaftPickerTriggerSize.Control,
+    interactionSource: MutableInteractionSource? = null,
+    horizontalPadding: Dp = 0.dp,
+    contentGap: Dp = 4.dp,
+    onClickLabel: String? = null,
+    content: @Composable () -> Unit,
+) {
+    val colors = RaftTheme.colors
+    val look = raftPickerTriggerLook(hasValue, invalid, enabled, colors)
+    val ink = if (enabled) colors.foreground else colors.foregroundDisabled
+    RaftPickerTriggerFrame(
+        onClick = onClick,
+        modifier = modifier.widthIn(min = raftPickerTriggerHeight(size)),
+        look = look,
+        enabled = enabled,
+        size = size,
+        interactionSource = interactionSource,
+        horizontalPadding = horizontalPadding,
+        onClickLabel = onClickLabel,
+        horizontalArrangement = Arrangement.spacedBy(contentGap, Alignment.CenterHorizontally),
+    ) {
+        CompositionLocalProvider(LocalRaftContentColor provides ink) { content() }
+    }
+}
+
+/** The height of a [RaftPickerTriggerButton] at [size]: [RaftPickerTriggerSize.Control] follows the theme's control height. */
+@Composable
+private fun raftPickerTriggerHeight(size: RaftPickerTriggerSize): Dp =
+    if (size == RaftPickerTriggerSize.Control) RaftTheme.controls.height else size.height
+
+/** The corners of a [RaftPickerTriggerButton] at [size]: [RaftPickerTriggerSize.Control] takes `--control-radius`. */
+@Composable
+private fun raftPickerTriggerRadius(size: RaftPickerTriggerSize): Dp =
+    if (size == RaftPickerTriggerSize.Control) RaftTheme.controls.controlRadius else size.radius
+
+/** [RaftPickerTriggerButton]'s box: fill, ring, press and hover, focus ring and the 44dp touch target. */
+@Composable
+private fun RaftPickerTriggerFrame(
+    onClick: () -> Unit,
+    modifier: Modifier,
+    look: RaftPickerTriggerLook,
+    enabled: Boolean,
+    size: RaftPickerTriggerSize,
+    interactionSource: MutableInteractionSource?,
+    horizontalPadding: Dp,
+    onClickLabel: String?,
+    horizontalArrangement: Arrangement.Horizontal = Arrangement.Start,
+    content: @Composable () -> Unit,
+) {
+    val colors = RaftTheme.colors
+    val source = interactionSource ?: remember { RaftDirectInteractionSource() }
+    // `hover:bg-fill-medium` (`overlay-medium` over an applied filter's `info-soft`), and the
+    // same on press: a button, not a field.
+    val overlay = rememberRaftStateOverlay(source, RaftHoverTier.Medium, enabled = enabled)
+    val isFocused = raftIsFocused(source)
+    val focused = enabled && isFocused
+    val radius = raftPickerTriggerRadius(size)
+    val shape = RoundedCornerShape(radius)
+    Row(
+        modifier.raftSlot("picker-trigger-button")
+            // At least the size's height: large text grows the chip instead of clipping its label.
+            .heightIn(min = raftPickerTriggerHeight(size))
+            .raftTouchTarget(enabled, source, onClick)
+            .raftFocusRing(focused, radius, colors)
+            .background(look.fill, shape)
+            .raftStateOverlay(overlay, shape)
+            .border(RaftStroke.Hairline, look.ring, shape)
+            .raftPointerHover(source)
+            .clickable(source, indication = null, enabled = enabled, onClickLabel = onClickLabel, role = Role.Button, onClick = onClick)
+            .padding(horizontal = horizontalPadding, vertical = size.verticalPadding),
+        horizontalArrangement = horizontalArrangement,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        content()
     }
 }
 
@@ -567,7 +652,9 @@ private const val PickerTriggerTrailingId = "picker-trigger-trailing"
  * [RaftPickerTriggerButton]'s metrics: [Default] is raft-ui PickerTriggerButton (32dp
  * minimum, control radius, 10dp ends, footnote, 14dp marks); [Chip] the editable chip's
  * (22dp, chip radius, 7dp ends, 12/16, 12dp marks), the same box as [RaftTaskStatusBadge]
- * [RaftTaskStatusBadgeSize.Md] so the two read as one kind of control in a row.
+ * [RaftTaskStatusBadgeSize.Md] so the two read as one kind of control in a row; [Control] is
+ * as tall as a field (web `h-control`: the theme's control height, 44dp with a finger and 34dp
+ * under a fine pointer, at `--control-radius`), for a trigger beside a search box.
  */
 enum class RaftPickerTriggerSize(
     internal val height: Dp,
@@ -584,6 +671,13 @@ enum class RaftPickerTriggerSize(
         verticalPadding = 0.dp,
         iconSize = 12.dp,
     ),
+
+    /**
+     * Web `h-control`: as tall as the field beside it. Its height and radius follow
+     * [build.raft.designsystem.theme.RaftControlMetrics.height] and `controlRadius` at
+     * composition; the values here are the touch ones.
+     */
+    Control(height = 44.dp, radius = 10.dp, horizontalPadding = 10.dp, verticalPadding = 4.dp, iconSize = 14.dp),
 }
 
 /**

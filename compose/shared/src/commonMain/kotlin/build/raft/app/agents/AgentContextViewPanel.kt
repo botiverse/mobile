@@ -462,6 +462,15 @@ internal fun AgentContextViewPanelSurface(
                             timeContext = timeContext,
                             onCopyText = onCopyText,
                             onCopyCallId = onCopyCallId,
+                            sent =
+                                AgentContextViewSentMessage(
+                                    body = request.messageBody,
+                                    timeLabel = request.createdAtLabel,
+                                    agentId = request.agentId,
+                                    agentName = request.agentName,
+                                    agentAvatarWireValue = request.agentAvatarWireValue,
+                                    serverId = request.serverId,
+                                ),
                             onJumpToTop = { scrollScope.launch { scrollState.animateScrollTo(0) } },
                             onJumpToEnd = { scrollScope.launch { scrollState.animateScrollTo(scrollState.maxValue) } },
                         )

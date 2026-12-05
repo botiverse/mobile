@@ -1,16 +1,12 @@
 package build.raft.app
 
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -55,12 +51,14 @@ import build.raft.designsystem.components.RaftIconButton
 import build.raft.designsystem.components.RaftIconButtonSize
 import build.raft.designsystem.components.RaftMenuItem
 import build.raft.designsystem.components.RaftMenuLabel
+import build.raft.designsystem.components.RaftPickerTriggerButton
+import build.raft.designsystem.components.RaftPickerTriggerSize
 import build.raft.designsystem.components.RaftPressSurface
 import build.raft.designsystem.components.raftClickable
 import build.raft.designsystem.text.RaftText
+import build.raft.designsystem.theme.LocalRaftContentColor
 import build.raft.designsystem.theme.RaftTheme
 import build.raft.designsystem.tokens.RaftRadius
-import build.raft.designsystem.tokens.RaftStroke
 import build.raft.designsystem.components.rememberRaftInteractionSource
 
 /*
@@ -162,7 +160,7 @@ private fun AgentMigrationTargetSortIcon(
 }
 
 /**
- * Icon-only Sort menu button (web `TargetSortMenu`, slock #17635): square button at control height
+ * Icon-only Sort menu button (web `TargetSortMenu`, slock #17635): a square [RaftPickerTriggerButton] at control height
  * showing the active sort icon, tinted `infoSoft` when a non-default sort is applied.
  */
 @Composable
@@ -173,47 +171,24 @@ internal fun AgentMigrationTargetSortMenu(
     modifier: Modifier = Modifier,
 ) {
     val colors = RaftTheme.colors
-    val height = RaftTheme.controls.height
     var expanded by remember { mutableStateOf(false) }
     val applied = sort != AgentMigrationTargetSort.Recommended
     val sortLabel = agentMigrationTargetSortLabel(sort)
     val accessibleLabel = stringResource(Res.string.settings_computers_rack_sort_label, sortLabel)
-    val shape = RoundedCornerShape(RaftTheme.controls.controlRadius)
-    val fill =
-        when {
-            !enabled -> colors.fillMuted
-            applied -> colors.infoSoft
-            else -> Color.Transparent
-        }
-    val ink = if (enabled) colors.foreground else colors.foregroundDisabled
 
     Box(modifier = modifier) {
-        Box(
+        RaftPickerTriggerButton(
+            onClick = { expanded = !expanded },
+            hasValue = applied,
+            enabled = enabled,
+            size = RaftPickerTriggerSize.Control,
+            onClickLabel = accessibleLabel,
             modifier =
                 Modifier
-                    .size(height)
-                    .background(fill, shape)
-                    .then(
-                        if (!applied || !enabled) {
-                            Modifier.border(RaftStroke.Hairline, colors.lineSeam, shape)
-                        } else {
-                            Modifier
-                        }
-                    )
-                    .raftClickable(
-                        onClick = { expanded = !expanded },
-                        enabled = enabled,
-                        role = Role.Button,
-                        onClickLabel = accessibleLabel,
-                        shape = shape,
-                        tier = RaftHoverTier.Medium,
-                        surface = RaftPressSurface.Paper,
-                    )
                     .semantics { contentDescription = accessibleLabel }
                     .testTag(AgentMigrationTargetTestTags.SortButton),
-            contentAlignment = Alignment.Center,
         ) {
-            AgentMigrationTargetSortIcon(sort = sort, size = 18.dp, color = ink)
+            AgentMigrationTargetSortIcon(sort = sort, size = 18.dp, color = LocalRaftContentColor.current)
         }
         RaftDropdownMenu(
             expanded = expanded,
@@ -263,7 +238,6 @@ internal fun AgentMigrationTargetRuntimeFilter(
     if (choices.isEmpty()) return
     val colors = RaftTheme.colors
     val typography = RaftTheme.typography
-    val height = RaftTheme.controls.height
     var expanded by remember { mutableStateOf(false) }
 
     val activeMarks =
@@ -280,15 +254,7 @@ internal fun AgentMigrationTargetRuntimeFilter(
     val chosenNames = marksToDraw.map { observeRuntimeCatalogDisplayName(it) }
     val summary = memberRemovalImpactJoinLocalized(chosenNames)
     val accessibleLabel = stringResource(Res.string.agent_migration_target_runtime_label, summary)
-    val shape = RoundedCornerShape(RaftTheme.controls.controlRadius)
     val applied = !isDefault
-    val fill =
-        when {
-            !enabled -> colors.fillMuted
-            applied -> colors.infoSoft
-            else -> Color.Transparent
-        }
-    val ink = if (enabled) colors.foreground else colors.foregroundDisabled
 
     Row(
         modifier = modifier,
@@ -296,34 +262,20 @@ internal fun AgentMigrationTargetRuntimeFilter(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box {
-            Row(
+            RaftPickerTriggerButton(
+                onClick = { expanded = !expanded },
+                hasValue = applied,
+                enabled = enabled,
+                size = RaftPickerTriggerSize.Control,
+                horizontalPadding = if (oneSelected) 0.dp else 8.dp,
+                contentGap = 4.dp,
+                onClickLabel = accessibleLabel,
                 modifier =
                     Modifier
-                        .height(height)
-                        .widthIn(min = height)
-                        .background(fill, shape)
-                        .then(
-                            if (!applied || !enabled) {
-                                Modifier.border(RaftStroke.Hairline, colors.lineSeam, shape)
-                            } else {
-                                Modifier
-                            }
-                        )
-                        .raftClickable(
-                            onClick = { expanded = !expanded },
-                            enabled = enabled,
-                            role = Role.Button,
-                            onClickLabel = accessibleLabel,
-                            shape = shape,
-                            tier = RaftHoverTier.Medium,
-                            surface = RaftPressSurface.Paper,
-                        )
-                        .padding(horizontal = if (oneSelected) 0.dp else 8.dp)
                         .semantics { contentDescription = accessibleLabel }
                         .testTag(AgentMigrationTargetTestTags.RuntimeFilterButton),
-                horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
-                verticalAlignment = Alignment.CenterVertically,
             ) {
+                val ink = LocalRaftContentColor.current
                 val markSize = if (marksToDraw.size == 1) 20.dp else 16.dp
                 visibleMarks.forEach { runtimeId ->
                     RaftRuntimeMark(runtimeId = runtimeId, color = ink, size = markSize)

@@ -62,6 +62,13 @@ enum class RaftBadgeVariant {
     Primary,
 
     /**
+     * raft-ui `you`: the `--you` yellow of something that waits for you (the To-answer "Asks you"
+     * mark), a solid 20dp sticker like every solid badge. raft-ui gives only the solid appearance
+     * a `you` look: a soft `you` badge has no wash and an outline one reads as `default`.
+     */
+    You,
+
+    /**
      * raft-ui 0.39 `busy`: the yellow of a working agent, a status, so it stays yellow in every
      * theme. Soft, the Working chip's `presence-busy-soft` tint; solid, a `presence-busy`
      * sticker. An outline Badge has no `busy` look (it reads as `default`).
@@ -110,6 +117,7 @@ internal fun raftBadgeLook(
                             RaftBadgeVariant.Default -> RaftUiPalette.stickerPaper
                             RaftBadgeVariant.Muted -> RaftUiPalette.inactive
                             RaftBadgeVariant.Primary -> colors.brand // follows the theme (Boring Gray grays it)
+                            RaftBadgeVariant.You -> RaftUiPalette.you
                             RaftBadgeVariant.Busy -> RaftUiPalette.presenceBusy
                             RaftBadgeVariant.Information -> RaftUiPalette.info
                             RaftBadgeVariant.Accent -> RaftUiPalette.attention
@@ -137,6 +145,8 @@ internal fun raftBadgeLook(
                             RaftBadgeVariant.Default -> colors.fillMuted
                             RaftBadgeVariant.Muted -> colors.inactiveSoft
                             RaftBadgeVariant.Primary -> colors.brandSoft
+                            // raft-ui has no `soft` + `you` compound: no wash.
+                            RaftBadgeVariant.You -> Color.Transparent
                             RaftBadgeVariant.Busy -> colors.presenceBusySoft
                             RaftBadgeVariant.Information -> colors.infoSoft
                             RaftBadgeVariant.Accent -> colors.attentionSoft
@@ -161,6 +171,7 @@ internal fun raftBadgeLook(
                     ink =
                         when (variant) {
                             RaftBadgeVariant.Default,
+                            RaftBadgeVariant.You,
                             RaftBadgeVariant.Busy,
                             RaftBadgeVariant.Muted -> colors.foregroundMuted
                             RaftBadgeVariant.Primary -> colors.brandStrong
