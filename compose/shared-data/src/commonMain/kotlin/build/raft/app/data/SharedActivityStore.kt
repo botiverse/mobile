@@ -358,6 +358,8 @@ data class ActivityReplyThreadPrewarmMarker(
     val contentGeneration: SharedThreadContentGeneration? = null
 )
 
+private const val MAX_WARM_ACTIVITY_SERVERS: Int = 8
+
 class SharedActivityStore @RaftCoreInternalApi constructor(
     private var authStore: RaftAuthSessionStore,
     private var inboxRepository: InboxRepository,
@@ -694,6 +696,22 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
     private val optimisticSendBaselines = mutableMapOf<String, InboxItem>()
     /** Pending optimistic local message IDs per row key, avoiding double `replyCount` on confirmation. */
     private val pendingOptimisticLocalIds = mutableMapOf<String, MutableList<String>>()
+    /**
+     * Sync Core Cut 3 / Step 0 (`dm:@artin:#190`): bounded LRU of per-server warm Activity state
+     * (`snapshot`, `items`, `senderProfiles`, `realtimeHighWater`, pending optimistic send
+     * baselines) retained across server switches for the same `ownerUserId` so switching back
+     * renders warm rows at 0ms while background revalidation runs. Cleared on [reset].
+     */
+    private val warmServerStates = LinkedHashMap<String, WarmActivityServerState>()
+
+    private class WarmActivityServerState(
+        val ownerUserId: String?,
+        val state: SharedActivityState,
+        val realtimeHighWater: Map<String, ActivityRealtimeHighWater>,
+        val optimisticSendBaselines: Map<String, InboxItem>,
+        val pendingOptimisticLocalIds: Map<String, List<String>>,
+        val lastRowsReadAtEpochMillis: Long?,
+    )
 
     private fun clearRealtimeHighWaterLocked() {
         realtimeHighWater.clear()
@@ -1420,6 +1438,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             lastResetLoadStartedAtMillis = null
             lastRowsReadAtEpochMillis = null
             freshFilterReadAtMillis.clear()
+            warmServerStates.clear()
             readPredictionRevisions = emptyMap()
             readPredictionItemKeys = emptyMap()
             readPredictionHolds = emptyMap()
@@ -1912,6 +1931,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
      */
     private fun selectServer(intent: SharedActivityIntent.ServerSelected) {
         val serverId = intent.serverId.trim().takeIf { it.isNotBlank() } ?: return
+        var warmHit = false
         val switched =
             synchronized(realtimeOwnerLock) {
                 val current = _state.value
@@ -1919,6 +1939,9 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 // Never bound to a server and nothing loading: the first LoadInitial binds the store.
                 if (current.ownerServerId == null && loadJob?.isActive != true) return@synchronized false
                 current.ownerServerId?.let { previous ->
+                    if (current.snapshot != null) {
+                        rememberWarmServerStateLocked(previous, current)
+                    }
                     replyThreadFreshnessLedger.invalidateServer(previous, cause = "activity_server_switch")
                 }
                 clearRealtimeHighWaterLocked()
@@ -1931,26 +1954,68 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 lastRowsReadAtEpochMillis = null
                 freshFilterReadAtMillis.clear()
                 // Web registerServerReset (slock #11383) starts the new server on its last
-                // Activity filter (All when none); the persist slice hydrates that server's
-                // cached rows for it.
-                reduceState(
-                    intent,
-                    SharedActivityState(
-                        ownerServerId = serverId,
-                        ownerUserId = current.ownerUserId,
-                        selectedFilter = rememberedFilter(serverId),
-                        loading = true
-                    )
-                )
+                // Activity filter (All when none); when warm in-memory state matches `(ownerUserId,
+                // serverId, targetFilter)` restore it synchronously at 0ms while revalidating.
+                val targetFilter = rememberedFilter(serverId)
+                val warm =
+                    warmServerStates[serverId]?.takeIf {
+                        it.ownerUserId == current.ownerUserId &&
+                            it.state.snapshot != null &&
+                            it.state.selectedFilter == targetFilter
+                    }
+                val nextState =
+                    if (warm != null) {
+                        warmHit = true
+                        realtimeHighWater.putAll(warm.realtimeHighWater)
+                        optimisticSendBaselines.putAll(warm.optimisticSendBaselines)
+                        warm.pendingOptimisticLocalIds.forEach { (key, ids) ->
+                            pendingOptimisticLocalIds[key] = ids.toMutableList()
+                        }
+                        lastRowsReadAtEpochMillis = warm.lastRowsReadAtEpochMillis
+                        warm.state.copy(
+                            ownerServerId = serverId,
+                            ownerUserId = current.ownerUserId,
+                            selectedFilter = targetFilter,
+                            loading = false,
+                            refreshing = true,
+                            errorCode = null,
+                            loadMoreErrorCode = null,
+                        )
+                    } else {
+                        SharedActivityState(
+                            ownerServerId = serverId,
+                            ownerUserId = current.ownerUserId,
+                            selectedFilter = targetFilter,
+                            loading = true,
+                        )
+                    }
+                reduceState(intent, nextState)
                 true
             }
         if (!switched) return
         localReadAckHold.flush(ActivityListRowHeldEnd.ServerSwitch)
         diagnosticsLogger(
             "store_load domain=activity phase=server_selected serverId=$serverId " +
-                "cached=${_state.value.snapshot != null}"
+                "warmHit=$warmHit cached=${_state.value.snapshot != null}"
         )
         load(refresh = true, headerIndicator = true, intent = SharedActivityIntent.LoadInitial, fetchReason = InboxFetchReason.Initial)
+    }
+
+    private fun rememberWarmServerStateLocked(serverId: String, state: SharedActivityState) {
+        warmServerStates.remove(serverId)
+        warmServerStates[serverId] =
+            WarmActivityServerState(
+                ownerUserId = state.ownerUserId,
+                state = state.copy(loading = false, refreshing = false, errorCode = null, loadMoreErrorCode = null),
+                realtimeHighWater = realtimeHighWater.toMap(),
+                optimisticSendBaselines = optimisticSendBaselines.toMap(),
+                pendingOptimisticLocalIds = pendingOptimisticLocalIds.mapValues { (_, ids) -> ids.toList() },
+                lastRowsReadAtEpochMillis = lastRowsReadAtEpochMillis,
+            )
+        while (warmServerStates.size > MAX_WARM_ACTIVITY_SERVERS) {
+            val oldest = warmServerStates.entries.firstOrNull()?.key ?: break
+            warmServerStates.remove(oldest)
+        }
     }
 
     private suspend fun applyRealtimeEvent(intent: SharedActivityIntent.ApplyRealtimeEvent) {

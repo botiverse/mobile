@@ -91,17 +91,29 @@ internal class RaftDesktopRealtimeHostContext private constructor(
     override val state: RealtimeConnectionState
         get() = client.state
 
+    override val currentHorizon: String?
+        get() = client.currentCursor().horizon
+
     override suspend fun connect(
         serverId: ServerId,
         accessToken: String,
         lastSeq: Long,
         witness: RealtimeConnectionWitnessToken,
+    ): DataResult<Unit> = connect(serverId, accessToken, lastSeq, witness, horizon = null)
+
+    override suspend fun connect(
+        serverId: ServerId,
+        accessToken: String,
+        lastSeq: Long,
+        witness: RealtimeConnectionWitnessToken,
+        horizon: String?,
     ): DataResult<Unit> {
         client.connect(
             RealtimeConnectRequest(
                 auth = RealtimeAuth(token = accessToken, serverId = serverId),
                 lastSeq = lastSeq,
                 witness = witness,
+                horizon = horizon,
             )
         )
         return DataResult.Content(Unit)

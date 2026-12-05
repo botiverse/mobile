@@ -99,6 +99,12 @@ data class RaftRealtimeConnectPlan(
 
 class RaftRealtimeAppScopeState {
     private val joinedChannels = linkedSetOf<ChannelId>()
+    /**
+     * Sync Core Step 0 (`dm:@artin:#190`): bounded LRU of `(serverId -> appliedLastSeq)` retained
+     * across same-principal server switches so returning to a visited server runs incremental
+     * `sync:resume` instead of resetting to 0. Strictly cleared on principal change or session end.
+     */
+    private val savedSeqByServer = LinkedHashMap<ServerId, Long>()
 
     var serverId: ServerId? = null
         private set
@@ -139,12 +145,29 @@ class RaftRealtimeAppScopeState {
     ): RaftRealtimeConnectPlan {
         val cleanPrincipalId = principalId.trim().takeIf { it.isNotBlank() }
         val nextSessionKey = sessionKey(accessToken, serverId)
+        val principalChanged =
+            this.principalId != null && cleanPrincipalId != null && this.principalId != cleanPrincipalId
+        val sameKnownPrincipal =
+            this.principalId != null && cleanPrincipalId != null && this.principalId == cleanPrincipalId
+        val serverChanged = this.serverId != null && this.serverId != serverId
         val sessionChanged =
             when {
-                this.serverId != null && this.serverId != serverId -> true
-                this.principalId != null && cleanPrincipalId != null -> this.principalId != cleanPrincipalId
+                serverChanged -> true
+                principalChanged -> true
+                this.principalId != null && cleanPrincipalId != null -> false
                 else -> sessionKey != null && sessionKey != nextSessionKey
             }
+        if (principalChanged) {
+            savedSeqByServer.clear()
+        }
+        if (sameKnownPrincipal && serverChanged) {
+            this.serverId?.let { outgoing ->
+                if (lastSeq > 0L) rememberServerSeq(outgoing, lastSeq)
+            }
+        }
+        if (rebaseline) {
+            savedSeqByServer.remove(serverId)
+        }
         if (sessionChanged) {
             lastSeq = 0L
             joinedChannels.clear()
@@ -153,24 +176,30 @@ class RaftRealtimeAppScopeState {
             epoch = nextEpoch()
             lastSeq = 0L
         }
-        val resumeSeq =
-            if (sessionChanged || rebaseline) {
-                0L
+        val restoredServerSeq =
+            if (sameKnownPrincipal && serverChanged && !rebaseline) {
+                savedSeqByServer[serverId] ?: 0L
             } else {
-                maxOf(requestedLastSeq.coerceAtLeast(0L), lastSeq)
+                0L
+            }
+        val resumeSeq =
+            when {
+                rebaseline -> 0L
+                sessionChanged && sameKnownPrincipal && serverChanged ->
+                    maxOf(requestedLastSeq.coerceAtLeast(0L), restoredServerSeq)
+                sessionChanged -> 0L
+                else -> maxOf(requestedLastSeq.coerceAtLeast(0L), lastSeq)
             }
         sessionKey = nextSessionKey
         this.principalId = cleanPrincipalId ?: if (sessionChanged) null else this.principalId
         this.serverId = serverId
         this.accessToken = accessToken
-        if (resumeSeq == 0L) {
-            lastSeq = 0L
-        }
+        lastSeq = resumeSeq
         return RaftRealtimeConnectPlan(
             sessionChanged = sessionChanged,
             resumeSeq = resumeSeq,
             epoch = epoch,
-            rebaseline = rebaseline || sessionChanged
+            rebaseline = rebaseline || (sessionChanged && resumeSeq == 0L)
         )
     }
 
@@ -199,8 +228,18 @@ class RaftRealtimeAppScopeState {
         sessionKey = null
         principalId = null
         lastSeq = 0L
+        savedSeqByServer.clear()
         epoch = nextEpoch()
         joinedChannels.clear()
+    }
+
+    private fun rememberServerSeq(target: ServerId, seq: Long) {
+        savedSeqByServer.remove(target)
+        savedSeqByServer[target] = seq
+        while (savedSeqByServer.size > MAX_RETAINED_SERVER_CURSORS) {
+            val oldest = savedSeqByServer.entries.firstOrNull()?.key ?: break
+            savedSeqByServer.remove(oldest)
+        }
     }
 
     private fun sessionKey(accessToken: String, serverId: ServerId): String =
@@ -211,6 +250,10 @@ class RaftRealtimeAppScopeState {
         // Session epochs are app-scope in-memory guards. They are deliberately
         // distinct from persisted cursor epochs and must not be compared across domains.
         return "session-generation-$epochGeneration"
+    }
+
+    private companion object {
+        const val MAX_RETAINED_SERVER_CURSORS = 16
     }
 }
 

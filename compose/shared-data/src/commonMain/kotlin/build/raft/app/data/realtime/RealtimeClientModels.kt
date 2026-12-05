@@ -32,6 +32,12 @@ data class RealtimeConnectRequest(
     val auth: RealtimeAuth,
     val lastSeq: Long = 0,
     val witness: RealtimeConnectionWitnessToken = UnboundRealtimeConnectionWitnessToken,
+    /**
+     * Sync Core Step 0 (`dm:@artin:#190`): optional parked sync horizon paired with [lastSeq]
+     * from an earlier connection to the same `(principalId, serverId)` so returning to a server
+     * resumes incrementally with `sync:resume(lastSeq, sinceHorizon)` instead of cold-fetching.
+     */
+    val horizon: String? = null,
 )
 
 data class RealtimeChannelGap(

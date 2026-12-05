@@ -92,6 +92,13 @@ class SocketIoRealtimeClient(
     private val transportSubscriptions = mutableListOf<RealtimeSubscription>()
     private val joinedChannels = linkedSetOf<ChannelId>()
     private var cursor: RealtimeCursorState = RealtimeCursorPolicy.fromAppliedSeq(0)
+    /**
+     * Sync Core Step 0 (`dm:@artin:#190`): bounded LRU of `(serverId -> RealtimeCursorState)`
+     * retained across same-principal server switches so returning to a visited server restores
+     * `(appliedLastSeq, horizon)` and runs incremental `sync:resume`. Strictly cleared on
+     * principal change or explicit [disconnect].
+     */
+    private val savedCursorByServer = LinkedHashMap<String, RealtimeCursorState>()
     private var connectedServerId: String? = null
     private var connectedPrincipalId: String? = null
     private var currentAuth: RealtimeAuth? = null
@@ -110,6 +117,8 @@ class SocketIoRealtimeClient(
 
     val state: RealtimeConnectionState
         get() = transport.linearize { connectionState }
+
+    fun currentCursor(): RealtimeCursorState = transport.linearize { cursor }
 
     fun setAuthRefreshProvider(provider: ((String, RealtimeAuth?) -> RealtimeAuth?)?) {
         transport.linearize { authRefreshProvider = provider }
@@ -146,7 +155,21 @@ class SocketIoRealtimeClient(
             val requestPrincipalId = request.witness.principalId.trim().takeIf { it.isNotBlank() }
             val principalChanged =
                 connectedPrincipalId != null && requestPrincipalId != null && connectedPrincipalId != requestPrincipalId
-            val sameServerSession = connectedServerId == request.auth.serverId.value && !principalChanged
+            val sameKnownPrincipal =
+                connectedPrincipalId != null && requestPrincipalId != null && connectedPrincipalId == requestPrincipalId
+            val previousServerId = connectedServerId
+            val sameServerSession = previousServerId == request.auth.serverId.value && !principalChanged
+            if (principalChanged) {
+                savedCursorByServer.clear()
+            } else if (sameKnownPrincipal && !sameServerSession && previousServerId != null && cursor.appliedLastSeq > 0L) {
+                rememberServerCursorLocked(previousServerId, cursor)
+            }
+            val restoredCursor =
+                if (sameKnownPrincipal && !sameServerSession) {
+                    savedCursorByServer[request.auth.serverId.value]
+                } else {
+                    null
+                }
             if (!sameServerSession) {
                 joinedChannels.clear()
                 connectedServerId = request.auth.serverId.value
@@ -155,7 +178,29 @@ class SocketIoRealtimeClient(
             currentAuth = request.auth
             val connectionContext = RealtimeSocketConnectionContext(request.auth.serverId, request.witness)
             currentConnectionContext = connectionContext
-            cursor = RealtimeCursorPolicy.connect(cursor, request.lastSeq, sameServerSession)
+            val effectiveLastSeq =
+                when {
+                    request.lastSeq > 0L -> request.lastSeq
+                    restoredCursor != null -> restoredCursor.appliedLastSeq
+                    else -> request.lastSeq
+                }
+            val cursorBase = if (sameServerSession) cursor else (restoredCursor ?: RealtimeCursorPolicy.fromAppliedSeq(0L))
+            val effectiveRestoredHorizon =
+                request.horizon
+                    ?: restoredCursor?.takeIf { effectiveLastSeq > 0L && effectiveLastSeq <= it.appliedLastSeq }?.horizon
+            cursor =
+                RealtimeCursorPolicy.connect(
+                    previous = cursorBase,
+                    lastSeq = effectiveLastSeq,
+                    sameServer = sameServerSession || restoredCursor != null,
+                    restoredHorizon = effectiveRestoredHorizon,
+                )
+            if (!sameServerSession && effectiveLastSeq > 0L && (restoredCursor != null || request.horizon != null)) {
+                logger(
+                    "sync_step0_cursor_restored serverId=${request.auth.serverId.value} " +
+                        "lastSeq=$effectiveLastSeq hasHorizon=${cursor.horizon != null}"
+                )
+            }
             resumeProjectionRetryLastSeq = null
             pendingCatchUpReason = null
             if (!reconnectAllowed) {
@@ -166,11 +211,20 @@ class SocketIoRealtimeClient(
             connectionState = RealtimeConnectionState.Connecting
             lastHeartbeatAtMillis = null
             lastInboundEventAtMillis = null
-            diagnostics?.onConnectRequested(request.auth.serverId, request.lastSeq)
+            diagnostics?.onConnectRequested(request.auth.serverId, effectiveLastSeq)
             ensureTransportListeners()
             restartHeartbeatWatchdog()
-            logger("client_connect_start serverId=${request.auth.serverId.value} lastSeq=${request.lastSeq}")
+            logger("client_connect_start serverId=${request.auth.serverId.value} lastSeq=$effectiveLastSeq hasHorizon=${cursor.horizon != null}")
             transport.connect(request.auth.toWireMap(), connectionContext)
+        }
+    }
+
+    private fun rememberServerCursorLocked(serverId: String, state: RealtimeCursorState) {
+        savedCursorByServer.remove(serverId)
+        savedCursorByServer[serverId] = state
+        while (savedCursorByServer.size > MAX_SAVED_SERVER_CURSORS) {
+            val oldest = savedCursorByServer.entries.firstOrNull()?.key ?: break
+            savedCursorByServer.remove(oldest)
         }
     }
 
@@ -184,6 +238,7 @@ class SocketIoRealtimeClient(
             connectedServerId = null
             connectedPrincipalId = null
             joinedChannels.clear()
+            savedCursorByServer.clear()
             cursor = RealtimeCursorPolicy.fromAppliedSeq(0L)
             resumeProjectionRetryLastSeq = null
             pendingCatchUpReason = null
@@ -1004,6 +1059,8 @@ private fun Any?.topLevelStringOrNull(key: String): String? =
     }
 
 private val realtimePayloadJson = Json { ignoreUnknownKeys = true }
+
+private const val MAX_SAVED_SERVER_CURSORS = 16
 
 private val realtimeAuthRefreshExecutor =
     java.util.concurrent.Executors.newSingleThreadExecutor { runnable ->

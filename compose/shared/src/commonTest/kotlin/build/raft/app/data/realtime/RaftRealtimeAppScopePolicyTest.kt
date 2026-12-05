@@ -63,6 +63,33 @@ class RaftRealtimeAppScopePolicyTest {
     }
 
     @Test
+    fun connectPlanRetainsPerServerSeqAcrossSamePrincipalServerSwitchAndClearsOnPrincipalChange() {
+        val state = RaftRealtimeAppScopeState()
+
+        state.prepareConnect(ServerId("server-1"), "token-1", requestedLastSeq = 10, principalId = "user-1")
+        state.updateFromEvent(MessageNew(message(seq = 42)))
+
+        // Switching to a fresh server under the same principal starts server-2 at 0 while parking server-1=42.
+        val toServer2 = state.prepareConnect(ServerId("server-2"), "token-1", requestedLastSeq = 0, principalId = "user-1")
+        assertTrue(toServer2.sessionChanged)
+        assertEquals(0L, toServer2.resumeSeq)
+        state.updateFromEvent(MessageNew(message(seq = 15)))
+
+        // Returning to server-1 under the same principal restores server-1's parked seq 42 for sync:resume.
+        val backToServer1 = state.prepareConnect(ServerId("server-1"), "token-1", requestedLastSeq = 0, principalId = "user-1")
+        assertTrue(backToServer1.sessionChanged)
+        assertEquals(42L, backToServer1.resumeSeq)
+        assertEquals(42L, state.lastSeq)
+        assertFalse(backToServer1.rebaseline)
+
+        // Switching to a different principal clears all parked server cursors strictly.
+        val otherPrincipal = state.prepareConnect(ServerId("server-2"), "token-2", requestedLastSeq = 0, principalId = "user-2")
+        assertTrue(otherPrincipal.sessionChanged)
+        assertEquals(0L, otherPrincipal.resumeSeq)
+        assertTrue(otherPrincipal.rebaseline)
+    }
+
+    @Test
     fun sessionEndReasonsAreExplicit() {
         assertTrue(RaftRealtimeAppScopePolicy.isSessionEndDisconnectReason("logout"))
         assertTrue(RaftRealtimeAppScopePolicy.isSessionEndDisconnectReason("api_environment_changed"))

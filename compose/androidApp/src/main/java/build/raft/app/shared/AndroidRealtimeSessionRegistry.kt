@@ -21,6 +21,12 @@ internal data class AndroidRealtimeSessionRegistrySnapshot(
     val releasePending: Boolean
 )
 
+/** Parked `(lastSeq, horizon)` cursor for a server whose runtime was temporarily released on server switch (`dm:@artin:#190`). */
+internal data class AndroidParkedRealtimeCursor(
+    val lastSeq: Long,
+    val horizon: String? = null,
+)
+
 /** One desired server after [AndroidRealtimeSessionRegistry.reconcileDesired]. */
 internal data class AndroidRealtimeDesiredRuntime<RuntimeT>(
     val serverId: ServerId,
@@ -28,7 +34,9 @@ internal data class AndroidRealtimeDesiredRuntime<RuntimeT>(
     /** True when this reconcile created the runtime (it was not kept from an earlier one or a grace window). */
     val created: Boolean,
     /** Cursor parked when this server's previous runtime was dropped as undesired; consumed by this acquire. */
-    val parkedResumeSeq: Long?
+    val parkedResumeSeq: Long?,
+    /** Sync horizon paired with [parkedResumeSeq], if held before the runtime was released. */
+    val parkedHorizon: String? = null,
 )
 
 internal data class AndroidRealtimeDesiredReconcileResult<RuntimeT>(
@@ -148,7 +156,9 @@ internal class AndroidRealtimeSessionRegistry<RuntimeT>(
     private val releaseScheduler: AndroidRealtimeReleaseScheduler,
     private val replaceGraceMillis: Long,
     /** Resume cursor of a live runtime, parked when the runtime is dropped for being undesired. */
-    private val resumeSeqOf: (RuntimeT) -> Long = { 0L }
+    private val resumeSeqOf: (RuntimeT) -> Long = { 0L },
+    /** Sync horizon paired with [resumeSeqOf], parked together so returning runs `sync:resume(lastSeq, sinceHorizon)`. */
+    private val resumeHorizonOf: (RuntimeT) -> String? = { null },
 ) {
     private data class Entry<RuntimeT>(
         val runtime: RuntimeT,
@@ -164,7 +174,7 @@ internal class AndroidRealtimeSessionRegistry<RuntimeT>(
      * Cleared by [disconnectAll] (identity replaced, process-wide end) and [disconnectServer]
      * (server-terminal end).
      */
-    private val parkedResumeSeq = linkedMapOf<ServerId, Long>()
+    private val parkedCursors = linkedMapOf<ServerId, AndroidParkedRealtimeCursor>()
 
     /**
      * Multi-session reconcile: [ownerId] holds exactly the servers in [desired]. Servers it no
@@ -199,28 +209,32 @@ internal class AndroidRealtimeSessionRegistry<RuntimeT>(
         val desiredRuntimes =
             desired.map { serverId ->
                 val created = serverId !in entries
-                val parkedSeq = if (created) parkedResumeSeq.remove(serverId) else null
+                val parked = if (created) parkedCursors.remove(serverId) else null
                 if (created) added += serverId
                 AndroidRealtimeDesiredRuntime(
                     serverId = serverId,
                     runtime = acquire(serverId, cleanOwnerId),
                     created = created,
-                    parkedResumeSeq = parkedSeq
+                    parkedResumeSeq = parked?.lastSeq,
+                    parkedHorizon = parked?.horizon,
                 )
             }
         return AndroidRealtimeDesiredReconcileResult(
             desired = desiredRuntimes,
             added = added,
             released = released,
-            parked = parkedResumeSeq.keys.toSet()
+            parked = parkedCursors.keys.toSet()
         )
     }
 
     @Synchronized
-    fun parkedResumeSeq(serverId: ServerId): Long? = parkedResumeSeq[serverId]
+    fun parkedResumeSeq(serverId: ServerId): Long? = parkedCursors[serverId]?.lastSeq
 
     @Synchronized
-    fun parkedResumeSeqs(): Map<ServerId, Long> = parkedResumeSeq.toMap()
+    fun parkedResumeSeqs(): Map<ServerId, Long> = parkedCursors.mapValues { it.value.lastSeq }
+
+    @Synchronized
+    fun takeParkedCursor(serverId: ServerId): AndroidParkedRealtimeCursor? = parkedCursors.remove(serverId)
 
     @Synchronized
     fun acquire(serverId: ServerId, shellInstanceId: String): RuntimeT {
@@ -236,11 +250,15 @@ internal class AndroidRealtimeSessionRegistry<RuntimeT>(
     fun acquireCurrent(
         serverId: ServerId,
         shellInstanceId: String,
-        disconnectReason: String
+        disconnectReason: String,
+        parkStaleCursors: Boolean = false,
     ): RuntimeT {
         entries.toList()
             .filterNot { (existingServerId, _) -> existingServerId == serverId }
             .forEach { (staleServerId, staleEntry) ->
+                if (parkStaleCursors) {
+                    parkRuntimeCursorLocked(staleServerId, staleEntry.runtime)
+                }
                 disconnectAndRemove(staleServerId, staleEntry, disconnectReason)
             }
         return acquire(serverId, shellInstanceId)
@@ -286,7 +304,7 @@ internal class AndroidRealtimeSessionRegistry<RuntimeT>(
 
     @Synchronized
     fun disconnectAll(reason: String) {
-        parkedResumeSeq.clear()
+        parkedCursors.clear()
         entries.toList().forEach { (serverId, entry) ->
             disconnectAndRemove(serverId, entry, reason)
         }
@@ -294,7 +312,7 @@ internal class AndroidRealtimeSessionRegistry<RuntimeT>(
 
     @Synchronized
     fun disconnectServer(serverId: ServerId, reason: String): Boolean {
-        parkedResumeSeq.remove(serverId)
+        parkedCursors.remove(serverId)
         val entry = entries[serverId] ?: return false
         disconnectAndRemove(serverId, entry, reason)
         return true
@@ -315,9 +333,28 @@ internal class AndroidRealtimeSessionRegistry<RuntimeT>(
     }
 
     private fun releaseUndesired(serverId: ServerId, entry: Entry<RuntimeT>) {
-        val resumeSeq = resumeSeqOf(entry.runtime)
-        if (resumeSeq > 0L) parkedResumeSeq[serverId] = resumeSeq
+        parkRuntimeCursorLocked(serverId, entry.runtime)
         disconnectAndRemove(serverId, entry, "undesired_grace_elapsed")
+    }
+
+    private fun parkRuntimeCursorLocked(serverId: ServerId, runtime: RuntimeT) {
+        val resumeSeq = resumeSeqOf(runtime)
+        if (resumeSeq > 0L) {
+            parkedCursors.remove(serverId)
+            parkedCursors[serverId] =
+                AndroidParkedRealtimeCursor(
+                    lastSeq = resumeSeq,
+                    horizon = resumeHorizonOf(runtime),
+                )
+            while (parkedCursors.size > MAX_PARKED_CURSORS) {
+                val oldest = parkedCursors.entries.firstOrNull()?.key ?: break
+                parkedCursors.remove(oldest)
+            }
+        }
+    }
+
+    private companion object {
+        const val MAX_PARKED_CURSORS = 16
     }
 
     private fun disconnectAndRemove(serverId: ServerId, entry: Entry<RuntimeT>, reason: String) {

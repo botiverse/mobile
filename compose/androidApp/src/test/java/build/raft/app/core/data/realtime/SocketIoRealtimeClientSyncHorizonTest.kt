@@ -173,4 +173,69 @@ class SocketIoRealtimeClientSyncHorizonTest {
         assertEquals(mapOf<String, Any>("lastSeq" to 10L, "sinceHorizon" to "999"), harness.resumes().last())
         assertFalse(harness.resumes().any { it["sinceHorizon"] == "800" || it["sinceHorizon"] == "752" })
     }
+
+    @Test
+    fun samePrincipalServerSwitchRestoresParkedSeqAndHorizonAndClearsOnPrincipalChange() {
+        val harness = Harness()
+        val user1 =
+            build.raft.app.data.realtime.RealtimeConnectionWitnessToken(
+                scopeLeaseId = "lease-1",
+                principalId = "user-1",
+                authGeneration = 1L,
+                connectionFamilyId = "fam-1",
+            )
+        val user2 = user1.copy(principalId = "user-2")
+
+        // Connect server-1, establish seq=89 and horizon="800".
+        harness.client.connect(
+            RealtimeConnectRequest(
+                auth = RealtimeAuth(token = "tok-1", serverId = ServerId("server-1")),
+                lastSeq = 0L,
+                witness = user1,
+            )
+        )
+        harness.transport.receive(RealtimeSocketEvents.Connect)
+        harness.transport.receive(RealtimeSocketEvents.RoomsJoined)
+        harness.receiveMessage(seq = 89L)
+        harness.receiveResume(currentSeq = 89L, horizon = "800")
+
+        // Switch to server-2 under the same principal: server-2 starts fresh at 0 with no server-1 horizon.
+        harness.client.connect(
+            RealtimeConnectRequest(
+                auth = RealtimeAuth(token = "tok-1", serverId = ServerId("server-2")),
+                lastSeq = 0L,
+                witness = user1,
+            )
+        )
+        harness.transport.receive(RealtimeSocketEvents.Connect)
+        harness.transport.receive(RealtimeSocketEvents.RoomsJoined)
+        assertTrue("fresh server-2 must not emit sync:resume with server-1's cursor", harness.resumes().isEmpty())
+
+        // Switch back to server-1 under the same principal: restores (lastSeq=89, horizon="800") and emits sync:resume.
+        harness.client.connect(
+            RealtimeConnectRequest(
+                auth = RealtimeAuth(token = "tok-1", serverId = ServerId("server-1")),
+                lastSeq = 0L,
+                witness = user1,
+            )
+        )
+        harness.transport.receive(RealtimeSocketEvents.Connect)
+        harness.transport.receive(RealtimeSocketEvents.RoomsJoined)
+        assertEquals(
+            listOf(mapOf<String, Any>("lastSeq" to 89L, "sinceHorizon" to "800")),
+            harness.resumes(),
+        )
+
+        // Switching principal wipes parked server cursors so user-2 never sees user-1's seq/horizon.
+        harness.client.connect(
+            RealtimeConnectRequest(
+                auth = RealtimeAuth(token = "tok-2", serverId = ServerId("server-1")),
+                lastSeq = 0L,
+                witness = user2,
+            )
+        )
+        harness.transport.receive(RealtimeSocketEvents.Connect)
+        harness.transport.receive(RealtimeSocketEvents.RoomsJoined)
+        assertEquals(1, harness.resumes().size)
+    }
 }

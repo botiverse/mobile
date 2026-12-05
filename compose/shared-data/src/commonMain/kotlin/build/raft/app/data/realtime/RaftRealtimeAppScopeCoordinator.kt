@@ -25,6 +25,8 @@ import kotlinx.serialization.json.contentOrNull
 
 interface RaftRealtimeAppScopeConnection {
     val state: RealtimeConnectionState
+    val currentHorizon: String?
+        get() = null
 
     suspend fun connect(
         serverId: ServerId,
@@ -32,6 +34,15 @@ interface RaftRealtimeAppScopeConnection {
         lastSeq: Long,
         witness: RealtimeConnectionWitnessToken,
     ): DataResult<Unit>
+
+    suspend fun connect(
+        serverId: ServerId,
+        accessToken: String,
+        lastSeq: Long,
+        witness: RealtimeConnectionWitnessToken,
+        horizon: String?,
+    ): DataResult<Unit> = connect(serverId, accessToken, lastSeq, witness)
+
     fun disconnect()
     fun emitRoomCommand(eventName: String, payload: String, force: Boolean = false)
 
@@ -531,12 +542,16 @@ class RaftRealtimeAppScopeCoordinator(
 
     private var connectedWitness: RealtimeConnectionWitnessToken? = null
 
+    val currentHorizon: String?
+        get() = connection.currentHorizon
+
     suspend fun connect(
         serverId: ServerId,
         accessToken: String,
         requestedLastSeq: Long,
         forceReconnect: Boolean,
         witness: RealtimeConnectionWitnessToken,
+        horizon: String? = null,
     ): DataResult<Unit> {
         val witnessChanged = connectedWitness != null && connectedWitness != witness
         val decision =
@@ -559,10 +574,12 @@ class RaftRealtimeAppScopeCoordinator(
                 accessToken = accessToken,
                 lastSeq = decision.resumeSeq,
                 witness = witness,
+                horizon = horizon?.takeIf { decision.resumeSeq > 0L },
             )
         sink.log(
             "connect_result serverId=${serverId.value} result=${result::class.simpleName} " +
-                "lastSeq=${decision.resumeSeq} session_changed=${decision.sessionChanged}"
+                "lastSeq=${decision.resumeSeq} hasHorizon=${horizon != null && decision.resumeSeq > 0L} " +
+                "session_changed=${decision.sessionChanged}"
         )
         return result
     }
@@ -741,12 +758,16 @@ class RaftRealtimeAppScopeRuntime(
         coordinator.onAppHidden()
     }
 
+    val currentHorizon: String?
+        get() = coordinator.currentHorizon
+
     suspend fun connect(
         serverId: ServerId,
         accessToken: String,
         requestedLastSeq: Long,
         forceReconnect: Boolean,
         witness: RealtimeConnectionWitnessToken,
+        horizon: String? = null,
     ): DataResult<Unit> =
         coordinator.connect(
             serverId = serverId,
@@ -754,6 +775,7 @@ class RaftRealtimeAppScopeRuntime(
             requestedLastSeq = requestedLastSeq,
             forceReconnect = forceReconnect,
             witness = witness,
+            horizon = horizon,
         )
 
     fun disconnectForSessionEnd(reason: String): Boolean =
