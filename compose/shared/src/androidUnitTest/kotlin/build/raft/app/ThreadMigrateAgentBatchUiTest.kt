@@ -292,6 +292,33 @@ class ThreadMigrateAgentBatchUiTest {
         onNodeWithTag("action-card-view-progress").assertDoesNotExist()
     }
 
+    // The status row: the state badge, its times and Refresh at its own icon-sm size beside them
+    // (Jasper, #proj-mobile:38e3d243 B2; slock #18341). Verify / record as [RaftRobolectricScreenshot].
+    @Test
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    fun pendingDialogScreenshot() =
+        RaftRobolectricScreenshot.capture(
+            "agent.migration.batch.pending",
+            RaftAppAppearance.Light,
+            reportDir = "build/reports/home-screenshots",
+            activities = activities,
+            root = { activity -> org.robolectric.shadows.ShadowDialog.getLatestDialog()?.window?.decorView ?: activity.window.decorView },
+        ) {
+            RaftTheme(appearance = RaftAppearance.Light) {
+                ThreadMigrateAgentBatchActionDialogContent(
+                    batchId = "batch-1",
+                    revision = 1,
+                    api = androidx.compose.runtime.remember { FakeBatchApi(currentView = pendingView(ok = true)) },
+                    isAdminOrOwner = true,
+                    resolveAgentName = { "Alpha" },
+                    resolveComputerName = { if (it == "mac-old") "Birch" else "Alder" },
+                    onDismiss = {},
+                    formatTimestamp = { "12:00" },
+                    nowMillis = { 1_764_500_000_000L },
+                )
+            }
+        }
+
     @Test
     fun pendingDialogReadyConfirmsWithManifestHashAndTransitionsToRunningStop() = runRobolectricComposeUiTest {
         val api =

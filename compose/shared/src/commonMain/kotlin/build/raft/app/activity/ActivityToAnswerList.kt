@@ -7,7 +7,6 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -19,7 +18,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -28,7 +26,6 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -44,11 +41,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.changedToDownIgnoreConsumed
 import androidx.compose.ui.input.pointer.isSecondaryPressed
@@ -123,8 +115,6 @@ import build.raft.designsystem.components.rememberRaftStateOverlay
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.LocalRaftContentColor
 import build.raft.designsystem.theme.RaftTheme
-import build.raft.designsystem.tokens.RaftRadius
-import build.raft.designsystem.tokens.RaftStroke
 import build.raft.designsystem.components.rememberRaftInteractionSource
 import kotlin.time.Clock
 import kotlinx.coroutines.CancellationException
@@ -1296,8 +1286,10 @@ internal fun ActivityToAnswerRow(
                         icon = { RaftContentLucideIcon(item.kind.iconName(), size = 14.dp) },
                     )
                     if (item.addressee == ToAnswerAddressee.You) {
-                        ToAnswerYouBadge(
+                        RaftBadge(
                             text = addresseeLabel,
+                            variant = RaftBadgeVariant.You,
+                            icon = { RaftContentLucideIcon(RaftLucideIconName.AtSign, size = 13.dp) },
                             modifier = Modifier.testTag("to-answer-you"),
                         )
                     } else {
@@ -1353,54 +1345,5 @@ internal fun ActivityToAnswerRow(
                 }
             }
         }
-    }
-}
-
-/**
- * Solid yellow "Asks you" sticker badge matching raft-ui `<Badge variant="you">` using public design
- * tokens without extending `compose/designsystem/`.
- */
-@Composable
-private fun ToAnswerYouBadge(
-    text: String,
-    modifier: Modifier = Modifier,
-) {
-    val colors = RaftTheme.colors
-    val typography = RaftTheme.typography
-    val shape = RoundedCornerShape(RaftRadius.Sticker)
-    val outerRingColor = colors.stickerEdge
-    Row(
-        modifier =
-            modifier
-                .height(20.dp)
-                .drawBehind {
-                    if (outerRingColor.alpha > 0f) {
-                        val ringPx = RaftStroke.StickerLabel.toPx()
-                        val radiusPx = RaftRadius.Sticker.toPx()
-                        drawRoundRect(
-                            color = outerRingColor,
-                            topLeft = Offset(-ringPx / 2f, -ringPx / 2f),
-                            size = Size(size.width + ringPx, size.height + ringPx),
-                            cornerRadius = CornerRadius(radiusPx + ringPx / 2f),
-                            style = Stroke(width = ringPx),
-                        )
-                    }
-                }
-                .background(RaftColor.You, shape)
-                .border(RaftStroke.StickerLabel, RaftColor.StickerInk, shape)
-                .padding(horizontal = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        CompositionLocalProvider(LocalRaftContentColor provides RaftColor.StickerInk) {
-            RaftContentLucideIcon(RaftLucideIconName.AtSign, size = 13.dp)
-        }
-        RaftText(
-            text = text,
-            style = typography.caption.copy(fontWeight = FontWeight.Bold),
-            color = RaftColor.StickerInk,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
     }
 }

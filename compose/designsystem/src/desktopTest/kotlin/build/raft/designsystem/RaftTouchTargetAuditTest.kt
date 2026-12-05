@@ -25,6 +25,7 @@ import build.raft.designsystem.components.RaftIconButton
 import build.raft.designsystem.components.RaftIconButtonSize
 import build.raft.designsystem.components.RaftMessageForwardedBundleAttachment
 import build.raft.designsystem.components.RaftMessageForwardedBundleAttachments
+import build.raft.designsystem.components.RaftTextLink
 import build.raft.designsystem.components.raftClickable
 import build.raft.designsystem.theme.RaftAppearance
 import build.raft.designsystem.theme.RaftPointerInput
@@ -89,6 +90,14 @@ class RaftTouchTargetAuditTest {
     fun smallRaftClickableReaches44AndClicksOnce() =
         assertReaches44("24dp raftClickable", 24f) { onClick ->
             Box(Modifier.size(24.dp).raftClickable(onClick = onClick, shape = CircleShape))
+        }
+
+    // raft-design spacing.md › Hit targets (Jasper, #proj-mobile:217ddb05): a text button on its own
+    // reaches 44 too; only a link inside prose does not.
+    @Test
+    fun standaloneTextLinkReaches44() =
+        assertReaches44("text link", 24f) { onClick ->
+            RaftTextLink(text = "View Logs", onClick = onClick, style = RaftTheme.typography.footnote)
         }
 
     @Test

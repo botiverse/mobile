@@ -86,6 +86,8 @@ import build.raft.designsystem.theme.RaftTheme
 import build.raft.designsystem.components.rememberRaftInteractionSource
 import build.raft.designsystem.components.collectIsPressedAsStateDirect
 import androidx.compose.material3.Text
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.Modifier
@@ -243,12 +245,13 @@ internal fun SharedHomeSearchFilters(
     onIntent: (SharedHomeSearchSavedIntent) -> Unit,
     showSenderFilter: Boolean = true,
     horizontalPadding: Dp = SearchControlsHorizontalPadding,
-    // A conversation's own search (web SearchFilterBar `scopeConversation`) names its scope where
-    // the Channel chip sits, drawn as that chip applied: `info-soft`, the conversation's icon,
-    // "In general", 32dp, with an ×. Pressing it leaves the scope ([onLeaveScope], "Search
-    // everywhere"); Clear all keeps it, as it is the page's scope, not a filter. raft-design: every
-    // item in a filter strip is a control of the strip's height (Jasper, #proj-mobile:#563).
-    scope: SearchChannelFilterItem? = null,
+    // A conversation's own search (web SearchFilterBar `scopePlace`, slock #18340) names its scope
+    // where the Channel chip sits, drawn as that chip applied: `info-soft`, the place's own icon (a
+    // private channel's lock, @ for a DM, a Lounge's sofa), its bare name, 32dp, with an ×. Pressing
+    // it leaves the scope ([onLeaveScope], "Search everywhere"); Clear all keeps it, as it is the
+    // page's scope, not a filter. raft-design: every item in a filter strip is a control of the
+    // strip's height (Jasper, #proj-mobile:#563).
+    scope: SearchScopePlace? = null,
     onLeaveScope: () -> Unit = {},
     // The popup a chip opens under itself (the sender and channel comboboxes), composed in the
     // chip's own box so it anchors to it; given the filter id.
@@ -367,13 +370,19 @@ internal fun SharedHomeSearchFilters(
                             }
                             HomeSearchFilter.Channel ->
                                 if (scope != null) {
+                                    // Read as web's aria-label: "In #design", then the press, "Search everywhere".
+                                    val scopeName = Res.string.search_scope_in_channel.format(listOf(scope.conversationLabel)).localized()
                                     RaftPickerTriggerButton(
-                                        text = Res.string.search_scope_in_channel.format(listOf(scope.label)).localized(),
+                                        text = scope.name,
                                         onClick = onLeaveScope,
                                         // An applied filter (web channel chip `data-active`): kept in view.
-                                        modifier = chipModifier.raftScrollIntoViewWhen(true, stripReveal).testTag("search-scope-chip"),
+                                        modifier =
+                                            chipModifier
+                                                .raftScrollIntoViewWhen(true, stripReveal)
+                                                .semantics { contentDescription = scopeName }
+                                                .testTag("search-scope-chip"),
                                         hasValue = true,
-                                        leadingIcon = { RaftSlotIcon(scope.iconName) },
+                                        leadingIcon = { RaftSlotIcon(scope.icon) },
                                         endMark = RaftPickerTriggerEndMark.Remove,
                                         onClickLabel = stringResource(Res.string.search_scope_everywhere),
                                     )

@@ -77,6 +77,14 @@ enum class RaftCloseButtonSize {
      * sheet and a side drawer (one close control for those overlays, see the README).
      */
     Dialog,
+
+    /**
+     * The ghost `icon-sm` ([RaftIconButtonSize.Sm], 28dp with a 16dp ×) in a compact head whose
+     * other window buttons are `icon-sm` too (a floating mini window's Collapse and Expand), so the
+     * three read as one kind of button and the head stays short. Its touch target still widens to
+     * 44dp without changing its layout.
+     */
+    Sm,
 }
 
 /**
@@ -100,7 +108,8 @@ enum class RaftCloseButtonSize {
  *   which is also its tooltip (hover, long press).
  *
  * [size]: [RaftCloseButtonSize.Bar] in a panel's or page's head and a phone sheet's head;
- * [RaftCloseButtonSize.Dialog] in a dialog card's, a bottom sheet's and a side drawer's head. The
+ * [RaftCloseButtonSize.Dialog] in a dialog card's, a bottom sheet's and a side drawer's head;
+ * [RaftCloseButtonSize.Sm] in a compact head of `icon-sm` window buttons. The
  * glyph takes the button ink unless [color] is given (a light ink on a dark overlay).
  */
 @Composable
@@ -117,6 +126,17 @@ fun RaftCloseButton(
         RaftCloseButtonSize.Dialog ->
             RaftIconButton(onClick = onClick, tooltip = label, modifier = modifier, variant = RaftButtonVariant.Ghost, enabled = enabled) {
                 RaftGlyphIcon(RaftGlyph.X, size = RaftCloseButtonDialogGlyph, color = color)
+            }
+        RaftCloseButtonSize.Sm ->
+            RaftIconButton(
+                onClick = onClick,
+                tooltip = label,
+                modifier = modifier,
+                variant = RaftButtonVariant.Ghost,
+                size = RaftIconButtonSize.Sm,
+                enabled = enabled,
+            ) {
+                RaftGlyphIcon(RaftGlyph.X, size = RaftIconButtonSize.Sm.glyph, color = color)
             }
     }
 }

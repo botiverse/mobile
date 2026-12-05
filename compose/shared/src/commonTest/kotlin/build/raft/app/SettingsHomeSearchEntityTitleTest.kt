@@ -18,6 +18,8 @@ import build.raft.app.model.ThreadId
 import build.raft.app.settings.SearchEntityType
 import build.raft.app.settings.homeSearchChannelFilters
 import build.raft.app.settings.homeSearchEntityCandidates
+import build.raft.app.settings.SearchScopeKind
+import build.raft.app.settings.homeSearchScopePlace
 import build.raft.app.thread.icon
 import build.raft.app.thread.key
 import kotlin.test.Test
@@ -52,7 +54,27 @@ class SettingsHomeSearchEntityTitleTest {
         assertEquals(RaftLucideIconName.Bot, scope.icon)
     }
 
-    private fun homeState(): SharedHomeState =
+    @Test
+    fun searchScopeChipDrawsThePlacesOwnIconAndBareName() {
+        // slock #18340: the scope chip draws the place's icon (a private channel's lock, @ for a DM)
+        // and its bare name; the channel picker's list keeps its own items.
+        val state = homeState(channelType = "private")
+        val channel = homeSearchScopePlace(state, "channel-1")!!
+        assertEquals(SearchScopeKind.Channel, channel.kind)
+        assertEquals("all-staff-plus", channel.name)
+        assertEquals("#all-staff-plus", channel.conversationLabel)
+        assertEquals(RaftLucideIconName.Private, channel.icon)
+        assertEquals(RaftLucideIconName.Hash, homeSearchScopePlace(homeState(), "channel-1")!!.icon)
+
+        val dm = homeSearchScopePlace(state, "channel-2")!!
+        assertEquals(SearchScopeKind.DirectMessage, dm.kind)
+        assertEquals("alex (bot)", dm.name)
+        assertEquals("@alex (bot)", dm.conversationLabel)
+        assertEquals(RaftLucideIconName.AtSign, dm.icon)
+        assertEquals(RaftLucideIconName.Bot, homeSearchChannelFilters(state).single { it.id == "channel-2" }.icon)
+    }
+
+    private fun homeState(channelType: String? = null): SharedHomeState =
         SharedHomeState(
             content =
                 SharedHomeContentState.Content(
@@ -72,7 +94,8 @@ class SettingsHomeSearchEntityTitleTest {
                                         threadId = ThreadId("thread-1"),
                                         channelId = ChannelId("channel-1"),
                                         name = "all-staff-plus",
-                                        subtitle = "staff+ level"
+                                        subtitle = "staff+ level",
+                                        channelType = channelType
                                     )
                                 ),
                             directMessages =

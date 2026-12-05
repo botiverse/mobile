@@ -344,7 +344,7 @@ fun IconButtonCircleGallery() {
 @Composable
 fun BackButtonGallery() {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Caption("Back (44, 22 arrow): rest, pressed, focused, disabled; Close")
+        Caption("Back (44, 22 arrow): rest, pressed, focused, disabled; Close; compact Close (icon-sm)")
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
             listOf("Rest", "Pressed", "Focused", "Disabled").forEach { state ->
                 StateCell(pressed = state == "Pressed", focused = state == "Focused") {
@@ -352,6 +352,7 @@ fun BackButtonGallery() {
                 }
             }
             build.raft.designsystem.components.RaftCloseButton(onClick = {}, label = "Close")
+            build.raft.designsystem.components.RaftCloseButton(onClick = {}, label = "Close", size = build.raft.designsystem.components.RaftCloseButtonSize.Sm)
         }
         Caption("On a dark overlay")
         Row(Modifier.background(Color(0xFF111111)).padding(4.dp)) {

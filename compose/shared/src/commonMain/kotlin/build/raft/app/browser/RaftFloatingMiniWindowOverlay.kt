@@ -702,10 +702,12 @@ private fun RaftMiniWindowHeaderBar(
                 ) {
                     RaftSlotIcon(RaftLucideIconName.Maximize2, size = 15.dp)
                 }
+                // The three window buttons are one kind: Close at their icon-sm size too, so the
+                // compact head keeps its height (its touch target still reaches 44dp).
                 RaftCloseButton(
                     onClick = onClose,
                     label = closeLabel,
-                    size = RaftCloseButtonSize.Dialog,
+                    size = RaftCloseButtonSize.Sm,
                     modifier = Modifier.testTag(RAFT_MINI_WINDOW_CLOSE_BUTTON_TAG),
                 )
             }
