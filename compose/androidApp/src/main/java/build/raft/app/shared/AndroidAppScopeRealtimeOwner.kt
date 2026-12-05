@@ -721,14 +721,18 @@ internal object AndroidAppScopeRealtimeOwner {
         val identityChanged = identityUpdate.identityChanged
         val bindingReplaced = identityUpdate.bindingReplaced
         val registry = multiSessionRegistry(context.applicationContext)
+        val liveRuntime = registry.runtime(desiredServerId)
+        val parkedCursor = if (liveRuntime == null) registry.takeParkedCursor(desiredServerId) else null
         connectMultiSession(
             context = context.applicationContext,
             serverId = desiredServerId,
             accessToken = accessToken,
             shellInstanceId = ProcessRealtimeOwnerId,
-            requestedLastSeq = registry.runtime(desiredServerId)?.runtime?.lastSeq ?: 0L,
+            requestedLastSeq = liveRuntime?.runtime?.lastSeq ?: parkedCursor?.lastSeq ?: 0L,
             forceReconnect = forceReconnect || identityChanged,
             witness = witness,
+            parkStaleCursors = !identityChanged,
+            requestedHorizon = parkedCursor?.horizon,
         )
         RaftAppLog.d(
             LOG_TAG,
@@ -791,6 +795,7 @@ internal object AndroidAppScopeRealtimeOwner {
                     },
                 forceReconnect = forceReconnect || identityUpdate.identityChanged,
                 witness = witness,
+                requestedHorizon = if (desiredRuntime.created) desiredRuntime.parkedHorizon else null,
             )
         }
         RaftAndroidLocalDiagnostics.recordLog(
@@ -1168,6 +1173,8 @@ internal object AndroidAppScopeRealtimeOwner {
         forceReconnect: Boolean,
         witness: RealtimeConnectionWitnessToken,
         keepOtherServers: Boolean = false,
+        parkStaleCursors: Boolean = false,
+        requestedHorizon: String? = null,
     ) {
         val registry = multiSessionRegistry(context)
         val holder =
@@ -1181,7 +1188,8 @@ internal object AndroidAppScopeRealtimeOwner {
                 registry.acquireCurrent(
                     serverId = serverId,
                     shellInstanceId = shellInstanceId,
-                    disconnectReason = GeneratedRealtimeContract.DisconnectReason.ServerRemoved
+                    disconnectReason = GeneratedRealtimeContract.DisconnectReason.ServerRemoved,
+                    parkStaleCursors = parkStaleCursors,
                 )
             }
         startMultiSessionConnect(
@@ -1191,6 +1199,7 @@ internal object AndroidAppScopeRealtimeOwner {
             requestedLastSeq = requestedLastSeq,
             forceReconnect = forceReconnect,
             witness = witness,
+            requestedHorizon = requestedHorizon,
         )
     }
 
@@ -1201,6 +1210,7 @@ internal object AndroidAppScopeRealtimeOwner {
         requestedLastSeq: Long,
         forceReconnect: Boolean,
         witness: RealtimeConnectionWitnessToken,
+        requestedHorizon: String? = null,
     ) {
         val serverId = holder.serverId
         val requestedIdentity =
@@ -1230,6 +1240,7 @@ internal object AndroidAppScopeRealtimeOwner {
                             requestedLastSeq = requestedLastSeq,
                             forceReconnect = effectiveForceReconnect,
                             witness = witness,
+                            horizon = requestedHorizon,
                         )
                     RaftAppLog.d(
                         LOG_TAG,
@@ -1277,7 +1288,8 @@ internal object AndroidAppScopeRealtimeOwner {
                     AndroidRealtimePendingRelease { job.cancel() }
                 },
             replaceGraceMillis = RealtimeOwnerReplaceGraceMillis,
-            resumeSeqOf = { holder -> holder.runtime.lastSeq }
+            resumeSeqOf = { holder -> holder.runtime.lastSeq },
+            resumeHorizonOf = { holder -> holder.runtime.currentHorizon },
         ).also { multiSessionRegistry = it }
     }
 

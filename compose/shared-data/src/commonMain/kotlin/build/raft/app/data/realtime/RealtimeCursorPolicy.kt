@@ -93,9 +93,16 @@ object RealtimeCursorPolicy {
         previous: RealtimeCursorState,
         lastSeq: Long,
         sameServer: Boolean,
+        restoredHorizon: String? = null,
     ): RealtimeCursorState {
-        val keepHorizon = sameServer && lastSeq > 0L && lastSeq <= previous.appliedLastSeq
-        return fromAppliedSeq(lastSeq, horizon = previous.horizon.takeIf { keepHorizon })
+        val keepPreviousHorizon = sameServer && lastSeq > 0L && lastSeq <= previous.appliedLastSeq
+        val effectiveHorizon =
+            when {
+                keepPreviousHorizon -> previous.horizon
+                restoredHorizon != null && lastSeq > 0L -> restoredHorizon
+                else -> null
+            }
+        return fromAppliedSeq(lastSeq, horizon = effectiveHorizon)
     }
 
     /**

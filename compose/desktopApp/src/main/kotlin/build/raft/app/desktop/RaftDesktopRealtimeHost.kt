@@ -53,7 +53,11 @@ object RaftDesktopRealtimeHost {
     /** The env / account binding; a token/family rotation on the same binding reconnects in place. */
     private data class Binding(val socketUrl: String, val environmentId: String, val principalId: String)
 
+    private data class ParkedCursor(val lastSeq: Long, val horizon: String?)
+
     private var session: Session? = null
+    private var parkedCursorBinding: Binding? = null
+    private val parkedCursors = LinkedHashMap<ServerId, ParkedCursor>()
 
     fun install() {
         // The desktop window is the only host surface and is visible while the app runs.
@@ -131,9 +135,33 @@ object RaftDesktopRealtimeHost {
         val resolvedSocketUrl = environment.resolveSocketUrl(socketUrl)
         val binding =
             Binding(resolvedSocketUrl, environmentId.trim().trimEnd('/'), witness.principalId)
+        if (parkedCursorBinding != binding) {
+            parkedCursors.clear()
+            parkedCursorBinding = binding
+        }
         val current = session
-        if (current != null && (current.serverId != serverId || current.binding != binding)) closeSession("process_identity_replaced")
-        val requestedLastSeq = session?.takeIf { it.serverId == serverId }?.runtime?.lastSeq ?: 0L
+        if (current != null && (current.serverId != serverId || current.binding != binding)) {
+            if (current.binding == binding && current.serverId != serverId && current.runtime.lastSeq > 0L) {
+                parkedCursors.remove(current.serverId)
+                parkedCursors[current.serverId] =
+                    ParkedCursor(
+                        lastSeq = current.runtime.lastSeq,
+                        horizon = current.runtime.currentHorizon,
+                    )
+                while (parkedCursors.size > 16) {
+                    val oldest = parkedCursors.entries.firstOrNull()?.key ?: break
+                    parkedCursors.remove(oldest)
+                }
+            }
+            closeSession("process_identity_replaced")
+        }
+        val parked = if (session == null) parkedCursors.remove(serverId) else null
+        val requestedLastSeq =
+            session?.takeIf { it.serverId == serverId }?.runtime?.lastSeq
+                ?: parked?.lastSeq
+                ?: 0L
+        val requestedHorizon =
+            if (session?.serverId == serverId) null else parked?.horizon
         val target =
             session ?: run {
                 val context =
@@ -170,6 +198,7 @@ object RaftDesktopRealtimeHost {
                         requestedLastSeq = requestedLastSeq,
                         forceReconnect = effectiveForceReconnect,
                         witness = witness,
+                        horizon = requestedHorizon,
                     )
                 RaftDesktopLog.i(TAG, "connect_result serverId=${serverId.value} result=${result::class.simpleName}")
             }
@@ -193,6 +222,12 @@ object RaftDesktopRealtimeHost {
         if (!RaftRealtimeAppScopePolicy.isSessionEndDisconnectReason(reason)) {
             RaftDesktopLog.w(TAG, "disconnect_ignored reason=$reason")
             return
+        }
+        if (serverId.isBlank()) {
+            parkedCursors.clear()
+            parkedCursorBinding = null
+        } else {
+            parkedCursors.remove(ServerId(serverId))
         }
         if (serverId.isBlank() || session?.serverId?.value == serverId) closeSession(reason)
     }

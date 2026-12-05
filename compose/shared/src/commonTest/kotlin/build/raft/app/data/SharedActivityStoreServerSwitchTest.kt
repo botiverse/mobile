@@ -12,6 +12,7 @@ import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -229,6 +230,91 @@ class SharedActivityStoreServerSwitchTest {
 
         assertEquals(InboxFilter.All, store.state.value.selectedFilter)
         assertEquals(null, keyValues.getString("raft.activity.filter.server-1"))
+    }
+
+    @Test
+    fun warmInMemoryStateRendersAtZeroMsWithoutPersistSliceAndPreservesHighWaterAcrossSwitch() = runTest {
+        val auth = InMemoryRaftAuthSessionStore(twoServerSession(selected = "server-1"))
+        val revalidation = CompletableDeferred<Unit>()
+        val inbox =
+            FakeInboxRepository(
+                initialSnapshots =
+                    listOf(
+                        snapshot(
+                            listOf(activityItem("a-row").copy(lastMessagePreview = "old preview", latestActivitySeq = "41")),
+                            serverId = "server-1",
+                        ),
+                        snapshot(listOf(activityItem("b-row")), serverId = "server-2"),
+                        // Lagging server-1 response on return (still seq 41)
+                        snapshot(
+                            listOf(activityItem("a-row").copy(lastMessagePreview = "old preview", latestActivitySeq = "41")),
+                            serverId = "server-1",
+                        ),
+                    ),
+                beforeInitialLoad = { call -> if (call == 3) revalidation.await() }
+            )
+        // Deliberately pass NO persistSlices: warm in-memory retention must still render at 0ms.
+        val store = activityStore(backgroundScope, inbox, authStore = auth)
+        store.dispatch(SharedActivityIntent.LoadInitial)
+        runCurrent()
+
+        // Stage a local confirmed send (seq 42) in server-1 before switching away.
+        val userId = store.state.value.ownerUserId!!
+        val viewer =
+            MemberProfile(
+                id = MemberId(userId),
+                displayName = "Me",
+                handle = "me",
+                kind = MemberKind.Human,
+            )
+        store.applyLocalMessageWrite(
+            build.raft.app.network.sync.SyncCoreLocalMessageWrite.SendConfirmed(
+                owner =
+                    build.raft.app.network.sync.SyncCoreLocalWriteOwner(
+                        environmentId = "https://api.raft.build",
+                        serverId = "server-1",
+                        principalId = userId,
+                    ),
+                streamChannelId = build.raft.app.model.ChannelId("a-row"),
+                message =
+                    build.raft.app.model.Message(
+                        id = build.raft.app.model.MessageId("m-42"),
+                        threadId = build.raft.app.model.ThreadId("a-row"),
+                        channelId = build.raft.app.model.ChannelId("a-row"),
+                        seq = 42L,
+                        author = viewer,
+                        timestampLabel = "2026-12-05T10:00:00Z",
+                        body = "fresh local send",
+                    ),
+            )
+        )
+        assertEquals("fresh local send", store.state.value.items.single().lastMessagePreview)
+
+        // Switch server-1 -> server-2 -> server-1.
+        auth.saveSession(twoServerSession(selected = "server-2"))
+        store.dispatch(SharedActivityIntent.ServerSelected("server-2"))
+        runCurrent()
+        assertEquals(listOf("channel:b-row"), store.state.value.items.map { it.key })
+
+        auth.saveSession(twoServerSession(selected = "server-1"))
+        store.dispatch(SharedActivityIntent.ServerSelected("server-1"))
+        runCurrent()
+
+        // Warm state renders immediately at 0ms while revalidation is still in flight.
+        val whileFetching = store.state.value
+        assertFalse(whileFetching.loading, "warm state must avoid blank loading")
+        assertTrue(whileFetching.refreshing, "background revalidation runs over warm rows")
+        assertEquals("fresh local send", whileFetching.items.single().lastMessagePreview)
+
+        // Even when the lagging revalidation returns seq 41, restored high-water holds seq 42.
+        revalidation.complete(Unit)
+        runCurrent()
+        assertEquals("fresh local send", store.state.value.items.single().lastMessagePreview)
+        assertEquals("42", store.state.value.items.single().latestActivitySeq)
+
+        // Reset clears all warm server states cleanly.
+        store.reset()
+        assertNull(store.state.value.snapshot)
     }
 
     private fun twoServerSession(selected: String): StoredAuthSession =
