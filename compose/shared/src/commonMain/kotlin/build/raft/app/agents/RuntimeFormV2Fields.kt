@@ -857,6 +857,9 @@ private fun RuntimeFormV2FieldRow(
                                     serverId = upgradeTarget?.serverId,
                                     machineId = upgradeTarget?.machineId,
                                     gap = computerFeatureGap,
+                                    // Web: raft-ui Field `gap-1.5` plus the line's own `mt-1.5`, 12dp
+                                    // under the trigger (this column already puts 4dp).
+                                    modifier = Modifier.padding(top = 8.dp),
                                 )
                             }
                             if (refreshableSource != null && sourceRefresh != null && refreshableSource in sourceRefresh.failed) {

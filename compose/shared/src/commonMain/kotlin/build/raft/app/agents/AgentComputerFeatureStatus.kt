@@ -64,6 +64,7 @@ internal fun AgentComputerFeatureBlockedSection(
     onOpenComputer: (() -> Unit)?,
     timeContext: RaftTimeContext? = null,
     itemTop: Dp = 6.dp,
+    partGap: Dp = itemTop,
 ) {
     val primary = readiness.primary ?: return
     val params = parseComputerFeatureTooOldParams(primary, runtimeId)
@@ -147,7 +148,10 @@ internal fun AgentComputerFeatureBlockedSection(
     if (showDetail) {
         AgentReadinessStatusNotice(
             text = detail,
-            modifier = Modifier.padding(top = itemTop),
+            // Web `text-foreground-secondary`: not a raft-ui token, so the sentence keeps the
+            // inherited ink.
+            color = RaftTheme.colors.foreground,
+            modifier = Modifier.padding(top = partGap),
         )
     }
     val confirmVersion = upgradeState.pendingConfirmTargetVersion
@@ -229,14 +233,16 @@ internal fun AgentComputerFeatureAdvisoryNotice(
             RaftText(
                 text = annotated,
                 style = RaftTheme.typography.callout,
-                color = RaftTheme.colors.foregroundMuted,
+                // Web `text-foreground-secondary`: not a raft-ui token, so the sentence keeps the ink.
+                color = RaftTheme.colors.foreground,
                 modifier = Modifier.testTag(AgentComputerFeatureTestTags.AdvisoryOpenComputerLink),
             )
         } else {
             RaftText(
                 text = leadDetail,
                 style = RaftTheme.typography.callout,
-                color = RaftTheme.colors.foregroundMuted,
+                // Web `text-foreground-secondary`: not a raft-ui token, so the sentence keeps the ink.
+                color = RaftTheme.colors.foreground,
                 modifier = Modifier.semantics { contentDescription = leadDetail },
             )
         }
@@ -281,6 +287,7 @@ internal fun RuntimeFormV2ComputerUpgradeLine(
     machineId: String?,
     gap: ModelPickerComputerFeatureGap,
     timeContext: RaftTimeContext? = null,
+    modifier: Modifier = Modifier,
 ) {
     val access = LocalMembersRuntimeAccountUsageAccess.current
     val upgradeState =
@@ -311,7 +318,9 @@ internal fun RuntimeFormV2ComputerUpgradeLine(
         if (gap.behaviour == ComputerFeatureTooOldBehaviour.Blocked) {
             RaftTheme.colors.dangerStrong
         } else {
-            RaftTheme.colors.foregroundMuted
+            // Web `text-foreground-secondary`: not a raft-ui token, so the line keeps the
+            // inherited ink.
+            RaftTheme.colors.foreground
         }
     val startUpgrade = upgradeState?.onStartUpgrade
     if (resolution is ComputerFeatureUpgradeResolution.OneClick && startUpgrade != null) {
@@ -325,7 +334,7 @@ internal fun RuntimeFormV2ComputerUpgradeLine(
         RaftText(
             text = line,
             modifier =
-                Modifier
+                modifier
                     .fillMaxWidth()
                     .testTag(AgentComputerFeatureTestTags.PickerUpgradeAction),
             style = RaftTheme.typography.caption,
@@ -334,7 +343,7 @@ internal fun RuntimeFormV2ComputerUpgradeLine(
     } else if (resolution is ComputerFeatureUpgradeResolution.Upgrading) {
         Row(
             modifier =
-                Modifier
+                modifier
                     .fillMaxWidth()
                     .testTag(AgentComputerFeatureTestTags.PickerUpgradingStatus),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -357,7 +366,7 @@ internal fun RuntimeFormV2ComputerUpgradeLine(
         RaftText(
             text = sentence,
             modifier =
-                Modifier
+                modifier
                     .fillMaxWidth()
                     .testTag(AgentComputerFeatureTestTags.PickerNotice),
             style = RaftTheme.typography.caption,

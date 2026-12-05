@@ -43,6 +43,7 @@ import build.raft.app.data.toMessageMetadata
 import build.raft.app.data.toThreadActionCard
 import build.raft.app.members.MembersAgentProfileStatus
 import build.raft.app.members.MembersAgentRecentActivityCard
+import build.raft.app.members.MembersAgentStatusPartGap
 import build.raft.app.members.membersAgentRecentActivityOtter
 import build.raft.app.model.AgentDeliveryHold
 import build.raft.app.model.AgentDeliveryHoldReason
@@ -460,6 +461,7 @@ private fun AgentNowCardVisualContent() {
                         timeContext = timeContext,
                         onRetry = {},
                         itemTop = 0.dp,
+                        partGap = MembersAgentStatusPartGap,
                     )
                 }
             }

@@ -498,6 +498,7 @@ internal fun rememberAgentReadinessDisplayCopy(
 internal fun AgentReadinessStatusNotice(
     text: String,
     onOpenVerificationPortal: (() -> Unit)? = null,
+    color: Color = RaftTheme.colors.foregroundMuted,
     modifier: Modifier = Modifier,
 ) {
     Row(
@@ -521,7 +522,7 @@ internal fun AgentReadinessStatusNotice(
             RaftText(
                 text = annotated,
                 style = RaftTheme.typography.callout,
-                color = RaftTheme.colors.foregroundMuted,
+                color = color,
                 modifier =
                     Modifier
                         .weight(1f, fill = false)
@@ -531,7 +532,7 @@ internal fun AgentReadinessStatusNotice(
             RaftText(
                 text = text,
                 style = RaftTheme.typography.callout,
-                color = RaftTheme.colors.foregroundMuted,
+                color = color,
                 modifier =
                     Modifier
                         .weight(1f, fill = false)
@@ -563,7 +564,8 @@ internal fun AgentReadinessAdvisoryNotice(
         RaftText(
             text = text,
             style = RaftTheme.typography.callout,
-            color = RaftTheme.colors.foregroundMuted,
+            // Web `text-foreground-secondary`: not a raft-ui token, so the sentence keeps the ink.
+            color = RaftTheme.colors.foreground,
             modifier = Modifier.semantics { contentDescription = text },
         )
         if (onChangeModel != null) {
