@@ -19,6 +19,7 @@ import build.raft.app.compat.pager.PageData
 import build.raft.app.compat.pager.Pager
 import build.raft.app.compat.pager.RaftPageActivity
 import build.raft.app.components.RaftDesignSystemTheme
+import build.raft.app.thread.ActionCardQuestionCloseControl
 import build.raft.designsystem.components.RaftBadge
 import build.raft.designsystem.components.RaftBadgeVariant
 import build.raft.designsystem.text.RaftText
