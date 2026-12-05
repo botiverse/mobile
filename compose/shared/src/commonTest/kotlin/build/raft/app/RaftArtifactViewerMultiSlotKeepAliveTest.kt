@@ -535,4 +535,114 @@ class RaftArtifactViewerMultiSlotKeepAliveTest {
         assertTrue(resB.alreadyNavigated)
         assertTrue(resB.renderedArtifact)
     }
+
+    @Test
+    fun defaultSingleSlotPrewarmAndExactUrlReuseFlow() {
+        val pool = LinkedHashMap<String, RaftWebViewKeptDocument>()
+        val cache = RaftArtifactViewerCache(onKeptSlotDropped = { pool.remove(it) }, onKeptDocumentDropped = { pool.clear() })
+        val key = maya.keepAliveKey
+        val warmUrl = raftArtifactViewerWarmUrl(web, channel, hostHead = null, langTag = "en")
+
+        // 1. Prewarm populates the single server-wide slot with raft-app-warm.
+        assertTrue(
+            raftArtifactViewerPrepareWarmSlot(
+                scope = maya,
+                keptDocumentPresent = { pool.containsKey(it) },
+                evictEldestParkedArtifact = { null },
+                onParkedArtifactEvicted = {},
+            ),
+        )
+        pool[key] = RaftWebViewKeptDocument(src = warmUrl, currentUrl = warmUrl, loaded = true)
+        cache.markKeptWarm(maya, token, channel, hostHead = null, langTag = "en", slotKey = key)
+
+        // Second prewarm check sees the warm slot already present and skips.
+        assertFalse(
+            raftArtifactViewerPrepareWarmSlot(
+                scope = maya,
+                keptDocumentPresent = { pool.containsKey(it) },
+                evictEldestParkedArtifact = { null },
+                onParkedArtifactEvicted = {},
+            ),
+        )
+
+        // 2. First open of Artifact A hits the warm prewarm shell (loaded=true -> prewarm_hit=true).
+        val firstOpen =
+            resolveRaftArtifactViewerKeptSlot(
+                scope = maya,
+                target = artifactA,
+                accessToken = token,
+                conversationId = channel,
+                hostHead = null,
+                langTag = "en",
+                useMultiSlot = false,
+                cache = cache,
+                readKept = pool::get,
+                promoteKept = { _, _ -> false },
+                dropKept = { pool.remove(it) },
+            )
+        assertEquals(key, firstOpen.slotKey)
+        assertNotNull(firstOpen.document)
+        assertTrue(firstOpen.document!!.loaded)
+        assertFalse(firstOpen.showsTarget)
+        assertFalse(firstOpen.alreadyNavigated)
+
+        // 3. After Artifact A renders and closes, its live document parks under the same key.
+        val urlA = embeddedUrl(artifactA, langTag = "en", hostToolbar = true)
+        pool[key] = RaftWebViewKeptDocument(src = warmUrl, currentUrl = urlA, loaded = true)
+        cache.rememberKeptDocument(maya, artifactA, urlA, token, slotKey = key, renderedArtifact = true)
+        cache.noteKeptBoot(maya, channel, null, "en", slotKey = key)
+
+        // 4. Reopening Artifact A is an exact-URL reuse hit with immediate Frame-1 page bar.
+        assertTrue(
+            raftArtifactViewerInitialWarmBarReady(
+                scope = maya,
+                target = artifactA,
+                accessToken = token,
+                conversationId = channel,
+                hostHead = null,
+                langTag = "en",
+                useMultiSlot = false,
+                cache = cache,
+                readKept = pool::get,
+            ),
+        )
+        val reopenA =
+            resolveRaftArtifactViewerKeptSlot(
+                scope = maya,
+                target = artifactA,
+                accessToken = token,
+                conversationId = channel,
+                hostHead = null,
+                langTag = "en",
+                useMultiSlot = false,
+                cache = cache,
+                readKept = pool::get,
+                promoteKept = { _, _ -> false },
+                dropKept = { pool.remove(it) },
+            )
+        assertNotNull(reopenA.document)
+        assertTrue(reopenA.showsTarget)
+        assertTrue(reopenA.alreadyNavigated)
+        assertTrue(reopenA.renderedArtifact)
+
+        // 5. Opening Artifact B reuses the warm shell (loaded=true, showsTarget=false -> SPA switch).
+        val openB =
+            resolveRaftArtifactViewerKeptSlot(
+                scope = maya,
+                target = artifactB,
+                accessToken = token,
+                conversationId = channel,
+                hostHead = null,
+                langTag = "en",
+                useMultiSlot = false,
+                cache = cache,
+                readKept = pool::get,
+                promoteKept = { _, _ -> false },
+                dropKept = { pool.remove(it) },
+            )
+        assertNotNull(openB.document)
+        assertTrue(openB.document!!.loaded)
+        assertFalse(openB.showsTarget)
+        assertFalse(openB.alreadyNavigated)
+    }
 }

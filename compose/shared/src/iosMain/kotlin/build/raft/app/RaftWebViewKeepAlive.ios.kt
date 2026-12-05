@@ -3,6 +3,7 @@
 package build.raft.app
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import build.raft.app.thread.key
 import build.raft.webcontainer.IosWebContainerDataStoreRegistry
 import build.raft.webcontainer.WebContainerIosKeepAlive
@@ -12,6 +13,7 @@ import build.raft.webcontainer.parseWebContainerOrigin
 import build.raft.webcontainer.pool.WebMemoryTrimLevel
 import kotlin.coroutines.resume
 import kotlin.time.TimeSource
+import kotlinx.cinterop.ObjCSignatureOverride
 import kotlinx.cinterop.useContents
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -20,6 +22,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import platform.CoreGraphics.CGRectMake
 import platform.Foundation.NSDate
+import platform.Foundation.NSError
 import platform.Foundation.NSNotificationCenter
 import platform.Foundation.NSOperationQueue
 import platform.Foundation.NSProcessInfo
@@ -32,63 +35,352 @@ import platform.UIKit.UIApplicationDidBecomeActiveNotification
 import platform.UIKit.UIApplicationDidReceiveMemoryWarningNotification
 import platform.UIKit.UIApplicationState
 import platform.UIKit.UIColor
-import kotlinx.cinterop.ObjCSignatureOverride
-import platform.Foundation.NSError
 import platform.WebKit.WKNavigation
 import platform.WebKit.WKNavigationDelegateProtocol
 import platform.WebKit.WKWebView
 import platform.WebKit.WKWebsiteDataRecord
 import platform.WebKit.WKWebsiteDataStore
 import platform.darwin.NSObject
+import platform.darwin.NSObjectProtocol
 import platform.darwin.dispatch_async
 import platform.darwin.dispatch_get_main_queue
 
 /**
- * 2-slot LRU keep-alive pool for suspended iOS installed Raft App `WKWebView` containers
- * (`keepAliveKey` prefixed with [RAFT_APP_BROWSER_KEEP_ALIVE_PREFIX]). Main thread only.
+ * iOS keep-alive pool for [RaftWebViewConfig.keepAliveKey] on the default `RaftIosSandboxWebView`
+ * path (main thread only):
+ * - Up to [RAFT_APP_BROWSER_LIVE_POOL_SIZE] LRU suspended installed Raft App `WKWebView` containers
+ *   (`keepAliveKey` prefixed with [RAFT_APP_BROWSER_KEEP_ALIVE_PREFIX]).
+ * - One parked Artifact viewer / prewarm `WKWebView` container (matching Android's
+ *   `RaftAndroidWebViewKeepAlive`), bounded by [KEEP_ALIVE_MS] idle TTL, [PREWARM_LOAD_TIMEOUT_MS]
+ *   in-flight prewarm safety timeout, theme-mode validation, memory warning eviction, and
+ *   `webViewWebContentProcessDidTerminate` eviction.
  */
-internal object RaftIosAppBrowserWebViewPool {
+internal object RaftIosWebViewKeepAlive {
     private const val LOG_TAG = "SlockWebViewKeepAlive"
-    private val pool = LinkedHashMap<String, RaftIosSandboxWebViewContainer>()
+    internal const val KEEP_ALIVE_MS = 5 * 60 * 1000L
+    /**
+     * Safety ceiling for a parked background prewarm (e.g. `raft-app-warm`) to reach `didFinish`.
+     * If it has not finished by then, abort and dispose it so a stuck background load cannot linger.
+     */
+    internal const val PREWARM_LOAD_TIMEOUT_MS = 12_000L
 
-    /** Parked containers (each holds a live WKWebView): the process-gone census. */
-    val size: Int get() = pool.size
+    private val monotonicClock = TimeSource.Monotonic.markNow()
+    private val appTabPool = LinkedHashMap<String, RaftIosSandboxWebViewContainer>()
+    private var parked: RaftIosSandboxWebViewContainer? = null
+    private var expireTimer: NSTimer? = null
+    private var prewarmLoadTimeoutTimer: NSTimer? = null
+    private var parkedPrewarmStartedAtMs: Long = 0L
+    private var parkedPrewarmTraceHandle: MobileWebViewLoadAttemptHandle? = null
+    private var memoryWarningObserver: NSObjectProtocol? = null
 
-    fun take(key: String, events: RaftWebViewEvents): RaftIosSandboxWebViewContainer? {
-        if (!NSThread.isMainThread || !key.startsWith(RAFT_APP_BROWSER_KEEP_ALIVE_PREFIX)) return null
+    private fun isAppTabKey(key: String?): Boolean =
+        key != null && key.startsWith(RAFT_APP_BROWSER_KEEP_ALIVE_PREFIX)
+
+    internal var nowMs: () -> Long = { monotonicClock.elapsedNow().inWholeMilliseconds }
+    internal var keepAliveTtlMs: Long = KEEP_ALIVE_MS
+    internal var prewarmLoadTimeoutMs: Long = PREWARM_LOAD_TIMEOUT_MS
+    internal var logInfo: (String) -> Unit = { message -> raftLogInfo(LOG_TAG, message) }
+    internal var startPrewarmTrace: (diagnosticsSurface: String?) -> MobileWebViewLoadAttemptHandle = { surface ->
+        MobileWebViewLoadTrace.startPrewarm(diagnosticsSurface = surface, useWebContainer = false)
+    }
+    internal var isAppBackgrounded: () -> Boolean = {
+        UIApplication.sharedApplication.applicationState == UIApplicationState.UIApplicationStateBackground
+    }
+
+    /** Total parked containers (app tabs + Artifact slot), for the process-gone census. */
+    val parkedCount: Int get() = appTabPool.size + if (parked != null) 1 else 0
+
+    /** Parked installed Raft App containers. */
+    val appTabCount: Int get() = appTabPool.size
+
+    private fun ensureMemoryWarningObserver() {
+        if (memoryWarningObserver != null) return
+        memoryWarningObserver =
+            NSNotificationCenter.defaultCenter.addObserverForName(
+                name = UIApplicationDidReceiveMemoryWarningNotification,
+                `object` = null,
+                queue = NSOperationQueue.mainQueue,
+            ) { _ ->
+                raftWebViewKeepAliveOnMemoryPressure(critical = true)
+            }
+    }
+
+    /** Takes the healthy container parked under [key] (now owned by the caller), or null. */
+    fun take(
+        key: String,
+        events: RaftWebViewEvents,
+        storagePartition: RaftWebViewStoragePartition = RaftWebViewStoragePartition.Default,
+    ): RaftIosSandboxWebViewContainer? {
+        if (!NSThread.isMainThread) return null
+        if (storagePartition != RaftWebViewStoragePartition.Default) return null
+        if (isAppTabKey(key)) {
+            dropAppTabsIfOtherThemeMode()
+            val container = appTabPool.remove(key) ?: return null
+            if (!container.webViewHost.isHealthyForKeepAlive(requireLoaded = true)) {
+                container.webViewHost.dispose()
+                logInfo("keep_alive result=dropped scope=app_tab reason=unhealthy")
+                return null
+            }
+            container.webViewHost.attachFromKeepAlive(events)
+            logInfo("ios_app_pool result=reused remaining=${appTabPool.size}")
+            return container
+        }
         dropIfOtherThemeMode()
-        val container = pool.remove(key) ?: return null
-        if (!container.webViewHost.isHealthyForKeepAlive()) {
-            container.webViewHost.dispose()
+        val container = parked ?: return null
+        val prewarmHandle = parkedPrewarmTraceHandle
+        cancelParkedTimers()
+        parked = null
+        parkedPrewarmStartedAtMs = 0L
+        parkedPrewarmTraceHandle = null
+        val host = container.webViewHost
+        if (
+            !host.isHealthyForKeepAlive(requireLoaded = false) ||
+            host.keepAliveKey != key ||
+            host.storagePartitionForKeepAlive != RaftWebViewStoragePartition.Default
+        ) {
+            val reason =
+                when {
+                    host.mainFrameLoadFailed -> "load_error"
+                    host.isDisposed -> "disposed"
+                    else -> "other_key"
+                }
+            finishPrewarmHandleForDrop(prewarmHandle, reason)
+            host.dispose()
+            logInfo("keep_alive result=dropped reason=$reason")
             return null
         }
-        container.webViewHost.attachFromKeepAlive(events)
-        raftLogInfo(LOG_TAG, "ios_app_pool result=reused remaining=${pool.size}")
+        if (!host.isMainFrameLoadInFlight) {
+            prewarmHandle?.finish(
+                outcome = MobileWebViewLoadOutcome.Ok,
+                errorCode = MobileWebViewLoadErrorCode.None,
+                uiErrorShown = false,
+            )
+        }
+        host.attachFromKeepAlive(events)
+        logInfo("keep_alive result=reused")
         return container
     }
 
+    /** Parks [container] when it has a valid default-partition key and is healthy; false when caller must dispose it. */
     fun park(container: RaftIosSandboxWebViewContainer): Boolean {
         if (!NSThread.isMainThread) return false
-        val key = container.webViewHost.keepAliveKey ?: return false
-        if (!key.startsWith(RAFT_APP_BROWSER_KEEP_ALIVE_PREFIX)) return false
+        val host = container.webViewHost
+        val key = host.keepAliveKey ?: return false
+        ensureMemoryWarningObserver()
+        if (isAppTabKey(key)) {
+            if (
+                !host.isHealthyForKeepAlive(requireLoaded = true) ||
+                host.builtDark != RaftAppThemeState.isDark ||
+                !RaftMobileWebPanelCoordinator.process.isKeepAliveEligible(key)
+            ) {
+                if (appTabPool[key] === container) appTabPool.remove(key)
+                return false
+            }
+            dropAppTabsIfOtherThemeMode()
+            appTabPool.remove(key)?.takeIf { it !== container }?.webViewHost?.dispose()
+            while (appTabPool.size >= RAFT_APP_BROWSER_LIVE_POOL_SIZE) {
+                val eldestKey = appTabPool.keys.firstOrNull() ?: break
+                appTabPool.remove(eldestKey)?.webViewHost?.dispose()
+            }
+            host.detachForKeepAlive()
+            appTabPool[key] = container
+            logInfo("ios_app_pool result=parked size=${appTabPool.size}")
+            return true
+        }
         if (
-            !container.webViewHost.isHealthyForKeepAlive() ||
-            container.webViewHost.builtDark != RaftAppThemeState.isDark ||
-            !RaftMobileWebPanelCoordinator.process.isKeepAliveEligible(key)
+            !host.isHealthyForKeepAlive(requireLoaded = false) ||
+            host.builtDark != RaftAppThemeState.isDark ||
+            host.storagePartitionForKeepAlive != RaftWebViewStoragePartition.Default
         ) {
-            if (pool[key] === container) pool.remove(key)
+            if (parked === container) {
+                val prewarmHandle = parkedPrewarmTraceHandle
+                cancelParkedTimers()
+                parked = null
+                parkedPrewarmStartedAtMs = 0L
+                parkedPrewarmTraceHandle = null
+                val reason = if (host.mainFrameLoadFailed) "load_error" else "refused"
+                finishPrewarmHandleForDrop(prewarmHandle, reason)
+            }
+            if (host.mainFrameLoadFailed) {
+                logInfo("keep_alive result=refused reason=load_error")
+            }
             return false
         }
-        dropIfOtherThemeMode()
-        pool.remove(key)?.takeIf { it !== container }?.webViewHost?.dispose()
-        while (pool.size >= RAFT_APP_BROWSER_LIVE_POOL_SIZE) {
-            val eldestKey = pool.keys.firstOrNull() ?: break
-            pool.remove(eldestKey)?.webViewHost?.dispose()
+        val previous = parked
+        if (previous != null && previous !== container) {
+            val previousHandle = parkedPrewarmTraceHandle
+            parkedPrewarmTraceHandle = null
+            if (previous.webViewHost.isMainFrameLoadInFlight) {
+                finishPrewarmHandleForDrop(previousHandle, "other_key")
+            }
+            previous.webViewHost.dispose()
         }
-        container.webViewHost.detachForKeepAlive()
-        pool[key] = container
-        raftLogInfo(LOG_TAG, "ios_app_pool result=parked size=${pool.size}")
+        host.detachForKeepAlive()
+        parked = container
+        cancelParkedTimers()
+        val ttlSeconds = (keepAliveTtlMs.coerceAtLeast(1L)) / 1_000.0
+        expireTimer =
+            NSTimer.scheduledTimerWithTimeInterval(ttlSeconds, repeats = false) { _ ->
+                expireTimer = null
+                drop("expired")
+            }
+        if (host.isMainFrameLoadInFlight) {
+            parkedPrewarmStartedAtMs = nowMs()
+            val timeoutSeconds = (prewarmLoadTimeoutMs.coerceAtLeast(1L)) / 1_000.0
+            prewarmLoadTimeoutTimer =
+                NSTimer.scheduledTimerWithTimeInterval(timeoutSeconds, repeats = false) { _ ->
+                    prewarmLoadTimeoutTimer = null
+                    abortInFlightPrewarmOnTimeout()
+                }
+        } else {
+            parkedPrewarmStartedAtMs = 0L
+        }
+        logInfo("keep_alive result=parked")
         return true
+    }
+
+    /** Creates and parks a warm `WKWebView` container for [config] (e.g. `/artifacts/raft-app-warm`). */
+    fun prewarm(config: RaftWebViewConfig): Boolean {
+        if (!NSThread.isMainThread) return false
+        if (isAppBackgrounded()) return false
+        val key = config.keepAliveKey?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+        if (config.effectiveStoragePartition != RaftWebViewStoragePartition.Default) return false
+        if (isAppTabKey(key)) return false
+        dropIfOtherThemeMode()
+        dropIfLoadFailed()
+        val current = parked
+        if (
+            current != null &&
+            current.webViewHost.isHealthyForKeepAlive(requireLoaded = false) &&
+            current.webViewHost.keepAliveKey == key
+        ) {
+            return true
+        }
+        val prewarmHandle = startPrewarmTrace(config.diagnosticsSurface)
+        val container = RaftIosSandboxWebViewContainer(RaftWebViewEvents())
+        container.webViewHost.applyInitialBackground(config.backgroundArgb)
+        container.webViewHost.applyConfig(config)
+        return if (park(container)) {
+            if (container.webViewHost.isMainFrameLoadInFlight) {
+                parkedPrewarmTraceHandle = prewarmHandle
+            } else {
+                prewarmHandle.finish(
+                    outcome = MobileWebViewLoadOutcome.Ok,
+                    errorCode = MobileWebViewLoadErrorCode.None,
+                    uiErrorShown = false,
+                )
+            }
+            logInfo("keep_alive result=prewarmed")
+            true
+        } else {
+            val errorCode =
+                if (container.webViewHost.mainFrameLoadFailed) {
+                    MobileWebViewLoadErrorCode.NetworkError
+                } else {
+                    MobileWebViewLoadErrorCode.Other
+                }
+            prewarmHandle.finish(
+                outcome = MobileWebViewLoadOutcome.Failed,
+                errorCode = errorCode,
+                uiErrorShown = false,
+            )
+            container.webViewHost.dispose()
+            false
+        }
+    }
+
+    /**
+     * Yields any still-loading parked prewarm when a user-initiated foreground WebView opens.
+     * Cleanly finished parked views (`!isMainFrameLoadInFlight`) are preserved for warm-hit reuse,
+     * and a foreground page opening for [foregroundKeepAliveKey] keeps its own entry to adopt via [take].
+     */
+    fun abortInFlightPrewarmForForeground(
+        foregroundSurface: String,
+        foregroundKeepAliveKey: String? = null,
+    ): Boolean {
+        if (!NSThread.isMainThread) return false
+        val container = parked ?: return false
+        if (foregroundKeepAliveKey != null && container.webViewHost.keepAliveKey == foregroundKeepAliveKey) return false
+        if (!container.webViewHost.isMainFrameLoadInFlight) return false
+        val elapsedMs =
+            if (parkedPrewarmStartedAtMs > 0L) (nowMs() - parkedPrewarmStartedAtMs).coerceAtLeast(0L) else -1L
+        val prewarmHandle = parkedPrewarmTraceHandle
+        cancelParkedTimers()
+        parked = null
+        parkedPrewarmStartedAtMs = 0L
+        parkedPrewarmTraceHandle = null
+        prewarmHandle?.finish(
+            outcome = MobileWebViewLoadOutcome.CancelledForForeground,
+            errorCode = MobileWebViewLoadErrorCode.Other,
+            uiErrorShown = false,
+        )
+        container.webViewHost.dispose()
+        logInfo(
+            "keep_alive result=aborted_for_foreground reason=prewarm_aborted_for_foreground " +
+                "surface=${sanitizeKeepAliveSurfaceToken(foregroundSurface)} elapsedMs=$elapsedMs",
+        )
+        return true
+    }
+
+    /** Clears the prewarm load timeout once a parked view finishes its main-frame load cleanly. */
+    fun onParkedLoadFinished(container: RaftIosSandboxWebViewContainer) {
+        if (!NSThread.isMainThread) {
+            dispatch_async(dispatch_get_main_queue()) { onParkedLoadFinished(container) }
+            return
+        }
+        if (parked !== container) return
+        val prewarmHandle = parkedPrewarmTraceHandle
+        prewarmLoadTimeoutTimer?.invalidate()
+        prewarmLoadTimeoutTimer = null
+        parkedPrewarmStartedAtMs = 0L
+        parkedPrewarmTraceHandle = null
+        prewarmHandle?.finish(
+            outcome = MobileWebViewLoadOutcome.Ok,
+            errorCode = MobileWebViewLoadErrorCode.None,
+            uiErrorShown = false,
+        )
+    }
+
+    internal fun abortInFlightPrewarmOnTimeout() {
+        val container = parked ?: return
+        if (!container.webViewHost.isMainFrameLoadInFlight) {
+            parkedPrewarmStartedAtMs = 0L
+            return
+        }
+        val elapsedMs =
+            if (parkedPrewarmStartedAtMs > 0L) (nowMs() - parkedPrewarmStartedAtMs).coerceAtLeast(0L) else -1L
+        val prewarmHandle = parkedPrewarmTraceHandle
+        cancelParkedTimers()
+        parked = null
+        parkedPrewarmStartedAtMs = 0L
+        parkedPrewarmTraceHandle = null
+        prewarmHandle?.finish(
+            outcome = MobileWebViewLoadOutcome.Timeout,
+            errorCode = MobileWebViewLoadErrorCode.Timeout,
+            uiErrorShown = false,
+        )
+        container.webViewHost.dispose()
+        logInfo("keep_alive result=aborted_timeout reason=prewarm_load_timeout elapsedMs=$elapsedMs")
+    }
+
+    fun kept(key: String): RaftIosSandboxWebViewContainer? {
+        if (!NSThread.isMainThread) return null
+        dropIfOtherThemeMode()
+        dropIfLoadFailed()
+        return parked?.takeIf {
+            it.webViewHost.isHealthyForKeepAlive(requireLoaded = false) &&
+                it.webViewHost.keepAliveKey == key
+        }
+    }
+
+    fun hasPrefix(prefix: String): Boolean {
+        if (!NSThread.isMainThread) return false
+        val trimmed = prefix.trim()
+        if (trimmed.isEmpty()) return false
+        dropIfOtherThemeMode()
+        dropIfLoadFailed()
+        val key = parked?.takeIf { it.webViewHost.isHealthyForKeepAlive(requireLoaded = false) }?.webViewHost?.keepAliveKey
+        return key != null && key.startsWith(trimmed)
     }
 
     fun dropIfSame(container: RaftIosSandboxWebViewContainer, reason: String) {
@@ -96,11 +388,36 @@ internal object RaftIosAppBrowserWebViewPool {
             dispatch_async(dispatch_get_main_queue()) { dropIfSame(container, reason) }
             return
         }
-        val key = pool.entries.firstOrNull { it.value === container }?.key ?: return
-        pool.remove(key)
+        val matchingTabKey = appTabPool.entries.firstOrNull { it.value === container }?.key
+        if (matchingTabKey != null) {
+            appTabPool.remove(matchingTabKey)
+            container.webViewHost.dispose()
+            RaftMobileWebPanelCoordinator.process.onTabKeepAliveDropped(matchingTabKey)
+            logInfo("ios_app_pool result=dropped reason=$reason")
+            return
+        }
+        if (parked !== container) return
+        val prewarmHandle = parkedPrewarmTraceHandle
+        cancelParkedTimers()
+        parked = null
+        parkedPrewarmStartedAtMs = 0L
+        parkedPrewarmTraceHandle = null
+        finishPrewarmHandleForDrop(prewarmHandle, reason)
         container.webViewHost.dispose()
-        RaftMobileWebPanelCoordinator.process.onTabKeepAliveDropped(key)
-        raftLogInfo(LOG_TAG, "ios_app_pool result=dropped reason=$reason")
+        logInfo("keep_alive result=dropped reason=$reason")
+    }
+
+    fun dropIfKey(key: String, reason: String) {
+        if (!NSThread.isMainThread) {
+            dispatch_async(dispatch_get_main_queue()) { dropIfKey(key, reason) }
+            return
+        }
+        if (appTabPool.containsKey(key)) {
+            evict(key, reason)
+        }
+        if (parked?.webViewHost?.keepAliveKey == key) {
+            drop(reason)
+        }
     }
 
     fun evict(key: String, reason: String = "evicted") {
@@ -108,10 +425,41 @@ internal object RaftIosAppBrowserWebViewPool {
             dispatch_async(dispatch_get_main_queue()) { evict(key, reason) }
             return
         }
-        pool.remove(key)?.let { container ->
+        appTabPool.remove(key)?.let { container ->
             container.webViewHost.dispose()
-            raftLogInfo(LOG_TAG, "ios_app_pool result=dropped reason=$reason")
+            logInfo("ios_app_pool result=dropped reason=$reason")
         }
+        if (parked?.webViewHost?.keepAliveKey == key) {
+            drop(reason)
+        }
+    }
+
+    fun dropAppTabs(reason: String) {
+        if (!NSThread.isMainThread) {
+            dispatch_async(dispatch_get_main_queue()) { dropAppTabs(reason) }
+            return
+        }
+        if (appTabPool.isEmpty()) return
+        val containers = appTabPool.values.toList()
+        appTabPool.clear()
+        containers.forEach { it.webViewHost.dispose() }
+        logInfo("ios_app_pool result=cleared count=${containers.size} reason=$reason")
+    }
+
+    fun drop(reason: String) {
+        if (!NSThread.isMainThread) {
+            dispatch_async(dispatch_get_main_queue()) { drop(reason) }
+            return
+        }
+        val prewarmHandle = parkedPrewarmTraceHandle
+        cancelParkedTimers()
+        parkedPrewarmStartedAtMs = 0L
+        parkedPrewarmTraceHandle = null
+        val container = parked ?: return
+        parked = null
+        finishPrewarmHandleForDrop(prewarmHandle, reason)
+        container.webViewHost.dispose()
+        logInfo("keep_alive result=dropped reason=$reason")
     }
 
     fun clearAll(reason: String) {
@@ -119,50 +467,126 @@ internal object RaftIosAppBrowserWebViewPool {
             dispatch_async(dispatch_get_main_queue()) { clearAll(reason) }
             return
         }
-        if (pool.isEmpty()) return
-        val containers = pool.values.toList()
-        pool.clear()
-        containers.forEach { it.webViewHost.dispose() }
-        raftLogInfo(LOG_TAG, "ios_app_pool result=cleared count=${containers.size} reason=$reason")
+        dropAppTabs(reason)
+        drop(reason)
+    }
+
+    internal fun resetTestHooks() {
+        nowMs = { monotonicClock.elapsedNow().inWholeMilliseconds }
+        keepAliveTtlMs = KEEP_ALIVE_MS
+        prewarmLoadTimeoutMs = PREWARM_LOAD_TIMEOUT_MS
+        logInfo = { message -> raftLogInfo(LOG_TAG, message) }
+        parkedPrewarmTraceHandle = null
+        startPrewarmTrace = { surface ->
+            MobileWebViewLoadTrace.startPrewarm(diagnosticsSurface = surface, useWebContainer = false)
+        }
+        isAppBackgrounded = {
+            UIApplication.sharedApplication.applicationState == UIApplicationState.UIApplicationStateBackground
+        }
+    }
+
+    private fun cancelParkedTimers() {
+        expireTimer?.invalidate()
+        expireTimer = null
+        prewarmLoadTimeoutTimer?.invalidate()
+        prewarmLoadTimeoutTimer = null
     }
 
     private fun dropIfOtherThemeMode() {
+        val container = parked ?: return
+        if (container.webViewHost.builtDark != RaftAppThemeState.isDark) {
+            drop("theme_mode_changed")
+        }
+    }
+
+    private fun dropIfLoadFailed() {
+        val container = parked ?: return
+        if (container.webViewHost.mainFrameLoadFailed) {
+            drop("load_error")
+        }
+    }
+
+    private fun dropAppTabsIfOtherThemeMode() {
         val stale =
-            pool.entries
+            appTabPool.entries
                 .filter { (_, container) ->
                     container.webViewHost.builtDark != RaftAppThemeState.isDark ||
-                        !container.webViewHost.isHealthyForKeepAlive()
+                        !container.webViewHost.isHealthyForKeepAlive(requireLoaded = true)
                 }
                 .map { it.key }
         for (key in stale) {
-            pool.remove(key)?.webViewHost?.dispose()
+            appTabPool.remove(key)?.webViewHost?.dispose()
             RaftMobileWebPanelCoordinator.process.onTabKeepAliveDropped(key)
         }
     }
+
+    private fun finishPrewarmHandleForDrop(
+        handle: MobileWebViewLoadAttemptHandle?,
+        reason: String,
+    ) {
+        if (handle == null) return
+        when (reason) {
+            "content_process_gone", "render_process_gone" ->
+                handle.finish(
+                    outcome = MobileWebViewLoadOutcome.Failed,
+                    errorCode = MobileWebViewLoadErrorCode.RenderProcessGone,
+                    uiErrorShown = false,
+                )
+            "ssl_error" ->
+                handle.finish(
+                    outcome = MobileWebViewLoadOutcome.Failed,
+                    errorCode = MobileWebViewLoadErrorCode.SslError,
+                    uiErrorShown = false,
+                )
+            "http_error" ->
+                handle.finish(
+                    outcome = MobileWebViewLoadOutcome.Failed,
+                    errorCode = MobileWebViewLoadErrorCode.HttpError,
+                    uiErrorShown = false,
+                )
+            "load_error" ->
+                handle.finish(
+                    outcome = MobileWebViewLoadOutcome.Failed,
+                    errorCode = MobileWebViewLoadErrorCode.NetworkError,
+                    uiErrorShown = false,
+                )
+            "other_key" ->
+                handle.finish(
+                    outcome = MobileWebViewLoadOutcome.CancelledForForeground,
+                    errorCode = MobileWebViewLoadErrorCode.Other,
+                    uiErrorShown = false,
+                )
+            else -> Unit
+        }
+    }
+
+    private fun sanitizeKeepAliveSurfaceToken(surface: String): String =
+        surface.trim().filter { it.isLetterOrDigit() || it == '_' || it == '-' }.ifEmpty { "unknown" }
 }
 
-// Legacy RaftIosSandboxWebView parks up to 2 installed Raft App WebViews via
-// RaftIosAppBrowserWebViewPool; `compose/web-container` backs multi-slot keep-alive on iOS via
-// WebContainerIosKeepAlive.
 internal actual fun raftWebViewKeptDocument(key: String): RaftWebViewKeptDocument? =
     if (!NSThread.isMainThread) {
         null
     } else {
-        WebContainerIosKeepAlive.keptDocument(
-            keepAliveKey = key,
-            isolationScope = WebIsolationScope.Default,
-            isDarkTheme = RaftAppThemeState.isDark,
-        )?.let { snapshot ->
-            RaftWebViewKeptDocument(
-                src = snapshot.configuredUrl,
-                currentUrl = snapshot.currentUrl,
-                loaded = snapshot.loaded,
-            )
-        }
+        RaftIosWebViewKeepAlive.kept(key)?.webViewHost?.keptDocument()
+            ?: WebContainerIosKeepAlive.keptDocument(
+                keepAliveKey = key,
+                isolationScope = WebIsolationScope.Default,
+                isDarkTheme = RaftAppThemeState.isDark,
+            )?.let { snapshot ->
+                RaftWebViewKeptDocument(
+                    src = snapshot.configuredUrl,
+                    currentUrl = snapshot.currentUrl,
+                    loaded = snapshot.loaded,
+                )
+            }
     }
 
 internal actual fun raftWebViewEvaluateInKept(key: String, origin: String, script: String): Boolean {
     if (!NSThread.isMainThread) return false
+    if (RaftIosWebViewKeepAlive.kept(key)?.webViewHost?.evaluateInTopDocument(origin, script) == true) {
+        return true
+    }
     val expectedOrigin = parseWebContainerOrigin(origin) ?: return false
     return WebContainerIosKeepAlive.evaluateInKept(
         keepAliveKey = key,
@@ -174,7 +598,7 @@ internal actual fun raftWebViewEvaluateInKept(key: String, origin: String, scrip
 }
 
 internal actual fun raftWebViewKeepAliveDrop(key: String) {
-    RaftIosAppBrowserWebViewPool.evict(key, "dropped")
+    RaftIosWebViewKeepAlive.dropIfKey(key, "dropped")
     runCatching { WebContainerIosKeepAlive.dropAllThemes(key, WebIsolationScope.Default) }
 }
 
@@ -182,15 +606,24 @@ internal actual fun raftWebViewKeepAliveHasPrefix(prefix: String): Boolean =
     if (!NSThread.isMainThread) {
         false
     } else {
-        WebContainerIosKeepAlive.hasAnyWithPrefix(
+        RaftIosWebViewKeepAlive.hasPrefix(prefix) ||
+            WebContainerIosKeepAlive.hasAnyWithPrefix(
+                prefix = prefix,
+                isolationScope = WebIsolationScope.Default,
+                isDarkTheme = RaftAppThemeState.isDark,
+            )
+    }
+
+internal actual fun raftWebViewKeepAliveEvictEldestWithPrefixIfFull(prefix: String): String? =
+    if (!NSThread.isMainThread) {
+        null
+    } else {
+        WebContainerIosKeepAlive.evictEldestWithPrefixIfFull(
             prefix = prefix,
             isolationScope = WebIsolationScope.Default,
             isDarkTheme = RaftAppThemeState.isDark,
         )
     }
-
-// No Artifact viewer prewarm on iOS (RaftWebViewPrewarmEffect is a no-op): never evict for one.
-internal actual fun raftWebViewKeepAliveEvictEldestWithPrefixIfFull(prefix: String): String? = null
 
 internal actual fun raftWebViewKeepAlivePromote(fromKey: String, toKey: String): Boolean =
     if (!NSThread.isMainThread) {
@@ -205,20 +638,23 @@ internal actual fun raftWebViewKeepAlivePromote(fromKey: String, toKey: String):
     }
 
 internal actual fun raftWebViewKeepAliveClear() {
-    RaftIosAppBrowserWebViewPool.clearAll("cleared")
+    RaftIosWebViewKeepAlive.clearAll("cleared")
     runCatching { WebContainerIosKeepAlive.clearAll() }
 }
 
 internal actual fun raftWebViewKeepAliveEvict(key: String) {
     val clean = key.trim()
     if (clean.isEmpty()) return
-    RaftIosAppBrowserWebViewPool.evict(clean, "evicted")
+    RaftIosWebViewKeepAlive.evict(clean, "evicted")
     runCatching { WebContainerIosKeepAlive.evictKey(clean) }
 }
 
 internal actual fun raftWebViewKeepAliveOnMemoryPressure(critical: Boolean) {
     RaftFloatingWindowCoordinator.process.hibernateBackgroundWindows()
-    RaftIosAppBrowserWebViewPool.clearAll("memory_warning")
+    RaftIosWebViewKeepAlive.dropAppTabs("memory_warning")
+    if (critical) {
+        RaftIosWebViewKeepAlive.drop("memory_warning")
+    }
     runCatching {
         WebContainerIosKeepAlive.onMemoryPressure(
             if (critical) WebMemoryTrimLevel.CRITICAL else WebMemoryTrimLevel.MODERATE,
@@ -234,7 +670,7 @@ internal actual suspend fun raftClearPlatformWebViewAuthStorage(origins: Set<Str
             }
             .toSet()
     val runOnMain: suspend () -> Unit = {
-        runCatching { RaftIosAppBrowserWebViewPool.clearAll("logout") }
+        runCatching { RaftIosWebViewKeepAlive.clearAll("logout") }
         runCatching { RaftIosWebViewSpare.drop("logout") }
         runCatching { WebContainerIosSparePool.drop("logout") }
         runCatching { WebContainerIosKeepAlive.clearAll() }
@@ -344,7 +780,64 @@ internal actual suspend fun raftClearPlatformInAppBrowserStorage(): Boolean {
 }
 
 @Composable
-internal actual fun RaftWebViewPrewarmEffect(config: RaftWebViewConfig?) = Unit
+internal actual fun RaftWebViewPrewarmEffect(config: RaftWebViewConfig?) {
+    val useWebContainer = rememberRaftWebContainerV1Enabled()
+    val isDarkTheme = RaftAppThemeState.isDark
+    val standardJsbHost = LocalRaftWebContainerJsbHost.current
+    val offlineBundleSpec = LocalRaftWebContainerOfflineBundle.current
+    val customResourceInterceptor = LocalRaftWebContainerResourceInterceptor.current
+    val platformResourceInterceptor = rememberRaftWebContainerPlatformResourceInterceptor()
+    LaunchedEffect(
+        config,
+        useWebContainer,
+        isDarkTheme,
+        standardJsbHost,
+        offlineBundleSpec,
+        customResourceInterceptor,
+        platformResourceInterceptor,
+    ) {
+        if (config?.keepAliveKey != null) {
+            if (useWebContainer) {
+                val standardJsbCapabilities =
+                    if (standardJsbHost != null) {
+                        resolveRaftSurfaceStandardJsbCapabilities(
+                            surfaceId = config.diagnosticsSurface,
+                            partition = config.effectiveStoragePartition,
+                        )
+                    } else {
+                        emptySet()
+                    }
+                val containerConfig =
+                    config.toWebContainerConfig(
+                        isDarkTheme = isDarkTheme,
+                        standardJsbCapabilities = standardJsbCapabilities,
+                        offlineBundle = offlineBundleSpec?.descriptor,
+                    )
+                val interceptor =
+                    buildRaftWebContainerResourceInterceptor(
+                        surfaceId = config.diagnosticsSurface,
+                        offlineBundleInterceptor = if (containerConfig.offlineBundle != null) offlineBundleSpec?.interceptor else null,
+                        customInterceptor = customResourceInterceptor,
+                        platformInterceptor = platformResourceInterceptor,
+                    )
+                val jsbRegistry =
+                    buildRaftWebContainerJsbRegistry(
+                        hostEventsEnabled = config.hostEventsEnabled,
+                        dispatchRawHostMessage = {},
+                        standardHost = if (standardJsbCapabilities.isNotEmpty()) standardJsbHost else null,
+                    )
+                WebContainerIosKeepAlive.prewarm(
+                    config = containerConfig,
+                    jsbRegistry = jsbRegistry,
+                    resourceInterceptor = interceptor,
+                    telemetrySink = RaftWebContainerTelemetrySink,
+                )
+            } else {
+                RaftIosWebViewKeepAlive.prewarm(config)
+            }
+        }
+    }
+}
 
 /**
  * One spare WKWebView, made ahead of the first web page (Plans & Billing, Changelog, the in-app

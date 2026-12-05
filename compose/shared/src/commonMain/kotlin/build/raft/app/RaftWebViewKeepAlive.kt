@@ -13,8 +13,8 @@ import build.raft.app.thread.key
  * Artifact viewer only; its key carries the web origin, the account and the server
  * ([RaftArtifactViewerScope.keepAliveKey]), so a kept document is never shown to anyone else.
  *
- * A platform without keep-alive (iOS and desktop for now) answers null / false everywhere and
- * every page creates and destroys its own WebView, as before.
+ * A platform without keep-alive answers null / false everywhere and every page creates and
+ * destroys its own WebView.
  */
 internal data class RaftWebViewKeptDocument(
     /** The source the kept WebView was configured with (its [RaftWebViewConfig.url]). */
@@ -43,8 +43,8 @@ internal expect fun raftWebViewKeepAliveHasPrefix(prefix: String): Boolean
 /**
  * Makes room for a prewarm in a full multi-slot keep-alive pool: evicts the least-recently parked
  * WebView whose key starts with [prefix] (never one on screen: a shown page's WebView is not
- * parked). Returns the evicted key, or null (pool not full, nothing matched, or no keep-alive:
- * iOS and desktop do nothing).
+ * parked). Returns the evicted key, or null (pool not full, nothing matched, or single-slot
+ * keep-alive mode).
  */
 internal expect fun raftWebViewKeepAliveEvictEldestWithPrefixIfFull(prefix: String): String?
 

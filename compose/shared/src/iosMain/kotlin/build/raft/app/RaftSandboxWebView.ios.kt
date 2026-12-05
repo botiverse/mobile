@@ -9,6 +9,7 @@ import build.raft.app.thread.key
 import build.raft.webcontainer.IOS_MICROPHONE_USAGE_DESCRIPTION_KEY
 import build.raft.webcontainer.WEB_CONTAINER_SCROLL_FOCUSED_INPUT_SCRIPT
 import build.raft.webcontainer.WebContainerAndroidInsetMode
+import build.raft.webcontainer.WebContainerIosKeepAlive
 import build.raft.webcontainer.WebContainerImeViewportScrollTracker
 import build.raft.webcontainer.WebContainerOrigin
 import build.raft.webcontainer.WebContainerSafeAreaColorProbeScript
@@ -47,6 +48,7 @@ import platform.UIKit.UIApplicationDidEnterBackgroundNotification
 import platform.UIKit.UIApplicationState
 import platform.UIKit.UIApplicationWillEnterForegroundNotification
 import platform.UIKit.UIColor
+import platform.UIKit.UIUserInterfaceStyle
 import platform.UIKit.UIView
 import platform.UIKit.UIViewAutoresizingFlexibleHeight
 import platform.UIKit.UIViewAutoresizingFlexibleWidth
@@ -95,7 +97,20 @@ internal actual fun RaftSandboxWebViewHost(
             val partition = config.effectiveStoragePartition
             val effectiveKey =
                 if (partition == RaftWebViewStoragePartition.Default) config.keepAliveKey else null
-            val kept = effectiveKey?.let { key -> RaftIosAppBrowserWebViewPool.take(key, events) }
+            // Yield any still-loading background prewarm (e.g. raft-app-warm) so it cannot compete
+            // with this user-initiated foreground WebView load.
+            RaftIosWebViewKeepAlive.abortInFlightPrewarmForForeground(
+                foregroundSurface = config.diagnosticsSurface,
+                foregroundKeepAliveKey = effectiveKey,
+            )
+            WebContainerIosKeepAlive.abortInFlightPrewarmForForeground(
+                foregroundSurface = config.diagnosticsSurface,
+                telemetrySink = RaftWebContainerTelemetrySink,
+            )
+            val kept = effectiveKey?.let { key -> RaftIosWebViewKeepAlive.take(key, events, partition) }
+            if (config.keepAliveKey != null) {
+                raftLogInfo(RaftIosWebViewDiagnosticsTag, "webview_attach source=${if (kept != null) "keep_alive" else "new"}")
+            }
             kept ?: RaftIosSandboxWebViewContainer(events).also { it.webViewHost.applyInitialBackground(config.backgroundArgb) }
         },
         modifier = modifier,
@@ -105,7 +120,7 @@ internal actual fun RaftSandboxWebViewHost(
             view.webViewHost.bindController(controller)
         },
         onRelease = { view ->
-            if (!RaftIosAppBrowserWebViewPool.park(view)) {
+            if (!RaftIosWebViewKeepAlive.park(view)) {
                 view.webViewHost.dispose()
             }
         },
@@ -188,6 +203,8 @@ internal class RaftIosSandboxWebView(
     private var allowsBackForwardNavigationGestures = false
     /** [RaftWebViewConfig.allowPinchZoom], applied via `WKWebViewConfiguration.ignoresViewportScaleLimits` at build time. */
     private var allowPinchZoom = false
+    /** [RaftWebViewConfig.useWideViewPort]: Desktop Mode toggle rebuilds WKWebView so viewport meta updates. */
+    private var useWideViewPort = false
     /** [RaftWebViewConfig.mainFrameOrigin]: every top-level document stays on it. */
     private var mainFrameOrigin: String? = null
     /** [RaftWebViewConfig.raftHost]: `Raft-Host` header attached to scoped main-frame GET navigations. */
@@ -274,6 +291,11 @@ internal class RaftIosSandboxWebView(
     private var lastObservedDarkTheme: Boolean = RaftAppThemeState.isDark
     internal var mainFrameLoadFailed: Boolean = false
         private set
+    internal val isDisposed: Boolean get() = disposed
+    internal val storagePartitionForKeepAlive: RaftWebViewStoragePartition get() = storagePartition
+    /** True while this host started loading a configured URL and has not yet finished cleanly. */
+    internal val isMainFrameLoadInFlight: Boolean
+        get() = !disposed && !mainFrameLoadFailed && webView != null && src.isNotBlank() && (currentLoading || lastSuccessfulURL.isBlank())
     private var parkedForKeepAlive: Boolean = false
     private var allowJsDialogs: Boolean = false
     private val jsDialogTracker = WebJsDialogTracker()
@@ -468,10 +490,11 @@ internal class RaftIosSandboxWebView(
                 allowNavigation != config.allowNavigation ||
                 domStorageEnabled != config.domStorageEnabled ||
                 storagePartition != nextPartition ||
-                injectedJavaScript != config.injectedJavaScript ||
                 hostEventsEnabled != config.hostEventsEnabled ||
                 mainFrameOrigin != config.mainFrameOrigin?.let(::raftWebOriginOf) ||
-                allowPinchZoom != config.allowPinchZoom
+                allowPinchZoom != config.allowPinchZoom ||
+                useWideViewPort != config.useWideViewPort
+        val injectedScriptChanged = configured && injectedJavaScript != config.injectedJavaScript
         allowScripts = config.allowScripts
         // Injected user scripts always run main-frame-only; navigation policy changes still
         // rebuild the WebView so fencing takes effect on a clean configuration.
@@ -490,8 +513,10 @@ internal class RaftIosSandboxWebView(
         }
         raftHost = config.raftHost
         allowPinchZoom = config.allowPinchZoom
+        useWideViewPort = config.useWideViewPort
         diagnosticsSurface = config.diagnosticsSurface
-        keepAliveKey = config.keepAliveKey
+        keepAliveKey =
+            if (nextPartition == RaftWebViewStoragePartition.Default) config.keepAliveKey else null
         allowJsDialogs = config.allowJsDialogs
         if (!allowJsDialogs) {
             jsDialogTracker.cancelActive()
@@ -507,6 +532,8 @@ internal class RaftIosSandboxWebView(
         val currentDark = RaftAppThemeState.isDark
         val liveThemeChanged = lastObservedDarkTheme != currentDark
         lastObservedDarkTheme = currentDark
+        container.overrideUserInterfaceStyle =
+            if (currentDark) UIUserInterfaceStyle.UIUserInterfaceStyleDark else UIUserInterfaceStyle.UIUserInterfaceStyleLight
         safeAreaPolicy = config.safeAreaPolicy
         configured = true
         if (backgroundChanged) {
@@ -528,13 +555,18 @@ internal class RaftIosSandboxWebView(
                     null
                 }
             rebuildWebView(restoreUrl)
-        } else if (srcChanged) {
-            loadCurrentSrc()
-        } else if (colorSampleTriggerChanged && (pageFinished || pagePainted)) {
-            if (safeAreaPolicy.wantsAutoPageColors) {
-                scheduleSafeAreaColorProbes(RaftIosSafeAreaColorSpaDelaysSeconds)
-            } else {
-                resetSampledSafeAreaColors()
+        } else {
+            if (injectedScriptChanged || backgroundChanged || liveThemeChanged) {
+                webView?.configuration?.userContentController?.let(::installUserScripts)
+            }
+            if (srcChanged) {
+                loadCurrentSrc()
+            } else if (colorSampleTriggerChanged && (pageFinished || pagePainted)) {
+                if (safeAreaPolicy.wantsAutoPageColors) {
+                    scheduleSafeAreaColorProbes(RaftIosSafeAreaColorSpaDelaysSeconds)
+                } else {
+                    resetSampledSafeAreaColors()
+                }
             }
         }
         updateAllowedNavigationSchemes(config.allowedNavigationSchemes)
@@ -563,16 +595,48 @@ internal class RaftIosSandboxWebView(
         }
     }
 
-    internal fun isHealthyForKeepAlive(): Boolean =
+    internal fun isHealthyForKeepAlive(requireLoaded: Boolean = false): Boolean =
         !disposed &&
             webView != null &&
             !mainFrameLoadFailed &&
-            lastSuccessfulURL.isNotBlank() &&
-            storagePartition == RaftWebViewStoragePartition.Default
+            storagePartition == RaftWebViewStoragePartition.Default &&
+            (!requireLoaded || lastSuccessfulURL.isNotBlank())
+
+    /** The kept document (keep-alive), as [RaftWebViewKeptDocument], or null when disposed or failed. */
+    internal fun keptDocument(): RaftWebViewKeptDocument? {
+        val activeWebView = webView ?: return null
+        if (disposed || mainFrameLoadFailed) return null
+        val activeUrl = activeWebView.URL?.absoluteString.orEmpty().ifBlank { currentURL }
+        return RaftWebViewKeptDocument(
+            src = src,
+            currentUrl = activeUrl,
+            loaded = !currentLoading && lastSuccessfulURL.isNotBlank(),
+        )
+    }
+
+    /**
+     * Keep-alive: runs [script] in the top-level document when it is a loaded document of [origin]
+     * (never a sub-frame: `WKWebView.evaluateJavaScript` without a frame runs in the main frame only).
+     */
+    internal fun evaluateInTopDocument(origin: String, script: String): Boolean {
+        val activeWebView = webView ?: return false
+        if (disposed || mainFrameLoadFailed || !allowScripts || script.isBlank()) return false
+        if (script.length > RaftWebViewMaxRuntimeJavaScriptLength) return false
+        val expected = raftWebOriginOf(origin) ?: return false
+        val activeNsUrl = activeWebView.URL ?: return false
+        val active = raftWebOriginOf(activeNsUrl.absoluteString.orEmpty()) ?: return false
+        if (active != expected || (mainFrameOrigin != null && active != mainFrameOrigin)) return false
+        if (!isNavigationSchemeAllowed(activeNsUrl)) return false
+        if (!allowNavigation && !isAllowedMainDocumentURL(activeNsUrl)) return false
+        if (currentLoading || lastSuccessfulURL.isBlank()) return false
+        activeWebView.evaluateJavaScript(script, completionHandler = null)
+        return true
+    }
 
     internal fun detachForKeepAlive() {
         cancelSafeAreaColorProbeTimers()
         cancelFocusedInputScrollTimer()
+        cancelViewportRestore()
         imeViewportScrollTracker.reset()
         jsDialogTracker.cancelActive()
         audioPermissionController.cancelAll("parked_for_keep_alive")
@@ -588,7 +652,13 @@ internal class RaftIosSandboxWebView(
         parkedForKeepAlive = false
         events = nextEvents
         navigationStateRelay.reset()
-        webView?.let(::onObservedChange)
+        webView?.let { activeView ->
+            if (pageFinished && !pageRevealed) {
+                reveal(activeView, "keep_alive_attach")
+            }
+            onObservedChange(activeView)
+        }
+        applyBackground()
         notifyNavigationState(force = true)
         if (sampledSafeAreaColors.isSpecified) {
             events.onPageSafeAreaColorsChanged(sampledSafeAreaColors)
@@ -646,12 +716,51 @@ internal class RaftIosSandboxWebView(
         previous.stopLoading()
         // WKUserContentController retains its handlers strongly; break the cycle explicitly.
         previous.configuration.userContentController.removeScriptMessageHandlerForName(RaftWebViewHostPortName)
+        previous.configuration.userContentController.removeAllUserScripts()
         previous.removeFromSuperview()
+    }
+
+    private fun installUserScripts(userContentController: WKUserContentController) {
+        userContentController.removeAllUserScripts()
+        if (hostEventsEnabled) {
+            userContentController.addUserScript(
+                WKUserScript(
+                    source = RaftIosHostBridgeScript,
+                    injectionTime = WKUserScriptInjectionTime.WKUserScriptInjectionTimeAtDocumentStart,
+                    forMainFrameOnly = true,
+                ),
+            )
+        }
+        if (allowScripts && placeholderBackground != 0) {
+            // The page's own first paint is the engine's white canvas until its stylesheet and
+            // theme script apply: the canvas colour and scheme until it loaded (dark mode, no flash).
+            userContentController.addUserScript(
+                WKUserScript(
+                    source = raftWebViewFirstPaintThemeScript(placeholderBackground, RaftAppThemeState.isDark),
+                    injectionTime = WKUserScriptInjectionTime.WKUserScriptInjectionTimeAtDocumentStart,
+                    forMainFrameOnly = true,
+                ),
+            )
+        }
+        if (allowScripts && injectedJavaScript.isNotEmpty()) {
+            userContentController.addUserScript(
+                WKUserScript(
+                    source = injectedJavaScript,
+                    injectionTime = WKUserScriptInjectionTime.WKUserScriptInjectionTimeAtDocumentStart,
+                    // Document-start scripts (including session auth scripts) target only the
+                    // top-level document and never run inside subframes (Tenny's WebView rule 1).
+                    forMainFrameOnly = true,
+                ),
+            )
+        }
     }
 
     /** [restoreUrl]: after the web content process was gone, the page that was shown ([raftWebViewRendererGoneRestoreUrl]). */
     private fun rebuildWebView(restoreUrl: String? = null) {
         tearDownWebView()
+        builtDark = RaftAppThemeState.isDark
+        container.overrideUserInterfaceStyle =
+            if (builtDark) UIUserInterfaceStyle.UIUserInterfaceStyleDark else UIUserInterfaceStyle.UIUserInterfaceStyleLight
         committedDocumentUrl = ""
         hasCommittedDocument = false
         // The app's spare WKWebView (created after launch, RaftIosWebViewSpare) when this page's
@@ -674,39 +783,11 @@ internal class RaftIosSandboxWebView(
                 null
             }
         val userContentController =
-            spare?.configuration?.userContentController?.also { it.removeAllUserScripts() } ?: WKUserContentController()
+            spare?.configuration?.userContentController ?: WKUserContentController()
         if (hostEventsEnabled) {
             userContentController.addScriptMessageHandler(scriptMessageHandler, name = RaftWebViewHostPortName)
-            userContentController.addUserScript(
-                WKUserScript(
-                    source = RaftIosHostBridgeScript,
-                    injectionTime = WKUserScriptInjectionTime.WKUserScriptInjectionTimeAtDocumentStart,
-                    forMainFrameOnly = true
-                )
-            )
         }
-        if (allowScripts && placeholderBackground != 0) {
-            // The page's own first paint is the engine's white canvas until its stylesheet and
-            // theme script apply: the canvas colour and scheme until it loaded (dark mode, no flash).
-            userContentController.addUserScript(
-                WKUserScript(
-                    source = raftWebViewFirstPaintThemeScript(placeholderBackground, RaftAppThemeState.isDark),
-                    injectionTime = WKUserScriptInjectionTime.WKUserScriptInjectionTimeAtDocumentStart,
-                    forMainFrameOnly = true
-                )
-            )
-        }
-        if (allowScripts && injectedJavaScript.isNotEmpty()) {
-            userContentController.addUserScript(
-                WKUserScript(
-                    source = injectedJavaScript,
-                    injectionTime = WKUserScriptInjectionTime.WKUserScriptInjectionTimeAtDocumentStart,
-                    // Document-start scripts (including session auth scripts) target only the
-                    // top-level document and never run inside subframes (Tenny's WebView rule 1).
-                    forMainFrameOnly = true
-                )
-            )
-        }
+        installUserScripts(userContentController)
         val next =
             spare?.also { it.setFrame(container.bounds) }
                 ?: run {
@@ -1410,6 +1491,11 @@ internal class RaftIosSandboxWebView(
         events.onUrlChange(currentURL)
         notifyNavigationState(force = false)
         notifyLoadSuccess(currentURL)
+        if (parkedForKeepAlive) {
+            (container as? RaftIosSandboxWebViewContainer)?.let {
+                RaftIosWebViewKeepAlive.onParkedLoadFinished(it)
+            }
+        }
         scheduleSafeAreaColorProbes(RaftIosSafeAreaColorFinishDelaysSeconds)
     }
 
@@ -1475,7 +1561,7 @@ internal class RaftIosSandboxWebView(
         notifyLoadFailure(error.localizedDescription)
         if (parkedForKeepAlive) {
             (container as? RaftIosSandboxWebViewContainer)?.let {
-                RaftIosAppBrowserWebViewPool.dropIfSame(it, "load_error")
+                RaftIosWebViewKeepAlive.dropIfSame(it, "load_error")
             }
         }
     }
@@ -1490,7 +1576,7 @@ internal class RaftIosSandboxWebView(
         audioPermissionController.cancelAll("content_process_terminated")
         if (parkedForKeepAlive) {
             (container as? RaftIosSandboxWebViewContainer)?.let {
-                RaftIosAppBrowserWebViewPool.dropIfSame(it, "content_process_gone")
+                RaftIosWebViewKeepAlive.dropIfSame(it, "content_process_gone")
             }
             return
         }
@@ -1547,7 +1633,7 @@ internal class RaftIosSandboxWebView(
     }
 
     private fun liveWebViewCensus(): RaftWebViewLiveCensus {
-        val kept = RaftIosAppBrowserWebViewPool.size
+        val kept = RaftIosWebViewKeepAlive.parkedCount
         return RaftWebViewLiveCensus(
             shown = (RaftIosSandboxWebViewCensus.live - kept).coerceAtLeast(0),
             keptAlive = kept,
