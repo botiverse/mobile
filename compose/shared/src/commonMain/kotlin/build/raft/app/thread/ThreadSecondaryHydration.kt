@@ -30,10 +30,10 @@ import kotlinx.coroutines.launch
 /**
  * What [SharedThreadStore] loads after the main content: the secondary timeline (reply summaries and
  * saved status), members, the home conversation context and a reply thread's origin message, plus the
- * first-content gate that the first two wait for.
+ * first-content gate that background member hydration waits for.
  *
- * It owns [firstContentReadyRouteKey], [pendingAuxiliaryHydration] and [pendingSecondaryTimelineApply]; the
- * store resets them through accessors, at the same points as before.
+ * It owns [firstContentReadyRouteKey] and [pendingAuxiliaryHydration]; the store resets them through
+ * accessors, at the same points as before.
  *
  * Its jobs launch on the store's scope, as before, and the store keeps their fields (it cancels them);
  * this class reads and writes them through accessors. [storeState] is the store's own flow: the members
@@ -97,19 +97,10 @@ internal class ThreadSecondaryHydration(
 
     var firstContentReadyRouteKey: String? = null
     var pendingAuxiliaryHydration: PendingAuxiliaryHydration? = null
-    var pendingSecondaryTimelineApply: PendingSecondaryTimelineApply? = null
 
     data class PendingAuxiliaryHydration(
         val routePayload: RaftThreadScreenPayload,
         val staleToken: MviStaleToken,
-        val launchSecondaryTimelineRefresh: Boolean,
-        val launchMembersHydration: Boolean
-    )
-
-    data class PendingSecondaryTimelineApply(
-        val routePayload: RaftThreadScreenPayload,
-        val staleToken: MviStaleToken,
-        val apply: suspend () -> Unit,
     )
 
     /** The store's route stale token, read at each use. */
@@ -218,13 +209,11 @@ internal class ThreadSecondaryHydration(
             PendingAuxiliaryHydration(
                 routePayload = routePayload,
                 staleToken = staleToken,
-                launchSecondaryTimelineRefresh = false,
-                launchMembersHydration = launchMembersHydration
             )
         diagnosticsLogger?.invoke(
             "thread_auxiliary_hydration result=queued " +
                 "threadId=${routePayload.sourceThreadId.orEmpty()} " +
-                "secondary=false members=$launchMembersHydration"
+                "secondary=false members=true"
         )
         launchPendingAuxiliaryHydrationIfReady()
     }
@@ -238,28 +227,6 @@ internal class ThreadSecondaryHydration(
             "thread_first_content_ready threadId=${currentPayload.sourceThreadId.orEmpty()} routeKey=$routeKey"
         )
         launchPendingAuxiliaryHydrationIfReady()
-        launchPendingSecondaryTimelineApplyIfReady()
-    }
-
-    private fun launchPendingSecondaryTimelineApplyIfReady() {
-        val pending = pendingSecondaryTimelineApply ?: return
-        val pendingRouteKey = pending.routePayload.resolveThreadRouteIdentity().instanceKey
-        if (firstContentReadyRouteKey != pendingRouteKey) {
-            // The route changed before first content became ready; drop the
-            // stashed apply so an old route's result can never resurface.
-            pendingSecondaryTimelineApply = null
-            return
-        }
-        if (!pending.staleToken.isCurrent(routeStaleToken)) {
-            pendingSecondaryTimelineApply = null
-            diagnosticsLogger?.invoke(
-                "thread_secondary_refresh_result threadId=${pending.routePayload.sourceThreadId.orEmpty()} " +
-                    "ignored=true reason=stale_route stage=pending_apply"
-            )
-            return
-        }
-        pendingSecondaryTimelineApply = null
-        scope.launch { pending.apply() }
     }
 
     private fun launchPendingAuxiliaryHydrationIfReady() {
@@ -283,14 +250,9 @@ internal class ThreadSecondaryHydration(
         diagnosticsLogger?.invoke(
             "thread_auxiliary_hydration result=launched " +
                 "threadId=${pending.routePayload.sourceThreadId.orEmpty()} " +
-                "secondary=${pending.launchSecondaryTimelineRefresh} members=${pending.launchMembersHydration}"
+                "secondary=false members=true"
         )
-        if (pending.launchSecondaryTimelineRefresh) {
-            launchSecondaryTimelineRefresh(pending.routePayload, pending.staleToken)
-        }
-        if (pending.launchMembersHydration) {
-            launchBackgroundMembersHydration(pending.routePayload)
-        }
+        launchBackgroundMembersHydration(pending.routePayload)
     }
 
     fun launchReplyOriginHydrationIfNeeded(
@@ -758,23 +720,11 @@ internal class ThreadSecondaryHydration(
                     "emitted=$emitted messages=${patch.messages.size} durationMs=${startedAt.elapsedNow().inWholeMilliseconds}"
             )
         }
-        if (firstContentReadyRouteKey == routePayload.resolveThreadRouteIdentity().instanceKey) {
-            applyPatch()
-        } else {
-            // First frame is not up yet (or the route moved on): stash the
-            // fully-built patch instead of painting the secondary timeline.
-            // launchPendingSecondaryTimelineApplyIfReady() flushes or drops it.
-            pendingSecondaryTimelineApply =
-                PendingSecondaryTimelineApply(
-                    routePayload = routePayload,
-                    staleToken = staleToken,
-                    apply = { applyPatch() },
-                )
-            diagnosticsLogger?.invoke(
-                "thread_secondary_refresh_result threadId=${routePayload.sourceThreadId.orEmpty()} " +
-                    "result=pending_first_content durationMs=${startedAt.elapsedNow().inWholeMilliseconds}"
-            )
-        }
+        // Apply the ready secondary timeline patch immediately instead of parking it behind
+        // FirstContentReady (which waits for the ~300ms push-slide settle): the caller already
+        // ensured renderable content is present, and holding reply summaries / saved badges until
+        // post-slide causes a visible post-positioned row-height jump.
+        applyPatch()
     }
 
     /**

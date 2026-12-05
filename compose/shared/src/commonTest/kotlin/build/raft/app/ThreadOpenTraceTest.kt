@@ -23,6 +23,7 @@ import build.raft.app.thread.ThreadReplyLoadingListItemKey
 import build.raft.app.thread.ThreadTimelineSlice
 import build.raft.app.thread.ThreadViewportOwnerTag
 import build.raft.app.thread.classifyThreadOpenShiftMessageRowKind
+import build.raft.app.thread.isThreadOpenPersistentChromeKey
 import build.raft.app.thread.key
 import build.raft.app.thread.messageListItemKey
 import build.raft.app.thread.threadOpenShiftRowKindForKey
@@ -57,6 +58,8 @@ class ThreadOpenTraceTest {
         override fun size(index: Int): Int = rows[index].size
 
         override fun rowKind(key: Any): String = kinds[key] ?: ThreadOpenShiftRowKind.Unknown
+
+        override fun isPersistentChromeKey(key: Any): Boolean = isThreadOpenPersistentChromeKey(key)
     }
 
     @Test
@@ -463,21 +466,181 @@ class ThreadOpenTraceTest {
             ThreadOpenShiftRowKind.Text,
             threadOpenShiftRowKindForKey(plainText.messageListItemKey(), populated, appHosts),
         )
-        for (chromeKey in listOf(
-            ThreadOlderMessagesListItemKey,
-            ThreadReplyEmptyListItemKey,
-            ThreadReplyLoadingListItemKey,
-            ThreadNewerMessagesListItemKey,
-            ThreadBottomScrollPaddingListItemKey,
-        )) {
-            assertEquals(ThreadOpenShiftRowKind.Chrome, threadOpenShiftRowKindForKey(chromeKey, populated, appHosts))
-        }
+        assertEquals(
+            ThreadOpenShiftRowKind.ChromeBottomPadding,
+            threadOpenShiftRowKindForKey(ThreadBottomScrollPaddingListItemKey, populated, appHosts),
+        )
+        assertEquals(
+            ThreadOpenShiftRowKind.ChromeOlderBoundary,
+            threadOpenShiftRowKindForKey(ThreadOlderMessagesListItemKey, populated, appHosts),
+        )
+        assertEquals(
+            ThreadOpenShiftRowKind.ChromeNewerBoundary,
+            threadOpenShiftRowKindForKey(ThreadNewerMessagesListItemKey, populated, appHosts),
+        )
+        assertEquals(
+            ThreadOpenShiftRowKind.ChromeLoadingEmpty,
+            threadOpenShiftRowKindForKey(ThreadReplyEmptyListItemKey, populated, appHosts),
+        )
+        assertEquals(
+            ThreadOpenShiftRowKind.ChromeLoadingEmpty,
+            threadOpenShiftRowKindForKey(ThreadReplyLoadingListItemKey, populated, appHosts),
+        )
         assertEquals(ThreadOpenShiftRowKind.Unknown, threadOpenShiftRowKindForKey("thread-page:missing-id", populated, appHosts))
         assertEquals(ThreadOpenShiftRowKind.Unknown, threadOpenShiftRowKindForKey("other-key", populated, appHosts))
 
-        // Null origin message falls back to chrome (loading/error origin placeholder row).
+        // Null origin message falls back to chrome_origin_placeholder (loading/error origin placeholder row).
         val noOrigin = slice(origin = null, messages = emptyList())
-        assertEquals(ThreadOpenShiftRowKind.Chrome, threadOpenShiftRowKindForKey(ThreadOriginListItemKey, noOrigin, appHosts))
+        assertEquals(
+            ThreadOpenShiftRowKind.ChromeOriginPlaceholder,
+            threadOpenShiftRowKindForKey(ThreadOriginListItemKey, noOrigin, appHosts),
+        )
+    }
+
+    @Test
+    fun persistentChromeSentinelDoesNotMaskFullPageReplaceOrBreakBottomPaddingResize() {
+        var now = 0L
+        val session =
+            ThreadOpenTraceSession(
+                surfaceKind = "channel",
+                openKind = "latest",
+                sampleRate = 1.0,
+                recordCondition = "trace_sample",
+                viewKey = "view-persistent-chrome",
+                nowMs = { now },
+                nowEpochMs = { 1_794_391_200_000L + now },
+                random = Random(19),
+            )
+        val inputs =
+            ThreadOpenFrameInputs().apply {
+                density = 2f
+                status = "content"
+                messageRows = 2
+                positioned = true
+            }
+        val kinds =
+            mapOf<Any, String>(
+                ThreadBottomScrollPaddingListItemKey to ThreadOpenShiftRowKind.ChromeBottomPadding,
+                ThreadOlderMessagesListItemKey to ThreadOpenShiftRowKind.ChromeOlderBoundary,
+                "m-old-1" to ThreadOpenShiftRowKind.Text,
+                "m-old-2" to ThreadOpenShiftRowKind.Text,
+                "m-new-1" to ThreadOpenShiftRowKind.Text,
+                "m-new-2" to ThreadOpenShiftRowKind.Text,
+            )
+
+        // Frame 1: cached page with persistent bottom padding + older boundary sentinels.
+        session.onFrame(
+            FakeFrameRows(
+                rows =
+                    listOf(
+                        FakeRow(ThreadBottomScrollPaddingListItemKey, offset = 0, size = 32),
+                        FakeRow("m-old-1", offset = 32, size = 100),
+                        FakeRow("m-old-2", offset = 132, size = 100),
+                        FakeRow(ThreadOlderMessagesListItemKey, offset = 232, size = 40),
+                    ),
+                totalItems = 4,
+                viewportHeight = 800,
+                kinds = kinds,
+            ),
+            inputs,
+        )
+
+        // Frame 2: full-page replacement with equal totalItems where only persistent sentinels overlap.
+        // Must classify as content_mutation:replace (not unknown).
+        now = 16L
+        session.onFrame(
+            FakeFrameRows(
+                rows =
+                    listOf(
+                        FakeRow(ThreadBottomScrollPaddingListItemKey, offset = 0, size = 32),
+                        FakeRow("m-new-1", offset = 32, size = 100),
+                        FakeRow("m-new-2", offset = 132, size = 100),
+                        FakeRow(ThreadOlderMessagesListItemKey, offset = 232, size = 40),
+                    ),
+                totalItems = 4,
+                viewportHeight = 800,
+                kinds = kinds,
+            ),
+            inputs,
+        )
+
+        // Quiet frame breaks merge.
+        now = 32L
+        session.onFrame(
+            FakeFrameRows(
+                rows =
+                    listOf(
+                        FakeRow(ThreadBottomScrollPaddingListItemKey, offset = 0, size = 32),
+                        FakeRow("m-new-1", offset = 32, size = 100),
+                        FakeRow("m-new-2", offset = 132, size = 100),
+                        FakeRow(ThreadOlderMessagesListItemKey, offset = 232, size = 40),
+                    ),
+                totalItems = 4,
+                viewportHeight = 800,
+                kinds = kinds,
+            ),
+            inputs,
+        )
+
+        // Frame 4: bottom padding grows +60px (+30dp working line) while messages overlap ->
+        // must classify as content_mutation:row_height with row_kind=chrome_bottom_padding.
+        now = 48L
+        session.onFrame(
+            FakeFrameRows(
+                rows =
+                    listOf(
+                        FakeRow(ThreadBottomScrollPaddingListItemKey, offset = 0, size = 92),
+                        FakeRow("m-new-1", offset = 92, size = 100),
+                        FakeRow("m-new-2", offset = 192, size = 100),
+                        FakeRow(ThreadOlderMessagesListItemKey, offset = 292, size = 40),
+                    ),
+                totalItems = 4,
+                viewportHeight = 800,
+                kinds = kinds,
+            ),
+            inputs,
+        )
+        session.finish(ThreadOpenEnd.Left, t = 64L)
+
+        assertEquals(2, session.recordedShifts)
+        assertEquals(ThreadOpenShiftCause.ContentReplace, session.shiftCauseAt(0))
+        assertNull(session.shiftRowKindAt(0))
+        assertEquals(ThreadOpenShiftCause.ContentRowHeight, session.shiftCauseAt(1))
+        assertEquals(ThreadOpenShiftRowKind.ChromeBottomPadding, session.shiftRowKindAt(1))
+        assertEquals(30.0, session.shiftAttrs(1)["max_row_delta_dp"])
+
+        // Chrome-only frames (no content rows in either frame) must NOT falsely classify as replace.
+        var chromeNow = 0L
+        val chromeOnly =
+            ThreadOpenTraceSession(
+                surfaceKind = "channel",
+                openKind = "latest",
+                sampleRate = 1.0,
+                recordCondition = "trace_sample",
+                viewKey = "view-chrome-only",
+                nowMs = { chromeNow },
+                nowEpochMs = { 1_794_391_200_000L + chromeNow },
+                random = Random(20),
+            )
+        val chromeInputs =
+            ThreadOpenFrameInputs().apply {
+                density = 2f
+                status = "loading"
+                messageRows = 0
+                positioned = false
+            }
+        val onlyBottomPadding =
+            FakeFrameRows(
+                rows = listOf(FakeRow(ThreadBottomScrollPaddingListItemKey, offset = 0, size = 32)),
+                totalItems = 1,
+                viewportHeight = 800,
+                kinds = kinds,
+            )
+        chromeOnly.onFrame(onlyBottomPadding, chromeInputs)
+        chromeNow = 16L
+        chromeOnly.onFrame(onlyBottomPadding, chromeInputs)
+        chromeOnly.finish(ThreadOpenEnd.Left, t = 32L)
+        assertEquals(0, chromeOnly.recordedShifts)
     }
 
     @Test

@@ -56,17 +56,21 @@ import build.raft.app.RaftThreadSurfaceKind
 import build.raft.app.RaftWorkingFaces
 import build.raft.app.RaftWorkingNowPopover
 import build.raft.app.RaftWorkingNowSource
+import build.raft.app.compat.ui.collectAsStateWhileStarted
 import build.raft.app.data.AgentTypingSentenceTemplates
 import build.raft.app.data.RaftAgentLounges
 import build.raft.app.data.RaftDisplayPreferenceRuntime
 import build.raft.app.data.RaftLiveAgentActivityItem
 import build.raft.app.data.RaftSharedStoreProvider
 import build.raft.app.data.RaftShellStoreScope
+import build.raft.app.data.SharedServerChannelMembersSlice
+import build.raft.app.data.SharedServerMembersLoadStatus
 import build.raft.app.data.SharedServerMembersStore
 import build.raft.app.data.formatAgentTypingSentence
 import build.raft.app.data.typingAgentIds
 import build.raft.app.fill
 import build.raft.app.model.AgentStatus
+import build.raft.app.model.ChannelId
 import build.raft.app.model.ConversationKind
 import build.raft.app.model.MemberKind
 import build.raft.app.model.MemberProfile
@@ -258,6 +262,46 @@ internal fun resolveThreadTypingAgents(
         ThreadTypingAgent(id, fallbackName, durableAvatar(id))
     }
 
+internal fun SharedServerChannelMembersSlice?.matchingChannelOrNull(
+    serverId: String,
+    channelId: String,
+): SharedServerChannelMembersSlice? =
+    this?.takeIf { it.serverId == serverId && it.channelId == channelId }
+
+/**
+ * Channel agent IDs allowed into the bottom "Working now" line.
+ *
+ * Uses [cachedChannelMembers] when [cachedChannelMembersAuthoritative] is true (live channel slice
+ * from [SharedServerMembersStore], including realtime additions/removals). Otherwise prefers
+ * hydrated [payloadMembers], falling back to non-authoritative per-channel [cachedChannelMembers]
+ * (e.g. a durable stand-in or in-flight slice) on initial frames before background member
+ * hydration lands so an active channel agent does not pop the 30dp working-line slot post-open.
+ */
+internal fun resolveThreadWorkingChannelAgentIds(
+    payloadMembers: List<RaftThreadMemberItem>,
+    cachedChannelMembers: List<MemberProfile>,
+    cachedChannelMembersAuthoritative: Boolean = false,
+): Set<String> {
+    if (cachedChannelMembersAuthoritative) {
+        if (cachedChannelMembers.isEmpty()) return emptySet()
+        return cachedChannelMembers.asSequence()
+            .filter { it.kind == MemberKind.Agent }
+            .mapNotNull { it.id.value.trim().takeIf(String::isNotEmpty) }
+            .toHashSet()
+    }
+    if (payloadMembers.isNotEmpty()) {
+        return payloadMembers.asSequence()
+            .filter { it.kind.equals("agent", ignoreCase = true) }
+            .mapNotNull { it.id.trim().takeIf(String::isNotEmpty) }
+            .toHashSet()
+    }
+    if (cachedChannelMembers.isEmpty()) return emptySet()
+    return cachedChannelMembers.asSequence()
+        .filter { it.kind == MemberKind.Agent }
+        .mapNotNull { it.id.value.trim().takeIf(String::isNotEmpty) }
+        .toHashSet()
+}
+
 /**
  * Binds the page to the shell's agent typing store: the page's server is the store's (a switch
  * starts over), and the line lists who is about to post into this page's conversation. In a
@@ -300,11 +344,40 @@ internal fun rememberThreadAgentTyping(
             null
         }
     val liveItems = workingSource?.collectAsState()?.value.orEmpty()
-    val channelAgentIds =
-        remember(payload.members) {
-            payload.members.filter { it.kind.equals("agent", ignoreCase = true) }.mapTo(HashSet()) { it.id }
+    val working =
+        if (liveItems.isEmpty()) {
+            emptyList()
+        } else {
+            val channelMembersSlice: SharedServerChannelMembersSlice? =
+                if (inChannel && server != null && conversation != null && showLiveAgentActivity && serverMembersStore != null) {
+                    val serverKey = remember(server) { ServerId(server) }
+                    val trimmedChannelId = conversation.first.trim()
+                    val channelKey = remember(trimmedChannelId) { ChannelId(trimmedChannelId) }
+                    remember(serverMembersStore, serverKey, channelKey) {
+                        serverMembersStore.channelMemberSliceFlow(serverKey, channelKey)
+                    }.collectAsStateWhileStarted(
+                        initial =
+                            remember(serverMembersStore, serverKey, channelKey) {
+                                serverMembersStore.currentChannelMemberSlice(serverKey, channelKey)
+                            },
+                    ).value.matchingChannelOrNull(serverId = serverKey.value, channelId = trimmedChannelId)
+                } else {
+                    null
+                }
+            val channelMembersAuthoritative =
+                channelMembersSlice != null &&
+                    channelMembersSlice.status == SharedServerMembersLoadStatus.Loaded &&
+                    !channelMembersSlice.storedStandIn
+            val channelAgentIds =
+                remember(payload.members, channelMembersSlice?.members, channelMembersAuthoritative) {
+                    resolveThreadWorkingChannelAgentIds(
+                        payloadMembers = payload.members,
+                        cachedChannelMembers = channelMembersSlice?.members.orEmpty(),
+                        cachedChannelMembersAuthoritative = channelMembersAuthoritative,
+                    )
+                }
+            remember(liveItems, channelAgentIds) { liveItems.workingAmong(channelAgentIds) }
         }
-    val working = remember(liveItems, channelAgentIds) { liveItems.workingAmong(channelAgentIds) }
     val latestOpenAgent by rememberUpdatedState(openAgent)
     val workingNow =
         if (inChannel && server != null) {
@@ -321,14 +394,18 @@ internal fun rememberThreadAgentTyping(
             null
         }
     if (server == null || (agentIds.isEmpty() && working.isEmpty()) || !payload.agentTypingLineCanShow()) return null
-    val membersState = serverMembersStore?.state?.collectAsState()?.value
-    val serverMembers =
-        remember(membersState, server) { serverMembersStore?.currentServerMembers(ServerId(server)).orEmpty() }
-    val fallbackName = stringResource(Res.string.thread_agent_typing_agent_fallback)
     val agents =
-        remember(agentIds, serverMembers, payload.members, payload.memberCandidates, fallbackName) {
-            resolveThreadTypingAgents(agentIds, serverMembers, payload.members + payload.memberCandidates, fallbackName) { id ->
-                serverMembersStore?.durableMemberAvatarWireValue(ServerId(server), id)
+        if (agentIds.isEmpty()) {
+            emptyList()
+        } else {
+            val membersState = serverMembersStore?.state?.collectAsState()?.value
+            val serverMembers =
+                remember(membersState, server) { serverMembersStore?.currentServerMembers(ServerId(server)).orEmpty() }
+            val fallbackName = stringResource(Res.string.thread_agent_typing_agent_fallback)
+            remember(agentIds, serverMembers, payload.members, payload.memberCandidates, fallbackName) {
+                resolveThreadTypingAgents(agentIds, serverMembers, payload.members + payload.memberCandidates, fallbackName) { id ->
+                    serverMembersStore?.durableMemberAvatarWireValue(ServerId(server), id)
+                }
             }
         }
     if (agents.isEmpty() && working.isEmpty()) return null

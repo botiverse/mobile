@@ -332,7 +332,11 @@ class SharedThreadStoreFetchAndSummaryTest {
                 threadResult = DataResult.Content(threadSnapshot(messages = initialMessages)),
                 threadReplySummariesResult = replySummaries(replyCount = 7),
                 newerResult = DataResult.Content(threadSnapshot(messages = newerMessages)),
-            )
+            ).also {
+                it.threadReplySummariesStarted = CompletableDeferred()
+                it.releaseThreadReplySummaries = CompletableDeferred()
+                it.ignoreThreadReplySummariesCancellation = true
+            }
         val scope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
         lateinit var store: SharedThreadStore
         var projectionCommitCount = 0
@@ -368,6 +372,7 @@ class SharedThreadStoreFetchAndSummaryTest {
             )
 
         store.accept(SharedThreadIntent.Start(basePayload().copy(canLoadMoreAfter = true)))
+        repository.threadReplySummariesStarted?.await()
         store.accept(
             SharedThreadIntent.SetPagingAvailability(
                 canLoadMoreBefore = false,
@@ -375,6 +380,9 @@ class SharedThreadStoreFetchAndSummaryTest {
             ),
         )
         store.accept(SharedThreadIntent.FirstContentReady)
+        repository.releaseThreadReplySummaries?.complete(Unit)
+        yield()
+        delay(1L)
 
         assertEquals(46L, maxSeqAfterNewerCommit)
         assertEquals(2, projectionCommitCount)
@@ -396,7 +404,13 @@ class SharedThreadStoreFetchAndSummaryTest {
                         ThreadId("channel-2") to
                             DataResult.Content(threadSnapshot(threadId = "channel-2", body = "route two")),
                     ),
-                threadReplySummariesResult = replySummaries(replyCount = 7),
+                threadReplySummariesProvider = { threadId, _ ->
+                    if (threadId == ThreadId("channel-1")) {
+                        replySummaries(replyCount = 7)
+                    } else {
+                        DataResult.Content(ThreadReplySummariesSnapshot(threads = emptyList()))
+                    }
+                },
             ).also {
                 it.threadReplySummariesStarted = CompletableDeferred()
                 it.releaseThreadReplySummaries = CompletableDeferred()
@@ -438,7 +452,7 @@ class SharedThreadStoreFetchAndSummaryTest {
         scope.cancel()
     }
     @Test
-    fun earlySummaryResultStashesUntilFirstContentReady() = runTest {
+    fun earlySummaryResultAppliesWithoutWaitingForFirstContentReady() = runTest {
         val repository =
             FakeConversationRepository(
                 threadResult = DataResult.Content(threadSnapshot(body = "stable body")),
@@ -470,8 +484,10 @@ class SharedThreadStoreFetchAndSummaryTest {
         )
         repository.releaseThreadReplySummaries?.complete(Unit)
         yield()
-        assertEquals(0, store.state.value.payload.messages.single().replyCount)
+        delay(1L)
+        assertEquals(7, store.state.value.payload.messages.single().replyCount)
 
+        // FirstContentReady arriving after the slide settles stays a no-op for the already-applied patch.
         store.accept(SharedThreadIntent.FirstContentReady)
         yield()
         delay(1L)
