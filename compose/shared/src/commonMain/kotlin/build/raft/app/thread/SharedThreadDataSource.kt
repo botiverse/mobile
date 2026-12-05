@@ -91,6 +91,7 @@ import build.raft.app.model.SyncResumeResponse
 import build.raft.app.network.sync.CanonicalMessageV2EnterBaseline
 import build.raft.app.network.sync.CanonicalMessageV2ThreadJoinConfirmed
 import build.raft.app.network.sync.ReplyPreview
+import build.raft.app.network.sync.ThreadRepliesScopeIdentity
 import build.raft.app.network.sync.SyncScopeKey
 import build.raft.app.network.sync.ThreadDurableLastKnownReader
 import build.raft.app.network.sync.ThreadDurableAccessEvictor
@@ -488,6 +489,7 @@ internal class SharedThreadDataSource(
             provenanceOwner = provenanceOwner,
             payloadCache = payloadCache,
             recordReplyWindows = ::recordReplyWindows,
+            foldLiveReplyWindow = ::foldLiveReplyWindow,
         )
     /** Reply-thread resolutions (sole owner of their cache) and prewarm; see [ThreadReplyThreadPrewarm]. */
     private val replyThreadPrewarm: ThreadReplyThreadPrewarm =
@@ -913,6 +915,11 @@ internal class SharedThreadDataSource(
     internal suspend fun abandonDurableLatestPageBaseline(baseline: CanonicalMessageV2EnterBaseline) =
         durableCacheGateway.abandonDurableLatestPageBaseline(baseline)
 
+    internal fun peekCachedReplyWindowsIfCurrent(
+        page: ThreadRepliesPageIdentity,
+        context: ReplyCacheProducerContext,
+    ): Map<String, RaftCachedThreadReplyWindow> = durableCacheGateway.peekCachedReplyWindowsIfCurrent(page, context)
+
     internal suspend fun cachedReplyWindowsIfCurrent(
         page: ThreadRepliesPageIdentity,
         context: ReplyCacheProducerContext,
@@ -920,6 +927,17 @@ internal class SharedThreadDataSource(
 
     internal fun recordReplyWindows(projections: Collection<ThreadRepliesAcceptedProjection>) =
         durableCacheGateway.recordReplyWindows(projections)
+
+    internal fun foldLiveReplyWindow(
+        identity: ThreadRepliesScopeIdentity,
+        reply: ReplyPreview,
+        replyCount: Int,
+    ) = durableCacheGateway.foldLiveReplyWindow(identity, reply, replyCount)
+
+    internal suspend fun enrichUnifiedInlineRepliesIfCurrent(
+        payload: RaftThreadScreenPayload,
+        context: ReplyCacheProducerContext,
+    ): RaftThreadScreenPayload = durableCacheGateway.enrichUnifiedInlineRepliesIfCurrent(payload, context)
 
     internal suspend fun touchDurableUserAccess(scope: SyncScopeKey) = durableCacheGateway.touchDurableUserAccess(scope)
 

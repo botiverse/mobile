@@ -7,10 +7,12 @@ import build.raft.app.get
 import build.raft.app.isCurrentOrSuccessorForLocalSend
 import build.raft.app.messages
 import build.raft.app.model.ThreadUpdated
+import build.raft.app.network.sync.RaftThreadReplyWindowCache
 import build.raft.app.network.sync.ReplyPreview
 import build.raft.app.network.sync.ThreadRepliesAcceptedProjection
 import build.raft.app.network.sync.ThreadRepliesPageIdentity
 import build.raft.app.network.sync.ThreadRepliesScopeIdentity
+import build.raft.app.network.sync.ThreadRepliesSyncWindowProducer
 import build.raft.app.threadPayloadOwnerScopeId
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
@@ -27,6 +29,7 @@ internal class ThreadReplyCountProjection(
     private val provenanceOwner: ThreadReplyCacheProvenanceOwner,
     private val payloadCache: SharedThreadPayloadStore,
     private val recordReplyWindows: (Collection<ThreadRepliesAcceptedProjection>) -> Unit,
+    private val foldLiveReplyWindow: (ThreadRepliesScopeIdentity, ReplyPreview, Int) -> Unit = { _, _, _ -> },
 ) {
     private val replyCacheProvenanceLock: SynchronizedObject get() = provenanceOwner.replyCacheProvenanceLock
     private val replyCacheProvenance: StateFlow<ReplyCacheProvenance?> get() = provenanceOwner.replyCacheProvenanceState
@@ -127,6 +130,24 @@ internal class ThreadReplyCountProjection(
         if (envelope.parentScopeServerId != provenance.serverId) return null
         val parentMessageId = event.parentMessageId.value
         val observedAt = TimeSource.Monotonic.markNow()
+        val latestReply =
+            event.latestReply?.takeIf { envelope.producer == ThreadRepliesSyncWindowProducer }
+        val durableScopeIdentity =
+            if (latestReply != null) {
+                ThreadRepliesScopeIdentity(
+                    page =
+                        ThreadRepliesPageIdentity(
+                            serverId = provenance.serverId,
+                            principalId = provenance.principalId,
+                            parentScopeKind = envelope.parentScopeKind,
+                            parentScopeId = parentScopeId,
+                        ),
+                    parentMessageId = parentMessageId,
+                    threadChannelId = event.threadChannelId.value,
+                ).takeIf(ThreadRepliesScopeIdentity::isValid)
+            } else {
+                null
+            }
         var acceptedWindow: ThreadRepliesAcceptedProjection? = null
         val patched =
             synchronized(replyCacheProvenanceLock) {
@@ -159,8 +180,6 @@ internal class ThreadReplyCountProjection(
                 val next = cached.withOffPageThreadUpdated(event)
                 if (next == cached) return@synchronized false
                 if (!payloadCache.putIfCurrent(generation, next, ownerScopeId)) return@synchronized false
-                // Persist the folded preview for the next cold start only when it grew from a window
-                // this conversation already showed: a lone frame must not replace a fuller stored one.
                 val before = (cached.messages + listOfNotNull(cached.originMessage)).firstOrNull { it.id == parentMessageId }
                 val after = (next.messages + listOfNotNull(next.originMessage)).firstOrNull { it.id == parentMessageId }
                 val model = after?.inlineReplies
@@ -185,7 +204,14 @@ internal class ThreadReplyCountProjection(
                 }
                 true
             }
-        acceptedWindow?.takeIf { it.identity.isValid() }?.let { recordReplyWindows(listOf(it)) }
+        // Always fold into the durable reply-window cache monotonically (even on first reply or
+        // when the parent channel was not in memory: cachePatched=false), so reopening the parent
+        // channel renders the expanded inline thread on Frame 1 without waiting for reply-summaries.
+        if (acceptedWindow != null) {
+            acceptedWindow.takeIf { it.identity.isValid() }?.let { recordReplyWindows(listOf(it)) }
+        } else if (durableScopeIdentity != null && latestReply != null) {
+            foldLiveReplyWindow(durableScopeIdentity, latestReply, event.replyCount)
+        }
         return patched
     }
 
@@ -251,4 +277,67 @@ internal class ThreadReplyCountProjection(
             }
             true
         }
+}
+
+/**
+ * Process-wide `thread:updated` projection used from the app-shell realtime owner (e.g. while the
+ * user is on Home or Activity with no `SharedThreadStore` mounted): monotonically updates both
+ * any in-memory parent conversation payload and the durable [RaftThreadReplyWindowCache] so
+ * navigating to the parent channel expands the thread on Frame 1.
+ */
+internal fun foldProcessWideThreadUpdatedIntoReplyCaches(
+    event: ThreadUpdated,
+    serverId: String,
+    principalId: String,
+    environmentId: String,
+    ownerScopeId: String?,
+    payloadCache: SharedThreadPayloadStore,
+    replyWindowCache: RaftThreadReplyWindowCache?,
+): Boolean {
+    val envelope = event.syncCoreReplyWindow ?: return false
+    if (envelope.producer != ThreadRepliesSyncWindowProducer) return false
+    val parentScopeId = envelope.parentScopeId.trim().takeIf { it.isNotBlank() } ?: return false
+    if (envelope.rootMessageId != event.parentMessageId.value) return false
+    if (envelope.parentScopeServerId != serverId) return false
+    val latestReply = event.latestReply ?: return false
+    val identity =
+        ThreadRepliesScopeIdentity(
+            page =
+                ThreadRepliesPageIdentity(
+                    serverId = serverId,
+                    principalId = principalId,
+                    parentScopeKind = envelope.parentScopeKind,
+                    parentScopeId = parentScopeId,
+                ),
+            parentMessageId = event.parentMessageId.value,
+            threadChannelId = event.threadChannelId.value,
+        ).takeIf(ThreadRepliesScopeIdentity::isValid) ?: return false
+
+    payloadCache.recordReplyCountFacts(
+        serverId = serverId,
+        threadId = parentScopeId,
+        environmentId = environmentId,
+        principalId = principalId,
+        facts =
+            listOf(
+                event.parentMessageId.value to
+                    SharedThreadReplyCountFact(
+                        threadChannelId = event.threadChannelId.value,
+                        replyCount = event.replyCount,
+                        observedAt = TimeSource.Monotonic.markNow(),
+                    )
+            ),
+    )
+    if (!ownerScopeId.isNullOrBlank()) {
+        val generation = payloadCache.captureGeneration(serverId, parentScopeId, ownerScopeId)
+        val cached = payloadCache.get(serverId, parentScopeId, environmentId, principalId, ownerScopeId)
+        if (cached != null) {
+            val next = cached.withOffPageThreadUpdated(event)
+            if (next != cached) {
+                payloadCache.putIfCurrent(generation, next, ownerScopeId)
+            }
+        }
+    }
+    replyWindowCache?.foldLiveReply(identity, latestReply, event.replyCount)
+    return true
 }

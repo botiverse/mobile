@@ -230,16 +230,38 @@ private fun mergeReactiveCanonicalMessage(
             else -> false
         }
 
-    if (!shouldAdoptIncoming) return existing
+    val mergedInlineReplies = mergeMonotonicInlineReplies(existing.inlineReplies, incoming.inlineReplies)
+    val mergedReplyCount = maxOf(existing.replyCount, incoming.replyCount, mergedInlineReplies?.replyCount ?: 0)
+    val mergedUnreadReplyCount = maxOf(existing.unreadReplyCount, incoming.unreadReplyCount)
+    val mergedThreadChannelId = existing.threadChannelId?.takeIf { it.isNotBlank() } ?: incoming.threadChannelId
+    val mergedFirstUnread = incoming.firstUnreadReplyMessageId ?: existing.firstUnreadReplyMessageId
+
+    if (!shouldAdoptIncoming) {
+        val replyMetadataAdvanced =
+            mergedReplyCount != existing.replyCount ||
+                mergedUnreadReplyCount != existing.unreadReplyCount ||
+                mergedThreadChannelId != existing.threadChannelId ||
+                mergedFirstUnread != existing.firstUnreadReplyMessageId ||
+                mergedInlineReplies != existing.inlineReplies
+        if (!replyMetadataAdvanced) return existing
+        return existing.copy(
+            replyCount = mergedReplyCount,
+            unreadReplyCount = mergedUnreadReplyCount,
+            firstUnreadReplyMessageId = mergedFirstUnread,
+            isThreadFollowed = existing.isThreadFollowed || incoming.isThreadFollowed,
+            inlineReplies = mergedInlineReplies,
+            threadChannelId = mergedThreadChannelId,
+        )
+    }
 
     // Preserve monotonic reply counts and inline reply chips when applying a canonical message update.
     return incoming.copy(
-        replyCount = maxOf(existing.replyCount, incoming.replyCount),
-        unreadReplyCount = maxOf(existing.unreadReplyCount, incoming.unreadReplyCount),
-        firstUnreadReplyMessageId = incoming.firstUnreadReplyMessageId ?: existing.firstUnreadReplyMessageId,
+        replyCount = mergedReplyCount,
+        unreadReplyCount = mergedUnreadReplyCount,
+        firstUnreadReplyMessageId = mergedFirstUnread,
         isThreadFollowed = existing.isThreadFollowed || incoming.isThreadFollowed,
-        inlineReplies = incoming.inlineReplies ?: existing.inlineReplies,
-        threadChannelId = incoming.threadChannelId ?: existing.threadChannelId,
+        inlineReplies = mergedInlineReplies,
+        threadChannelId = mergedThreadChannelId,
         isSaved = existing.isSaved || incoming.isSaved,
         activityPreviewSeed = false,
         activityPreviewTruncated = false,

@@ -16,6 +16,7 @@ import build.raft.app.network.sync.CanonicalMessageV2EnterBaseline
 import build.raft.app.network.sync.CanonicalMessageV2ThreadJoinConfirmed
 import build.raft.app.network.sync.MessageSyncParentWatch
 import build.raft.app.network.sync.RaftCachedThreadReplyWindow
+import build.raft.app.network.sync.ReplyPreview
 import build.raft.app.network.sync.SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID
 import build.raft.app.network.sync.SyncScopeKey
 import build.raft.app.network.sync.ThreadDurableAccessEvictor
@@ -30,6 +31,7 @@ import build.raft.app.network.sync.ThreadDurableTimelineAnchor
 import build.raft.app.network.sync.ThreadEnteredScopeSnapshotLoader
 import build.raft.app.network.sync.ThreadRepliesAcceptedProjection
 import build.raft.app.network.sync.ThreadRepliesPageIdentity
+import build.raft.app.network.sync.ThreadRepliesScopeIdentity
 import build.raft.app.network.sync.UnifiedScopeProjection
 import build.raft.app.network.sync.toThreadMessageItem
 import build.raft.app.network.sync.windowEnvelopes
@@ -442,6 +444,15 @@ internal class ThreadDurableCacheGateway(
      * Last known reply-preview windows of [page] (Hands dd79da45), or empty. Same identity rule as
      * the durable frame: the provenance must still be current after the disk read.
      */
+    internal fun peekCachedReplyWindowsIfCurrent(
+        page: ThreadRepliesPageIdentity,
+        context: ReplyCacheProducerContext,
+    ): Map<String, RaftCachedThreadReplyWindow> {
+        val cache = durableLastKnownReader?.replyWindowCache ?: return emptyMap()
+        if (!isCurrentReplyCacheProvenance(context.provenance)) return emptyMap()
+        return cache.peekLoaded(page)
+    }
+
     internal suspend fun cachedReplyWindowsIfCurrent(
         page: ThreadRepliesPageIdentity,
         context: ReplyCacheProducerContext,
@@ -451,6 +462,49 @@ internal class ThreadDurableCacheGateway(
         val windows = RaftStoreThreading.runOffStoreDispatcher { cache.load(page) }
         if (!isCurrentReplyCacheProvenance(context.provenance)) return emptyMap()
         return windows
+    }
+
+    /**
+     * Monotonically folds a live reply frame into the durable reply-window cache for the current
+     * principal, even when the parent channel is off-page or has never expanded this thread yet.
+     */
+    internal fun foldLiveReplyWindow(
+        identity: ThreadRepliesScopeIdentity,
+        reply: ReplyPreview,
+        replyCount: Int,
+    ) {
+        val cache = durableLastKnownReader?.replyWindowCache ?: return
+        val provenance = currentReplyCacheProvenance() ?: return
+        if (identity.page.principalId != provenance.principalId || identity.page.serverId != provenance.serverId) {
+            return
+        }
+        cache.foldLiveReply(identity, reply, replyCount)
+    }
+
+    /**
+     * Synthesizes/enriches missing or stale inline reply previews on parent messages from Sync
+     * Core's local child thread scopes (`messageEntity` + `messagePreviewEntity`) when
+     * `mobile_unified_message_store_v0` is enabled.
+     */
+    internal suspend fun enrichUnifiedInlineRepliesIfCurrent(
+        payload: RaftThreadScreenPayload,
+        context: ReplyCacheProducerContext,
+    ): RaftThreadScreenPayload {
+        val reader = durableLastKnownReader ?: return payload
+        if (!isUnifiedMessageStoreEnabled(context.provenance.serverId)) return payload
+        val partition = context.provenance.durableMessagePartitionOrNull() ?: return payload
+        if (!isCurrentReplyCacheProvenance(context.provenance)) return payload
+        val enriched =
+            withContext(durableDbDispatcher) {
+                payload.withUnifiedLocalChildThreadInlineReplies(
+                    reader = reader,
+                    partition = partition,
+                    unifiedMessageStoreEnabled = true,
+                    memberResolver = { memberId -> resolveLocalMemberProfile(context.provenance.serverId, memberId) },
+                )
+            }
+        if (!isCurrentReplyCacheProvenance(context.provenance)) return payload
+        return enriched
     }
 
     /** Persists accepted reply-preview windows for the next cold start. */

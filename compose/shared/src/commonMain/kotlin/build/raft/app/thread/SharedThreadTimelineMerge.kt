@@ -14,6 +14,7 @@ import build.raft.app.model.MemberProfile
 import build.raft.app.model.MessageId
 import build.raft.app.model.ThreadUpdated
 import build.raft.app.network.sync.InlineThreadReplyPreviewLimit
+import build.raft.app.network.sync.RaftCachedThreadReplyWindow
 import build.raft.app.network.sync.ThreadRepliesAcceptedProjection
 import build.raft.app.network.sync.ThreadRepliesPageIdentity
 import build.raft.app.network.sync.ThreadRepliesReadModel
@@ -355,14 +356,48 @@ internal fun RaftThreadScreenPayload.withSeededReplyWindows(
 ): RaftThreadScreenPayload {
     if (seeded.isEmpty()) return this
     fun RaftThreadMessageItem.fill(): RaftThreadMessageItem {
-        if (inlineReplies != null) return this
         val projection = seeded[id] ?: return this
         val ownThreadChannelId = threadChannelId?.trim()?.takeIf { it.isNotBlank() }
         if (ownThreadChannelId != null && ownThreadChannelId != projection.identity.threadChannelId) return this
+        val mergedModel = mergeMonotonicInlineReplies(inlineReplies, projection.model) ?: return this
+        val nextCount = maxOf(replyCount, mergedModel.replyCount)
+        val nextThreadId = ownThreadChannelId ?: projection.identity.threadChannelId
+        if (nextThreadId == threadChannelId && nextCount == replyCount && mergedModel == inlineReplies) {
+            return this
+        }
         return copy(
-            threadChannelId = ownThreadChannelId ?: projection.identity.threadChannelId,
-            replyCount = maxOf(replyCount, projection.model.replyCount),
-            inlineReplies = projection.model,
+            threadChannelId = nextThreadId,
+            replyCount = nextCount,
+            inlineReplies = mergedModel,
+        )
+    }
+    val filledMessages = messages.map { it.fill() }
+    val filledOrigin = originMessage?.fill()
+    return if (filledMessages == messages && filledOrigin == originMessage) {
+        this
+    } else {
+        copy(messages = filledMessages, originMessage = filledOrigin)
+    }
+}
+
+internal fun RaftThreadScreenPayload.withMergedCachedReplyWindows(
+    windows: Map<String, RaftCachedThreadReplyWindow>,
+): RaftThreadScreenPayload {
+    if (windows.isEmpty()) return this
+    fun RaftThreadMessageItem.fill(): RaftThreadMessageItem {
+        val window = windows[id] ?: return this
+        val ownThreadChannelId = threadChannelId?.trim()?.takeIf { it.isNotBlank() }
+        if (ownThreadChannelId != null && ownThreadChannelId != window.threadChannelId) return this
+        val mergedModel = mergeMonotonicInlineReplies(inlineReplies, window.model) ?: return this
+        val nextCount = maxOf(replyCount, mergedModel.replyCount)
+        val nextThreadId = ownThreadChannelId ?: window.threadChannelId
+        if (nextThreadId == threadChannelId && nextCount == replyCount && mergedModel == inlineReplies) {
+            return this
+        }
+        return copy(
+            threadChannelId = nextThreadId,
+            replyCount = nextCount,
+            inlineReplies = mergedModel,
         )
     }
     val filledMessages = messages.map { it.fill() }

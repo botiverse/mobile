@@ -66,13 +66,36 @@ private data class RaftStoredThreadReplyWindow(
     private val maxParentsPerPage: Int = DefaultMaxParentsPerPage,
     private val diagnosticsLogger: (String) -> Unit = {},
 ) {
+    private data class PendingLiveReplyFold(
+        val identity: ThreadRepliesScopeIdentity,
+        val reply: ReplyPreview,
+        val replyCount: Int,
+    )
+
     private val lock = SynchronizedObject()
     private val pages = mutableMapOf<String, LinkedHashMap<String, RaftCachedThreadReplyWindow>>()
+    private val pendingLiveFolds = mutableMapOf<String, MutableList<PendingLiveReplyFold>>()
     private val loadedPageKeys = mutableSetOf<String>()
     private val dirtyPageKeys = mutableSetOf<String>()
     private val ioMutex = Mutex()
     private var clearGeneration = 0L
     private var diskWipePending = false
+
+    /** Zero-I/O snapshot of windows already in memory (including pending live folds) for [page]. */
+    fun peekLoaded(page: ThreadRepliesPageIdentity): Map<String, RaftCachedThreadReplyWindow> {
+        if (!page.isValid()) return emptyMap()
+        val pageKey = page.key
+        return synchronized(lock) {
+            val base = pages[pageKey]
+            val pending = pendingLiveFolds[pageKey]
+            if (base.isNullOrEmpty() && pending.isNullOrEmpty()) return@synchronized emptyMap()
+            val merged = LinkedHashMap<String, RaftCachedThreadReplyWindow>(base.orEmpty())
+            pending?.forEach { fold ->
+                applyLiveFoldToMap(merged, fold.identity, fold.reply, fold.replyCount)
+            }
+            merged
+        }
+    }
 
     /** The cached windows of [page] keyed by parent message id (reads disk once per page). */
     suspend fun load(page: ThreadRepliesPageIdentity): Map<String, RaftCachedThreadReplyWindow> {
@@ -83,6 +106,65 @@ private data class RaftStoredThreadReplyWindow(
         }
         ioMutex.withLock { ensureLoadedLocked(pageKey) }
         return synchronized(lock) { pages[pageKey].orEmpty().toMap() }
+    }
+
+    /**
+     * Monotonically folds a live reply frame (from off-page `thread:updated` or viewer send) onto
+     * whatever window already exists on disk or in memory for [identity], without ever clobbering
+     * an existing multi-reply window with a lone frame. Works for first replies and uncached pages.
+     */
+    fun foldLiveReply(
+        identity: ThreadRepliesScopeIdentity,
+        reply: ReplyPreview,
+        replyCount: Int,
+    ) {
+        if (!identity.isValid()) return
+        if (reply.messageId.isBlank()) return
+        val pageKey = identity.page.key
+        val shouldFlush =
+            synchronized(lock) {
+                if (pageKey in loadedPageKeys) {
+                    val windows = pages.getOrPut(pageKey) { LinkedHashMap() }
+                    val changed = applyLiveFoldToMap(windows, identity, reply, replyCount)
+                    if (changed) {
+                        dirtyPageKeys += pageKey
+                    }
+                    changed
+                } else {
+                    pendingLiveFolds.getOrPut(pageKey) { mutableListOf() }
+                        .add(PendingLiveReplyFold(identity, reply, replyCount))
+                    dirtyPageKeys += pageKey
+                    true
+                }
+            }
+        if (shouldFlush) {
+            scope.launch { flush(pageKey) }
+        }
+    }
+
+    private fun applyLiveFoldToMap(
+        windows: LinkedHashMap<String, RaftCachedThreadReplyWindow>,
+        identity: ThreadRepliesScopeIdentity,
+        reply: ReplyPreview,
+        replyCount: Int,
+    ): Boolean {
+        val existing = windows[identity.parentMessageId]
+        val baseline =
+            existing
+                ?.takeIf { it.threadChannelId == identity.threadChannelId }
+                ?.model
+                ?: initialThreadRepliesReadModel(emptyList(), 0, InlineThreadReplyPreviewLimit)
+        val mergedCount = maxOf(replyCount.coerceAtLeast(0), baseline.replyCount)
+        val nextModel = baseline.applyReplyFrame(reply, mergedCount, InlineThreadReplyPreviewLimit)
+        if (nextModel.replies.isEmpty()) return false
+        val next = RaftCachedThreadReplyWindow(identity.threadChannelId, nextModel)
+        if (existing == next) return false
+        windows.remove(identity.parentMessageId)
+        windows[identity.parentMessageId] = next
+        while (windows.size > maxParentsPerPage) {
+            windows.remove(windows.keys.first())
+        }
+        return true
     }
 
     /**
@@ -127,6 +209,7 @@ private data class RaftStoredThreadReplyWindow(
         synchronized(lock) {
             clearGeneration += 1
             pages.clear()
+            pendingLiveFolds.clear()
             loadedPageKeys.clear()
             dirtyPageKeys.clear()
             diskWipePending = true
@@ -142,6 +225,7 @@ private data class RaftStoredThreadReplyWindow(
         synchronized(lock) {
             clearGeneration += 1
             pages.clear()
+            pendingLiveFolds.clear()
             loadedPageKeys.clear()
             dirtyPageKeys.clear()
         }
@@ -160,6 +244,7 @@ private data class RaftStoredThreadReplyWindow(
         }
         synchronized(lock) {
             pages.keys.filter(::matches).forEach { pages.remove(it) }
+            pendingLiveFolds.keys.filter(::matches).forEach { pendingLiveFolds.remove(it) }
             loadedPageKeys.removeAll(::matches)
             dirtyPageKeys.removeAll(::matches)
         }
@@ -222,6 +307,9 @@ private data class RaftStoredThreadReplyWindow(
             memory?.forEach { (parentMessageId, window) ->
                 merged.remove(parentMessageId)
                 merged[parentMessageId] = window
+            }
+            pendingLiveFolds.remove(pageKey)?.forEach { fold ->
+                applyLiveFoldToMap(merged, fold.identity, fold.reply, fold.replyCount)
             }
             while (merged.size > maxParentsPerPage) {
                 merged.remove(merged.keys.first())
