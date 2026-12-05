@@ -84,6 +84,7 @@ import build.raft.designsystem.components.RaftMenuSearchField
 import build.raft.designsystem.components.RaftMenuSeparator
 import build.raft.designsystem.components.RaftMenuSurface
 import build.raft.designsystem.components.RaftPickerTriggerButton
+import build.raft.designsystem.components.RaftPickerTriggerEndMark
 import build.raft.designsystem.components.RaftPopoverSurface
 import build.raft.designsystem.components.RaftRadio
 import build.raft.designsystem.components.RaftRadioGroup
@@ -771,6 +772,14 @@ fun SelectGallery() {
                 RaftPickerTriggerButton("Label", {}, enabled = false)
                 RaftPickerTriggerButton("Mine", {}, hasValue = true, showIndicator = false, leadingIcon = { RaftGlyphIcon(RaftGlyph.AtSign, size = 14.dp) })
             }
+            Caption("Applied, a press removes it (×): a search's fixed scope")
+            RaftPickerTriggerButton(
+                "In #wg-stage",
+                {},
+                hasValue = true,
+                endMark = RaftPickerTriggerEndMark.Remove,
+                leadingIcon = { RaftGlyphIcon(RaftGlyph.Hash, size = 14.dp) },
+            )
             // A scrolling filter row measures its triggers at an unbounded width: each keeps
             // its whole label (a weighted label once measured to nothing, icon-only chips).
             Caption("In a scrolling row; capped at 200dp, the label ellipsizes")

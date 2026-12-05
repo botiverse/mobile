@@ -116,6 +116,7 @@ class RaftCloseButtonRulesTest {
                 "ds/components/RaftComposerAttachment.kt" to Allowed(1, "an attachment's remove, $Remove"),
                 "ds/components/RaftMessageListJump.kt" to Allowed(1, "the jump pill's dismiss, $Dismiss"),
                 "ds/components/RaftPaneGridHead.kt" to Allowed(1, "Close as a row of ⋯ in a head too narrow for it, $MenuRow"),
+                "ds/components/RaftSelect.kt" to Allowed(1, "a picker trigger's Remove end mark: an applied filter a press takes away, $Remove"),
                 "ds/components/RaftSelectionToolbar.kt" to Allowed(1, "SelectionToolbarClose ends a selection, not a head"),
                 "ds/components/RaftTextField.kt" to Allowed(1, "a field's Clear, $Clear"),
                 // App controls that are not heads.

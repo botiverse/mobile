@@ -417,6 +417,11 @@ internal fun raftPickerTriggerLook(
  * ([RaftTaskStatusBadge] `Md`: 22dp, chip radius, 7dp ends, 6dp gap, 12/16 semibold, 12dp
  * chevron and icon), for a value picker that sits beside a status badge (web
  * InlineBadgeEditor: task Status and Assignee are both 22px chips).
+ *
+ * [endMark] [RaftPickerTriggerEndMark.Remove] ends it in a 14dp × in its ink instead of the
+ * chevron: an applied filter whose press takes it away (web SearchFilterBar's channel chip,
+ * `<X size={14}>` inside the one button), such as a fixed search scope that a press leaves.
+ * The whole trigger stays the one button; give it [onClickLabel] to say what the press does.
  */
 @Composable
 fun RaftPickerTriggerButton(
@@ -433,6 +438,8 @@ fun RaftPickerTriggerButton(
     // A trigger given way to its icon (raft-ui FitToolbar picker `data-fit-label:gap-1 data-fit-label:px-2`) sets its own.
     horizontalPadding: Dp = size.horizontalPadding,
     contentGap: Dp = 6.dp,
+    endMark: RaftPickerTriggerEndMark = RaftPickerTriggerEndMark.Chevron,
+    onClickLabel: String? = null,
 ) {
     val colors = RaftTheme.colors
     val source = interactionSource ?: remember { RaftDirectInteractionSource() }
@@ -454,7 +461,7 @@ fun RaftPickerTriggerButton(
             .raftStateOverlay(overlay, shape)
             .border(RaftStroke.Hairline, look.ring, shape)
             .raftPointerHover(source)
-            .clickable(source, indication = null, enabled = enabled, role = Role.Button, onClick = onClick)
+            .clickable(source, indication = null, enabled = enabled, onClickLabel = onClickLabel, role = Role.Button, onClick = onClick)
             .padding(horizontal = horizontalPadding, vertical = size.verticalPadding),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -486,7 +493,14 @@ fun RaftPickerTriggerButton(
             },
             trailing =
                 if (showIndicator) {
-                    { RaftGlyphIcon(RaftGlyph.ChevronDown, size = size.iconSize, color = look.indicator) }
+                    when (endMark) {
+                        RaftPickerTriggerEndMark.Chevron -> {
+                            { RaftGlyphIcon(RaftGlyph.ChevronDown, size = size.iconSize, color = look.indicator) }
+                        }
+                        RaftPickerTriggerEndMark.Remove -> {
+                            { RaftGlyphIcon(RaftGlyph.X, size = size.iconSize, color = look.ink) }
+                        }
+                    }
                 } else {
                     null
                 },
@@ -570,6 +584,15 @@ enum class RaftPickerTriggerSize(
         verticalPadding = 0.dp,
         iconSize = 12.dp,
     ),
+}
+
+/**
+ * What ends a [RaftPickerTriggerButton]: the [Chevron] of a trigger that opens a menu, or the ×
+ * of an applied filter that a press removes ([Remove]).
+ */
+enum class RaftPickerTriggerEndMark {
+    Chevron,
+    Remove,
 }
 
 /** raft-ui FilterChipRemove `pointer-coarse:after:-inset-y-2.5 -left-1.5 -right-3.5`. */

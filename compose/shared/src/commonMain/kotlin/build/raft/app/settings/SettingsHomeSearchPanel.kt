@@ -574,18 +574,24 @@ internal fun SharedHomeSearchPanel(
     }
     // Nav spec §7.2 / web MessageSearchPage `scopeConversation`: a conversation's own search
     // ("In #general" in the filter strip, "Search everywhere" atop the results).
-    val scopeConversation: String? =
+    val scope: SearchChannelFilterItem? =
         if (onExpandToSearchTab != null) {
-            (channelFilters.firstOrNull { it.id == state.selectedChannelId }
-                ?: agentLoungeSearchScopeOrNull(state.selectedChannelId))?.searchScopeLabel()
+            channelFilters.firstOrNull { it.id == state.selectedChannelId }
+                ?: agentLoungeSearchScopeOrNull(state.selectedChannelId)
         } else {
             null
         }
+    // Leaving the scope is "Search everywhere": the scope chip and the row atop the results.
+    val searchEverywhere: () -> Unit = {
+        searchInputFocus.release()
+        onExpandToSearchTab?.invoke(state.query)
+    }
     val searchFilters: @Composable () -> Unit = {
                 SharedHomeSearchFilters(
                     state = state,
                     channelFilters = channelFilters,
-                    scopeConversation = scopeConversation,
+                    scope = scope,
+                    onLeaveScope = searchEverywhere,
                     senderAnchorChanged = { senderAnchorResolver = it },
                     channelAnchorChanged = { channelAnchorResolver = it },
                     timeAnchorChanged = { timeAnchorResolver = it },
@@ -817,14 +823,11 @@ internal fun SharedHomeSearchPanel(
                     modifier = Modifier.fillMaxWidth().weight(1f),
                     verticalArrangement = Arrangement.spacedBy(0.dp)
                 ) {
-                    if (scopeConversation != null && onExpandToSearchTab != null) {
+                    if (scope != null && onExpandToSearchTab != null) {
                         item(key = "search-everywhere", contentType = "search_everywhere") {
                             SharedHomeSearchEverywhereRow(
                                 query = state.query,
-                                onClick = {
-                                    searchInputFocus.release()
-                                    onExpandToSearchTab(state.query)
-                                }
+                                onClick = searchEverywhere
                             )
                         }
                     }
@@ -1534,10 +1537,6 @@ private fun SharedHomeSearchToolbar(
         )
     }
 }
-
-/** "#name" for a channel scope, the bare name for a DM. */
-private fun SearchChannelFilterItem.searchScopeLabel(): String =
-    if (icon == RaftLucideIconName.Hash) "#$label" else label
 
 /**
  * web SearchEverywhereRow (Nav spec §7.2): a conversation's own search leads its results with
