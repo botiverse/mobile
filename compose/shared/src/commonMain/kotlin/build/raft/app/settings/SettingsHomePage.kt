@@ -4426,6 +4426,24 @@ private fun RaftAppShellReadyContent(
                     )
                     if (!projected) return@launch
                     sharedStores.realtimeAuthorityProvider.runIfCurrentGrant(grant) {
+                        if (event is build.raft.app.model.ThreadUpdated) {
+                            sharedStores.captureThreadReplyCacheIdentity(storeScope)?.let { identity ->
+                                build.raft.app.thread.foldProcessWideThreadUpdatedIntoReplyCaches(
+                                    event = event,
+                                    serverId = identity.serverId,
+                                    principalId = identity.principalId,
+                                    environmentId = identity.environmentId,
+                                    ownerScopeId =
+                                        build.raft.app.sharedThreadTimelineOwnerScopeId(
+                                            identity.environmentId,
+                                            identity.principalId,
+                                            identity.serverId,
+                                        ),
+                                    payloadCache = sharedStores.threadPayloadStore,
+                                    replyWindowCache = sharedStores.threadDurableLastKnownReader.replyWindowCache,
+                                )
+                            }
+                        }
                         if (event is RealtimeRefreshRequired && event.scope == RealtimeRefreshScope.Announcements) {
                             // task #226: announcement:new — refetch the latest active
                             // announcement so the modal pops live.

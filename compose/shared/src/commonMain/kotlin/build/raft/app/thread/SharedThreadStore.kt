@@ -1371,7 +1371,15 @@ internal class SharedThreadStore(
             }
         val immediateFirstFrameFromCachedAnchor = immediateCachedAnchorCandidate != null
         val immediateSourceMemory = if (immediateFirstFrameFromCachedAnchor) cached else supersededMemory
-        val immediateFirstFrameCandidate = immediateCachedAnchorCandidate ?: immediateSupersededCandidate
+        val peekedReplyWindows =
+            producerContext?.let { context ->
+                captureThreadRepliesPageIdentity(routeContextPayload, context)?.let { page ->
+                    dataSource.peekCachedReplyWindowsIfCurrent(page, context)
+                }
+            }.orEmpty()
+        val immediateFirstFrameCandidate =
+            (immediateCachedAnchorCandidate ?: immediateSupersededCandidate)
+                ?.withMergedCachedReplyWindows(peekedReplyWindows)
         val immediateFrameAddedActivitySeed =
             immediateFirstFrameCandidate != null &&
                 immediateSourceMemory != null &&
@@ -1564,7 +1572,15 @@ internal class SharedThreadStore(
             return
         }
         val durableLastKnownWithReplies =
-            durableLastKnown?.withSeededReplyWindows(seededReplyWindows)
+            durableLastKnown
+                ?.withSeededReplyWindows(seededReplyWindows)
+                ?.let { payload ->
+                    if (unifiedMessageStoreEnabled && producerContext != null && shouldAdoptDurableFrame) {
+                        dataSource.enrichUnifiedInlineRepliesIfCurrent(payload, producerContext)
+                    } else {
+                        payload
+                    }
+                }
         if (durableLastKnownWithReplies != null && shouldAdoptDurableFrame) {
             dataSource.seedThreadAuthorProfiles(
                 serverId = session?.currentServerId,
@@ -1717,7 +1733,9 @@ internal class SharedThreadStore(
                 } else {
                     null
                 }
-            val firstFrameCandidate = durableAnchoredWinner ?: cached ?: current ?: seededStandIn
+            val firstFrameCandidate =
+                (durableAnchoredWinner ?: cached ?: current ?: seededStandIn)
+                    .withMergedCachedReplyWindows(peekedReplyWindows)
             val anchorPending =
                 current == null &&
                     firstFrameCandidate.hasRenderableThreadContent() &&

@@ -12,6 +12,7 @@ import build.raft.app.model.InboxItemKind
 import build.raft.app.model.MemberKind
 import build.raft.app.model.MessageId
 import build.raft.app.model.ServerId
+import build.raft.app.model.ThreadUpdated
 import build.raft.app.network.sync.CanonicalConversationContextV2
 import build.raft.app.network.sync.CanonicalMessageEnvelopeV2
 import build.raft.app.network.sync.CanonicalMessageNodeV2
@@ -41,9 +42,12 @@ import build.raft.app.network.sync.ThreadRepliesAcceptedProjection
 import build.raft.app.network.sync.ThreadRepliesPageIdentity
 import build.raft.app.network.sync.ThreadRepliesReadModel
 import build.raft.app.network.sync.ThreadRepliesScopeIdentity
+import build.raft.app.network.sync.ThreadRepliesSyncWindowEnvelope
+import build.raft.app.network.sync.ThreadRepliesSyncWindowProducer
 import build.raft.app.network.sync.TopLevelScopeRefV2
 import build.raft.app.network.sync.UnifiedScopeProjection
 import build.raft.app.network.sync.extractInboxItemMessagePreviews
+import build.raft.app.network.sync.initialThreadRepliesReadModel
 import build.raft.app.resolveThreadRouteIdentity
 import build.raft.app.shared.data.local.RaftDatabase
 import build.raft.app.shell.MobilePhoneTabCountStore
@@ -61,8 +65,10 @@ import build.raft.app.thread.ThreadUnifiedLoadingSlot
 import build.raft.app.thread.UnifiedLocalMemberProfile
 import build.raft.app.thread.applyUnifiedLocalThreadOpen
 import build.raft.app.thread.applyUnifiedScopeProjectionToPayload
+import build.raft.app.thread.foldProcessWideThreadUpdatedIntoReplyCaches
 import build.raft.app.thread.resolveThreadUnifiedLoadingState
 import build.raft.app.thread.shouldUseSilentFirstFrameCalibration
+import build.raft.app.thread.withUnifiedLocalChildThreadInlineReplies
 import build.raft.messagesync.core.MessageWindowDirection
 import build.raft.messagesync.core.MessageWindowProof
 import build.raft.messagesync.core.ScopeCoverageSummary
@@ -949,6 +955,291 @@ class MessageSyncEnginePhase1bTest {
         )
         assertEquals("Artin", projected.originMessage?.authorName)
         assertEquals("https://cdn.raft.build/artin.png", projected.originMessage?.avatarWireValue)
+    }
+
+    @Test
+    fun unifiedChannelOpenSynthesizesInlineRepliesAndOffPageFoldPreservesDiskWindowAndReactiveAdoptsReplyCount() = withDatabase { _, db ->
+        val store = SqlDelightCanonicalMessageV2Store(database = db, now = { 80_000L })
+        val engine = CanonicalMessageV2GenerationEngine(
+            coordinator = CanonicalMessageV2BaselineCoordinator(),
+            store = store,
+            snapshotCommitObserver = CanonicalMessageV2SnapshotCommitObserver {},
+        )
+        val coordinator = MessagePreviewIngestionCoordinator(engine = engine, nowMillis = { 80_000L })
+        val reader = CanonicalMessageV2DurableLastKnownReader(
+            store = store,
+            previewKnownReplyCountFallback = engine::cachedPreviewKnownReplyCount,
+        )
+        val part = partition(principal = userA, server = serverA)
+        val gen = engine.partitionGeneration(part)
+
+        // 1. Seed a child thread in SQLite with 1 canonical reply + 1 newer Activity preview reply.
+        val childScope = SyncScopeKey(partition = part, scopeId = "th-inline", scopeKind = "thread")
+        val canonicalReply1 =
+            CanonicalMessageEnvelopeV2(
+                fact = CanonicalMessageNodeV2(
+                    id = "m-r1",
+                    seq = 10L,
+                    senderType = "user",
+                    senderId = "u-artin",
+                    content = "First canonical reply",
+                    messageType = "chat",
+                    createdAt = "2026-12-05T10:00:00Z",
+                    senderName = "",
+                    bodyRevision = "1",
+                ),
+                context = CanonicalConversationContextV2.Thread(
+                    replyScope = ReplyScopeRefV2(serverA, "th-inline"),
+                    parentTopLevelScope = TopLevelScopeRefV2.Channel(serverA, "ch-inline"),
+                    rootMessageRef = MessageRefV2(serverA, "m-parent-inline"),
+                ),
+                replyMembership = ReplyMembershipV2(
+                    root = MessageRefV2(serverA, "m-parent-inline"),
+                    parentScope = ReplyScopeRefV2(serverA, "th-inline"),
+                ),
+            )
+        store.applyCoverage(
+            scope = childScope,
+            envelopes = listOf(canonicalReply1),
+            coverage = CanonicalMessageV2Coverage(
+                lowSeq = 10L,
+                highSeq = 10L,
+                reachesOldest = true,
+                headAtVerify = true,
+                source = CanonicalMessageV2SegmentSource.Latest,
+            ),
+            revAtRequest = 0L,
+            userDriven = true,
+            threadParent = CanonicalMessageV2ThreadParent(
+                parentScopeKind = "channel",
+                parentScopeId = "ch-inline",
+                rootMessageId = "m-parent-inline",
+            ),
+        )
+        val activityItem = InboxItem(
+            key = "thread-inline",
+            kind = InboxItemKind.Thread,
+            channelId = ChannelId("ch-inline"),
+            channelName = "proj-mobile",
+            threadChannelId = ChannelId("th-inline"),
+            parentChannelId = ChannelId("ch-inline"),
+            parentChannelKind = ConversationKind.Channel,
+            parentChannelType = "channel",
+            parentMessageId = MessageId("m-parent-inline"),
+            parentMessagePreview = "Parent message",
+            parentMessageBodyRevision = "1",
+            parentMessageSenderId = "u-artin",
+            parentMessageSenderKind = MemberKind.Human,
+            parentMessageCreatedAt = "2026-12-05T09:59:00Z",
+            latestActivityMessageId = MessageId("m-r2"),
+            latestActivityPreview = "Second preview reply",
+            latestActivityBodyRevision = "1",
+            latestActivityAt = "2026-12-05T10:01:00Z",
+            latestActivitySenderId = "agent-tenny",
+            latestActivitySenderName = null,
+            latestActivitySenderKind = MemberKind.Agent,
+            replyCount = 2,
+        )
+        coordinator.ingestActivityItems(
+            partition = part,
+            items = listOf(activityItem),
+            expectedPartitionGeneration = gen,
+            unifiedMessageStoreEnabled = true,
+        )
+
+        val channelPayload = RaftThreadScreenPayload(
+            surfaceKind = RaftThreadSurfaceKind.Channel,
+            instanceId = "ch-inline",
+            sourceThreadId = "ch-inline",
+            streamChannelId = "ch-inline",
+            status = "content",
+            messages = listOf(
+                RaftThreadMessageItem(
+                    id = "m-parent-inline",
+                    seq = 5L,
+                    authorId = "u-artin",
+                    authorName = "Artin",
+                    authorHandle = "artin",
+                    authorKind = "human",
+                    isOwn = false,
+                    avatarLabel = "A",
+                    timestampLabel = "2026-12-05T09:59:00Z",
+                    body = "Parent message",
+                    bodyRevision = 1L,
+                    replyCount = 2,
+                    threadChannelId = "th-inline",
+                    inlineReplies = null,
+                ),
+            ),
+        )
+        val members = mapOf(
+            "u-artin" to UnifiedLocalMemberProfile("Artin", "artin", "human", "https://cdn.raft.build/artin.png"),
+            "agent-tenny" to UnifiedLocalMemberProfile("Tenny", "Tenny", "agent", "pixel:tenny"),
+        )
+
+        // Flag OFF: untouched exact reference.
+        val flagOff = channelPayload.withUnifiedLocalChildThreadInlineReplies(
+            reader = reader,
+            partition = part,
+            unifiedMessageStoreEnabled = false,
+            memberResolver = { members[it] },
+        )
+        assertTrue(flagOff === channelPayload)
+
+        // Flag ON: synthesizes both replies from local child thread scope on Frame 1.
+        val enriched = channelPayload.withUnifiedLocalChildThreadInlineReplies(
+            reader = reader,
+            partition = part,
+            unifiedMessageStoreEnabled = true,
+            memberResolver = { members[it] },
+        )
+        val enrichedInline = assertNotNull(enriched.messages.single().inlineReplies)
+        assertEquals(2, enrichedInline.replyCount)
+        assertEquals(listOf("m-r1", "m-r2"), enrichedInline.replies.map { it.messageId })
+        assertEquals("Artin", enrichedInline.replies[0].senderName)
+        assertEquals("https://cdn.raft.build/artin.png", enrichedInline.replies[0].senderAvatarUrl)
+        assertEquals("Tenny", enrichedInline.replies[1].senderName)
+        assertEquals("pixel:tenny", enrichedInline.replies[1].senderAvatarUrl)
+
+        // 2. Off-page ThreadUpdated folds monotonically into RaftThreadReplyWindowCache without clobbering disk [r1, r2],
+        //    AND works for first replies & uncached parent channels (cachePatched=false).
+        val cacheScope = CoroutineScope(Dispatchers.Unconfined)
+        try {
+            val storage = SqlDelightRaftThreadReplyWindowStorage(db, now = { 80_000L })
+            val writerCache = RaftThreadReplyWindowCache(storage = storage, scope = cacheScope)
+            val page = ThreadRepliesPageIdentity(
+                serverId = serverA,
+                principalId = userA,
+                parentScopeKind = "channel",
+                parentScopeId = "ch-inline",
+            )
+            val existingIdentity = ThreadRepliesScopeIdentity(page, "m-parent-inline", "th-inline")
+            val r1 = ReplyPreview("r1", 1L, "one", "u-1", "user", "Alice", null, "2026-12-05T10:00:00Z")
+            val r2 = ReplyPreview("r2", 2L, "two", "u-2", "user", "Bob", null, "2026-12-05T10:00:10Z")
+            writerCache.record(
+                listOf(
+                    ThreadRepliesAcceptedProjection(
+                        identity = existingIdentity,
+                        model = initialThreadRepliesReadModel(listOf(r1, r2), 2, 3),
+                        revision = 1L,
+                    ),
+                ),
+            )
+
+            // Cold reader cache (page NOT loaded in memory yet; empty payloadStore -> cachePatched=false).
+            val coldCache = RaftThreadReplyWindowCache(storage = storage, scope = cacheScope)
+            val payloadStore = SharedThreadPayloadStore()
+            val r3 = ReplyPreview("r3", 3L, "three", "u-3", "agent", "Tenny", null, "2026-12-05T10:00:20Z")
+            val rFirst = ReplyPreview("rf1", 1L, "first!", "u-1", "user", "Alice", null, "2026-12-05T10:00:30Z")
+            val folded3 = foldProcessWideThreadUpdatedIntoReplyCaches(
+                event = ThreadUpdated(
+                    parentMessageId = MessageId("m-parent-inline"),
+                    threadChannelId = ChannelId("th-inline"),
+                    replyCount = 3,
+                    lastReplyAt = "2026-12-05T10:00:20Z",
+                    participantIds = emptyList(),
+                    latestReply = r3,
+                    syncCoreReplyWindow = ThreadRepliesSyncWindowEnvelope(
+                        producer = ThreadRepliesSyncWindowProducer,
+                        rootKind = "message",
+                        rootServerId = serverA,
+                        rootMessageId = "m-parent-inline",
+                        relationKind = "replies",
+                        parentScopeServerId = serverA,
+                        parentScopeKind = "channel",
+                        parentScopeId = "ch-inline",
+                        backing = "sync-scope",
+                        windowKind = "sync-scope-window",
+                    ),
+                ),
+                serverId = serverA,
+                principalId = userA,
+                environmentId = env,
+                ownerScopeId = null,
+                payloadCache = payloadStore,
+                replyWindowCache = coldCache,
+            )
+            val foldedFirst = foldProcessWideThreadUpdatedIntoReplyCaches(
+                event = ThreadUpdated(
+                    parentMessageId = MessageId("m-first"),
+                    threadChannelId = ChannelId("th-first"),
+                    replyCount = 1,
+                    lastReplyAt = "2026-12-05T10:00:30Z",
+                    participantIds = emptyList(),
+                    latestReply = rFirst,
+                    syncCoreReplyWindow = ThreadRepliesSyncWindowEnvelope(
+                        producer = ThreadRepliesSyncWindowProducer,
+                        rootKind = "message",
+                        rootServerId = serverA,
+                        rootMessageId = "m-first",
+                        relationKind = "replies",
+                        parentScopeServerId = serverA,
+                        parentScopeKind = "channel",
+                        parentScopeId = "ch-inline",
+                        backing = "sync-scope",
+                        windowKind = "sync-scope-window",
+                    ),
+                ),
+                serverId = serverA,
+                principalId = userA,
+                environmentId = env,
+                ownerScopeId = null,
+                payloadCache = payloadStore,
+                replyWindowCache = coldCache,
+            )
+            assertTrue(folded3)
+            assertTrue(foldedFirst)
+
+            val loaded = coldCache.load(page)
+            assertEquals(listOf("r1", "r2", "r3"), loaded["m-parent-inline"]?.model?.replies?.map { it.messageId })
+            assertEquals(3, loaded["m-parent-inline"]?.model?.replyCount)
+            assertEquals(listOf("rf1"), loaded["m-first"]?.model?.replies?.map { it.messageId })
+            assertEquals(1, loaded["m-first"]?.model?.replyCount)
+        } finally {
+            cacheScope.cancel()
+        }
+
+        // 3. Reactive projection adopts replyCount advance even when bodyRevision & body are unchanged.
+        val channelScope = SyncScopeKey(partition = part, scopeId = "ch-inline", scopeKind = "channel")
+        val updatedParentEnvelope =
+            CanonicalMessageEnvelopeV2(
+                fact = CanonicalMessageNodeV2(
+                    id = "m-parent-inline",
+                    seq = 5L,
+                    senderType = "user",
+                    senderId = "u-artin",
+                    content = "Parent message",
+                    messageType = "chat",
+                    createdAt = "2026-12-05T09:59:00Z",
+                    senderName = "Artin",
+                    replyCount = 4,
+                    bodyRevision = "1",
+                ),
+                context = CanonicalConversationContextV2.TopLevel(TopLevelScopeRefV2.Channel(serverA, "ch-inline")),
+            )
+        val reactiveProjection = UnifiedScopeProjection(
+            scope = channelScope,
+            canonicalEnvelopes = listOf(updatedParentEnvelope),
+            coverageSummary = ScopeCoverageSummary(
+                reachesOldest = true,
+                headAtVerify = true,
+                highestCoveredSeq = 5L,
+                lowestCoveredSeq = 5L,
+                hasOlderGap = false,
+                hasNewerGap = false,
+                segmentCount = 1,
+                hasLocalCoverage = true,
+            ),
+        )
+        val reactivelyProjected = applyUnifiedScopeProjectionToPayload(
+            currentPayload = enriched,
+            projection = reactiveProjection,
+            currentUserId = userA,
+            memberResolver = { members[it] },
+        )
+        assertEquals(4, reactivelyProjected.messages.single().replyCount)
+        // Existing inline replies preserved monotonically (never wiped by replyCount-only update).
+        assertEquals(listOf("m-r1", "m-r2"), reactivelyProjected.messages.single().inlineReplies?.replies?.map { it.messageId })
     }
 }
 

@@ -4,15 +4,23 @@ package build.raft.app.thread
 
 import build.raft.app.RaftThreadSurfaceKind
 import build.raft.app.model.parseRaftTimestampEpochMillisOrNull
+import build.raft.app.network.sync.CanonicalMessageNodeV2
 import build.raft.app.network.sync.DurablePartitionKey
+import build.raft.app.network.sync.InlineThreadReplyPreviewLimit
 import build.raft.app.network.sync.MessageFactCompleteness
 import build.raft.app.network.sync.MessagePreviewRecord
 import build.raft.messagesync.core.MessageVersionMergeDecision
 import build.raft.app.network.sync.MessageVersionSnapshot
+import build.raft.app.network.sync.ReplyPreview
 import build.raft.app.network.sync.SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID
 import build.raft.app.network.sync.SyncScopeKey
 import build.raft.app.network.sync.ThreadDurableLastKnownReader
+import build.raft.app.network.sync.ThreadDurableReplyParent
+import build.raft.app.network.sync.ThreadDurableTimelineAnchor
+import build.raft.app.network.sync.ThreadRepliesReadModel
+import build.raft.app.network.sync.applyReplyFrame
 import build.raft.app.network.sync.evaluateVersionFirstMerge
+import build.raft.app.network.sync.initialThreadRepliesReadModel
 import build.raft.app.network.sync.toThreadMessageItem
 import build.raft.app.toRaftAvatarLabel
 
@@ -484,5 +492,241 @@ internal fun MessagePreviewRecord.toUnifiedPreviewThreadMessageItem(
         body = content,
         activityPreviewTruncated = truncated,
         activityPreviewSeed = true,
+    )
+}
+
+internal fun mergeMonotonicInlineReplies(
+    existing: ThreadRepliesReadModel?,
+    incoming: ThreadRepliesReadModel?,
+): ThreadRepliesReadModel? {
+    if (existing == null) return incoming
+    if (incoming == null) return existing
+    val incomingReplies = incoming.replies
+    if (incomingReplies.isEmpty()) {
+        return if (incoming.replyCount > existing.replyCount) {
+            existing.copy(replyCount = incoming.replyCount)
+        } else {
+            existing
+        }
+    }
+    var merged: ThreadRepliesReadModel = existing
+    val targetCount = maxOf(existing.replyCount, incoming.replyCount)
+    incomingReplies.sortedBy { it.seq }.forEach { reply ->
+        merged = merged.applyReplyFrame(reply, targetCount, InlineThreadReplyPreviewLimit)
+    }
+    val finalCount = maxOf(merged.replyCount, targetCount)
+    val finalSnapshotSeq = maxOf(merged.snapshotSeq, incoming.snapshotSeq)
+    return if (merged.replyCount == finalCount && merged.snapshotSeq == finalSnapshotSeq) {
+        merged
+    } else {
+        merged.copy(replyCount = finalCount, snapshotSeq = finalSnapshotSeq)
+    }
+}
+
+private const val UnifiedChildThreadInlineEnrichMaxParents = 16
+
+/**
+ * First-principles unified channel-open inline-thread enrichment: when `mobile_unified_message_store_v0`
+ * is active, any parent message in the opened channel/DM whose `threadChannelId` is known and whose
+ * `inlineReplies` preview is missing or behind `replyCount` synthesizes/merges the latest 1–3
+ * non-system replies directly from Sync Core's local child thread scope (`messageEntity` +
+ * `messagePreviewEntity`), so Frame 1 expands threads immediately without waiting for network
+ * `reply-summaries`.
+ */
+internal suspend fun RaftThreadScreenPayload.withUnifiedLocalChildThreadInlineReplies(
+    reader: ThreadDurableLastKnownReader,
+    partition: DurablePartitionKey,
+    unifiedMessageStoreEnabled: Boolean,
+    memberResolver: (memberId: String) -> UnifiedLocalMemberProfile? = { null },
+): RaftThreadScreenPayload {
+    if (!unifiedMessageStoreEnabled) return this
+    if (surfaceKind == RaftThreadSurfaceKind.ReplyThread) return this
+    if (partition.consumerId != SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID) return this
+    if (messages.isEmpty()) return this
+
+    val parentChannelId =
+        sourceThreadId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: streamChannelId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: return this
+
+    val qualifyingIndices =
+        buildList {
+            for (idx in messages.indices.reversed()) {
+                val msg = messages[idx]
+                val childThreadId = msg.threadChannelId?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+                val existing = msg.inlineReplies
+                val expectedPreviewCount = minOf(maxOf(msg.replyCount, 1), InlineThreadReplyPreviewLimit)
+                val needsEnrich =
+                    existing == null ||
+                        existing.replies.isEmpty() ||
+                        existing.replyCount < msg.replyCount ||
+                        existing.replies.size < expectedPreviewCount
+                if (needsEnrich && childThreadId != parentChannelId) {
+                    add(idx)
+                    if (size >= UnifiedChildThreadInlineEnrichMaxParents) break
+                }
+            }
+        }
+    if (qualifyingIndices.isEmpty()) return this
+
+    var updated: MutableList<RaftThreadMessageItem>? = null
+    for (idx in qualifyingIndices) {
+        val msg = messages[idx]
+        val childThreadId = msg.threadChannelId?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+        val childScope = SyncScopeKey(partition = partition, scopeId = childThreadId, scopeKind = "thread")
+        val canonicalEnvelopes =
+            if (reader.supportsTimelineReads) {
+                reader.readReplyThreadTimeline(
+                    partition = partition,
+                    threadChannelId = childThreadId,
+                    replyParent = ThreadDurableReplyParent(parentChannelId = parentChannelId, rootMessageId = msg.id),
+                    anchor = ThreadDurableTimelineAnchor.Newest(InlineThreadReplyPreviewLimit + 2),
+                    touchUserAccess = false,
+                )?.envelopes.orEmpty()
+            } else {
+                emptyList()
+            }
+        val previews = reader.readPreviews(childScope, unifiedMessageStoreEnabled = true)
+        val storedKnownCount = reader.readKnownReplyCount(childScope, unifiedMessageStoreEnabled = true) ?: 0
+        if (canonicalEnvelopes.isEmpty() && previews.isEmpty()) continue
+
+        val canonicalFactsById = LinkedHashMap<String, CanonicalMessageNodeV2>(canonicalEnvelopes.size + previews.size)
+        canonicalEnvelopes.forEach { envelope ->
+            val fact = envelope.fact
+            if (fact.id.isNotBlank()) canonicalFactsById[fact.id] = fact
+        }
+        previews.forEach { preview ->
+            val cleanId = preview.id.trim().takeIf { it.isNotEmpty() } ?: return@forEach
+            if (cleanId !in canonicalFactsById) {
+                reader.readFactById(childScope, cleanId)?.envelope?.fact?.let { fact ->
+                    canonicalFactsById[cleanId] = fact
+                }
+            }
+        }
+
+        val candidates = ArrayList<ReplyPreview>(canonicalFactsById.size + previews.size)
+        val seenIds = HashSet<String>(canonicalFactsById.size + previews.size)
+        canonicalFactsById.values.forEach { fact ->
+            val preview = fact.toInlineReplyPreviewOrNull(memberResolver) ?: return@forEach
+            if (seenIds.add(preview.messageId)) {
+                candidates += preview
+            }
+        }
+        previews.forEach { record ->
+            val cleanId = record.id.trim().takeIf { it.isNotEmpty() } ?: return@forEach
+            if (cleanId in seenIds) return@forEach
+            val preview = record.toInlineReplyPreviewOrNull(memberResolver) ?: return@forEach
+            if (seenIds.add(preview.messageId)) {
+                candidates += preview
+            }
+        }
+        if (candidates.isEmpty()) continue
+
+        val baseline = msg.inlineReplies ?: initialThreadRepliesReadModel(emptyList(), 0, InlineThreadReplyPreviewLimit)
+        val targetCount = maxOf(msg.replyCount, baseline.replyCount, storedKnownCount, candidates.size)
+        var merged = baseline
+        candidates.sortedWith(compareBy<ReplyPreview>({ it.seq }, { it.createdAt }, { it.messageId })).forEach { reply ->
+            merged = merged.applyReplyFrame(reply, targetCount, InlineThreadReplyPreviewLimit)
+        }
+        val finalModel =
+            if (merged.replyCount < targetCount) merged.copy(replyCount = targetCount) else merged
+        if (finalModel.replies.isEmpty()) continue
+        val nextMsg =
+            msg.copy(
+                replyCount = maxOf(msg.replyCount, finalModel.replyCount),
+                inlineReplies = finalModel,
+            )
+        if (nextMsg != msg) {
+            val list = updated ?: messages.toMutableList().also { updated = it }
+            list[idx] = nextMsg
+        }
+    }
+    return updated?.let { copy(messages = it) } ?: this
+}
+
+private fun CanonicalMessageNodeV2.toInlineReplyPreviewOrNull(
+    memberResolver: (memberId: String) -> UnifiedLocalMemberProfile?,
+): ReplyPreview? {
+    val cleanId = id.trim().takeIf { it.isNotEmpty() } ?: return null
+    if (!deletedAt.isNullOrBlank()) return null
+    val normalizedType = senderType.trim().lowercase()
+    if (normalizedType == "system" || senderId.trim() == ActivitySeedSystemSenderId) return null
+    val attachmentCount = attachments.size
+    if (content.isBlank() && attachmentCount <= 0) return null
+    val cleanSenderId = senderId.trim()
+    val member = cleanSenderId.takeIf { it.isNotEmpty() }?.let(memberResolver)
+    val resolvedName =
+        listOf(senderName, member?.displayName, member?.handle)
+            .mapNotNull { candidate -> candidate?.trim()?.takeIf { it.isNotEmpty() && it != cleanSenderId } }
+            .firstOrNull()
+            .orEmpty()
+    val resolvedDisplayName =
+        member?.displayName?.trim()?.takeIf { it.isNotEmpty() && it != cleanSenderId }
+            ?: resolvedName.takeIf { it.isNotEmpty() }
+    val resolvedAvatar = member?.avatarWireValue?.trim()?.takeIf { it.isNotEmpty() }
+    val resolvedSenderType =
+        normalizedType.takeIf { it.isNotEmpty() }
+            ?: when (member?.kind?.trim()?.lowercase()) {
+                "agent" -> "agent"
+                "external", "external_projection" -> "external"
+                else -> "user"
+            }
+    return ReplyPreview(
+        messageId = cleanId,
+        seq = seq.coerceAtLeast(1L),
+        content = content,
+        senderId = cleanSenderId,
+        senderType = resolvedSenderType,
+        senderName = resolvedName,
+        senderAvatarUrl = resolvedAvatar,
+        createdAt = createdAt,
+        senderDisplayName = resolvedDisplayName,
+        updatedAt = editedAt ?: updatedAt ?: createdAt,
+        truncated = false,
+        attachmentCount = attachmentCount.takeIf { it > 0 },
+    )
+}
+
+private fun MessagePreviewRecord.toInlineReplyPreviewOrNull(
+    memberResolver: (memberId: String) -> UnifiedLocalMemberProfile?,
+): ReplyPreview? {
+    val cleanId = id.trim().takeIf { it.isNotEmpty() } ?: return null
+    if (content.isBlank() && attachmentCount <= 0) return null
+    val cleanSenderId = senderId?.trim().orEmpty()
+    val normalizedType = senderType?.trim()?.lowercase().orEmpty()
+    if (normalizedType == "system" || cleanSenderId == ActivitySeedSystemSenderId) return null
+    val member = cleanSenderId.takeIf { it.isNotEmpty() }?.let(memberResolver)
+    val resolvedName =
+        listOf(senderName, member?.displayName, member?.handle)
+            .mapNotNull { candidate -> candidate?.trim()?.takeIf { it.isNotEmpty() && it != cleanSenderId } }
+            .firstOrNull()
+            .orEmpty()
+    val resolvedDisplayName =
+        member?.displayName?.trim()?.takeIf { it.isNotEmpty() && it != cleanSenderId }
+            ?: resolvedName.takeIf { it.isNotEmpty() }
+    val resolvedAvatar = member?.avatarWireValue?.trim()?.takeIf { it.isNotEmpty() }
+    val resolvedSenderType =
+        normalizedType.takeIf { it.isNotEmpty() }
+            ?: when (member?.kind?.trim()?.lowercase()) {
+                "agent" -> "agent"
+                "external", "external_projection" -> "external"
+                else -> "user"
+            }
+    val timestamp = createdAt?.trim()?.takeIf { it.isNotEmpty() } ?: updatedAt?.trim().orEmpty()
+    val syntheticSeq =
+        (parseRaftTimestampEpochMillisOrNull(timestamp) ?: writtenAtMs).coerceAtLeast(1L)
+    return ReplyPreview(
+        messageId = cleanId,
+        seq = syntheticSeq,
+        content = content,
+        senderId = cleanSenderId,
+        senderType = resolvedSenderType,
+        senderName = resolvedName,
+        senderAvatarUrl = resolvedAvatar,
+        createdAt = timestamp,
+        senderDisplayName = resolvedDisplayName,
+        updatedAt = updatedAt ?: timestamp,
+        truncated = truncated,
+        attachmentCount = attachmentCount.takeIf { it > 0 },
     )
 }
