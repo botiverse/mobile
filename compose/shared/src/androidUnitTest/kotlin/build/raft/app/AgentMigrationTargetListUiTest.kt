@@ -510,6 +510,8 @@ class AgentMigrationTargetListUiTest {
                         online = true,
                         mine = true,
                         agentCount = 3,
+                        // #proj-mobile 2786f208: with an owner's note above them, the marks still keep their own line.
+                        description = "claude dev@example.com",
                         memoryStatus = memory,
                         diskStatus = disk,
                         runtimes =
@@ -588,6 +590,11 @@ class AgentMigrationTargetListUiTest {
                 "Overflowing info should wrap whole below marks (marks=$manyMarksBounds, info=$manyInfoBounds)",
             )
             assertEquals(0, placedFactsSeparators("m-many"), "no \"·\" at the start of the wrapped line")
+            val manyDescriptionBounds =
+                onNodeWithTag(AgentMigrationTargetTestTags.description("m-many"), useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+            assertTrue(manyMarksBounds.top >= manyDescriptionBounds.bottom, "the marks sit under the note (note=$manyDescriptionBounds, marks=$manyMarksBounds)")
+            val mark = onNodeWithTag(AgentMigrationTargetTestTags.runtimeMarkItem("m-many", "claude"), useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+            assertTrue(mark.height > 0f && mark.bottom <= manyInfoBounds.top, "a mark is drawn whole above the facts (mark=$mark, info=$manyInfoBounds)")
             // Each fact is its own, whole (RaftChoiceListMetaLine facts, slock#18260).
             assertEquals(listOf("3 agents", "RAM 63% used", "Disk 76% used"), infoFacts("m-many"))
         }
