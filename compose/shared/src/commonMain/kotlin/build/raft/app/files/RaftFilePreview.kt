@@ -2540,12 +2540,14 @@ private fun RaftFilePreviewStandalonePageContent() {
             startImageGalleryResolution(neighbour, preload = true)
         }
     }
+    var bypassedLocalMediaUris by remember(payload.attachmentId) { mutableStateOf(emptySet<String>()) }
     LaunchedEffect(
         payload.source,
         payload.attachmentId,
         payload.agentId,
         payload.path,
         payload.kind,
+        bypassedLocalMediaUris,
         remoteAuthorityCurrent,
         remoteOperationScope
     ) {
@@ -2561,6 +2563,14 @@ private fun RaftFilePreviewStandalonePageContent() {
                 payload = payload.withFilePreviewAuthorityRejected()
                 return@LaunchedEffect
             }
+        }
+        payload.resolveLocalThreadMediaPreviewIfAvailable(
+            bridge = bridge,
+            owner = attachmentOwner,
+            bypassedLocalUris = bypassedLocalMediaUris,
+        )?.let { localPayload ->
+            payload = localPayload
+            return@LaunchedEffect
         }
         if (payload.isPendingThreadImageGalleryResolution()) {
             imageGalleryResolutionState.resolvedPayloadByAttachmentId[payload.attachmentId]
@@ -2671,6 +2681,9 @@ private fun RaftFilePreviewStandalonePageContent() {
         publicDownloadState = committed.state
         observedPublicDownloadQuery = query
         attachmentCacheAttemptToken = committed.attemptToken
+        if (committed.state is RaftFilePreviewPublicDownloadState.Downloaded) {
+            payload = payload.upgradeVideoToLocalDownloadIfAvailable(bridge, query.owner, bypassedLocalMediaUris)
+        }
         return committed
     }
     LaunchedEffect(publicDownloadQuery) {
@@ -2702,6 +2715,7 @@ private fun RaftFilePreviewStandalonePageContent() {
             // committed copy so Open/Install replaces Download.
             if (status == RaftDownloadStatus.Completed) {
                 publicDownloadQuery?.let { refreshPublicDownloadState(it) }
+                payload = payload.upgradeVideoToLocalDownloadIfAvailable(bridge, attachmentOwner, bypassedLocalMediaUris)
             }
         }
     }
@@ -2745,7 +2759,7 @@ private fun RaftFilePreviewStandalonePageContent() {
             ) ?: return null
         if (!status.optBoolean("privateCached", false)) return null
         val path = status.optString("privatePath").takeIf { it.isNotBlank() } ?: return null
-        return "file://$path"
+        return raftAttachmentPathToFileUri(path) ?: "file://$path"
     }
 
     suspend fun openPayloadExternally(
@@ -3045,6 +3059,9 @@ private fun RaftFilePreviewStandalonePageContent() {
                     if (observation.state !is RaftFilePreviewPublicDownloadState.Downloaded) {
                         return storageUnavailable
                     }
+                }
+                if (!toPhotos) {
+                    payload = payload.upgradeVideoToLocalDownloadIfAvailable(bridge, operation.owner, bypassedLocalMediaUris)
                 }
                 if (!exportPrivateDownload) activeDownloadId = null
                 // Compose 版: the window's download bar says "Saved to Downloads · Show in Finder"
@@ -3532,12 +3549,16 @@ private fun RaftFilePreviewStandalonePageContent() {
             if (!ProcessAttachmentAuthScopes.allows(owner)) return@launch
             val status = result?.optString("status").orEmpty()
             if (status == "ok" || status.isBlank()) {
+                RaftAttachmentLocalPlaybackUriCache.evict(owner, attachmentCacheId)
                 publicDownloadState = RaftFilePreviewPublicDownloadState.NotDownloaded
                 observedPublicDownloadQuery = publicDownloadQuery
                 attachmentCacheAttemptToken = null
                 downloadStatus = "idle"
                 downloadMessage = ""
                 downloadProgress = null
+                if (payload.kind == "video" && payload.videoUrl?.isLocalAttachmentPlaybackUri() == true) {
+                    payload = payload.copy(kind = "loading", requestedKind = if (payload.audioOnly) "audio" else "video", videoUrl = null)
+                }
                 bridge.toast(downloadedFileDeleted)
             } else {
                 bridge.log(
@@ -4583,6 +4604,13 @@ private fun RaftFilePreviewStandalonePageContent() {
                         previewImageDecodeTracker.onImageDecoded(attachmentId, imageUrl)?.let(bridge::log)
                     },
                     onOpenInOtherApp = if (canOpenWith) ({ requestExternalOpen() }) else null,
+                    onLocalVideoSourceFailed = { failedLocalUri ->
+                        RaftAttachmentLocalPlaybackUriCache.evict(attachmentOwner, attachmentCacheId)
+                        bypassedLocalMediaUris = bypassedLocalMediaUris + failedLocalUri
+                        if (payload.kind == "video" && payload.videoUrl == failedLocalUri) {
+                            payload = payload.copy(kind = "loading", requestedKind = if (payload.audioOnly) "audio" else "video", videoUrl = null)
+                        }
+                    },
                     onRetryLoad =
                         if (payload.canRetryPreviewLoad()) {
                             { payload = payload.withPreviewReload() }
@@ -9340,6 +9368,8 @@ internal fun RaftFilePreviewPayloadContent(
      * fallback and the fallback cards when no in-app preview is shown.
      */
     onOpenInOtherApp: (() -> Unit)? = null,
+    /** A local `file://` / `content://` video source failed before playing: fall back to remote URL. */
+    onLocalVideoSourceFailed: ((failedLocalUri: String) -> Unit)? = null,
     /** A load error (network, expired link, file gone): Retry loads the preview again. */
     onRetryLoad: (() -> Unit)? = null,
     /** The player profile whose unplayable videos get a note on the download card (tests pin it). */
@@ -9730,6 +9760,7 @@ internal fun RaftFilePreviewPayloadContent(
             ) {
                 RaftFilePreviewVideoPanel(
                     source = payload.videoUrl.orEmpty(),
+                    playbackIdentityKey = payload.attachmentId.ifBlank { payload.videoUrl.orEmpty() },
                     name = payload.name.ifBlank { payload.path },
                     meta = payload.meta,
                     fallbackMessage = payload.localizedMessage(),
@@ -9737,6 +9768,7 @@ internal fun RaftFilePreviewPayloadContent(
                     videoComments = videoComments,
                     engine = videoEngine,
                     onOpenFailed = { source -> vlcOpenFailedSource = source },
+                    onLocalSourceFailed = { failedLocalUri -> onLocalVideoSourceFailed?.invoke(failedLocalUri) },
                     modifier = Modifier.fillMaxSize()
                 )
             }
@@ -10048,21 +10080,47 @@ private fun RaftFilePreviewVideoPanel(
     audioOnly: Boolean = false,
     videoComments: RaftFilePreviewVideoComments? = null,
     engine: RaftVideoPlaybackEngine = RaftVideoPlaybackEngine.Platform,
+    playbackIdentityKey: String = source,
     /** VLC could not open [source] ([raftVideoFallbackEngineOpenFailed]). */
     onOpenFailed: (source: String) -> Unit = {},
+    /** A local `file://` / `content://` source failed before playing; caller falls back to remote URL. */
+    onLocalSourceFailed: (source: String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    var playControl by remember(source) { mutableStateOf(VideoPlayControl.PREPLAY) }
+    var previousSource by remember(playbackIdentityKey) { mutableStateOf(source) }
+    var lastObservedPositionMs by remember(playbackIdentityKey) { mutableStateOf(0) }
+    var wasPlayingBeforeUpgrade by remember(playbackIdentityKey) { mutableStateOf(false) }
+    val upgradedToLocal =
+        previousSource != source &&
+            !previousSource.isLocalAttachmentPlaybackUri() &&
+            source.isLocalAttachmentPlaybackUri()
+    val resumeTimeMsOnUpgrade = if (upgradedToLocal && lastObservedPositionMs > 0) lastObservedPositionMs else 0
+    val autoPlayOnUpgrade = upgradedToLocal && wasPlayingBeforeUpgrade
+    if (previousSource != source) {
+        previousSource = source
+    }
+    var playControl by remember(source) {
+        mutableStateOf(if (autoPlayOnUpgrade) VideoPlayControl.PLAY else VideoPlayControl.PREPLAY)
+    }
     var playState by remember(source) { mutableStateOf(PlayState.NONE) }
     var everPlayed by remember(source) { mutableStateOf(false) }
     val currentOnOpenFailed by rememberUpdatedState(onOpenFailed)
+    val currentOnLocalSourceFailed by rememberUpdatedState(onLocalSourceFailed)
     LaunchedEffect(source, engine, playState, everPlayed) {
-        if (raftVideoFallbackEngineOpenFailed(engine, playState, everPlayed)) currentOnOpenFailed(source)
+        if (source.isLocalAttachmentPlaybackUri() && playState == PlayState.ERROR && !everPlayed) {
+            currentOnLocalSourceFailed(source)
+        } else if (raftVideoFallbackEngineOpenFailed(engine, playState, everPlayed)) {
+            currentOnOpenFailed(source)
+        }
     }
     var firstFrameVisible by remember(source) { mutableStateOf(false) }
-    var currentTimeMs by remember(source) { mutableStateOf(0) }
+    var currentTimeMs by remember(source) { mutableStateOf(resumeTimeMsOnUpgrade) }
     var totalTimeMs by remember(source) { mutableStateOf(0) }
-    var seekRequest by remember(source) { mutableStateOf<RaftFilePreviewVideoSeekRequest?>(null) }
+    var seekRequest by remember(source) {
+        mutableStateOf(
+            if (resumeTimeMsOnUpgrade > 0) RaftFilePreviewVideoSeekRequest(id = 1, timeMs = resumeTimeMsOnUpgrade) else null
+        )
+    }
     val canPlay = source.isNotBlank()
     val isPlaying = playState == PlayState.PLAYING
     val nativeController =
@@ -10114,7 +10172,12 @@ private fun RaftFilePreviewVideoPanel(
                         seekRequest = seekRequest,
                         onPlayStateChanged = { state ->
                             playState = state
-                            if (state == PlayState.PLAYING) everPlayed = true
+                            if (state == PlayState.PLAYING) {
+                                everPlayed = true
+                                wasPlayingBeforeUpgrade = true
+                            } else if (state == PlayState.PAUSED || state == PlayState.PLAY_END) {
+                                wasPlayingBeforeUpgrade = false
+                            }
                             // The native controller plays and pauses without going through
                             // playControl; mirror it so a comment jump's PAUSE is always a change
                             // the player applies.
@@ -10130,6 +10193,7 @@ private fun RaftFilePreviewVideoPanel(
                                     terminal = playState == PlayState.PLAY_END,
                                 )
                             currentTimeMs = safeCurrent
+                            lastObservedPositionMs = safeCurrent
                             totalTimeMs = safeTotal
                         },
                         onFirstFrame = {

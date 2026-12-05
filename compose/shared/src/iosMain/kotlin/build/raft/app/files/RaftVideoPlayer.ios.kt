@@ -69,6 +69,18 @@ internal fun raftIosVideoPreferredForwardBufferSeconds(
         RAFT_IOS_INLINE_FORWARD_BUFFER_SECONDS
     }
 
+internal fun raftIosVideoSourceUrl(src: String): NSURL? {
+    val trimmed = src.trim()
+    if (trimmed.isEmpty()) return null
+    if (trimmed.startsWith("/")) return NSURL.fileURLWithPath(trimmed)
+    NSURL.URLWithString(trimmed)?.let { return it }
+    if (trimmed.startsWith("file://", ignoreCase = true)) {
+        val rawPath = trimmed.substring("file://".length)
+        if (rawPath.startsWith("/")) return NSURL.fileURLWithPath(rawPath)
+    }
+    return null
+}
+
 private class RaftIosCompositionActiveFlag(var active: Boolean = true)
 
 @OptIn(ExperimentalForeignApi::class)
@@ -325,11 +337,13 @@ private class RaftIosVideoController(
         val builtViewController: AVPlayerViewController
         try {
             builtItem =
-                NSURL.URLWithString(src)?.let { url ->
+                raftIosVideoSourceUrl(src)?.let { url ->
                     AVPlayerItem(uRL = url).also { playerItem ->
-                        playerItem.preferredForwardBufferDuration =
-                            raftIosVideoPreferredForwardBufferSeconds(role = role, audioOnly = audioOnly)
-                        playerItem.canUseNetworkResourcesForLiveStreamingWhilePaused = false
+                        if (!url.scheme.equals("file", ignoreCase = true)) {
+                            playerItem.preferredForwardBufferDuration =
+                                raftIosVideoPreferredForwardBufferSeconds(role = role, audioOnly = audioOnly)
+                            playerItem.canUseNetworkResourcesForLiveStreamingWhilePaused = false
+                        }
                     }
                 }
             builtPlayer = AVPlayer(playerItem = builtItem)

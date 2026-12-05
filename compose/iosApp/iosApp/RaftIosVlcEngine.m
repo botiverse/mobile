@@ -21,6 +21,7 @@ static void RaftIosVlcEngineOnMain(dispatch_block_t block) {
     VLCMediaPlayer *_player;
     VLCMedia *_media;
     BOOL _prepared;
+    BOOL _isFileURL;
     BOOL _shutDown;
     BOOL _started;
     BOOL _ended;
@@ -35,6 +36,7 @@ static void RaftIosVlcEngineOnMain(dispatch_block_t block) {
     self = [super init];
     if (self) {
         _rate = 1.0f;
+        _isFileURL = url.isFileURL;
         _lastState = RaftIosVlcEngineStateIdle;
         _media = [VLCMedia mediaWithURL:url];
         _media.delegate = self;
@@ -55,7 +57,8 @@ static void RaftIosVlcEngineOnMain(dispatch_block_t block) {
 - (void)prepare {
     if (_prepared || _shutDown) return;
     _prepared = YES;
-    int started = [_media parseWithOptions:VLCMediaParseNetwork timeout:RaftIosVlcEngineProbeTimeoutMs];
+    VLCMediaParsingOptions parseOptions = _isFileURL ? VLCMediaParseLocal : VLCMediaParseNetwork;
+    int started = [_media parseWithOptions:parseOptions timeout:RaftIosVlcEngineProbeTimeoutMs];
     if (started != 0) {
         // The probe could not start (not a verdict on the file): leave it to playback.
         void (^prepared)(BOOL, int64_t) = self.onPrepared;

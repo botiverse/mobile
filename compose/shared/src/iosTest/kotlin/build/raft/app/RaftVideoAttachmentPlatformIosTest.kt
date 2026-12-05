@@ -59,6 +59,24 @@ class RaftVideoAttachmentPlatformIosTest {
     }
 
     @Test
+    fun iosVideoSourceUrlHandlesEncodedUnencodedAndRawLocalPaths() {
+        val encoded = raftIosVideoSourceUrl("file:///var/mobile/demo%20clip.mp4")
+        assertTrue(encoded != null && encoded.scheme.equals("file", ignoreCase = true))
+        assertEquals("/var/mobile/demo clip.mp4", encoded.path)
+
+        val unencoded = raftIosVideoSourceUrl("file:///var/mobile/录屏 1.mp4")
+        assertTrue(unencoded != null && unencoded.scheme.equals("file", ignoreCase = true))
+        assertEquals("/var/mobile/录屏 1.mp4", unencoded.path)
+
+        val rawPath = raftIosVideoSourceUrl("/var/mobile/demo clip.mp4")
+        assertTrue(rawPath != null && rawPath.scheme.equals("file", ignoreCase = true))
+        assertEquals("/var/mobile/demo clip.mp4", rawPath.path)
+
+        val remote = raftIosVideoSourceUrl("https://cdn.raft.build/clip.mp4")
+        assertTrue(remote != null && remote.scheme.equals("https", ignoreCase = true))
+    }
+
+    @Test
     fun iosForwardBufferCapTightensInlineCardsRelativeToFilePreview() {
         val inlineVideo = raftIosVideoPreferredForwardBufferSeconds(RaftMediaPlayerRole.InlineVideo, audioOnly = false)
         val inlineAudio = raftIosVideoPreferredForwardBufferSeconds(RaftMediaPlayerRole.InlineAudio, audioOnly = true)
