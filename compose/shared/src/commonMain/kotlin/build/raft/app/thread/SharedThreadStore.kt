@@ -38,6 +38,9 @@ import build.raft.app.model.RealtimeEvent
 import build.raft.app.network.sync.CanonicalMessageV2ThreadJoinConfirmed
 import build.raft.app.network.sync.MessageSyncScopeChangeReason
 import build.raft.app.network.sync.ReplyPreview
+import build.raft.app.network.sync.SyncCoreLocalMessageWrite
+import build.raft.app.network.sync.SyncCoreLocalMessageWriteCoordinator
+import build.raft.app.network.sync.SyncCoreLocalWriteOwner
 import build.raft.app.network.sync.SyncScopeKey
 import build.raft.messagesync.core.ScopeGapFetchPlan
 import build.raft.messagesync.core.ViewportGapRequest
@@ -157,6 +160,7 @@ internal class SharedThreadStore(
     private val freshnessLiveConnectionToken: (serverId: String) -> Long? =
         RaftRealtimeConnectionCauses::liveConnectionToken,
     private val resolvedQuotesStore: build.raft.app.data.SharedResolvedQuotesStore? = null,
+    private val localMessageWriteCoordinator: SyncCoreLocalMessageWriteCoordinator? = null,
 ) {
     private val freshnessLock = SynchronizedObject()
     private val freshnessGate =
@@ -735,6 +739,7 @@ internal class SharedThreadStore(
             is SharedThreadIntent.ApplyLocalMessageMutation -> {
                 reducePayloadPatchAndCache(cachePayload = true) { payload -> payload.withLocalMessageMutation(intent.mutation) }
                 refreshQuotesOfLocallyMutatedMessage(intent.mutation.messageId)
+                publishLocalMessageMutationToSyncCore(intent.mutation)
             }
             is SharedThreadIntent.ApplyChannelJoined -> applyChannelJoined(intent.channelId)
             is SharedThreadIntent.ApplyChannelLeft -> applyChannelLeft(intent.channelId)
@@ -3706,7 +3711,8 @@ internal class SharedThreadStore(
 
     private suspend fun dismissLocalFailedSend(messageId: String) {
         val provenance = dataSource.currentReplyCacheProvenance() ?: return
-        val route = _state.value.payload.resolveThreadRouteIdentity()
+        val currentPayload = _state.value.payload
+        val route = currentPayload.resolveThreadRouteIdentity()
         val cleanup = dataSource.clearPendingLocalSend(provenance, route, messageId)
         if (dataSource.hasDurablePendingSendJournal &&
             cleanup == ThreadPendingSendJournal.ConsumeResult.Failed
@@ -3717,6 +3723,7 @@ internal class SharedThreadStore(
             )
             return
         }
+        publishOptimisticSendRevertedToSyncCore(provenance, currentPayload, messageId)
         reducePayloadPatchAndCache(cachePayload = true) { payload ->
             payload.withoutLocalFailedSendMessage(messageId)
         }
@@ -3724,7 +3731,8 @@ internal class SharedThreadStore(
 
     private suspend fun cancelLocalSend(messageId: String) {
         val provenance = dataSource.currentReplyCacheProvenance() ?: return
-        val route = _state.value.payload.resolveThreadRouteIdentity()
+        val currentPayload = _state.value.payload
+        val route = currentPayload.resolveThreadRouteIdentity()
         val cleanup = dataSource.clearPendingLocalSend(provenance, route, messageId)
         if (dataSource.hasDurablePendingSendJournal &&
             cleanup == ThreadPendingSendJournal.ConsumeResult.Failed
@@ -3735,9 +3743,75 @@ internal class SharedThreadStore(
             )
             return
         }
+        publishOptimisticSendRevertedToSyncCore(provenance, currentPayload, messageId)
         reducePayloadPatchAndCache(cachePayload = true) { payload ->
             payload.withoutLocalSendMessage(messageId)
         }
+    }
+
+    private fun publishOptimisticSendRevertedToSyncCore(
+        provenance: build.raft.app.core.ReplyCacheProvenance,
+        payload: RaftThreadScreenPayload,
+        localMessageId: String,
+    ) {
+        val coordinator = localMessageWriteCoordinator ?: return
+        val owner =
+            SyncCoreLocalWriteOwner.orNull(
+                environmentId = provenance.environmentId,
+                serverId = provenance.serverId,
+                principalId = provenance.principalId,
+            ) ?: return
+        val pendingItem = payload.messages.firstOrNull { it.id == localMessageId }
+        val streamChannelId =
+            pendingItem?.pendingSendContext?.streamChannelId?.trim()?.takeIf { it.isNotEmpty() }?.let(::ChannelId)
+                ?: pendingItem?.pendingSendContext?.channelId?.trim()?.takeIf { it.isNotEmpty() }?.let(::ChannelId)
+                ?: payload.cacheThreadId()?.let(::ChannelId)
+                ?: return
+        coordinator.publish(
+            SyncCoreLocalMessageWrite.OptimisticSendReverted(
+                owner = owner,
+                streamChannelId = streamChannelId,
+                localMessageId = localMessageId,
+                randomId = pendingItem?.pendingSendContext?.randomId,
+            )
+        )
+    }
+
+    private suspend fun publishLocalMessageMutationToSyncCore(mutation: ThreadLocalMessageMutation) {
+        val coordinator = localMessageWriteCoordinator ?: return
+        val provenance = dataSource.currentReplyCacheProvenance() ?: return
+        val owner =
+            SyncCoreLocalWriteOwner.orNull(
+                environmentId = provenance.environmentId,
+                serverId = provenance.serverId,
+                principalId = provenance.principalId,
+            ) ?: return
+        val streamChannelId = _state.value.payload.cacheThreadId()?.let(::ChannelId) ?: return
+        val messageId = mutation.messageId.trim().takeIf { it.isNotEmpty() }?.let(::MessageId) ?: return
+        val write =
+            when (mutation) {
+                is ThreadLocalMessageMutation.Edited ->
+                    SyncCoreLocalMessageWrite.MessageEdited(
+                        owner = owner,
+                        streamChannelId = streamChannelId,
+                        messageId = messageId,
+                        body = mutation.text,
+                    )
+                is ThreadLocalMessageMutation.Deleted ->
+                    SyncCoreLocalMessageWrite.MessageRetracted(
+                        owner = owner,
+                        streamChannelId = streamChannelId,
+                        messageId = messageId,
+                        tombstoneBody = "",
+                    )
+                is ThreadLocalMessageMutation.Hidden ->
+                    SyncCoreLocalMessageWrite.MessageHiddenForMe(
+                        owner = owner,
+                        streamChannelId = streamChannelId,
+                        messageId = messageId,
+                    )
+            }
+        coordinator.publish(write)
     }
 
     private suspend fun replaceLocalSendWithSentPage(
@@ -4485,6 +4559,7 @@ internal class SharedThreadViewModel(
     // only assigned after ViewModelStore.get() returns (the #3081 crash) and never in JUnit.
     private val scopeOverride: CoroutineScope? = null,
     private val resolvedQuotesStore: build.raft.app.data.SharedResolvedQuotesStore? = null,
+    private val localMessageWriteCoordinator: SyncCoreLocalMessageWriteCoordinator? = null,
 ) : ViewModel() {
     private val storeDelegate =
         lazy {
@@ -4494,6 +4569,7 @@ internal class SharedThreadViewModel(
                 diagnosticsLogger = diagnosticsLogger,
                 initialPayload = initialPayload,
                 resolvedQuotesStore = resolvedQuotesStore,
+                localMessageWriteCoordinator = localMessageWriteCoordinator,
             )
         }
     private val store: SharedThreadStore by storeDelegate

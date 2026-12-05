@@ -16,10 +16,22 @@ import build.raft.app.data.ThreadApiResult
 import build.raft.app.data.ThreadPendingSendInFlightRegistry
 import build.raft.app.data.ownSentConversationIds
 import build.raft.app.data.runCatchingPreservingCancellation
+import build.raft.app.data.toMessageDelegatedBy
 import build.raft.app.isPendingSendEquivalentTo
 import build.raft.app.messages
+import build.raft.app.model.AvatarReference
+import build.raft.app.model.ChannelId
+import build.raft.app.model.MemberId
+import build.raft.app.model.MemberKind
+import build.raft.app.model.MemberProfile
+import build.raft.app.model.Message
+import build.raft.app.model.MessageId
 import build.raft.app.model.ServerId
+import build.raft.app.model.ThreadId
 import build.raft.app.network.RaftRequestTimeoutException
+import build.raft.app.network.sync.SyncCoreLocalMessageWrite
+import build.raft.app.network.sync.SyncCoreLocalMessageWriteCoordinator
+import build.raft.app.network.sync.SyncCoreLocalWriteOwner
 import build.raft.app.resolveThreadRouteIdentity
 import build.raft.app.thread.resolveThreadRouteIdentity
 import build.raft.app.threadFailureReasonMessage
@@ -66,6 +78,8 @@ internal class ThreadRoutePendingSender(
     private val hapticsContext: CoroutineContext = Dispatchers.Main,
     /** Localized copy shown when `POST /messages` meets `503 primary_unavailable` (#proj-deploy:#50). */
     private val writeUnconfirmedLabel: String = "",
+    /** Sync Core local-write coordinator (`dm:@artin:#188`): projects local sends to Activity at 0ms. */
+    private val localMessageWriteCoordinator: SyncCoreLocalMessageWriteCoordinator? = null,
 ) {
     fun sendPendingLocalMessage(
         localMessageId: String,
@@ -98,6 +112,45 @@ internal class ThreadRoutePendingSender(
                     "bodyLength" to context.body.length.toString()
                 )
         )
+        val localWriteOwner =
+            SyncCoreLocalWriteOwner.orNull(
+                environmentId = sendProvenance.environmentId,
+                serverId = sendProvenance.serverId,
+                principalId = sendProvenance.principalId.ifBlank { currentSession?.user?.id.orEmpty() },
+            )
+        val optimisticStreamChannelId =
+            (context.streamChannelId?.takeIf { it.isNotBlank() } ?: context.channelId)
+                .trim()
+                .takeIf { it.isNotEmpty() }
+                ?.let(::ChannelId)
+        val optimisticAuthor =
+            currentSession?.user?.let { user ->
+                MemberProfile(
+                    id = MemberId(user.id),
+                    displayName = localMessage.authorName.ifBlank { user.bestDisplayName },
+                    handle = user.name?.takeIf { it.isNotBlank() } ?: user.bestDisplayName,
+                    kind = MemberKind.Human,
+                    avatar = AvatarReference.fromWireValue(localMessage.avatarWireValue ?: user.avatarUrl),
+                )
+            }
+        if (localWriteOwner != null && optimisticStreamChannelId != null && optimisticAuthor != null) {
+            localMessageWriteCoordinator?.publish(
+                SyncCoreLocalMessageWrite.OptimisticSendStaged(
+                    owner = localWriteOwner,
+                    streamChannelId = optimisticStreamChannelId,
+                    localMessageId = localMessageId,
+                    randomId = context.randomId.orEmpty(),
+                    body = localMessage.body,
+                    timestampLabel = localMessage.timestampLabel,
+                    author = optimisticAuthor,
+                    parentChannelId =
+                        sendBasePayload.parentChannelId
+                            ?.takeIf { it.isNotBlank() && sendRoute.surfaceKind == RaftThreadSurfaceKind.ReplyThread }
+                            ?.let(::ChannelId),
+                    parentMessageId = context.parentMessageId?.takeIf { it.isNotBlank() }?.let(::MessageId),
+                )
+            )
+        }
         // Registers this send's randomId with the process-wide in-flight fence BEFORE the job
         // starts, so the pending-send drainer never treats a journaled row as orphaned while an
         // attempt owns it. invokeOnCompletion covers every return/cancellation path.
@@ -316,6 +369,55 @@ internal class ThreadRoutePendingSender(
                         expectedRoute = sendRoute
                     )
                 )
+                // Sync Core local-write confirmation (`dm:@artin:#188`): promote the optimistic
+                // Activity row to the canonical HTTP 200 message (`id` + `seq`) and hold high-water
+                // against lagging `/channels/inbox` reads until the server catches up.
+                if (localWriteOwner != null) {
+                    val wireSent = sentPage.messages.lastOrNull()
+                    val confirmedStreamId =
+                        wireSent?.threadId?.trim()?.takeIf { it.isNotEmpty() }?.let(::ChannelId)
+                            ?: wireSent?.channelId?.trim()?.takeIf { it.isNotEmpty() }?.let(::ChannelId)
+                            ?: optimisticStreamChannelId
+                    if (wireSent != null && confirmedStreamId != null) {
+                        val confirmedAuthor =
+                            optimisticAuthor?.copy(
+                                displayName = wireSent.senderName?.takeIf { it.isNotBlank() } ?: optimisticAuthor.displayName,
+                            ) ?: MemberProfile(
+                                id = MemberId(wireSent.senderId.ifBlank { localWriteOwner.principalId }),
+                                displayName = wireSent.senderName?.takeIf { it.isNotBlank() } ?: localMessage.authorName,
+                                handle = wireSent.senderName?.takeIf { it.isNotBlank() } ?: localMessage.authorName,
+                                kind = MemberKind.Human,
+                                avatar = AvatarReference.fromWireValue(localMessage.avatarWireValue),
+                            )
+                        val confirmedMessage =
+                            Message(
+                                id = MessageId(wireSent.id),
+                                threadId = ThreadId(confirmedStreamId.value),
+                                channelId = confirmedStreamId,
+                                threadChannelId = wireSent.threadId?.takeIf { it.isNotBlank() }?.let(::ChannelId),
+                                seq = wireSent.seq,
+                                author = confirmedAuthor,
+                                timestampLabel = wireSent.createdAt?.takeIf { it.isNotBlank() } ?: localMessage.timestampLabel,
+                                body = wireSent.content.ifBlank { localMessage.body },
+                                parentMessageId = context.parentMessageId?.takeIf { it.isNotBlank() }?.let(::MessageId),
+                                delegatedBy = wireSent.delegatedBy.toMessageDelegatedBy(),
+                            )
+                        localMessageWriteCoordinator?.publish(
+                            SyncCoreLocalMessageWrite.SendConfirmed(
+                                owner = localWriteOwner,
+                                streamChannelId = confirmedStreamId,
+                                localMessageId = localMessageId,
+                                randomId = context.randomId ?: wireSent.randomId,
+                                message = confirmedMessage,
+                                parentChannelId =
+                                    sendBasePayload.parentChannelId
+                                        ?.takeIf { it.isNotBlank() && sendRoute.surfaceKind == RaftThreadSurfaceKind.ReplyThread }
+                                        ?.let(::ChannelId),
+                                parentMessageId = context.parentMessageId?.takeIf { it.isNotBlank() }?.let(::MessageId),
+                            )
+                        )
+                    }
+                }
                 // Task #59 & slock #16474: replying in a hidden DM shows it in Home's DM list right away,
                 // and posting in a Lounge or one of its threads keeps the Lounge's `listed` state in sync.
                 val ownSentChannelIds =

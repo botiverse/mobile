@@ -2214,6 +2214,7 @@ private fun SharedThreadRouteContentContent(
                 initialPayload = initialPayload,
                 diagnosticsLogger = { bridge.log(it) },
                 resolvedQuotesStore = sharedStores.resolvedQuotesStore,
+                localMessageWriteCoordinator = sharedStores.localMessageWriteCoordinator,
             )
         }
     // task #387: Start must not run inside SharedThreadViewModel.init — viewModelScope reads the
@@ -3900,6 +3901,7 @@ private fun SharedThreadRouteContentContent(
             coroutineScope = coroutineScope,
             haptics = routeHaptics,
             writeUnconfirmedLabel = userFacingErrorLabels.forReason(ThreadUserFacingErrorReason.WriteUnconfirmed),
+            localMessageWriteCoordinator = sharedStores.localMessageWriteCoordinator,
         )
     val threadRoutePendingSender = buildThreadRoutePendingSender()
     fun sendPendingLocalMessage(
