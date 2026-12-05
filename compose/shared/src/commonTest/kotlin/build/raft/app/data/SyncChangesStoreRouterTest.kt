@@ -10,6 +10,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
@@ -694,14 +695,16 @@ class SyncChangesStoreRouterTest {
                 }
             }
         val parallelRouter = RaftSyncChangesStoreRouter(targets = throwingTargets, ledger = ledger)
-        val job = async { parallelRouter.reloadSnapshots(syncTestScope, setOf(RaftSyncSnapshot.ServerMembers, RaftSyncSnapshot.Machines), reason = "first_sync") }
-        machinesStarted.await()
-        runCurrent()
-        // Roster threw, but machines is still running inside supervisorScope until released.
-        assertFalse(job.isCompleted)
-        releaseMachines.complete(Unit)
-        val error = assertFailsWith<IllegalStateException> { job.await() }
-        assertEquals("roster_boom", error.message)
+        supervisorScope {
+            val job = async { parallelRouter.reloadSnapshots(syncTestScope, setOf(RaftSyncSnapshot.ServerMembers, RaftSyncSnapshot.Machines), reason = "first_sync") }
+            machinesStarted.await()
+            runCurrent()
+            // Roster threw, but machines is still running inside supervisorScope until released.
+            assertFalse(job.isCompleted)
+            releaseMachines.complete(Unit)
+            val error = assertFailsWith<IllegalStateException> { job.await() }
+            assertEquals("roster_boom", error.message)
+        }
         assertTrue(machinesFinished)
     }
 }
