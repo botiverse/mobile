@@ -1,0 +1,3 @@
+🐛 **Fixed**
+- Fixed tapping system notifications or in-app notification banners from inside a channel or reply thread failing to navigate, and fixed cross-server notification taps leaving you on the previous server's screen where tapping Send had no effect.
+- Fixed intermittent full-screen "Unable to load" errors and screen-reload stalls when opening notifications from the background or right as connectivity returns: conversations with local cached messages now keep showing cached content and refresh automatically once reconnected, and tapping a notification while the app is running navigates directly to the target conversation.
