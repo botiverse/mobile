@@ -135,6 +135,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 import androidx.compose.ui.unit.sp
 import build.raft.app.data.map
 import build.raft.app.fill
@@ -1495,8 +1496,6 @@ internal fun MembersAgentRuntimeErrorBanner(
     onViewLogs: () -> Unit,
     onCopyInfo: () -> Unit,
     modifier: Modifier = Modifier,
-    /** The diagnostic info was just copied: the copy button shows a check and says Copied (web CopyableCodeAction). */
-    copied: Boolean = false,
     /** The agent's name when the error is a typed BillingError: the billing banner (web AgentRuntimeErrorNotice). */
     billingAgentName: String? = null,
     /** Present when the viewer may open the agent's model settings. */
@@ -1532,9 +1531,20 @@ internal fun MembersAgentRuntimeErrorBanner(
         messageTooltip = true,
         actions = if (canViewPrivate) {
             {
+                // Web CopyableCodeAction: a check and "Copied" for a moment after a copy, then back.
+                var copied by remember { mutableStateOf(false) }
+                LaunchedEffect(copied) {
+                    if (copied) {
+                        delay(MembersAgentCopyFeedbackMillis)
+                        copied = false
+                    }
+                }
                 val copyLabel = stringResource(if (copied) Res.string.common_copied else Res.string.member_action_copy_info)
                 RaftIconButton(
-                    onClick = onCopyInfo,
+                    onClick = {
+                        onCopyInfo()
+                        copied = true
+                    },
                     tooltip = copyLabel,
                     modifier = Modifier.testTag(MembersAgentRuntimeErrorNoticeTestTags.CopyInfo),
                     variant = RaftButtonVariant.Ghost,
@@ -1557,6 +1567,9 @@ internal fun MembersAgentRuntimeErrorBanner(
         }
     )
 }
+
+/** raft-ui `useCopyToClipboard({ timeout: 1400 })` in CopyableCodeRoot. */
+private const val MembersAgentCopyFeedbackMillis = 1_400L
 
 internal object MembersAgentRuntimeErrorNoticeTestTags {
     const val CopyInfo = "agent-runtime-error-copy-info"
