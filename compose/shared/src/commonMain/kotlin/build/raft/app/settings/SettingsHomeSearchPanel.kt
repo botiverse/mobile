@@ -1258,7 +1258,7 @@ private fun SharedHomeSearchDivider() {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SharedHomeSearchHistorySection(
+internal fun SharedHomeSearchHistorySection(
     history: List<String>,
     editing: Boolean,
     visualTextScale: Float = 1f,
