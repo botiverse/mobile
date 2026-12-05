@@ -1617,6 +1617,123 @@ class KmpVisualScreenshotCaptureTest {
     }
 
     @Test
+    fun captureMembersComputerFeatureTooOldBadgesNarrowEn() {
+        captureComputerFeatureTooOldCase("components.members.computer-feature-too-old.badges.narrow.en", picker = false, wide = false, locale = null)
+    }
+
+    @Test
+    fun captureMembersComputerFeatureTooOldBadgesWideEn() {
+        captureComputerFeatureTooOldCase("components.members.computer-feature-too-old.badges.wide.en", picker = false, wide = true, locale = null)
+    }
+
+    @Test
+    fun captureMembersComputerFeatureTooOldBadgesNarrowZh() {
+        captureComputerFeatureTooOldCase("components.members.computer-feature-too-old.badges.narrow.zh", picker = false, wide = false, locale = AppLocale.SimplifiedChinese)
+    }
+
+    @Test
+    fun captureMembersComputerFeatureTooOldBadgesWideZh() {
+        captureComputerFeatureTooOldCase("components.members.computer-feature-too-old.badges.wide.zh", picker = false, wide = true, locale = AppLocale.SimplifiedChinese)
+    }
+
+    @Test
+    fun captureMembersComputerFeatureTooOldPickerNarrowEn() {
+        captureComputerFeatureTooOldCase("components.members.computer-feature-too-old.picker.narrow.en", picker = true, wide = false, locale = null)
+    }
+
+    @Test
+    fun captureMembersComputerFeatureTooOldPickerWideEn() {
+        captureComputerFeatureTooOldCase("components.members.computer-feature-too-old.picker.wide.en", picker = true, wide = true, locale = null)
+    }
+
+    @Test
+    fun captureMembersComputerFeatureTooOldPickerNarrowZh() {
+        captureComputerFeatureTooOldCase("components.members.computer-feature-too-old.picker.narrow.zh", picker = true, wide = false, locale = AppLocale.SimplifiedChinese)
+    }
+
+    @Test
+    fun captureMembersComputerFeatureTooOldPickerWideZh() {
+        captureComputerFeatureTooOldCase("components.members.computer-feature-too-old.picker.wide.zh", picker = true, wide = true, locale = AppLocale.SimplifiedChinese)
+    }
+
+    /**
+     * slock ComputerFeatureTooOldCases.tsx (compose_computer_feature_too_old_visual): the agent
+     * status badges cropped to their `px-5 py-4` section, or the Antigravity model picker with the
+     * second field's list open (`viewport-with-portal`, the whole viewport). [wide]: the display
+     * resized to the web's 1280x844 viewport. [locale] null: English, the run's own.
+     */
+    private fun captureComputerFeatureTooOldCase(caseId: String, picker: Boolean, wide: Boolean, locale: AppLocale?) {
+        val instanceId = "visual-cfto-${if (picker) "picker" else "badges"}-${if (wide) "wide" else "narrow"}"
+        val widthDp = if (wide) 1280 else 390
+        var baseDisplay: Pair<Int, Int>? = null
+        withActionCardCaptureLocale(locale) {
+            captureKmpComponentCase(
+                caseId = caseId,
+                pageName = "compose_computer_feature_too_old_visual",
+                pageData =
+                    JSONObject()
+                        .put("instanceId", instanceId)
+                        .put("scene", if (picker) "picker" else "badges"),
+                crop =
+                    VisualCrop(
+                        leftDp = 0,
+                        topDp = 0,
+                        widthDp = widthDp,
+                        heightDp = 844,
+                        contract = "viewport-bounds",
+                        captureMethod = "app-window-root-draw-viewport-density-resize"
+                    ),
+                settleMs = 2_500,
+                beforeScreenshot = {
+                    if (wide) {
+                        val base = currentDisplaySizePx().also { baseDisplay = it }
+                        val density = InstrumentationRegistry.getInstrumentation().targetContext.resources.displayMetrics.density
+                        resizeDisplayWidth(caseId, (1280 * density).roundToInt(), (844 * density).roundToInt())
+                        Thread.sleep(1_000)
+                        waitForIdleBounded()
+                    }
+                    if (picker) openLastComputerFeatureTooOldPicker(caseId)
+                },
+                afterScreenshot = { baseDisplay?.let { restoreDisplaySize(caseId, it) } },
+                cropOverride = if (picker) null else ({ awaitThreadRowContentCrop(caseId, instanceId, widthDp = widthDp) })
+            )
+        }
+    }
+
+    /** Taps the lower of the two model fields (both show "Claude Opus 4.6"), as the web's ArrowDown opens it. */
+    private fun openLastComputerFeatureTooOldPicker(caseId: String) {
+        awaitFixtureIsActiveInputWindow("$caseId model field")
+        val uiAutomation = InstrumentationRegistry.getInstrumentation().uiAutomation
+        val deadline = SystemClock.uptimeMillis() + EDITABLE_FIELD_LOOKUP_TIMEOUT_MS
+        var trigger: android.view.accessibility.AccessibilityNodeInfo? = null
+        while (trigger == null) {
+            val nodes = mutableListOf<android.view.accessibility.AccessibilityNodeInfo>()
+            fun visit(node: android.view.accessibility.AccessibilityNodeInfo?, depth: Int) {
+                if (node == null || depth > ACCESSIBILITY_TREE_MAX_DEPTH) return
+                val name = "${node.text ?: ""} ${node.contentDescription ?: ""}"
+                if ("Claude Opus 4.6" in name) nodes += node
+                for (index in 0 until node.childCount) visit(node.getChild(index), depth + 1)
+            }
+            visit(uiAutomation.rootInActiveWindow, 0)
+            trigger =
+                nodes
+                    .mapNotNull { node -> generateSequence(node) { it.parent }.firstOrNull { it.isClickable } }
+                    .maxByOrNull { node -> android.graphics.Rect().also { node.getBoundsInScreen(it) }.top }
+            if (trigger != null || SystemClock.uptimeMillis() >= deadline) break
+            Thread.sleep(250)
+        }
+        requireNotNull(trigger) { "$caseId: no model field showing Claude Opus 4.6" }
+        val bounds = android.graphics.Rect()
+        trigger.getBoundsInScreen(bounds)
+        require(!bounds.isEmpty) { "$caseId: the model field has empty bounds" }
+        val density = InstrumentationRegistry.getInstrumentation().targetContext.resources.displayMetrics.density
+        tapDp(bounds.exactCenterX() / density, bounds.exactCenterY() / density)
+        Log.i(VISUAL_LOG_TAG, "$caseId picker: opened the model field at $bounds")
+        Thread.sleep(800)
+        waitForIdleBounded()
+    }
+
+    @Test
     fun captureThreadHeaderStates() {
         captureKmpComponentCase(
             caseId = "components.thread.header.states",

@@ -22,6 +22,7 @@ internal val raftVisualFixturePageFactories: Map<String, () -> Pager> =
         "compose_channel_members_parity_visual" to { build.raft.app.ChannelMembersParityVisualPage() },
         "compose_channel_settings_panel_visual" to { build.raft.app.ComposeChannelSettingsPanelVisualPage() },
         "compose_channel_settings_pinned_panel_visual" to { build.raft.app.ComposeChannelSettingsPinnedPanelVisualPage() },
+        "compose_computer_feature_too_old_visual" to { build.raft.app.ComputerFeatureTooOldVisualPage() },
         "compose_create_agent_dialog_visual" to { build.raft.app.ComposeCreateAgentDialogVisualPage() },
         "compose_create_agent_state_visual" to { build.raft.app.ComposeCreateAgentStateVisualPage() },
         "compose_dm_settings_panel_visual" to { build.raft.app.ComposeDirectMessageSettingsPanelVisualPage() },

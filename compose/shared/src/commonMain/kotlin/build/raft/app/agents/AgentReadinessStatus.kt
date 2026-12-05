@@ -520,7 +520,7 @@ internal fun AgentReadinessStatusNotice(
                 }
             RaftText(
                 text = annotated,
-                style = RaftTheme.typography.footnote,
+                style = RaftTheme.typography.callout,
                 color = RaftTheme.colors.foregroundMuted,
                 modifier =
                     Modifier
@@ -530,7 +530,7 @@ internal fun AgentReadinessStatusNotice(
         } else {
             RaftText(
                 text = text,
-                style = RaftTheme.typography.footnote,
+                style = RaftTheme.typography.callout,
                 color = RaftTheme.colors.foregroundMuted,
                 modifier =
                     Modifier
@@ -562,7 +562,7 @@ internal fun AgentReadinessAdvisoryNotice(
     ) {
         RaftText(
             text = text,
-            style = RaftTheme.typography.footnote,
+            style = RaftTheme.typography.callout,
             color = RaftTheme.colors.foregroundMuted,
             modifier = Modifier.semantics { contentDescription = text },
         )
@@ -571,7 +571,7 @@ internal fun AgentReadinessAdvisoryNotice(
                 text = stringResource(Res.string.agent_status_change_model),
                 onClick = onChangeModel,
                 variant = RaftTextLinkVariant.Strong,
-                style = RaftTheme.typography.footnote,
+                style = RaftTheme.typography.callout,
                 modifier = Modifier.testTag(AgentSpawnFailureStatusTestTags.ChangeModel),
             )
         }
