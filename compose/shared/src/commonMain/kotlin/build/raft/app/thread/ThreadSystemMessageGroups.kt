@@ -16,6 +16,9 @@ import androidx.compose.ui.unit.dp
 import build.raft.app.RaftAppSpacing
 import build.raft.app.RaftColor
 import build.raft.app.RaftType
+import build.raft.app.data.TaskAmendNotice
+import build.raft.app.data.summarizeTaskAmendTitle
+import build.raft.app.data.taskAmendNoticeOf
 import build.raft.app.fill
 import build.raft.app.messages
 import build.raft.app.resources.*
@@ -38,6 +41,18 @@ import build.raft.designsystem.components.raftClickable
 
 internal enum class ThreadSystemMessageCategory { TaskUpdate, Reminder, System }
 
+/**
+ * Summary of a folded run where every message is a `task-amend` notice sharing the same Server
+ * `foldKey` (botiverse/slock #18333 / #proj-mobile:#559).
+ */
+internal data class ThreadTaskAmendFoldSummary(
+    val actorName: String?,
+    val taskNumber: Int,
+    val count: Int,
+    val titleOnly: Boolean,
+    val finalTitle: String,
+)
+
 /** Where a message sits in a folded run; null when it is not in one. */
 internal sealed interface ThreadSystemMessageFold {
     val groupId: String
@@ -47,6 +62,7 @@ internal sealed interface ThreadSystemMessageFold {
         override val groupId: String,
         val categories: List<ThreadSystemMessageCategory>,
         val memberIds: List<String>,
+        val taskAmendSummary: ThreadTaskAmendFoldSummary? = null,
     ) : ThreadSystemMessageFold
 
     /** A later message of the run: drawn only while the group is open. */
@@ -77,11 +93,26 @@ internal fun RaftThreadMessageItem.threadSystemMessageCategory(): ThreadSystemMe
     if (threadActionCard() != null) return null
     if (taskHandoffNotice() != null) return null
     if (isAssistantDmCardLine()) return null
+    if (taskAmendNoticeOf(metadata) != null) return ThreadSystemMessageCategory.TaskUpdate
     val content = body.stripLeadingStatusGlyph()
     if (ThreadSystemTaskEventPattern.containsMatchIn(content)) return ThreadSystemMessageCategory.TaskUpdate
     if (ThreadSystemTaskMentionPattern.containsMatchIn(content)) return ThreadSystemMessageCategory.TaskUpdate
     if (ThreadSystemReminderPattern.containsMatchIn(content)) return ThreadSystemMessageCategory.Reminder
     return ThreadSystemMessageCategory.System
+}
+
+private fun sameTaskAmendFoldSummary(run: List<RaftThreadMessageItem>): ThreadTaskAmendFoldSummary? {
+    if (run.size < 2) return null
+    val notices = run.map { message -> taskAmendNoticeOf(message.metadata) ?: return null }
+    val first = notices.first()
+    if (!notices.all { it.foldKey == first.foldKey }) return null
+    return ThreadTaskAmendFoldSummary(
+        actorName = first.actor.displayName ?: first.actor.name,
+        taskNumber = first.taskNumber,
+        count = notices.size,
+        titleOnly = notices.all { it.changed.title && !it.changed.description },
+        finalTitle = notices.last().title,
+    )
 }
 
 /** Web `buildSystemMessageRenderStates`: one entry per message (oldest first), runs of 2+ fold. */
@@ -101,12 +132,14 @@ internal fun threadSystemMessageFolds(
             end += 1
         }
         if (end - i > 1) {
+            val run = messages.subList(i, end)
             val groupId = "system-group:${messages[i].id}:${messages[end - 1].id}"
             folds[i] =
                 ThreadSystemMessageFold.Summary(
                     groupId = groupId,
                     categories = categories.subList(i, end).filterNotNull(),
-                    memberIds = messages.subList(i, end).map { it.id },
+                    memberIds = run.map { it.id },
+                    taskAmendSummary = sameTaskAmendFoldSummary(run),
                 )
             for (j in i + 1 until end) folds[j] = ThreadSystemMessageFold.Member(groupId)
         }
@@ -125,12 +158,45 @@ internal fun List<ThreadSystemMessageFold?>.threadSystemGroupOf(
     return getOrNull(index)?.groupId
 }
 
+/** Web `taskAmendNoticeLine`: a single task-wording line in the reader's language. */
+@Composable
+internal fun taskAmendNoticeLine(notice: TaskAmendNotice): String {
+    val actorName = notice.actor.displayName ?: notice.actor.name ?: stringResource(Res.string.task_amend_notice_someone)
+    val shortTitle = summarizeTaskAmendTitle(notice.title)
+    val res =
+        when {
+            !notice.changed.title -> Res.string.task_amend_notice_description
+            notice.changed.description -> Res.string.task_amend_notice_renamed_and_description
+            else -> Res.string.task_amend_notice_renamed
+        }
+    return stringResource(res, actorName, notice.taskNumber, shortTitle)
+}
+
 @Composable
 private fun threadSystemCountPart(
     count: Int,
     one: org.jetbrains.compose.resources.StringResource,
     other: org.jetbrains.compose.resources.StringResource,
 ): String = if (count == 1) stringResource(one, count) else stringResource(other, count)
+
+/** Web `sameTaskAmendSummary` ?? `formatSystemMessageBlockSummary`. */
+@Composable
+internal fun threadSystemMessageGroupSummary(fold: ThreadSystemMessageFold.Summary): String {
+    val amend = fold.taskAmendSummary
+    if (amend != null) {
+        val actorName = amend.actorName ?: stringResource(Res.string.task_amend_notice_someone)
+        val shortTitle = summarizeTaskAmendTitle(amend.finalTitle)
+        val res =
+            when {
+                amend.titleOnly && amend.count == 1 -> Res.string.thread_system_group_task_renamed_one
+                amend.titleOnly -> Res.string.thread_system_group_task_renamed_other
+                amend.count == 1 -> Res.string.thread_system_group_task_edited_one
+                else -> Res.string.thread_system_group_task_edited_other
+            }
+        return stringResource(res, actorName, amend.taskNumber, amend.count, shortTitle)
+    }
+    return threadSystemMessageGroupSummary(fold.categories)
+}
 
 /** Web `formatSystemMessageBlockSummary`. */
 @Composable

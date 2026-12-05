@@ -619,7 +619,7 @@ internal fun LazyListScope.threadMessageItems(
                 if (systemFold is ThreadSystemMessageFold.Summary) {
                     Column(modifier = Modifier.fillMaxWidth()) {
                         ThreadSystemMessageGroupHeader(
-                            summary = threadSystemMessageGroupSummary(systemFold.categories),
+                            summary = threadSystemMessageGroupSummary(systemFold),
                             expanded = systemGroupExpanded,
                             onToggle = { toggleSystemMessageGroup(systemFold.groupId, message.id, systemFold.memberIds.last()) },
                         )

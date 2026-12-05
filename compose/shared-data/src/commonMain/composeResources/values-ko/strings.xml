@@ -6787,6 +6787,14 @@
     <string name="thread_system_group_single_part_other">%1$s가 있어요</string>
     <string name="thread_system_group_multi_parts">%1$s가 있어요</string>
     <string name="thread_system_group_system_updates">시스템 업데이트가 %1$d개 있어요: %2$s</string>
+    <string name="task_amend_notice_someone">누군가</string>
+    <string name="task_amend_notice_renamed">✏️ %1$s님이 #%2$d의 이름을 "%3$s"(으)로 바꿨습니다</string>
+    <string name="task_amend_notice_renamed_and_description">✏️ %1$s님이 #%2$d의 이름을 "%3$s"(으)로 바꾸고 설명을 수정했습니다</string>
+    <string name="task_amend_notice_description">✏️ %1$s님이 #%2$d "%3$s"의 설명을 수정했습니다</string>
+    <string name="thread_system_group_task_renamed_one">✏️ %1$s님이 #%2$d의 제목을 %3$d번 바꿨습니다. 현재: "%4$s"</string>
+    <string name="thread_system_group_task_renamed_other">✏️ %1$s님이 #%2$d의 제목을 %3$d번 바꿨습니다. 현재: "%4$s"</string>
+    <string name="thread_system_group_task_edited_one">✏️ %1$s님이 #%2$d을(를) %3$d번 수정했습니다. 현재 제목: "%4$s"</string>
+    <string name="thread_system_group_task_edited_other">✏️ %1$s님이 #%2$d을(를) %3$d번 수정했습니다. 현재 제목: "%4$s"</string>
     <string name="assistant_receipt_title">%1$s에 대신 보냈어요</string>
     <string name="assistant_receipt_title_thread">%1$s의 스레드에 대신 보냈어요</string>
     <string name="assistant_receipt_title_unknown">대신 보냈어요</string>

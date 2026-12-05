@@ -6942,6 +6942,14 @@
     <string name="thread_system_group_single_part_other">%1$sがあります</string>
     <string name="thread_system_group_multi_parts">%1$sがあります</string>
     <string name="thread_system_group_system_updates">システムの更新が %1$d 件あります：%2$s</string>
+    <string name="task_amend_notice_someone">誰か</string>
+    <string name="task_amend_notice_renamed">✏️ %1$s が #%2$d の名前を「%3$s」に変更しました</string>
+    <string name="task_amend_notice_renamed_and_description">✏️ %1$s が #%2$d の名前を「%3$s」に変更し、説明を編集しました</string>
+    <string name="task_amend_notice_description">✏️ %1$s が #%2$d「%3$s」の説明を編集しました</string>
+    <string name="thread_system_group_task_renamed_one">✏️ %1$s が #%2$d のタイトルを %3$d 回変更しました（現在:「%4$s」）</string>
+    <string name="thread_system_group_task_renamed_other">✏️ %1$s が #%2$d のタイトルを %3$d 回変更しました（現在:「%4$s」）</string>
+    <string name="thread_system_group_task_edited_one">✏️ %1$s が #%2$d を %3$d 回編集しました（現在のタイトル:「%4$s」）</string>
+    <string name="thread_system_group_task_edited_other">✏️ %1$s が #%2$d を %3$d 回編集しました（現在のタイトル:「%4$s」）</string>
     <string name="assistant_receipt_title">%1$s に代理で送信しました</string>
     <string name="assistant_receipt_title_thread">%1$s のスレッドに代理で送信しました</string>
     <string name="assistant_receipt_title_unknown">代理で送信しました</string>
