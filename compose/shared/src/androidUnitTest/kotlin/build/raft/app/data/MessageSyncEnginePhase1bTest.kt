@@ -761,7 +761,7 @@ class MessageSyncEnginePhase1bTest {
     }
 
     @Test
-    fun canonicalLooseRealtimeFactBeatsPreviewStubAndMemberResolverPopulatesPreviewAuthors() = withDatabase { _, db ->
+    fun canonicalLooseRealtimeFactBeatsPreviewStubAndMemberResolverPopulatesPreviewAuthors() = withDatabase { driver, db ->
         val store = SqlDelightCanonicalMessageV2Store(database = db, now = { 60_000L })
         val engine = CanonicalMessageV2GenerationEngine(
             coordinator = CanonicalMessageV2BaselineCoordinator(),
@@ -777,47 +777,8 @@ class MessageSyncEnginePhase1bTest {
         val gen = engine.partitionGeneration(part)
         val threadScope = SyncScopeKey(part, "th-3f83", "thread")
 
-        // 1. Activity loads FIRST: carries parent preview (no senderName, only senderId+senderKind)
-        //    + lossy preview stub for m-loose-reply into messagePreviewEntity (Hands 3f83b320 order).
-        val item = InboxItem(
-            key = "thread-3f83",
-            kind = InboxItemKind.Thread,
-            channelId = ChannelId("ch-1"),
-            channelName = "proj-mobile",
-            threadChannelId = ChannelId("th-3f83"),
-            parentChannelId = ChannelId("ch-1"),
-            parentChannelKind = ConversationKind.Channel,
-            parentChannelType = "channel",
-            parentMessageId = MessageId("m-parent-3f83"),
-            parentMessagePreview = "Parent question needing member join",
-            parentMessageBodyRevision = "1",
-            parentMessageSenderId = "u-artin",
-            parentMessageSenderKind = MemberKind.Human,
-            parentMessageCreatedAt = "2026-12-05T05:59:00Z",
-            latestActivityMessageId = MessageId("m-loose-reply"),
-            latestActivityPreview = "Lossy stub preview",
-            latestActivityBodyRevision = "3",
-            latestActivityAt = "2026-12-05T06:00:00Z",
-            latestActivitySenderId = "agent-tenny",
-            latestActivitySenderName = null,
-            latestActivitySenderKind = MemberKind.Agent,
-            replyCount = 1,
-        )
-
-        // Verify extractInboxItemMessagePreviews preserves senderType for parent & latestActivity.
-        val extracted = extractInboxItemMessagePreviews(item, writtenAtMs = 60_000L)
-        assertEquals("user", extracted.first { it.preview.id == "m-parent-3f83" }.preview.senderType)
-        assertEquals("agent", extracted.first { it.preview.id == "m-loose-reply" }.preview.senderType)
-
-        coordinator.ingestActivityItems(
-            partition = part,
-            items = listOf(item),
-            expectedPartitionGeneration = gen,
-            unifiedMessageStoreEnabled = true,
-        )
-
-        // 2. Realtime subsequently writes the canonical loose fact for m-loose-reply into messageEntity
-        //    (coverage = null -> outside any proven segment) while the preview stub remains on disk.
+        // 1. Realtime writes a canonical loose fact for m-loose-reply into messageEntity
+        //    (coverage = null -> outside any proven segment).
         val canonicalLooseReply =
             CanonicalMessageEnvelopeV2(
                 fact = CanonicalMessageNodeV2(
@@ -829,7 +790,7 @@ class MessageSyncEnginePhase1bTest {
                     messageType = "chat",
                     createdAt = "2026-12-05T06:00:00Z",
                     senderName = "Tenny",
-                    bodyRevision = "3",
+                    bodyRevision = null,
                 ),
                 context = CanonicalConversationContextV2.Thread(
                     replyScope = ReplyScopeRefV2(serverA, "th-3f83"),
@@ -853,6 +814,48 @@ class MessageSyncEnginePhase1bTest {
                 rootMessageId = "m-parent-3f83",
             ),
         )
+
+        // 2. Activity row carries parent preview (no senderName, only senderId+senderKind)
+        //    + a lossy preview for m-loose-reply with a newer non-body timestamp (no bodyRevision),
+        //    triggering KeepStoredBodyMarkNeedsFullHydration so BOTH the canonical loose fact in
+        //    messageEntity and the lossy stub in messagePreviewEntity coexist on disk (Hands 3f83b320).
+        val item = InboxItem(
+            key = "thread-3f83",
+            kind = InboxItemKind.Thread,
+            channelId = ChannelId("ch-1"),
+            channelName = "proj-mobile",
+            threadChannelId = ChannelId("th-3f83"),
+            parentChannelId = ChannelId("ch-1"),
+            parentChannelKind = ConversationKind.Channel,
+            parentChannelType = "channel",
+            parentMessageId = MessageId("m-parent-3f83"),
+            parentMessagePreview = "Parent question needing member join",
+            parentMessageBodyRevision = "1",
+            parentMessageSenderId = "u-artin",
+            parentMessageSenderKind = MemberKind.Human,
+            parentMessageCreatedAt = "2026-12-05T05:59:00Z",
+            latestActivityMessageId = MessageId("m-loose-reply"),
+            latestActivityPreview = "Full canonical loose realtime reply",
+            latestActivityBodyRevision = null,
+            latestActivityAt = "2026-12-05T06:01:00Z",
+            latestActivitySenderId = "agent-tenny",
+            latestActivitySenderName = null,
+            latestActivitySenderKind = MemberKind.Agent,
+            replyCount = 1,
+        )
+
+        // Verify extractInboxItemMessagePreviews preserves senderType for parent & latestActivity.
+        val extracted = extractInboxItemMessagePreviews(item, writtenAtMs = 60_000L)
+        assertEquals("user", extracted.first { it.preview.id == "m-parent-3f83" }.preview.senderType)
+        assertEquals("agent", extracted.first { it.preview.id == "m-loose-reply" }.preview.senderType)
+
+        coordinator.ingestActivityItems(
+            partition = part,
+            items = listOf(item),
+            expectedPartitionGeneration = gen,
+            unifiedMessageStoreEnabled = true,
+        )
+        assertEquals(1L, countPreviewRows(driver, serverA, "th-3f83"), "preview stub coexists with canonical loose fact")
 
         val members = mapOf(
             "u-artin" to UnifiedLocalMemberProfile(
