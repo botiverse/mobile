@@ -407,11 +407,17 @@ import kotlinx.coroutines.launch
         if (cleanTaskId != null) {
             slot.knownConversationToTaskId[cleanConversationId] = cleanTaskId
         }
-        var changed = slot.unreadEntries.remove(cleanConversationId) != null
+        var changed = slot.unreadEntries.containsKey(cleanConversationId)
+        if (changed) {
+            slot.unreadEntries.remove(cleanConversationId)
+        }
         if (cleanTaskId != null) {
             val matching = slot.unreadEntries.entries.filter { it.value == cleanTaskId }.map { it.key }
             matching.forEach { key ->
-                if (slot.unreadEntries.remove(key) != null) changed = true
+                if (slot.unreadEntries.containsKey(key)) {
+                    slot.unreadEntries.remove(key)
+                    changed = true
+                }
             }
         }
         if (changed) {
