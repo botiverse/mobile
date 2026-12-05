@@ -1183,13 +1183,32 @@ internal class SharedThreadStore(
         val session = producerContext?.session
         val payloadOwnerScopeId = producerContext?.provenance?.threadPayloadOwnerScopeId
         val routeCandidatePayload = initialPayload.withoutRouteCandidateContent()
-        val routeContextPayload =
+        val baseRouteContextPayload =
             (producerContext
                 ?.let { context ->
                     dataSource.withCachedReplyParentCandidate(routeCandidatePayload, context)
                 }
                 ?: routeCandidatePayload)
                 .withoutTransientLocalSendingMessages()
+        val baseRouteIdentity = baseRouteContextPayload.resolveThreadRouteIdentity()
+        // Hands 60eace4a: seed task conversation header title from Activity before the first
+        // network/task-list fetch completes so Frame 1 shows `#channel:#N title` instead of "Channel" ("频道").
+        val seededTaskTitle =
+            if (
+                producerContext != null &&
+                baseRouteContextPayload.isTaskConversationSurface() &&
+                (baseRouteContextPayload.title.isBlank() || baseRouteContextPayload.title.isGenericThreadHeaderFallbackLabel())
+            ) {
+                dataSource.activityOpenSeedTaskTitleIfCurrent(baseRouteIdentity, producerContext)
+            } else {
+                null
+            }
+        val routeContextPayload =
+            if (seededTaskTitle != null) {
+                baseRouteContextPayload.copy(title = seededTaskTitle)
+            } else {
+                baseRouteContextPayload
+            }
         val rememberedAccessFailure =
             producerContext?.let { context ->
                 dataSource.rememberedReplyThreadAccessFailure(routeContextPayload, context)
@@ -1773,9 +1792,12 @@ internal class SharedThreadStore(
                                 candidate.originMessage?.replyCount?.takeIf { it > 0 },
                             ).maxOrNull()
                         val focusedAtLatest =
-                            candidate.focusedMessageId?.trim()?.takeIf { it.isNotEmpty() }?.let { anchor ->
-                                candidate.messages.lastOrNull()?.id == anchor
-                            } == true
+                            canUseFocusedLatestSilentCalibration(
+                                messages = candidate.messages,
+                                focusedMessageId = candidate.focusedMessageId,
+                                durableReachedOldest = candidate.durableReachedOldest,
+                                effectiveKnownReplyCount = effectiveKnownReplyCount,
+                            )
                         val silentCalibration =
                             candidate.silentFirstFrameCalibration ||
                                 shouldUseSilentFirstFrameCalibration(

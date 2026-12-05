@@ -694,8 +694,7 @@ internal class ThreadDurableCacheGateway(
                     focusedId != null &&
                     !fellBackToNewestForMissingAnchor &&
                     !timelinePage.insideProvenSegment &&
-                    timelinePage.envelopes.size < pageSize &&
-                    allowNewestFallbackForMissingAnchor
+                    timelinePage.envelopes.size < pageSize
                 ) {
                     val anchorMinSeq = timelinePage.envelopes.minOf { it.fact.seq }
                     readTimelineFor(ThreadDurableTimelineAnchor.Newest(limit = pageSize))

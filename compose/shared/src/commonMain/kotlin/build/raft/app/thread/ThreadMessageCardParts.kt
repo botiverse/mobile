@@ -281,6 +281,29 @@ internal fun ThreadMessageLocalSendStatus(
 }
 
 /**
+ * Reveal delay for an untruncated Activity preview stand-in ([RaftThreadMessageItem.activityPreviewSeed])
+ * while canonical hydration is still in flight (Hands 60eace4a): fast prewarm hits stay quiet,
+ * while slow fetches waiting on structured content (action cards, attachments) show the subtle
+ * loading spinner beneath the preview text instead of leaving bare plain text.
+ */
+internal const val ThreadActivityPreviewSeedLoadingRevealDelayMs = 250L
+
+/**
+ * Whether an untruncated Activity preview stand-in should display [ThreadMessageFullBodyLoadingIndicator]
+ * while the conversation refresh is still in flight (Hands 60eace4a). Cut previews keep their
+ * immediate indicator via [hasActivityCutBody].
+ */
+internal fun threadMessageShowsSeedRefreshLoadingIndicator(
+    message: RaftThreadMessageItem,
+    activityPreviewRefreshing: Boolean,
+): Boolean =
+    message.activityPreviewSeed &&
+        !message.hasActivityCutBody() &&
+        !message.isRetracted &&
+        !message.hiddenForMe &&
+        activityPreviewRefreshing
+
+/**
  * artin 10-26: ends a message whose body is a cut Activity preview while the full message loads
  * ([RaftThreadMessageItem.activityPreviewTruncated]): the raft-ui Spinner at its smallest size in the
  * muted ink, named for screen readers.

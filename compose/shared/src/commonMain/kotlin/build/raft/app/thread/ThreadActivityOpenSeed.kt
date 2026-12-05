@@ -1,5 +1,6 @@
 package build.raft.app.thread
 
+import build.raft.app.RaftTaskConversationChannelKind
 import build.raft.app.RaftThreadSurfaceKind
 import build.raft.app.ThreadRouteIdentity
 import build.raft.app.data.InboxItem
@@ -291,10 +292,45 @@ internal fun RaftThreadScreenPayload.withActivityOpenSeed(
     )
 }
 
+/**
+ * The formatted task conversation header title (`#channel:#7 title`, or task title) that Activity
+ * already holds for a task conversation route, or null when nothing matches or the owner changed.
+ * Prevents task conversations opened from Activity from flashing generic "Channel" ("频道") while
+ * `GET /api/tasks/channel/:parentChannelId` is still in flight (Hands 60eace4a).
+ */
+internal fun threadActivityOpenSeedTaskTitle(
+    source: ThreadActivityOpenSeedSource,
+    routeIdentity: ThreadRouteIdentity,
+    serverId: String,
+    principalId: String,
+): String? {
+    if (routeIdentity.channelKind != RaftTaskConversationChannelKind) return null
+    if (serverId.isBlank() || source.ownerServerId != serverId) return null
+    if (source.ownerUserId != null && source.ownerUserId != principalId) return null
+    val stream = routeIdentity.timelineChannelId ?: return null
+    return source.items
+        .asSequence()
+        .filter { item ->
+            item.taskConversation != null &&
+                item.activitySeedStreamId(routeIdentity) == stream
+        }
+        .mapNotNull { item ->
+            val raw =
+                item.parentMessagePreview?.trim()?.takeIf { it.isNotBlank() }
+                    ?: item.taskConversation?.taskTitle?.trim()?.takeIf { it.isNotBlank() }
+            threadHeaderSafeTitleOrNull(raw, setOf(stream))
+                ?.takeUnless { it.isGenericThreadHeaderFallbackLabel() }
+        }
+        .firstOrNull()
+}
+
 private fun InboxItem.activitySeedStreamId(routeIdentity: ThreadRouteIdentity): String? =
     when (kind) {
         InboxItemKind.Thread ->
-            threadChannelId?.value?.takeIf { routeIdentity.surfaceKind == RaftThreadSurfaceKind.ReplyThread }
+            threadChannelId?.value?.takeIf {
+                routeIdentity.surfaceKind == RaftThreadSurfaceKind.ReplyThread ||
+                    (taskConversation != null && routeIdentity.channelKind == RaftTaskConversationChannelKind)
+            }
         InboxItemKind.Channel,
         InboxItemKind.DirectMessage,
         InboxItemKind.MentionAction -> channelId.value
