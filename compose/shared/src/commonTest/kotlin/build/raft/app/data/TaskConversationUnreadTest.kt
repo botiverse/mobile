@@ -68,6 +68,20 @@ class TaskConversationUnreadTest {
         assertNull(shown().conversationUnreadCount)
     }
 
+    @Test
+    fun markTaskConversationReadSetsUnreadReportedAndPropagatesThroughPartialServerProjection() = runTest {
+        val store = SharedTasksDataStore()
+        val page = parseSharedServerTasksPagePayload(boardPage)!!.tasks
+        // Mirror SharedTasksQueryStore.onPageRows: upserts rows while server snapshot status is Partial.
+        store.upsertTasksForCurrentServer("server-1", page)
+        assertTrue(store.markTaskConversationRead("server-1", ChannelId(UnreadConversationId), TaskId(UnreadId)))
+
+        val updated = store.projection("server-1", SharedTasksScope.Server).tasks.single { it.id.value == UnreadId }
+        assertEquals(0, updated.conversationUnreadCount)
+        assertTrue(updated.conversationUnreadReported)
+        assertFalse(updated.showsConversationUnread)
+    }
+
     private companion object {
         const val UnreadId = "6f0c3a52-8d1e-4f7a-9b2c-3d4e5f607182"
         const val ReadId = "7a1d4b63-9e2f-4a8b-8c3d-4e5f60718293"

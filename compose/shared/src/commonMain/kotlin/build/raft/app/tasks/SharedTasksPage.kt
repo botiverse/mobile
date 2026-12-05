@@ -65,6 +65,7 @@ import build.raft.app.data.isAgentLoungeSlug
 import build.raft.app.data.loungeSlugAgent
 import build.raft.app.model.avatarWireValueForRenderedAvatar
 import build.raft.app.data.SharedConversationDirectoryState
+import build.raft.app.data.SharedFollowedTaskUnreadState
 import build.raft.app.data.SharedTasksRouteIntent
 import build.raft.app.data.taskStatusChoices
 import build.raft.app.data.taskStatusPickAsksBacklogReason
@@ -116,7 +117,6 @@ import build.raft.app.model.MemberProfile
 import build.raft.app.model.RaftTimeContext
 import build.raft.app.model.TaskStatus
 import build.raft.app.model.TaskSummary
-import build.raft.app.model.showsConversationUnread
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
@@ -230,10 +230,13 @@ internal fun SharedTasksScreen(
     serverId: String? = null,
     conversationDirectory: SharedConversationDirectoryState = SharedConversationDirectoryState(),
     loungesEnabled: Boolean = false,
+    /** Live followed-task-unread state matching web `threadStore.followedThreads` (`#proj-mobile:#576`). */
+    followedTaskUnread: SharedFollowedTaskUnreadState = SharedFollowedTaskUnreadState(),
 ) {
     CompositionLocalProvider(
         LocalSharedTasksOpenTaskId provides openTaskId,
         LocalTaskChannelWriteCheck provides canWriteTaskChannel,
+        LocalSharedFollowedTaskUnread provides SharedFollowedTaskUnreadContext(serverId = serverId, state = followedTaskUnread),
     ) {
     SharedTasksPanel(
         state = state,
@@ -269,6 +272,21 @@ internal fun SharedTasksScreen(
  * fill); null everywhere else, the channel's Tasks card included.
  */
 internal val LocalSharedTasksOpenTaskId = compositionLocalOf<String?> { null }
+
+/**
+ * Live followed-task-unread context for task rows/cards (web `TaskChipList.ReplyCount` reading
+ * `threadStore.followedThreads`, `#proj-mobile:#576`). When loaded for the active server, overrides
+ * stale board-page `conversationUnreadCount` snapshots and clears immediately on read/unfollow.
+ */
+internal data class SharedFollowedTaskUnreadContext(
+    val serverId: String? = null,
+    val state: SharedFollowedTaskUnreadState = SharedFollowedTaskUnreadState(),
+) {
+    fun showsConversationUnread(task: TaskSummary, fallbackServerId: String? = null): Boolean =
+        state.showsConversationUnread(fallbackServerId ?: serverId, task)
+}
+
+internal val LocalSharedFollowedTaskUnread = compositionLocalOf { SharedFollowedTaskUnreadContext() }
 
 /**
  * The Tasks page's server query (server scope, [build.raft.app.data.SharedTasksQueryStore]): its
@@ -2548,7 +2566,7 @@ private fun SharedTaskCard(
                     assigneePicker()
                 }
                 val replyCount = task.taskCardReplyCount()
-                val repliesUnread = task.showsConversationUnread
+                val repliesUnread = LocalSharedFollowedTaskUnread.current.showsConversationUnread(task)
                 if (replyCount != null || repliesUnread) {
                     Spacer(Modifier.weight(1f))
                     SharedTaskReplyCount(replyCount ?: 0, repliesUnread)
@@ -2559,11 +2577,15 @@ private fun SharedTaskCard(
 }
 
 /**
- * Task v2: the size of the task's own conversation (web TaskChipList `ReplyCount`): only a task with
- * its own conversation and at least one reply; a pre-v2 task talks in its host message's thread.
+ * Task v2: the size of the task's own conversation (web `taskReplyCount.ts` `hasOwnConversation`):
+ * only a task with its own conversation and at least one reply; a pre-v2 task talks in its host
+ * message's thread. On `detail=summary` board pages (`!conversationDetailsLoaded`), the server
+ * omits `conversationChannelId`, so non-legacy Task v2 rows still show their `conversationReplyCount`.
  */
 internal fun TaskSummary.taskCardReplyCount(): Int? =
-    conversationReplyCount.takeIf { conversationChannelId != null && it > 0 }
+    conversationReplyCount.takeIf { count ->
+        count > 0 && (conversationChannelId != null || (!conversationDetailsLoaded && !isLegacy))
+    }
 
 /**
  * web `ReplyCount`: the pink unread pixel while [unread] (a followed conversation with something

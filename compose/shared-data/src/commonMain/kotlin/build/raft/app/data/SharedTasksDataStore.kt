@@ -1774,7 +1774,7 @@ private data class ExactChannelSnapshotFreshness(
             val read =
                 current.canonicalTaskFacts.values
                     .filter { fact -> (fact.id == taskId || fact.conversationChannelId?.value == channelId) && (fact.conversationUnreadCount ?: 0) > 0 }
-                    .map { fact -> fact.copy(conversationUnreadCount = 0) }
+                    .map { fact -> fact.copy(conversationUnreadCount = 0, conversationUnreadReported = true) }
             if (read.isEmpty()) return@withLock false
             var serverSnapshots = current.serverSnapshots
             var channelSnapshots = current.channelSnapshots

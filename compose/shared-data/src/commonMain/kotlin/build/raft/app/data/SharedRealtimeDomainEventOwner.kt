@@ -9,6 +9,7 @@ import build.raft.app.data.realtime.MessageSeqRepairBatch
 import build.raft.app.data.realtime.RealtimeAppliedSeqCursorStore
 import build.raft.app.model.AgentActivitySubscribed
 import build.raft.app.model.AgentCreated
+import build.raft.app.model.ChannelId
 import build.raft.app.model.ConversationKind
 import build.raft.app.model.DirectMessageCreated
 import build.raft.app.model.Heartbeat
@@ -31,6 +32,7 @@ import build.raft.app.model.ServerPlanUpdated
 import build.raft.app.model.SyncResumeResponse
 import build.raft.app.model.TaskCreated
 import build.raft.app.model.TaskDeleted
+import build.raft.app.model.TaskId
 import build.raft.app.model.TaskSummary
 import build.raft.app.model.TaskUpdated
 import build.raft.app.model.ThreadUpdated
@@ -303,6 +305,15 @@ private class RealtimeGuardedSinkRegistration(
 
     fun installTaskUpdatedSink(sink: (serverId: String, previous: TaskSummary?, task: TaskSummary) -> Unit) {
         taskUpdatedSink = sink
+    }
+
+    // Resolves local task conversation channel IDs (including `detail=summary` rows without
+    // `conversationChannelId` and joint-channel local conversation IDs) to their canonical TaskId
+    // so remote `PerReceiverReadStateChanged` events clear the board's unread pixel immediately.
+    private var taskConversationIdResolver: ((serverId: String, conversationId: ChannelId) -> TaskId?)? = null
+
+    fun installTaskConversationIdResolver(resolver: (serverId: String, conversationId: ChannelId) -> TaskId?) {
+        taskConversationIdResolver = resolver
     }
 
     // `notification_prefs:updated` with a server mode is emitted to the viewer's own user room. Process entry
@@ -1074,10 +1085,13 @@ private class RealtimeGuardedSinkRegistration(
             is TaskUpdated -> patch(task, notifyUpdated = true)
             is PerReceiverReadStateChanged -> {
                 // The reader's read cursor moved (here or on another device): a task conversation
-                // now read to its end loses the board's unread pixel (slock #17919).
+                // now read to its end loses the board's unread pixel (slock #17919, #proj-mobile:#576).
                 scopes
                     .filter { scope -> scope.unreadCount == 0 && !scope.markedUnread }
-                    .forEach { scope -> store.markTaskConversationRead(serverId, scope.scopeId) }
+                    .forEach { scope ->
+                        val resolvedTaskId = taskConversationIdResolver?.invoke(serverId, scope.scopeId)
+                        store.markTaskConversationRead(serverId, scope.scopeId, resolvedTaskId)
+                    }
             }
             is TaskDeleted -> {
                 if (!store.removeTaskForCurrentOwner(serverId, taskId)) {

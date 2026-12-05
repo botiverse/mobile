@@ -17,7 +17,9 @@ import build.raft.app.members.LocalRaftMemberAppBotResolver
 import build.raft.app.members.LocalRaftMemberPreviewCardSource
 import build.raft.app.members.LocalRaftProfileDescriptionArtifacts
 import build.raft.app.LocalRaftTimeContextProvider
+import build.raft.app.LocalSharedFollowedTaskUnread
 import build.raft.app.LocalThreadComposerLiveMarkdownEnabled
+import build.raft.app.SharedFollowedTaskUnreadContext
 import build.raft.app.rememberComposerLiveMarkdownEnabled
 import build.raft.app.members.LocalRaftViewerServerLogos
 import build.raft.app.MemberDetailIdentity
@@ -689,7 +691,12 @@ internal fun rememberThreadProvidedValues(
                 threadMessageLongPressGestureOwnerStore,
             LocalThreadPendingReactionVisuals provides pendingReactionVisuals,
             LocalRaftMemberAppBotResolver provides memberAppBotResolver,
-            LocalRaftTimeContextProvider provides timeContextProvider
+            LocalRaftTimeContextProvider provides timeContextProvider,
+            LocalSharedFollowedTaskUnread provides
+                SharedFollowedTaskUnreadContext(
+                    serverId = currentServerId ?: headerProjectionServerId?.value,
+                    state = sharedStores.followedTaskUnreadStore.state.collectAsState().value,
+                )
         ),
         LocalRaftMarkdownPlainCandidateSession,
         plainCandidateCensusSession

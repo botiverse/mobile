@@ -474,25 +474,59 @@ sealed interface TasksPresentationIntent {
     // Pure dependencies of the Tasks page's query store, kept from the constructor.
     private val queryRepository: SharedTasksRepository = SharedTasksDataRepository(remoteDataSource = dataSource)
     private val queryAuthStore: RaftAuthSessionStore = authStore
+    private var queryProjectionObserveJob: Job? = null
+    private var queryProjectionObservedServerId: String? = null
+
+    private fun ensureQueryProjectionObserved(query: SharedTasksQueryStore, serverId: ServerId) {
+        val sharedStore = sharedTasksDataStore ?: return
+        val normalizedServerId = serverId.value.trim().takeIf(String::isNotEmpty) ?: return
+        if (queryProjectionObservedServerId == normalizedServerId && queryProjectionObserveJob?.isActive == true) {
+            return
+        }
+        queryProjectionObservedServerId = normalizedServerId
+        queryProjectionObserveJob?.cancel()
+        queryProjectionObserveJob =
+            runtimeScope.launch {
+                sharedStore.projectionFlow(normalizedServerId, SharedTasksScope.Server).collect { slice ->
+                    if (slice.tasks.isEmpty() && slice.status != SharedTasksDataStoreStatus.Loaded) return@collect
+                    val tasksState = store.state.value
+                    query.onProjection(slice.tasks, bulk = tasksState.refreshing || tasksState.loadingMore)
+                }
+            }
+    }
+
     private val queryStoreDelegate = lazy {
+        lateinit var queryRef: SharedTasksQueryStore
         SharedTasksQueryStore(
             scope = runtimeScope,
             repository = queryRepository,
             serverId = { useCase.currentServerId() },
             viewerId = { queryAuthStore.readSession()?.user?.id },
             preferences = queryPreferences,
-            // The page's rows join the shared projection, so status and assignee writes find them.
+            // The page's rows join the shared projection, so status, assignee, hydration and
+            // read-receipt writes find them and propagate back to the query store (#proj-mobile:#576).
             onPageRows = { serverId, rows ->
                 // One fold and one projection emission per page.
                 sharedTasksDataStore?.upsertTasksForCurrentServer(serverId.value, rows)
+                ensureQueryProjectionObserved(queryRef, serverId)
             },
             diagnosticsLogger = diagnosticsLogger,
         ).also { query ->
-            // Live changes reach the page through the projection this ViewModel holds.
-            runtimeScope.launch {
-                store.state.collect { tasksState ->
-                    val tasks = (tasksState.loadState as? ScreenLoadState.Content)?.data?.tasks ?: return@collect
-                    query.onProjection(tasks, bulk = tasksState.refreshing || tasksState.loadingMore)
+            queryRef = query
+            // Live changes reach the page through the shared projection (even while Server scope
+            // status is Partial because query mode owns pagination instead of SharedTasksViewModel.load).
+            if (sharedTasksDataStore != null) {
+                runtimeScope.launch {
+                    useCase.currentServerId()?.let { serverId ->
+                        ensureQueryProjectionObserved(query, serverId)
+                    }
+                }
+            } else {
+                runtimeScope.launch {
+                    store.state.collect { tasksState ->
+                        val tasks = (tasksState.loadState as? ScreenLoadState.Content)?.data?.tasks ?: return@collect
+                        query.onProjection(tasks, bulk = tasksState.refreshing || tasksState.loadingMore)
+                    }
                 }
             }
         }
@@ -1963,6 +1997,9 @@ sealed interface TasksPresentationIntent {
     override fun onCleared() {
         loadJob?.cancel()
         observeJob?.cancel()
+        queryProjectionObserveJob?.cancel()
+        queryProjectionObserveJob = null
+        queryProjectionObservedServerId = null
         freshnessObserveJob?.cancel()
         freshnessObserveJob = null
         freshnessObservers.clear()

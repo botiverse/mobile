@@ -377,6 +377,105 @@ class SharedFollowedTaskUnreadStoreTest {
         assertFalse(RaftServerMenuEntry.Tasks in menuClean.attentionEntries)
     }
 
+    @Test
+    fun webAlignedRowUnreadMatchesSummaryAndJointTasksAndClearsImmediatelyOnReadOrDelete() = runTest {
+        val store =
+            SharedFollowedTaskUnreadStore(
+                dataSource =
+                    object : FollowedTaskUnreadDataSource {
+                        override suspend fun readUnreadTaskConversationIds(
+                            serverId: ServerId,
+                            fetchReason: InboxFetchReason,
+                        ): Set<String> = setOf("local-conv-226", "local-conv-joint")
+
+                        override suspend fun readUnreadTaskEntries(
+                            serverId: ServerId,
+                            fetchReason: InboxFetchReason,
+                        ): Set<FollowedTaskUnreadEntry> =
+                            setOf(
+                                FollowedTaskUnreadEntry(conversationId = "local-conv-226", taskId = "task-226"),
+                                FollowedTaskUnreadEntry(conversationId = "local-conv-joint", taskId = "task-joint"),
+                            )
+                    },
+                scope = this,
+                appForeground = MutableStateFlow(true),
+                realtimeThrottleMillis = 0L,
+            )
+
+        // Summary board row omits conversationChannelId; joint task carries host canonical id != local id.
+        val summaryTask =
+            build.raft.app.model.TaskSummary(
+                id = TaskId("task-226"),
+                title = "Box drill",
+                status = build.raft.app.model.TaskStatus.InProgress,
+                taskNumber = 226,
+                updatedAtLabel = "now",
+                conversationChannelId = null,
+                conversationDetailsLoaded = false,
+                conversationUnreadCount = 3,
+                conversationUnreadReported = true,
+            )
+        val jointTask =
+            build.raft.app.model.TaskSummary(
+                id = TaskId("task-joint"),
+                title = "Joint task",
+                status = build.raft.app.model.TaskStatus.InProgress,
+                taskNumber = 72,
+                updatedAtLabel = "now",
+                conversationChannelId = ChannelId("host-canonical-conv-joint"),
+                conversationDetailsLoaded = true,
+                conversationUnreadCount = 2,
+                conversationUnreadReported = true,
+            )
+        val staleBoardOnlyTask =
+            build.raft.app.model.TaskSummary(
+                id = TaskId("task-already-read-on-web"),
+                title = "Read on web",
+                status = build.raft.app.model.TaskStatus.InProgress,
+                taskNumber = 99,
+                updatedAtLabel = "now",
+                conversationChannelId = null,
+                conversationDetailsLoaded = false,
+                conversationUnreadCount = 5,
+                conversationUnreadReported = true,
+            )
+
+        // Before load: falls back to board snapshot `showsConversationUnread`.
+        assertTrue(store.state.value.showsConversationUnread("srv-1", staleBoardOnlyTask))
+
+        store.load("srv-1")
+        advanceUntilIdle()
+
+        // Once loaded (web TaskChipList rule): live followed-task-unread is authoritative.
+        assertTrue(store.state.value.isLoadedFor("srv-1"))
+        assertTrue(store.state.value.showsConversationUnread("srv-1", summaryTask))
+        assertTrue(store.state.value.showsConversationUnread("srv-1", jointTask))
+        assertFalse(store.state.value.showsConversationUnread("srv-1", staleBoardOnlyTask))
+        assertEquals(TaskId("task-226"), store.taskIdForConversation("srv-1", ChannelId("local-conv-226")))
+        assertEquals(TaskId("task-joint"), store.taskIdForConversation("srv-1", ChannelId("local-conv-joint")))
+
+        // Reading local-conv-226 clears both the conversation and the summary task row immediately,
+        // even though the board TaskSummary still has stale conversationUnreadCount = 3.
+        store.markConversationRead("srv-1", ChannelId("local-conv-226"))
+        assertFalse(store.state.value.showsConversationUnread("srv-1", summaryTask))
+        assertTrue(store.state.value.showsConversationUnread("srv-1", jointTask))
+        // Mapping stays remembered for read-state coordination.
+        assertEquals(TaskId("task-226"), store.taskIdForConversation("srv-1", ChannelId("local-conv-226")))
+
+        // TaskDeleted without conversationChannelId clears by canonical taskId immediately.
+        store.applyRealtimeEvent(
+            eventServerId = "srv-1",
+            event = TaskDeleted(taskId = TaskId("task-joint"), conversationChannelId = null),
+            currentUserId = "user-me",
+        )
+        assertFalse(store.state.value.showsConversationUnread("srv-1", jointTask))
+        assertFalse(store.state.value.hasUnreadFor("srv-1"))
+
+        // Explicit joint conversation mapping remembered on open.
+        store.rememberTaskConversationMapping("srv-1", ChannelId("local-conv-extra"), TaskId("task-extra"))
+        assertEquals(TaskId("task-extra"), store.taskIdForConversation("srv-1", ChannelId("local-conv-extra")))
+    }
+
     private fun sampleMessageNew(
         channelKind: ConversationKind,
         messageType: MessageType,
