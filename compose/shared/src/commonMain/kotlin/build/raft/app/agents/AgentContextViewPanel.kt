@@ -377,7 +377,6 @@ internal fun AgentContextViewPanelSurface(
                 RaftPanelNotice(
                     message = verifiedCopy,
                     status = RaftBannerStatus.Success,
-                    maxLines = 4,
                 )
             }
             if (loadedContext != null) {
@@ -385,7 +384,6 @@ internal fun AgentContextViewPanelSurface(
                     RaftPanelNotice(
                         message = stringResource(Res.string.agent_context_view_trigger_not_found, request.agentName),
                         status = RaftBannerStatus.Info,
-                        maxLines = 4,
                     )
                 }
                 when (loadedContext.verification) {
@@ -394,7 +392,6 @@ internal fun AgentContextViewPanelSurface(
                         RaftPanelNotice(
                             message = stringResource(Res.string.agent_context_view_count_matched, runtimeName),
                             status = RaftBannerStatus.Info,
-                            maxLines = 5,
                         )
                     }
                     null -> {
@@ -413,7 +410,6 @@ internal fun AgentContextViewPanelSurface(
                             RaftPanelNotice(
                                 message = unverifiedCopy,
                                 status = RaftBannerStatus.Info,
-                                maxLines = 4,
                             )
                         }
                     }
