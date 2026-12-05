@@ -7127,6 +7127,15 @@ private fun RaftAppShellReadyContent(
                                             },
                                             currentServerId = { latestTasksOpenServerId },
                                             fallbackError = tasksSendFailedLabel,
+                                            onSent = { conversationId, sentPage, randomId ->
+                                                sharedStores.publishConfirmedSentPageToSyncCore(
+                                                    serverId = serverId,
+                                                    streamChannelId = conversationId,
+                                                    sentPage = sentPage,
+                                                    randomId = randomId,
+                                                    parentChannelId = task.channelId,
+                                                )
+                                            },
                                         )
                                     bridge.log("tasks_task_first_send task=${task.id.value} opened=${opened != null}")
                                     opened?.let { (sentTask, conversationId) ->

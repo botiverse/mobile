@@ -27,6 +27,7 @@ import build.raft.app.data.ThreadPendingSendJournal
 import build.raft.app.data.ThreadPendingSendJournalDrainStore
 import build.raft.app.data.ThreadMessagesPage
 import build.raft.app.data.map
+import build.raft.app.data.toMessageDelegatedBy
 import build.raft.app.data.realtime.RealtimeVisibleStreamGapRequest
 import build.raft.app.get
 import build.raft.app.isConversationAccessLost
@@ -274,6 +275,7 @@ internal class SharedThreadStore(
                             route,
                         )
                     )
+                    publishDrainedSendConfirmedToSyncCore(localId, page, provenance, route)
                 },
                 onRowFailed = { localId, provenance, route, errorCode, errorMessage ->
                     emitLocalSendFailureProjection(
@@ -3796,6 +3798,8 @@ internal class SharedThreadStore(
                         streamChannelId = streamChannelId,
                         messageId = messageId,
                         body = mutation.text,
+                        bodyRevision = mutation.bodyRevision?.toString(),
+                        editedAt = mutation.editedAt,
                     )
                 is ThreadLocalMessageMutation.Deleted ->
                     SyncCoreLocalMessageWrite.MessageRetracted(
@@ -3803,6 +3807,7 @@ internal class SharedThreadStore(
                         streamChannelId = streamChannelId,
                         messageId = messageId,
                         tombstoneBody = "",
+                        deletedAt = mutation.deletedAt,
                     )
                 is ThreadLocalMessageMutation.Hidden ->
                     SyncCoreLocalMessageWrite.MessageHiddenForMe(
@@ -3812,6 +3817,76 @@ internal class SharedThreadStore(
                     )
             }
         coordinator.publish(write)
+    }
+
+    private fun publishDrainedSendConfirmedToSyncCore(
+        localMessageId: String,
+        page: ThreadMessagesPage,
+        provenance: ReplyCacheProvenance,
+        route: ThreadRouteIdentity,
+    ) {
+        val coordinator = localMessageWriteCoordinator ?: return
+        val wireSent = page.messages.lastOrNull() ?: return
+        val owner =
+            SyncCoreLocalWriteOwner.orNull(
+                environmentId = provenance.environmentId,
+                serverId = provenance.serverId,
+                principalId = provenance.principalId,
+            ) ?: return
+        val currentPayload = _state.value.payload
+        val localItem = currentPayload.messages.firstOrNull { it.id == localMessageId }
+        val confirmedStreamId =
+            wireSent.threadId?.trim()?.takeIf { it.isNotEmpty() }?.let(::ChannelId)
+                ?: wireSent.channelId?.trim()?.takeIf { it.isNotEmpty() }?.let(::ChannelId)
+                ?: localItem?.pendingSendContext?.streamChannelId?.trim()?.takeIf { it.isNotEmpty() }?.let(::ChannelId)
+                ?: localItem?.pendingSendContext?.channelId?.trim()?.takeIf { it.isNotEmpty() }?.let(::ChannelId)
+                ?: currentPayload.cacheThreadId()?.let(::ChannelId)
+                ?: return
+        val authorName =
+            wireSent.senderName?.takeIf { it.isNotBlank() }
+                ?: localItem?.authorName?.takeIf { it.isNotBlank() }
+                ?: "Member"
+        val confirmedAuthor =
+            build.raft.app.model.MemberProfile(
+                id = build.raft.app.model.MemberId(wireSent.senderId.ifBlank { owner.principalId }),
+                displayName = authorName,
+                handle = authorName,
+                kind = build.raft.app.model.MemberKind.Human,
+                avatar = build.raft.app.model.AvatarReference.fromWireValue(localItem?.avatarWireValue),
+            )
+        val parentMessageId =
+            localItem?.pendingSendContext?.parentMessageId?.trim()?.takeIf { it.isNotEmpty() }?.let(::MessageId)
+                ?: currentPayload.parentMessageId?.trim()?.takeIf {
+                    it.isNotEmpty() && route.surfaceKind == RaftThreadSurfaceKind.ReplyThread
+                }?.let(::MessageId)
+        val parentChannelId =
+            currentPayload.parentChannelId?.trim()?.takeIf {
+                it.isNotEmpty() && route.surfaceKind == RaftThreadSurfaceKind.ReplyThread
+            }?.let(::ChannelId)
+        val confirmedMessage =
+            build.raft.app.model.Message(
+                id = MessageId(wireSent.id),
+                threadId = build.raft.app.model.ThreadId(confirmedStreamId.value),
+                channelId = confirmedStreamId,
+                threadChannelId = wireSent.threadId?.takeIf { it.isNotBlank() }?.let(::ChannelId),
+                seq = wireSent.seq,
+                author = confirmedAuthor,
+                timestampLabel = wireSent.createdAt?.takeIf { it.isNotBlank() } ?: localItem?.timestampLabel.orEmpty(),
+                body = wireSent.content.ifBlank { localItem?.body.orEmpty() },
+                parentMessageId = parentMessageId,
+                delegatedBy = wireSent.delegatedBy.toMessageDelegatedBy(),
+            )
+        coordinator.publish(
+            SyncCoreLocalMessageWrite.SendConfirmed(
+                owner = owner,
+                streamChannelId = confirmedStreamId,
+                localMessageId = localMessageId,
+                randomId = localItem?.pendingSendContext?.randomId ?: wireSent.randomId,
+                message = confirmedMessage,
+                parentChannelId = parentChannelId,
+                parentMessageId = parentMessageId,
+            )
+        )
     }
 
     private suspend fun replaceLocalSendWithSentPage(

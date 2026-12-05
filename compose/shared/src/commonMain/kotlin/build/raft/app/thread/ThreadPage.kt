@@ -4401,6 +4401,15 @@ private fun SharedThreadRouteContentContent(
                                 },
                                 currentServerId = { latestTaskOpenServerId },
                                 fallbackError = unableToSendTaskMessageLabel,
+                                onSent = { conversationId, sentPage, randomId ->
+                                    sharedStores.publishConfirmedSentPageToSyncCore(
+                                        serverId = serverId,
+                                        streamChannelId = conversationId,
+                                        sentPage = sentPage,
+                                        randomId = randomId,
+                                        parentChannelId = task.channelId,
+                                    )
+                                },
                             )
                         bridge.log("thread_task_first_send taskId=${task.id.value} opened=${opened != null}")
                         // The conversation takes the pending page's place: no push; the pending page goes once it is covered.

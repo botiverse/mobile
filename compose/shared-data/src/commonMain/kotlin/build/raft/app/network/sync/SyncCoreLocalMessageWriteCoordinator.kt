@@ -86,6 +86,8 @@ import kotlinx.coroutines.flow.asSharedFlow
         override val streamChannelId: ChannelId,
         val messageId: MessageId,
         val body: String,
+        val bodyRevision: String? = null,
+        val editedAt: String? = null,
     ) : SyncCoreLocalMessageWrite
 
     /** Local message retracted for everyone (HTTP 200 confirmed, RFC 077). */
@@ -94,6 +96,7 @@ import kotlinx.coroutines.flow.asSharedFlow
         override val streamChannelId: ChannelId,
         val messageId: MessageId,
         val tombstoneBody: String,
+        val deletedAt: String? = null,
     ) : SyncCoreLocalMessageWrite
 
     /** Local message deleted/hidden just for the signed-in user (HTTP 200 confirmed, slock #18123). */

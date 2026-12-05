@@ -65,6 +65,7 @@ import build.raft.app.model.ServerSummary
 import build.raft.app.model.MemberId
 import build.raft.app.model.MemberKind
 import build.raft.app.model.MemberProfile
+import build.raft.app.model.MessageId
 import build.raft.app.model.ServerFeaturesChanged
 import build.raft.app.model.ServerPlanUpdated
 import build.raft.app.model.ServerAppearanceUpdated
@@ -94,6 +95,7 @@ import build.raft.app.network.sync.CanonicalMessageV2BaselineCoordinator
 import build.raft.app.network.sync.CanonicalMessageV2CanaryOutcome
 import build.raft.app.network.sync.CanonicalMessageV2DurableLastKnownReader
 import build.raft.app.network.sync.CanonicalMessageV2DurableAccessEvictor
+import build.raft.app.network.sync.CanonicalMessageV2LocalWriteApplier
 import build.raft.app.network.sync.SyncCoreLocalMessageWriteCoordinator
 import build.raft.app.network.sync.ThreadDurableAccessEvictor
 import build.raft.app.network.sync.ThreadEnteredScopeSnapshotLoader
@@ -2836,11 +2838,19 @@ internal class RaftSharedStoreProvider private constructor(
     internal fun currentLocalWriteEnvironmentId(): String =
         apiEnvironmentStore.current().apiBaseUrl.trim().trimEnd('/')
 
+    private val canonicalMessageV2LocalWriteApplier: CanonicalMessageV2LocalWriteApplier by lazy {
+        CanonicalMessageV2LocalWriteApplier(
+            generationEngine = canonicalMessageV2GenerationEngine,
+            logger = canonicalMessageV2SelfTaggedLogger("CanonicalMessageV2LocalWrite"),
+        )
+    }
+
     /**
-     * Process-wide Sync Core coordinator for local message writes (`dm:@artin:#188`):
+     * Process-wide Sync Core coordinator for local message writes (`dm:@artin:#188`, `dm:@artin:#189`):
      * fans out optimistic sends, HTTP 200 confirmed sends, cancelled/dismissed sends, edits,
-     * retractions, and delete-for-me mutations synchronously to every Activity store matching
-     * `(environmentId, serverId, principalId)`.
+     * retractions, and delete-for-me mutations synchronously to every Activity and Home store
+     * matching `(environmentId, serverId, principalId)`, and folds confirmed writes asynchronously
+     * into durable `CanonicalMessageV2` storage when `mobile_unified_message_store_v0` is enabled.
      */
     internal val localMessageWriteCoordinator: SyncCoreLocalMessageWriteCoordinator by lazy {
         SyncCoreLocalMessageWriteCoordinator(
@@ -2849,8 +2859,83 @@ internal class RaftSharedStoreProvider private constructor(
                     homeActivityStores.entries().forEach { (_, store) ->
                         store.applyLocalMessageWrite(write)
                     }
+                    homeStores.entries().forEach { (_, store) ->
+                        store.applyLocalMessageWrite(write)
+                    }
+                    if (isUnifiedMessageStoreEnabled(write.owner.serverId)) {
+                        threadSendScope.launch {
+                            canonicalMessageV2LocalWriteApplier.apply(
+                                write = write,
+                                unifiedMessageStoreEnabled = isUnifiedMessageStoreEnabled(write.owner.serverId),
+                            )
+                        }
+                    }
                 }
             },
+        )
+    }
+
+    /**
+     * Publishes an HTTP 200 confirmed [ThreadMessagesPage] (such as a task first-send outside
+     * `ThreadRoutePendingSender`) through [localMessageWriteCoordinator] (`dm:@artin:#189`).
+     */
+    internal fun publishConfirmedSentPageToSyncCore(
+        serverId: String,
+        streamChannelId: ChannelId,
+        sentPage: ThreadMessagesPage,
+        localMessageId: String? = null,
+        randomId: String? = null,
+        parentChannelId: ChannelId? = null,
+        parentMessageId: MessageId? = null,
+    ) {
+        val wireSent = sentPage.messages.lastOrNull() ?: return
+        val session = authStore.readInMemorySessionSnapshot()?.session ?: return
+        val owner =
+            build.raft.app.network.sync.SyncCoreLocalWriteOwner.orNull(
+                environmentId = currentLocalWriteEnvironmentId(),
+                serverId = serverId,
+                principalId = session.user.id,
+            ) ?: return
+        val confirmedStreamId =
+            wireSent.threadId?.trim()?.takeIf { it.isNotEmpty() }?.let(::ChannelId)
+                ?: wireSent.channelId?.trim()?.takeIf { it.isNotEmpty() }?.let(::ChannelId)
+                ?: streamChannelId
+        val confirmedAuthorName =
+            wireSent.senderName?.takeIf { it.isNotBlank() }
+                ?: session.user.displayName?.takeIf { it.isNotBlank() }
+                ?: session.user.name?.takeIf { it.isNotBlank() }
+                ?: "Member"
+        val confirmedAuthor =
+            MemberProfile(
+                id = MemberId(wireSent.senderId.ifBlank { owner.principalId }),
+                displayName = confirmedAuthorName,
+                handle = session.user.name?.takeIf { it.isNotBlank() } ?: confirmedAuthorName,
+                kind = MemberKind.Human,
+                avatar = build.raft.app.model.AvatarReference.fromWireValue(session.user.avatarUrl),
+            )
+        val confirmedMessage =
+            build.raft.app.model.Message(
+                id = MessageId(wireSent.id),
+                threadId = build.raft.app.model.ThreadId(confirmedStreamId.value),
+                channelId = confirmedStreamId,
+                threadChannelId = wireSent.threadId?.takeIf { it.isNotBlank() }?.let(::ChannelId),
+                seq = wireSent.seq,
+                author = confirmedAuthor,
+                timestampLabel = wireSent.createdAt.orEmpty(),
+                body = wireSent.content,
+                parentMessageId = parentMessageId,
+                delegatedBy = wireSent.delegatedBy.toMessageDelegatedBy(),
+            )
+        localMessageWriteCoordinator.publish(
+            build.raft.app.network.sync.SyncCoreLocalMessageWrite.SendConfirmed(
+                owner = owner,
+                streamChannelId = confirmedStreamId,
+                localMessageId = localMessageId,
+                randomId = randomId ?: wireSent.randomId,
+                message = confirmedMessage,
+                parentChannelId = parentChannelId,
+                parentMessageId = parentMessageId,
+            )
         )
     }
 

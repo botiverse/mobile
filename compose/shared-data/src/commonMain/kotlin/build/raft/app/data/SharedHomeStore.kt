@@ -26,6 +26,7 @@ import build.raft.app.network.sync.ReadStateV1PreparedPublication
 import build.raft.app.network.sync.ReadStateV1ProductionCanary
 import build.raft.app.network.sync.ReadStateV1ProductionDisposition
 import build.raft.app.network.sync.ReadStateV1ProductionOwner
+import build.raft.app.network.sync.SyncCoreLocalMessageWrite
 import build.raft.app.network.sync.reduceReadStateSyncState
 import build.raft.app.model.DirectMessageCreated
 import build.raft.app.model.MemberId
@@ -356,6 +357,8 @@ private data class HomeNotificationAuthority(
         )
     private val dismissedLocalNotificationIds = mutableSetOf<String>()
     private var readPredictionRevisions: Map<ChannelId, Long> = emptyMap()
+    private val localOptimisticRowBaselines =
+        linkedMapOf<HomeOptimisticRowBaselineKey, MutableMap<String, HomeOptimisticRowBaseline>>()
     // Process read predictions and local realtime message patches are concurrent producers.
     // Own both read/transform/publish sequences here so neither can publish from a stale state.
     private val readProjectionOwnerLock = SynchronizedObject()
@@ -684,6 +687,7 @@ private data class HomeNotificationAuthority(
         hiddenServerUnreadAsked = false
         synchronized(readProjectionOwnerLock) {
             readPredictionRevisions = emptyMap()
+            localOptimisticRowBaselines.clear()
         }
     }
 
@@ -5253,6 +5257,210 @@ private data class HomeNotificationAuthority(
     }
 
     /**
+     * Synchronous Sync Core local-write projection into Home (`dm:@artin:#189`).
+     *
+     * Projects top-level optimistic sends (0ms preview + unread clear), HTTP 200 confirmed sends
+     * (canonical `id` + `seq` + row guard), cancelled/dismissed send rollbacks, and local edits,
+     * retractions, or delete-for-me mutations onto the matching `(serverId, principalId)` Home
+     * snapshot — whether it is currently active or cached in [contentByServer].
+     */
+    @RaftCoreInternalApi fun applyLocalMessageWrite(write: SyncCoreLocalMessageWrite) {
+        synchronized(readProjectionOwnerLock) {
+            applyLocalMessageWriteLocked(write)
+        }
+    }
+
+    private fun applyLocalMessageWriteLocked(write: SyncCoreLocalMessageWrite) {
+        val targetServerId = ServerId(write.owner.serverId)
+        val principalId = write.owner.principalId
+        val currentState = _state.value
+        val activeContent =
+            (currentState.content as? SharedHomeContentState.Content)?.takeIf {
+                it.baseSnapshot.server.id == targetServerId &&
+                    it.baseSnapshot.currentMember.id.value == principalId
+            }
+        val cachedContent =
+            contentByServer[targetServerId]?.takeIf {
+                it.baseSnapshot.server.id == targetServerId &&
+                    it.baseSnapshot.currentMember.id.value == principalId
+            }
+        val primaryContent = activeContent ?: cachedContent ?: return
+        val baselineKey = HomeOptimisticRowBaselineKey(targetServerId, write.streamChannelId)
+        var markHomeDirty = false
+        var recordGuards = false
+
+        val transform: (HomeSnapshot) -> HomeSnapshot =
+            when (write) {
+                is SyncCoreLocalMessageWrite.OptimisticSendStaged -> {
+                    // Reply-thread sends do not replace top-level channel/DM previews.
+                    if (write.parentMessageId != null) return
+                    val currentRow = primaryContent.baseSnapshot.findTopLevelConversationRow(write.streamChannelId)
+                        ?: return
+                    val baselines = localOptimisticRowBaselines.getOrPut(baselineKey) { linkedMapOf() }
+                    baselines[write.localMessageId] =
+                        HomeOptimisticRowBaseline(
+                            localMessageId = write.localMessageId,
+                            lastMessageId = currentRow.lastMessageId,
+                            lastMessageSeq = currentRow.lastMessageSeq,
+                            lastMessagePreview = currentRow.lastMessagePreview,
+                            lastMessageAt = currentRow.lastMessageAt,
+                            lastMessageSenderName = currentRow.lastMessageSenderName,
+                        )
+                    val senderName =
+                        write.author.displayName.ifBlank { write.author.handle }.ifBlank { null }
+                    val optimisticTransform: (HomeSnapshot) -> HomeSnapshot = { snapshot ->
+                        snapshot
+                            .withLocalOptimisticPreview(
+                                streamChannelId = write.streamChannelId,
+                                localMessageId = MessageId(write.localMessageId),
+                                preview = write.body,
+                                timestampLabel = write.timestampLabel,
+                                senderName = senderName,
+                            )
+                            .withConversationUnread(write.streamChannelId.value, 0)
+                    }
+                    optimisticTransform
+                }
+
+                is SyncCoreLocalMessageWrite.SendConfirmed -> {
+                    if (write.parentMessageId != null) return
+                    localOptimisticRowBaselines.remove(baselineKey)
+                    recordGuards = true
+                    val patch =
+                        HomeRealtimeMessagePatch(
+                            messages = listOf(write.message),
+                            incrementUnread = true,
+                        )
+                    val confirmedTransform: (HomeSnapshot) -> HomeSnapshot = { snapshot ->
+                        snapshot
+                            .withRealtimeMessages(
+                                patch = patch,
+                                activeConversationId = write.streamChannelId.value,
+                            )
+                            .withConversationUnread(write.streamChannelId.value, 0)
+                    }
+                    confirmedTransform
+                }
+
+                is SyncCoreLocalMessageWrite.OptimisticSendReverted -> {
+                    val baselines = localOptimisticRowBaselines[baselineKey]
+                    val baseline = baselines?.remove(write.localMessageId)
+                    if (baselines != null && baselines.isEmpty()) {
+                        localOptimisticRowBaselines.remove(baselineKey)
+                    }
+                    if (baseline == null) return
+                    val revertTransform: (HomeSnapshot) -> HomeSnapshot = { snapshot ->
+                        snapshot.withRevertedLocalOptimisticPreview(
+                            streamChannelId = write.streamChannelId,
+                            localMessageId = write.localMessageId,
+                            baseline = baseline,
+                        )
+                    }
+                    revertTransform
+                }
+
+                is SyncCoreLocalMessageWrite.MessageEdited -> {
+                    val editTransform: (HomeSnapshot) -> HomeSnapshot = { snapshot ->
+                        snapshot.withLocalLatestMessagePreviewPatch(
+                            streamChannelId = write.streamChannelId,
+                            messageId = write.messageId,
+                            nextPreview = write.body,
+                        )
+                    }
+                    editTransform
+                }
+
+                is SyncCoreLocalMessageWrite.MessageRetracted -> {
+                    val retractTransform: (HomeSnapshot) -> HomeSnapshot = { snapshot ->
+                        snapshot.withLocalLatestMessagePreviewPatch(
+                            streamChannelId = write.streamChannelId,
+                            messageId = write.messageId,
+                            nextPreview = write.tombstoneBody,
+                        )
+                    }
+                    retractTransform
+                }
+
+                is SyncCoreLocalMessageWrite.MessageHiddenForMe -> {
+                    markHomeDirty = true
+                    val hideTransform: (HomeSnapshot) -> HomeSnapshot = { snapshot ->
+                        snapshot.withLocalLatestMessagePreviewPatch(
+                            streamChannelId = write.streamChannelId,
+                            messageId = write.messageId,
+                            nextPreview = null,
+                        )
+                    }
+                    hideTransform
+                }
+            }
+
+        fun transformContent(content: SharedHomeContentState.Content): SharedHomeContentState.Content? {
+            val nextSnapshot = transform(content.snapshot)
+            val nextBaseSnapshot = transform(content.baseSnapshot)
+            if (nextSnapshot == content.snapshot && nextBaseSnapshot == content.baseSnapshot) return null
+            if (recordGuards) {
+                recordRealtimeRowGuards(
+                    targetServerId,
+                    nextBaseSnapshot.rowsWithNewerMessageThan(content.baseSnapshot),
+                )
+            }
+            return content.copy(
+                snapshot = nextSnapshot,
+                baseSnapshot = nextBaseSnapshot,
+            )
+        }
+
+        val nextActiveContent = activeContent?.let(::transformContent)
+        val nextCachedContent =
+            when {
+                nextActiveContent != null -> nextActiveContent
+                cachedContent != null -> transformContent(cachedContent)
+                else -> null
+            }
+        if (nextCachedContent != null) {
+            contentByServer[targetServerId] = nextCachedContent
+        }
+        val existingDrawerSection = currentState.serverDrawer.sections[targetServerId]
+        val nextDrawerContent =
+            when {
+                existingDrawerSection?.content == null -> null
+                nextCachedContent != null -> nextCachedContent
+                else -> transformContent(existingDrawerSection.content)
+            }
+        val nextServerDrawer =
+            if (existingDrawerSection != null && nextDrawerContent != null && nextDrawerContent != existingDrawerSection.content) {
+                val updatedSection = existingDrawerSection.copy(content = nextDrawerContent)
+                currentState.serverDrawer.copy(
+                    sections = currentState.serverDrawer.sections + (targetServerId to updatedSection),
+                )
+            } else {
+                currentState.serverDrawer
+            }
+
+        if (nextActiveContent != null) {
+            updateConversationIdentity(nextActiveContent.baseSnapshot)
+            beforeRealtimeHomeStateCommit()
+            reduceState(
+                currentState.copy(
+                    content = nextActiveContent,
+                    serverDrawer = nextServerDrawer,
+                    serverUnreadCounts = nextActiveContent.baseSnapshot.serverUnreadCounts,
+                    appBadgeCount =
+                        snapshotToBadgeCount(
+                            snapshot = nextActiveContent.baseSnapshot,
+                            selectedServerId = nextActiveContent.baseSnapshot.server.id,
+                            isStale = false,
+                            nowMillis = nowMillis,
+                        ),
+                    homeRealtimeDirty = currentState.homeRealtimeDirty || markHomeDirty,
+                ),
+            )
+        } else if (nextServerDrawer != currentState.serverDrawer) {
+            reduceState(currentState.copy(serverDrawer = nextServerDrawer))
+        }
+    }
+
+    /**
      * What this network Home says about each scope's read state: the base of a read made from here on.
      * Without the summary the marks are unknown, so nothing is noted.
      */
@@ -6885,6 +7093,116 @@ private fun ConversationSummary.withRealtimePreview(
             )
         }
     return HomeRealtimeConversationPatch(next, unreadIncrement)
+}
+
+private data class HomeOptimisticRowBaselineKey(
+    val serverId: ServerId,
+    val streamChannelId: ChannelId,
+)
+
+private data class HomeOptimisticRowBaseline(
+    val localMessageId: String,
+    val lastMessageId: MessageId?,
+    val lastMessageSeq: Long?,
+    val lastMessagePreview: String?,
+    val lastMessageAt: String?,
+    val lastMessageSenderName: String?,
+)
+
+private fun HomeSnapshot.findTopLevelConversationRow(streamChannelId: ChannelId): HomeConversationRow? =
+    channels.firstOrNull { it.messageStreamChannelId() == streamChannelId }
+        ?: directMessages.firstOrNull { it.messageStreamChannelId() == streamChannelId }
+
+private fun HomeSnapshot.withLocalOptimisticPreview(
+    streamChannelId: ChannelId,
+    localMessageId: MessageId,
+    preview: String,
+    timestampLabel: String,
+    senderName: String?,
+): HomeSnapshot {
+    val channelIndex = channels.indexOfFirst { it.messageStreamChannelId() == streamChannelId }
+    if (channelIndex >= 0) {
+        val row = channels[channelIndex]
+        val updated =
+            row.copy(
+                lastMessageId = localMessageId,
+                lastMessagePreview = preview,
+                lastMessageAt = timestampLabel.ifBlank { row.lastMessageAt },
+                lastMessageSenderName = senderName ?: row.lastMessageSenderName,
+            )
+        return if (updated == row) this else copy(channels = channels.replaceAt(channelIndex, updated))
+    }
+    val dmIndex = directMessages.indexOfFirst { it.messageStreamChannelId() == streamChannelId }
+    if (dmIndex >= 0) {
+        val row = directMessages[dmIndex]
+        val updated =
+            row.copy(
+                lastMessageId = localMessageId,
+                lastMessagePreview = preview,
+                lastMessageAt = timestampLabel.ifBlank { row.lastMessageAt },
+                lastMessageSenderName = senderName ?: row.lastMessageSenderName,
+            )
+        return if (updated == row) this else copy(directMessages = directMessages.replaceAt(dmIndex, updated))
+    }
+    return this
+}
+
+private fun HomeSnapshot.withRevertedLocalOptimisticPreview(
+    streamChannelId: ChannelId,
+    localMessageId: String,
+    baseline: HomeOptimisticRowBaseline,
+): HomeSnapshot {
+    val channelIndex = channels.indexOfFirst { it.messageStreamChannelId() == streamChannelId }
+    if (channelIndex >= 0) {
+        val row = channels[channelIndex]
+        if (row.lastMessageId?.value != localMessageId) return this
+        val restored =
+            row.copy(
+                lastMessageId = baseline.lastMessageId,
+                lastMessageSeq = baseline.lastMessageSeq,
+                lastMessagePreview = baseline.lastMessagePreview,
+                lastMessageAt = baseline.lastMessageAt,
+                lastMessageSenderName = baseline.lastMessageSenderName,
+            )
+        return if (restored == row) this else copy(channels = channels.replaceAt(channelIndex, restored))
+    }
+    val dmIndex = directMessages.indexOfFirst { it.messageStreamChannelId() == streamChannelId }
+    if (dmIndex >= 0) {
+        val row = directMessages[dmIndex]
+        if (row.lastMessageId?.value != localMessageId) return this
+        val restored =
+            row.copy(
+                lastMessageId = baseline.lastMessageId,
+                lastMessageSeq = baseline.lastMessageSeq,
+                lastMessagePreview = baseline.lastMessagePreview,
+                lastMessageAt = baseline.lastMessageAt,
+                lastMessageSenderName = baseline.lastMessageSenderName,
+            )
+        return if (restored == row) this else copy(directMessages = directMessages.replaceAt(dmIndex, restored))
+    }
+    return this
+}
+
+private fun HomeSnapshot.withLocalLatestMessagePreviewPatch(
+    streamChannelId: ChannelId,
+    messageId: MessageId,
+    nextPreview: String?,
+): HomeSnapshot {
+    val channelIndex = channels.indexOfFirst { it.messageStreamChannelId() == streamChannelId }
+    if (channelIndex >= 0) {
+        val row = channels[channelIndex]
+        if (row.lastMessageId != messageId) return this
+        val updated = row.copy(lastMessagePreview = nextPreview)
+        return if (updated == row) this else copy(channels = channels.replaceAt(channelIndex, updated))
+    }
+    val dmIndex = directMessages.indexOfFirst { it.messageStreamChannelId() == streamChannelId }
+    if (dmIndex >= 0) {
+        val row = directMessages[dmIndex]
+        if (row.lastMessageId != messageId) return this
+        val updated = row.copy(lastMessagePreview = nextPreview)
+        return if (updated == row) this else copy(directMessages = directMessages.replaceAt(dmIndex, updated))
+    }
+    return this
 }
 
 private fun SharedHomeContentState.toSharedHomeContentDiagnosticsSummary(): String =
