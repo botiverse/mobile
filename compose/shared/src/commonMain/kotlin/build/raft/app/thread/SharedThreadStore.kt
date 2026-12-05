@@ -3750,7 +3750,7 @@ internal class SharedThreadStore(
     }
 
     private fun publishOptimisticSendRevertedToSyncCore(
-        provenance: build.raft.app.core.ReplyCacheProvenance,
+        provenance: ReplyCacheProvenance,
         payload: RaftThreadScreenPayload,
         localMessageId: String,
     ) {
