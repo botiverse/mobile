@@ -2902,13 +2902,14 @@ internal class RaftSharedStoreProvider private constructor(
                 ?: streamChannelId
         val confirmedAuthorName =
             wireSent.senderName?.takeIf { it.isNotBlank() }
-                ?: session.user.displayName.takeIf { it.isNotBlank() }
-                ?: session.user.name
+                ?: session.user.displayName?.takeIf { it.isNotBlank() }
+                ?: session.user.name?.takeIf { it.isNotBlank() }
+                ?: "Member"
         val confirmedAuthor =
             MemberProfile(
                 id = MemberId(wireSent.senderId.ifBlank { owner.principalId }),
                 displayName = confirmedAuthorName,
-                handle = session.user.name.ifBlank { confirmedAuthorName },
+                handle = session.user.name?.takeIf { it.isNotBlank() } ?: confirmedAuthorName,
                 kind = MemberKind.Human,
                 avatar = build.raft.app.model.AvatarReference.fromWireValue(session.user.avatarUrl),
             )
