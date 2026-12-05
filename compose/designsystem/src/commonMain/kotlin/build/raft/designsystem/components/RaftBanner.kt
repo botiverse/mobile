@@ -353,8 +353,10 @@ private val RaftBannerInlineActionMinWidth = RaftNoticeInlineActionsMinWidth - r
  * [RaftNoticeInlineActionsMinWidth] (480dp, where [RaftBanner]'s buttons also leave the text's
  * line). In a narrower notice, such as any on a phone, they take a line of their own under the
  * text, starting where the text starts (not under the icon), so the message keeps the full
- * width (#proj-mobile:#575, web #574). [stackActions] puts them there at every width. Either
- * way they are read after the text.
+ * width (#proj-mobile:#575, web #574; raft-design "Banner › Inside a panel"). [stackActions]
+ * puts them there at every width. Either way they are read after the text. These are actions
+ * with a label (Retry, Copy + View logs); the rule's one exception, a lone dismiss × that stays
+ * at the end of the first line, has no place here: this notice has no dismiss.
  * [status] is [RaftBannerStatus.Warning] for something to fix, `Destructive` only for
  * what cannot be undone.
  *

@@ -846,9 +846,8 @@ class SettingsFeedbackTicketsPageUiTest {
 
     @Test
     fun panelNoticeStacksActionsUnderTextBelow480AndKeepsThemOnFirstLineFrom480() {
-        val longMessage =
-            "Claude Code turn failed: the runtime exited with code 1 after loading the workspace. " +
-                "Check the computer's log for the missing dependency, then restart the agent and try the turn again."
+        // Explicit lines: Robolectric's text measurement doesn't wrap like a device's.
+        val longMessage = "Claude Code turn failed.\nThe runtime exited with code 1.\nCheck the computer's log.\nThen restart the agent."
         runRobolectricComposeUiTest {
             setContent {
                 Host {
@@ -880,7 +879,7 @@ class SettingsFeedbackTicketsPageUiTest {
             val phoneNotice = onNodeWithTag("phone_panel_notice").getUnclippedBoundsInRoot()
             val message = onNodeWithText(longMessage).getUnclippedBoundsInRoot()
             val phoneButton = onNodeWithText("View logs").getUnclippedBoundsInRoot()
-            assertTrue(message.bottom.value - message.top.value >= 60f - 0.5f, "expected the message in full on 3+ lines, got $message")
+            assertTrue(message.bottom.value - message.top.value >= 80f - 0.5f, "expected all 4 lines of the message, got $message")
             val phoneButtonCenterY = (phoneButton.top.value + phoneButton.bottom.value) / 2f
             assertTrue(phoneButtonCenterY >= message.bottom.value + 4f, "expected the action ($phoneButton) under the message ($message)")
             assertTrue(abs(phoneButton.left.value - message.left.value) <= 1f, "expected the action ($phoneButton) to start with the text ($message)")
