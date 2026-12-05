@@ -777,44 +777,8 @@ class MessageSyncEnginePhase1bTest {
         val gen = engine.partitionGeneration(part)
         val threadScope = SyncScopeKey(part, "th-3f83", "thread")
 
-        // 1. Canonical loose realtime reply already stored in messageEntity (coverage = null -> outside any segment).
-        val canonicalLooseReply =
-            CanonicalMessageEnvelopeV2(
-                fact = CanonicalMessageNodeV2(
-                    id = "m-loose-reply",
-                    seq = 50L,
-                    senderType = "agent",
-                    senderId = "agent-tenny",
-                    content = "Full canonical loose realtime reply",
-                    messageType = "chat",
-                    createdAt = "2026-12-05T06:00:00Z",
-                    senderName = "Tenny",
-                    bodyRevision = "3",
-                ),
-                context = CanonicalConversationContextV2.Thread(
-                    replyScope = ReplyScopeRefV2(serverA, "th-3f83"),
-                    parentTopLevelScope = TopLevelScopeRefV2.Channel(serverA, "ch-1"),
-                    rootMessageRef = MessageRefV2(serverA, "m-parent-3f83"),
-                ),
-                replyMembership = ReplyMembershipV2(
-                    root = MessageRefV2(serverA, "m-parent-3f83"),
-                    parentScope = ReplyScopeRefV2(serverA, "th-3f83"),
-                ),
-            )
-        store.applyCoverage(
-            scope = threadScope,
-            envelopes = listOf(canonicalLooseReply),
-            coverage = null,
-            revAtRequest = 0L,
-            userDriven = false,
-            threadParent = CanonicalMessageV2ThreadParent(
-                parentScopeKind = "channel",
-                parentScopeId = "ch-1",
-                rootMessageId = "m-parent-3f83",
-            ),
-        )
-
-        // 2. Activity row carries parent preview (no senderName, only senderId+senderKind) + lossy stub for m-loose-reply.
+        // 1. Activity loads FIRST: carries parent preview (no senderName, only senderId+senderKind)
+        //    + lossy preview stub for m-loose-reply into messagePreviewEntity (Hands 3f83b320 order).
         val item = InboxItem(
             key = "thread-3f83",
             kind = InboxItemKind.Thread,
@@ -850,6 +814,44 @@ class MessageSyncEnginePhase1bTest {
             items = listOf(item),
             expectedPartitionGeneration = gen,
             unifiedMessageStoreEnabled = true,
+        )
+
+        // 2. Realtime subsequently writes the canonical loose fact for m-loose-reply into messageEntity
+        //    (coverage = null -> outside any proven segment) while the preview stub remains on disk.
+        val canonicalLooseReply =
+            CanonicalMessageEnvelopeV2(
+                fact = CanonicalMessageNodeV2(
+                    id = "m-loose-reply",
+                    seq = 50L,
+                    senderType = "agent",
+                    senderId = "agent-tenny",
+                    content = "Full canonical loose realtime reply",
+                    messageType = "chat",
+                    createdAt = "2026-12-05T06:00:00Z",
+                    senderName = "Tenny",
+                    bodyRevision = "3",
+                ),
+                context = CanonicalConversationContextV2.Thread(
+                    replyScope = ReplyScopeRefV2(serverA, "th-3f83"),
+                    parentTopLevelScope = TopLevelScopeRefV2.Channel(serverA, "ch-1"),
+                    rootMessageRef = MessageRefV2(serverA, "m-parent-3f83"),
+                ),
+                replyMembership = ReplyMembershipV2(
+                    root = MessageRefV2(serverA, "m-parent-3f83"),
+                    parentScope = ReplyScopeRefV2(serverA, "th-3f83"),
+                ),
+            )
+        store.applyCoverage(
+            scope = threadScope,
+            envelopes = listOf(canonicalLooseReply),
+            coverage = null,
+            revAtRequest = 0L,
+            userDriven = false,
+            threadParent = CanonicalMessageV2ThreadParent(
+                parentScopeKind = "channel",
+                parentScopeId = "ch-1",
+                rootMessageId = "m-parent-3f83",
+            ),
         )
 
         val members = mapOf(
