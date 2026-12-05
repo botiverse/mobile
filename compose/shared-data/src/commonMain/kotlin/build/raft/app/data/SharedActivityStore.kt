@@ -54,6 +54,10 @@ import build.raft.app.network.sync.ReadStateV1ProductionCanary
 import build.raft.app.network.sync.ReadStateV1ProductionDisposition
 import build.raft.app.network.sync.ReadStateV1ProductionOwner
 import build.raft.app.network.sync.SyncCoreLocalMessageWrite
+import build.raft.app.network.sync.SyncCoreLocalWriteOwner
+import build.raft.app.network.sync.SyncCoreViewerStateWrite
+import build.raft.app.network.sync.SyncCoreViewerStateWriteCoordinator
+import build.raft.app.network.sync.SyncCoreViewerWriteSource
 import build.raft.app.network.sync.ReplyPreview
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
@@ -408,6 +412,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
      * is listed immediately or refreshed via `GET /channels/dm?include=lounges`.
      */
     onThreadFollowProjection: (SharedHomeIntent.NoteLoungeThreadFollowed) -> Unit = {},
+    private var viewerStateWriteCoordinator: SyncCoreViewerStateWriteCoordinator? = null,
     onSummaryFact: (ActivityUnreadSummaryFact) -> Unit = {},
     onSummaryInvalidated: (ActivityUnreadSummaryInvalidation) -> Unit = {},
     /**
@@ -933,6 +938,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         readReceiptCoordinator: ReadReceiptCoordinator? = this.readReceiptCoordinator,
         readReceiptOwnerFactory: ((String, String) -> ReadReceiptOwner)? = this.readReceiptOwnerFactory,
         readStateV1Canary: ReadStateV1ProductionCanary? = this.readStateV1Canary,
+        viewerStateWriteCoordinator: SyncCoreViewerStateWriteCoordinator? = this.viewerStateWriteCoordinator,
         onUnreadCountsChanged: (() -> Unit)? = null,
         onThreadUnfollowProjection: ((SharedHomeIntent.ProjectThreadUnfollow) -> Unit)? = null,
         onThreadFollowProjection: ((SharedHomeIntent.NoteLoungeThreadFollowed) -> Unit)? = null,
@@ -964,6 +970,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         this.readReceiptCoordinator = readReceiptCoordinator
         this.readReceiptOwnerFactory = readReceiptOwnerFactory
         this.readStateV1Canary = readStateV1Canary
+        this.viewerStateWriteCoordinator = viewerStateWriteCoordinator
         if (onUnreadCountsChanged != null) {
             this.onUnreadCountsChanged = onUnreadCountsChanged
         }
@@ -2560,6 +2567,102 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 applyLocalMessageWriteLocked(write)
             }
         reconcileJob?.start()
+    }
+
+    /**
+     * Synchronous Sync Core ViewerState local-write projection into Activity (`dm:@artin:#191`).
+     *
+     * Projects cross-surface `MarkedUnread` (e.g. from Home) onto the matching `(serverId,
+     * principalId)` Activity row at 0ms without waiting for WebSocket echo.
+     */
+    @RaftCoreInternalApi fun applyLocalViewerStateWrite(write: SyncCoreViewerStateWrite) {
+        synchronized(realtimeOwnerLock) {
+            applyLocalViewerStateWriteLocked(write)
+        }
+    }
+
+    private fun applyLocalViewerStateWriteLocked(write: SyncCoreViewerStateWrite) {
+        val current = _state.value
+        val ownerServer = current.ownerServerId?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        val ownerUser = current.ownerUserId?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        if (ownerServer != write.owner.serverId || ownerUser != write.owner.principalId) return
+        when (write) {
+            is SyncCoreViewerStateWrite.MarkedUnread -> {
+                if (write.source == SyncCoreViewerWriteSource.Activity) return
+                val snapshot = current.snapshot ?: return
+                val floorUnread = write.unreadCount.coerceAtLeast(1)
+                var delta = 0
+                var changed = false
+                var matchedItem: InboxItem? = null
+                val nextItems =
+                    snapshot.items.map { item ->
+                        val matches =
+                            item.readReceiptChannelId() == write.channelId ||
+                                item.threadChannelId == write.channelId ||
+                                item.channelId == write.channelId
+                        if (!matches) {
+                            item
+                        } else {
+                            matchedItem = item
+                            if (write.markedUnread) {
+                                if (!item.markedUnread) {
+                                    changed = true
+                                    item.copy(markedUnread = true)
+                                } else {
+                                    item
+                                }
+                            } else {
+                                val nextUnread = maxOf(item.unreadCount, floorUnread)
+                                val rowDelta = (nextUnread - item.unreadCount).coerceAtLeast(0)
+                                if (rowDelta > 0) {
+                                    delta += rowDelta
+                                    changed = true
+                                    item.copy(unreadCount = nextUnread)
+                                } else {
+                                    item
+                                }
+                            }
+                        }
+                    }
+                val itemForIntent = matchedItem ?: return
+                if (!changed) return
+                foldLedgerRead(write.channelId.value, markedUnread = write.markedUnread)
+                rowPositions.forgetRead(write.channelId.value)
+                reduceState(
+                    SharedActivityIntent.MarkUnread(itemForIntent),
+                    current.copy(
+                        snapshot =
+                            snapshot.copy(
+                                items = nextItems,
+                                totalUnreadCount = (snapshot.totalUnreadCount + delta).coerceAtLeast(0),
+                            )
+                    ),
+                )
+            }
+            is SyncCoreViewerStateWrite.ReadPredicted,
+            is SyncCoreViewerStateWrite.ReadAcknowledged,
+            is SyncCoreViewerStateWrite.ReadFailed,
+            is SyncCoreViewerStateWrite.MarkedDone,
+            is SyncCoreViewerStateWrite.ThreadFollowChanged -> return
+        }
+    }
+
+    private fun publishLocalViewerStateWrite(
+        serverId: String?,
+        userId: String?,
+        build: (SyncCoreLocalWriteOwner) -> SyncCoreViewerStateWrite,
+    ) {
+        val coordinator = viewerStateWriteCoordinator ?: return
+        val cleanServer = serverId?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        val cleanUser = userId?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        val readOwner = readReceiptOwnerFactory?.invoke(cleanServer, cleanUser) ?: return
+        val writeOwner =
+            SyncCoreLocalWriteOwner.orNull(
+                environmentId = readOwner.environmentId,
+                serverId = readOwner.serverId,
+                principalId = readOwner.accountId,
+            ) ?: return
+        coordinator.publish(build(writeOwner))
     }
 
     private fun applyLocalMessageWriteLocked(write: SyncCoreLocalMessageWrite): Job? {
@@ -6835,6 +6938,16 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                                 loweredUnreadCount = item.unreadCount,
                                 isTimeOnlyAction = true,
                             )
+                            publishLocalViewerStateWrite(
+                                serverId = traceServerId,
+                                userId = overlayOwner?.userId ?: intent.listOwnerUserId ?: previous.ownerUserId,
+                            ) { writeOwner ->
+                                SyncCoreViewerStateWrite.MarkedDone(
+                                    owner = writeOwner,
+                                    channelId = targetChannelId,
+                                    taskId = item.taskConversation?.taskId,
+                                )
+                            }
                             onUnreadCountsChanged()
                             if (sameListServer && previous.snapshot != null) {
                                 // Web refreshes after a confirmed Done with the hold still armed.
@@ -6856,6 +6969,16 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                                 loweredUnreadCount = item.unreadCount,
                                 isTimeOnlyAction = true,
                             )
+                            publishLocalViewerStateWrite(
+                                serverId = traceServerId,
+                                userId = overlayOwner?.userId ?: intent.listOwnerUserId ?: previous.ownerUserId,
+                            ) { writeOwner ->
+                                SyncCoreViewerStateWrite.MarkedDone(
+                                    owner = writeOwner,
+                                    channelId = targetChannelId,
+                                    taskId = item.taskConversation?.taskId,
+                                )
+                            }
                             onUnreadCountsChanged()
                             if (sameListServer && previous.snapshot != null) {
                                 load(refresh = true, pullRefresh = false, backgroundRefresh = true, intent = SharedActivityIntent.Refresh, fetchReason = InboxFetchReason.Manual)
@@ -7254,6 +7377,20 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                     loweredUnreadCount = currentItem.unreadCount,
                     isTimeOnlyAction = true,
                 )
+                if (threadChannelId != null) {
+                    publishLocalViewerStateWrite(
+                        serverId = targetServerId,
+                        userId = intent.listOwnerUserId ?: previous.ownerUserId,
+                    ) { writeOwner ->
+                        SyncCoreViewerStateWrite.ThreadFollowChanged(
+                            owner = writeOwner,
+                            channelId = threadChannelId,
+                            following = false,
+                            parentChannelId = currentItem.parentChannelId,
+                            taskId = currentItem.taskConversation?.taskId,
+                        )
+                    }
+                }
                 onUnreadCountsChanged()
                 // The mutation response is the server acknowledgement for
                 // this explicit user action.  A later Activity refresh (or
@@ -7306,14 +7443,29 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             }
             if (result.isAcceptedThreadFollowMutation()) {
                 val followServerId = _state.value.ownerServerId ?: previous.ownerServerId
+                val resolvedThreadId = (result as? DataResult.Content)?.data?.threadChannelId ?: target.threadChannelId
                 if (!followServerId.isNullOrBlank()) {
                     onThreadFollowProjection(
                         SharedHomeIntent.NoteLoungeThreadFollowed(
                             serverId = followServerId,
                             parentChannelId = target.parentChannelId?.value,
-                            threadChannelId = (result as? DataResult.Content)?.data?.threadChannelId?.value ?: target.threadChannelId?.value,
+                            threadChannelId = resolvedThreadId?.value,
                         )
                     )
+                    if (resolvedThreadId != null) {
+                        publishLocalViewerStateWrite(
+                            serverId = followServerId,
+                            userId = _state.value.ownerUserId ?: previous.ownerUserId,
+                        ) { writeOwner ->
+                            SyncCoreViewerStateWrite.ThreadFollowChanged(
+                                owner = writeOwner,
+                                channelId = resolvedThreadId,
+                                following = true,
+                                parentChannelId = target.parentChannelId,
+                                taskId = target.taskConversation?.taskId,
+                            )
+                        }
+                    }
                 }
                 onUnreadCountsChanged()
                 if (currentItem == null) {
@@ -7816,6 +7968,23 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                     readReceiptCoordinator?.noteUnreadAnswer(readOwner, targetChannelId, result.data)
                 }
                 applyMarkUnreadOutcome(item, optimisticUnreadCount, targetChannelId, result.data)
+                val markOutcome = result.data.markUnreadOutcome()
+                if (markOutcome != MarkUnreadOutcome.NothingToMark) {
+                    val isDotOnly = markOutcome == MarkUnreadOutcome.Marked
+                    publishLocalViewerStateWrite(
+                        serverId = previous.ownerServerId,
+                        userId = currentUserId() ?: previous.ownerUserId,
+                    ) { writeOwner ->
+                        SyncCoreViewerStateWrite.MarkedUnread(
+                            owner = writeOwner,
+                            channelId = targetChannelId,
+                            unreadCount = if (isDotOnly) 0 else optimisticUnreadCount,
+                            markedUnread = isDotOnly,
+                            taskId = item.taskConversation?.taskId,
+                            source = SyncCoreViewerWriteSource.Activity,
+                        )
+                    }
+                }
             }
             val owner =
                 readReceiptOwnerFactory

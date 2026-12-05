@@ -97,6 +97,10 @@ import build.raft.app.network.sync.CanonicalMessageV2DurableLastKnownReader
 import build.raft.app.network.sync.CanonicalMessageV2DurableAccessEvictor
 import build.raft.app.network.sync.CanonicalMessageV2LocalWriteApplier
 import build.raft.app.network.sync.SyncCoreLocalMessageWriteCoordinator
+import build.raft.app.network.sync.SyncCoreLocalWriteOwner
+import build.raft.app.network.sync.SyncCoreViewerStateWrite
+import build.raft.app.network.sync.SyncCoreViewerStateWriteCoordinator
+import build.raft.app.network.sync.SyncCoreViewerWriteSource
 import build.raft.app.network.sync.ThreadDurableAccessEvictor
 import build.raft.app.network.sync.ThreadEnteredScopeSnapshotLoader
 import build.raft.app.network.sync.ThreadDurablePageExtender
@@ -2876,6 +2880,159 @@ internal class RaftSharedStoreProvider private constructor(
     }
 
     /**
+     * Process-wide Sync Core coordinator for local ViewerState writes (`dm:@artin:#191`):
+     * unifies read predictions, read acknowledgements (single & conversation-read-all), read
+     * failures, mark-unread, mark-done, and thread follow/unfollow across Home, Activity, Tasks,
+     * `SharedFollowedTaskUnreadStore`, `ReadStateV1`, and OS notification dismissal under a strict
+     * `(environmentId, serverId, principalId)` owner partition.
+     */
+    internal val viewerStateWriteCoordinator: SyncCoreViewerStateWriteCoordinator by lazy {
+        SyncCoreViewerStateWriteCoordinator(
+            onWrite = ::handleLocalViewerStateWrite,
+        )
+    }
+
+    private fun handleLocalViewerStateWrite(write: SyncCoreViewerStateWrite) {
+        if (currentLocalWriteEnvironmentId() != write.owner.environmentId) return
+        when (write) {
+            is SyncCoreViewerStateWrite.ReadPredicted -> {
+                RaftConversationReadHost.conversationRead(write.owner.serverId, write.channelId.value)
+                val resolvedTaskId = write.taskId ?: resolveTaskIdForConversation(write.owner.serverId, write.channelId)
+                followedTaskUnreadStore.markConversationRead(write.owner.serverId, write.channelId, resolvedTaskId)
+                threadSendScope.launch {
+                    tasksDataStore.markTaskConversationRead(write.owner.serverId, write.channelId, resolvedTaskId)
+                }
+                homeStores.entries().forEach { (shellScope, store) ->
+                    runOnStoreScope(homeStoreScopes.get(shellScope)) {
+                        store.dispatch(SharedHomeIntent.ApplyReadReceiptPrediction(write.prediction))
+                    }
+                }
+                homeActivityStores.entries().forEach { (shellScope, store) ->
+                    runOnStoreScope(homeActivityStoreScopes.get(shellScope)) {
+                        store.dispatch(SharedActivityIntent.ApplyReadReceiptPrediction(write.prediction))
+                    }
+                }
+            }
+
+            is SyncCoreViewerStateWrite.ReadAcknowledged -> {
+                val readOwner = readReceiptOwner(write.owner.serverId, write.owner.principalId)
+                if (write.readStateVersion != null && write.maxReadSeq != null) {
+                    threadSendScope.launch {
+                        processReadStateV1Canary.applyMutationAck(
+                            owner = readOwner.toReadStateV1ProductionOwner(),
+                            channelId = write.channelId.value,
+                            readStateVersion = write.readStateVersion,
+                            maxReadSeq = write.maxReadSeq,
+                        )
+                    }
+                }
+                if (write.succeeded) {
+                    RaftConversationReadHost.conversationRead(write.owner.serverId, write.channelId.value)
+                    val resolvedTaskId = write.taskId ?: resolveTaskIdForConversation(write.owner.serverId, write.channelId)
+                    followedTaskUnreadStore.markConversationRead(write.owner.serverId, write.channelId, resolvedTaskId)
+                    threadSendScope.launch {
+                        tasksDataStore.markTaskConversationRead(write.owner.serverId, write.channelId, resolvedTaskId)
+                    }
+                }
+                if (write.invalidateReason.isNotBlank()) {
+                    activityUnreadSummaryStore.invalidate(
+                        readOwner.toProcessActivityUnreadOwner(),
+                        reason = write.invalidateReason,
+                    )
+                }
+                val request = write.request
+                val readStateEvent = write.readStateEvent
+                homeActivityStores.entries().forEach { (shellScope, store) ->
+                    runOnStoreScope(homeActivityStoreScopes.get(shellScope)) {
+                        when {
+                            request != null ->
+                                store.dispatch(
+                                    SharedActivityIntent.ApplyReadReceiptResult(
+                                        request = request,
+                                        succeeded = write.succeeded,
+                                        maxReadSeq = write.maxReadSeq,
+                                    )
+                                )
+                            readStateEvent != null ->
+                                store.dispatch(SharedActivityIntent.ApplyRealtimeEvent(readStateEvent))
+                        }
+                    }
+                }
+            }
+
+            is SyncCoreViewerStateWrite.ReadFailed -> {
+                val readOwner = readReceiptOwner(write.owner.serverId, write.owner.principalId)
+                activityUnreadSummaryStore.invalidate(
+                    readOwner.toProcessActivityUnreadOwner(),
+                    reason = "read_failure:${write.request.revision}",
+                )
+                homeStores.entries().forEach { (shellScope, store) ->
+                    runOnStoreScope(homeStoreScopes.get(shellScope)) {
+                        store.dispatch(SharedHomeIntent.ApplyReadReceiptFailure(write.request))
+                    }
+                }
+                homeActivityStores.entries().forEach { (shellScope, store) ->
+                    runOnStoreScope(homeActivityStoreScopes.get(shellScope)) {
+                        store.dispatch(SharedActivityIntent.ApplyReadReceiptFailure(write.request))
+                    }
+                }
+            }
+
+            is SyncCoreViewerStateWrite.MarkedUnread -> {
+                val readOwner = readReceiptOwner(write.owner.serverId, write.owner.principalId)
+                activityUnreadSummaryStore.invalidate(
+                    readOwner.toProcessActivityUnreadOwner(),
+                    reason = "local_mark_unread:${write.source.name.lowercase()}",
+                )
+                if (write.source != SyncCoreViewerWriteSource.Home) {
+                    homeStores.entries().forEach { (shellScope, store) ->
+                        runOnStoreScope(homeStoreScopes.get(shellScope)) {
+                            store.applyLocalViewerStateWrite(write)
+                        }
+                    }
+                }
+                if (write.source != SyncCoreViewerWriteSource.Activity) {
+                    homeActivityStores.entries().forEach { (shellScope, store) ->
+                        runOnStoreScope(homeActivityStoreScopes.get(shellScope)) {
+                            store.applyLocalViewerStateWrite(write)
+                        }
+                    }
+                }
+            }
+
+            is SyncCoreViewerStateWrite.MarkedDone -> {
+                RaftConversationReadHost.conversationRead(write.owner.serverId, write.channelId.value)
+                val resolvedTaskId = write.taskId ?: resolveTaskIdForConversation(write.owner.serverId, write.channelId)
+                followedTaskUnreadStore.markConversationRead(write.owner.serverId, write.channelId, resolvedTaskId)
+                threadSendScope.launch {
+                    tasksDataStore.markTaskConversationRead(write.owner.serverId, write.channelId, resolvedTaskId)
+                }
+                homeStores.entries().forEach { (shellScope, store) ->
+                    runOnStoreScope(homeStoreScopes.get(shellScope)) {
+                        store.applyLocalViewerStateWrite(write)
+                    }
+                }
+            }
+
+            is SyncCoreViewerStateWrite.ThreadFollowChanged -> {
+                if (!write.following) {
+                    val resolvedTaskId = write.taskId ?: resolveTaskIdForConversation(write.owner.serverId, write.channelId)
+                    followedTaskUnreadStore.markConversationUnfollowed(write.owner.serverId, write.channelId, resolvedTaskId)
+                    threadSendScope.launch {
+                        tasksDataStore.markTaskConversationRead(write.owner.serverId, write.channelId, resolvedTaskId)
+                    }
+                } else if (write.parentChannelId != null) {
+                    homeStores.entries().forEach { (shellScope, store) ->
+                        runOnStoreScope(homeStoreScopes.get(shellScope)) {
+                            store.applyLocalViewerStateWrite(write)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /**
      * Publishes an HTTP 200 confirmed [ThreadMessagesPage] (such as a task first-send outside
      * `ThreadRoutePendingSender`) through [localMessageWriteCoordinator] (`dm:@artin:#189`).
      */
@@ -4754,6 +4911,7 @@ internal class RaftSharedStoreProvider private constructor(
                 readReceiptCoordinator = processReadReceiptCoordinator(),
                 readReceiptOwnerFactory = ::readReceiptOwner,
                 readStateV1Canary = processReadStateV1Canary,
+                viewerStateWriteCoordinator = viewerStateWriteCoordinator,
                 pinUpdateFailureCallback = pinUpdateFailureCallback,
                 pinUpdateFailureWithTraceCallback = pinUpdateFailureWithTraceCallback,
                 onConversationReadAllAcknowledged = ::publishConversationReadAllAck,
@@ -4785,6 +4943,7 @@ internal class RaftSharedStoreProvider private constructor(
                 readReceiptCoordinator = processReadReceiptCoordinator(),
                 readReceiptOwnerFactory = ::readReceiptOwner,
                 readStateV1Canary = processReadStateV1Canary,
+                viewerStateWriteCoordinator = viewerStateWriteCoordinator,
                 pinUpdateFailureCallback = pinUpdateFailureCallback,
                 pinUpdateFailureWithTraceCallback = pinUpdateFailureWithTraceCallback,
                 onConversationReadAllAcknowledged = ::publishConversationReadAllAck,
@@ -4930,13 +5089,14 @@ internal class RaftSharedStoreProvider private constructor(
                     readReceiptCoordinator = processReadReceiptCoordinator(),
                     readReceiptOwnerFactory = ::readReceiptOwner,
                     readStateV1Canary = processReadStateV1Canary,
+                    viewerStateWriteCoordinator = viewerStateWriteCoordinator,
                     prewarmReplyThread = prewarmReplyThread,
                     replyThreadContentCached = replyThreadContentCached,
                     replyThreadFreshnessLedger = threadPayloadStore.freshnessLedger,
                     foregroundLoadGate = threadPayloadStore.foregroundLoadGate,
                     onUnreadCountsChanged = onUnreadCountsChanged,
                     onThreadUnfollowProjection = { intent -> homeStores.get(scope)?.dispatch(intent) },
-                    onThreadFollowProjection = { intent -> homeStores.get(scope)?.dispatch(intent) },
+                    onThreadFollowProjection = {},
                     onSummaryFact = ::submitActivitySummaryFact,
                     onSummaryInvalidated = activityUnreadSummaryStore::submitInvalidation,
                     diagnosticsLogger = diagnosticsLogger
@@ -4965,7 +5125,8 @@ internal class RaftSharedStoreProvider private constructor(
                 foregroundLoadGate = threadPayloadStore.foregroundLoadGate,
                 onUnreadCountsChanged = onUnreadCountsChanged ?: {},
                 onThreadUnfollowProjection = { intent -> homeStores.get(scope)?.dispatch(intent) },
-                onThreadFollowProjection = { intent -> homeStores.get(scope)?.dispatch(intent) },
+                onThreadFollowProjection = {},
+                viewerStateWriteCoordinator = viewerStateWriteCoordinator,
                 onSummaryFact = ::submitActivitySummaryFact,
                 onSummaryInvalidated = activityUnreadSummaryStore::submitInvalidation,
                 onBadgeReleased = { serverId ->
@@ -5045,14 +5206,36 @@ internal class RaftSharedStoreProvider private constructor(
 
     private fun publishConversationReadAllAck(accountId: String, event: PerReceiverReadStateChanged) {
         val serverId = event.serverId?.value ?: return
-        activityUnreadSummaryStore.invalidate(
-            readReceiptOwner(serverId, accountId).toProcessActivityUnreadOwner(),
-            reason = "conversation_read_all"
-        )
-        homeActivityStores.entries().forEach { (shellScope, store) ->
-            runOnStoreScope(homeActivityStoreScopes.get(shellScope)) {
-                store.dispatch(SharedActivityIntent.ApplyRealtimeEvent(event))
+        val writeOwner =
+            SyncCoreLocalWriteOwner.orNull(
+                environmentId = currentLocalWriteEnvironmentId(),
+                serverId = serverId,
+                principalId = accountId,
+            ) ?: return
+        if (event.scopes.isEmpty()) {
+            activityUnreadSummaryStore.invalidate(
+                readReceiptOwner(serverId, accountId).toProcessActivityUnreadOwner(),
+                reason = "conversation_read_all",
+            )
+            homeActivityStores.entries().forEach { (shellScope, store) ->
+                runOnStoreScope(homeActivityStoreScopes.get(shellScope)) {
+                    store.dispatch(SharedActivityIntent.ApplyRealtimeEvent(event))
+                }
             }
+            return
+        }
+        event.scopes.forEachIndexed { index, scope ->
+            viewerStateWriteCoordinator.publish(
+                SyncCoreViewerStateWrite.ReadAcknowledged(
+                    owner = writeOwner,
+                    channelId = scope.scopeId,
+                    succeeded = true,
+                    readStateVersion = scope.readStateVersion,
+                    maxReadSeq = scope.maxReadSeq,
+                    readStateEvent = if (index == 0) event else null,
+                    invalidateReason = if (index == 0) "conversation_read_all" else "",
+                )
+            )
         }
     }
 
@@ -5110,61 +5293,38 @@ internal class RaftSharedStoreProvider private constructor(
                     session.servers.none { server -> server.id == owner.serverId }
             },
             onPrediction = { prediction ->
-                // The user read it here: its system notification (Android) goes too.
-                RaftConversationReadHost.conversationRead(prediction.owner.serverId, prediction.channelId.value)
-                // Resolve taskId before clearing followedTaskUnreadStore so `detail=summary` board
-                // rows (without conversationChannelId) and joint-channel local conversation IDs
-                // both clear immediately on Tasks tab/rail and Tasks list (#proj-mobile:#576).
-                val resolvedTaskId = resolveTaskIdForConversation(prediction.owner.serverId, prediction.channelId)
-                // A task conversation read here (from Tasks board or Activity): clear the Tasks
-                // tab/rail unread dot and live followed-task-unread index at once (#triage:#757, web slock#18014).
-                followedTaskUnreadStore.markConversationRead(prediction.owner.serverId, prediction.channelId, resolvedTaskId)
-                // A task conversation read here: the Tasks board's unread pixel on that task goes too
-                // (slock #17919; the same read clears the server's count).
-                threadSendScope.launch {
-                    tasksDataStore.markTaskConversationRead(prediction.owner.serverId, prediction.channelId, resolvedTaskId)
-                }
-                // No summary read here: the prediction adjusts the count locally (Activity's fact) and the
-                // receipt's result ("read_result") is the mark-read's one summary read.
-                homeStores.entries().forEach { (shellScope, store) ->
-                    runOnStoreScope(homeStoreScopes.get(shellScope)) {
-                        store.dispatch(SharedHomeIntent.ApplyReadReceiptPrediction(prediction))
-                    }
-                }
-                homeActivityStores.entries().forEach { (shellScope, store) ->
-                    runOnStoreScope(homeActivityStoreScopes.get(shellScope)) {
-                        store.dispatch(SharedActivityIntent.ApplyReadReceiptPrediction(prediction))
-                    }
+                SyncCoreLocalWriteOwner.orNull(
+                    environmentId = prediction.owner.environmentId,
+                    serverId = prediction.owner.serverId,
+                    principalId = prediction.owner.accountId,
+                )?.let { writeOwner ->
+                    viewerStateWriteCoordinator.publish(
+                        SyncCoreViewerStateWrite.ReadPredicted(
+                            owner = writeOwner,
+                            channelId = prediction.channelId,
+                            prediction = prediction,
+                        )
+                    )
                 }
             },
             onResult = { request, result ->
                 val content = result as? DataResult.Content
-                if (content != null) {
-                    threadSendScope.launch {
-                        processReadStateV1Canary.applyMutationAck(
-                            owner = request.owner.toReadStateV1ProductionOwner(),
-                            channelId = request.channelId.value,
-                            readStateVersion = content.data.readStateVersion,
-                            maxReadSeq = content.data.maxReadSeq,
+                SyncCoreLocalWriteOwner.orNull(
+                    environmentId = request.owner.environmentId,
+                    serverId = request.owner.serverId,
+                    principalId = request.owner.accountId,
+                )?.let { writeOwner ->
+                    viewerStateWriteCoordinator.publish(
+                        SyncCoreViewerStateWrite.ReadAcknowledged(
+                            owner = writeOwner,
+                            channelId = request.channelId,
+                            request = request,
+                            succeeded = result.isReadReceiptSuccess(),
+                            readStateVersion = content?.data?.readStateVersion,
+                            maxReadSeq = content?.data?.maxReadSeq,
+                            invalidateReason = "read_result:${request.revision}",
                         )
-                    }
-                }
-                activityUnreadSummaryStore.invalidate(
-                    request.owner.toProcessActivityUnreadOwner(),
-                    reason = "read_result:${request.revision}"
-                )
-                // The Activity local read hold starts at server confirmation.
-                homeActivityStores.entries().forEach { (shellScope, store) ->
-                    runOnStoreScope(homeActivityStoreScopes.get(shellScope)) {
-                        store.dispatch(
-                            SharedActivityIntent.ApplyReadReceiptResult(
-                                request = request,
-                                succeeded = result.isReadReceiptSuccess(),
-                                // The read ack: settles held `local_read` lowerings (slock #15197).
-                                maxReadSeq = content?.data?.maxReadSeq
-                            )
-                        )
-                    }
+                    )
                 }
                 sharedInfoLogger("SlockReadReceipt", "process_read_receipt")(
                     "result owner=${request.owner.serverId}:${request.owner.accountId} " +
@@ -5176,19 +5336,18 @@ internal class RaftSharedStoreProvider private constructor(
                 processReadStateV1Canary.revoke(owner.toReadStateV1ProductionOwner())
             },
             onFailure = { request, result ->
-                activityUnreadSummaryStore.invalidate(
-                    request.owner.toProcessActivityUnreadOwner(),
-                    reason = "read_failure:${request.revision}"
-                )
-                homeStores.entries().forEach { (shellScope, store) ->
-                    runOnStoreScope(homeStoreScopes.get(shellScope)) {
-                        store.dispatch(SharedHomeIntent.ApplyReadReceiptFailure(request))
-                    }
-                }
-                homeActivityStores.entries().forEach { (shellScope, store) ->
-                    runOnStoreScope(homeActivityStoreScopes.get(shellScope)) {
-                        store.dispatch(SharedActivityIntent.ApplyReadReceiptFailure(request))
-                    }
+                SyncCoreLocalWriteOwner.orNull(
+                    environmentId = request.owner.environmentId,
+                    serverId = request.owner.serverId,
+                    principalId = request.owner.accountId,
+                )?.let { writeOwner ->
+                    viewerStateWriteCoordinator.publish(
+                        SyncCoreViewerStateWrite.ReadFailed(
+                            owner = writeOwner,
+                            channelId = request.channelId,
+                            request = request,
+                        )
+                    )
                 }
                 sharedWarnLogger("SlockReadReceipt", "process_read_receipt")(
                     "failure owner=${request.owner.serverId}:${request.owner.accountId} " +
