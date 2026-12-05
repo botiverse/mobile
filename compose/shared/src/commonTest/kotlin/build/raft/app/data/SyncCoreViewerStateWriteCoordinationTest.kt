@@ -2,6 +2,7 @@ package build.raft.app.data
 
 import build.raft.app.RaftCoreInternalApi
 import build.raft.app.model.ChannelId
+import build.raft.app.model.InboxItemKind
 import build.raft.app.model.MemberId
 import build.raft.app.model.MemberKind
 import build.raft.app.model.MemberProfile
