@@ -2,7 +2,10 @@ package build.raft.app
 
 import androidx.activity.OnBackPressedDispatcher
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
@@ -11,6 +14,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.ExperimentalTestApi
@@ -30,6 +34,7 @@ import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.swipeRight
+import androidx.compose.ui.unit.dp
 import build.raft.app.compat.json.JSONObject
 import build.raft.app.compat.pager.LocalActivity
 import build.raft.app.compat.pager.PageData
@@ -810,7 +815,7 @@ class SettingsFeedbackTicketsPageUiTest {
     }
 
     @Test
-    fun resolvedTicketNoticeAlignsCloseButtonToFirstLine() {
+    fun resolvedTicketNoticePutsCloseButtonUnderTextOnPhone() {
         val resolvedTicket = crash.copy(status = FeedbackTicketStatus.Resolved)
         val detail =
             FeedbackTicketDetail(
@@ -827,64 +832,76 @@ class SettingsFeedbackTicketsPageUiTest {
             onNodeWithText("Crash on launch").performClick()
             waitForIdle()
 
+            // A 390dp notice is under 480dp: the action takes its own line under the text (#proj-mobile:#575).
             val noticeBounds = onNodeWithTag(SettingsFeedbackTicketsResolvedNoticeTag).getUnclippedBoundsInRoot()
             val buttonBounds = onNodeWithText("Close ticket").assertIsDisplayed().assertHasClickAction().getUnclippedBoundsInRoot()
-            val firstLineCenterY = noticeBounds.top.value + 20f
             val buttonCenterY = (buttonBounds.top.value + buttonBounds.bottom.value) / 2f
-
             assertTrue(
-                abs(buttonCenterY - firstLineCenterY) <= 1.5f,
-                "expected Close ticket button center ($buttonCenterY) to align with first line center ($firstLineCenterY) in $noticeBounds",
+                buttonCenterY >= noticeBounds.top.value + 10f + 20f + 4f,
+                "expected Close ticket ($buttonBounds) under the first line of the notice ($noticeBounds)",
             )
+            assertTrue(buttonCenterY <= noticeBounds.bottom.value - 10f, "expected Close ticket inside the notice ($noticeBounds)")
         }
     }
 
     @Test
-    fun panelNoticeAlignsActionToFirstLineAcrossMultiLineAndKeepsSingleLineCompact() {
+    fun panelNoticeStacksActionsUnderTextBelow480AndKeepsThemOnFirstLineFrom480() {
+        val longMessage =
+            "Claude Code turn failed: the runtime exited with code 1 after loading the workspace. " +
+                "Check the computer's log for the missing dependency, then restart the agent and try the turn again."
         runRobolectricComposeUiTest {
             setContent {
                 Host {
                     Column {
                         RaftPanelNotice(
-                            message = "Line one of the notice.\nLine two of the notice.",
-                            modifier = Modifier.testTag("multi_line_panel_notice"),
-                            status = RaftBannerStatus.Success,
-                            actions = { RaftButton(text = "Close ticket", onClick = {}, variant = RaftButtonVariant.Ghost) },
+                            message = longMessage,
+                            modifier = Modifier.testTag("phone_panel_notice"),
+                            actions = { RaftButton(text = "View logs", onClick = {}, variant = RaftButtonVariant.Ghost) },
                         )
+                        Box(Modifier.wrapContentWidth(Alignment.Start, unbounded = true).width(520.dp)) {
+                            RaftPanelNotice(
+                                message = "Line one of the notice.\nLine two of the notice.",
+                                modifier = Modifier.testTag("wide_panel_notice"),
+                                status = RaftBannerStatus.Success,
+                                actions = { RaftButton(text = "Close ticket", onClick = {}, variant = RaftButtonVariant.Ghost) },
+                            )
+                        }
                         RaftPanelNotice(
                             message = "Saved.",
                             modifier = Modifier.testTag("single_line_panel_notice"),
                             status = RaftBannerStatus.Success,
-                            actions = { RaftButton(text = "Undo", onClick = {}, variant = RaftButtonVariant.Ghost) },
                         )
                     }
                 }
             }
             waitForIdle()
 
-            val multiNoticeBounds = onNodeWithTag("multi_line_panel_notice").getUnclippedBoundsInRoot()
-            val multiButtonBounds = onNodeWithText("Close ticket").getUnclippedBoundsInRoot()
-            val multiHeight = multiNoticeBounds.bottom.value - multiNoticeBounds.top.value
-            val multiFirstLineCenterY = multiNoticeBounds.top.value + 20f
-            val multiButtonCenterY = (multiButtonBounds.top.value + multiButtonBounds.bottom.value) / 2f
+            // Under 480dp: the whole message (never clamped), then the action under it, from where the text starts.
+            val phoneNotice = onNodeWithTag("phone_panel_notice").getUnclippedBoundsInRoot()
+            val message = onNodeWithText(longMessage).getUnclippedBoundsInRoot()
+            val phoneButton = onNodeWithText("View logs").getUnclippedBoundsInRoot()
+            assertTrue(message.bottom.value - message.top.value >= 60f - 0.5f, "expected the message in full on 3+ lines, got $message")
+            val phoneButtonCenterY = (phoneButton.top.value + phoneButton.bottom.value) / 2f
+            assertTrue(phoneButtonCenterY >= message.bottom.value + 4f, "expected the action ($phoneButton) under the message ($message)")
+            assertTrue(abs(phoneButton.left.value - message.left.value) <= 1f, "expected the action ($phoneButton) to start with the text ($message)")
+            assertTrue(phoneButtonCenterY <= phoneNotice.bottom.value - 10f, "expected the action inside the notice ($phoneNotice)")
 
-            assertTrue(multiHeight >= 56f, "expected 2-line notice height ~60dp, got $multiHeight")
+            // From 480dp: on the right, centred on the first line, the strip as tall as its text.
+            val wideNotice = onNodeWithTag("wide_panel_notice").getUnclippedBoundsInRoot()
+            val wideButton = onNodeWithText("Close ticket").getUnclippedBoundsInRoot()
+            val wideHeight = wideNotice.bottom.value - wideNotice.top.value
+            val wideFirstLineCenterY = wideNotice.top.value + 20f
+            val wideButtonCenterY = (wideButton.top.value + wideButton.bottom.value) / 2f
+            assertTrue(wideHeight in 56f..62f, "expected 2-line notice height ~60dp, got $wideHeight")
             assertTrue(
-                abs(multiButtonCenterY - multiFirstLineCenterY) <= 1.5f,
-                "expected multi-line action center ($multiButtonCenterY) to align with first line center ($multiFirstLineCenterY) in $multiNoticeBounds",
+                abs(wideButtonCenterY - wideFirstLineCenterY) <= 1.5f,
+                "expected the action center ($wideButtonCenterY) on the first line center ($wideFirstLineCenterY) in $wideNotice",
             )
+            assertTrue(wideButton.right.value >= wideNotice.right.value - 16f - 0.5f, "expected the action at the end of $wideNotice")
 
-            val singleNoticeBounds = onNodeWithTag("single_line_panel_notice").getUnclippedBoundsInRoot()
-            val singleButtonBounds = onNodeWithText("Undo").getUnclippedBoundsInRoot()
-            val singleHeight = singleNoticeBounds.bottom.value - singleNoticeBounds.top.value
-            val singleNoticeCenterY = (singleNoticeBounds.top.value + singleNoticeBounds.bottom.value) / 2f
-            val singleButtonCenterY = (singleButtonBounds.top.value + singleButtonBounds.bottom.value) / 2f
-
-            assertTrue(singleHeight <= 42f, "expected single-line notice height ~40dp without action inflation, got $singleHeight")
-            assertTrue(
-                abs(singleButtonCenterY - singleNoticeCenterY) <= 1.5f,
-                "expected single-line action center ($singleButtonCenterY) to match notice center ($singleNoticeCenterY) in $singleNoticeBounds",
-            )
+            val singleNotice = onNodeWithTag("single_line_panel_notice").getUnclippedBoundsInRoot()
+            val singleHeight = singleNotice.bottom.value - singleNotice.top.value
+            assertTrue(singleHeight <= 42f, "expected single-line notice height ~40dp, got $singleHeight")
         }
     }
 

@@ -8,6 +8,7 @@ import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -36,7 +37,6 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import build.raft.designsystem.text.RaftText
@@ -331,19 +331,30 @@ private fun RaftBannerBody(
     }
 }
 
-/** raft-ui: inline actions from 452dp of banner content (a 480dp banner at `md`). */
-private val RaftBannerInlineActionMinWidth = 452.dp
+/**
+ * raft-ui: the narrowest notice whose actions sit beside its text. Below it a [RaftBanner]'s
+ * buttons and a [RaftPanelNotice]'s actions take a line of their own under the text.
+ */
+internal val RaftNoticeInlineActionsMinWidth = 480.dp
+
+/** [RaftNoticeInlineActionsMinWidth] as banner content: 452dp inside a `md` banner's 14dp sides. */
+private val RaftBannerInlineActionMinWidth = RaftNoticeInlineActionsMinWidth - raftBannerMetrics(RaftBannerSize.Md).paddingX * 2
 
 /**
  * raft-ui PanelNotice: something in one panel failed. A full-width strip directly under
  * the panel header, no radius, no hairline of its own: the panel header's seam is above
  * it and a `line-seam` below. The [status]'s icon (16dp, in `foreground`; none for
  * `Default`) leads the one message, centred on its first line (raft-ui 0.22, #709: a notice
- * never leads with a status light). The message is semibold `text-callout`, at most
- * [maxLines] lines, 16dp from the sides on a phone; [actions] sit on the right, centred on
- * the first line.
- * With [stackActions] the actions move to their own row under the message (aligned with the
- * text), so a long message such as a runtime error keeps the full width.
+ * never leads with a status light). The message is semibold `text-callout`, 16dp from the
+ * sides on a phone, and always shown in full: a reason the system gives is never clamped
+ * (#proj-mobile:#575).
+ *
+ * [actions] sit on the right, centred on the first line, in a notice at least
+ * [RaftNoticeInlineActionsMinWidth] (480dp, where [RaftBanner]'s buttons also leave the text's
+ * line). In a narrower notice, such as any on a phone, they take a line of their own under the
+ * text, starting where the text starts (not under the icon), so the message keeps the full
+ * width (#proj-mobile:#575, web #574). [stackActions] puts them there at every width. Either
+ * way they are read after the text.
  * [status] is [RaftBannerStatus.Warning] for something to fix, `Destructive` only for
  * what cannot be undone.
  *
@@ -352,11 +363,7 @@ private val RaftBannerInlineActionMinWidth = 452.dp
  * takes the icon's place, centred in the 16dp icon column on the first line. It is decorative;
  * the message says what waits. Use it with [RaftBannerStatus.Info]: waiting is not a problem.
  *
- * [messageTooltip] puts the whole message in a [RaftTooltip] on it (a pointer over it, or a long
- * press), for a message clamped to [maxLines] (slock's agent error notice: `line-clamp-2` inside a
- * Tooltip with the same text).
- *
- * [details] are further lines under the message, unclamped, in regular `text-callout` and
+ * [details] are further lines under the message, in regular `text-callout` and
  * `foreground-muted` (slock's billing notice: a title, then `font-normal text-foreground-muted`
  * lines in the same PanelNoticeContent).
  */
@@ -365,32 +372,21 @@ fun RaftPanelNotice(
     message: String,
     modifier: Modifier = Modifier,
     status: RaftBannerStatus = RaftBannerStatus.Warning,
-    maxLines: Int = 2,
     stackActions: Boolean = false,
     pending: Boolean = false,
-    messageTooltip: Boolean = false,
     details: List<String> = emptyList(),
     actions: (@Composable RowScope.() -> Unit)? = null,
 ) {
     val colors = RaftTheme.colors
     val seam = colors.lineSeam
     val messageText: @Composable (Modifier) -> Unit = { textModifier ->
-        val text: @Composable (Modifier) -> Unit = { modifier ->
+        val headline: @Composable (Modifier) -> Unit = { headlineModifier ->
             RaftText(
                 message,
-                modifier = modifier,
+                modifier = headlineModifier,
                 style = RaftTheme.typography.callout.copy(fontWeight = FontWeight.SemiBold),
                 color = colors.foreground,
-                maxLines = maxLines,
-                overflow = TextOverflow.Ellipsis,
             )
-        }
-        val headline: @Composable (Modifier) -> Unit = { headlineModifier ->
-            if (messageTooltip) {
-                RaftTooltip(text = message, modifier = headlineModifier) { text(Modifier) }
-            } else {
-                text(headlineModifier)
-            }
         }
         if (details.isEmpty()) {
             headline(textModifier)
@@ -407,56 +403,60 @@ fun RaftPanelNotice(
             }
         }
     }
-    Row(
-        modifier
-            .fillMaxWidth()
-            .background(raftBannerFill(status, colors))
-            .drawBehind {
-                val w = RaftStroke.Hairline.toPx()
-                drawLine(seam, Offset(0f, size.height - w / 2f), Offset(size.width, size.height - w / 2f), strokeWidth = w)
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        val stacked = stackActions || maxWidth < RaftNoticeInlineActionsMinWidth
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .background(raftBannerFill(status, colors))
+                .drawBehind {
+                    val w = RaftStroke.Hairline.toPx()
+                    drawLine(seam, Offset(0f, size.height - w / 2f), Offset(size.width, size.height - w / 2f), strokeWidth = w)
+                }
+                .heightIn(min = 40.dp)
+                .raftSafeAreaHorizontalPadding()
+                .padding(horizontal = 16.dp, vertical = 10.dp)
+                .semantics { liveRegion = LiveRegionMode.Polite },
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.Top,
+        ) {
+            // `[&>svg]:lead-icon`: the 16dp icon centred on the 20dp first line.
+            if (pending) {
+                Box(Modifier.width(16.dp).height(20.dp).clearAndSetSemantics {}, contentAlignment = Alignment.Center) {
+                    RaftSpinner(color = colors.foreground)
+                }
+            } else {
+                status.glyph?.let { glyph ->
+                    Box(Modifier.height(20.dp), contentAlignment = Alignment.Center) {
+                        RaftGlyphIcon(glyph, size = 16.dp, color = colors.foreground)
+                    }
+                }
             }
-            .heightIn(min = 40.dp)
-            .raftSafeAreaHorizontalPadding()
-            .padding(horizontal = 16.dp, vertical = 10.dp)
-            .semantics { liveRegion = LiveRegionMode.Polite },
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        verticalAlignment = Alignment.Top,
-    ) {
-        // `[&>svg]:lead-icon`: the 16dp icon centred on the 20dp first line.
-        if (pending) {
-            Box(Modifier.width(16.dp).height(20.dp).clearAndSetSemantics {}, contentAlignment = Alignment.Center) {
-                RaftSpinner(color = colors.foreground)
+            if (stacked && actions != null) {
+                // Under the text, from where the text starts; the same 12dp between actions.
+                Column(Modifier.weight(1f)) {
+                    messageText(Modifier)
+                    CompositionLocalProvider(LocalRaftSurfaceColor provides raftBannerFill(status, colors).compositeOver(RaftTheme.surfaceColor)) {
+                        Row(
+                            Modifier.padding(top = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) { actions() }
+                    }
+                }
+                return@Row
             }
-        } else {
-            status.glyph?.let { glyph ->
+            messageText(Modifier.weight(1f))
+            if (actions != null) {
+                // `-my-1.5`: a 32dp button doesn't make the strip taller; it centres on the first line.
                 Box(Modifier.height(20.dp), contentAlignment = Alignment.Center) {
-                    RaftGlyphIcon(glyph, size = 16.dp, color = colors.foreground)
-                }
-            }
-        }
-        if (stackActions && actions != null) {
-            Column(Modifier.weight(1f)) {
-                messageText(Modifier)
-                CompositionLocalProvider(LocalRaftSurfaceColor provides raftBannerFill(status, colors).compositeOver(RaftTheme.surfaceColor)) {
-                    Row(
-                        Modifier.padding(top = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) { actions() }
-                }
-            }
-            return@Row
-        }
-        messageText(Modifier.weight(1f))
-        if (actions != null) {
-            // `-my-1.5`: a 32dp button doesn't make the strip taller; it centres on the first line.
-            Box(Modifier.height(20.dp), contentAlignment = Alignment.Center) {
-                CompositionLocalProvider(LocalRaftSurfaceColor provides raftBannerFill(status, colors).compositeOver(RaftTheme.surfaceColor)) {
-                    Row(
-                        Modifier.wrapContentHeight(unbounded = true),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) { actions() }
+                    CompositionLocalProvider(LocalRaftSurfaceColor provides raftBannerFill(status, colors).compositeOver(RaftTheme.surfaceColor)) {
+                        Row(
+                            Modifier.wrapContentHeight(unbounded = true),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) { actions() }
+                    }
                 }
             }
         }

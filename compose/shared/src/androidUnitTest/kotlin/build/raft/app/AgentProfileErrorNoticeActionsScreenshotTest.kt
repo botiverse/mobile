@@ -26,9 +26,11 @@ import org.robolectric.annotation.GraphicsMode
 /**
  * JVM screenshots of an agent profile with a failed turn (#proj-mobile:#565), at phone width in
  * English and Chinese: the runtime error notice under the header (web AgentRuntimeErrorNotice: the
- * error, then its Copy info button and View logs link on the right of the first line) and the
- * actions card at the end of the profile (web AgentActionRows). Verify / record as
- * [RaftRobolectricScreenshot].
+ * error in full, then its Copy info button and View logs link on their own line under it, from
+ * where the text starts; #proj-mobile:#575) and the actions card at the end of the profile (web
+ * AgentActionRows). Also a long error that wraps 4+ lines, never clamped, and a 600dp window,
+ * where the notice is 480dp or wider and the actions stay on the right of the first line.
+ * Verify / record as [RaftRobolectricScreenshot].
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -44,12 +46,24 @@ class AgentProfileErrorNoticeActionsScreenshotTest {
     @Config(sdk = [34], qualifiers = "zh-rCN-w390dp-h520dp-xxhdpi")
     fun chinese() = capture("agent.profile.error-notice-actions.zh")
 
-    private fun capture(name: String) {
+    @Test
+    @Config(sdk = [34], qualifiers = "w390dp-h600dp-xxhdpi")
+    fun englishLongError() = capture("agent.profile.error-notice-actions.long", LongErrorDetail)
+
+    @Test
+    @Config(sdk = [34], qualifiers = "zh-rCN-w390dp-h600dp-xxhdpi")
+    fun chineseLongError() = capture("agent.profile.error-notice-actions.long.zh", LongErrorDetail)
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w600dp-h520dp-xxhdpi")
+    fun englishWide() = capture("agent.profile.error-notice-actions.wide")
+
+    private fun capture(name: String, errorDetail: String = ErrorDetail) {
         RaftRobolectricScreenshot.capture(name, RaftAppAppearance.Light, reportDir = "build/reports/home-screenshots", activities = activities) {
             RaftDesignSystemTheme {
                 Column(Modifier.fillMaxSize().background(RaftColor.SurfaceWhite)) {
                     MembersAgentRuntimeErrorBanner(
-                        errorText = agentRuntimeErrorDisplayText(AgentRuntimeErrorDisplay.Raw(ErrorDetail)),
+                        errorText = agentRuntimeErrorDisplayText(AgentRuntimeErrorDisplay.Raw(errorDetail)),
                         canViewPrivate = true,
                         showViewLogs = true,
                         onViewLogs = {},
@@ -77,6 +91,11 @@ class AgentProfileErrorNoticeActionsScreenshotTest {
 }
 
 private const val ErrorDetail = "Claude Code turn failed: You've hit your weekly limit · resets 7am (UTC)"
+
+private const val LongErrorDetail =
+    "Claude Code turn failed: the runtime exited with code 1 after loading the workspace. npm ERR! code ERESOLVE: " +
+        "unable to resolve dependency tree while installing @anthropic-ai/claude-code. Check the computer's log for " +
+        "the missing dependency, then restart the agent and try the turn again."
 
 private val Agent =
     MemberProfile(

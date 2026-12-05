@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -136,6 +137,7 @@ import build.raft.designsystem.components.RaftSwitch
 import build.raft.designsystem.components.RaftTaskStatus
 import build.raft.designsystem.components.RaftTaskStatusBadge
 import build.raft.designsystem.components.RaftTaskStatusBadgeSize
+import build.raft.designsystem.components.RaftTextLink
 import build.raft.designsystem.components.RaftUnreadCount
 import build.raft.designsystem.components.raftActiveStickerLook
 import build.raft.designsystem.components.raftPressOverlay
@@ -1061,12 +1063,49 @@ fun BannerGallery() {
         Caption("Panel notice, stacked actions")
         RaftPanelNotice(
             "Wug couldn't start: the runtime exited with code 1 after loading the workspace. Check the computer's log for the missing dependency and restart the agent.",
-            maxLines = 4,
             stackActions = true,
             actions = {
                 RaftButton("Copy Info", onClick = {}, variant = RaftButtonVariant.Ghost)
                 RaftButton("View Logs", onClick = {}, variant = RaftButtonVariant.Ghost)
             },
+        )
+    }
+}
+
+/**
+ * RaftPanelNotice's actions by width (#proj-mobile:#575, web #574): in a phone-width notice
+ * (380) they take their own line under the text, from where the text starts, and the text is
+ * never clamped, however many lines it takes; from 480 (520 here) they stay on the right of
+ * the first line. The actions are the agent error notice's: a ghost copy icon button and a
+ * footnote View logs link.
+ */
+@VCase("ds.panel-notice.actions-by-width")
+@Composable
+fun PanelNoticeActionsByWidth() {
+    val actions: @Composable RowScope.() -> Unit = {
+        RaftIconButton(onClick = {}, tooltip = "Copy info", variant = RaftButtonVariant.Ghost, size = RaftIconButtonSize.Md) {
+            RaftGlyphIcon(RaftGlyph.Copy, size = 16.dp)
+        }
+        RaftTextLink(text = "View logs", onClick = {}, style = RaftTheme.typography.footnote, maxLines = 1)
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Caption("380: actions under the text")
+        RaftPanelNotice("Claude Code turn failed: You've hit your weekly limit · resets 7am (UTC)", Modifier.width(380.dp), actions = actions)
+        Caption("380: a long error, in full")
+        RaftPanelNotice(
+            "Claude Code turn failed: the runtime exited with code 1 after loading the workspace. npm ERR! code ERESOLVE: " +
+                "unable to resolve dependency tree while installing @anthropic-ai/claude-code. Check the computer's log for " +
+                "the missing dependency, then restart the agent and try the turn again.",
+            Modifier.width(380.dp),
+            actions = actions,
+        )
+        Caption("520: actions on the right of the first line")
+        RaftPanelNotice("Claude Code turn failed: You've hit your weekly limit · resets 7am (UTC)", Modifier.width(520.dp), actions = actions)
+        RaftPanelNotice(
+            "Claude Code turn failed: the runtime exited with code 1 after loading the workspace. Check the computer's log " +
+                "for the missing dependency, then restart the agent.",
+            Modifier.width(520.dp),
+            actions = actions,
         )
     }
 }

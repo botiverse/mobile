@@ -1515,20 +1515,18 @@ internal fun MembersAgentRuntimeErrorBanner(
         )
         return
     }
-    // raft-ui PanelNotice under the header, as web AgentRuntimeErrorNotice: the runtime error, then
-    // its actions on the right, centred on the first line (PanelNoticeActions): a ghost icon button
-    // that copies the diagnostic info (web CopyableCodeAction, `icon-md` with the 16px Copy, turning
-    // to a check once copied) and a `text-footnote` View logs TextLink (raft-design "When something
-    // fails": a button that copies, and a View logs link). Web `line-clamp-2`, with the whole text
-    // in a tooltip on the notice (a long press here).
+    // raft-ui PanelNotice under the header, as web AgentRuntimeErrorNotice: the runtime error in
+    // full, then its actions (PanelNoticeActions): on a phone on their own line under the error from
+    // where its text starts, on the right of its first line from 480dp (#proj-mobile:#575). A ghost
+    // icon button that copies the diagnostic info (web CopyableCodeAction, `icon-md` with the 16px
+    // Copy, turning to a check once copied) and a `text-footnote` View logs TextLink (raft-design
+    // "When something fails": a button that copies, and a View logs link).
     RaftPanelNotice(
         message = if (canViewPrivate || coded != null) errorText else stringResource(Res.string.member_state_agent_error),
         modifier = modifier,
         // Web: a manager's detail goes under the code's headline (muted).
         details = listOfNotNull(coded?.detail?.trim()?.takeIf { canViewPrivate && it.isNotEmpty() }),
         status = RaftBannerStatus.Warning,
-        maxLines = 2,
-        messageTooltip = true,
         actions = if (canViewPrivate) {
             {
                 // Web CopyableCodeAction: a check and "Copied" for a moment after a copy, then back.
