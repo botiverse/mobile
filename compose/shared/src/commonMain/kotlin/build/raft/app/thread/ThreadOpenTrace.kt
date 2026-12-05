@@ -112,7 +112,11 @@ internal object ThreadOpenShiftRowKind {
     const val QuoteReply = "quote_reply"
     const val System = "system"
     const val Text = "text"
-    const val Chrome = "chrome"
+    const val ChromeBottomPadding = "chrome_bottom_padding"
+    const val ChromeOlderBoundary = "chrome_older_boundary"
+    const val ChromeNewerBoundary = "chrome_newer_boundary"
+    const val ChromeOriginPlaceholder = "chrome_origin_placeholder"
+    const val ChromeLoadingEmpty = "chrome_loading_empty"
     const val Unknown = "unknown"
 }
 
@@ -149,6 +153,14 @@ internal interface ThreadOpenFrameRows {
 
     /** Bounded [ThreadOpenShiftRowKind] for [key]; called only on shift frames with `rows_resized > 0`. */
     fun rowKind(key: Any): String = ThreadOpenShiftRowKind.Unknown
+
+    /**
+     * Whether [key] is a persistent non-content chrome sentinel (e.g. bottom scroll padding or
+     * pagination boundary) that can stay visible across a full-page content replacement. Persistent
+     * chrome rows still contribute to `deltaPx` and `rows_resized`, but do not count as content
+     * overlap when classifying `content_mutation:replace`.
+     */
+    fun isPersistentChromeKey(key: Any): Boolean = false
 }
 
 /** Everything else a frame reads; one instance per recorder, refilled every frame. */
@@ -251,6 +263,7 @@ internal class ThreadOpenTraceSession(
     private var prevOffsets = IntArray(ThreadOpenMaxTrackedRows)
     private var prevSizes = IntArray(ThreadOpenMaxTrackedRows)
     private var prevCount = -1
+    private var prevHasContent = false
     private var curKeys = arrayOfNulls<Any>(ThreadOpenMaxTrackedRows)
     private var curOffsets = IntArray(ThreadOpenMaxTrackedRows)
     private var curSizes = IntArray(ThreadOpenMaxTrackedRows)
@@ -393,10 +406,13 @@ internal class ThreadOpenTraceSession(
 
     private fun observeRows(rows: ThreadOpenFrameRows, inputs: ThreadOpenFrameInputs, t: Long) {
         val count = minOf(rows.count, ThreadOpenMaxTrackedRows)
+        var curHasContent = false
         for (i in 0 until count) {
-            curKeys[i] = rows.key(i)
+            val key = rows.key(i)
+            curKeys[i] = key
             curOffsets[i] = rows.offset(i)
             curSizes[i] = rows.size(i)
+            if (!rows.isPersistentChromeKey(key)) curHasContent = true
         }
         val total = rows.totalItems
         val width = rows.viewportWidth
@@ -406,14 +422,17 @@ internal class ThreadOpenTraceSession(
             // The largest move of a row on screen in both frames (CLS-like: a row growing pushes
             // its neighbours; a scroll moves them all).
             var deltaPx = 0
-            var common = false
+            var commonAny = false
+            var commonContent = false
             var rowsResized = 0
             var maxRowDeltaPx = 0
             var maxRowKey: Any? = null
             for (i in 0 until count) {
-                val p = indexOfPrevious(curKeys[i])
+                val key = curKeys[i] ?: continue
+                val p = indexOfPrevious(key)
                 if (p < 0) continue
-                common = true
+                commonAny = true
+                if (!rows.isPersistentChromeKey(key)) commonContent = true
                 val moved = abs(curOffsets[i] - prevOffsets[p])
                 if (moved > deltaPx) deltaPx = moved
                 val sizeDelta = abs(curSizes[i] - prevSizes[p])
@@ -421,11 +440,16 @@ internal class ThreadOpenTraceSession(
                     rowsResized += 1
                     if (sizeDelta > maxRowDeltaPx) {
                         maxRowDeltaPx = sizeDelta
-                        maxRowKey = curKeys[i]
+                        maxRowKey = key
                     }
                 }
             }
-            val replaced = !common
+            val replaced =
+                if (prevHasContent && curHasContent) {
+                    !commonContent
+                } else {
+                    !commonAny
+                }
             val movedPx = if (replaced) height else deltaPx
             val density = if (inputs.density > 0f) inputs.density else 1f
             val movedDp = movedPx / density
@@ -477,6 +501,7 @@ internal class ThreadOpenTraceSession(
             prevKeys[i] = null
         }
         prevCount = count
+        prevHasContent = curHasContent
         prevTotal = total
         prevWidth = width
         prevHeight = height

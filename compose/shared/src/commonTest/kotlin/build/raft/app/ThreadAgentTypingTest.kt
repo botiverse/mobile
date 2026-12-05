@@ -1,5 +1,7 @@
 package build.raft.app
 
+import build.raft.app.data.SharedServerChannelMembersSlice
+import build.raft.app.data.SharedServerMembersLoadStatus
 import build.raft.app.model.AvatarReference
 import build.raft.app.model.MemberId
 import build.raft.app.model.MemberKind
@@ -14,7 +16,9 @@ import build.raft.app.thread.ThreadAgentTypingLineHeight
 import build.raft.app.thread.ThreadAgentTypingListEndHeight
 import build.raft.app.thread.ThreadTypingAgent
 import build.raft.app.thread.agentTypingConversation
+import build.raft.app.thread.matchingChannelOrNull
 import build.raft.app.thread.resolveThreadTypingAgents
+import build.raft.app.thread.resolveThreadWorkingChannelAgentIds
 import build.raft.app.thread.threadBottomSpacerAndAnchorTrailingHeight
 import build.raft.app.thread.threadMessageListEndFadeGradientHeight
 import build.raft.app.thread.threadTypingLineEndFollowsLatest
@@ -151,5 +155,73 @@ class ThreadAgentTypingTest {
             ),
             agents,
         )
+    }
+
+    @Test fun workingChannelAgentIdsFallbackToCachedChannelMembersOnFirstFrameAndRespectAuthoritativeSlice() {
+        val cachedStandIn =
+            listOf(
+                MemberProfile(MemberId("niko"), displayName = "Niko", handle = "niko", kind = MemberKind.Agent),
+                MemberProfile(MemberId("artin"), displayName = "Artin", handle = "artin", kind = MemberKind.Human),
+            )
+        val payloadMembers =
+            listOf(
+                RaftThreadMemberItem(id = "kirby", displayName = "Kirby", kind = "agent"),
+                RaftThreadMemberItem(id = "lu", displayName = "Lu", kind = "human"),
+            )
+
+        // Frame 1 before payload.members hydrates: cached per-channel stand-in resolves channel agents.
+        assertEquals(
+            setOf("niko"),
+            resolveThreadWorkingChannelAgentIds(
+                payloadMembers = emptyList(),
+                cachedChannelMembers = cachedStandIn,
+                cachedChannelMembersAuthoritative = false,
+            ),
+        )
+
+        // Hydrated payload.members wins over a non-authoritative stand-in.
+        assertEquals(
+            setOf("kirby"),
+            resolveThreadWorkingChannelAgentIds(
+                payloadMembers = payloadMembers,
+                cachedChannelMembers = cachedStandIn,
+                cachedChannelMembersAuthoritative = false,
+            ),
+        )
+
+        // Authoritative loaded slice overrides stale payloadMembers (including agent removal).
+        assertEquals(
+            emptySet(),
+            resolveThreadWorkingChannelAgentIds(
+                payloadMembers = payloadMembers,
+                cachedChannelMembers =
+                    listOf(
+                        MemberProfile(MemberId("artin"), displayName = "Artin", handle = "artin", kind = MemberKind.Human),
+                    ),
+                cachedChannelMembersAuthoritative = true,
+            ),
+        )
+        assertEquals(
+            setOf("niko"),
+            resolveThreadWorkingChannelAgentIds(
+                payloadMembers = payloadMembers,
+                cachedChannelMembers = cachedStandIn,
+                cachedChannelMembersAuthoritative = true,
+            ),
+        )
+    }
+
+    @Test
+    fun matchingChannelOrNullRejectsStaleCrossChannelOrServerSlice() {
+        val slice =
+            SharedServerChannelMembersSlice(
+                serverId = "server-a",
+                channelId = "chan-a",
+                status = SharedServerMembersLoadStatus.Loaded,
+            )
+        assertEquals(slice, slice.matchingChannelOrNull(serverId = "server-a", channelId = "chan-a"))
+        assertNull(slice.matchingChannelOrNull(serverId = "server-a", channelId = "chan-b"))
+        assertNull(slice.matchingChannelOrNull(serverId = "server-b", channelId = "chan-a"))
+        assertNull((null as SharedServerChannelMembersSlice?).matchingChannelOrNull("server-a", "chan-a"))
     }
 }

@@ -164,6 +164,15 @@ private const val ThreadMessageListKeyPrefix = "thread-page:"
 private const val ThreadMessageRandomKeyPrefix = "random:"
 
 /**
+ * Persistent non-content sentinels in the thread list that can stay visible across a full-page
+ * content swap without meaning any message row overlapped.
+ */
+internal fun isThreadOpenPersistentChromeKey(key: Any): Boolean =
+    key == ThreadBottomScrollPaddingListItemKey ||
+        key == ThreadOlderMessagesListItemKey ||
+        key == ThreadNewerMessagesListItemKey
+
+/**
  * Classifies a resized message list item key against the current [slice] into a bounded
  * [ThreadOpenShiftRowKind] value. Invoked only on shift frames where `rows_resized > 0`.
  */
@@ -174,16 +183,14 @@ internal fun threadOpenShiftRowKindForKey(
 ): String {
     if (key == ThreadOriginListItemKey) {
         return slice.originMessage?.let { classifyThreadOpenShiftMessageRowKind(it, appHosts) }
-            ?: ThreadOpenShiftRowKind.Chrome
+            ?: ThreadOpenShiftRowKind.ChromeOriginPlaceholder
     }
-    if (
-        key == ThreadOlderMessagesListItemKey ||
-            key == ThreadReplyEmptyListItemKey ||
-            key == ThreadReplyLoadingListItemKey ||
-            key == ThreadNewerMessagesListItemKey ||
-            key == ThreadBottomScrollPaddingListItemKey
-    ) {
-        return ThreadOpenShiftRowKind.Chrome
+    when (key) {
+        ThreadBottomScrollPaddingListItemKey -> return ThreadOpenShiftRowKind.ChromeBottomPadding
+        ThreadOlderMessagesListItemKey -> return ThreadOpenShiftRowKind.ChromeOlderBoundary
+        ThreadNewerMessagesListItemKey -> return ThreadOpenShiftRowKind.ChromeNewerBoundary
+        ThreadReplyEmptyListItemKey,
+        ThreadReplyLoadingListItemKey -> return ThreadOpenShiftRowKind.ChromeLoadingEmpty
     }
     val keyString = key as? String ?: return ThreadOpenShiftRowKind.Unknown
     if (!keyString.startsWith(ThreadMessageListKeyPrefix)) return ThreadOpenShiftRowKind.Unknown
@@ -276,6 +283,8 @@ private class LazyListFrameRows : ThreadOpenFrameRows {
     override fun size(index: Int): Int = info!!.visibleItemsInfo[index].size
 
     override fun rowKind(key: Any): String = resolveRowKind?.invoke(key) ?: ThreadOpenShiftRowKind.Unknown
+
+    override fun isPersistentChromeKey(key: Any): Boolean = isThreadOpenPersistentChromeKey(key)
 }
 
 /**

@@ -1969,8 +1969,8 @@ private fun ThreadMessagesListContent(
         }
     }
     // Wait until the initial push slide settles before signaling FirstContentReady so background
-    // member hydration, secondary summary apply, and SharedForegroundLoadGate release do not
-    // contend with the ~300ms push animation. Cached content still paints immediately on Frame 1.
+    // member hydration and SharedForegroundLoadGate release do not contend with the ~300ms push
+    // animation. Cached content and ready secondary timeline patches paint immediately.
     ThreadAfterMotionEffect(
         threadInstanceKey,
         latestItemIndex,

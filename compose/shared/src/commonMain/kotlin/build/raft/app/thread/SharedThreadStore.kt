@@ -376,9 +376,9 @@ internal class SharedThreadStore(
     private var routeStaleTokenValue = MviStaleToken.Initial.value
     private var nextThreadRepliesRebaselineGeneration: Long = 0L
     /**
-     * What loads after the main content; see [ThreadSecondaryHydration]. It owns [firstContentReadyRouteKey],
-     * [pendingAuxiliaryHydration] and [pendingSecondaryTimelineApply]; start, clear and the jumps still reset them
-     * here. Its jobs stay here: start / refresh and [clear] cancel them.
+     * What loads after the main content; see [ThreadSecondaryHydration]. It owns [firstContentReadyRouteKey]
+     * and [pendingAuxiliaryHydration]; start, clear and the jumps still reset them here. Its jobs stay here:
+     * start / refresh and [clear] cancel them.
      */
     private val threadSecondaryHydration =
         ThreadSecondaryHydration(
@@ -417,11 +417,6 @@ internal class SharedThreadStore(
         get() = threadSecondaryHydration.pendingAuxiliaryHydration
         set(value) {
             threadSecondaryHydration.pendingAuxiliaryHydration = value
-        }
-    private var pendingSecondaryTimelineApply: ThreadSecondaryHydration.PendingSecondaryTimelineApply?
-        get() = threadSecondaryHydration.pendingSecondaryTimelineApply
-        set(value) {
-            threadSecondaryHydration.pendingSecondaryTimelineApply = value
         }
     /**
      * The open conversation's access; see [ThreadAccessResolver]. It owns [initialAccessStateMutex]; start,
@@ -602,7 +597,6 @@ internal class SharedThreadStore(
                 }
                 secondaryTimelineRefreshJob?.cancel()
                 secondaryTimelineRefreshJob = null
-                pendingSecondaryTimelineApply = null
                 focusedOriginHydrationJob?.cancel()
                 focusedOriginHydrationJob = null
                 homeContextHydrationJob?.cancel()
@@ -960,7 +954,6 @@ internal class SharedThreadStore(
         lastRoutePayload = null
         firstContentReadyRouteKey = null
         pendingAuxiliaryHydration = null
-        pendingSecondaryTimelineApply = null
         releaseForegroundLoadLease(expected = null, reason = "cleared")
         loadOlderState = null
         advanceRouteStaleToken()
@@ -1206,7 +1199,6 @@ internal class SharedThreadStore(
         lastRoutePayload = routeContextPayload
         firstContentReadyRouteKey = null
         pendingAuxiliaryHydration = null
-        pendingSecondaryTimelineApply = null
         val routeIdentity = routeContextPayload.resolveThreadRouteIdentity()
         val threadId = routeIdentity.timelineKey
         markVisibleReadDispatchedForRoute = false
@@ -3313,7 +3305,6 @@ internal class SharedThreadStore(
         loadJob = null
         secondaryTimelineRefreshJob?.cancel()
         secondaryTimelineRefreshJob = null
-        pendingSecondaryTimelineApply = null
         val staleToken = advanceRouteStaleToken()
         diagnosticsLogger?.invoke(
             "thread_jump_to_latest result=requested visibleMessages=${initial.messages.size} " +
@@ -4063,7 +4054,6 @@ internal class SharedThreadStore(
         realtimeGapRecoveryJob = null
         secondaryTimelineRefreshJob?.cancel()
         secondaryTimelineRefreshJob = null
-        pendingSecondaryTimelineApply = null
         val staleToken = advanceRouteStaleToken()
         diagnosticsLogger?.invoke(
             "thread_jump_to_message result=requested target=${target.take(8)} visibleMessages=${initial.messages.size}"
@@ -4134,7 +4124,6 @@ internal class SharedThreadStore(
         realtimeGapRecoveryJob = null
         secondaryTimelineRefreshJob?.cancel()
         secondaryTimelineRefreshJob = null
-        pendingSecondaryTimelineApply = null
         val staleToken = advanceRouteStaleToken()
         diagnosticsLogger?.invoke("thread_outline_jump result=requested target=${target.take(8)} visibleMessages=${initial.messages.size}")
         messageJumpInFlightTarget = target
