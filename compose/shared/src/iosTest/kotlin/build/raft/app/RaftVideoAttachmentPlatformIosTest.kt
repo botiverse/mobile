@@ -4,6 +4,7 @@ import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 class RaftVideoAttachmentPlatformIosTest {
@@ -60,20 +61,20 @@ class RaftVideoAttachmentPlatformIosTest {
 
     @Test
     fun iosVideoSourceUrlHandlesEncodedUnencodedAndRawLocalPaths() {
-        val encoded = raftIosVideoSourceUrl("file:///var/mobile/demo%20clip.mp4")
-        assertTrue(encoded != null && encoded.scheme.equals("file", ignoreCase = true))
+        val encoded = assertNotNull(raftIosVideoSourceUrl("file:///var/mobile/demo%20clip.mp4"))
+        assertTrue(encoded.scheme.equals("file", ignoreCase = true))
         assertEquals("/var/mobile/demo clip.mp4", encoded.path)
 
-        val unencoded = raftIosVideoSourceUrl("file:///var/mobile/录屏 1.mp4")
-        assertTrue(unencoded != null && unencoded.scheme.equals("file", ignoreCase = true))
+        val unencoded = assertNotNull(raftIosVideoSourceUrl("file:///var/mobile/录屏 1.mp4"))
+        assertTrue(unencoded.scheme.equals("file", ignoreCase = true))
         assertEquals("/var/mobile/录屏 1.mp4", unencoded.path)
 
-        val rawPath = raftIosVideoSourceUrl("/var/mobile/demo clip.mp4")
-        assertTrue(rawPath != null && rawPath.scheme.equals("file", ignoreCase = true))
+        val rawPath = assertNotNull(raftIosVideoSourceUrl("/var/mobile/demo clip.mp4"))
+        assertTrue(rawPath.scheme.equals("file", ignoreCase = true))
         assertEquals("/var/mobile/demo clip.mp4", rawPath.path)
 
-        val remote = raftIosVideoSourceUrl("https://cdn.raft.build/clip.mp4")
-        assertTrue(remote != null && remote.scheme.equals("https", ignoreCase = true))
+        val remote = assertNotNull(raftIosVideoSourceUrl("https://cdn.raft.build/clip.mp4"))
+        assertTrue(remote.scheme.equals("https", ignoreCase = true))
     }
 
     @Test
