@@ -1250,3 +1250,63 @@ private fun NotificationPushReceived.legacyForegroundBannerBody(): StringDesc {
         RawStringDesc("$senderLabel: $preview")
     }
 }
+
+/**
+ * Resolved tap action for an in-app foreground notification banner shown inside a mounted
+ * conversation page (`ThreadPage`):
+ * - [CrossServerNavigation]: banner targets another server (`crossServerSource != null`) -> route
+ *   through the window's [build.raft.app.data.SharedWindowNavigationCoordinator] so the shell
+ *   switches servers, clears stale pages from the previous server, and opens the target.
+ * - [FocusCurrentConversation]: banner targets the same conversation already on screen -> jump to
+ *   the message in place instead of pushing a duplicate page or silently dropping the tap.
+ * - [OpenConversation]: banner targets a different conversation on the same server -> open it.
+ */
+internal sealed interface ThreadForegroundBannerClickAction {
+    data class CrossServerNavigation(
+        val intent: build.raft.app.data.WindowNavigationIntent,
+    ) : ThreadForegroundBannerClickAction
+
+    data class FocusCurrentConversation(
+        val messageId: String?,
+    ) : ThreadForegroundBannerClickAction
+
+    data class OpenConversation(
+        val request: HomeMessageOpenRequest,
+        val anchorMessageId: String?,
+    ) : ThreadForegroundBannerClickAction
+}
+
+internal fun resolveThreadForegroundBannerClickAction(
+    target: RaftForegroundMessageBanner,
+    currentServerId: String?,
+    currentRouteIdentity: ThreadRouteIdentity?,
+): ThreadForegroundBannerClickAction {
+    val crossServerSource = target.crossServerSource
+    if (crossServerSource != null) {
+        return ThreadForegroundBannerClickAction.CrossServerNavigation(
+            build.raft.app.data.WindowNavigationIntent(
+                serverId = target.serverId,
+                sourceIdentity = crossServerSource,
+                source = "foreground_banner",
+                launchId = target.id,
+            )
+        )
+    }
+    val normalizedCurrentServer = currentServerId?.trim()?.takeIf(String::isNotBlank)
+    val normalizedTargetServer = target.serverId.trim().takeIf(String::isNotBlank)
+    val sameServer =
+        normalizedCurrentServer == null ||
+            normalizedTargetServer == null ||
+            normalizedCurrentServer == normalizedTargetServer
+    val targetRoute = target.openRequest.conversationIdentity.resolveThreadRouteIdentity()
+    val anchorMessageId =
+        target.openRequest.anchorMessageId?.trim()?.takeIf(String::isNotBlank)
+            ?: target.focusedMessageId.trim().takeIf(String::isNotBlank)
+    if (sameServer && raftThreadRoutesMatch(currentRouteIdentity, targetRoute)) {
+        return ThreadForegroundBannerClickAction.FocusCurrentConversation(messageId = anchorMessageId)
+    }
+    return ThreadForegroundBannerClickAction.OpenConversation(
+        request = target.openRequest,
+        anchorMessageId = anchorMessageId,
+    )
+}

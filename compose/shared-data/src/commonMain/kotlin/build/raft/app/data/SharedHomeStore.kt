@@ -803,6 +803,14 @@ private data class HomeNotificationAuthority(
             .map { byServer -> byServer[serverId.value] ?: SharedConversationDirectoryState() }
             .distinctUntilChanged()
 
+    /** Synchronous snapshot of [serverId]'s live conversation directory, without waiting on composition. */
+    fun currentConversationDirectory(serverId: ServerId): SharedConversationDirectoryState =
+        conversationIdentityStates.value[serverId.value] ?: SharedConversationDirectoryState()
+
+    /** Live stream of per-server conversation directories for non-composition observers (e.g. covered shell intake). */
+    fun observeConversationDirectories(): StateFlow<Map<String, SharedConversationDirectoryState>> =
+        conversationIdentityStates.asStateFlow()
+
     override fun projectionFlow(
         serverId: ServerId,
         ids: Collection<String>

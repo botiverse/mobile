@@ -242,6 +242,41 @@ class SharedWindowNavigationCoordinatorTest {
         assertFalse(coordinator.hasReadyOpenRequest(resolvableReadiness))
     }
 
+    @Test
+    fun hasPendingRequestTracksLifecycleAndNewerIntentSupersedesStuckPending() {
+        val coordinator = SharedWindowNavigationCoordinator()
+        assertFalse(coordinator.hasPendingRequest())
+
+        // Unresolvable hydrating thread stays Pending.
+        assertTrue(coordinator.enqueue(hydratingThreadNotificationIntent("server-a")))
+        assertTrue(coordinator.hasPendingRequest())
+        val readyWithoutThread =
+            readiness(
+                canonicalServerId = "server-a",
+                homeSnapshotServerId = "server-a",
+                homeSessionServerId = "server-a",
+            )
+        assertNull(coordinator.advance(readyWithoutThread))
+        assertTrue(coordinator.hasPendingRequest())
+
+        // A newer explicit notification supersedes the stalled older one instead of head-of-line blocking.
+        assertTrue(coordinator.enqueue(notificationIntent("server-b")))
+        assertTrue(coordinator.hasPendingRequest())
+        val activate =
+            assertIs<WindowNavigationAction.ActivateServer>(
+                coordinator.advance(readiness(canonicalServerId = "server-a"))
+            )
+        assertEquals("server-b", activate.intent.serverId)
+
+        val open =
+            assertIs<WindowNavigationAction.OpenConversation>(
+                coordinator.advance(readyReadiness("server-b"))
+            )
+        assertEquals("server-b", open.intent.serverId)
+        assertTrue(open.switchedServer, "cross-server activation must set switchedServer=true")
+        assertFalse(coordinator.hasPendingRequest())
+    }
+
     private fun notificationIntent(serverId: String): WindowNavigationIntent =
         WindowNavigationIntent(
             serverId = serverId,

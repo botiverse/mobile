@@ -55,7 +55,16 @@ import build.raft.app.data.RaftRealtimeEvents
 import build.raft.app.data.MyMessageAlignmentPreference
 import build.raft.app.data.ChatLayoutPreferenceSnapshotRuntimeAuthority
 import build.raft.app.data.SharedAuthDataSource
+import build.raft.app.data.SharedAuthGateIntent
+import build.raft.app.data.SharedAuthGateState
+import build.raft.app.data.SharedAuthGateViewModel
 import build.raft.app.data.SharedAuthResult
+import build.raft.app.data.SelectedServerStore
+import build.raft.app.data.SharedActivityStore
+import build.raft.app.data.SharedConversationDirectoryState
+import build.raft.app.data.SharedHomeStore
+import build.raft.app.network.raftNetworkKmmRecoveryEnvironmentId
+import build.raft.app.ServerSetupAdmissionMemory
 import build.raft.app.data.SharedComputersIntent
 import build.raft.app.data.SharedComputersStore
 import build.raft.app.data.WindowNavigationAction
@@ -114,6 +123,7 @@ import build.raft.app.data.AppBadgeCount
 import build.raft.app.data.HomeServerActivityUnreadProjection
 import build.raft.app.data.RaftServerNotificationLevels
 import build.raft.app.data.RaftStaleReadRecoverySignals
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -337,63 +347,419 @@ internal fun AppShellNotificationBadgeEffects(
     }
 }
 
+/**
+ * Non-composition live navigation state holder for [RaftAppShellReadyContent] and
+ * [AppShellExternalLinkNavigationEffects]. Reads live store `StateFlow`s directly so a covered
+ * app shell (whose Compose recomposer and `collectAsStateWhileStarted` collectors paused) still
+ * resolves sessions, server switches, directories, and realtime reconciliation cleanly.
+ */
+internal class AppShellLiveNavigationState(
+    val sharedStores: RaftSharedStoreProvider,
+    val storeScope: RaftShellStoreScope,
+    val authGateViewModel: SharedAuthGateViewModel,
+    val selectedServerStore: SelectedServerStore,
+    val homeStore: SharedHomeStore,
+    val homeActivityStore: SharedActivityStore,
+    val homeShellStore: SharedHomeShellStore,
+    val authDataSource: SharedAuthDataSource,
+    val foregroundBannerStore: SharedForegroundBannerStore,
+    val pager: Pager,
+    val bridge: build.raft.app.base.BridgeModule,
+    val appShellAgentDetailStore: SharedAgentDetailStore,
+    private val latestComposedServerIdState: State<String?>,
+    private val latestSetupAdmissionAllowsHomeState: State<Boolean>,
+    private val latestSetupAdmissionBlocksHomeState: State<Boolean>,
+    private val latestPageVisibleState: State<Boolean>,
+    val realtimeConnectionFamilyIdState: MutableState<String?>,
+    val pendingRealtimeAuthRefreshReasonState: MutableState<String?>,
+    val pendingRealtimeAuthRefreshPreviousFamilyIdState: MutableState<String?>,
+    val realtimeReconciledOwnerGenerationState: MutableState<Long>,
+) {
+    fun liveReadySession(): StoredAuthSession? =
+        (authGateViewModel.state.value as? SharedAuthGateState.Ready)?.session
+
+    fun liveReadyServerId(): String? =
+        selectedServerStore.selectedServerId.value?.trim()?.takeIf(String::isNotBlank)
+            ?: liveReadySession()?.currentServerId?.trim()?.takeIf(String::isNotBlank)
+
+    fun liveNavigationStoreScope(targetServerId: String? = null): RaftShellStoreScope {
+        val liveHomeServerId =
+            (homeStore.state.value.content as? SharedHomeContentState.Content)?.snapshot?.server?.id?.value
+        return RaftShellStoreScope.create(
+            shellInstanceId = storeScope.shellInstanceId,
+            initialServerId =
+                appShellNavigationServerId(
+                    selectedServerId = targetServerId ?: selectedServerStore.selectedServerId.value,
+                    renderedHomeServerId = liveHomeServerId,
+                    scopeInitialServerId = storeScope.initialServerId,
+                ),
+        )
+    }
+
+    fun liveAuthoritativeHomeStartAllowed(): Boolean {
+        val liveGate = authGateViewModel.state.value
+        val liveSession = (liveGate as? SharedAuthGateState.Ready)?.session
+        val liveServer = liveReadyServerId()
+        val env = sharedStores.apiEnvironmentStore.current()
+        val envId = raftNetworkKmmRecoveryEnvironmentId(env.key, env.apiBaseUrl)
+        val accountId = liveSession?.user?.id?.trim().orEmpty()
+        val previouslyAdmitted =
+            !liveServer.isNullOrBlank() &&
+                accountId.isNotBlank() &&
+                ServerSetupAdmissionMemory.contains(ServerSetupAdmissionMemory.key(envId, accountId, liveServer))
+        return appShellLiveNavigationHomeStartAllowed(
+            authGateState = liveGate,
+            liveServerId = liveServer,
+            composedServerId = latestComposedServerIdState.value,
+            composedSetupAdmissionAllowsHome = latestSetupAdmissionAllowsHomeState.value,
+            composedSetupAdmissionBlocksHome = latestSetupAdmissionBlocksHomeState.value,
+            serverPreviouslyAdmitted = previouslyAdmitted,
+            shellPageVisible = latestPageVisibleState.value,
+        )
+    }
+
+    fun liveMessageLinkSessionReady(): Boolean =
+        liveAuthoritativeHomeStartAllowed() && liveReadySession() != null
+
+    fun liveNavigationReadiness(): WindowNavigationReadiness? {
+        if (!liveAuthoritativeHomeStartAllowed()) return null
+        val liveSession = liveReadySession()
+        val liveHomeState = homeStore.state.value
+        val content = liveHomeState.content as? SharedHomeContentState.Content
+        val liveServerId = liveReadyServerId()
+        return WindowNavigationReadiness(
+            knownServerIds = liveSession?.servers.orEmpty().mapTo(linkedSetOf()) { server -> server.id },
+            canonicalServerId = liveSession?.currentServerId,
+            homeSnapshotServerId = content?.snapshot?.server?.id?.value,
+            homeSessionServerId = content?.session?.currentServerId,
+            conversationDirectory = appShellLiveConversationDirectory(homeStore, homeActivityStore, liveServerId),
+        )
+    }
+
+    fun reconcileLiveRealtimeForServer(targetServerId: String?) {
+        appShellReconcileRealtimeNow(
+            sharedStores = sharedStores,
+            bridge = bridge,
+            storeScope = storeScope,
+            appShellAgentDetailStore = appShellAgentDetailStore,
+            processRealtimeAuthority = sharedStores.processRealtimeAuthority().value,
+            selectedServerId = targetServerId,
+            realtimeConnectionFamilyIdState = realtimeConnectionFamilyIdState,
+            pendingRealtimeAuthRefreshReasonState = pendingRealtimeAuthRefreshReasonState,
+            pendingRealtimeAuthRefreshPreviousFamilyIdState = pendingRealtimeAuthRefreshPreviousFamilyIdState,
+            realtimeReconciledOwnerGenerationState = realtimeReconciledOwnerGenerationState,
+        )
+    }
+}
+
+/**
+ * Reconciles the host's realtime session for [selectedServerId] against the live process
+ * authority. Shared by both [AppShellExternalLinkNavigationEffects]'s composition effect and
+ * covered-shell cross-server activation so switching servers while inside a conversation connects
+ * the new server's realtime socket without waiting for the shell to recompose.
+ */
+internal fun appShellReconcileRealtimeNow(
+    sharedStores: RaftSharedStoreProvider,
+    bridge: build.raft.app.base.BridgeModule,
+    storeScope: RaftShellStoreScope,
+    appShellAgentDetailStore: SharedAgentDetailStore,
+    processRealtimeAuthority: build.raft.app.data.RealtimeScopeAuthority?,
+    selectedServerId: String?,
+    realtimeConnectionFamilyIdState: MutableState<String?>,
+    pendingRealtimeAuthRefreshReasonState: MutableState<String?>,
+    pendingRealtimeAuthRefreshPreviousFamilyIdState: MutableState<String?>,
+    realtimeReconciledOwnerGenerationState: MutableState<Long>,
+) {
+    val multiSessionRealtime = raftMultiServerRealtimeEnabled()
+    val normalizedServerId = selectedServerId?.trim()?.takeIf(String::isNotBlank)
+    normalizedServerId?.let { serverId ->
+        raftProcessRealtimeSessionDemand.claim(storeScope.shellInstanceId, serverId)
+    }
+    if (
+        !multiSessionRealtime &&
+        !raftShellOwnsProcessRealtime(storeScope.shellInstanceId, raftMultiShellHostEnabled())
+    ) {
+        bridge.log(
+            "app_shell_realtime_reconcile_skip reason=background_window " +
+                "serverId=${normalizedServerId.orEmpty()}"
+        )
+        pendingRealtimeAuthRefreshReasonState.value?.let { reason ->
+            pendingRealtimeAuthRefreshReasonState.value = null
+            pendingRealtimeAuthRefreshPreviousFamilyIdState.value = null
+            bridge.realtimeAuthRefreshFinished(reason, success = true)
+        }
+        return
+    }
+    realtimeReconciledOwnerGenerationState.value = raftProcessRealtimeOwnerGeneration()
+    if (!multiSessionRealtime) {
+        noteRaftShellRealtimeServer(normalizedServerId.takeIf { raftMultiShellHostEnabled() })
+    }
+    val environment = sharedStores.apiEnvironmentStore.current()
+    val desired =
+        if (multiSessionRealtime) {
+            realtimeProcessDesiredSession(
+                authority = processRealtimeAuthority,
+                environmentId = environment.apiBaseUrl,
+                socketUrl = environment.socketBaseUrl,
+                currentServerId = normalizedServerId,
+                serverIdsFor = { granted ->
+                    raftProcessRealtimeSessionDemand.desiredServerIds(
+                        grantedServerIds = granted,
+                        selectedServerId = normalizedServerId,
+                        nowMillis = defaultNowMillis(),
+                        enabled = true,
+                    )
+                },
+            )
+        } else {
+            realtimeProcessDesiredSession(
+                authority = processRealtimeAuthority,
+                environmentId = environment.apiBaseUrl,
+                socketUrl = environment.socketBaseUrl,
+                currentServerId = normalizedServerId,
+            )
+        }
+    realtimeConnectionFamilyIdState.value = desired?.connectionFamilyId
+    appShellAgentDetailStore.dispatch(SharedAgentDetailIntent.ResetAgentActivitySeq)
+    bridge.realtimeReconcile(
+        serverIds = desired?.serverIds.orEmpty(),
+        accessToken = desired?.accessToken.orEmpty(),
+        environmentId = desired?.environmentId.orEmpty(),
+        socketUrl = desired?.socketUrl ?: environment.socketBaseUrl,
+        forceReconnect = false,
+        disconnectReason = GeneratedRealtimeContract.DisconnectReason.AuthInvalid,
+        authorityScopeLeaseId = processRealtimeAuthority?.witness?.scopeLeaseId.orEmpty(),
+        authorityPrincipalId = processRealtimeAuthority?.witness?.principalId.orEmpty(),
+        authorityAuthGeneration = processRealtimeAuthority?.witness?.authGeneration ?: 0L,
+        authorityConnectionFamilyId = processRealtimeAuthority?.witness?.connectionFamilyId.orEmpty(),
+        multiSession = multiSessionRealtime,
+    )
+    val familyId = desired?.connectionFamilyId
+    pendingRealtimeAuthRefreshReasonState.value?.let { reason ->
+        if (
+            pendingRealtimeAuthRefreshPreviousFamilyIdState.value == null ||
+            pendingRealtimeAuthRefreshPreviousFamilyIdState.value != familyId
+        ) {
+            pendingRealtimeAuthRefreshReasonState.value = null
+            pendingRealtimeAuthRefreshPreviousFamilyIdState.value = null
+            bridge.realtimeAuthRefreshFinished(reason, success = true)
+            bridge.log(
+                "shared_realtime_auth_refresh_success reason=$reason " +
+                    "serverCount=${desired?.serverIds?.size ?: 0}"
+            )
+        }
+    }
+}
+
+/**
+ * Executes an Activity-tab notification open outside composition (even while AppShell is covered
+ * by a conversation page): switches servers if needed, selects Activity, and pops covering pages
+ * back to the live shell root so the user sees the Activity tab immediately.
+ */
+internal suspend fun appShellOpenNotificationActivityTarget(
+    targetServerId: String,
+    authGateViewModel: SharedAuthGateViewModel,
+    selectedServerStore: SelectedServerStore,
+    authDataSource: SharedAuthDataSource,
+    homeShellStore: SharedHomeShellStore,
+    foregroundBannerStore: SharedForegroundBannerStore,
+    pager: Pager,
+    bridge: build.raft.app.base.BridgeModule,
+    liveNavigationStoreScope: (String?) -> RaftShellStoreScope,
+    onSelectActivityTab: (serverId: String) -> Unit,
+    onReconcileRealtime: (serverId: String) -> Unit,
+    serverUnavailableMessage: String,
+    signInMessage: String,
+): Boolean {
+    val liveSession = (authGateViewModel.state.value as? SharedAuthGateState.Ready)?.session ?: return false
+    if (liveSession.servers.none { it.id == targetServerId }) {
+        bridge.logWarn("notification_open_activity_drop reason=unknown_server targetServerId=$targetServerId")
+        return true
+    }
+    foregroundBannerStore.incomingNavigation.closeAll()
+    val currentServerId =
+        selectedServerStore.selectedServerId.value?.trim()?.takeIf(String::isNotBlank)
+            ?: liveSession.currentServerId
+    if (currentServerId != targetServerId) {
+        when (val result = authDataSource.selectServer(targetServerId)) {
+            is SharedAuthResult.Success -> {
+                authGateViewModel.dispatch(SharedAuthGateIntent.ServerReady(result.data))
+                homeShellStore.dispatch(SharedHomeShellIntent.SetSelectedConversation(null))
+                homeShellStore.dispatch(SharedHomeShellIntent.Home(SharedHomeIntent.SelectServer(targetServerId)))
+                onReconcileRealtime(targetServerId)
+            }
+            is SharedAuthResult.Failure -> {
+                bridge.logWarn("notification_open_activity_drop reason=${result.code.name} targetServerId=$targetServerId")
+                bridge.errorToast(serverUnavailableMessage, result.traceId)
+                return true
+            }
+            SharedAuthResult.Unauthenticated -> {
+                bridge.logWarn("notification_open_activity_drop reason=unauthenticated targetServerId=$targetServerId")
+                bridge.toast(signInMessage)
+                return true
+            }
+        }
+    }
+    onSelectActivityTab(targetServerId)
+    pager.popToAppShellRoot(storeScope = liveNavigationStoreScope(targetServerId))
+    bridge.log("notification_open_activity_done targetServerId=$targetServerId")
+    return true
+}
+
+/**
+ * Executes an installed-App notification open outside composition (even while AppShell is covered
+ * by a conversation page): switches servers if needed, clears stale pages from the previous server,
+ * and opens the Marketplace detail page for [appId].
+ */
+internal suspend fun appShellOpenNotificationAppTarget(
+    targetServerId: String,
+    appId: String,
+    authGateViewModel: SharedAuthGateViewModel,
+    selectedServerStore: SelectedServerStore,
+    authDataSource: SharedAuthDataSource,
+    homeShellStore: SharedHomeShellStore,
+    foregroundBannerStore: SharedForegroundBannerStore,
+    pager: Pager,
+    bridge: build.raft.app.base.BridgeModule,
+    liveNavigationStoreScope: (String?) -> RaftShellStoreScope,
+    onDismissServerMenu: () -> Unit,
+    onReconcileRealtime: (serverId: String) -> Unit,
+    serverUnavailableMessage: String,
+    signInMessage: String,
+): Boolean {
+    val liveSession = (authGateViewModel.state.value as? SharedAuthGateState.Ready)?.session ?: return false
+    if (liveSession.servers.none { it.id == targetServerId }) {
+        bridge.logWarn("notification_open_app_drop reason=unknown_server targetServerId=$targetServerId")
+        return true
+    }
+    foregroundBannerStore.incomingNavigation.closeAll()
+    val currentServerId =
+        selectedServerStore.selectedServerId.value?.trim()?.takeIf(String::isNotBlank)
+            ?: liveSession.currentServerId
+    var switchedServer = false
+    if (currentServerId != targetServerId) {
+        when (val result = authDataSource.selectServer(targetServerId)) {
+            is SharedAuthResult.Success -> {
+                switchedServer = true
+                authGateViewModel.dispatch(SharedAuthGateIntent.ServerReady(result.data))
+                homeShellStore.dispatch(SharedHomeShellIntent.SetSelectedConversation(null))
+                homeShellStore.dispatch(SharedHomeShellIntent.Home(SharedHomeIntent.SelectServer(targetServerId)))
+                onReconcileRealtime(targetServerId)
+            }
+            is SharedAuthResult.Failure -> {
+                bridge.logWarn("notification_open_app_drop reason=${result.code.name} targetServerId=$targetServerId")
+                bridge.errorToast(serverUnavailableMessage, result.traceId)
+                return true
+            }
+            SharedAuthResult.Unauthenticated -> {
+                bridge.logWarn("notification_open_app_drop reason=unauthenticated targetServerId=$targetServerId")
+                bridge.toast(signInMessage)
+                return true
+            }
+        }
+    }
+    onDismissServerMenu()
+    val clearToShellRoot =
+        appShellShouldClearToShellRoot(
+            switchedServer = switchedServer,
+            targetServerId = targetServerId,
+            hostTopPage = pager.host?.navigator?.topPage(),
+        )
+    pager.openSettingsMarketplacePage(
+        storeScope = liveNavigationStoreScope(targetServerId),
+        installedAppId = appId,
+        clearToShellRoot = clearToShellRoot,
+    )
+    bridge.log("notification_open_app_done targetServerId=$targetServerId appId=$appId clearToShellRoot=$clearToShellRoot")
+    return true
+}
+
 // Moved verbatim out of RaftAppShellReadyContent (JVM method size; #4802, task #102).
 @Composable
 @NonRestartableComposable
 internal fun AppShellExternalLinkNavigationEffects(
-    sharedStores: RaftSharedStoreProvider,
-    pager: Pager,
+    liveNav: AppShellLiveNavigationState,
     adaptivePane: RaftAdaptivePaneState,
     desktopModeOnLargeScreenState: MutableState<Boolean>,
-    bridge: build.raft.app.base.BridgeModule,
-    storeScope: RaftShellStoreScope,
     processRealtimeAuthorityState: State<build.raft.app.data.RealtimeScopeAuthority?>,
-    appShellAgentDetailStore: SharedAgentDetailStore,
-    selectedServerIdState: State<String?>,
     canonicalFinalSelectedServerId: String?,
     linkNavigator: RaftLinkNavigator,
     navigationIntake: RaftShellNavigationIntake,
-    readySession: StoredAuthSession?,
     authoritativeHomeStartAllowed: Boolean,
-    navigationStoreScope: RaftShellStoreScope,
-    realtimeConnectionFamilyIdState: MutableState<String?>,
-    pendingRealtimeAuthRefreshReasonState: MutableState<String?>,
-    pendingRealtimeAuthRefreshPreviousFamilyIdState: MutableState<String?>,
     realtimeAuthorityConnectTickState: MutableState<Int>,
     realtimeShellForegroundTickState: MutableState<Int>,
-    realtimeReconciledOwnerGenerationState: MutableState<Long>,
-    foregroundBannerStore: SharedForegroundBannerStore,
     latestNavigationReadinessState: State<() -> WindowNavigationReadiness?>,
     latestNavigationPerformState: State<suspend (WindowNavigationAction) -> Unit>,
-    messageLinkSessionReady: Boolean,
-    latestMessageLinkSessionReadyState: State<Boolean>,
     latestResolveMessageLinkState: State<suspend (RaftPendingMessageLink) -> WindowNavigationIntent?>,
+    onSelectActivityTab: (serverId: String) -> Unit,
+    onDismissServerMenu: () -> Unit,
+    serverUnavailableMessage: String,
+    signInMessage: String,
     sendPromptHostState: AppShellSendPromptHostState,
 ) {
-    var desktopModeOnLargeScreen by desktopModeOnLargeScreenState
+    val sharedStores = liveNav.sharedStores
+    val pager = liveNav.pager
+    val bridge = liveNav.bridge
+    val storeScope = liveNav.storeScope
+    val authGateViewModel = liveNav.authGateViewModel
+    val selectedServerStore = liveNav.selectedServerStore
+    val homeStore = liveNav.homeStore
+    val homeActivityStore = liveNav.homeActivityStore
+    val foregroundBannerStore = liveNav.foregroundBannerStore
     val processRealtimeAuthority by processRealtimeAuthorityState
-    val selectedServerId by selectedServerIdState
-    var realtimeConnectionFamilyId by realtimeConnectionFamilyIdState
-    var pendingRealtimeAuthRefreshReason by pendingRealtimeAuthRefreshReasonState
-    var pendingRealtimeAuthRefreshPreviousFamilyId by pendingRealtimeAuthRefreshPreviousFamilyIdState
-    var realtimeAuthorityConnectTick by realtimeAuthorityConnectTickState
-    var realtimeShellForegroundTick by realtimeShellForegroundTickState
-    var realtimeReconciledOwnerGeneration by realtimeReconciledOwnerGenerationState
+    val realtimeAuthorityConnectTick by realtimeAuthorityConnectTickState
+    val realtimeShellForegroundTick by realtimeShellForegroundTickState
     val latestNavigationReadiness by latestNavigationReadinessState
     val latestNavigationPerform by latestNavigationPerformState
-    val latestMessageLinkSessionReady by latestMessageLinkSessionReadyState
     val latestResolveMessageLink by latestResolveMessageLinkState
+    val latestOnSelectActivityTab by rememberUpdatedState(onSelectActivityTab)
+    val latestOnDismissServerMenu by rememberUpdatedState(onDismissServerMenu)
+    val latestOpenNotificationActivityTarget by rememberUpdatedState<suspend (String) -> Boolean> { targetServerId ->
+        appShellOpenNotificationActivityTarget(
+            targetServerId = targetServerId,
+            authGateViewModel = liveNav.authGateViewModel,
+            selectedServerStore = liveNav.selectedServerStore,
+            authDataSource = liveNav.authDataSource,
+            homeShellStore = liveNav.homeShellStore,
+            foregroundBannerStore = liveNav.foregroundBannerStore,
+            pager = liveNav.pager,
+            bridge = liveNav.bridge,
+            liveNavigationStoreScope = liveNav::liveNavigationStoreScope,
+            onSelectActivityTab = latestOnSelectActivityTab,
+            onReconcileRealtime = liveNav::reconcileLiveRealtimeForServer,
+            serverUnavailableMessage = serverUnavailableMessage,
+            signInMessage = signInMessage,
+        )
+    }
+    val latestOpenNotificationAppTarget by rememberUpdatedState<suspend (String, String) -> Boolean> { targetServerId, appId ->
+        appShellOpenNotificationAppTarget(
+            targetServerId = targetServerId,
+            appId = appId,
+            authGateViewModel = liveNav.authGateViewModel,
+            selectedServerStore = liveNav.selectedServerStore,
+            authDataSource = liveNav.authDataSource,
+            homeShellStore = liveNav.homeShellStore,
+            foregroundBannerStore = liveNav.foregroundBannerStore,
+            pager = liveNav.pager,
+            bridge = liveNav.bridge,
+            liveNavigationStoreScope = liveNav::liveNavigationStoreScope,
+            onDismissServerMenu = latestOnDismissServerMenu,
+            onReconcileRealtime = liveNav::reconcileLiveRealtimeForServer,
+            serverUnavailableMessage = serverUnavailableMessage,
+            signInMessage = signInMessage,
+        )
+    }
     val latestOpenArtifactLink by rememberUpdatedState<(RaftPendingArtifactLink) -> Unit> { taken ->
         RaftArtifactOpenTrace.tap("deep_link", taken.target.id)
-        if (!pager.openRaftArtifactViewerPage(taken.target, navigationStoreScope)) {
+        if (!pager.openRaftArtifactViewerPage(taken.target, liveNav.liveNavigationStoreScope(null))) {
             RaftArtifactOpenTrace.mark("browser_fallback", "reason=no_page_scope")
             linkNavigator.open(artifactWebUrl(sharedStores.apiEnvironmentStore.current().webUrl, taken.target), RaftLinkOpenIntent.RaftWebPage)
         }
     }
-    val latestNavigationAccountId by rememberUpdatedState { readySession?.user?.id?.takeIf(String::isNotBlank) }
+    val latestNavigationAccountId by rememberUpdatedState { liveNav.liveReadySession()?.user?.id?.takeIf(String::isNotBlank) }
     // An external channel invite link: its page, which reads the invite for this account.
     val latestOpenExternalInviteLink by rememberUpdatedState<(RaftPendingExternalInviteLink) -> Unit> { taken ->
-        if (!pager.openExternalInvitePage(taken.token, navigationStoreScope)) {
+        if (!pager.openExternalInvitePage(taken.token, liveNav.liveNavigationStoreScope(null))) {
             bridge.log("external_invite_link_open result=browser_fallback reason=no_page_scope")
             linkNavigator.open(
                 sharedSettingsResolvedWebBaseUrl(sharedStores.apiEnvironmentStore.current().webUrl) +
@@ -404,7 +770,7 @@ internal fun AppShellExternalLinkNavigationEffects(
     // A server join link (`/join/{token}`), tapped in a message or opened from outside: the join
     // page, which reads the link and joins for this account.
     val latestOpenServerJoinLink by rememberUpdatedState<(RaftPendingExternalInviteLink) -> Unit> { taken ->
-        if (!pager.openServerJoinPage(taken.token, navigationStoreScope)) {
+        if (!pager.openServerJoinPage(taken.token, liveNav.liveNavigationStoreScope(null))) {
             bridge.log("server_join_link_open result=browser_fallback reason=no_page_scope")
             linkNavigator.open(
                 sharedSettingsResolvedWebBaseUrl(sharedStores.apiEnvironmentStore.current().webUrl) +
@@ -415,12 +781,13 @@ internal fun AppShellExternalLinkNavigationEffects(
     }
     val latestOpenSendPromptLink by rememberUpdatedState<(RaftPendingSendPromptLink) -> Unit> { taken ->
         val serverId =
-            readySession?.currentServerId?.takeIf(String::isNotBlank)
+            selectedServerStore.selectedServerId.value?.takeIf(String::isNotBlank)
+                ?: liveNav.liveReadySession()?.currentServerId?.takeIf(String::isNotBlank)
                 ?: canonicalFinalSelectedServerId?.takeIf(String::isNotBlank)
         sendPromptHostState.open(serverId = serverId, prompt = taken.link.prompt)
     }
     val latestOpenDataExportLink by rememberUpdatedState<suspend (RaftPendingDataExportLink) -> Unit> { taken ->
-        val session = readySession
+        val session = liveNav.liveReadySession()
         val webBaseUrl = sharedStores.apiEnvironmentStore.current().webUrl
         for (serverId in raftDataExportFlagServerIdsToPrefetch(taken.link, session)) {
             val id = ServerId(serverId)
@@ -444,7 +811,7 @@ internal fun AppShellExternalLinkNavigationEffects(
                     "data_export_link_open target=webview hasServer=${action.serverId != null} source=${taken.source}"
                 )
                 pager.openSettingsDataPrivacyPage(
-                    storeScope = navigationStoreScope,
+                    storeScope = liveNav.liveNavigationStoreScope(action.serverId),
                     exportId = action.exportId,
                     serverId = action.serverId,
                 )
@@ -463,19 +830,16 @@ internal fun AppShellExternalLinkNavigationEffects(
             bridge.log("download_center_open_skipped reason=already_on_top source=${taken.source}")
         } else {
             bridge.log("download_center_open source=${taken.source}")
-            pager.openSettingsStoragePage(navigationStoreScope)
+            pager.openSettingsStoragePage(liveNav.liveNavigationStoreScope(null))
         }
     }
-    // Single-pane layout (compact phones, or large screens with desktop mode off): resolve the
-    // conversation page on top of the shell so a notification or link to it is not pushed twice
-    // (preferring the host's authoritative navigation stack over Compose visibility, which clears
-    // when the app enters the background). Only an active wide dual-pane split skips this check.
-    val wideSplitPaneActive =
-        raftAdaptiveNavRailActive(
-            desktopModeEnabled = desktopModeOnLargeScreen,
-            paneState = adaptivePane,
-        )
     val latestNavigationTopPageCheck by rememberUpdatedState {
+        val currentDesktopMode = desktopModeOnLargeScreenState.value
+        val wideSplitPaneActive =
+            raftAdaptiveNavRailActive(
+                desktopModeEnabled = currentDesktopMode,
+                paneState = adaptivePane,
+            )
         val hostNavigator = pager.host?.navigator
         val hostTopPage = hostNavigator?.topPage()
         val fallbackRoute = foregroundBannerStore.visibleRouteIdentity()
@@ -488,7 +852,7 @@ internal fun AppShellExternalLinkNavigationEffects(
         val hasStringPayload =
             (hostTopPage?.pageData?.get("payload") as? kotlinx.serialization.json.JsonPrimitive)?.isString == true
         val diagnostics =
-            "wideSplitPane=$wideSplitPaneActive desktopMode=$desktopModeOnLargeScreen " +
+            "wideSplitPane=$wideSplitPaneActive desktopMode=$currentDesktopMode " +
                 "paneLayout=${adaptivePane.layout.name} hostNull=${pager.host == null} " +
                 "hostTopPage=${hostTopPage?.pageName ?: "null"} " +
                 "hostTopHasPayload=$hasStringPayload hostTopKeys=${hostTopPage?.pageData?.size ?: 0} " +
@@ -511,10 +875,10 @@ internal fun AppShellExternalLinkNavigationEffects(
                 "nonce=${result?.request?.nonce ?: 0L}"
         )
     }
-    LaunchedEffect(navigationIntake) {
+    LaunchedEffect(navigationIntake, authGateViewModel, selectedServerStore, homeStore, homeActivityStore) {
         navigationIntake.run(
             object : RaftShellNavigationIntakeHost {
-                override fun messageLinkSessionReady(): Boolean = latestMessageLinkSessionReady
+                override fun messageLinkSessionReady(): Boolean = liveNav.liveMessageLinkSessionReady()
 
                 override suspend fun resolveMessageLink(taken: RaftPendingMessageLink): WindowNavigationIntent? =
                     latestResolveMessageLink(taken)
@@ -533,7 +897,7 @@ internal fun AppShellExternalLinkNavigationEffects(
 
                 override fun currentAccountId(): String? = latestNavigationAccountId()
 
-                override fun shellInstanceId(): String = navigationStoreScope.shellInstanceId
+                override fun shellInstanceId(): String = storeScope.shellInstanceId
 
                 override fun readiness(): WindowNavigationReadiness? = latestNavigationReadiness()
 
@@ -545,6 +909,22 @@ internal fun AppShellExternalLinkNavigationEffects(
                     latestFocusTopConversationMessage(request, source)
 
                 override suspend fun closeIncomingNavigationCover(): Boolean = foregroundBannerStore.incomingNavigation.closeAll()
+
+                override suspend fun observeLiveUpdates(wake: () -> Unit) {
+                    coroutineScope {
+                        launch { authGateViewModel.state.collect { wake() } }
+                        launch { selectedServerStore.selectedServerId.collect { wake() } }
+                        launch { homeStore.state.collect { wake() } }
+                        launch { homeStore.observeConversationDirectories().collect { wake() } }
+                        launch { homeActivityStore.state.collect { wake() } }
+                    }
+                }
+
+                override suspend fun openNotificationActivityTarget(serverId: String): Boolean =
+                    latestOpenNotificationActivityTarget(serverId)
+
+                override suspend fun openNotificationAppTarget(serverId: String, appId: String): Boolean =
+                    latestOpenNotificationAppTarget(serverId, appId)
 
                 override suspend fun perform(action: WindowNavigationAction) = latestNavigationPerform(action)
 
@@ -564,92 +944,18 @@ internal fun AppShellExternalLinkNavigationEffects(
         realtimeShellForegroundTick,
     ) {
         if (!authoritativeHomeStartAllowed) return@LaunchedEffect
-        // Phase 3: this window claims its server; with multi-session realtime on every claimed server
-        // keeps its own session, so no window has to take the connection from another one.
-        val multiSessionRealtime = raftMultiServerRealtimeEnabled()
-        canonicalFinalSelectedServerId?.let { serverId ->
-            raftProcessRealtimeSessionDemand.claim(storeScope.shellInstanceId, serverId)
-        }
-        if (
-            !multiSessionRealtime &&
-            !raftShellOwnsProcessRealtime(storeScope.shellInstanceId, raftMultiShellHostEnabled())
-        ) {
-            // A window behind another one never takes the connection away from the window in front.
-            bridge.log(
-                "app_shell_realtime_reconcile_skip reason=background_window " +
-                    "serverId=${canonicalFinalSelectedServerId.orEmpty()}"
-            )
-            pendingRealtimeAuthRefreshReason?.let { reason ->
-                pendingRealtimeAuthRefreshReason = null
-                pendingRealtimeAuthRefreshPreviousFamilyId = null
-                bridge.realtimeAuthRefreshFinished(reason, success = true)
-            }
-            return@LaunchedEffect
-        }
-        realtimeReconciledOwnerGeneration = raftProcessRealtimeOwnerGeneration()
-        if (!multiSessionRealtime) {
-            noteRaftShellRealtimeServer(canonicalFinalSelectedServerId.takeIf { raftMultiShellHostEnabled() })
-        }
-        val environment = sharedStores.apiEnvironmentStore.current()
-        val desired =
-            if (multiSessionRealtime) {
-                // The same set the process reconcile sends (ProcessRealtimeIngressCoordinator), so the
-                // two never take a server from each other.
-                realtimeProcessDesiredSession(
-                    authority = processRealtimeAuthority,
-                    environmentId = environment.apiBaseUrl,
-                    socketUrl = environment.socketBaseUrl,
-                    currentServerId = canonicalFinalSelectedServerId,
-                    serverIdsFor = { granted ->
-                        raftProcessRealtimeSessionDemand.desiredServerIds(
-                            grantedServerIds = granted,
-                            selectedServerId = canonicalFinalSelectedServerId,
-                            nowMillis = defaultNowMillis(),
-                            enabled = true,
-                        )
-                    },
-                )
-            } else {
-                realtimeProcessDesiredSession(
-                    authority = processRealtimeAuthority,
-                    environmentId = environment.apiBaseUrl,
-                    socketUrl = environment.socketBaseUrl,
-                    currentServerId = canonicalFinalSelectedServerId,
-                )
-            }
-        realtimeConnectionFamilyId = desired?.connectionFamilyId
-        appShellAgentDetailStore.dispatch(SharedAgentDetailIntent.ResetAgentActivitySeq)
-        bridge.realtimeReconcile(
-            serverIds = desired?.serverIds.orEmpty(),
-            accessToken = desired?.accessToken.orEmpty(),
-            environmentId = desired?.environmentId.orEmpty(),
-            socketUrl = desired?.socketUrl ?: environment.socketBaseUrl,
-            // Authority generation/family replacement is the reconnect
-            // identity. A refresh tick may arrive before the new durable
-            // authority publishes, so never force an old-token reconnect.
-            forceReconnect = false,
-            disconnectReason = GeneratedRealtimeContract.DisconnectReason.AuthInvalid,
-            authorityScopeLeaseId = processRealtimeAuthority?.witness?.scopeLeaseId.orEmpty(),
-            authorityPrincipalId = processRealtimeAuthority?.witness?.principalId.orEmpty(),
-            authorityAuthGeneration = processRealtimeAuthority?.witness?.authGeneration ?: 0L,
-            authorityConnectionFamilyId = processRealtimeAuthority?.witness?.connectionFamilyId.orEmpty(),
-            multiSession = multiSessionRealtime,
+        appShellReconcileRealtimeNow(
+            sharedStores = sharedStores,
+            bridge = bridge,
+            storeScope = storeScope,
+            appShellAgentDetailStore = liveNav.appShellAgentDetailStore,
+            processRealtimeAuthority = processRealtimeAuthority,
+            selectedServerId = canonicalFinalSelectedServerId,
+            realtimeConnectionFamilyIdState = liveNav.realtimeConnectionFamilyIdState,
+            pendingRealtimeAuthRefreshReasonState = liveNav.pendingRealtimeAuthRefreshReasonState,
+            pendingRealtimeAuthRefreshPreviousFamilyIdState = liveNav.pendingRealtimeAuthRefreshPreviousFamilyIdState,
+            realtimeReconciledOwnerGenerationState = liveNav.realtimeReconciledOwnerGenerationState,
         )
-        val familyId = desired?.connectionFamilyId
-        pendingRealtimeAuthRefreshReason?.let { reason ->
-            if (
-                pendingRealtimeAuthRefreshPreviousFamilyId == null ||
-                pendingRealtimeAuthRefreshPreviousFamilyId != familyId
-            ) {
-                pendingRealtimeAuthRefreshReason = null
-                pendingRealtimeAuthRefreshPreviousFamilyId = null
-                bridge.realtimeAuthRefreshFinished(reason, success = true)
-                bridge.log(
-                    "shared_realtime_auth_refresh_success reason=$reason " +
-                        "serverCount=${desired?.serverIds?.size ?: 0}"
-                )
-            }
-        }
     }
 }
 

@@ -30,6 +30,7 @@ import build.raft.app.thread.raftMessageLinkShouldTake
 import build.raft.app.thread.resolveThreadRouteIdentity
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
@@ -97,6 +98,27 @@ internal interface RaftShellNavigationIntakeHost {
      */
     suspend fun closeIncomingNavigationCover(): Boolean = false
 
+    /**
+     * Observes live non-composition state flows (auth gate, selected server, Home state,
+     * conversation directories, Activity state) and invokes [wake] whenever readiness or pending
+     * shell targets may have changed — even while the app shell is covered and not recomposing.
+     */
+    suspend fun observeLiveUpdates(wake: () -> Unit) {}
+
+    /**
+     * Opens an Activity-tab notification target for [serverId]: switches servers if needed, selects
+     * the Activity tab, and pops covering pages back to the shell root. Returns true once handled
+     * (opened or dropped), or false to keep waiting while the session is not ready yet.
+     */
+    suspend fun openNotificationActivityTarget(serverId: String): Boolean = true
+
+    /**
+     * Opens an installed-App notification target ([serverId], [appId]): switches servers if needed,
+     * clears stale pages above the shell root on server switch, and opens the Apps page. Returns
+     * true once handled (opened or dropped), or false to keep waiting while the session is not ready.
+     */
+    suspend fun openNotificationAppTarget(serverId: String, appId: String): Boolean = true
+
     suspend fun perform(action: WindowNavigationAction)
 
     fun log(message: String)
@@ -125,9 +147,26 @@ internal class RaftShellNavigationIntake(
     private val dataExportInbox: RaftDataExportLinkInbox = RaftDataExportLinkInbox.Process,
 ) {
     private val wakeups = Channel<Unit>(Channel.CONFLATED)
+    private val pendingActivityServerId = MutableStateFlow<String?>(null)
+    private val pendingAppTarget = MutableStateFlow<Pair<String, String>?>(null)
 
     /** Queues [intent] (a notification, banner or shortcut open) and wakes the intake. */
     fun enqueue(intent: WindowNavigationIntent): Boolean = coordinator.enqueue(intent).also { wake() }
+
+    /** Queues an Activity-tab notification target for [serverId] and wakes the intake. */
+    fun enqueueActivityTarget(serverId: String) {
+        val normalized = serverId.trim().takeIf(String::isNotBlank) ?: return
+        pendingActivityServerId.value = normalized
+        wake()
+    }
+
+    /** Queues an installed-App notification target ([serverId], [appId]) and wakes the intake. */
+    fun enqueueAppTarget(serverId: String, appId: String) {
+        val normalizedServerId = serverId.trim().takeIf(String::isNotBlank) ?: return
+        val normalizedAppId = appId.trim().takeIf(String::isNotBlank) ?: return
+        pendingAppTarget.value = normalizedServerId to normalizedAppId
+        wake()
+    }
 
     /** Something the intake reads changed (session, Home, directory): try again. */
     fun wake() {
@@ -137,6 +176,8 @@ internal class RaftShellNavigationIntake(
     /** Runs until cancelled (the shell's window goes away). */
     suspend fun run(host: RaftShellNavigationIntakeHost) {
         coroutineScope {
+            launch { coordinator.stateVersion.collect { wake() } }
+            launch { host.observeLiveUpdates(::wake) }
             launch { inbox.pending.collect { pending -> if (pending != null) wake() } }
             launch { artifactInbox.pending.collect { pending -> if (pending != null) wake() } }
             launch { externalInviteInbox.pending.collect { pending -> if (pending != null) wake() } }
@@ -177,6 +218,16 @@ internal class RaftShellNavigationIntake(
                             "window_navigation_received source=${intent.source} enqueued=$enqueued " +
                                 "targetServerId=${intent.serverId}"
                         )
+                    }
+                }
+                pendingActivityServerId.value?.let { targetServerId ->
+                    if (host.openNotificationActivityTarget(targetServerId)) {
+                        pendingActivityServerId.compareAndSet(targetServerId, null)
+                    }
+                }
+                pendingAppTarget.value?.let { target ->
+                    if (host.openNotificationAppTarget(target.first, target.second)) {
+                        pendingAppTarget.compareAndSet(target, null)
                     }
                 }
                 advance(host)
@@ -277,6 +328,7 @@ internal class RaftShellNavigationIntake(
 
     private suspend fun advance(host: RaftShellNavigationIntakeHost) {
         while (true) {
+            if (!coordinator.hasPendingRequest()) return
             val readiness = host.readiness() ?: return
             val action = coordinator.advance(readiness) ?: return
             // A task surface is a window over the top page, not a page: it closes first, and the
@@ -285,7 +337,7 @@ internal class RaftShellNavigationIntake(
                 (action is WindowNavigationAction.OpenConversation || action is WindowNavigationAction.Reject) &&
                     host.closeIncomingNavigationCover()
             val topPageCheck =
-                if (action is WindowNavigationAction.OpenConversation && !covered) {
+                if (action is WindowNavigationAction.OpenConversation && !covered && !action.switchedServer) {
                     host.checkTopPage()
                 } else {
                     null
@@ -293,6 +345,7 @@ internal class RaftShellNavigationIntake(
             if (
                 action is WindowNavigationAction.OpenConversation &&
                 !covered &&
+                !action.switchedServer &&
                 raftWindowNavigationTargetIsTopPage(action.request, topPageCheck?.route)
             ) {
                 host.log(

@@ -48,7 +48,12 @@ fun raftStackOpenRoute(
     pageData: JsonObject,
     fromRoot: Boolean,
 ): RaftStackOpenRoute {
-    if (!stackEnabled || pageName == RAFT_APP_SHELL_PAGE) return RaftStackOpenRoute.Host
+    if (!stackEnabled) return RaftStackOpenRoute.Host
+    val clearToShellRoot =
+        (pageData[build.raft.app.shell.RAFT_CLEAR_TO_SHELL_ROOT] as? JsonPrimitive)?.booleanOrNull == true
+    if (pageName == RAFT_APP_SHELL_PAGE) {
+        return if (clearToShellRoot) RaftStackOpenRoute.Stack else RaftStackOpenRoute.Host
+    }
     val replace = (pageData[RAFT_REPLACE_CURRENT_PAGE] as? JsonPrimitive)?.booleanOrNull == true
     if (replace && fromRoot) return RaftStackOpenRoute.Host
     return if (allowlist.allows(pageName, pageData)) RaftStackOpenRoute.Stack else RaftStackOpenRoute.Host

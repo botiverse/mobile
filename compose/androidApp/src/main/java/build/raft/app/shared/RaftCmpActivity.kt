@@ -2273,12 +2273,31 @@ internal open class RaftCmpActivity :
      * path, where `slockReplaceCurrentPage` from a stack page closes that page instead of the window.
      */
     private fun openPageFrom(from: RaftStackPage?, pageName: String, pageData: JsonObject) {
+        val data = JSONObject(pageData.toRaftJsonString())
+        val clearToShellRoot = shouldClearToShellRoot(data)
         val stack = nav3Stack
+        if (clearToShellRoot) {
+            RaftActivityPageOpens.Process.popHostsAbove(this, taskId).forEach { host ->
+                if (!host.isFinishing && !host.isDestroyed) {
+                    host.finish()
+                }
+            }
+            if (pageName == RaftPages.APP_SHELL) {
+                if (stack != null) {
+                    stack.open(pageName, pageData, from = from ?: stack.pages.first())
+                }
+                return
+            }
+        }
         if (stack != null && raftAndroidNav3OpenRoute(stack, pageName, pageData, from) == RaftStackOpenRoute.Stack) {
             stack.open(pageName, pageData, from = from ?: stack.pages.first())
             return
         }
-        val data = JSONObject(pageData.toRaftJsonString())
+        if (clearToShellRoot && stack != null) {
+            while (stack.pages.size > 1) {
+                stack.close(stack.pages.last())
+            }
+        }
         val replaceCurrent = shouldReplaceCurrentPage(data)
         if (pageName == RaftPages.LOGIN && replaceCurrent) {
             AndroidShellWindowStore.clear()
@@ -3710,6 +3729,7 @@ internal open class RaftCmpActivity :
         internal const val KEY_APP_SHELL_NOTIFICATION_TASK_MESSAGE_ID = "slockNotificationTaskMessageId"
         private const val KEY_REPLACE_CURRENT_PAGE = "slockReplaceCurrentPage"
         private const val KEY_OPEN_WITHOUT_ANIMATION = build.raft.app.shell.RAFT_OPEN_WITHOUT_ANIMATION
+        private const val KEY_CLEAR_TO_SHELL_ROOT = build.raft.app.shell.RAFT_CLEAR_TO_SHELL_ROOT
         private const val KEY_VERIFY_KUIKLY_THREAD = "slockKuiklyVerifyThread"
         private const val KEY_VERIFY_KUIKLY_REACTIVE_OBSERVER = "slockKuiklyVerifyReactiveObserver"
         internal const val KEY_HOST_EXCLUDES_NAVIGATION_BAR = "slockHostExcludesNavigationBar"
@@ -4062,6 +4082,10 @@ internal open class RaftCmpActivity :
         /** Shared `RAFT_OPEN_WITHOUT_ANIMATION`: the page takes the place of what its source shows over itself. */
         internal fun shouldOpenWithoutAnimation(pageData: JSONObject): Boolean =
             pageData.optBoolean(KEY_OPEN_WITHOUT_ANIMATION, false)
+
+        /** Shared `RAFT_CLEAR_TO_SHELL_ROOT`: pop stale pages stacked above the live app shell root. */
+        internal fun shouldClearToShellRoot(pageData: JSONObject): Boolean =
+            pageData.optBoolean(KEY_CLEAR_TO_SHELL_ROOT, false)
 
         internal fun buildUnreadNotificationAppShellPageData(request: JSONObject): JSONObject? {
             val threadId = request.optTrimmedString("threadId") ?: return null

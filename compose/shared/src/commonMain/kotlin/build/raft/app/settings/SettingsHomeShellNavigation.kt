@@ -21,6 +21,11 @@ import build.raft.app.data.SharedAuthGateState
 import build.raft.app.data.SharedHomeContentState
 import build.raft.app.data.SharedHomeShellStore
 import build.raft.app.data.SharedHomeState
+import build.raft.app.data.SharedHomeStore
+import build.raft.app.data.SharedActivityStore
+import build.raft.app.data.SharedConversationDirectoryState
+import build.raft.app.data.mergedSharedConversationDirectoryState
+import build.raft.app.data.toSharedConversationDirectoryState
 import build.raft.app.data.RAFT_FRESHNESS_CONNECTED_FOREGROUND_SKIP_MILLIS
 import build.raft.app.data.RaftShellStoreScope
 import build.raft.app.data.StoredAuthSession
@@ -1050,6 +1055,82 @@ internal fun appShellAuthoritativeHomeStartAllowed(
 ): Boolean {
     val ready = authGateState as? SharedAuthGateState.Ready ?: return false
     return setupAdmissionAllowsHome && ready.phase != SharedAuthReadyPhase.CachedRestorePending
+}
+
+/**
+ * Live non-composition check for whether [build.raft.app.shell.RaftShellNavigationIntake] may
+ * advance and open conversations. While the shell is visible, honors the composition-owned setup
+ * admission gate as before. While covered (e.g. inside a channel or thread), reads live
+ * [authGateState] and [serverPreviouslyAdmitted] so confirming auth or switching servers while
+ * covered never deadlocks waiting on a paused recomposer.
+ */
+internal fun appShellLiveNavigationHomeStartAllowed(
+    authGateState: SharedAuthGateState,
+    liveServerId: String?,
+    composedServerId: String?,
+    composedSetupAdmissionAllowsHome: Boolean,
+    composedSetupAdmissionBlocksHome: Boolean,
+    serverPreviouslyAdmitted: Boolean,
+    shellPageVisible: Boolean,
+): Boolean {
+    val ready = authGateState as? SharedAuthGateState.Ready ?: return false
+    if (ready.phase == SharedAuthReadyPhase.CachedRestorePending) return false
+    val normalizedLive = liveServerId?.trim()?.takeIf(String::isNotBlank)
+    val normalizedComposed = composedServerId?.trim()?.takeIf(String::isNotBlank)
+    if (normalizedLive != null && normalizedLive == normalizedComposed) {
+        if (composedSetupAdmissionBlocksHome) return false
+        if (composedSetupAdmissionAllowsHome || serverPreviouslyAdmitted) return true
+    }
+    if (serverPreviouslyAdmitted) return true
+    return !shellPageVisible
+}
+
+/**
+ * Live merged Home + Activity conversation directory for [serverId], read directly from store
+ * StateFlows so a covered app shell (whose lifecycle-bound Compose collectors paused) always sees
+ * newly synced threads, channels, DMs, and newly activated servers.
+ */
+internal fun appShellLiveConversationDirectory(
+    homeStore: SharedHomeStore,
+    homeActivityStore: SharedActivityStore,
+    serverId: String?,
+): SharedConversationDirectoryState {
+    val normalizedServerId = serverId?.trim()?.takeIf(String::isNotBlank) ?: return SharedConversationDirectoryState()
+    val homeDirectory = homeStore.currentConversationDirectory(build.raft.app.model.ServerId(normalizedServerId))
+    val liveActivity = homeActivityStore.state.value
+    val activitySnapshot = liveActivity.snapshot
+    val activityDirectory =
+        if (activitySnapshot != null && activitySnapshot.server.id.value == normalizedServerId) {
+            activitySnapshot.toSharedConversationDirectoryState(dmPeerNames = liveActivity.dmPeerNames)
+        } else {
+            SharedConversationDirectoryState()
+        }
+    return listOf(homeDirectory, activityDirectory).mergedSharedConversationDirectoryState()
+}
+
+/** Server id carried by a non-shell top page on the host navigation stack, or null when absent / on shell root. */
+internal fun appShellTopPageServerIdOrNull(topPage: build.raft.app.cmp.host.RaftCmpPageArgs?): String? {
+    if (topPage == null || topPage.pageName == RAFT_APP_SHELL_PAGE) return null
+    return (topPage.pageData[build.raft.app.shell.RAFT_SHELL_SERVER_ID] as? kotlinx.serialization.json.JsonPrimitive)
+        ?.takeIf { it.isString }
+        ?.content
+        ?.trim()
+        ?.takeIf(String::isNotBlank)
+}
+
+/**
+ * True when opening a destination for [targetServerId] must clear stale pages stacked above the
+ * live app shell root: either this navigation just switched servers, or the host stack's current
+ * top page belongs to a different server.
+ */
+internal fun appShellShouldClearToShellRoot(
+    switchedServer: Boolean,
+    targetServerId: String,
+    hostTopPage: build.raft.app.cmp.host.RaftCmpPageArgs?,
+): Boolean {
+    if (switchedServer) return true
+    val topServerId = appShellTopPageServerIdOrNull(hostTopPage) ?: return false
+    return topServerId != targetServerId.trim()
 }
 
 /**
