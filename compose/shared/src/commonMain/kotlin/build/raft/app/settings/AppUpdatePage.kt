@@ -471,12 +471,13 @@ internal fun AppUpdateSummary(
             val total = (transfer?.bytesTotal ?: progress.totalBytes)?.let { RaftFormat.bytes(it) }
             val percent = transfer?.percent
             val label = if (total != null) "$bytes / $total" else bytes
+            val progressTotalBytes = progress.totalBytes
             val progressHeading =
                 when {
                     progress.phase == "paused" -> Res.string.app_update_download_paused
                     snapshot?.transactionState == SharedSettingsUpdateTransactionState.Patching &&
-                        progress.totalBytes != null &&
-                        progress.downloadedBytes >= progress.totalBytes -> Res.string.app_update_preparing
+                        progressTotalBytes != null &&
+                        progress.downloadedBytes >= progressTotalBytes -> Res.string.app_update_preparing
                     else -> Res.string.app_update_downloading
                 }
             Text(
@@ -646,12 +647,14 @@ internal fun appUpdatePrimaryActionLabel(
         snapshot != null && snapshot.storeChannel.isNotBlank() && snapshot.updateAvailable ->
             if (actionRunning) workingLabel else updateLabel
         snapshot?.transactionState == SharedSettingsUpdateTransactionState.Downloading -> downloadingLabel
-        snapshot?.transactionState == SharedSettingsUpdateTransactionState.Patching ->
-            if (progress?.active == true && (progress.totalBytes == null || progress.downloadedBytes < progress.totalBytes)) {
+        snapshot?.transactionState == SharedSettingsUpdateTransactionState.Patching -> {
+            val totalBytes = progress?.totalBytes
+            if (progress?.active == true && (totalBytes == null || progress.downloadedBytes < totalBytes)) {
                 downloadingLabel
             } else {
                 preparingLabel
             }
+        }
         actionRunning && snapshot.isDownloadAction() -> downloadingLabel
         actionRunning -> workingLabel
         snapshot == null -> retryLabel
