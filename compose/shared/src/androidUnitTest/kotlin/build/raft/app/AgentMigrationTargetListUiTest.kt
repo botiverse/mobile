@@ -10,9 +10,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import build.raft.designsystem.text.RaftText
+import build.raft.app.data.RuntimeQuotaLinePart
+import androidx.compose.ui.text.TextLayoutResult
 import build.raft.designsystem.theme.RaftTheme
-import androidx.compose.ui.test.onAllNodesWithText
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -599,31 +600,45 @@ class AgentMigrationTargetListUiTest {
             assertEquals(listOf("3 agents", "RAM 63% used", "Disk 76% used"), infoFacts("m-many"))
         }
 
-    /** #proj-mobile:#572 (Jasper, 2786f208 b88ea302): the quota line is shown in full, breaking only between parts. */
+    /** #proj-mobile:#572 (Jasper, 2786f208 b88ea302; web slock #18348): the quota line is shown whole, never breaking inside a window. */
     @Test
-    fun usageLineWrapsBetweenPartsAndNeverCuts() =
+    fun usageLineWrapsBetweenPartsAndNeverInsideAWindow() =
         runRobolectricComposeUiTest {
-            val parts = listOf("Claude Max 20x Team Premium seat, annual billing", "5h 30% used", "Week 12% used").map { AnnotatedString(it) }
+            val parts =
+                listOf(
+                    RuntimeQuotaLinePart("Claude Max 20x Team Premium seat, annual billing"),
+                    RuntimeQuotaLinePart("5 小时 已用 30%"),
+                    RuntimeQuotaLinePart("本周 已用完 · 3 天后", usedUp = true),
+                )
+            val line = agentMigrationQuotaLine(parts, Color.Red)
+            var layout: TextLayoutResult? = null
             setContent {
                 MigrationFixtureHost {
-                    Box(Modifier.width(160.dp).testTag("usage-frame")) {
-                        AgentMigrationUsageLine(parts = parts, style = RaftTheme.typography.footnote, color = Color.Black)
+                    Box(Modifier.width(150.dp)) {
+                        RaftText(line, style = RaftTheme.typography.footnote, color = Color.Black, onTextLayout = { layout = it })
                     }
                 }
             }
             waitForIdle()
 
-            val frame = onNodeWithTag("usage-frame").fetchSemanticsNode().boundsInRoot
-            val bounds = parts.map { onNodeWithText(it.text, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot }
-            bounds.forEachIndexed { index, part ->
-                assertTrue(part.left >= frame.left && part.right <= frame.right + 0.5f, "part $index is inside the row ($part, row $frame)")
+            val result = checkNotNull(layout)
+            assertTrue(!result.hasVisualOverflow, "nothing is cut")
+            val text = line.text
+            val planEnd = text.indexOf('\u00A0')
+            assertTrue(result.getLineForOffset(planEnd - 1) > 0, "the plan, wider than the row alone, breaks inside itself")
+            var start = planEnd
+            parts.drop(1).forEach { part ->
+                val from = text.indexOf(part.text.first(), start)
+                val to = from + keepRunWhole(part.text).length - 1
+                assertEquals(result.getLineForOffset(from), result.getLineForOffset(to), "\"${part.text}\" stays on one line")
+                start = to + 1
             }
-            val window = bounds[1].height
-            assertTrue(bounds[0].height > window * 1.5f, "the plan, wider than the row alone, breaks inside itself: ${bounds[0]}")
-            assertEquals(window, bounds[2].height, 0.5f, "each window stays on one line")
-            assertTrue(bounds[1].top >= bounds[0].bottom - 0.5f, "a window moves whole under the plan: ${bounds[1]} vs ${bounds[0]}")
-            // Every part is read, the "·" between them is not.
-            onAllNodesWithText("·", substring = true, useUnmergedTree = true).assertCountEquals(0)
+            (0 until result.lineCount).forEach { lineIndex ->
+                val lineText = text.substring(result.getLineStart(lineIndex), result.getLineEnd(lineIndex)).trimStart()
+                assertTrue(!lineText.startsWith("·"), "no line starts with the \"·\": \"$lineText\"")
+            }
+            // The used-up window keeps the warning colour.
+            assertTrue(line.spanStyles.any { it.item.color == Color.Red && text.substring(it.start, it.end).startsWith("本") })
         }
 
     /** #proj-mobile:#572 (Kirby, 2786f208 c51020b3): marks wider than the row wrap only between two marks, none cut. */
