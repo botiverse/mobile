@@ -140,7 +140,10 @@ internal fun TaskSummary.taskOpenSurface(): TaskOpenSurface? =
 
 /** The first send into a task without a conversation: [Started] on its conversation, or [Failed] with the server's words. */
 internal sealed interface TaskConversationStart {
-    data class Started(val conversationChannelId: ChannelId) : TaskConversationStart
+    data class Started(
+        val conversationChannelId: ChannelId,
+        val sentPage: build.raft.app.data.ThreadMessagesPage? = null,
+    ) : TaskConversationStart
 
     /** [serverMessage]: the server's `error` text when it gave one (web shows it), else null. */
     data class Failed(val serverMessage: String?, val traceId: String? = null) : TaskConversationStart
@@ -170,7 +173,11 @@ internal suspend fun startTaskConversation(
             is DataResult.Empty -> return TaskConversationStart.Failed(null)
         }
     return when (val sent = send(conversation.value, text, randomId)) {
-        is ThreadApiResult.Success -> TaskConversationStart.Started(conversation)
+        is ThreadApiResult.Success ->
+            TaskConversationStart.Started(
+                conversationChannelId = conversation,
+                sentPage = sent.data as? build.raft.app.data.ThreadMessagesPage,
+            )
         is ThreadApiResult.Failure -> {
             val projection = sent.toThreadAttachmentCommentsFailureProjection()
             TaskConversationStart.Failed(projection.serverMessage, projection.traceId)
@@ -432,6 +439,7 @@ internal class TaskOpenSurfaceFlow(
         sendMessage: suspend (channelId: String, body: String, randomId: String) -> ThreadApiResult<*>,
         currentServerId: () -> String?,
         fallbackError: String,
+        onSent: ((conversationChannelId: ChannelId, sentPage: build.raft.app.data.ThreadMessagesPage, randomId: String) -> Unit)? = null,
     ): Pair<TaskSummary, ChannelId>? {
         val task = (surface as? TaskOpenSurface.Pending)?.task ?: return null
         if (sending || text.isBlank()) return null
@@ -444,6 +452,9 @@ internal class TaskOpenSurfaceFlow(
         errorTraceId = null
         try {
             val started = startTaskConversation(task, ServerId(serverId), text, tasksDataSource, randomId, sendMessage)
+            if (started is TaskConversationStart.Started && started.sentPage != null) {
+                onSent?.invoke(started.conversationChannelId, started.sentPage, randomId)
+            }
             if (currentServerId() != serverId) {
                 // web: the task's context changed while its conversation was created; stop.
                 return null
