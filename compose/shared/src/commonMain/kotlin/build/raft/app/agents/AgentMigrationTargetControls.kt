@@ -86,7 +86,6 @@ internal object AgentMigrationTargetTestTags {
     fun reason(machineId: String): String = "agent-migration-target-reason-$machineId"
     fun warning(machineId: String): String = "agent-migration-target-warning-$machineId"
     fun info(machineId: String): String = "agent-migration-target-info-$machineId"
-    fun infoSeparator(machineId: String): String = "agent-migration-target-info-sep-$machineId"
     fun runtimeMarks(machineId: String): String = "agent-migration-target-runtimes-$machineId"
     fun runtimeMarkItem(machineId: String, markKey: String): String = "agent-migration-target-runtime-mark-$machineId-$markKey"
     fun runtimeMarksMore(machineId: String): String = "agent-migration-target-runtimes-more-$machineId"

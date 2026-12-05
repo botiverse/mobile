@@ -87,6 +87,11 @@ private fun raftChoiceListFrameBorder(invalid: Boolean, enabled: Boolean) =
  * quota window in `warning-strong`). [media] (an avatar) sits between the mark and the name,
  * centred on the name's line; [labelTrailing] (an App badge) follows the name, which truncates
  * first; [group] names the row's [RaftChoiceListGroup] in a [RaftMultiChoiceList].
+ *
+ * [metaGroups]: a line given as groups (raft-ui 0.115.0 ChoiceList `meta: { groups }`,
+ * botiverse/slock#18260), for facts people compare across rows, none of which may be cut: it
+ * wraps by groups ([RaftChoiceListMetaLine]) and still counts as one of the two lines, the last;
+ * with it, one description line shows above it.
  */
 @Immutable
 class RaftChoiceListItem<T>(
@@ -104,6 +109,7 @@ class RaftChoiceListItem<T>(
      * overlapping descriptions or toggling the row.
      */
     val trailingAction: (@Composable () -> Unit)? = null,
+    val metaGroups: List<RaftChoiceListMetaGroup> = emptyList(),
 )
 
 /** A heading over the rows of one kind (Agents, People) in a [RaftMultiChoiceList]. */
@@ -498,7 +504,8 @@ private fun <T> ChoiceListRow(
     // (44 - 1lh) / 2: one line makes a 44dp row.
     val inset = ((RaftChoiceListDefaults.RowMinHeight - lineHeight) / 2).coerceAtLeast(0.dp)
     val chipShape = RoundedCornerShape(RaftRadius.Chip)
-    val lines = item.descriptions.filter { it.isNotBlank() }.take(2)
+    val metaGroups = item.metaGroups.drawnMetaGroups()
+    val lines = item.descriptions.filter { it.isNotBlank() }.take(if (metaGroups.isEmpty()) 2 else 1)
     val inlineTrailing = item.trailingAction
     val showInlineTrailing = inlineTrailing != null && action == null
     val rowContent: @Composable (Modifier) -> Unit = { rowModifier ->
@@ -562,6 +569,7 @@ private fun <T> ChoiceListRow(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+                if (metaGroups.isNotEmpty()) RaftChoiceListMetaLine(metaGroups, enabled = enabled)
             }
         }
     }

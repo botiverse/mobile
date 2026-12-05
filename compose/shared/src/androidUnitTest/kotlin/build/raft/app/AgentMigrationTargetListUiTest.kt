@@ -10,6 +10,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertContentDescriptionEquals
 import androidx.compose.ui.test.assertCountEquals
@@ -18,6 +20,9 @@ import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasAnyDescendant
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -56,6 +61,8 @@ import build.raft.app.model.MemberId
 import build.raft.app.model.RaftTimeContext
 import build.raft.app.model.parseRaftTimestampEpochMillisOrNull
 import build.raft.app.resources.StringDesc
+import build.raft.designsystem.components.RaftChoiceListMetaLine
+import build.raft.designsystem.components.RaftChoiceListMetaTestTags
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -503,6 +510,8 @@ class AgentMigrationTargetListUiTest {
                         online = true,
                         mine = true,
                         agentCount = 3,
+                        // #proj-mobile 2786f208: with an owner's note above them, the marks still keep their own line.
+                        description = "claude dev@example.com",
                         memoryStatus = memory,
                         diskStatus = disk,
                         runtimes =
@@ -558,8 +567,7 @@ class AgentMigrationTargetListUiTest {
                 inlineMarksBounds.top < inlineInfoBounds.bottom && inlineInfoBounds.top < inlineMarksBounds.bottom,
                 "Short info should stay inline beside marks (marks=$inlineMarksBounds, info=$inlineInfoBounds)",
             )
-            onNodeWithTag(AgentMigrationTargetTestTags.infoSeparator("m-inline"), useUnmergedTree = true)
-                .assertIsDisplayed()
+            assertEquals(1, placedFactsSeparators("m-inline"), "the \"·\" between the marks and the info shows")
 
             // Many Box: 5 visible marks (claude, codex, grok, pi, antigravity) + "+2" (kimi-sdk, opencode),
             // pi + builtin collapsed to a single Pi mark, and deprecated runtimes excluded.
@@ -581,10 +589,14 @@ class AgentMigrationTargetListUiTest {
                 manyInfoBounds.top >= manyMarksBounds.bottom,
                 "Overflowing info should wrap whole below marks (marks=$manyMarksBounds, info=$manyInfoBounds)",
             )
-            onNodeWithTag(AgentMigrationTargetTestTags.infoSeparator("m-many"), useUnmergedTree = true)
-                .assertIsNotDisplayed()
-            onNodeWithTag(AgentMigrationTargetTestTags.info("m-many"), useUnmergedTree = true)
-                .assertTextEquals("3 agents · RAM 63% used · Disk 76% used")
+            assertEquals(0, placedFactsSeparators("m-many"), "no \"·\" at the start of the wrapped line")
+            val manyDescriptionBounds =
+                onNodeWithTag(AgentMigrationTargetTestTags.description("m-many"), useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+            assertTrue(manyMarksBounds.top >= manyDescriptionBounds.bottom, "the marks sit under the note (note=$manyDescriptionBounds, marks=$manyMarksBounds)")
+            val mark = onNodeWithTag(AgentMigrationTargetTestTags.runtimeMarkItem("m-many", "claude"), useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+            assertTrue(mark.height > 0f && mark.bottom <= manyInfoBounds.top, "a mark is drawn whole above the facts (mark=$mark, info=$manyInfoBounds)")
+            // Each fact is its own, whole (RaftChoiceListMetaLine facts, slock#18260).
+            assertEquals(listOf("3 agents", "RAM 63% used", "Disk 76% used"), infoFacts("m-many"))
         }
 
     @Test
@@ -649,10 +661,24 @@ class AgentMigrationTargetListUiTest {
             // leaving its info line cleanly visible on its own.
             onAllNodesWithTag(AgentMigrationTargetTestTags.runtimeMarks("m-only-dep"), useUnmergedTree = true)
                 .assertCountEquals(0)
-            onAllNodesWithTag(AgentMigrationTargetTestTags.infoSeparator("m-only-dep"), useUnmergedTree = true)
-                .assertCountEquals(0)
+            assertEquals(0, placedFactsSeparators("m-only-dep"))
             onNodeWithTag(AgentMigrationTargetTestTags.info("m-only-dep"), useUnmergedTree = true)
                 .assertIsDisplayed()
-                .assertTextEquals("2 agents")
+            assertEquals(listOf("2 agents"), infoFacts("m-only-dep"))
         }
+
+    /** The "·"s placed on [machineId]'s facts line (a [RaftChoiceListMetaLine]): none where a group starts a line. */
+    private fun ComposeUiTest.placedFactsSeparators(machineId: String): Int =
+        onAllNodes(
+            hasTestTag(RaftChoiceListMetaTestTags.Separator) and
+                hasAnyAncestor(hasTestTag(RaftChoiceListMetaTestTags.Line) and hasAnyDescendant(hasTestTag(AgentMigrationTargetTestTags.info(machineId)))),
+            useUnmergedTree = true,
+        ).fetchSemanticsNodes().count { it.layoutInfo.isPlaced }
+
+    /** The facts of [machineId]'s info group, one entry each. */
+    private fun ComposeUiTest.infoFacts(machineId: String): List<String> =
+        onAllNodes(
+            hasTestTag(RaftChoiceListMetaTestTags.Fact) and hasAnyAncestor(hasTestTag(AgentMigrationTargetTestTags.info(machineId))),
+            useUnmergedTree = true,
+        ).fetchSemanticsNodes().map { node -> node.config[SemanticsProperties.Text].joinToString("") { it.text } }
 }

@@ -190,7 +190,7 @@
     {
       "id": "ds.choice-list.form",
       "kind": "component",
-      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/ChoiceListCases.kt:124",
+      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/ChoiceListCases.kt:190",
       "fixture": null,
       "axes": {},
       "parity": [],
@@ -202,7 +202,7 @@
     {
       "id": "ds.choice-list.gallery",
       "kind": "component",
-      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/ChoiceListCases.kt:44",
+      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/ChoiceListCases.kt:52",
       "fixture": null,
       "axes": {},
       "parity": [],
@@ -214,7 +214,19 @@
     {
       "id": "ds.choice-list.grouped",
       "kind": "component",
-      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/ChoiceListCases.kt:68",
+      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/ChoiceListCases.kt:76",
+      "fixture": null,
+      "axes": {},
+      "parity": [],
+      "divergences": [],
+      "capture": {
+        "maxWidth": 1600
+      }
+    },
+    {
+      "id": "ds.choice-list.meta-groups",
+      "kind": "component",
+      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/ChoiceListCases.kt:133",
       "fixture": null,
       "axes": {},
       "parity": [],
@@ -226,7 +238,7 @@
     {
       "id": "ds.choice-list.multiple",
       "kind": "component",
-      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/ChoiceListCases.kt:96",
+      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/ChoiceListCases.kt:104",
       "fixture": null,
       "axes": {},
       "parity": [],

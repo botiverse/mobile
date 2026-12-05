@@ -55,6 +55,10 @@ class AgentMigrationTargetListScreenshotTest {
     @Test
     fun threeDark() = dialog("agent.migration.targets.three.dark", RaftAppAppearance.Dark, threeComputers)
 
+    /** #proj-mobile 2786f208 (artin): a row with an owner note, a quota line, marks and facts keeps its marks whole. */
+    @Test
+    fun describedLight() = dialog("agent.migration.targets.described", RaftAppAppearance.Light, describedComputers)
+
     private fun dialog(name: String, appearance: RaftAppAppearance, computers: List<AgentMigrationComputer>, query: String = "") =
         RaftRobolectricScreenshot.capture(name, appearance, reportDir = "build/reports/home-screenshots", activities = activities) {
             TargetsFixtureHost {
@@ -124,6 +128,7 @@ private fun target(
     mine: Boolean = true,
     ownerName: String? = null,
     runtimes: List<String> = listOf("claude", "codex"),
+    description: String? = null,
 ) = AgentMigrationComputer(
     id = id,
     name = name,
@@ -138,6 +143,7 @@ private fun target(
     mine = mine,
     ownerName = ownerName,
     runtimes = runtimes,
+    description = description,
 )
 
 private const val SOURCE = "m-source"
@@ -146,9 +152,27 @@ private val threeComputers =
     listOf(
         target(SOURCE, "artin-debian-agent", agents = 4),
         target("m-1", "Studio Mac", memory = size(12.0, 32.0), disk = size(120.0, 500.0), agents = 3, mine = true, runtimes = listOf("claude", "codex")),
-        target("m-2", "Lab Box", memory = size(3.4, 16.0), disk = size(48.2, 256.0), agents = 1, mine = false, ownerName = "Tao", runtimes = listOf("claude")),
+        // Seven runtimes: five marks and "+2", so its facts wrap whole under the marks (#proj-mobile:#533).
+        target("m-2", "Lab Box", memory = size(3.4, 16.0), disk = size(48.2, 256.0), agents = 1, mine = false, ownerName = "Tao", runtimes = listOf("claude", "codex", "grok", "pi", "antigravity", "kimi-sdk", "opencode")),
         // Offline for three hours at the fixture's now (2026-10-22T02:10Z).
         target("m-3", "Build Box", memory = size(8.0, 16.0), disk = size(30.0, 120.0), agents = 2, online = false, lastHeartbeat = "2026-10-21T23:10:00.000Z", mine = true, runtimes = listOf("claude"))
+    )
+
+// A row with every line (#proj-mobile 2786f208): the owner's note, the quota line, seven runtimes
+// (five marks and "+2") and the facts, each wrapping onto its own line; and a plain row.
+private val describedComputers =
+    listOf(
+        target(SOURCE, "artin-debian-agent", agents = 4),
+        target("m-1", "Studio Mac", memory = size(12.0, 32.0), disk = size(120.0, 500.0), agents = 3, runtimes = listOf("claude", "codex", "grok", "pi", "antigravity", "kimi-sdk", "opencode")),
+        target(
+            "m-kopic",
+            "fluence-claude",
+            memory = size(24.6, 32.0),
+            disk = size(230.0, 500.0),
+            agents = 5,
+            runtimes = listOf("claude", "codex", "grok", "pi", "antigravity", "kimi-sdk", "opencode"),
+            description = "claude dev@example.com",
+        ),
     )
 
 // Labels as the Computer sends them for Claude (OAR); ids are opaque.
