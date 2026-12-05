@@ -2,7 +2,6 @@ package build.raft.app
 
 import build.raft.app.data.HomeChannelRow
 import build.raft.app.data.HomeSnapshot
-import build.raft.app.data.RaftCoreInternalApi
 import build.raft.app.data.SharedHomeContentState
 import build.raft.app.data.SharedHomeState
 import build.raft.app.data.authSessionFixture
