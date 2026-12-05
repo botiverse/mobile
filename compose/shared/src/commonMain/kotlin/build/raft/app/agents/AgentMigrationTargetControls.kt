@@ -443,8 +443,9 @@ internal fun AgentMigrationTargetRuntimeMarks(
             modifier
                 .semantics(mergeDescendants = true) { contentDescription = spoken }
                 .testTag(testTag),
+        // Web `inline-flex flex-wrap gap-1.5` (slock #18347): 6dp between marks, across and between lines.
         horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
         itemVerticalAlignment = Alignment.CenterVertically,
     ) {
         marks.forEach { item ->
