@@ -17,7 +17,7 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
-class WebContainerIosKeepAlivePrewarmTest {
+class WebContainerIosKeepAlivePrewarmIosTest {
     private val origin = "https://app.raft.build"
     private val scopePrefix = "artifact-viewer|$origin|env|user-1|server-1"
     private val artifactPrefix = "$scopePrefix|artifact="
