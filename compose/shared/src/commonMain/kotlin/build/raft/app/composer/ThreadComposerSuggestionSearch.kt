@@ -8,6 +8,12 @@ import kotlinx.coroutines.currentCoroutineContext
 
 private const val ThreadComposerSuggestionMaxResults = 30
 
+/**
+ * Words that find the signed-in reader's own person row (their self-DM) in local search first paint,
+ * matching `SEARCH_ENTITY_SELF_ALIASES` in `botiverse/slock` `packages/shared/src/searchEntityRanking.ts`.
+ */
+internal val SearchEntitySelfAliases: List<String> = listOf("self", "me", "myself", "self dm")
+
 internal data class ThreadComposerIndexedSuggestions<T>(
     val source: List<T>,
     val entries: List<ThreadComposerSuggestionSearchEntry<T>>
@@ -375,7 +381,13 @@ internal data class ThreadComposerSuggestionQueryKey(
 
     companion object {
         fun from(query: String): ThreadComposerSuggestionQueryKey {
-            val clean = query.trim().removePrefix("@").removePrefix("#")
+            val trimmed = query.trim()
+            val clean =
+                if (trimmed.startsWith("@") || trimmed.startsWith("#")) {
+                    trimmed.substring(1)
+                } else {
+                    trimmed
+                }
             val normalized = clean.toThreadComposerNormalizedSearchText()
             return ThreadComposerSuggestionQueryKey(
                 rawLowercase = clean.lowercase(),
@@ -480,7 +492,7 @@ internal data class ThreadComposerSuggestionSearchField(
         val compactScore = normalized.compact.boundedSubsequenceScore(query.compact)
         val pinyinScore = pinyinFull.boundedSubsequenceScore(query.compact)
         return listOfNotNull(compactScore, pinyinScore)
-            .minByOrNull { score -> score.gap }
+            .minOrNull()
             ?.copy(rank = 6, fieldPriority = priority)
     }
 
@@ -544,7 +556,7 @@ private fun String.toThreadComposerPinyinInitials(): String {
                 initials.append(pinyin.first())
                 previousWasToken = false
             }
-            char.isLetterOrDigit() -> {
+            char.isThreadComposerAsciiLetterOrDigit() -> {
                 if (!previousWasToken) {
                     initials.append(char.lowercaseChar())
                 }
@@ -557,7 +569,10 @@ private fun String.toThreadComposerPinyinInitials(): String {
 }
 
 private fun Char.threadComposerLatinSearchChar(): Char? =
-    lowercaseChar().takeIf { it.isLetterOrDigit() }
+    lowercaseChar().takeIf { it.isThreadComposerAsciiLetterOrDigit() }
+
+private fun Char.isThreadComposerAsciiLetterOrDigit(): Boolean =
+    this in 'a'..'z' || this in 'A'..'Z' || this in '0'..'9'
 
 private fun String.boundedSubsequenceScore(query: String): ThreadComposerSuggestionScore? {
     if (isBlank() || query.isBlank()) return null
