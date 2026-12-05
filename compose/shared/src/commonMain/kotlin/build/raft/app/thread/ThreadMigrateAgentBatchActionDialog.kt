@@ -27,7 +27,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import build.raft.app.AgentStatusRowActionButton
 import build.raft.app.RaftTraceIdNote
 import build.raft.app.components.RaftDesignSystemTheme
 import build.raft.app.currentRaftDateTimeContext
@@ -62,6 +61,10 @@ import build.raft.designsystem.components.RaftBannerStatus
 import build.raft.designsystem.components.RaftButton
 import build.raft.designsystem.components.RaftButtonSize
 import build.raft.designsystem.components.RaftButtonVariant
+import build.raft.app.RaftLucideIconName
+import build.raft.app.components.RaftSlotIcon
+import build.raft.designsystem.components.RaftIconButtonSize
+import build.raft.designsystem.components.RaftIconButton
 import build.raft.designsystem.components.RaftDialogSheet
 import build.raft.designsystem.components.RaftDialogSheetBodyLink
 import build.raft.designsystem.components.RaftDialogSheetLink
@@ -466,7 +469,9 @@ internal fun ThreadMigrateAgentBatchActionDialogContent(
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
                 // Web `flex flex-wrap items-center gap-2` (slock #17654): state, expiry, checks' time,
-                // and chip-height outline Refresh sit inline on the same status row.
+                // and Refresh sit inline on the same status row. Refresh is an outline icon button at
+                // its own `icon-sm` size (28dp, a 44dp touch target), not squashed to the badge's 22dp
+                // (slock #18341; Jasper, #proj-mobile:38e3d243 B2).
                 FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -495,14 +500,18 @@ internal fun ThreadMigrateAgentBatchActionDialogContent(
                             color = colors.foregroundMuted,
                         )
                     }
-                    AgentStatusRowActionButton(
-                        text = stringResource(Res.string.agent_migration_batch_refresh),
+                    RaftIconButton(
                         onClick = ::onRefresh,
+                        tooltip = stringResource(Res.string.agent_migration_batch_refresh),
+                        variant = RaftButtonVariant.Default,
+                        size = RaftIconButtonSize.Sm,
                         enabled = busy == null,
                         loading = loading,
                         loadingLabel = stringResource(Res.string.common_refreshing),
                         modifier = Modifier.testTag("agent-migration-batch-refresh"),
-                    )
+                    ) {
+                        RaftSlotIcon(RaftLucideIconName.RefreshCw)
+                    }
                 }
 
                 if (pending) {
