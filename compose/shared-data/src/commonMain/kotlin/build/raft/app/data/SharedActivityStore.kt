@@ -53,6 +53,7 @@ import build.raft.app.network.sync.ReadStateV1Fact
 import build.raft.app.network.sync.ReadStateV1ProductionCanary
 import build.raft.app.network.sync.ReadStateV1ProductionDisposition
 import build.raft.app.network.sync.ReadStateV1ProductionOwner
+import build.raft.app.network.sync.SyncCoreLocalMessageWrite
 import build.raft.app.network.sync.ReplyPreview
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
@@ -112,7 +113,14 @@ private data class ActivityRealtimeHighWater(
      * `mobile_inbox_inplace_v0`: the patch also moved the row's unread and mention, so a served row
      * still behind it keeps them (with the message fields) instead of dropping back.
      */
-    val inPlaceUnread: Boolean = false
+    val inPlaceUnread: Boolean = false,
+    /**
+     * Non-null while an optimistic local send (`SyncCoreLocalMessageWrite.OptimisticSendStaged`,
+     * `dm:@artin:#188`) is in flight before HTTP 200 supplies the canonical `id` + `seq`.
+     */
+    val optimisticLocalMessageId: String? = null,
+    /** Row `latestActivitySeq` before the optimistic send was staged; lets a newer canonical seq win. */
+    val baselineSeq: String? = null,
 )
 
 /** What a live message did to the Activity row it names (`mobile_inbox_inplace_v0`). */
@@ -682,6 +690,16 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
     private var unresolvedDmPeerChannelIds: Set<ChannelId> = emptySet()
     private var dmPeerNamesFetchInFlight = false
     private val realtimeHighWater = mutableMapOf<String, ActivityRealtimeHighWater>()
+    /** Pre-optimistic row snapshots for rollback on cancelled/dismissed local sends (`dm:@artin:#188`). */
+    private val optimisticSendBaselines = mutableMapOf<String, InboxItem>()
+    /** Pending optimistic local message IDs per row key, avoiding double `replyCount` on confirmation. */
+    private val pendingOptimisticLocalIds = mutableMapOf<String, MutableList<String>>()
+
+    private fun clearRealtimeHighWaterLocked() {
+        realtimeHighWater.clear()
+        optimisticSendBaselines.clear()
+        pendingOptimisticLocalIds.clear()
+    }
 
     /** Test hook: the row keys a realtime patch still holds over lagging served rows. */
     @RaftCoreInternalApi fun realtimeHighWaterKeysForTest(): Set<String> = synchronized(realtimeOwnerLock) { realtimeHighWater.keys.toSet() }
@@ -1044,6 +1062,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                     }.start()
                 }
             is SharedActivityIntent.ReconcileTaskWaiting -> reconcileTaskWaiting(intent)
+            is SharedActivityIntent.ApplyLocalMessageWrite -> applyLocalMessageWrite(intent.write)
         }
     }
 
@@ -1366,7 +1385,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             channelAccessChecks.values.forEach(Job::cancel)
             channelAccessChecks.clear()
             channelAccessGenerations.clear()
-            realtimeHighWater.clear()
+            clearRealtimeHighWaterLocked()
             resetRealtimeCatchUpLocked()
             resetInPlaceReconcileLocked()
             pendingThreadFollowMutations = emptySet()
@@ -1852,7 +1871,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         val changed =
             synchronized(realtimeOwnerLock) {
                 if (_state.value.selectedFilter == filter) return@synchronized false
-                realtimeHighWater.clear()
+                clearRealtimeHighWaterLocked()
                 // Switching filter releases the rows read this visit: they leave the filter they
                 // were read in, and that filter's cached page too.
                 val released = _state.value.withRetainedReadRowsReleased()
@@ -1902,7 +1921,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 current.ownerServerId?.let { previous ->
                     replyThreadFreshnessLedger.invalidateServer(previous, cause = "activity_server_switch")
                 }
-                realtimeHighWater.clear()
+                clearRealtimeHighWaterLocked()
                 resetRealtimeCatchUpLocked()
                 resetInPlaceReconcileLocked()
                 silentPullJob?.cancel()
@@ -2396,21 +2415,29 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
      */
     private fun applyChannelMessageUpdatedPatch(
         message: Message,
-        intent: SharedActivityIntent.ApplyRealtimeEvent
+        intent: SharedActivityIntent
     ) {
         if (!message.deletedAt.isNullOrBlank()) {
             applyRetractedMessagePatch(message, intent)
             return
         }
         val body = message.body.takeIf { it.isNotBlank() } ?: return
+        applyEditedMessagePreviewPatch(message.id, body, intent)
+    }
+
+    /**
+     * Patches the preview of an edited message across matching channel/DM rows AND reply-thread/task
+     * rows (`lastMessageId`, `latestActivityMessageId`, `parentMessageId`, and `latestReplies`).
+     */
+    private fun applyEditedMessagePreviewPatch(
+        messageId: MessageId,
+        body: String,
+        intent: SharedActivityIntent,
+    ) {
         val current = _state.value
         val snapshot = current.snapshot ?: return
-        val existingIndex =
-            snapshot.items.indexOfFirst { item -> item.isChannelOrDmRow() && item.lastMessageId == message.id }
-        if (existingIndex < 0) return
-        val existing = snapshot.items[existingIndex]
-        if (existing.lastMessagePreview == body) return
-        val items = snapshot.items.toMutableList().apply { set(existingIndex, existing.copy(lastMessagePreview = body)) }
+        val items = snapshot.items.map { item -> item.withEditedPreview(messageId, body) }
+        if (items.indices.none { index -> items[index] !== snapshot.items[index] }) return
         reduceState(intent, current.copy(snapshot = snapshot.copy(items = items)))
     }
 
@@ -2422,11 +2449,19 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
      */
     private fun applyRetractedMessagePatch(
         message: Message,
-        intent: SharedActivityIntent.ApplyRealtimeEvent
+        intent: SharedActivityIntent
+    ) {
+        applyRetractedMessagePreviewPatch(message.id, message.body, intent)
+    }
+
+    private fun applyRetractedMessagePreviewPatch(
+        messageId: MessageId,
+        placeholder: String,
+        intent: SharedActivityIntent,
     ) {
         val current = _state.value
         val snapshot = current.snapshot ?: return
-        val items = snapshot.items.map { item -> item.withRetractedPreview(message.id, message.body) }
+        val items = snapshot.items.map { item -> item.withRetractedPreview(messageId, placeholder) }
         if (items.indices.none { index -> items[index] !== snapshot.items[index] }) return
         reduceState(intent, current.copy(snapshot = snapshot.copy(items = items)))
     }
@@ -2438,13 +2473,271 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
      */
     private fun applyHiddenForMeMessagePatch(
         messageId: MessageId,
-        intent: SharedActivityIntent.ApplyRealtimeEvent,
+        intent: SharedActivityIntent,
     ) {
         val current = _state.value
         val snapshot = current.snapshot ?: return
         val items = snapshot.items.map { item -> item.withHiddenForMePreview(messageId) }
         if (items.indices.none { index -> items[index] !== snapshot.items[index] }) return
         reduceState(intent, current.copy(snapshot = snapshot.copy(items = items)))
+    }
+
+    /**
+     * Sync Core local-write projection (`dm:@artin:#188`): reflects optimistic sends, HTTP 200
+     * confirmed sends, cancelled/dismissed sends, edits, retractions, and delete-for-me actions on
+     * Activity synchronously before Back navigation starts — independent of whether Activity was
+     * visible or covered, and holding high-water against lagging warehouse `GET /api/channels/inbox`
+     * responses until the server catches up.
+     */
+    fun applyLocalMessageWrite(write: SyncCoreLocalMessageWrite) {
+        val reconcileJob =
+            synchronized(realtimeOwnerLock) {
+                applyLocalMessageWriteLocked(write)
+            }
+        reconcileJob?.start()
+    }
+
+    private fun applyLocalMessageWriteLocked(write: SyncCoreLocalMessageWrite): Job? {
+        val current = _state.value
+        val ownerServerId = current.ownerServerId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val ownerUserId = current.ownerUserId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        if (ownerServerId != write.owner.serverId || ownerUserId != write.owner.principalId) return null
+        val snapshot = current.snapshot ?: return null
+        val intent = SharedActivityIntent.ApplyLocalMessageWrite(write)
+
+        return when (write) {
+            is SyncCoreLocalMessageWrite.OptimisticSendStaged -> {
+                if (current.selectedFilter != InboxFilter.All) return null
+                val existingIndex = snapshot.localWriteRowIndex(write.streamChannelId)
+                if (existingIndex < 0) return null
+                val existing = snapshot.items[existingIndex]
+                val localId = MessageId(write.localMessageId)
+                if (existing.lastMessageId == localId || existing.latestActivityMessageId == localId) return null
+                val baseline = optimisticSendBaselines.getOrPut(existing.key) { existing }
+                val pendingList = pendingOptimisticLocalIds.getOrPut(existing.key) { mutableListOf() }
+                if (write.localMessageId !in pendingList) pendingList += write.localMessageId
+                val authorName = write.author.displayName.takeIf { it.isNotBlank() }
+                val patched =
+                    if (existing.kind == InboxItemKind.Thread) {
+                        existing.copy(
+                            latestActivityMessageId = localId,
+                            latestActivityPreview = write.body,
+                            latestActivityAt = write.timestampLabel,
+                            latestActivitySenderName = authorName,
+                            latestActivitySenderId = write.author.id.value,
+                            latestActivitySenderKind = write.author.kind,
+                            latestActivitySenderAvatarWireValue = write.author.avatar?.wireValue,
+                            latestDelegatedBy = null,
+                            latestRetracted = false,
+                            latestHiddenForMe = false,
+                            replyCount = existing.replyCount + 1,
+                            unreadCount = 0,
+                            firstUnreadMessageId = null,
+                            hasMention = false,
+                            firstMentionMessageId = null,
+                        ).withActivityFollowStateProjection()
+                    } else {
+                        existing.copy(
+                            lastMessageId = localId,
+                            lastMessagePreview = write.body,
+                            lastMessageAt = write.timestampLabel,
+                            lastMessageSenderName = authorName,
+                            lastMessageSenderId = write.author.id.value,
+                            lastMessageSenderKind = write.author.kind,
+                            lastMessageSenderAvatarWireValue = write.author.avatar?.wireValue,
+                            latestDelegatedBy = null,
+                            latestRetracted = false,
+                            latestHiddenForMe = false,
+                            unreadCount = 0,
+                            firstUnreadMessageId = null,
+                            hasMention = false,
+                            firstMentionMessageId = null,
+                        )
+                    }
+                realtimeHighWater[patched.key] =
+                    ActivityRealtimeHighWater(
+                        marker = localId,
+                        replyCount = if (patched.kind == InboxItemKind.Thread) patched.replyCount else 0,
+                        seq = existing.latestActivitySeq,
+                        holdUntilMillis = nowMillis() + ActivityLocalMutationHoldMillis,
+                        inPlaceUnread = true,
+                        optimisticLocalMessageId = write.localMessageId,
+                        baselineSeq = baseline.latestActivitySeq,
+                    )
+                applyPatchedActivityItem(
+                    patched = patched,
+                    existingIndex = existingIndex,
+                    current = current,
+                    snapshot = snapshot,
+                    intent = intent,
+                    unreadFlipSource = ActivityUnreadFlipSource.LocalRead,
+                )
+                null
+            }
+            is SyncCoreLocalMessageWrite.SendConfirmed -> {
+                val message = write.message
+                releaseDoneFrontierHoldForLiveEvent(MessageNew(message), current)
+                acceptMessageNewFreshness(message)
+                val existingIndex = snapshot.localWriteRowIndex(write.streamChannelId)
+                if (existingIndex < 0) {
+                    return if (syncInboxRowsOnLocked()) {
+                        requestSyncPullLocked("local_send_absent")
+                        null
+                    } else {
+                        scheduleRealtimeBackgroundReconcileLocked(InboxRefreshTrigger.MessageNew)
+                    }
+                }
+                val existing = snapshot.items[existingIndex]
+                val pendingList = pendingOptimisticLocalIds[existing.key]
+                val hadOptimistic =
+                    write.localMessageId != null &&
+                        pendingList != null &&
+                        pendingList.remove(write.localMessageId)
+                if (pendingList != null && pendingList.isEmpty()) {
+                    pendingOptimisticLocalIds.remove(existing.key)
+                    optimisticSendBaselines.remove(existing.key)
+                }
+                if (current.selectedFilter != InboxFilter.All) return null
+                val incomingSeq = message.seq?.takeIf { it >= 0L }?.toString()
+                val alreadyShowingCanonical =
+                    existing.lastMessageId == message.id || existing.latestActivityMessageId == message.id
+                if (!hadOptimistic && alreadyShowingCanonical) {
+                    if (incomingSeq != null) {
+                        realtimeHighWater[existing.key] =
+                            ActivityRealtimeHighWater(
+                                marker = message.id,
+                                replyCount = if (existing.kind == InboxItemKind.Thread) existing.replyCount else 0,
+                                seq = incomingSeq,
+                                holdUntilMillis = nowMillis() + ActivityLocalMutationHoldMillis,
+                                inPlaceUnread = true,
+                            )
+                    }
+                    return null
+                }
+                if (
+                    !hadOptimistic &&
+                    incomingSeq != null &&
+                    existing.latestActivitySeq != null &&
+                    isCanonicalActivitySeq(existing.latestActivitySeq) &&
+                    compareActivitySeq(incomingSeq, existing.latestActivitySeq) <= 0
+                ) {
+                    return null
+                }
+                val patched =
+                    if (existing.kind == InboxItemKind.Thread) {
+                        existing.copy(
+                            latestActivityMessageId = message.id,
+                            latestActivityPreview = message.body,
+                            latestActivityAt = message.timestampLabel,
+                            latestActivitySenderName = message.shownAuthorName(),
+                            latestActivitySenderId = message.author.id.value,
+                            latestActivitySenderKind = message.author.kind,
+                            latestActivitySenderAvatarWireValue = message.author.avatar?.wireValue,
+                            latestDelegatedBy = message.delegatedBy,
+                            latestRetracted = false,
+                            latestHiddenForMe = false,
+                            replyCount = if (hadOptimistic) existing.replyCount else existing.replyCount + 1,
+                            latestActivitySeq = incomingSeq ?: existing.latestActivitySeq,
+                            readStateLatestActivitySeq = existing.advancedActivityFrontier(message.seq),
+                            unreadCount = 0,
+                            firstUnreadMessageId = null,
+                            hasMention = false,
+                            firstMentionMessageId = null,
+                        ).withActivityFollowStateProjection()
+                    } else {
+                        existing.copy(
+                            lastMessageId = message.id,
+                            lastMessagePreview = message.body,
+                            lastMessageAt = message.timestampLabel,
+                            lastMessageSenderName = message.shownAuthorName(),
+                            lastMessageSenderId = message.author.id.value,
+                            lastMessageSenderKind = message.author.kind,
+                            lastMessageSenderAvatarWireValue = message.author.avatar?.wireValue,
+                            latestDelegatedBy = message.delegatedBy,
+                            latestRetracted = false,
+                            latestHiddenForMe = false,
+                            latestActivitySeq = incomingSeq ?: existing.latestActivitySeq,
+                            readStateLatestActivitySeq =
+                                if (rowPositionOnLocked()) {
+                                    existing.advancedActivityFrontier(message.seq)
+                                } else {
+                                    existing.readStateLatestActivitySeq
+                                },
+                            unreadCount = 0,
+                            firstUnreadMessageId = null,
+                            hasMention = false,
+                            firstMentionMessageId = null,
+                        )
+                    }
+                if (rowPositionOnLocked() && incomingSeq != null && existing.isActivityPositionRow()) {
+                    val scopeId = existing.activityRowScopeId()
+                    if (scopeId != null) {
+                        val before = rowPositions.stateOf(existing)
+                        val live = reduceActivityRow(before, ActivityRowEvent.Live(incomingSeq, counts = false, mentionsViewer = false, moves = true))
+                        if (!live.reread) {
+                            val read = reduceActivityRow(live.row, ActivityRowEvent.Read(incomingSeq))
+                            rowPositions.keep(scopeId, if (read.reread) live.row else read.row)
+                        }
+                    }
+                }
+                advanceReplyThreadContent(existing, patched, realtimeMessageId = message.id.value)
+                realtimeHighWater[patched.key] =
+                    ActivityRealtimeHighWater(
+                        marker = message.id,
+                        replyCount = if (patched.kind == InboxItemKind.Thread) patched.replyCount else 0,
+                        seq = incomingSeq,
+                        holdUntilMillis = nowMillis() + ActivityLocalMutationHoldMillis,
+                        inPlaceUnread = true,
+                    )
+                applyPatchedActivityItem(
+                    patched = patched,
+                    existingIndex = existingIndex,
+                    current = current,
+                    snapshot = snapshot,
+                    intent = intent,
+                    unreadFlipSource = ActivityUnreadFlipSource.LocalRead,
+                )
+                null
+            }
+            is SyncCoreLocalMessageWrite.OptimisticSendReverted -> {
+                val existingIndex = snapshot.localWriteRowIndex(write.streamChannelId)
+                if (existingIndex < 0) return null
+                val existing = snapshot.items[existingIndex]
+                val pendingList = pendingOptimisticLocalIds[existing.key]
+                pendingList?.remove(write.localMessageId)
+                if (pendingList != null && pendingList.isNotEmpty()) return null
+                pendingOptimisticLocalIds.remove(existing.key)
+                val baseline = optimisticSendBaselines.remove(existing.key) ?: return null
+                val localId = MessageId(write.localMessageId)
+                if (existing.lastMessageId != localId && existing.latestActivityMessageId != localId) {
+                    return null
+                }
+                if (realtimeHighWater[existing.key]?.optimisticLocalMessageId == write.localMessageId) {
+                    realtimeHighWater.remove(existing.key)
+                }
+                replaceActivityItemInPlace(baseline, existingIndex, current, snapshot, intent)
+                null
+            }
+            is SyncCoreLocalMessageWrite.MessageEdited -> {
+                val body = write.body.takeIf { it.isNotBlank() } ?: return null
+                applyEditedMessagePreviewPatch(write.messageId, body, intent)
+                null
+            }
+            is SyncCoreLocalMessageWrite.MessageRetracted -> {
+                applyRetractedMessagePreviewPatch(write.messageId, write.tombstoneBody, intent)
+                null
+            }
+            is SyncCoreLocalMessageWrite.MessageHiddenForMe -> {
+                applyHiddenForMeMessagePatch(write.messageId, intent)
+                scheduleRealtimeBackgroundReconcileLocked(InboxRefreshTrigger.Other)
+            }
+        }
+    }
+
+    private fun InboxSnapshot.localWriteRowIndex(streamChannelId: ChannelId): Int {
+        val threadIndex = threadRowIndex(streamChannelId)
+        if (threadIndex >= 0) return threadIndex
+        return items.indexOfFirst { item -> item.isChannelOrDmRow() && item.channelId == streamChannelId }
     }
 
     /**
@@ -2567,7 +2860,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         existingIndex: Int,
         current: SharedActivityState,
         snapshot: InboxSnapshot,
-        intent: SharedActivityIntent.ApplyRealtimeEvent,
+        intent: SharedActivityIntent,
         unreadFlipSource: ActivityUnreadFlipSource = ActivityUnreadFlipSource.InPlacePatch,
     ) {
         val previous = snapshot.items[existingIndex]
@@ -4966,7 +5259,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                                         cause = "activity_server_switch",
                                     )
                                 }
-                                realtimeHighWater.clear()
+                                clearRealtimeHighWaterLocked()
                                 resetRealtimeCatchUpLocked()
                                 resetSelectedReadFollowupsLocked()
                                 silentPullJob?.cancel()
@@ -5891,7 +6184,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                             ActivityRealtimeReconcileResult(items = emptyList())
                         }
                     if (!append && !realtimeReconcile.preserveTotalUnreadFloor) {
-                        realtimeHighWater.clear()
+                        clearRealtimeHighWaterLocked()
                     }
                     val snapshot =
                         if (append) {
@@ -6029,6 +6322,27 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                     realtimeHighWater.remove(canonical.key)
                     return@map canonical
                 }
+                if (localVersion.optimisticLocalMessageId != null) {
+                    val stillShowingOptimistic =
+                        current.latestActivityMessageId?.value == localVersion.optimisticLocalMessageId
+                    val canonicalPassedBaseline =
+                        localVersion.baselineSeq != null &&
+                            canonical.latestActivitySeq != null &&
+                            isCanonicalActivitySeq(localVersion.baselineSeq) &&
+                            isCanonicalActivitySeq(canonical.latestActivitySeq) &&
+                            compareActivitySeq(canonical.latestActivitySeq, localVersion.baselineSeq) > 0
+                    if (!stillShowingOptimistic || canonicalPassedBaseline) {
+                        realtimeHighWater.remove(canonical.key)
+                        optimisticSendBaselines.remove(canonical.key)
+                        pendingOptimisticLocalIds.remove(canonical.key)
+                        return@map canonical
+                    }
+                    preserveTotalUnreadFloor = true
+                    keptThreadKeys += canonical.key
+                    return@map canonical.withRealtimeActivityProjection(current).let { held ->
+                        if (localVersion.inPlaceUnread) held.withUnreadOf(current) else held
+                    }
+                }
                 // A canonical row that reached (or passed) the local patch wins
                 // outright, unread included: patches never invent unread, so
                 // there is no local unread to preserve (web takes the incoming
@@ -6119,8 +6433,36 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         localVersion: ActivityRealtimeHighWater,
         current: InboxItem?
     ): InboxItem {
-        val localSeq = localVersion.seq
         val holdLapsed = localVersion.holdUntilMillis?.let { until -> nowMillis() > until } ?: true
+        if (localVersion.optimisticLocalMessageId != null) {
+            val stillShowingOptimistic =
+                current != null && current.lastMessageId?.value == localVersion.optimisticLocalMessageId
+            val canonicalPassedBaseline =
+                localVersion.baselineSeq != null &&
+                    canonical.latestActivitySeq != null &&
+                    isCanonicalActivitySeq(localVersion.baselineSeq) &&
+                    isCanonicalActivitySeq(canonical.latestActivitySeq) &&
+                    compareActivitySeq(canonical.latestActivitySeq, localVersion.baselineSeq) > 0
+            if (current == null || holdLapsed || !stillShowingOptimistic || canonical.latestHiddenForMe || canonicalPassedBaseline) {
+                realtimeHighWater.remove(canonical.key)
+                optimisticSendBaselines.remove(canonical.key)
+                pendingOptimisticLocalIds.remove(canonical.key)
+                return canonical
+            }
+            return canonical.copy(
+                lastMessageId = current.lastMessageId,
+                lastMessagePreview = current.lastMessagePreview,
+                lastMessageAt = current.lastMessageAt,
+                lastMessageSenderName = current.lastMessageSenderName,
+                lastMessageSenderId = current.lastMessageSenderId,
+                lastMessageSenderKind = current.lastMessageSenderKind,
+                lastMessageSenderAvatarWireValue = current.lastMessageSenderAvatarWireValue,
+                latestDelegatedBy = current.latestDelegatedBy,
+                latestRetracted = current.latestRetracted,
+                latestHiddenForMe = current.latestHiddenForMe,
+            ).let { held -> if (localVersion.inPlaceUnread) held.withUnreadOf(current) else held }
+        }
+        val localSeq = localVersion.seq
         if (
             current == null ||
             localSeq == null ||
@@ -8958,6 +9300,9 @@ sealed interface SharedActivityIntent {
         val task: TaskSummary,
         val previous: TaskSummary? = null,
     ) : SharedActivityIntent
+
+    /** Sync Core local message write projection (`dm:@artin:#188`): optimistic send, confirmed send, revert, edit, retract, hide-for-me. */
+    data class ApplyLocalMessageWrite(val write: SyncCoreLocalMessageWrite) : SharedActivityIntent
 }
 
 /** What [SharedActivityStore.applyRemoteDone] did with another device's Done. */
@@ -9007,6 +9352,7 @@ private fun SharedActivityIntent.activitySummarySource(): String =
         is SharedActivityIntent.ApplyRealtimeSummaryEvent -> "realtime_summary"
         is SharedActivityIntent.ApplyRemoteDone -> "remote_done"
         is SharedActivityIntent.ReconcileTaskWaiting -> "reconcile_task_waiting"
+        is SharedActivityIntent.ApplyLocalMessageWrite -> "local_message_write"
     }
 
 private fun SharedActivityIntent.defaultUnreadFlipSource(): ActivityUnreadFlipSource =
@@ -9022,7 +9368,8 @@ private fun SharedActivityIntent.defaultUnreadFlipSource(): ActivityUnreadFlipSo
         is SharedActivityIntent.UnfollowObject,
         is SharedActivityIntent.ProjectThreadUnfollow,
         is SharedActivityIntent.ProjectPendingDeferredHide -> ActivityUnreadFlipSource.UserAction
-        is SharedActivityIntent.ApplyReadReceiptPrediction -> ActivityUnreadFlipSource.LocalRead
+        is SharedActivityIntent.ApplyReadReceiptPrediction,
+        is SharedActivityIntent.ApplyLocalMessageWrite -> ActivityUnreadFlipSource.LocalRead
         is SharedActivityIntent.ApplyRealtimeEvent ->
             when (event) {
                 is MessageNew,
@@ -9099,6 +9446,7 @@ private fun SharedActivityState.showsMessage(messageId: MessageId): Boolean =
         is SharedActivityIntent.SurfaceActive,
         is SharedActivityIntent.RowOpened,
         is SharedActivityIntent.ReconcileTaskWaiting,
+        is SharedActivityIntent.ApplyLocalMessageWrite,
         is SharedActivityIntent.ReportDoneTrace,
         is SharedActivityIntent.ChannelAccessLost -> false
     }
@@ -9432,6 +9780,31 @@ private fun InboxItem.activityUnreadAnchor(): MessageId? =
     firstUnreadMessageId ?: latestActivityMessageId ?: lastMessageId ?: parentMessageId
 
 /** Web inboxStore `retractInboxItemPreview`: this row with [placeholder] for [messageId]'s previews. */
+/**
+ * Updates the preview text of an edited message across matching channel/DM rows AND reply-thread /
+ * task conversation rows (`lastMessageId`, `latestActivityMessageId`, `parentMessageId`, and
+ * `latestReplies`).
+ */
+@RaftCoreInternalApi fun InboxItem.withEditedPreview(messageId: MessageId, body: String): InboxItem {
+    val next =
+        when {
+            isChannelOrDmRow() ->
+                if (lastMessageId == messageId) copy(lastMessagePreview = body) else this
+            kind == InboxItemKind.Thread ->
+                copy(
+                    lastMessagePreview = if (lastMessageId == messageId) body else lastMessagePreview,
+                    latestActivityPreview = if (latestActivityMessageId == messageId) body else latestActivityPreview,
+                    parentMessagePreview = if (parentMessageId == messageId) body else parentMessagePreview,
+                    latestReplies =
+                        latestReplies.map { reply ->
+                            if (reply.messageId == messageId.value) reply.copy(content = body) else reply
+                        },
+                )
+            else -> this
+        }
+    return if (next == this) this else next
+}
+
 @RaftCoreInternalApi fun InboxItem.withRetractedPreview(messageId: MessageId, placeholder: String): InboxItem {
     val next =
         when {

@@ -94,6 +94,7 @@ import build.raft.app.network.sync.CanonicalMessageV2BaselineCoordinator
 import build.raft.app.network.sync.CanonicalMessageV2CanaryOutcome
 import build.raft.app.network.sync.CanonicalMessageV2DurableLastKnownReader
 import build.raft.app.network.sync.CanonicalMessageV2DurableAccessEvictor
+import build.raft.app.network.sync.SyncCoreLocalMessageWriteCoordinator
 import build.raft.app.network.sync.ThreadDurableAccessEvictor
 import build.raft.app.network.sync.ThreadEnteredScopeSnapshotLoader
 import build.raft.app.network.sync.ThreadDurablePageExtender
@@ -2828,6 +2829,28 @@ internal class RaftSharedStoreProvider private constructor(
         SharedFollowedTaskUnreadStore(
             dataSource = NetworkFollowedTaskUnreadDataSource(networkClient),
             scope = threadSendScope,
+        )
+    }
+
+    /** Normalized current API environment ID for owner-partitioned Sync Core local writes. */
+    internal fun currentLocalWriteEnvironmentId(): String =
+        apiEnvironmentStore.current().apiBaseUrl.trim().trimEnd('/')
+
+    /**
+     * Process-wide Sync Core coordinator for local message writes (`dm:@artin:#188`):
+     * fans out optimistic sends, HTTP 200 confirmed sends, cancelled/dismissed sends, edits,
+     * retractions, and delete-for-me mutations synchronously to every Activity store matching
+     * `(environmentId, serverId, principalId)`.
+     */
+    internal val localMessageWriteCoordinator: SyncCoreLocalMessageWriteCoordinator by lazy {
+        SyncCoreLocalMessageWriteCoordinator(
+            onWrite = { write ->
+                if (currentLocalWriteEnvironmentId() == write.owner.environmentId) {
+                    homeActivityStores.entries().forEach { (_, store) ->
+                        store.applyLocalMessageWrite(write)
+                    }
+                }
+            },
         )
     }
 
