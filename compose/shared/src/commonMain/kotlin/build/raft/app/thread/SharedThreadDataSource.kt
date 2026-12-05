@@ -218,6 +218,8 @@ internal class SharedThreadDataSource(
     private val onIngestChannelSummaries: ((ReplyCacheProvenance, Collection<ThreadRepliesAcceptedProjection>) -> Unit)? = null,
     /** RFC v8 §7.1: atomically deletes stale preview rows under an earlier fallback threadId when materialized. */
     private val onReplyThreadMaterialized: ((ReplyCacheProvenance, oldThreadId: String, resolvedThreadId: String) -> Unit)? = null,
+    /** Pre-warms disk-cached App-link cards and Artifact summaries before durable Frame 1. */
+    private val prewarmDurableMessageCards: (suspend (ReplyCacheProvenance, RaftThreadScreenPayload) -> Unit)? = null,
 ) {
     /**
      * Public accessor for the [build.raft.app.data.SharedCreateAgentCoordinator]
@@ -500,6 +502,7 @@ internal class SharedThreadDataSource(
             isDurableReadBlockedByReLoginReconcile = isDurableReadBlockedByReLoginReconcile,
             onIngestChannelSummaries = onIngestChannelSummaries,
             resolveLocalMemberProfile = ::resolveLocalMemberProfile,
+            prewarmDurableMessageCards = prewarmDurableMessageCards,
         )
     /** Reply-count facts and the cached parent-conversation updates; see [ThreadReplyCountProjection]. */
     private val replyCountProjection =
@@ -956,6 +959,11 @@ internal class SharedThreadDataSource(
         payload: RaftThreadScreenPayload,
         context: ReplyCacheProducerContext,
     ): RaftThreadScreenPayload = durableCacheGateway.enrichUnifiedInlineRepliesIfCurrent(payload, context)
+
+    internal suspend fun prewarmDurableMessageCardsIfCurrent(
+        payload: RaftThreadScreenPayload,
+        context: ReplyCacheProducerContext,
+    ) = durableCacheGateway.prewarmDurableMessageCardsIfCurrent(payload, context)
 
     internal suspend fun touchDurableUserAccess(scope: SyncScopeKey) = durableCacheGateway.touchDurableUserAccess(scope)
 

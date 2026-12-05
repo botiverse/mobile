@@ -269,6 +269,45 @@ internal fun threadOutlineRailShown(scale: RaftScale, listWidth: Dp, hasOutline:
     scale == RaftScale.Wide && listWidth >= ThreadOutlineMinListWidth && hasOutline
 
 /**
+ * Whether the message list should reserve [ThreadOutlineRailInset] on its end edge right away:
+ * - Once [serverLoaded] is true, matches [threadOutlineRailShown] synchronously without waiting
+ *   for [ThreadOutlineHost]'s post-composition `SideEffect` (eliminating a 1-frame 36dp width
+ *   shrink).
+ * - Before [serverLoaded] becomes true, reserves the inset when [loadedMessages] already hold at
+ *   least [ThreadOutlineMinItems] distinct non-leading human outline messages, so wide reply
+ *   threads lay out at their final text-wrap width on Frame 1 instead of reflowing every row when
+ *   the outline page arrives.
+ */
+internal fun threadOutlineReserveRailInset(
+    scale: RaftScale,
+    listWidth: Dp,
+    serverItems: List<ThreadOutlineItem>,
+    serverLoaded: Boolean,
+    leadingMessageId: String?,
+    origin: RaftThreadMessageItem?,
+    loadedMessages: List<RaftThreadMessageItem>,
+): Boolean {
+    if (scale != RaftScale.Wide || listWidth < ThreadOutlineMinListWidth) return false
+    if (serverLoaded) {
+        return threadOutlineHasOutline(
+            threadOutlineItems(serverItems, serverLoaded = true, leadingMessageId, origin, loadedMessages),
+            leadingMessageId,
+        )
+    }
+    var count = 0
+    val seen = HashSet<String>(ThreadOutlineMinItems)
+    for (message in loadedMessages) {
+        if (message.id == leadingMessageId) continue
+        if (!message.isThreadOutlineHumanMessage()) continue
+        if (seen.add(message.id)) {
+            count += 1
+            if (count >= ThreadOutlineMinItems) return true
+        }
+    }
+    return false
+}
+
+/**
  * web `useOutlinePosition`: where the reader is. A jump's target while it is current; else the
  * thread's first message while it is the top row in view; else the last item at or before the
  * top message in view, by seq. -1 for none.

@@ -66,6 +66,25 @@ internal class ThreadReadingAnchorKeeper {
         private set
 
     /**
+     * True iff this keeper holds [targetKey] and [layout] is an unscrolled pass where [targetKey]
+     * is still laid out, so [afterLayout] can synchronously preserve it without a next-frame
+     * `HeightChange` scroll replay.
+     */
+    fun canHoldTargetOnLayout(layout: ThreadReadingAnchorLayout, targetKey: Any): Boolean {
+        if (anchorKey != targetKey) return false
+        val previous = frame ?: return false
+        val next =
+            Frame(
+                rawFirstKey = layout.rawFirstKey,
+                rawFirstOffset = layout.rawFirstOffset,
+                viewportSize = layout.viewportSize,
+                beforePadding = layout.beforePadding,
+                afterPadding = layout.afterPadding,
+            )
+        return previous == next && layout.rows.any { it.key == targetKey }
+    }
+
+    /**
      * Called after a layout pass. Returns the raw position that puts the anchor back, or null.
      * [preferredMessageId] is the viewport controller's anchored message, when it has one.
      */
@@ -223,6 +242,14 @@ internal class ThreadReadingAnchorOwner(
             listState.scrollRawToItem(request.rawIndex, request.scrollOffset)
         }
     }
+
+    fun canHoldTarget(targetKey: Any, messageIdAt: (Int) -> String?): Boolean {
+        if (!listState.reverse) return false
+        return keeper.canHoldTargetOnLayout(
+            layout = listState.raw.threadReadingAnchorLayout(messageIdAt),
+            targetKey = targetKey,
+        )
+    }
 }
 
 /**
@@ -237,5 +264,41 @@ internal fun ThreadUserScrollEffect(state: LazyListState, onUserScroll: () -> Un
         state.interactionSource.interactions.collect { interaction ->
             if (interaction is androidx.compose.foundation.interaction.DragInteraction.Start) current.value()
         }
+    }
+}
+
+/**
+ * Whether an in-place row height change reported by `onGloballyPositioned` needs a
+ * `LazyViewportEvent.ContentMutated(LazyViewportMutation.HeightChange)` replay:
+ * - Forward lists (`!reverseLayout`) always need the replay.
+ * - Reversed lists (`reverseLayout`) natively keep raw index 0 pinned while `FollowingLatest` and
+ *   [atRenderedBottom] is true, and [ThreadReadingAnchorKeeper] synchronously preserves
+ *   `Anchored(Message, ExactOffset)` / `PinnedTop` in the same layout pass when both
+ *   [readingAnchorOwns] and [readingAnchorHoldsTarget] hold (same unscrolled frame, target row
+ *   still visible and held by the keeper).
+ * - `UserDragging` drops commands anyway; skipping avoids unnecessary controller state churn.
+ * - Non-settled focus placements (`Focused`, `RenderedBottom`, `FocusedThreadReplies`),
+ *   `StableItem` anchors, off-screen/unheld targets, and unanchored `FollowingLatest` still
+ *   dispatch `HeightChange` so recovery replays remain intact.
+ */
+internal fun shouldDispatchMessageItemHeightChange(
+    reverseLayout: Boolean,
+    intent: LazyViewportIntent,
+    atRenderedBottom: Boolean,
+    readingAnchorOwns: Boolean,
+    readingAnchorHoldsTarget: Boolean = false,
+): Boolean {
+    if (!reverseLayout) return true
+    return when (intent) {
+        LazyViewportIntent.UserDragging -> false
+        LazyViewportIntent.FollowingLatest -> !atRenderedBottom
+        LazyViewportIntent.PinnedTop -> !(readingAnchorOwns && readingAnchorHoldsTarget)
+        is LazyViewportIntent.Anchored ->
+            !(
+                readingAnchorOwns &&
+                    readingAnchorHoldsTarget &&
+                    intent.placement == LazyViewportAnchorPlacement.ExactOffset &&
+                    intent.target is LazyViewportAnchorTarget.Message
+            )
     }
 }

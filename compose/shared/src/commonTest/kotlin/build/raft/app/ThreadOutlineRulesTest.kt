@@ -3,12 +3,17 @@ package build.raft.app
 import build.raft.app.data.ThreadOutlineItem
 import build.raft.app.data.parseSharedThreadOutlinePage
 import build.raft.app.thread.RaftThreadMessageItem
+import build.raft.app.thread.ThreadOutlineMinListWidth
 import build.raft.app.thread.ThreadOutlineOriginJumpStep
 import build.raft.app.thread.threadOutlineCurrentIndex
 import build.raft.app.thread.threadOutlineItems
 import build.raft.app.thread.threadOutlineOriginJumpStep
+import build.raft.app.thread.threadOutlineReserveRailInset
+import build.raft.designsystem.theme.RaftScale
+import androidx.compose.ui.unit.dp
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -90,5 +95,101 @@ class ThreadOutlineRulesTest {
         assertEquals(ThreadOutlineOriginJumpStep.Pin, step(canLoadMoreBefore = false))
         assertEquals(ThreadOutlineOriginJumpStep.Pin, step(canLoadMoreBefore = false, status = "error"))
         assertEquals(ThreadOutlineOriginJumpStep.Wait, step(canLoadMoreBefore = false, shown = false))
+    }
+
+    @Test
+    fun reserveRailInsetMatchesWideThresholdsAndPreReservesBeforeServerOutlineLoads() {
+        val fourHuman =
+            listOf(
+                message("lead", 900),
+                message("r1", 10),
+                message("r2", 11),
+                message("r3", 12),
+                message("r4", 13),
+            )
+        // Compact or narrow never reserves the rail inset.
+        assertFalse(
+            threadOutlineReserveRailInset(
+                scale = RaftScale.Compact,
+                listWidth = ThreadOutlineMinListWidth,
+                serverItems = emptyList(),
+                serverLoaded = false,
+                leadingMessageId = "lead",
+                origin = null,
+                loadedMessages = fourHuman,
+            )
+        )
+        assertFalse(
+            threadOutlineReserveRailInset(
+                scale = RaftScale.Wide,
+                listWidth = ThreadOutlineMinListWidth - 1.dp,
+                serverItems = emptyList(),
+                serverLoaded = false,
+                leadingMessageId = "lead",
+                origin = null,
+                loadedMessages = fourHuman,
+            )
+        )
+        // Wide + >= min width pre-reserves on Frame 1 before serverLoaded when >=4 non-leading human rows exist.
+        assertTrue(
+            threadOutlineReserveRailInset(
+                scale = RaftScale.Wide,
+                listWidth = ThreadOutlineMinListWidth,
+                serverItems = emptyList(),
+                serverLoaded = false,
+                leadingMessageId = "lead",
+                origin = null,
+                loadedMessages = fourHuman,
+            )
+        )
+        // Non-outline rows (leading, agent, system, delegated, retracted, duplicate, unsequenced) do not count.
+        val notEnoughHuman =
+            listOf(
+                message("lead", 900),
+                message("r1", 10),
+                message("r1", 10), // duplicate id
+                message("r2", 11),
+                message("r3", 12),
+                message("agent", 13, kind = "agent"),
+                message("sys", 14, type = "System"),
+                message("del", 15, delegated = true),
+                message("retracted", 16, deletedAt = "2026-11-08T06:01:00.000Z"),
+                message("local", null),
+            )
+        assertFalse(
+            threadOutlineReserveRailInset(
+                scale = RaftScale.Wide,
+                listWidth = ThreadOutlineMinListWidth,
+                serverItems = emptyList(),
+                serverLoaded = false,
+                leadingMessageId = "lead",
+                origin = null,
+                loadedMessages = notEnoughHuman,
+            )
+        )
+        // Once serverLoaded is true, follows exact server outline truth (even when local page has fewer or more).
+        val serverFour = listOf(item("lead", 900), item("s1", 1), item("s2", 2), item("s3", 3), item("s4", 4))
+        assertTrue(
+            threadOutlineReserveRailInset(
+                scale = RaftScale.Wide,
+                listWidth = ThreadOutlineMinListWidth,
+                serverItems = serverFour,
+                serverLoaded = true,
+                leadingMessageId = "lead",
+                origin = null,
+                loadedMessages = emptyList(),
+            )
+        )
+        assertFalse(
+            threadOutlineReserveRailInset(
+                scale = RaftScale.Wide,
+                listWidth = ThreadOutlineMinListWidth,
+                serverItems = serverFour.take(4), // lead + 3 replies (< 4)
+                serverLoaded = true,
+                leadingMessageId = "lead",
+                origin = null,
+                loadedMessages = emptyList(),
+            )
+        )
     }
 }

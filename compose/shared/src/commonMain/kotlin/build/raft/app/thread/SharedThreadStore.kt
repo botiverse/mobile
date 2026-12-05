@@ -1600,6 +1600,12 @@ internal class SharedThreadStore(
                     }
                 }
         if (durableLastKnownWithReplies != null && shouldAdoptDurableFrame) {
+            if (producerContext != null) {
+                dataSource.prewarmDurableMessageCardsIfCurrent(durableLastKnownWithReplies, producerContext)
+                if (!staleTokenStillCurrent(staleToken, "thread_start", "after_card_prewarm", routeContextPayload)) {
+                    return
+                }
+            }
             dataSource.seedThreadAuthorProfiles(
                 serverId = session?.currentServerId,
                 payload = durableLastKnownWithReplies,

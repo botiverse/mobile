@@ -218,6 +218,7 @@ import build.raft.app.data.THREAD_MARKDOWN_SINGLE_PARAGRAPH_LIGHT_FEATURE_FLAG_K
 import build.raft.app.model.parseRaftTimestampEpochMillisOrNull
 import build.raft.app.model.raftEpochMillisUtcIso
 import build.raft.app.model.ServerId
+import build.raft.app.data.WORKSPACE_ARTIFACTS_FEATURE_FLAG_KEY
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -1142,6 +1143,20 @@ private fun ThreadPageScreen(
                 isDurableReadBlockedByReLoginReconcile = sharedStores::isDurableReadBlockedByReLoginReconcile,
                 onIngestChannelSummaries = sharedStores::ingestChannelSummaryPreviewsAsync,
                 onReplyThreadMaterialized = sharedStores::clearStaleThreadPreviewsOnMaterializedIdAsync,
+                prewarmDurableMessageCards = { provenance, payload ->
+                    prewarmThreadDurableMessageCards(
+                        appLinkPreviewStore = sharedStores.appLinkPreviewStore,
+                        artifactSummaryStore = sharedStores.artifactSummaryStore,
+                        appHosts = sharedStores.clientConfigStore.appHosts.value,
+                        artifactsEnabled =
+                            sharedStores.serverFeatureFlags.isEnabled(
+                                ServerId(provenance.serverId),
+                                WORKSPACE_ARTIFACTS_FEATURE_FLAG_KEY,
+                            ),
+                        provenance = provenance,
+                        payload = payload,
+                    )
+                },
             )
         }
     val tasksDataSource =
