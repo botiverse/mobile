@@ -11,6 +11,7 @@ import build.raft.app.resources.file_preview_audio
 import build.raft.app.resources.file_preview_video
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
+import kotlinx.coroutines.flow.firstOrNull
 
 /**
  * Local playback URI resolution for downloaded video/audio attachments (`dm:@artin:#192`).
@@ -161,7 +162,7 @@ internal suspend fun resolveLocalAttachmentPlaybackUri(
     val resolvedFileName = fileName.ifBlank { "attachment-${cleanId.take(8)}" }
 
     if (savedFileHost != null) {
-        val entry = downloadCenter.attachmentEntry(owner.principalKey.value, cleanId)
+        val entry = downloadCenter.attachmentEntry(owner.principalKey.value, cleanId).firstOrNull()
         val savedUri = entry?.takeIf { it.status == RaftDownloadStatus.Completed }?.localUri?.trim()
         if (!savedUri.isNullOrBlank() && savedFileHost.exists(savedUri)) {
             val normalized =
