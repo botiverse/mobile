@@ -56,6 +56,7 @@ import platform.UIKit.UIApplicationDidReceiveMemoryWarningNotification
 import platform.UIKit.UIApplicationState
 import platform.UIKit.UIApplicationWillEnterForegroundNotification
 import platform.UIKit.UIColor
+import platform.UIKit.UIUserInterfaceStyle
 import platform.UIKit.UIView
 import platform.UIKit.UIViewAutoresizingFlexibleHeight
 import platform.UIKit.UIViewAutoresizingFlexibleWidth
@@ -101,8 +102,17 @@ import platform.posix.memcpy
 
 /** Process-wide iOS keep-alive pool for parked `WKWebView` container hosts (main thread only). */
 object WebContainerIosKeepAlive {
+    /** Safety ceiling for a parked background prewarm to finish loading before being aborted. */
+    const val PREWARM_LOAD_TIMEOUT_MS = 12_000L
+
     private var poolTelemetrySink: WebContainerTelemetrySink? = null
     private var memoryWarningInstalled: Boolean = false
+    private val prewarmTimeouts = LinkedHashMap<WebContainerIosHost, NSTimer>()
+    internal var prewarmLoadTimeoutMs: Long = PREWARM_LOAD_TIMEOUT_MS
+    internal var isAppBackgrounded: () -> Boolean = {
+        UIApplication.sharedApplication.applicationState == UIApplicationState.UIApplicationStateBackground
+    }
+    internal val poolSize: Int get() = pool.size
 
     private val pool =
         WebContainerKeepAlivePool<WebContainerIosHost>(
@@ -143,6 +153,7 @@ object WebContainerIosKeepAlive {
         if (!NSThread.isMainThread) return null
         if (telemetrySink != null) poolTelemetrySink = telemetrySink
         val host = pool.take(key, emitReusedEvent = false) ?: return null
+        cancelPrewarmTimeout(host)
         val willReload = incomingConfig?.let(host::willReloadForConfig) ?: false
         runCatching {
             (telemetrySink ?: poolTelemetrySink)?.onEvent(
@@ -201,15 +212,64 @@ object WebContainerIosKeepAlive {
         }
         ensureMemoryWarningObserver()
         host.detachForKeepAlive()
-        return pool.park(key, host)
+        val parked = pool.park(key, host)
+        if (parked && host.isLoadInFlight()) {
+            armPrewarmTimeout(host, telemetrySink ?: poolTelemetrySink)
+        } else {
+            cancelPrewarmTimeout(host)
+        }
+        return parked
     }
 
     internal fun dropIfSame(host: WebContainerIosHost): Boolean {
         if (!NSThread.isMainThread) {
-            dispatch_async(dispatch_get_main_queue()) { pool.dropIfSame(host) }
+            dispatch_async(dispatch_get_main_queue()) {
+                cancelPrewarmTimeout(host)
+                pool.dropIfSame(host)
+            }
             return false
         }
+        cancelPrewarmTimeout(host)
         return pool.dropIfSame(host)
+    }
+
+    internal fun onParkedLoadFinished(host: WebContainerIosHost) {
+        if (!NSThread.isMainThread) {
+            dispatch_async(dispatch_get_main_queue()) { cancelPrewarmTimeout(host) }
+            return
+        }
+        cancelPrewarmTimeout(host)
+    }
+
+    /**
+     * Aborts and destroys any parked prewarm whose main-frame load is still in flight so a
+     * slow/stuck background warm-up cannot compete with a user-initiated foreground WebView.
+     * Already finished parked views are preserved for warm-hit reuse.
+     */
+    fun abortInFlightPrewarmForForeground(
+        foregroundSurface: String,
+        exceptKey: WebContainerPoolKey? = null,
+        telemetrySink: WebContainerTelemetrySink? = null,
+    ): Int {
+        if (!NSThread.isMainThread) return 0
+        if (telemetrySink != null) poolTelemetrySink = telemetrySink
+        val aborted = pool.abortInFlightLoads(exceptKey = exceptKey)
+        pruneInactivePrewarmTimeouts()
+        if (aborted > 0) {
+            val sanitizedSurface =
+                foregroundSurface.trim().filter { it.isLetterOrDigit() || it == '_' || it == '-' }.ifEmpty { "unknown" }
+            runCatching {
+                (telemetrySink ?: poolTelemetrySink)?.onEvent(
+                    WebContainerTelemetryEvent.PoolEvent(
+                        action = "prewarm_aborted_for_foreground",
+                        keepAliveKey = sanitizedSurface,
+                        poolSizeAfter = pool.size,
+                        engine = IOS_WKWEBVIEW_ENGINE,
+                    ),
+                )
+            }
+        }
+        return aborted
     }
 
     /** Returns a read-only snapshot of the healthy parked document matching the given pool key. */
@@ -240,6 +300,52 @@ object WebContainerIosKeepAlive {
         return pool.peek(key)?.evaluateInTopDocument(expectedOrigin, script) == true
     }
 
+    /** Prewarms and immediately parks a [WebContainerIosHost] for [config] on the main thread. */
+    fun prewarm(
+        config: WebContainerConfig,
+        jsbRegistry: JsbRegistry = JsbRegistry.Empty,
+        resourceInterceptor: WebResourceInterceptor? = null,
+        telemetrySink: WebContainerTelemetrySink? = null,
+    ): Boolean {
+        if (!NSThread.isMainThread) return false
+        if (isAppBackgrounded()) return false
+        val keyStr = config.keepAliveKey?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+        if (config.isolationScope is WebIsolationScope.Ephemeral) return false
+        if (IosWebContainerDataStoreRegistry.scopeManager.hasPendingDeletion(config.isolationScope)) return false
+        if (telemetrySink != null) poolTelemetrySink = telemetrySink
+        val poolKey = WebContainerPoolKey(keyStr, config.isolationScope, config.isDarkTheme)
+        if (pool.peek(poolKey) != null) return true
+        val container =
+            WebContainerIosContainerView(
+                events = WebContainerEvents(),
+                jsbRegistry = jsbRegistry,
+                resourceInterceptor = resourceInterceptor,
+                telemetrySink = telemetrySink,
+            )
+        container.overrideUserInterfaceStyle =
+            if (config.isDarkTheme) UIUserInterfaceStyle.UIUserInterfaceStyleDark else UIUserInterfaceStyle.UIUserInterfaceStyleLight
+        container.host.applyInitialBackground(config.backgroundArgb)
+        container.host.applyConfig(config)
+        if (park(container.host, telemetrySink = telemetrySink)) {
+            return true
+        }
+        container.host.dispose()
+        return false
+    }
+
+    /** Removes and destroys the single parked container matching the given pool key, if present. */
+    fun drop(
+        keepAliveKey: String,
+        isolationScope: WebIsolationScope = WebIsolationScope.Default,
+        isDarkTheme: Boolean = false,
+    ): Boolean {
+        if (!NSThread.isMainThread) return false
+        val trimmedKey = keepAliveKey.trim()
+        if (trimmedKey.isEmpty() || isolationScope is WebIsolationScope.Ephemeral) return false
+        val key = WebContainerPoolKey(trimmedKey, isolationScope, isDarkTheme)
+        return pool.drop(key).also { pruneInactivePrewarmTimeouts() }
+    }
+
     /** Removes and destroys any parked container matching [keepAliveKey] across light and dark modes. */
     fun dropAllThemes(
         keepAliveKey: String,
@@ -254,7 +360,16 @@ object WebContainerIosKeepAlive {
         var dropped = 0
         if (pool.drop(WebContainerPoolKey(trimmedKey, isolationScope, isDarkTheme = false))) dropped += 1
         if (pool.drop(WebContainerPoolKey(trimmedKey, isolationScope, isDarkTheme = true))) dropped += 1
+        if (dropped > 0) pruneInactivePrewarmTimeouts()
         return dropped
+    }
+
+    /** Evicts and destroys all pooled containers whose key equals [prefix] or starts with `"$prefix|"`. */
+    fun evictByKeyPrefix(prefix: String): Int {
+        if (!NSThread.isMainThread) return 0
+        val trimmed = prefix.trim()
+        if (trimmed.isEmpty()) return 0
+        return pool.evictByKeyPrefix(trimmed).also { pruneInactivePrewarmTimeouts() }
     }
 
     /** Returns `true` when any healthy parked container matches [prefix], [isolationScope], and [isDarkTheme]. */
@@ -273,6 +388,29 @@ object WebContainerIosKeepAlive {
         }
     }
 
+    /**
+     * When the pool is full, evicts the least-recently parked container whose key starts with
+     * [prefix] (same [isolationScope] and [isDarkTheme]) so a prewarm can be parked without pushing
+     * out another surface's entry. Returns the evicted key, or `null`.
+     */
+    fun evictEldestWithPrefixIfFull(
+        prefix: String,
+        isolationScope: WebIsolationScope = WebIsolationScope.Default,
+        isDarkTheme: Boolean = false,
+    ): String? {
+        if (!NSThread.isMainThread) return null
+        val trimmed = prefix.trim()
+        if (trimmed.isEmpty() || isolationScope is WebIsolationScope.Ephemeral) return null
+        val evicted =
+            pool.evictEldestMatchingIfFull { key ->
+                key.isolationScope == isolationScope &&
+                    key.isDarkTheme == isDarkTheme &&
+                    key.keepAliveKey.startsWith(trimmed)
+            } ?: return null
+        pruneInactivePrewarmTimeouts()
+        return evicted.keepAliveKey
+    }
+
     /** Atomically re-keys a healthy parked container from [fromKey] to [toKey]. */
     fun promote(
         fromKey: String,
@@ -288,6 +426,7 @@ object WebContainerIosKeepAlive {
         val dst = WebContainerPoolKey(trimmedTo, isolationScope, isDarkTheme)
         val promoted = pool.promote(src, dst) ?: return false
         promoted.updateKeepAliveKey(trimmedTo)
+        pruneInactivePrewarmTimeouts()
         return true
     }
 
@@ -296,28 +435,37 @@ object WebContainerIosKeepAlive {
         val clean = keepAliveKey.trim()
         if (clean.isEmpty()) return 0
         if (!NSThread.isMainThread) {
-            dispatch_async(dispatch_get_main_queue()) { pool.evictKey(clean) }
+            dispatch_async(dispatch_get_main_queue()) {
+                pool.evictKey(clean)
+                pruneInactivePrewarmTimeouts()
+            }
             return 0
         }
-        return pool.evictKey(clean)
+        return pool.evictKey(clean).also { pruneInactivePrewarmTimeouts() }
     }
 
     /** Evicts and destroys all pooled instances bound to [scope]. */
     fun evictScope(scope: WebIsolationScope): Int {
         if (!NSThread.isMainThread) {
-            dispatch_async(dispatch_get_main_queue()) { pool.evictScope(scope) }
+            dispatch_async(dispatch_get_main_queue()) {
+                pool.evictScope(scope)
+                pruneInactivePrewarmTimeouts()
+            }
             return 0
         }
-        return pool.evictScope(scope)
+        return pool.evictScope(scope).also { pruneInactivePrewarmTimeouts() }
     }
 
     /** Evicts pooled views under iOS memory warnings. */
     fun onMemoryPressure(level: WebMemoryTrimLevel): Int {
         if (!NSThread.isMainThread) {
-            dispatch_async(dispatch_get_main_queue()) { pool.onMemoryPressure(level) }
+            dispatch_async(dispatch_get_main_queue()) {
+                pool.onMemoryPressure(level)
+                pruneInactivePrewarmTimeouts()
+            }
             return 0
         }
-        return pool.onMemoryPressure(level)
+        return pool.onMemoryPressure(level).also { pruneInactivePrewarmTimeouts() }
     }
 
     /** Destroys all pooled views immediately. */
@@ -326,9 +474,62 @@ object WebContainerIosKeepAlive {
             dispatch_async(dispatch_get_main_queue()) { clearAll() }
             return 0
         }
+        clearAllPrewarmTimeouts()
         val cleared = pool.clearAll()
         poolTelemetrySink = null
         return cleared
+    }
+
+    internal fun resetTestHooks() {
+        prewarmLoadTimeoutMs = PREWARM_LOAD_TIMEOUT_MS
+        isAppBackgrounded = {
+            UIApplication.sharedApplication.applicationState == UIApplicationState.UIApplicationStateBackground
+        }
+    }
+
+    private fun armPrewarmTimeout(
+        host: WebContainerIosHost,
+        telemetrySink: WebContainerTelemetrySink?,
+    ) {
+        cancelPrewarmTimeout(host)
+        val delaySeconds = (prewarmLoadTimeoutMs.coerceAtLeast(1L)) / 1_000.0
+        val timer =
+            NSTimer.scheduledTimerWithTimeInterval(delaySeconds, repeats = false) { _ ->
+                prewarmTimeouts.remove(host)
+                if (!host.isLoadInFlight()) return@scheduledTimerWithTimeInterval
+                if (pool.dropIfSame(host)) {
+                    runCatching {
+                        (telemetrySink ?: poolTelemetrySink)?.onEvent(
+                            WebContainerTelemetryEvent.PoolEvent(
+                                action = "prewarm_aborted_timeout",
+                                keepAliveKey = host.currentPoolKey()?.keepAliveKey ?: "unknown",
+                                poolSizeAfter = pool.size,
+                                engine = IOS_WKWEBVIEW_ENGINE,
+                            ),
+                        )
+                    }
+                }
+            }
+        prewarmTimeouts[host] = timer
+    }
+
+    private fun cancelPrewarmTimeout(host: WebContainerIosHost) {
+        prewarmTimeouts.remove(host)?.invalidate()
+    }
+
+    private fun pruneInactivePrewarmTimeouts() {
+        val stale = prewarmTimeouts.entries.filter { (host, _) -> !host.isHealthy() }.map { it.key }
+        for (host in stale) {
+            cancelPrewarmTimeout(host)
+        }
+    }
+
+    private fun clearAllPrewarmTimeouts() {
+        val timers = prewarmTimeouts.values.toList()
+        prewarmTimeouts.clear()
+        for (timer in timers) {
+            timer.invalidate()
+        }
     }
 }
 
@@ -357,6 +558,11 @@ internal actual fun WebContainerPlatformHost(
                             isDarkTheme = config.isDarkTheme,
                         )
                     }
+            WebContainerIosKeepAlive.abortInFlightPrewarmForForeground(
+                foregroundSurface = config.surfaceId,
+                exceptKey = poolKey,
+                telemetrySink = telemetrySink,
+            )
             val reused =
                 poolKey?.let { key ->
                     WebContainerIosKeepAlive.take(
@@ -779,6 +985,8 @@ internal class WebContainerIosHost(
         val urlChanged = prev == null || prev.url.trim() != next.url.trim()
 
         config = next
+        container.overrideUserInterfaceStyle =
+            if (next.isDarkTheme) UIUserInterfaceStyle.UIUserInterfaceStyleDark else UIUserInterfaceStyle.UIUserInterfaceStyleLight
         if (!next.allowJsDialogs) {
             jsDialogTracker.cancelActive()
         }
@@ -1835,6 +2043,9 @@ internal class WebContainerIosHost(
             if (lastSuccessfulUrl != currentUrl) {
                 lastSuccessfulUrl = currentUrl
                 events.onLoadSuccess()
+            }
+            if (parkedForKeepAlive) {
+                WebContainerIosKeepAlive.onParkedLoadFinished(this)
             }
             scheduleSafeAreaColorProbes(IOS_SAFE_AREA_COLOR_FINISH_DELAYS_SECONDS)
         }

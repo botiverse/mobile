@@ -489,7 +489,7 @@ internal fun rememberRaftArtifactOpener(
 /**
  * Prewarm (an Artifact card or Activity row on screen): after the page settles, a WebView boots
  * the web app on the viewer's route with no Artifact, signed in, and is kept for the viewer.
- * Nothing is read or marked read. No-op without keep-alive (iOS, desktop) or a known subject, or
+ * Nothing is read or marked read. No-op without keep-alive or a known subject, or
  * while the hosting page is covered (`!pager.isAppeared`) or the app is in the background.
  * Booted for [conversationId] (`hostConversation`, latched by the page), the one the cards on screen
  * open from, and with the `hostHead` the viewer opened from them sends (the Artifact column's beside a
