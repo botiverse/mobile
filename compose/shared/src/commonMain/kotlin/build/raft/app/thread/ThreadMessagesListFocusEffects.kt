@@ -52,6 +52,7 @@ internal fun ThreadMessagesListFocusEffects(
     latestLocalSendBottomAnchorStartUserScrollGenerationState: MutableState<Int>,
     activeFocusedMessageIdState: MutableState<String?>,
     liveComposerKeyboardInsetDpState: State<Float>,
+    liveBottomAnchorTrailingPaddingPxState: State<Int>,
     focusedAnchorState: ThreadFocusedAnchorState,
     timelinePlacementTracker: ThreadTimelinePlacementTracker,
     outlineOriginJumpRequestState: MutableState<Int>,
@@ -372,6 +373,7 @@ internal fun ThreadMessagesListFocusEffects(
         }
         var anchoredOffset = listState.focusedAnchorTargetOffset(targetIndex)
         var watchedViewportHeightPx = listState.raw.layoutInfo.usableViewportHeightPx()
+        var watchedTrailingPaddingPx = liveBottomAnchorTrailingPaddingPxState.value
         var watchedRePlacementSettledGen = timelinePlacementTracker.rePlacementSettledGeneration
         var quietMs = 0L
         var driftMaxPx = 0
@@ -386,6 +388,18 @@ internal fun ThreadMessagesListFocusEffects(
             if (consumedFocusedMessageAnchorIdentity == targetIdentity) {
                 diagnosticsLogger(
                     "thread_focused_anchor_session outcome=consumed_ime_handoff " +
+                        "reanchors=$focusedAnchorSessionReanchors driftMaxPx=$driftMaxPx " +
+                        "elapsedMs=$focusedAnchorSessionElapsedMs messageId=$targetMessageId"
+                )
+                return@LaunchedEffect
+            }
+            // artin 12-05: when an authorized bottom owner (e.g. ThreadTypingLineEndEffect or
+            // bottom system-group expand) hands the viewport to FollowingLatest, retire the
+            // focus watcher instead of yanking the bottom message back down into bottom padding.
+            if (shouldRetireFocusedAnchorForFollowingLatest(viewportControllerState.intent)) {
+                consumedFocusedMessageAnchorIdentity = targetIdentity
+                diagnosticsLogger(
+                    "thread_focused_anchor_session outcome=consumed_follow_latest " +
                         "reanchors=$focusedAnchorSessionReanchors driftMaxPx=$driftMaxPx " +
                         "elapsedMs=$focusedAnchorSessionElapsedMs messageId=$targetMessageId"
                 )
@@ -409,6 +423,31 @@ internal fun ThreadMessagesListFocusEffects(
                 if (viewportControllerState.pendingCommand != null) {
                     quietMs = 0L
                     continue
+                }
+                val currentTrailingPaddingPx = liveBottomAnchorTrailingPaddingPxState.value
+                if (currentTrailingPaddingPx != watchedTrailingPaddingPx) {
+                    watchedTrailingPaddingPx = currentTrailingPaddingPx
+                    if (listState.listEndInView()) {
+                        val refreshedOffset = listState.focusedAnchorTargetOffset(targetIndex)
+                        anchoredOffset = refreshedOffset
+                        val resolvedPlacement =
+                            focusedAnchorPlacementForIdentity(
+                                targetIdentity = targetIdentity,
+                                placementIdentity = focusedAnchorPlacementState.identity,
+                                placement = focusedAnchorPlacementState.placement,
+                            )
+                        if (refreshedOffset != null && resolvedPlacement == LazyViewportAnchorPlacement.Focused) {
+                            dispatchViewportEvent(
+                                LazyViewportEvent.LockAnchorOffset(
+                                    target = targetAnchor,
+                                    offset = refreshedOffset,
+                                    layoutGeneration = viewportLayoutGeneration,
+                                )
+                            )
+                        }
+                        quietMs = 0L
+                        continue
+                    }
                 }
                 val currentViewportHeightPx = listState.raw.layoutInfo.usableViewportHeightPx()
                 val currentRePlacementSettledGen = timelinePlacementTracker.rePlacementSettledGeneration
@@ -714,3 +753,6 @@ internal fun ThreadMessagesListFocusEffects(
 // raft-ui located highlight (0.22.1 #719): the jumped-to row is located for LOCATED_MS.
 private const val ThreadFocusedMessageHighlightDurationMs = RaftLocatedMillis.toLong()
 private const val ThreadLocalSendBottomAnchorMaxImmediateAttempts = 12
+
+internal fun shouldRetireFocusedAnchorForFollowingLatest(intent: LazyViewportIntent): Boolean =
+    intent == LazyViewportIntent.FollowingLatest

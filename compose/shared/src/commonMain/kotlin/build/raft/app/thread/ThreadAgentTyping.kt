@@ -484,6 +484,21 @@ internal fun ThreadAgentTypingLine(typing: ThreadAgentTypingUi, modifier: Modifi
 }
 
 @Composable
+internal fun ThreadAgentTypingFaces(serverId: String, agents: List<ThreadTypingAgent>) {
+    if (agents.isEmpty()) return
+    Row(horizontalArrangement = Arrangement.spacedBy((-5).dp), verticalAlignment = Alignment.CenterVertically) {
+        agents.take(ThreadAgentTypingMaxFaces).forEach { agent ->
+            RaftMemberAvatar(
+                identity = RaftMemberAvatarIdentity(MemberKind.Agent, agent.agentId, serverId),
+                label = agent.name.toRaftAvatarLabel(),
+                avatarSize = 19.dp,
+                carriedAvatarWireValue = agent.avatarWireValue,
+            )
+        }
+    }
+}
+
+@Composable
 private fun TypingLineContent(typing: ThreadAgentTypingUi, sentence: String) {
     Row(
         modifier =
@@ -492,16 +507,7 @@ private fun TypingLineContent(typing: ThreadAgentTypingUi, sentence: String) {
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(horizontalArrangement = Arrangement.spacedBy((-5).dp), verticalAlignment = Alignment.CenterVertically) {
-            typing.agents.take(ThreadAgentTypingMaxFaces).forEach { agent ->
-                RaftMemberAvatar(
-                    identity = RaftMemberAvatarIdentity(MemberKind.Agent, agent.agentId, typing.serverId),
-                    label = agent.name.toRaftAvatarLabel(),
-                    avatarSize = 19.dp,
-                    carriedAvatarWireValue = agent.avatarWireValue,
-                )
-            }
-        }
+        ThreadAgentTypingFaces(serverId = typing.serverId, agents = typing.agents)
         LineSentence(sentence, Modifier.weight(1f, fill = false))
     }
 }
