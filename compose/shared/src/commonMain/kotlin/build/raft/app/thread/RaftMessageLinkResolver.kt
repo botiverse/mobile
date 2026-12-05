@@ -89,8 +89,10 @@ internal sealed interface RaftMessageLinkResolution {
  * Resolves a link for the signed-in account: {slug} against the account's servers, then the
  * conversation (`GET /api/channels/:id`) and the message (`GET /api/messages/context/:id`) on that
  * server. Only what the API returns for this reader becomes identity; ids from the link that the
- * API did not confirm are never opened. A {slug} that is not one of the account's servers is
- * asked whether it is public first (`GET /api/public/servers/:slug`, see [resolveOutsideAccount]).
+ * API did not confirm are never opened. For a {slug} that is not one of the account's servers,
+ * channel message/thread links ask the account's own servers first for a joint-channel copy
+ * (`slock#18328`, see [openThroughOtherServer]), and fall back to whether {slug} is public
+ * (`GET /api/public/servers/:slug`, see [resolveOutsideAccount]).
  *
  * A transient failure (5xx, 408/429, timeout, offline, DNS) never decides "not found": the
  * link opens and the conversation page shows its own load/retry/offline state, as a
@@ -108,7 +110,15 @@ internal class RaftMessageLinkResolver(
     suspend fun resolve(link: RaftMessageLink, servers: List<StoredAuthServer>): RaftMessageLinkResolution {
         val server =
             servers.firstOrNull { it.slug?.equals(link.serverSlug, ignoreCase = true) == true }
-                ?: return if (link.isTask) publicNotFound("public_task_not_supported") else resolveOutsideAccount(link)
+                ?: return if (link.isTask) {
+                    publicNotFound("public_task_not_supported")
+                } else {
+                    // botiverse/slock #18328 (OtherServerMessageLinkGate): before showing the
+                    // public preview or "not found" page for a server the reader isn't a member of,
+                    // ask all of the reader's own servers whether they hold a joint-channel copy.
+                    openThroughOtherServer(link, linkServer = null, servers = servers)
+                        ?: resolveOutsideAccount(link)
+                }
         if (link.isTask) {
             return resolveTaskConversationLink(link, server)
         }
@@ -359,28 +369,29 @@ internal class RaftMessageLinkResolver(
     }
 
     /**
-     * botiverse/slock #12371 + #17526 (web `otherServerMessageLink.ts` `askOtherServers`): a link
-     * to a joint channel names the copy on the server it was copied from; a reader who takes part
-     * only through another of their servers can't read it there. Asks each other server of the
-     * account, one at a time, whether it can show the message (`GET /messages/context/:id?channelId`,
-     * as a link from another server is resolved).
+     * botiverse/slock #12371 + #17526 + #18328 (web `otherServerMessageLink.ts` `askOtherServers`):
+     * a link to a joint channel names the copy on the server it was copied from; a reader who takes
+     * part only through another of their servers can't read it there (or isn't a member of the host
+     * server at all, when [linkServer] is null). Asks each candidate server of the account, one at
+     * a time, whether it can show the message (`GET /messages/context/:id?channelId`, as a link
+     * from another server is resolved).
      *
      * Since slock #17207, a signed-in person's message context read takes its server from the
      * message rather than `X-Server-Id`, so the first server asked may answer for another of the
      * reader's servers. When the answer names `serverId` (slock #17526), open under that server
-     * directly (with nothing more asked) if it is among the reader's other servers, or treat an
-     * answer naming a server outside that list as a miss and keep asking. When `serverId` is absent
+     * directly (with nothing more asked) if it is among the candidate servers, or treat an answer
+     * naming a server outside that list as a miss and keep asking. When `serverId` is absent
      * (older servers), open under the asked server as before.
      */
     private suspend fun openThroughOtherServer(
         link: RaftMessageLink,
-        linkServer: StoredAuthServer,
+        linkServer: StoredAuthServer?,
         servers: List<StoredAuthServer>,
     ): RaftMessageLinkResolution.Open? {
         if (link.routeKind != ConversationKind.Channel) return null
         // What to look up: the message, or for a thread-only link its parent.
         val lookupId = link.focusMessageId ?: return null
-        val otherServers = servers.filter { it.id != linkServer.id }
+        val otherServers = if (linkServer == null) servers else servers.filter { it.id != linkServer.id }
         for (other in otherServers) {
             val response =
                 request(

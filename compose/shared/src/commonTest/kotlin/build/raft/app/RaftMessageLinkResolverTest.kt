@@ -97,10 +97,17 @@ class RaftMessageLinkResolverTest {
             link(slug = publicSlug, msg = mid, threadParent = pid),
             link(slug = publicSlug, channelId = cid.uppercase()),
         )) {
-            val network = FakeMessageLinkNetwork(publicServer = HomeNetworkResponse(200, publicServerBody(otherPublicChannelId, cid)))
+            val network =
+                FakeMessageLinkNetwork(
+                    context = HomeNetworkResponse(404, """{"error":"Not found"}"""),
+                    publicServer = HomeNetworkResponse(200, publicServerBody(otherPublicChannelId, cid)),
+                )
             val result = RaftMessageLinkResolver(network).resolve(target, servers)
             assertEquals(RaftMessageLinkResolution.PublicPreview(target), result, "link=$target")
-            // One anonymous request, at the priority of an open the user waits on; no member route.
+            // slock #18328: channel message/thread links ask the reader's own servers first in case
+            // this is a joint channel host link; when none answer (or for channel-only links without
+            // a message/thread id), the anonymous public server route runs once with no server binding.
+            val publicRequests = network.requests.filter { it.path.startsWith("public/servers/") }
             assertEquals(
                 listOf(
                     RecordedMessageLinkRequest(
@@ -110,9 +117,18 @@ class RaftMessageLinkResolverTest {
                         priority = DataRequestPriority.Foreground,
                     )
                 ),
-                network.requests,
+                publicRequests,
                 "link=$target",
             )
+            if (target.focusMessageId == null) {
+                assertEquals(publicRequests, network.requests, "channel-only link must not probe member servers: $target")
+            } else {
+                assertEquals(
+                    servers.map { ServerId(it.id) },
+                    network.requests.filter { it.path.startsWith("messages/context/") }.map { it.serverIdOverride },
+                    "link=$target",
+                )
+            }
         }
     }
 
@@ -643,6 +659,130 @@ class RaftMessageLinkResolverTest {
         assertEquals(pid, threadOpen.sourceIdentity.parentMessageId)
         assertEquals(mid, threadOpen.sourceIdentity.messageId)
         assertEquals(threadOnC, threadOpen.sourceIdentity.threadChannelId)
+    }
+
+    @Test
+    fun jointChannelHostLinkOutsideAccountOpensInReadersOwnServerWithoutPublicFallback() = runTest {
+        // botiverse/slock #18328: reader is not a member of `publicSlug` (the joint channel's host
+        // server), but takes part in the joint channel through one of their own servers.
+        val serverB = StoredAuthServer(id = otherServerId, name = "Beta", slug = "beta")
+        val serverCId = "5e7a0c1d-0000-4000-8000-00000000a009"
+        val serverC = StoredAuthServer(id = serverCId, name = "Gamma", slug = "gamma")
+        val localChannelOnC = "cccccccc-1111-4222-8333-444455556666"
+        val localThreadOnC = "dddddddd-1111-4222-8333-444455556666"
+
+        // 1. Direct channel message link: asking Beta answers with Gamma's serverId -> opens Gamma directly, never hits public route.
+        val msgNetwork =
+            FakeMessageLinkNetwork(
+                contextResponses =
+                    listOf(
+                        HomeNetworkResponse(
+                            200,
+                            """{"serverId":"$serverCId","channelId":"$localChannelOnC","targetMessageId":"$mid","messages":[]}""",
+                        ),
+                    ),
+            )
+        val msgOpen =
+            assertIs<RaftMessageLinkResolution.Open>(
+                RaftMessageLinkResolver(msgNetwork).resolve(link(slug = publicSlug, msg = mid), listOf(serverB, serverC))
+            )
+        assertEquals(serverCId, msgOpen.serverId)
+        assertEquals(localChannelOnC, msgOpen.sourceIdentity.channelId)
+        assertEquals(mid, msgOpen.sourceIdentity.messageId)
+        assertEquals(listOf(otherServerId), msgNetwork.requests.map { it.serverIdOverride?.value })
+        assertFalse(msgNetwork.requests.any { it.path.startsWith("public/servers/") })
+
+        // 2. Thread reply link on host server: opens thread under reader's server.
+        val threadNetwork =
+            FakeMessageLinkNetwork(
+                contextResponses =
+                    listOf(
+                        HomeNetworkResponse(404, """{"error":"Not found"}"""),
+                        HomeNetworkResponse(
+                            200,
+                            """{"serverId":"$serverCId","channelId":"$localThreadOnC","targetMessageId":"$mid","canonicalTarget":{"kind":"thread","channelId":"$localChannelOnC","threadParentMessageId":"$pid","threadChannelId":"$localThreadOnC"},"messages":[]}""",
+                        ),
+                    ),
+            )
+        val threadOpen =
+            assertIs<RaftMessageLinkResolution.Open>(
+                RaftMessageLinkResolver(threadNetwork).resolve(
+                    link(slug = publicSlug, msg = mid, threadParent = pid),
+                    listOf(serverB, serverC),
+                )
+            )
+        assertEquals(serverCId, threadOpen.serverId)
+        assertEquals(localChannelOnC, threadOpen.sourceIdentity.parentChannelId)
+        assertEquals(pid, threadOpen.sourceIdentity.parentMessageId)
+        assertEquals(mid, threadOpen.sourceIdentity.messageId)
+        assertEquals(localThreadOnC, threadOpen.sourceIdentity.threadChannelId)
+        assertFalse(threadNetwork.requests.any { it.path.startsWith("public/servers/") })
+
+        // 3. DM link outside account does NOT probe other servers; falls back to publicNotFound directly.
+        val dmNetwork =
+            FakeMessageLinkNetwork(
+                publicServer = HomeNetworkResponse(200, publicServerBody(cid)),
+            )
+        assertIs<RaftMessageLinkResolution.PublicNotFound>(
+            RaftMessageLinkResolver(dmNetwork).resolve(
+                link(slug = publicSlug, kind = ConversationKind.DirectMessage, msg = mid),
+                listOf(serverB, serverC),
+            )
+        )
+        assertFalse(dmNetwork.requests.any { it.path.startsWith("messages/context/") })
+
+        // 4. Unanswered host message link falls back cleanly to PublicNotFound when host is not public.
+        val privateHostNetwork =
+            FakeMessageLinkNetwork(
+                context = HomeNetworkResponse(404, """{"error":"Not found"}"""),
+                publicServer = HomeNetworkResponse(404, """{"error":"Not found"}"""),
+            )
+        assertIs<RaftMessageLinkResolution.PublicNotFound>(
+            RaftMessageLinkResolver(privateHostNetwork).resolve(
+                link(slug = publicSlug, msg = mid),
+                listOf(serverB, serverC),
+            )
+        )
+        assertEquals(
+            listOf(otherServerId, serverCId, null),
+            privateHostNetwork.requests.map { it.serverIdOverride?.value },
+        )
+
+        // 5. Thread-only host link with short parent id opens thread under reader's server with expanded parent id and null messageId.
+        val shortPid = pid.take(8)
+        val threadOnlyNetwork =
+            FakeMessageLinkNetwork(
+                contextResponses =
+                    listOf(
+                        HomeNetworkResponse(
+                            200,
+                            """{"serverId":"$serverCId","channelId":"$localChannelOnC","targetMessageId":"$pid","messages":[]}""",
+                        ),
+                    ),
+            )
+        val threadOnlyOpen =
+            assertIs<RaftMessageLinkResolution.Open>(
+                RaftMessageLinkResolver(threadOnlyNetwork).resolve(
+                    link(slug = publicSlug, msg = null, threadParent = shortPid),
+                    listOf(serverB, serverC),
+                )
+            )
+        assertEquals(serverCId, threadOnlyOpen.serverId)
+        assertEquals(localChannelOnC, threadOnlyOpen.sourceIdentity.parentChannelId)
+        assertEquals(pid, threadOnlyOpen.sourceIdentity.parentMessageId)
+        assertEquals(pid, threadOnlyOpen.sourceIdentity.messageId)
+        assertFalse(threadOnlyNetwork.requests.any { it.path.startsWith("public/servers/") })
+
+        // 6. Empty server list makes zero member probes and falls straight through to public route.
+        val emptyServersNetwork =
+            FakeMessageLinkNetwork(
+                publicServer = HomeNetworkResponse(200, publicServerBody(cid)),
+            )
+        assertEquals(
+            RaftMessageLinkResolution.PublicPreview(link(slug = publicSlug, msg = mid)),
+            RaftMessageLinkResolver(emptyServersNetwork).resolve(link(slug = publicSlug, msg = mid), emptyList()),
+        )
+        assertEquals(listOf("public/servers/$publicSlug"), emptyServersNetwork.requests.map { it.path })
     }
 
     private fun tasksListBody(
