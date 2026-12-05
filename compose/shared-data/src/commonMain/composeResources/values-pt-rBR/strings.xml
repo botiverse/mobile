@@ -6787,6 +6787,14 @@
     <string name="thread_system_group_single_part_other">Há %1$s</string>
     <string name="thread_system_group_multi_parts">Há %1$s</string>
     <string name="thread_system_group_system_updates">Há %1$d atualizações do sistema: %2$s</string>
+    <string name="task_amend_notice_someone">Alguém</string>
+    <string name="task_amend_notice_renamed">✏️ %1$s renomeou #%2$d para “%3$s”</string>
+    <string name="task_amend_notice_renamed_and_description">✏️ %1$s renomeou #%2$d para “%3$s” e editou a descrição</string>
+    <string name="task_amend_notice_description">✏️ %1$s editou a descrição de #%2$d “%3$s”</string>
+    <string name="thread_system_group_task_renamed_one">✏️ %1$s renomeou #%2$d %3$d vez; agora “%4$s”</string>
+    <string name="thread_system_group_task_renamed_other">✏️ %1$s renomeou #%2$d %3$d vezes; agora “%4$s”</string>
+    <string name="thread_system_group_task_edited_one">✏️ %1$s editou #%2$d %3$d vez; agora “%4$s”</string>
+    <string name="thread_system_group_task_edited_other">✏️ %1$s editou #%2$d %3$d vezes; agora “%4$s”</string>
     <string name="assistant_receipt_title">Enviada em seu nome em %1$s</string>
     <string name="assistant_receipt_title_thread">Enviada em seu nome em uma thread de %1$s</string>
     <string name="assistant_receipt_title_unknown">Enviada em seu nome</string>

@@ -69,7 +69,8 @@ data class TaskAssignmentNotice(
 
 private fun JsonElement?.stringOrNull(): String? = (this as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
 
-private fun readParty(value: JsonElement?): TaskAssignmentNoticeParty? {
+/** Shared `readTaskAssignmentNoticeParty`: a party (`actor`, `assignee`, …) of a task line's structure; null when malformed. */
+internal fun readTaskAssignmentNoticeParty(value: JsonElement?): TaskAssignmentNoticeParty? {
     val party = value as? JsonObject ?: return null
     val type = TaskAssignmentPartyType.fromWire(party["type"].stringOrNull()) ?: return null
     val id = party["id"].stringOrNull()?.takeIf { it.isNotEmpty() } ?: return null
@@ -86,9 +87,9 @@ fun readTaskAssignmentNotice(actionMetadata: JsonElement?): TaskAssignmentNotice
     val metadata = actionMetadata as? JsonObject ?: return null
     if (metadata["kind"].stringOrNull() != TASK_ASSIGNMENT_NOTICE_KIND) return null
     val taskNumber = (metadata["taskNumber"] as? JsonPrimitive)?.takeIf { !it.isString }?.doubleOrNull ?: return null
-    val actor = readParty(metadata["actor"]) ?: return null
+    val actor = readTaskAssignmentNoticeParty(metadata["actor"]) ?: return null
     val rawAssignee = metadata["assignee"]
-    val assignee = if (rawAssignee is JsonNull) null else readParty(rawAssignee) ?: return null
+    val assignee = if (rawAssignee is JsonNull) null else readTaskAssignmentNoticeParty(rawAssignee) ?: return null
     val reason = metadata["reason"].stringOrNull()?.takeIf { it.isNotBlank() }
     // Null (nobody held it) stays apart from absent (an older line).
     val rawPrevious = metadata["previousAssignee"]
@@ -100,7 +101,7 @@ fun readTaskAssignmentNotice(actionMetadata: JsonElement?): TaskAssignmentNotice
             previousAssigneeRecorded = true
         }
         rawPrevious != null -> {
-            val parsed = readParty(rawPrevious)
+            val parsed = readTaskAssignmentNoticeParty(rawPrevious)
             previousAssignee = parsed
             previousAssigneeRecorded = parsed != null
         }

@@ -669,6 +669,12 @@ private fun JsonObject.questionShapes(): List<ThreadActionCardQuestion> =
     val previousAssigneePresent: Boolean = previousAssignee != null,
     val reason: JsonElement? = null,
     /*
+     * A task-wording line (`kind: "task-amend"`, TaskAmendNotice.kt, botiverse/slock #18333):
+     * reuses [taskNumber], [actor], [title]; [changed] and [foldKey] stay lenient JsonElements.
+     */
+    val changed: JsonElement? = null,
+    val foldKey: JsonElement? = null,
+    /*
      * A delegated-send receipt's lines (`kind: "delegated-receipt"`, AssistantDmCards.kt): kept as
      * JSON for the same reason.
      */
@@ -739,6 +745,23 @@ private fun JsonObject.questionShapes(): List<ThreadActionCardQuestion> =
     )
 }
 
+/** The task-wording notice this `actionMetadata` carries, read as the web reads it; null for anything else. */
+@RaftCoreInternalApi fun WireActionCardMetadata.taskAmendNotice(): TaskAmendNotice? {
+    if (kind != TASK_AMEND_NOTICE_KIND) return null
+    return readTaskAmendNotice(
+        JsonObject(
+            buildMap {
+                put("kind", JsonPrimitive(TASK_AMEND_NOTICE_KIND))
+                taskNumber?.let { put("taskNumber", it) }
+                actor?.let { put("actor", it) }
+                changed?.let { put("changed", it) }
+                title?.let { put("title", it) }
+                foldKey?.let { put("foldKey", it) }
+            }
+        )
+    )
+}
+
 /** The delivery-hold owner notice this `actionMetadata` carries, read as the web reads it; null for anything else. */
 @RaftCoreInternalApi fun WireActionCardMetadata.deliveryHoldNotice(): DeliveryHoldNotice? {
     if (kind != DELIVERY_HOLD_NOTICE_KIND) return null
@@ -788,7 +811,7 @@ private fun JsonObject.questionShapes(): List<ThreadActionCardQuestion> =
                         "presentation" -> (value as? JsonObject)?.let { put(key, sanitizeWireActionCardPresentation(it)) }
                         "card", "actions", "for", "answererCanClose", "closedBy", "handledBy", "seatOutcome",
                         "change", "actor", "artifactId", "title", "taskNumber", "assignee", "previousAssignee",
-                        "reason", "delegatedReceipt", "delegatedReceipts", "joinedChannels", "joinedNotForwarded",
+                        "reason", "changed", "foldKey", "delegatedReceipt", "delegatedReceipts", "joinedChannels", "joinedNotForwarded",
                         "notice", "computerName", "agents", "detail", "window", "model", "untilMs", "noticeAtMs",
                         -> put(key, value)
                         // Unknown future keys are dropped here so strict Json decoders never drop the message row.

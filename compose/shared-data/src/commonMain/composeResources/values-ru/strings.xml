@@ -6787,6 +6787,14 @@
     <string name="thread_system_group_single_part_other">Здесь %1$s</string>
     <string name="thread_system_group_multi_parts">Здесь %1$s</string>
     <string name="thread_system_group_system_updates">Здесь %1$d системных события: %2$s</string>
+    <string name="task_amend_notice_someone">Кто-то</string>
+    <string name="task_amend_notice_renamed">✏️ %1$s переименовал(а) #%2$d в «%3$s»</string>
+    <string name="task_amend_notice_renamed_and_description">✏️ %1$s переименовал(а) #%2$d в «%3$s» и изменил(а) описание</string>
+    <string name="task_amend_notice_description">✏️ %1$s изменил(а) описание #%2$d «%3$s»</string>
+    <string name="thread_system_group_task_renamed_one">✏️ %1$s переименовал(а) #%2$d %3$d раз, сейчас «%4$s»</string>
+    <string name="thread_system_group_task_renamed_other">✏️ %1$s переименовал(а) #%2$d %3$d раз(а), сейчас «%4$s»</string>
+    <string name="thread_system_group_task_edited_one">✏️ %1$s изменил(а) #%2$d %3$d раз, сейчас «%4$s»</string>
+    <string name="thread_system_group_task_edited_other">✏️ %1$s изменил(а) #%2$d %3$d раз(а), сейчас «%4$s»</string>
     <string name="assistant_receipt_title">Отправлено от вашего имени: %1$s</string>
     <string name="assistant_receipt_title_thread">Отправлено от вашего имени в ветке: %1$s</string>
     <string name="assistant_receipt_title_unknown">Отправлено от вашего имени</string>

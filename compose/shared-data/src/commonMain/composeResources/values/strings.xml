@@ -6943,6 +6943,14 @@
     <string name="thread_system_group_single_part_other">There are %1$s</string>
     <string name="thread_system_group_multi_parts">There are %1$s</string>
     <string name="thread_system_group_system_updates">There are %1$d system updates: %2$s</string>
+    <string name="task_amend_notice_someone">Someone</string>
+    <string name="task_amend_notice_renamed">✏️ %1$s renamed #%2$d to "%3$s"</string>
+    <string name="task_amend_notice_renamed_and_description">✏️ %1$s renamed #%2$d to "%3$s" and edited its description</string>
+    <string name="task_amend_notice_description">✏️ %1$s edited the description of #%2$d "%3$s"</string>
+    <string name="thread_system_group_task_renamed_one">✏️ %1$s renamed #%2$d %3$d time, now "%4$s"</string>
+    <string name="thread_system_group_task_renamed_other">✏️ %1$s renamed #%2$d %3$d times, now "%4$s"</string>
+    <string name="thread_system_group_task_edited_one">✏️ %1$s edited #%2$d %3$d time, now "%4$s"</string>
+    <string name="thread_system_group_task_edited_other">✏️ %1$s edited #%2$d %3$d times, now "%4$s"</string>
     <string name="assistant_receipt_title">Sent for you in %1$s</string>
     <string name="assistant_receipt_title_thread">Sent for you in a thread in %1$s</string>
     <string name="assistant_receipt_title_unknown">Sent for you</string>

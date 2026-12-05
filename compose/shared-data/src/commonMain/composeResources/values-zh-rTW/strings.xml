@@ -6787,6 +6787,14 @@
     <string name="thread_system_group_single_part_other">有 %1$s</string>
     <string name="thread_system_group_multi_parts">有 %1$s</string>
     <string name="thread_system_group_system_updates">有 %1$d 則系統更新：%2$s</string>
+    <string name="task_amend_notice_someone">有人</string>
+    <string name="task_amend_notice_renamed">✏️ %1$s 把 #%2$d 改名為「%3$s」</string>
+    <string name="task_amend_notice_renamed_and_description">✏️ %1$s 把 #%2$d 改名為「%3$s」，並改了描述</string>
+    <string name="task_amend_notice_description">✏️ %1$s 改了 #%2$d「%3$s」的描述</string>
+    <string name="thread_system_group_task_renamed_one">✏️ %1$s 改了 %3$d 次 #%2$d 的標題，現在是「%4$s」</string>
+    <string name="thread_system_group_task_renamed_other">✏️ %1$s 改了 %3$d 次 #%2$d 的標題，現在是「%4$s」</string>
+    <string name="thread_system_group_task_edited_one">✏️ %1$s 改了 %3$d 次 #%2$d，現在標題是「%4$s」</string>
+    <string name="thread_system_group_task_edited_other">✏️ %1$s 改了 %3$d 次 #%2$d，現在標題是「%4$s」</string>
     <string name="assistant_receipt_title">已代你傳送到 %1$s</string>
     <string name="assistant_receipt_title_thread">已代你傳送到 %1$s 的一個討論串</string>
     <string name="assistant_receipt_title_unknown">已代你傳送</string>
