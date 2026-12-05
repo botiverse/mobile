@@ -509,7 +509,7 @@ internal fun mergeMonotonicInlineReplies(
             existing
         }
     }
-    var merged = existing
+    var merged: ThreadRepliesReadModel = existing
     val targetCount = maxOf(existing.replyCount, incoming.replyCount)
     incomingReplies.sortedBy { it.seq }.forEach { reply ->
         merged = merged.applyReplyFrame(reply, targetCount, InlineThreadReplyPreviewLimit)
@@ -575,7 +575,7 @@ internal suspend fun RaftThreadScreenPayload.withUnifiedLocalChildThreadInlineRe
         val childThreadId = msg.threadChannelId?.trim()?.takeIf { it.isNotEmpty() } ?: continue
         val childScope = SyncScopeKey(partition = partition, scopeId = childThreadId, scopeKind = "thread")
         val canonicalEnvelopes =
-            if (reader.supportsBoundedTimelineReads) {
+            if (reader.supportsTimelineReads) {
                 reader.readReplyThreadTimeline(
                     partition = partition,
                     threadChannelId = childThreadId,

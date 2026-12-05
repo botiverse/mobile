@@ -4434,7 +4434,7 @@ private fun RaftAppShellReadyContent(
                                     principalId = identity.principalId,
                                     environmentId = identity.environmentId,
                                     ownerScopeId =
-                                        build.raft.app.core.sharedThreadTimelineOwnerScopeId(
+                                        build.raft.app.sharedThreadTimelineOwnerScopeId(
                                             identity.environmentId,
                                             identity.principalId,
                                             identity.serverId,

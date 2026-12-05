@@ -492,7 +492,9 @@ internal class ThreadDurableCacheGateway(
     ): RaftThreadScreenPayload {
         val reader = durableLastKnownReader ?: return payload
         if (!isUnifiedMessageStoreEnabled(context.provenance.serverId)) return payload
-        val partition = context.provenance.durableMessagePartitionOrNull() ?: return payload
+        val partition =
+            context.provenance.durableMessagePartitionOrNull(SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID)
+                ?: return payload
         if (!isCurrentReplyCacheProvenance(context.provenance)) return payload
         val enriched =
             withContext(durableDbDispatcher) {
