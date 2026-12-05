@@ -370,7 +370,8 @@ internal fun SharedHomeSearchFilters(
                                     RaftPickerTriggerButton(
                                         text = Res.string.search_scope_in_channel.format(listOf(scope.label)).localized(),
                                         onClick = onLeaveScope,
-                                        modifier = chipModifier.testTag("search-scope-chip"),
+                                        // An applied filter (web channel chip `data-active`): kept in view.
+                                        modifier = chipModifier.raftScrollIntoViewWhen(true, stripReveal).testTag("search-scope-chip"),
                                         hasValue = true,
                                         leadingIcon = { RaftSlotIcon(scope.iconName) },
                                         endMark = RaftPickerTriggerEndMark.Remove,

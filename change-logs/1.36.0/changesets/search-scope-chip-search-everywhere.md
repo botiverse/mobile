@@ -2,7 +2,7 @@
 type: improved
 area: search
 platforms: [android, ios, desktop]
-pull_request: TBD
+pull_request: 6473
 rollout: full
 ---
 
