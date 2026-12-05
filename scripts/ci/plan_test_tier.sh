@@ -118,6 +118,32 @@ change_touches_build_or_deps() {
   return 1
 }
 
+# Shared member/avatar/status resolvers feed many pages and Roborazzi screenshot
+# suites across the app (#proj-mobile:16bbae3c). An ordinary pull request that
+# touches one runs the full Android unit suite and Roborazzi goldens
+# (android_unit_scope=all, run_roborazzi=true) before merge so cross-page visual
+# regressions never land on main undetected.
+change_touches_shared_visual_resolvers() {
+  local changed_paths_file="$1"
+  local path
+  while IFS= read -r path || test -n "$path"; do
+    path="${path%$'\r'}"
+    case "$path" in
+      compose/shared/src/commonMain/kotlin/build/raft/app/members/RaftMemberAvatar.kt|\
+      compose/shared/src/commonMain/kotlin/build/raft/app/members/RaftMemberAvatarResolver.kt|\
+      compose/shared/src/commonMain/kotlin/build/raft/app/members/RaftMemberModelLabelResolver.kt|\
+      compose/shared/src/commonMain/kotlin/build/raft/app/members/RaftAppBot.kt|\
+      compose/shared/src/commonMain/kotlin/build/raft/app/agents/RaftAgentStatusIndicator.kt|\
+      compose/shared-data/src/commonMain/kotlin/build/raft/app/data/RaftMemberAvatarRefStore.kt|\
+      compose/shared-data/src/commonMain/kotlin/build/raft/app/data/SharedServerMembersStore.kt|\
+      compose/shared-data/src/commonMain/kotlin/build/raft/app/data/SharedJointActorDirectory.kt)
+        return 0
+        ;;
+    esac
+  done < "$changed_paths_file"
+  return 1
+}
+
 # Classify one repository path. The function mutates the platform booleans in
 # the caller and returns 0 only when Test owns coverage for that path.
 #
@@ -359,6 +385,10 @@ emit_plan() {
           android_unit_scope=all
         elif ! change_touches_designsystem "$changed_paths_file"; then
           run_designsystem_tests=false
+        fi
+        if change_touches_shared_visual_resolvers "$changed_paths_file"; then
+          android_unit_scope=all
+          run_roborazzi=true
         fi
       fi
       ;;
