@@ -169,7 +169,7 @@ enum class ActivityAuditNotJudgedCause(val wireValue: String) {
     val pullDurationMillis: Long? = null,
     /** Pages read on a synced pull, null when failed or unavailable. */
     val pages: Int? = null,
-    /** Whether a synced pull ran a first-sync bootstrap, null when failed or unavailable. */
+    /** Whether the pull ran or attempted a first-sync bootstrap, null when unavailable. */
     val firstSync: Boolean? = null,
     /** Server reset reason on a synced pull, null when none. */
     val resetReason: String? = null,
@@ -224,7 +224,7 @@ private fun sanitizeForegroundSyncToken(raw: String?): String? {
         snapshotJitterMillis = outcome.timing.snapshotJitterMillis.coerceAtLeast(0L),
         pullDurationMillis = outcome.timing.pullDurationMillis.coerceAtLeast(0L),
         pages = synced?.pages,
-        firstSync = synced?.firstSync,
+        firstSync = synced?.firstSync ?: outcome.firstSync,
         resetReason = synced?.resetReason,
         inboxResetReason = synced?.inboxResetReason,
         truncated = synced?.truncated,

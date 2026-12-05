@@ -6,9 +6,16 @@ import build.raft.app.model.MemberProfile
 import build.raft.app.model.Message
 import build.raft.app.model.ServerId
 import build.raft.app.model.ServerSummary
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
@@ -501,5 +508,203 @@ class SyncChangesStoreRouterTest {
         assertEquals("m-hidden-root", placeholder.id.value)
         assertTrue(placeholder.hiddenForMe)
         assertEquals(2, placeholder.replyCount)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `first_sync snapshot reload runs awaited groups concurrently under the concurrency cap`() = runTest {
+        val rosterStarted = CompletableDeferred<Unit>()
+        val releaseRoster = CompletableDeferred<Unit>()
+        val machinesStarted = CompletableDeferred<Unit>()
+        val releaseMachines = CompletableDeferred<Unit>()
+        val channelMembersStarted = CompletableDeferred<Unit>()
+        val releaseChannelMembers = CompletableDeferred<Unit>()
+        val tasksStarted = CompletableDeferred<Unit>()
+        val releaseTasks = CompletableDeferred<Unit>()
+        var inFlight = 0
+        var maxInFlight = 0
+        val events = mutableListOf<String>()
+
+        fun enter(name: String) {
+            inFlight += 1
+            if (inFlight > maxInFlight) maxInFlight = inFlight
+            events += "start:$name"
+        }
+
+        fun exit(name: String) {
+            inFlight -= 1
+            events += "end:$name"
+        }
+
+        val gatedTargets =
+            object : RaftSyncStoreTargets by targets {
+                override fun refreshHome(serverId: String, reason: String) {
+                    events += "home"
+                }
+
+                override fun refreshActivity(serverId: String, reason: String) {
+                    events += "activity"
+                }
+
+                override suspend fun reloadRoster(serverId: String, reason: String): RaftSyncSnapshotRead {
+                    enter("roster")
+                    rosterStarted.complete(Unit)
+                    releaseRoster.await()
+                    exit("roster")
+                    return RaftSyncSnapshotRead.Taken
+                }
+
+                override suspend fun reloadMachines(serverId: String, reason: String): RaftSyncSnapshotRead {
+                    enter("machines")
+                    machinesStarted.complete(Unit)
+                    releaseMachines.await()
+                    exit("machines")
+                    return RaftSyncSnapshotRead.Taken
+                }
+
+                override suspend fun refreshChannelMembers(
+                    serverId: String,
+                    channelIds: Set<String>?,
+                    reason: String,
+                ): RaftSyncChannelMembersRefreshResult {
+                    enter("channel_members")
+                    channelMembersStarted.complete(Unit)
+                    releaseChannelMembers.await()
+                    exit("channel_members")
+                    return RaftSyncChannelMembersRefreshResult.AllSucceeded
+                }
+
+                override suspend fun refreshTasks(serverId: String, channelIds: Set<String>?, reason: String): Boolean {
+                    enter("tasks")
+                    tasksStarted.complete(Unit)
+                    releaseTasks.await()
+                    exit("tasks")
+                    return true
+                }
+            }
+
+        val boundedRouter =
+            RaftSyncChangesStoreRouter(
+                targets = gatedTargets,
+                ledger = ledger,
+                snapshotReloadMaxConcurrency = SYNC_CHANGES_SNAPSHOT_RELOAD_MAX_CONCURRENCY,
+            )
+        val reloadJob = async { boundedRouter.reloadSnapshots(syncTestScope, RaftSyncSnapshot.All, reason = "first_sync") }
+        runCurrent()
+
+        // Home + Activity dispatch immediately; awaited groups cap strictly at 2 concurrent.
+        assertEquals(2, SYNC_CHANGES_SNAPSHOT_RELOAD_MAX_CONCURRENCY)
+        assertTrue(rosterStarted.isCompleted)
+        assertTrue(machinesStarted.isCompleted)
+        assertFalse(channelMembersStarted.isCompleted)
+        assertFalse(tasksStarted.isCompleted)
+        assertEquals(2, inFlight)
+        assertEquals(2, maxInFlight)
+
+        // Finishing machines immediately admits channel_members while roster is still running.
+        releaseMachines.complete(Unit)
+        runCurrent()
+        assertTrue(channelMembersStarted.isCompleted)
+        assertFalse(tasksStarted.isCompleted)
+        assertEquals(2, inFlight)
+        assertEquals(2, maxInFlight)
+
+        // Finishing roster immediately admits tasks.
+        releaseRoster.complete(Unit)
+        runCurrent()
+        assertTrue(tasksStarted.isCompleted)
+        assertEquals(2, inFlight)
+        assertEquals(2, maxInFlight)
+
+        releaseChannelMembers.complete(Unit)
+        releaseTasks.complete(Unit)
+        assertTrue(reloadJob.await())
+        assertEquals(0, inFlight)
+        assertEquals(2, maxInFlight)
+        assertEquals(listOf("home", "activity"), events.take(2))
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `parallel reload records non-fatal failures and cancels siblings on parent cancellation`() = runTest {
+        // Non-fatal ChannelMembers + Tasks failures under parallel reload still return true and populate ledger.
+        targets.rosterResults = listOf(DataResult.Content(Unit))
+        targets.machineResults = listOf(DataResult.Content(Unit))
+        targets.channelMembersResult = RaftSyncChannelMembersRefreshResult.FailedChannels(setOf("ch-7"))
+        targets.tasksOk = false
+        assertTrue(router.reloadSnapshots(syncTestScope, RaftSyncSnapshot.All, reason = "first_sync"))
+        val retakes = ledger.takeRetakes(syncTestScope.serverId)
+        assertEquals(setOf(RaftSyncSnapshot.Tasks), retakes.snapshots)
+        assertEquals(setOf("ch-7"), retakes.channelMemberIds)
+
+        // Parent cancellation cancels all in-flight child snapshot reloads cleanly.
+        val rosterStarted = CompletableDeferred<Unit>()
+        val machinesStarted = CompletableDeferred<Unit>()
+        var cancelledChildren = 0
+        val cancellingTargets =
+            object : RaftSyncStoreTargets by targets {
+                override suspend fun reloadRoster(serverId: String, reason: String): RaftSyncSnapshotRead {
+                    rosterStarted.complete(Unit)
+                    try {
+                        CompletableDeferred<Unit>().await()
+                        error("unreachable")
+                    } catch (cancellation: CancellationException) {
+                        cancelledChildren += 1
+                        throw cancellation
+                    }
+                }
+
+                override suspend fun reloadMachines(serverId: String, reason: String): RaftSyncSnapshotRead {
+                    machinesStarted.complete(Unit)
+                    try {
+                        CompletableDeferred<Unit>().await()
+                        error("unreachable")
+                    } catch (cancellation: CancellationException) {
+                        cancelledChildren += 1
+                        throw cancellation
+                    }
+                }
+            }
+        val parallelRouter = RaftSyncChangesStoreRouter(targets = cancellingTargets, ledger = ledger)
+        val job = async { parallelRouter.reloadSnapshots(syncTestScope, RaftSyncSnapshot.All, reason = "first_sync") }
+        rosterStarted.await()
+        machinesStarted.await()
+        job.cancel()
+        assertFailsWith<CancellationException> { job.await() }
+        assertEquals(2, cancelledChildren)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `parallel reload awaits sibling snapshots before rethrowing unexpected target exception`() = runTest {
+        val machinesStarted = CompletableDeferred<Unit>()
+        val releaseMachines = CompletableDeferred<Unit>()
+        var machinesFinished = false
+        val throwingTargets =
+            object : RaftSyncStoreTargets by targets {
+                override suspend fun reloadRoster(serverId: String, reason: String): RaftSyncSnapshotRead {
+                    machinesStarted.await()
+                    throw IllegalStateException("roster_boom")
+                }
+
+                override suspend fun reloadMachines(serverId: String, reason: String): RaftSyncSnapshotRead {
+                    machinesStarted.complete(Unit)
+                    releaseMachines.await()
+                    machinesFinished = true
+                    return RaftSyncSnapshotRead.Taken
+                }
+            }
+        val parallelRouter = RaftSyncChangesStoreRouter(targets = throwingTargets, ledger = ledger)
+        supervisorScope {
+            val job = async { parallelRouter.reloadSnapshots(syncTestScope, setOf(RaftSyncSnapshot.ServerMembers, RaftSyncSnapshot.Machines), reason = "first_sync") }
+            machinesStarted.await()
+            runCurrent()
+            // Roster threw, but machines is still running inside supervisorScope until released.
+            assertFalse(job.isCompleted)
+            releaseMachines.complete(Unit)
+            val error = assertFailsWith<IllegalStateException> { job.await() }
+            assertEquals("roster_boom", error.message)
+        }
+        assertTrue(machinesFinished)
     }
 }
