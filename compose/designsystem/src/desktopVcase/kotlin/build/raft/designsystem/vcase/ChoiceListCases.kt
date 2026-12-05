@@ -1,15 +1,21 @@
 package build.raft.designsystem.vcase
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import build.raft.designsystem.components.RaftAvatar
@@ -19,6 +25,8 @@ import build.raft.designsystem.components.RaftButtonVariant
 import build.raft.designsystem.components.RaftChoiceList
 import build.raft.designsystem.components.RaftChoiceListGroup
 import build.raft.designsystem.components.RaftChoiceListItem
+import build.raft.designsystem.components.RaftChoiceListMetaGroup
+import build.raft.designsystem.components.RaftChoiceListMetaLine
 import build.raft.designsystem.components.RaftChoiceListSearch
 import build.raft.designsystem.components.RaftGlyph
 import build.raft.designsystem.components.RaftGlyphIcon
@@ -111,6 +119,64 @@ fun ChoiceListMultiple() {
             Caption("A disabled row: its avatar fades with its text")
             MultiCase(values = emptySet(), items = people(disabled = "agent:cindy"))
         }
+    }
+}
+
+/**
+ * raft-ui 0.115.0 meta line in groups (botiverse/slock#18260, Move Agent's targets): runtime
+ * marks, then the facts. Two marks and the facts fit one line; seven marks push the facts whole
+ * onto the next line with no "·" before them; a disabled row in the disabled ink; at 220dp the
+ * facts, wider than the row, break between facts (the low-disk warning in `warning-strong`).
+ */
+@VCase("ds.choice-list.meta-groups", maxWidth = 1600)
+@Composable
+fun ChoiceListMetaGroups() {
+    val warning = RaftTheme.colors.warningStrong
+    val lowDisk = buildAnnotatedString { withStyle(SpanStyle(color = warning, fontWeight = FontWeight.Bold)) { append("Low disk: 1.8 GB free") } }
+    fun row(value: String, label: String, marks: Int, facts: List<AnnotatedString>, enabled: Boolean = true, description: String? = null) =
+        RaftChoiceListItem(
+            value = value,
+            label = label,
+            descriptions = listOfNotNull(description?.let(::AnnotatedString)),
+            enabled = enabled,
+            metaGroups = listOf(RaftChoiceListMetaGroup.Content { color -> Marks(marks, color) }, RaftChoiceListMetaGroup.Facts(facts)),
+        )
+    val roomy = listOf("3 agents", "RAM 63% used", "Disk 76% used").map(::AnnotatedString)
+    Row(horizontalArrangement = Arrangement.spacedBy(24.dp), verticalAlignment = Alignment.Top) {
+        Column(Modifier.width(358.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Caption("Fits one line; wraps by groups; disabled")
+            SingleCase(
+                listOf(
+                    row("c0", "Studio Mac", marks = 2, facts = roomy.take(2), description = "Claude Max · 5h 28% used"),
+                    row("c1", "Lab Box", marks = 7, facts = roomy),
+                    row("c2", "Build Box", marks = 1, facts = listOf(AnnotatedString("Offline"), AnnotatedString("2 agents")), enabled = false),
+                ),
+                value = "c0",
+            )
+        }
+        Column(Modifier.width(220.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Caption("220dp: facts break between facts")
+            SingleCase(listOf(row("c0", "KopiC", marks = 3, facts = roomy.take(2) + lowDisk)), value = "c0", action = false)
+        }
+        Column(Modifier.width(358.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Caption("RaftChoiceListMetaLine alone; blank facts and groups dropped")
+            RaftChoiceListMetaLine(
+                listOf(
+                    RaftChoiceListMetaGroup.Facts(listOf(AnnotatedString(" "))),
+                    RaftChoiceListMetaGroup.Content { color -> Marks(5, color) },
+                    RaftChoiceListMetaGroup.Facts(listOf(AnnotatedString("4 agents"), AnnotatedString(""), AnnotatedString("RAM 69% used"))),
+                ),
+            )
+        }
+    }
+}
+
+/** Stand-ins for runtime marks: [count] 14dp dots, "+N" past five. */
+@Composable
+private fun Marks(count: Int, color: Color) {
+    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+        repeat(minOf(count, 5)) { Box(Modifier.size(14.dp).background(color, CircleShape)) }
+        if (count > 5) RaftText("+${count - 5}", style = RaftTheme.typography.footnote, color = color)
     }
 }
 

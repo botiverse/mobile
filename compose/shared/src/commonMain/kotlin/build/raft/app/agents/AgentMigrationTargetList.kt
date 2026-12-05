@@ -35,10 +35,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -46,9 +44,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
-import androidx.compose.ui.unit.Constraints
-import androidx.compose.ui.unit.constrainHeight
-import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.dp
 import build.raft.app.data.AgentMigrationTargetEligibility
 import build.raft.app.data.AgentMigrationTargetSort
@@ -73,6 +68,8 @@ import build.raft.designsystem.components.RaftBadgeAppearance
 import build.raft.designsystem.components.RaftBadgeVariant
 import build.raft.designsystem.components.RaftButtonVariant
 import build.raft.designsystem.components.RaftChoiceListDefaults
+import build.raft.designsystem.components.RaftChoiceListMetaGroup
+import build.raft.designsystem.components.RaftChoiceListMetaLine
 import build.raft.designsystem.components.RaftGlyph
 import build.raft.designsystem.components.RaftGlyphIcon
 import build.raft.designsystem.components.RaftIconButton
@@ -154,7 +151,7 @@ internal fun ComputerSizeStatus.isLowDisk(): Boolean =
         availableBytes < RAFT_COMPUTER_DISK_LOW_MAX_AVAILABLE_BYTES &&
         availableBytes / totalBytes * 100.0 < RAFT_COMPUTER_DISK_LOW_FREE_PERCENT
 
-/** The words of a computer's own line ([agentMigrationTargetInfoLine]). */
+/** The words of a computer's own facts ([agentMigrationTargetInfoFacts]). */
 internal class AgentMigrationTargetInfoCopy(
     val offline: String,
     /** "RAM 63% used": ("63%"). */
@@ -167,13 +164,14 @@ internal class AgentMigrationTargetInfoCopy(
 )
 
 /**
- * Web `targetComputerInfoLine` (botiverse/slock #11086, #11855, #17497): "Offline" first for an
- * offline computer, then its agents (what people compare by, so never the part a narrow row cuts
- * off), how much of its memory is used (older Computers report none: left out) and of its disk
- * (omitted when low on disk, where [agentMigrationTargetDiskLowWarning] takes its place), joined
- * by " · ". Memory and disk only while online. Knowing nothing, there is no line.
+ * Web `targetComputerInfoFacts` (botiverse/slock #11086, #11855, #17497, #18260): "Offline" first
+ * for an offline computer, then its agents (what people compare by), how much of its memory is
+ * used (older Computers report none: left out) and of its disk (omitted when low on disk, where
+ * [agentMigrationTargetDiskLowWarning] takes its place). Memory and disk only while online.
+ * Knowing nothing, there are no facts. Each fact is its own entry, so the row's line (a
+ * [RaftChoiceListMetaLine] group) breaks between facts, never inside one.
  */
-internal fun agentMigrationTargetInfoLine(computer: AgentMigrationComputer, copy: AgentMigrationTargetInfoCopy): String? {
+internal fun agentMigrationTargetInfoFacts(computer: AgentMigrationComputer, copy: AgentMigrationTargetInfoCopy): List<String> {
     val parts = mutableListOf<String>()
     if (computer.offline) parts += copy.offline
     computer.agentCount?.let { parts += copy.agents(it) }
@@ -181,7 +179,7 @@ internal fun agentMigrationTargetInfoLine(computer: AgentMigrationComputer, copy
     computer.liveDiskStatus()?.takeUnless { it.isLowDisk() }?.let {
         parts += copy.diskUsed("${agentMigrationResourceUsedPercent(it)}%")
     }
-    return parts.takeIf { it.isNotEmpty() }?.joinToString(" · ")
+    return parts
 }
 
 /**
@@ -249,22 +247,18 @@ private fun rememberAgentMigrationTargetInfoCopy(): AgentMigrationTargetInfoCopy
 }
 
 /**
- * Composes a target computer's info line with an optional bold `warningStrong` low-disk warning
- * (web `TargetComputerList.tsx`, `slock#17497`).
+ * A target computer's info facts, then an optional bold `warningStrong` low-disk warning as the
+ * last fact (web `TargetComputerList.tsx`, `slock#17497`, `slock#18260`).
  */
 @Composable
-private fun agentMigrationTargetInfoAnnotatedLine(info: String?, diskLow: String?): AnnotatedString? {
-    if (info.isNullOrBlank() && diskLow.isNullOrBlank()) return null
+private fun agentMigrationTargetInfoFactLines(info: List<String>, diskLow: String?): List<AnnotatedString> {
     val warning = RaftTheme.colors.warningStrong
-    return buildAnnotatedString {
-        if (!info.isNullOrBlank()) append(info)
-        if (!info.isNullOrBlank() && !diskLow.isNullOrBlank()) append(" · ")
-        if (!diskLow.isNullOrBlank()) {
-            withStyle(SpanStyle(color = warning, fontWeight = FontWeight.Bold)) {
-                append(diskLow)
-            }
-        }
-    }
+    return info.map { AnnotatedString(it) } +
+        listOfNotNull(
+            diskLow?.takeIf { it.isNotBlank() }?.let {
+                buildAnnotatedString { withStyle(SpanStyle(color = warning, fontWeight = FontWeight.Bold)) { append(it) } }
+            },
+        )
 }
 
 /** The quota line with a used-up window in `warning-strong` (raft-ui ChoiceList > Content). */
@@ -429,7 +423,8 @@ internal data class AgentMigrationTargetOption(
     val reason: String? = null,
     val warning: String? = null,
     val usageLine: AnnotatedString? = null,
-    val infoLine: AnnotatedString? = null,
+    /** The computer's facts (agents, memory, disk, a low-disk warning last), one entry each. */
+    val infoFacts: List<AnnotatedString> = emptyList(),
     val runtimes: List<AgentMigrationTargetRuntimeMarkState> = emptyList(),
 )
 
@@ -588,9 +583,9 @@ internal fun rememberAgentMigrationTargetPickerModel(
                     reason = reason,
                     warning = warning,
                     usageLine = quotaLines[computer.id]?.let { agentMigrationQuotaLine(it) },
-                    infoLine =
-                        agentMigrationTargetInfoAnnotatedLine(
-                            info = agentMigrationTargetInfoLine(computer, infoCopy),
+                    infoFacts =
+                        agentMigrationTargetInfoFactLines(
+                            info = agentMigrationTargetInfoFacts(computer, infoCopy),
                             diskLow = agentMigrationTargetDiskLowWarning(computer, infoCopy),
                         ),
                     runtimes = runtimeMarks,
@@ -1035,78 +1030,6 @@ private fun AgentMigrationTargetToolbarLayout(
     }
 }
 
-/**
- * Lays out a target row's runtime [marks] and computer [info] line (`agents · RAM · Disk`):
- * keeps `[marks] · [info]` on one row when the whole [info] line fits beside [marks], and
- * otherwise omits [separator] and drops the entire [info] block onto a second line at full width
- * so memory and disk are never truncated or split across the first line (#proj-mobile:#533).
- */
-@Composable
-private fun AgentMigrationTargetMetaRowLayout(
-    marks: @Composable () -> Unit,
-    separator: @Composable () -> Unit,
-    info: @Composable () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Layout(
-        modifier = modifier,
-        content = {
-            marks()
-            separator()
-            info()
-        },
-    ) { measurables, constraints ->
-        val gapPx = 4.dp.roundToPx()
-        val rowGapPx = 2.dp.roundToPx()
-        val loose = constraints.copy(minWidth = 0, minHeight = 0)
-        val marksPlaceable = measurables[0].measure(loose)
-        val sepPlaceable = measurables[1].measure(loose)
-        val infoSingleLineWidth = measurables[2].maxIntrinsicWidth(Constraints.Infinity)
-        val inlinePrefixWidth = marksPlaceable.width + gapPx + sepPlaceable.width + gapPx
-        val fitsInline =
-            !constraints.hasBoundedWidth ||
-                (inlinePrefixWidth <= constraints.maxWidth && infoSingleLineWidth + 1 <= constraints.maxWidth - inlinePrefixWidth)
-        if (fitsInline) {
-            val remainingWidth =
-                if (constraints.hasBoundedWidth) {
-                    (constraints.maxWidth - inlinePrefixWidth).coerceAtLeast(0)
-                } else {
-                    Constraints.Infinity
-                }
-            val infoPlaceable = measurables[2].measure(loose.copy(maxWidth = remainingWidth))
-            val width =
-                constraints.constrainWidth(
-                    if (constraints.hasBoundedWidth) {
-                        constraints.maxWidth
-                    } else {
-                        inlinePrefixWidth + infoPlaceable.width
-                    },
-                )
-            val height = constraints.constrainHeight(maxOf(marksPlaceable.height, sepPlaceable.height, infoPlaceable.height))
-            layout(width, height) {
-                marksPlaceable.placeRelative(0, (height - marksPlaceable.height) / 2)
-                sepPlaceable.placeRelative(marksPlaceable.width + gapPx, (height - sepPlaceable.height) / 2)
-                infoPlaceable.placeRelative(inlinePrefixWidth, (height - infoPlaceable.height) / 2)
-            }
-        } else {
-            val infoPlaceable = measurables[2].measure(loose.copy(maxWidth = constraints.maxWidth))
-            val width =
-                constraints.constrainWidth(
-                    if (constraints.hasBoundedWidth) {
-                        constraints.maxWidth
-                    } else {
-                        maxOf(marksPlaceable.width, infoPlaceable.width)
-                    },
-                )
-            val height = constraints.constrainHeight(marksPlaceable.height + rowGapPx + infoPlaceable.height)
-            layout(width, height) {
-                marksPlaceable.placeRelative(0, 0)
-                infoPlaceable.placeRelative(0, marksPlaceable.height + rowGapPx)
-            }
-        }
-    }
-}
-
 @Composable
 private fun AgentMigrationGroupedTargetRow(
     row: AgentMigrationTargetOption,
@@ -1215,59 +1138,22 @@ private fun AgentMigrationGroupedTargetRow(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    val infoText = row.infoLine
-                    when {
-                        row.runtimes.isNotEmpty() && infoText != null -> {
-                            AgentMigrationTargetMetaRowLayout(
-                                modifier = Modifier.fillMaxWidth(),
-                                marks = {
-                                    AgentMigrationTargetRuntimeMarks(
-                                        machineId = row.value,
-                                        runtimes = row.runtimes,
-                                        color = metaColor,
-                                    )
+                    // #proj-mobile:#533: the runtime marks, then the info as one group, on one line
+                    // while both fit; otherwise the whole info wraps under the marks, uncut, and
+                    // breaks only between its facts when wider than the row by itself.
+                    RaftChoiceListMetaLine(
+                        groups =
+                            listOfNotNull(
+                                row.runtimes.takeIf { it.isNotEmpty() }?.let { runtimes ->
+                                    RaftChoiceListMetaGroup.Content { color ->
+                                        AgentMigrationTargetRuntimeMarks(machineId = row.value, runtimes = runtimes, color = color)
+                                    }
                                 },
-                                separator = {
-                                    RaftText(
-                                        text = "·",
-                                        style = typography.footnote,
-                                        color = metaColor,
-                                        maxLines = 1,
-                                        modifier =
-                                            Modifier.clearAndSetSemantics {
-                                                testTag = AgentMigrationTargetTestTags.infoSeparator(row.value)
-                                            },
-                                    )
-                                },
-                                info = {
-                                    RaftText(
-                                        text = infoText,
-                                        style = typography.footnote,
-                                        color = metaColor,
-                                        modifier = Modifier.testTag(AgentMigrationTargetTestTags.info(row.value)),
-                                    )
-                                },
-                            )
-                        }
-                        row.runtimes.isNotEmpty() -> {
-                            AgentMigrationTargetRuntimeMarks(
-                                machineId = row.value,
-                                runtimes = row.runtimes,
-                                color = metaColor,
-                            )
-                        }
-                        infoText != null -> {
-                            RaftText(
-                                text = infoText,
-                                style = typography.footnote,
-                                color = metaColor,
-                                modifier =
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .testTag(AgentMigrationTargetTestTags.info(row.value)),
-                            )
-                        }
-                    }
+                                RaftChoiceListMetaGroup.Facts(row.infoFacts, Modifier.testTag(AgentMigrationTargetTestTags.info(row.value))),
+                            ),
+                        enabled = rowEnabled,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                 }
             }
         }

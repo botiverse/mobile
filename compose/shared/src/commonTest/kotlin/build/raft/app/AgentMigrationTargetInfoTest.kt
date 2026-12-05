@@ -28,6 +28,18 @@ class AgentMigrationTargetInfoTest {
         agents: Int? = null
     ) = AgentMigrationComputer("m", "Studio Mac", isComputer = true, online = online, offline = !online, agentCount = agents, diskStatus = disk, memoryStatus = memory)
 
+    /** The facts as the row reads them, " · " between them; no facts, no line. */
+    private fun infoLine(machine: AgentMigrationComputer, copy: AgentMigrationTargetInfoCopy): String? =
+        agentMigrationTargetInfoFacts(machine, copy).takeIf { it.isNotEmpty() }?.joinToString(" · ")
+
+    @Test
+    fun eachFactIsItsOwnEntrySoTheRowBreaksOnlyBetweenThem() {
+        val memory = ComputerSizeStatus(12 * gb, 32 * gb)
+        val disk = ComputerSizeStatus(120 * gb, 500 * gb)
+        assertEquals(listOf("3 agents", "RAM 63% used", "Disk 76% used"), agentMigrationTargetInfoFacts(computer(memory = memory, disk = disk, agents = 3), en))
+        assertEquals(emptyList(), agentMigrationTargetInfoFacts(computer(), en))
+    }
+
     @Test
     fun theLineSaysAgentsThenMemoryThenDiskLeavingOutWhatIsUnknown() {
         val memory = ComputerSizeStatus(12 * gb, 32 * gb)
@@ -42,7 +54,7 @@ class AgentMigrationTargetInfoTest {
                 computer(online = false, memory = memory, disk = disk, agents = 3) to "Offline · 3 agents",
                 computer() to null
             )
-        cases.forEach { (machine, expected) -> assertEquals(expected, agentMigrationTargetInfoLine(machine, en)) }
+        cases.forEach { (machine, expected) -> assertEquals(expected, infoLine(machine, en)) }
     }
 
     @Test
@@ -62,32 +74,32 @@ class AgentMigrationTargetInfoTest {
         val memory = ComputerSizeStatus(12 * gb, 32 * gb)
 
         val lowOnline = computer(online = true, memory = memory, disk = lowDisk, agents = 2)
-        assertEquals("2 agents · RAM 63% used", agentMigrationTargetInfoLine(lowOnline, en))
+        assertEquals("2 agents · RAM 63% used", infoLine(lowOnline, en))
         assertEquals("Low disk: 1.8 GB free", agentMigrationTargetDiskLowWarning(lowOnline, en))
 
         val lowOnlineOnlyDisk = computer(online = true, disk = lowDisk)
-        assertEquals(null, agentMigrationTargetInfoLine(lowOnlineOnlyDisk, en))
+        assertEquals(null, infoLine(lowOnlineOnlyDisk, en))
         assertEquals("Low disk: 1.8 GB free", agentMigrationTargetDiskLowWarning(lowOnlineOnlyDisk, en))
 
         val healthyOnline = computer(online = true, disk = healthyDisk, agents = 1)
-        assertEquals("1 agent · Disk 76% used", agentMigrationTargetInfoLine(healthyOnline, en))
+        assertEquals("1 agent · Disk 76% used", infoLine(healthyOnline, en))
         assertEquals(null, agentMigrationTargetDiskLowWarning(healthyOnline, en))
 
         val lowOffline = computer(online = false, disk = lowDisk, agents = 2)
-        assertEquals("Offline · 2 agents", agentMigrationTargetInfoLine(lowOffline, en))
+        assertEquals("Offline · 2 agents", infoLine(lowOffline, en))
         assertEquals(null, agentMigrationTargetDiskLowWarning(lowOffline, en))
 
         // Threshold boundaries: requires BOTH < 10% AND < 20 GiB free.
         val smallDiskHighPercent = computer(online = true, disk = ComputerSizeStatus(15 * gb, 100 * gb))
-        assertEquals("Disk 85% used", agentMigrationTargetInfoLine(smallDiskHighPercent, en))
+        assertEquals("Disk 85% used", infoLine(smallDiskHighPercent, en))
         assertEquals(null, agentMigrationTargetDiskLowWarning(smallDiskHighPercent, en))
 
         val hugeDiskLowPercentRoomy = computer(online = true, disk = ComputerSizeStatus(25 * gb, 1000 * gb))
-        assertEquals("Disk 98% used", agentMigrationTargetInfoLine(hugeDiskLowPercentRoomy, en))
+        assertEquals("Disk 98% used", infoLine(hugeDiskLowPercentRoomy, en))
         assertEquals(null, agentMigrationTargetDiskLowWarning(hugeDiskLowPercentRoomy, en))
 
         val hugeDiskBelowBothThresholds = computer(online = true, disk = ComputerSizeStatus(19 * gb, 500 * gb))
-        assertEquals(null, agentMigrationTargetInfoLine(hugeDiskBelowBothThresholds, en))
+        assertEquals(null, infoLine(hugeDiskBelowBothThresholds, en))
         assertEquals("Low disk: 20.4 GB free", agentMigrationTargetDiskLowWarning(hugeDiskBelowBothThresholds, en))
     }
 
