@@ -790,7 +790,7 @@ class MessageSyncEnginePhase1bTest {
                     messageType = "chat",
                     createdAt = "2026-12-05T06:00:00Z",
                     senderName = "Tenny",
-                    bodyRevision = null,
+                    bodyRevision = "1",
                 ),
                 context = CanonicalConversationContextV2.Thread(
                     replyScope = ReplyScopeRefV2(serverA, "th-3f83"),
@@ -836,7 +836,7 @@ class MessageSyncEnginePhase1bTest {
             parentMessageCreatedAt = "2026-12-05T05:59:00Z",
             latestActivityMessageId = MessageId("m-loose-reply"),
             latestActivityPreview = "Full canonical loose realtime reply",
-            latestActivityBodyRevision = null,
+            latestActivityBodyRevision = "2",
             latestActivityAt = "2026-12-05T06:01:00Z",
             latestActivitySenderId = "agent-tenny",
             latestActivitySenderName = null,
