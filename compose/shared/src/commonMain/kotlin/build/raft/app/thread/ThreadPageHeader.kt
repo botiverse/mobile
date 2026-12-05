@@ -400,6 +400,8 @@ internal fun ThreadPageHeader(
     originalPull: ThreadHeaderOriginalPullChrome? = null,
     /** Opens an agent's Computer page from an offline/update-required DM status link (slock #17649). */
     onOpenComputer: ((String) -> Unit)? = LocalRaftMemberPreviewCardSource.current?.onOpenComputer,
+    /** Share loop: the ⋯ menu's Share row and Copy link (ThreadShareOut.kt); null: none (the loop off, a DM). */
+    shareEntry: ThreadHeaderShareEntry? = null,
 ) {
     // Agent Lounge v0 (web ChatPanel `lounge-header`): a Lounge is headed "{Name}'s Lounge" with its
     // agent's face and the Lounge mark; no # tile, no description. A thread in it names the Lounge.
@@ -614,6 +616,7 @@ internal fun ThreadPageHeader(
                                 sideCardToggles = sideCardToggles,
                                 onOpenTimeline = onOpenTimeline,
                                 onDeleteTask = taskConversationChrome?.onDeleteTask,
+                                shareEntry = shareEntry,
                             ),
                         conversation = headerConversation,
                         compact = baseCompact,
@@ -650,6 +653,7 @@ internal fun ThreadPageHeader(
                 sideCardToggles = sideCardToggles,
                 onOpenTimeline = onOpenTimeline,
                 onDeleteTask = taskConversationChrome?.onDeleteTask,
+                shareEntry = shareEntry,
             )
         } else {
             emptyList()
@@ -1132,7 +1136,8 @@ internal fun ThreadPageHeader(
                     val toggleFocus = onToggleFocusMode
                     val hasPanelMenu =
                         onToggleThreadFollow != null || onMarkThreadUnread != null || taskConversation ||
-                            replyThreadSearch != null || replyThreadViewInChannel != null || onOpenTimeline != null
+                            replyThreadSearch != null || replyThreadViewInChannel != null || onOpenTimeline != null ||
+                            shareEntry != null
                     val edgeInsetDp = ThreadHeaderEdgeInset.value
                     val actionSizeDp = ThreadHeaderActionSize.value
                     val horizontalSafeArea = LocalRaftWindowHorizontalSafeArea.current
@@ -1333,6 +1338,7 @@ internal fun ThreadPageHeader(
                                 onDeleteTask = taskConversationChrome?.onDeleteTask.takeIf { taskConversation },
                                 drawLocally = toggleFocus == null,
                                 notificationLevelTargetInput = notificationLevelTarget,
+                                shareEntry = shareEntry,
                                 onMenuOpen = {
                                     trackHeader(RaftConversationHeaderAction.OpenMenu, RaftConversationHeaderSurface.Header, compact = headerCompact)
                                 },
@@ -1646,6 +1652,9 @@ internal data class ThreadHeaderSideColumnLabels(
     val deleteTaskLabel: String = "",
     val focusLabel: String = "",
     val followLabel: String? = null,
+    /** Share loop: the ⋯ menu's Share row and its Copy link; null: no share entry. */
+    val shareLabel: String? = null,
+    val shareCopyLinkLabel: String = "",
 )
 
 /**
@@ -1672,6 +1681,8 @@ internal fun threadHeaderSideColumnActionsForPayload(
     sideCardActions: List<ThreadHeaderOwnActionSpec> = emptyList(),
     onOpenTimeline: (() -> Unit)? = null,
     onDeleteTask: (() -> Unit)? = null,
+    /** Share loop: Share and Copy link, in the ⋯; null: none. */
+    shareEntry: ThreadHeaderShareEntry? = null,
 ): List<RaftSideAction> {
     val replyThreadMenu = surfaceKind == RaftThreadSurfaceKind.ReplyThread
     val ownActions =
@@ -1736,6 +1747,18 @@ internal fun threadHeaderSideColumnActionsForPayload(
         } else if (replyThreadMenu && parentReachable && payload.threadHeaderOpenInParentActionVisible()) {
             add(raftSideColumnLucideAction(VIEW_TASK_IN_CHANNEL_MENU_ITEM_ID, labels.viewInChannelLabel, RaftLucideIconName.MapPin, onOpenInChannel))
         }
+        if (shareEntry != null && labels.shareLabel != null) {
+            add(raftSideColumnLucideAction(SHARE_OUT_MENU_ITEM_ID, labels.shareLabel, RaftLucideIconName.Share, shareEntry.onShare, priority = -1))
+            add(
+                raftSideColumnLucideAction(
+                    SHARE_OUT_COPY_LINK_MENU_ITEM_ID,
+                    labels.shareCopyLinkLabel,
+                    RaftLucideIconName.Link,
+                    shareEntry.onCopyLink,
+                    priority = -1,
+                )
+            )
+        }
         if (taskConversation && onDeleteTask != null) {
             add(raftSideColumnLucideAction(DELETE_TASK_MENU_ITEM_ID, labels.deleteTaskLabel, RaftLucideIconName.Trash2, onDeleteTask, priority = -1))
         }
@@ -1771,6 +1794,8 @@ private fun threadHeaderSideColumnActions(
     onOpenTimeline: (() -> Unit)? = null,
     /** Task v2: Delete task, the ⋯ menu's last row (web #14115); null for a reader who may not. */
     onDeleteTask: (() -> Unit)? = null,
+    /** Share loop: Share and Copy link, in the ⋯; null: none. */
+    shareEntry: ThreadHeaderShareEntry? = null,
 ): List<RaftSideAction> {
     val sideCardActions =
         sideCardToggles?.let { toggles ->
@@ -1828,6 +1853,8 @@ private fun threadHeaderSideColumnActions(
                 focusLabel =
                     stringResource(if (focusModeActive) Res.string.tasks_task_column_restore else Res.string.tasks_task_column_expand),
                 followLabel = followLabel,
+                shareLabel = shareEntry?.let { stringResource(it.shareLabel) },
+                shareCopyLinkLabel = stringResource(Res.string.thread_link_menu_copy_link),
             ),
         onOpenSearch = onOpenSearch,
         onStartCall = onStartCall,
@@ -1843,6 +1870,7 @@ private fun threadHeaderSideColumnActions(
         sideCardActions = sideCardActions,
         onOpenTimeline = onOpenTimeline,
         onDeleteTask = onDeleteTask,
+        shareEntry = shareEntry,
     )
 }
 
@@ -2692,6 +2720,8 @@ private fun ThreadHeaderFocusModeMenu(
     drawLocally: Boolean = false,
     /** The thread's notification level row ("Notifications: <level>"); null leaves it out. */
     notificationLevelTargetInput: RaftNotificationLevelTarget? = null,
+    /** Share loop: Share and Copy link lead the menu (design v10); null: none. */
+    shareEntry: ThreadHeaderShareEntry? = null,
     onMenuOpen: (() -> Unit)? = null,
     onMenuItemSelected: ((String) -> Unit)? = null,
 ) {
@@ -2711,6 +2741,8 @@ private fun ThreadHeaderFocusModeMenu(
     val latestOnTimeline by rememberUpdatedState(onTimeline)
     val latestOnViewInChannel by rememberUpdatedState(onViewInChannel)
     val latestOnDeleteTask by rememberUpdatedState(onDeleteTask)
+    val shareItems = threadHeaderShareMenuItems(shareEntry)
+    val currentShareEntry by rememberUpdatedState(shareEntry)
     val followLabel =
         if (followed != null && onToggleFollow != null) {
             stringResource(
@@ -2725,27 +2757,31 @@ private fun ThreadHeaderFocusModeMenu(
             null
         }
     val items =
-        threadHeaderOverflowMenuItems(
-            labels =
-                ThreadHeaderOverflowMenuLabels(
-                    followLabel = followLabel,
-                    markUnreadLabel = stringResource(Res.string.home_action_mark_as_unread),
-                    searchLabel = stringResource(if (taskFollowLabels) Res.string.task_conversation_search else Res.string.thread_action_search_in_thread),
-                    timelineLabel = stringResource(Res.string.thread_outline_list_title),
-                    viewInChannelLabel = stringResource(Res.string.task_conversation_view_in_channel),
-                    notificationLevelLabel = notificationLevelTarget?.let { notificationLevelLabel },
-                    notificationLevelIcon = notificationLevelIcon,
-                    deleteTaskLabel = stringResource(Res.string.task_delete_action),
+        threadHeaderMenuItemsAfterShare(
+            shareItems +
+                threadHeaderOverflowMenuItems(
+                    labels =
+                        ThreadHeaderOverflowMenuLabels(
+                            followLabel = followLabel,
+                            markUnreadLabel = stringResource(Res.string.home_action_mark_as_unread),
+                            searchLabel = stringResource(if (taskFollowLabels) Res.string.task_conversation_search else Res.string.thread_action_search_in_thread),
+                            timelineLabel = stringResource(Res.string.thread_outline_list_title),
+                            viewInChannelLabel = stringResource(Res.string.task_conversation_view_in_channel),
+                            notificationLevelLabel = notificationLevelTarget?.let { notificationLevelLabel },
+                            notificationLevelIcon = notificationLevelIcon,
+                            deleteTaskLabel = stringResource(Res.string.task_delete_action),
+                        ),
+                    foldedActions = foldedActions,
+                    followed = followed,
+                    hasToggleFollow = onToggleFollow != null,
+                    hasMarkUnread = onMarkUnread != null,
+                    hasSearch = onSearchInTask != null,
+                    hasTimeline = onTimeline != null,
+                    hasViewInChannel = onViewInChannel != null,
+                    taskFollowLabels = taskFollowLabels,
+                    hasDeleteTask = onDeleteTask != null,
                 ),
-            foldedActions = foldedActions,
-            followed = followed,
-            hasToggleFollow = onToggleFollow != null,
-            hasMarkUnread = onMarkUnread != null,
-            hasSearch = onSearchInTask != null,
-            hasTimeline = onTimeline != null,
-            hasViewInChannel = onViewInChannel != null,
-            taskFollowLabels = taskFollowLabels,
-            hasDeleteTask = onDeleteTask != null,
+            shareItems.size,
         )
     // task #180: the menu is drawn by the SHELL, not here. This page is a Kuikly @Page whose visible
     // surface is only its own pane, so a Modal opened inside it is clipped to that pane (device
@@ -2799,6 +2835,8 @@ private fun ThreadHeaderFocusModeMenu(
                         VIEW_TASK_IN_CHANNEL_MENU_ITEM_ID -> latestOnViewInChannel?.let { latestOnMenuItemSelected?.invoke(selectedId); it() }
                         DELETE_TASK_MENU_ITEM_ID -> latestOnDeleteTask?.invoke()
                         NOTIFICATION_LEVEL_MENU_ITEM_ID -> notificationLevelDialogOpen = true
+                        SHARE_OUT_MENU_ITEM_ID -> currentShareEntry?.onShare?.invoke()
+                        SHARE_OUT_COPY_LINK_MENU_ITEM_ID -> currentShareEntry?.onCopyLink?.invoke()
                         else -> latestFoldedActions.firstOrNull { it.id == selectedId }?.onClick?.invoke()
                     }
                 }
@@ -2887,6 +2925,8 @@ private fun ThreadHeaderFocusModeMenu(
                     VIEW_TASK_IN_CHANNEL_MENU_ITEM_ID -> latestOnViewInChannel?.let { latestOnMenuItemSelected?.invoke(id); it() }
                     DELETE_TASK_MENU_ITEM_ID -> latestOnDeleteTask?.invoke()
                     NOTIFICATION_LEVEL_MENU_ITEM_ID -> notificationLevelDialogOpen = true
+                    SHARE_OUT_MENU_ITEM_ID -> currentShareEntry?.onShare?.invoke()
+                    SHARE_OUT_COPY_LINK_MENU_ITEM_ID -> currentShareEntry?.onCopyLink?.invoke()
                     else -> latestFoldedActions.firstOrNull { it.id == id }?.onClick?.invoke()
                 }
             },
@@ -2899,6 +2939,28 @@ private fun ThreadHeaderFocusModeMenu(
         RaftNotificationLevelDialog(target = notificationLevelTarget, onDismiss = { notificationLevelDialogOpen = false })
     }
 }
+
+/** Share loop: the ⋯ menu's first rows, Share and Copy link; none without [entry]. */
+@Composable
+private fun threadHeaderShareMenuItems(entry: ThreadHeaderShareEntry?): List<RaftUiMenuItem> {
+    entry ?: return emptyList()
+    return listOf(
+        RaftUiMenuItem(id = SHARE_OUT_MENU_ITEM_ID, label = stringResource(entry.shareLabel), icon = RaftLucideIconName.Share),
+        RaftUiMenuItem(
+            id = SHARE_OUT_COPY_LINK_MENU_ITEM_ID,
+            label = stringResource(Res.string.thread_link_menu_copy_link),
+            icon = RaftLucideIconName.Link,
+        ),
+    )
+}
+
+/** A separator between the [shareCount] share rows and the menu's own rows after them. */
+internal fun threadHeaderMenuItemsAfterShare(rows: List<RaftUiMenuItem>, shareCount: Int): List<RaftUiMenuItem> =
+    if (shareCount <= 0 || rows.size <= shareCount) {
+        rows
+    } else {
+        rows.mapIndexed { index, row -> if (index == shareCount) row.copy(dividerBefore = true) else row }
+    }
 
 /**
  * Screenshot fixtures only: the bus the header's More menu posts on, instead of the live page's

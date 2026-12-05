@@ -1738,6 +1738,11 @@ internal data class TaskConversationHeaderChrome(
      * on a participant server for a historical joint task, slock #16739 / #16748).
      */
     val readOnlyReason: String? = null,
+    /** Share loop: the task's id and title for Share task / Copy link (`/tasks/<short id>`); null: not known. */
+    val taskId: String? = null,
+    val title: String = "",
+    /** Share loop: the task is in a DM, so it has no link (the DM rule). True until known. */
+    val directMessage: Boolean = true,
 )
 
 internal fun TaskSummary.taskConversationHeaderChrome(
@@ -1779,6 +1784,9 @@ internal fun TaskSummary.taskConversationHeaderChrome(
         onToggleFollow = { followed?.let(onToggleFollow) },
         onDeleteTask = onDeleteTask,
         readOnlyReason = readOnlyReason,
+        taskId = id.value,
+        title = title,
+        directMessage = kind == ConversationKind.DirectMessage,
     )
 }
 

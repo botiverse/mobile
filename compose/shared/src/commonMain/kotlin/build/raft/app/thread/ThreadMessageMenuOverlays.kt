@@ -74,6 +74,8 @@ internal fun ThreadMessageMenuOverlays(
             onDismiss = { menuState.authorDescriptionPopover = null }
         )
     }
+    // Share loop (share_loop_v0): the page's share out; null while the loop is off.
+    val messageShareOut = LocalThreadShareOut.current?.shareOut
     // Product analytics: one chosen long-press menu item (`message_action_selected`, surface
     // long_press). Nothing is sent for a menu that did not come from a long press.
     fun trackLongPressMenuAction(message: RaftThreadMessageItem, action: RaftMessageAction?) {
@@ -236,7 +238,11 @@ internal fun ThreadMessageMenuOverlays(
                                 threadMessageMenuQuote(message)?.let { quoteIntoComposer?.invoke(it) }
                             }
                         }
-                    }
+                    },
+                    onShare = {
+                        close()
+                        messageShareOut?.shareMessage(message)
+                    },
                 )
         )
     }
@@ -475,6 +481,14 @@ internal fun ThreadMessageMenuOverlays(
                         onThreadEvent("downloadAttachment", null, attachmentId, null)
                     }
                 }
+            val onShareMessage: (() -> Unit)? =
+                messageShareOut?.takeIf { threadMessageShareable(message) }?.let { out ->
+                    {
+                        closeActionMenu()
+                        out.shareMessage(message)
+                    }
+                }
+            val showCopyLinkWithShare = capabilities.copyLink && messageShareOut?.directMessage != true
             if (useBottomSheet) {
                 ThreadMessageActionSheet(
                     message = message,
@@ -487,7 +501,7 @@ internal fun ThreadMessageMenuOverlays(
                     showConvertToTaskAction = capabilities.convertToTask,
                     createTaskFromMessage = capabilities.createTaskFromMessage,
                     showReactionActions = capabilities.quickReactions,
-                    showCopyLinkAction = capabilities.copyLink,
+                    showCopyLinkAction = showCopyLinkWithShare,
                     showShareMessagesAction = capabilities.selectMessage,
                     showCancelAction = capabilities.cancelLocalSend,
                     showDeleteAction = capabilities.deleteLocalSend,
@@ -570,6 +584,7 @@ internal fun ThreadMessageMenuOverlays(
                     followTarget = capabilities.followTarget,
                     onEditMessage = onEditMessage,
                     onDeleteMessage = onDeleteMessage,
+                    onShare = onShareMessage,
                 )
             } else if (variant == ThreadMessageMenuVariant.Compact) {
                 val authorDisplayName = message.localizedAuthorName()
@@ -593,7 +608,8 @@ internal fun ThreadMessageMenuOverlays(
                             .copy(
                                 copySelection = onCopySelection != null && capabilities.copyText,
                                 quote = compactCanQuote,
-                            ),
+                            )
+                            .withShareOut(messageShareOut, message),
                     onDismiss = closeActionMenu,
                     onReact = actions.onReact,
                     onCopy = actions.tools.onCopy,
@@ -619,6 +635,7 @@ internal fun ThreadMessageMenuOverlays(
                     viewContextState = viewContextState,
                     onViewContext = onViewContext,
                     onRetryViewContext = onRetryViewContext,
+                    onShare = actions.tools.onShare,
                 )
             } else {
                 ThreadMessageActionMenu(
@@ -640,7 +657,7 @@ internal fun ThreadMessageMenuOverlays(
                     showConvertToTaskAction = capabilities.convertToTask,
                     createTaskFromMessage = capabilities.createTaskFromMessage,
                     showReactionActions = capabilities.quickReactions,
-                    showCopyLinkAction = capabilities.copyLink,
+                    showCopyLinkAction = showCopyLinkWithShare,
                     showShareMessagesAction = capabilities.selectMessage,
                     showCancelAction = capabilities.cancelLocalSend,
                     showDeleteAction = capabilities.deleteLocalSend,
@@ -731,6 +748,7 @@ internal fun ThreadMessageMenuOverlays(
                     diagnosticsLogger = diagnosticsLogger,
                     onEditMessage = onEditMessage,
                     onDeleteMessage = onDeleteMessage,
+                    onShare = onShareMessage,
                 )
             }
         }

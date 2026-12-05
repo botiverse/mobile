@@ -352,6 +352,8 @@ internal fun ThreadMessageActionSheet(
     /** Edit / Delete of a sent message (`message_edit_delete_v0`); null hides each. */
     onEditMessage: (() -> Unit)? = null,
     onDeleteMessage: (() -> Unit)? = null,
+    /** Share loop: Share after Forward; null (the loop off) hides it. */
+    onShare: (() -> Unit)? = null,
     initialMode: ThreadMessageSheetMode = ThreadMessageSheetMode.Actions,
     initialDetent: ThreadMessageSheetDetent = ThreadMessageSheetDetent.Compact,
     /** Where the sheet's one buzz (Copy's result) plays; tests pass a recorder. */
@@ -473,6 +475,7 @@ internal fun ThreadMessageActionSheet(
             followTarget,
             onEditMessage != null,
             onDeleteMessage != null,
+            onShare,
             openSelectText,
             openInlineDeleteConfirm,
         ) {
@@ -536,6 +539,7 @@ internal fun ThreadMessageActionSheet(
                 followTarget = followTarget,
                 onEditMessage = onEditMessage,
                 onDeleteMessage = onDeleteMessage,
+                onShare = onShare,
             )
         }
 

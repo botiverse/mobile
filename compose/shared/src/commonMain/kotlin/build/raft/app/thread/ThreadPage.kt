@@ -4315,6 +4315,7 @@ private fun SharedThreadRouteContentContent(
             membersStore = serverMembersStore,
             serverId = currentServerId,
             viewerUserId = currentSession?.user?.id,
+            hostDirectMessage = renderedThread.threadShareIsDirectMessage(),
             dmPeerNameFor = { task ->
                 val members =
                     currentServerId?.takeIf { it.isNotBlank() }?.let { server ->
