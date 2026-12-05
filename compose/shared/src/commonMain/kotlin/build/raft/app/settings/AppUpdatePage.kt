@@ -396,6 +396,7 @@ internal fun AppUpdateSummary(
         appUpdatePrimaryActionLabel(
             snapshot = snapshot,
             actionRunning = actionRunning,
+            progress = progress,
             retryLabel = stringResource(Res.string.app_update_retry),
             workingLabel = stringResource(Res.string.app_update_working),
             checkingLabel = stringResource(Res.string.app_update_checking),
@@ -470,8 +471,17 @@ internal fun AppUpdateSummary(
             val total = (transfer?.bytesTotal ?: progress.totalBytes)?.let { RaftFormat.bytes(it) }
             val percent = transfer?.percent
             val label = if (total != null) "$bytes / $total" else bytes
+            val progressTotalBytes = progress.totalBytes
+            val progressHeading =
+                when {
+                    progress.phase == "paused" -> Res.string.app_update_download_paused
+                    snapshot?.transactionState == SharedSettingsUpdateTransactionState.Patching &&
+                        progressTotalBytes != null &&
+                        progress.downloadedBytes >= progressTotalBytes -> Res.string.app_update_preparing
+                    else -> Res.string.app_update_downloading
+                }
             Text(
-                text = stringResource(if (progress.phase == "paused") Res.string.app_update_download_paused else Res.string.app_update_downloading),
+                text = stringResource(progressHeading),
                 style = RaftType.Caption,
                 color = RaftColor.TextMutedGray
             )
@@ -626,7 +636,8 @@ internal fun appUpdatePrimaryActionLabel(
     installLabel: String = "Install",
     restartToUpdateLabel: String = "Restart to update",
     installedLabel: String = "Installed",
-    updateLabel: String = "Update"
+    updateLabel: String = "Update",
+    progress: SharedUpdateDownloadProgress? = null
 ): String =
     when {
         // Ready-to-restart updates (e.g. Google Play Flexible download completed) always ask for restart.
@@ -635,14 +646,21 @@ internal fun appUpdatePrimaryActionLabel(
         // A store install's update opens the store page: nothing downloads here.
         snapshot != null && snapshot.storeChannel.isNotBlank() && snapshot.updateAvailable ->
             if (actionRunning) workingLabel else updateLabel
+        snapshot?.transactionState == SharedSettingsUpdateTransactionState.Downloading -> downloadingLabel
+        snapshot?.transactionState == SharedSettingsUpdateTransactionState.Patching -> {
+            val totalBytes = progress?.totalBytes
+            if (progress?.active == true && (totalBytes == null || progress.downloadedBytes < totalBytes)) {
+                downloadingLabel
+            } else {
+                preparingLabel
+            }
+        }
         actionRunning && snapshot.isDownloadAction() -> downloadingLabel
         actionRunning -> workingLabel
         snapshot == null -> retryLabel
         snapshot.errorCode == "settings_hands_update_download_failed" -> retryLabel
         snapshot.transactionState == SharedSettingsUpdateTransactionState.Idle -> downloadLabel
         snapshot.transactionState == SharedSettingsUpdateTransactionState.Checking -> checkingLabel
-        snapshot.transactionState == SharedSettingsUpdateTransactionState.Patching -> preparingLabel
-        snapshot.transactionState == SharedSettingsUpdateTransactionState.Downloading -> downloadingLabel
         snapshot.transactionState == SharedSettingsUpdateTransactionState.ReadyToInstall -> installLabel
         snapshot.transactionState == SharedSettingsUpdateTransactionState.InstallerOpened -> installLabel
         snapshot.transactionState == SharedSettingsUpdateTransactionState.Failed -> downloadLabel

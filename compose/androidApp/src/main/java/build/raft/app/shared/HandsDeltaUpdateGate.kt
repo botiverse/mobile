@@ -2,6 +2,7 @@ package build.raft.app.shared
 
 import android.content.Context
 import build.hands.update.HandsUpdateOffer
+import build.hands.update.HandsUpdateState
 import build.hands.update.HandsUpdateStatus
 import build.hands.update.INSTALL_PERMISSION_REQUIRED
 import build.hands.update.models.UpdateCheckResponse
@@ -519,12 +520,18 @@ internal fun handsDeltaUpdateAllowed(
     return isExactAlpha || isExactRelease
 }
 
+internal fun handsDeltaStatusSkipsNetworkCheck(state: HandsUpdateState): Boolean =
+    state == HandsUpdateState.PATCHING || state == HandsUpdateState.DOWNLOADING
+
 internal fun handsDeltaDownloadProgressToken(
     updateRoute: HandsUpdateRoute,
     state: SharedSettingsUpdateTransactionState,
     targetVersionCode: Long?
 ): String {
-    if (!updateRoute.deltaEnabled || state != SharedSettingsUpdateTransactionState.Downloading) {
+    val activeTransfer =
+        state == SharedSettingsUpdateTransactionState.Downloading ||
+            state == SharedSettingsUpdateTransactionState.Patching
+    if (!updateRoute.deltaEnabled || !activeTransfer) {
         return ""
     }
     return buildString {
@@ -555,7 +562,8 @@ internal fun handsDeltaProgressPayload(
     val downloadedBytes = progress?.downloadedBytes?.coerceAtLeast(0L) ?: 0L
     val totalBytes = progress?.totalBytes?.takeIf { it > 0L } ?: -1L
     return when (SharedSettingsUpdateTransactionState.fromWire(status.state.wireValue)) {
-        SharedSettingsUpdateTransactionState.Downloading ->
+        SharedSettingsUpdateTransactionState.Downloading,
+        SharedSettingsUpdateTransactionState.Patching ->
             mapOf(
                 "status" to "ok",
                 "token" to token,
@@ -583,7 +591,6 @@ internal fun handsDeltaProgressPayload(
             )
         SharedSettingsUpdateTransactionState.Idle,
         SharedSettingsUpdateTransactionState.Checking,
-        SharedSettingsUpdateTransactionState.Patching,
         SharedSettingsUpdateTransactionState.Unknown -> null
     }
 }
