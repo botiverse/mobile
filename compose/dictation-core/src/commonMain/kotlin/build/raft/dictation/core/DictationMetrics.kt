@@ -153,6 +153,9 @@ data class DictationSessionTiming(
     val readyWaitMs: Long? = null,
     val parallelPermit: Boolean = false,
     val callerContextFallback: Boolean = false,
+    val sessionSeq: Int? = null,
+    val enginePreloaded: Boolean? = null,
+    val micWarmed: Boolean? = null,
 )
 
 /** Immutable zero-text summary emitted once per ended voice dictation session. */
@@ -178,6 +181,16 @@ data class DictationSessionSummary(
     val permitMs: Long? = null,
     /** WebSocket handshake duration (`connect` start -> open) in whole ms, omitted if not reached. */
     val wsConnectMs: Long? = null,
+    /** WebSocket open -> `{ "deck": "ready" }` duration in whole ms, omitted if not reached. */
+    val readyWaitMs: Long? = null,
+    /** 1-based dictation attempt counter within this process/controller (`session_seq`). */
+    val sessionSeq: Int? = null,
+    /** True when client HTTP/codec prewarm completed before press (`engine_preloaded`). */
+    val enginePreloaded: Boolean? = null,
+    /** True when mic capture reused a prewarmed audio pipeline, null if unknown/not applicable (`mic_warmed`). */
+    val micWarmed: Boolean? = null,
+    /** `"parallel"` when permit ran concurrently with mic start, `"serial"` otherwise (`connect_mode`). */
+    val connectMode: String? = null,
     /** True when the session switched from primary `url` to `fallbackUrl` before `ready`. */
     val usedFallback: Boolean = false,
     /** Codec announced in the last `start` frame sent (`audio_codec`, `#wg-live:#39`). */

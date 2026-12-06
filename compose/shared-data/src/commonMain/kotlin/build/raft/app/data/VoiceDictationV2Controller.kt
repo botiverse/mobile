@@ -628,6 +628,14 @@ class VoiceDictationV2Controller(
     private val audioSourceProvider: (() -> DictationAudioSource?)? = null,
     /** Direct `:dictation-core` Opus encoder factory provider (takes precedence over legacy [audioEncoderFactoryProvider]). */
     private val opusEncoderFactoryProvider: (() -> DictationOpusEncoderFactory?)? = null,
+    /** Optional process-wide 1-based attempt counter for `session_seq` telemetry (defaults to per-controller count). */
+    private val nextSessionSeq: (() -> Int)? = null,
+    /** Reports whether client HTTP/codec prewarm completed before this attempt (`engine_preloaded`). */
+    private val isEnginePreloaded: () -> Boolean = { false },
+    /** Reports whether microphone capture reused a prewarmed pipeline (`mic_warmed`, null if not applicable). */
+    private val isMicWarmed: () -> Boolean? = { null },
+    /** Optional callback notified with the issued dictation stream URL for idle DNS/TLS prewarm. */
+    private val onStreamUrlObserved: ((String) -> Unit)? = null,
 ) {
     private val resolvedAudioSourceProvider: () -> DictationAudioSource? =
         audioSourceProvider ?: { audioRecorderProvider()?.let(::RaftDictationAudioSource) }
@@ -730,6 +738,9 @@ class VoiceDictationV2Controller(
                         clock = DictationClock { nowMillis() },
                         onEvent = ::handleEngineEvent,
                         onAudioLevelChanged = ::handleAudioLevelChanged,
+                        nextSessionSeq = nextSessionSeq,
+                        isEnginePreloaded = isEnginePreloaded,
+                        isMicWarmed = isMicWarmed,
                     ),
                 config =
                     DictationConfig(
@@ -1170,6 +1181,15 @@ class VoiceDictationV2Controller(
         }
     }
 
+    /**
+     * Idle/composer prewarm (#wg-live:#62 Phase 1): caches platform Opus encoder discovery and,
+     * when a previously observed [streamUrl] is provided, warms `/health` codec cache & TLS pool.
+     */
+    fun prewarm(streamUrl: String? = null) {
+        if (legacy != null) return
+        engine?.prewarm(streamUrl = streamUrl)
+    }
+
     fun clearError() {
         legacy?.let {
             it.clearError()
@@ -1332,6 +1352,7 @@ class VoiceDictationV2Controller(
             }
 
             is DictationEvent.PermitApplied -> {
+                runCatching { onStreamUrlObserved?.invoke(event.permit.url) }
                 synchronized(appLock) {
                     sessionsByKey[event.key]?.sessionId = event.permit.sessionId
                     if (event.isCurrentDisplaySession) {

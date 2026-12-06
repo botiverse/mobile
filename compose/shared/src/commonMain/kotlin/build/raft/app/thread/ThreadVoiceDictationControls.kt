@@ -156,8 +156,13 @@ import build.raft.realtime.socket.createRaftRealtimeHttpClient
 import kotlin.time.Clock
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
+import kotlinx.atomicfu.atomic
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 // Composer streaming voice dictation UI controls, gating, dual-mode gesture, hold pill, and
 // localized feedback (`#wg-mobile-sync:#334`). Mirrors web `ComposerVoiceDictationControls.tsx`,
@@ -340,7 +345,7 @@ private val sharedVoiceDictationUploadHttpClient by lazy { createRaftRealtimeHtt
 private val SharedVoiceDictationHttpUploader: VoiceDictationHttpUploader =
     KtorVoiceDictationHttpUploader(httpClientProvider = { sharedVoiceDictationUploadHttpClient })
 
-/** Lazy process-scoped WebSocket connector so no HttpClient is allocated until dictation starts. */
+/** Lazy process-scoped WebSocket connector so no HttpClient is allocated until dictation starts or prewarms. */
 private object SharedVoiceDictationStreamConnector : VoiceDictationV2StreamConnector {
     private val delegate: VoiceDictationV2StreamClient by lazy {
         VoiceDictationV2StreamClient(KtorRaftWebSocketConnector(sharedVoiceDictationHttpClient))
@@ -354,6 +359,60 @@ private object SharedVoiceDictationStreamConnector : VoiceDictationV2StreamConne
         permit: String,
         traceId: String?,
     ): VoiceDictationV2StreamConnection = delegate.connect(url = url, permit = permit, traceId = traceId)
+}
+
+/**
+ * Process-scoped dictation warmup & telemetry state (#wg-live:#62 Phase 1):
+ * - Tracks 1-based `session_seq` across composer mounts in the same process.
+ * - Tracks `engine_preloaded` once the shared HTTP client & platform Opus codec discovery have warmed.
+ * - Remembers the last observed stream URL per signed-in account (cleared on sign-out) so subsequent
+ *   composer mounts can trigger a throttled, permit-free `GET /health` to keep DNS/TLS warm.
+ */
+private object VoiceDictationProcessWarmup {
+    private const val HEALTH_PREWARM_MIN_INTERVAL_MS: Long = 60_000L
+
+    private val lock = SynchronizedObject()
+    private val sessionSeqCounter = atomic(0)
+    private val enginePreloaded = atomic(false)
+    private var lastAccountId: String? = null
+    private var lastStreamUrl: String? = null
+    private var lastHealthPrewarmAtMs: Long = 0L
+
+    fun nextSessionSeq(): Int = sessionSeqCounter.incrementAndGet()
+
+    fun isEnginePreloaded(): Boolean = enginePreloaded.value
+
+    fun markEnginePreloaded() {
+        enginePreloaded.value = true
+    }
+
+    fun recordStreamUrl(accountId: String?, url: String) {
+        val cleanAccount = accountId?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        val cleanUrl = url.trim().takeIf { it.isNotEmpty() } ?: return
+        synchronized(lock) {
+            lastAccountId = cleanAccount
+            lastStreamUrl = cleanUrl
+        }
+    }
+
+    fun consumeStreamUrlForHealthPrewarm(accountId: String?, nowMs: Long): String? {
+        val cleanAccount = accountId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        return synchronized(lock) {
+            if (lastAccountId != cleanAccount) return null
+            val url = lastStreamUrl ?: return null
+            if (nowMs - lastHealthPrewarmAtMs < HEALTH_PREWARM_MIN_INTERVAL_MS) return null
+            lastHealthPrewarmAtMs = nowMs
+            url
+        }
+    }
+
+    fun clearAccountState() {
+        synchronized(lock) {
+            lastAccountId = null
+            lastStreamUrl = null
+            lastHealthPrewarmAtMs = 0L
+        }
+    }
 }
 
 /**
@@ -533,6 +592,8 @@ internal fun rememberComposerVoiceDictationHost(
                     store = createDefaultVoiceDictationFeedbackThrottleStore(accountId = signedInUserId),
                 )
         }
+    val useProcessWarmup = streamConnector === SharedVoiceDictationStreamConnector
+    val currentSignedInUserId by rememberUpdatedState(signedInUserId)
     val controller =
         remember(
             permitApi,
@@ -546,6 +607,7 @@ internal fun rememberComposerVoiceDictationHost(
             codecCapabilityProbe,
             httpUploader,
             useLegacyDictationController,
+            useProcessWarmup,
         ) {
             VoiceDictationV2Controller(
                 permitApi = permitApi,
@@ -574,6 +636,14 @@ internal fun rememberComposerVoiceDictationHost(
                 useLegacyController = useLegacyDictationController,
                 audioSourceProvider = resolvedAudioSourceProvider,
                 opusEncoderFactoryProvider = resolvedOpusEncoderFactoryProvider,
+                nextSessionSeq = if (useProcessWarmup) VoiceDictationProcessWarmup::nextSessionSeq else null,
+                isEnginePreloaded = if (useProcessWarmup) VoiceDictationProcessWarmup::isEnginePreloaded else ({ false }),
+                onStreamUrlObserved =
+                    if (useProcessWarmup) {
+                        { url -> VoiceDictationProcessWarmup.recordStreamUrl(currentSignedInUserId, url) }
+                    } else {
+                        null
+                    },
             )
         }
     val lowQuotaDismissState = remember(controller) { ThreadVoiceDictationLowQuotaDismissState() }
@@ -584,6 +654,9 @@ internal fun rememberComposerVoiceDictationHost(
 
     LaunchedEffect(controller, effectiveServerId, effectiveChannelId, effectiveThreadId, signedInUserId) {
         if (signedInUserId == null || effectiveServerId == null) {
+            if (useProcessWarmup && signedInUserId == null) {
+                VoiceDictationProcessWarmup.clearAccountState()
+            }
             controller.onOwnerChanged(serverId = null)
         } else {
             controller.onOwnerChanged(
@@ -597,6 +670,34 @@ internal fun rememberComposerVoiceDictationHost(
     LaunchedEffect(controller, active, flagEnabled, viewerIsGuest, recorderAvailable, surfaceEditable) {
         if (!active || !flagEnabled || viewerIsGuest || !recorderAvailable || !surfaceEditable) {
             controller.cancel()
+        }
+    }
+
+    ThreadAfterMotionEffect(
+        controller,
+        active,
+        flagEnabled,
+        viewerIsGuest,
+        recorderAvailable,
+        surfaceEditable,
+        signedInUserId,
+        useProcessWarmup,
+    ) {
+        if (!useProcessWarmup || !active || !flagEnabled || viewerIsGuest || !recorderAvailable || !surfaceEditable || signedInUserId == null) {
+            return@ThreadAfterMotionEffect
+        }
+        runCatchingPreservingCancellation {
+            withContext(Dispatchers.Default) {
+                // Warm lazy OkHttp/Darwin client & SSL context off the critical mic-tap path.
+                sharedVoiceDictationHttpClient
+            }
+            val streamUrlForHealth =
+                VoiceDictationProcessWarmup.consumeStreamUrlForHealthPrewarm(
+                    accountId = signedInUserId,
+                    nowMs = Clock.System.now().toEpochMilliseconds(),
+                )
+            controller.prewarm(streamUrl = streamUrlForHealth)
+            VoiceDictationProcessWarmup.markEnginePreloaded()
         }
     }
 

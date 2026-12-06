@@ -98,10 +98,37 @@ class IosVoiceDictationAudioRecorderBridgeIosTest {
         val source = createIosVoiceDictationAudioSource(fakeNative)
         assertFalse(RaftIosVoiceDictationRecorderHost.isInstalled())
         assertEquals(DICTATION_DEFAULT_SAMPLE_RATE_HZ, source.sampleRateHz)
+        assertFalse(source.hasPermission())
         assertEquals<DictationAudioStartResult>(
             DictationAudioStartResult.PermissionDenied,
             source.start { _, _ -> },
         )
+    }
+
+    @Test
+    fun hasPermissionDelegatesToNativeRecorderAndFailsClosedOnThrow() {
+        var granted = false
+        var shouldThrow = false
+        val fakeNative =
+            object : RaftIosVoiceDictationNativeRecorder {
+                override val sampleRateHz: Int = DICTATION_DEFAULT_SAMPLE_RATE_HZ
+
+                override fun hasMicrophonePermission(): Boolean {
+                    if (shouldThrow) throw IllegalStateException("audio session unavailable")
+                    return granted
+                }
+
+                override fun startCapture(listener: RaftIosVoiceDictationRecorderListener) = Unit
+
+                override fun stopCapture() = Unit
+            }
+
+        val source = createIosVoiceDictationAudioSource(fakeNative)
+        assertFalse(source.hasPermission())
+        granted = true
+        assertTrue(source.hasPermission())
+        shouldThrow = true
+        assertFalse(source.hasPermission())
     }
 
     private fun ByteArray.toNsData(): NSData =
