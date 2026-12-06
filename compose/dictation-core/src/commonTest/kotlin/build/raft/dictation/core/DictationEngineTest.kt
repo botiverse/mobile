@@ -1168,10 +1168,9 @@ class DictationEngineTest {
                     return DictationHttpResponse(status = 200, bodyText = """{"codecs":["pcm16","opus"]}""")
                 }
 
-                override suspend fun postBinary(
+                override suspend fun post(
                     url: String,
-                    headers: Map<String, String>,
-                    contentType: String,
+                    headers: List<Pair<String, String>>,
                     body: ByteArray,
                     timeoutMs: Long,
                 ): DictationHttpResponse = DictationHttpResponse(status = 200, bodyText = "{}")

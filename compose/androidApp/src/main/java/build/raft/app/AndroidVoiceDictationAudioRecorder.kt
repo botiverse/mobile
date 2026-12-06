@@ -46,6 +46,8 @@ internal fun interface AndroidVoiceDictationPcmSourceFactory {
     fun create(sampleRateHz: Int, chunkBytes: Int): AndroidVoiceDictationPcmSource?
 }
 
+private const val ANDROID_AUDIO_RECORD_READ_SLICE_BYTES = 640
+
 private class AudioRecordPcmSource(
     private val audioRecord: AudioRecord,
 ) : AndroidVoiceDictationPcmSource {
@@ -333,7 +335,6 @@ class AndroidVoiceDictationAudioRecorder internal constructor(
 
     companion object {
         private const val LOG_TAG = "RaftVoiceDictation"
-        private const val ANDROID_AUDIO_RECORD_READ_SLICE_BYTES = 640
         private const val DEFAULT_STOP_JOIN_TIMEOUT_MS = 150L
         private const val STOP_FALLBACK_JOIN_TIMEOUT_MS = 100L
 
