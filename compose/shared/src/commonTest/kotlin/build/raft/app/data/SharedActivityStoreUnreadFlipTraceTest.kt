@@ -19,6 +19,7 @@ import kotlinx.serialization.json.long
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -580,5 +581,83 @@ class SharedActivityStoreUnreadFlipTraceTest {
         runCurrent()
         assertEquals(0, sender.queuedCount)
         assertTrue(batches.isEmpty())
+    }
+
+    @Test
+    fun applyReadReceiptResultArmsVersionedBadgeReadSeqHoldWithoutDoubleCountingHeader() = runTest {
+        val prefs =
+            object : SharedPreferenceStore {
+                private val values = mutableMapOf<String, String>()
+                override fun getString(key: String): String? = values[key]
+                override fun putString(key: String, value: String?) {
+                    if (value == null) values.remove(key) else values[key] = value
+                }
+            }
+        var now = 100_000L
+        val engine = VersionedBadgeEngine(preferenceStore = prefs, nowEpochMillis = { now })
+        RaftVersionedBadgeStore.installEngineForTest(engine)
+        try {
+            RaftVersionedBadgeStore.applyFullSnapshot(
+                RaftVersionedBadgeSnapshot(
+                    computedAt = 1_000L,
+                    total = 3,
+                    byServer = listOf(RaftServerBadgeTerm("server-1", count = 3, readSeq = 10L)),
+                ),
+                source = RaftVersionedBadgeSource.Http,
+                nowMs = now,
+            )
+            val row1 = activityItem("channel-1", unreadCount = 2).copy(latestActivitySeq = "20", readStateLatestActivitySeq = "20")
+            val row2 = activityItem("channel-2", unreadCount = 1).copy(latestActivitySeq = "30", readStateLatestActivitySeq = "30")
+            val inbox = FakeInboxRepository(initialSnapshots = listOf(snapshot(listOf(row1, row2))))
+            val owner = ReadReceiptOwner(environmentId = "test-env", accountId = "user-1", serverId = "server-1")
+            val store =
+                activityStore(
+                    scope = backgroundScope,
+                    inboxRepository = inbox,
+                    readReceiptRepository = FakeReadReceiptRepository(),
+                    readReceiptOwnerFactory = { serverId, accountId ->
+                        ReadReceiptOwner(environmentId = "test-env", accountId = accountId, serverId = serverId)
+                    },
+                    nowMillis = { now },
+                )
+            store.dispatch(SharedActivityIntent.LoadInitial)
+            runCurrent()
+
+            val prediction =
+                ReadReceiptPrediction(
+                    owner = owner,
+                    channelId = ChannelId("channel-1"),
+                    revision = 1L,
+                    target = ReadReceiptTarget.All,
+                )
+            store.dispatch(SharedActivityIntent.ApplyReadReceiptPrediction(prediction))
+            runCurrent()
+
+            // ReadReceiptCoordinator records the observed X-Raft-Read-Seq header once before onResult fires.
+            now += 1_000L
+            RaftVersionedBadgeStore.recordObservedReadSeq(serverId = "server-1", readSeq = 25L, nowMs = now)
+            store.dispatch(
+                SharedActivityIntent.ApplyReadReceiptResult(
+                    request = ReadReceiptRequest.All(owner = owner, channelId = ChannelId("channel-1"), revision = 1L),
+                    succeeded = true,
+                    maxReadSeq = 20L,
+                    readSeq = 25L,
+                )
+            )
+            runCurrent()
+
+            val serverState = engine.serverState("server-1")
+            assertEquals(1, serverState?.effectiveCount)
+            assertEquals(25L, serverState?.localReadSeq)
+            val hold = assertIs<ActiveBadgeHold.ReadSeq>(serverState?.hold)
+            assertEquals(25L, hold.targetReadSeq)
+
+            // Header must only be counted once (not double-counted by handleReadReceiptResult).
+            val diag = engine.diagnosticsSnapshot("server-1", nowMs = now)
+            assertEquals(1, diag.heldServers)
+            assertEquals(1, diag.readSeqHeadersSeen)
+        } finally {
+            RaftVersionedBadgeStore.installEngineForTest(null)
+        }
     }
 }
