@@ -4042,6 +4042,31 @@ internal class SharedThreadStore(
 
     private suspend fun applyActionCard(messageId: String, card: ThreadActionCard) {
         reducePayloadPatchAndCache(cachePayload = true) { payload -> payload.withActionCard(messageId, card) }
+        publishActionCardUpdateToSyncCore(messageId, card)
+    }
+
+    private suspend fun publishActionCardUpdateToSyncCore(messageId: String, card: ThreadActionCard) {
+        val coordinator = localMessageWriteCoordinator ?: return
+        val provenance = dataSource.currentReplyCacheProvenance() ?: return
+        val owner =
+            SyncCoreLocalWriteOwner.orNull(
+                environmentId = provenance.environmentId,
+                serverId = provenance.serverId,
+                principalId = provenance.principalId,
+            ) ?: return
+        val payload = _state.value.payload
+        val streamChannelId = payload.cacheThreadId()?.let(::ChannelId) ?: return
+        val parentChannelId = payload.parentChannelId?.trim()?.takeIf { it.isNotEmpty() }?.let(::ChannelId)
+        val cleanMessageId = messageId.trim().takeIf { it.isNotEmpty() }?.let(::MessageId) ?: return
+        coordinator.publish(
+            SyncCoreLocalMessageWrite.ActionCardUpdated(
+                owner = owner,
+                streamChannelId = streamChannelId,
+                messageId = cleanMessageId,
+                card = card,
+                parentChannelId = parentChannelId,
+            ),
+        )
     }
 
     private suspend fun applyMessageSaved(messageId: String, saved: Boolean) {

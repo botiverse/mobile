@@ -3258,21 +3258,55 @@ private fun CanonicalMessageEnvelopeV2.withStoredSystemSubtype(systemSubtype: St
 
 /** The manifest-v8 optional action-card keys as they appear in canonical bytes (pre-filter only). */
 private val ACTION_CARD_ONE_WAY_BYTES_MARKERS = listOf(
-    "\"sourceServerId\":", "\"targetServerName\":", "\"confirmationVersion\":", "\"presentation\":",
+    "\"sourceServerId\":",
+    "\"targetServerName\":",
+    "\"confirmationVersion\":",
+    "\"presentation\":",
+    "\"state\":\"executed\"",
+    "\"state\":\"closed\"",
+    "\"state\":\"withdrawn\"",
+    "\"state\":\"expired\"",
+    "\"state\":\"declined\"",
 )
 
-/** [storedCard] (the stored copy of this card) under a frame card that may not know its optional keys. */
+private fun isTerminalActionCardState(state: String): Boolean =
+    when (state.trim().lowercase()) {
+        "executed", "closed", "withdrawn", "expired", "declined" -> true
+        else -> false
+    }
+
+/**
+ * [storedCard] (the stored copy of this card) under a frame card that may not know its optional
+ * keys, or under a stale `prepared` copy arriving after a terminal card mutation (`dm:@artin:#195`).
+ * Reconfirmation bumps `confirmationVersion` strictly higher and is allowed to return to `prepared`.
+ */
 private fun CanonicalMessageEnvelopeV2.withStoredActionCardKeys(
     storedCard: CanonicalActionMetadataV2.ActionCard?,
 ): CanonicalMessageEnvelopeV2 {
     val card = fact.actionMetadata as? CanonicalActionMetadataV2.ActionCard ?: return this
     if (storedCard == null) return this
-    val kept = card.copy(
-        sourceServerId = card.sourceServerId ?: storedCard.sourceServerId,
-        targetServerName = card.targetServerName ?: storedCard.targetServerName,
-        confirmationVersion = listOfNotNull(card.confirmationVersion, storedCard.confirmationVersion).maxOrNull(),
-        presentation = card.presentation ?: storedCard.presentation,
-    )
+    val storedVer = storedCard.confirmationVersion
+    val incomingVer = card.confirmationVersion
+    val isStalePreparedOverTerminal =
+        isTerminalActionCardState(storedCard.state) &&
+            card.state.equals("prepared", ignoreCase = true) &&
+            (storedVer == null || incomingVer == null || incomingVer <= storedVer)
+    val kept =
+        if (isStalePreparedOverTerminal) {
+            storedCard.copy(
+                sourceServerId = storedCard.sourceServerId ?: card.sourceServerId,
+                targetServerName = storedCard.targetServerName ?: card.targetServerName,
+                confirmationVersion = listOfNotNull(incomingVer, storedVer).maxOrNull(),
+                presentation = storedCard.presentation ?: card.presentation,
+            )
+        } else {
+            card.copy(
+                sourceServerId = card.sourceServerId ?: storedCard.sourceServerId,
+                targetServerName = card.targetServerName ?: storedCard.targetServerName,
+                confirmationVersion = listOfNotNull(incomingVer, storedVer).maxOrNull(),
+                presentation = card.presentation ?: storedCard.presentation,
+            )
+        }
     return if (kept == card) this else copy(fact = fact.copy(actionMetadata = kept))
 }
 

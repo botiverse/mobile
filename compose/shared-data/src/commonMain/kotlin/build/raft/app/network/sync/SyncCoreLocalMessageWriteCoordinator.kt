@@ -105,6 +105,19 @@ import kotlinx.coroutines.flow.asSharedFlow
         override val streamChannelId: ChannelId,
         val messageId: MessageId,
     ) : SyncCoreLocalMessageWrite
+
+    /**
+     * Server-confirmed Action Card state mutation (execute / decline / answer / close / reconfirm /
+     * 409 expired, `dm:@artin:#195`). Folds directly into Sync Core's durable message store so
+     * re-entering the conversation renders the updated card state on Frame 0.
+     */
+    data class ActionCardUpdated(
+        override val owner: SyncCoreLocalWriteOwner,
+        override val streamChannelId: ChannelId,
+        val messageId: MessageId,
+        val card: build.raft.app.data.ThreadActionCard,
+        val parentChannelId: ChannelId? = null,
+    ) : SyncCoreLocalMessageWrite
 }
 
 /**
