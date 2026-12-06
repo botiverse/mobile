@@ -196,6 +196,7 @@ class AndroidVoiceDictationAudioRecorderTest {
         val events = CopyOnWriteArrayList<String>()
         val blockingReadEntered = CountDownLatch(1)
         val unblockRead = CountDownLatch(1)
+        val released = CountDownLatch(1)
 
         val blockingSource =
             object : AndroidVoiceDictationPcmSource {
@@ -230,6 +231,7 @@ class AndroidVoiceDictationAudioRecorderTest {
                 override fun stopAndRelease() {
                     events += "stopAndRelease"
                     unblockRead.countDown()
+                    released.countDown()
                 }
             }
 
@@ -260,7 +262,72 @@ class AndroidVoiceDictationAudioRecorderTest {
         assertArrayEquals(tailBytes.copyOf(1_200), chunks[1])
         assertEquals(2, levels.size)
         assertTrue(levels[1] > 0.2f && levels[1] <= 1f)
+        assertTrue("background release must finish promptly", released.await(2, TimeUnit.SECONDS))
         assertEquals(listOf("stopRecording", "stopAndRelease"), events.toList())
+    }
+
+    @Test
+    fun stopReturnsImmediatelyAfterTailFlushWithoutWaitingForSlowRelease() = runBlocking<Unit> {
+        val tailBytes = pcm16LeChunk(sample = 4_000, byteSize = 640)
+        val blockingReadEntered = CountDownLatch(1)
+        val unblockRead = CountDownLatch(1)
+        val releaseEntered = CountDownLatch(1)
+        val allowReleaseFinish = CountDownLatch(1)
+        val releaseCompleted = CountDownLatch(1)
+
+        val slowReleaseSource =
+            object : AndroidVoiceDictationPcmSource {
+                private var step = 0
+
+                override fun startRecording(): Boolean = true
+
+                override fun read(buffer: ByteArray, offset: Int, size: Int): Int {
+                    return if (step++ == 0) {
+                        val count = minOf(size, tailBytes.size)
+                        tailBytes.copyInto(buffer, destinationOffset = offset, startIndex = 0, endIndex = count)
+                        count
+                    } else {
+                        blockingReadEntered.countDown()
+                        unblockRead.await(2, TimeUnit.SECONDS)
+                        0
+                    }
+                }
+
+                override fun stopRecording() {
+                    unblockRead.countDown()
+                }
+
+                override fun stopAndRelease() {
+                    releaseEntered.countDown()
+                    allowReleaseFinish.await(2, TimeUnit.SECONDS)
+                    releaseCompleted.countDown()
+                }
+            }
+
+        val recorder =
+            AndroidVoiceDictationAudioRecorder(
+                permissionRequester = { AndroidRecordAudioPermissionOutcome.Granted },
+                sourceFactory = { _, _ -> slowReleaseSource },
+                captureDispatcher = Dispatchers.IO,
+                logWarning = {},
+            )
+
+        val chunks = CopyOnWriteArrayList<ByteArray>()
+        assertEquals(
+            DictationAudioStartResult.Started,
+            recorder.start { pcm16, _ -> if (pcm16.isNotEmpty()) chunks += pcm16 },
+        )
+        assertTrue(blockingReadEntered.await(2, TimeUnit.SECONDS))
+
+        // stop() must return as soon as the tail chunk is flushed, even while release() is still blocked.
+        recorder.stop()
+        assertEquals(1, chunks.size)
+        assertArrayEquals(tailBytes, chunks[0])
+        assertTrue(releaseEntered.await(2, TimeUnit.SECONDS))
+        assertEquals(1L, releaseCompleted.count)
+
+        allowReleaseFinish.countDown()
+        assertTrue(releaseCompleted.await(2, TimeUnit.SECONDS))
     }
 
     @Test

@@ -10,6 +10,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
@@ -1129,6 +1130,127 @@ class DictationEngineTest {
 
         assertEquals(DictationPhase.Listening, engine.state.value.phase)
         assertNull(engine.state.value.error)
+        engine.dispose()
+    }
+
+    @Test
+    fun prewarmWarmsOpusFactoryAndHealthCacheWithoutRequestingPermitAndEmitsWarmupTelemetry() = runTest {
+        var permitCalls = 0
+        var prewarmCalls = 0
+        val healthUrls = mutableListOf<String>()
+        val cache = DictationOpusCapabilityCache()
+        var preloaded = false
+        var granted = false
+        val finished = mutableListOf<DictationSessionSummary>()
+        val sockets = mutableListOf<FakeSocket>()
+
+        val audio =
+            object : DictationAudioSource {
+                override val sampleRateHz: Int = DICTATION_DEFAULT_SAMPLE_RATE_HZ
+                override fun hasPermission(): Boolean = granted
+                override suspend fun start(onChunk: (pcm16: ByteArray, level: Float?) -> Unit): DictationAudioStartResult =
+                    DictationAudioStartResult.Started
+                override suspend fun stop() = Unit
+            }
+
+        val opusFactory =
+            object : DictationOpusEncoderFactory {
+                override fun createOpusEncoder(inputSampleRateHz: Int): DictationOpusEncoder? = null
+                override fun prewarm(inputSampleRateHz: Int) {
+                    prewarmCalls += 1
+                }
+            }
+
+        val httpTransport =
+            object : DictationHttpTransport {
+                override suspend fun get(url: String, timeoutMs: Long): DictationHttpResponse {
+                    healthUrls += url
+                    return DictationHttpResponse(status = 200, bodyText = """{"codecs":["pcm16","opus"]}""")
+                }
+
+                override suspend fun post(
+                    url: String,
+                    headers: List<Pair<String, String>>,
+                    body: ByteArray,
+                    timeoutMs: Long,
+                ): DictationHttpResponse = DictationHttpResponse(status = 200, bodyText = "{}")
+            }
+
+        val engine =
+            DictationEngine(
+                deps =
+                    DictationDeps(
+                        permitProvider = {
+                            permitCalls += 1
+                            delay(120L)
+                            DictationPermitResult.Issued(wsPermit())
+                        },
+                        streamTransport = { _, _ ->
+                            delay(80L)
+                            FakeSocket().also { sockets += it }
+                        },
+                        audioSourceProvider = { audio },
+                        httpTransport = httpTransport,
+                        opusEncoderFactoryProvider = { opusFactory },
+                        opusCapabilityCache = cache,
+                        clock = { testScheduler.currentTime },
+                        encoderDispatcher = null,
+                        isEnginePreloaded = { preloaded },
+                        onEvent = { event ->
+                            if (event is DictationEvent.SessionFinished) {
+                                finished += event.summary
+                            }
+                        },
+                    ),
+                config = DictationConfig(enableHttpFallback = false, minRecordingMs = 0L, stopPostRollMs = 0L),
+                scope = backgroundScope,
+            )
+
+        // Prewarm warms codec factory & /health cache without minting any permit.
+        engine.prewarm(streamUrl = "wss://live.example.test/v1/stream")
+        runCurrent()
+        assertEquals(0, permitCalls)
+        assertEquals(1, prewarmCalls)
+        assertEquals(listOf("https://live.example.test/health"), healthUrls)
+        assertEquals(DictationOpusHostStatus.Supported, cache.status("wss://live.example.test"))
+
+        // Attempt 1: permission not pre-authorized -> serial connect_mode, session_seq = 1, engine_preloaded = false.
+        engine.start(DictationStartRequest(scopeKey = "srv-1"), DictationTranscriptSink { DictationApplyResult.Applied })
+        advanceTimeBy(200L)
+        runCurrent()
+        advanceTimeBy(55L)
+        sockets.last().pushText("""{"deck":"ready","session_id":"s1"}""")
+        runCurrent()
+        engine.stop(DictationStopReason.Button)
+        runCurrent()
+        sockets.last().pushText("""{"deck":"done"}""")
+        runCurrent()
+
+        // Attempt 2: preloaded = true, permission granted -> parallel connect_mode, session_seq = 2.
+        preloaded = true
+        granted = true
+        engine.start(DictationStartRequest(scopeKey = "srv-1"), DictationTranscriptSink { DictationApplyResult.Applied })
+        advanceTimeBy(200L)
+        runCurrent()
+        advanceTimeBy(35L)
+        sockets.last().pushText("""{"deck":"ready","session_id":"s2"}""")
+        runCurrent()
+        engine.stop(DictationStopReason.Button)
+        runCurrent()
+        sockets.last().pushText("""{"deck":"done"}""")
+        runCurrent()
+
+        assertEquals(2, finished.size)
+        assertEquals(1, finished[0].sessionSeq)
+        assertEquals(false, finished[0].enginePreloaded)
+        assertNull(finished[0].micWarmed)
+        assertEquals("serial", finished[0].connectMode)
+        assertEquals(55L, finished[0].readyWaitMs)
+
+        assertEquals(2, finished[1].sessionSeq)
+        assertEquals(true, finished[1].enginePreloaded)
+        assertEquals("parallel", finished[1].connectMode)
+        assertEquals(35L, finished[1].readyWaitMs)
         engine.dispose()
     }
 }

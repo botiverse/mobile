@@ -109,9 +109,18 @@ fun voiceDictationSessionTraceAttrs(
         summary.maxGapBetweenFinalsMs?.let { put("max_gap_between_finals_ms", it.coerceAtLeast(0L)) }
         put("pre_ready_chunks_queued", summary.preReadyChunksQueued.coerceAtLeast(0))
         put("pre_ready_chunks_sent", summary.preReadyChunksSent.coerceAtLeast(0))
+        summary.sessionSeq?.takeIf { it > 0 }?.let { put("session_seq", it) }
+        summary.enginePreloaded?.let { put("engine_preloaded", it) }
+        summary.micWarmed?.let { put("mic_warmed", it) }
+        summary.connectMode?.takeIf { it == "parallel" || it == "serial" }?.let { put("connect_mode", it) }
         summary.micStartMs?.let { put("mic_start_ms", it.coerceAtLeast(0L)) }
         summary.permitMs?.let { put("permit_ms", it.coerceAtLeast(0L)) }
-        summary.wsConnectMs?.let { put("ws_connect_ms", it.coerceAtLeast(0L)) }
+        summary.wsConnectMs?.let { ms ->
+            val clamped = ms.coerceAtLeast(0L)
+            put("ws_connect_ms", clamped)
+            put("ws_open_ms", clamped)
+        }
+        summary.readyWaitMs?.let { put("ready_wait_ms", it.coerceAtLeast(0L)) }
         summary.connectMs?.let { put("connect_ms", it.coerceAtLeast(0L)) }
         summary.firstPartialMs?.let { put("first_partial_ms", it.coerceAtLeast(0L)) }
         summary.finishingMs?.let { put("finishing_ms", it.coerceAtLeast(0L)) }
