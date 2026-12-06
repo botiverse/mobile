@@ -766,8 +766,8 @@ class SharedAgentActivityOverviewStoreTest {
         runCurrent()
 
         // Seed initial idle activity, then transition idle -> busy: should reload so running turn appears live.
-        store.dispatch(AgentActivityOverviewIntent.ObserveLiveActivity(agent, "idle"))
-        store.dispatch(AgentActivityOverviewIntent.ObserveLiveActivity(agent, "thinking"))
+        store.dispatch(AgentActivityOverviewIntent.LiveActivityObserved(agent, "idle"))
+        store.dispatch(AgentActivityOverviewIntent.LiveActivityObserved(agent, "thinking"))
         passDebounce()
         assertEquals(2, repository.calls.size, "idle -> busy edge triggers live reload")
         repository.calls[1].result.complete(page(turn("t1", 1_000)))
@@ -775,7 +775,7 @@ class SharedAgentActivityOverviewStoreTest {
 
         // Wait past 10 s coalesce window, then emit non-edge busy -> busy activity updates: must NOT block SilentPull.
         clock += RAFT_FRESHNESS_COALESCE_MILLIS + 1_000L
-        store.dispatch(AgentActivityOverviewIntent.ObserveLiveActivity(agent, "working"))
+        store.dispatch(AgentActivityOverviewIntent.LiveActivityObserved(agent, "working"))
         clock += 1_000L
         // Also seed a failed reply to verify SilentPull catch-up retries failed replies like Refresh.
         store.dispatch(AgentActivityOverviewIntent.LoadReply(flakyReply))
