@@ -4,9 +4,14 @@ import build.raft.app.components.enabled
 import build.raft.app.components.rememberRaftRealtimePagePullToRefreshMode
 import build.raft.app.components.silent
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.style.TextOverflow
+import build.raft.app.compat.ui.raftImeExtraBottomPadding
 import build.raft.app.resources.*
 import build.raft.app.settings.settingsBillingOffersUpgrade
 import build.raft.app.stillInChannelPersonName
@@ -1830,6 +1835,25 @@ internal fun ThreadMembersPageContent(
             }
         val focusManager = LocalFocusManager.current
         val keyboardController = LocalSoftwareKeyboardController.current
+        val rosterSearchFocused = remember { BooleanArray(1) }
+        fun dismissKeyboard() {
+            rosterSearchFocused[0] = false
+            focusManager.clearFocus(force = true)
+            keyboardController?.hide()
+        }
+        val dismissRosterKeyboardOnDrag =
+            remember(focusManager, keyboardController, rosterSearchFocused) {
+                object : NestedScrollConnection {
+                    override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                        if (source == NestedScrollSource.UserInput && available.y != 0f && rosterSearchFocused[0]) {
+                            rosterSearchFocused[0] = false
+                            focusManager.clearFocus(force = true)
+                            keyboardController?.hide()
+                        }
+                        return Offset.Zero
+                    }
+                }
+            }
         CompositionLocalProvider(LocalRaftSidePanePage provides headSidePane) {
             ChannelMembersPageHeader(
                 title = stringResource(if (addDialogVisible) Res.string.thread_action_add_member else Res.string.thread_members_heading),
@@ -1838,11 +1862,13 @@ internal fun ThreadMembersPageContent(
                 onBack = {
                     if (addDialogVisible) {
                         if (addMemberStatus != "adding") {
-                            focusManager.clearFocus(force = true)
-                            keyboardController?.hide()
+                            dismissKeyboard()
                             onAddVisibleChange(false)
                         }
-                    } else onBack()
+                    } else {
+                        dismissKeyboard()
+                        onBack()
+                    }
                 },
             )
         }
@@ -1877,7 +1903,12 @@ internal fun ThreadMembersPageContent(
             )
         } else {
         val errorStrings = localizedErrorPresentationStrings()
-        ChannelMembersSearchBar(query = rosterQuery, onQueryChange = onQueryChange)
+        ChannelMembersSearchBar(
+            query = rosterQuery,
+            onQueryChange = onQueryChange,
+            onSearchAction = ::dismissKeyboard,
+            onFocusChanged = { rosterSearchFocused[0] = it },
+        )
         val removalErrorMessage =
             threadMemberRemovalFailureMessage(
                 state = removalGate,
@@ -1906,7 +1937,17 @@ internal fun ThreadMembersPageContent(
         RaftStorePullToRefreshBox(
             refreshing = refreshing,
             onRefresh = onRefresh,
-            modifier = Modifier.weight(1f).fillMaxWidth(),
+            modifier =
+                Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .then(
+                        if (showBottomActionBar) {
+                            Modifier
+                        } else {
+                            Modifier.raftImeExtraBottomPadding(bottomSafeArea = bottomSafeArea)
+                        }
+                    ),
             enabled = pullMode.enabled,
             silent = pullMode.silent,
             onSilentRefresh = onSilentRefresh,
@@ -1916,7 +1957,11 @@ internal fun ThreadMembersPageContent(
         LazyColumn(
             state = rosterListState,
             // PROTOTYPE (native nav bar): drives the host's large title.
-            modifier = Modifier.fillMaxSize().raftNativeNavBarPrimaryList(rosterListState),
+            modifier =
+                Modifier
+                    .fillMaxSize()
+                    .nestedScroll(dismissRosterKeyboardOnDrag)
+                    .raftNativeNavBarPrimaryList(rosterListState),
             contentPadding = PaddingValues(bottom = 12.dp + if (showBottomActionBar) 0.dp else bottomSafeArea),
         ) {
             // Web design v5.0 A4: the invites couldn't be read and none is listed.
@@ -2083,13 +2128,19 @@ internal fun ThreadMembersPageContent(
             ChannelMembersAddBar(
                 enabled = addMemberStatus != "adding" && (candidates.isNotEmpty() || canCreateAgents),
                 bottomSafeArea = bottomSafeArea,
-                onClick = { onAddVisibleChange(!addDialogVisible) },
+                onClick = {
+                    dismissKeyboard()
+                    onAddVisibleChange(!addDialogVisible)
+                },
                 showAddMember = canAddMembers,
                 showGuestConnect = !canAddMembers && guestConnectEntry,
-                onGuestConnect = onGuestConnect,
+                onGuestConnect = {
+                    dismissKeyboard()
+                    onGuestConnect()
+                },
                 inviteOutsideServerName = externalEntry?.serverName,
                 inviteOutsideLoading = externalEntry?.state?.openingEntry == true,
-                onInviteOutside = externalEntry?.onOpenInvite,
+                onInviteOutside = externalEntry?.onOpenInvite?.let { action -> { dismissKeyboard(); action() } },
             )
         }
         }

@@ -108,4 +108,52 @@ class RaftHostImeInsetsTest {
         assertTrue(activeObservedObjects.size > observedObjects.size)
         assertFalse(proxy.effectiveImeAnimationRunning)
     }
+
+    @Test
+    fun resolveRaftImeAwareBottomPaddingPxPrefersImeOverSafeAreaWithoutDoubleCounting() {
+        // Keyboard closed: exact base + bottom safe area parity.
+        assertEquals(
+            138,
+            resolveRaftImeAwareBottomPaddingPx(basePaddingPx = 36, bottomSafeAreaPx = 102, imeBottomPx = 0),
+        )
+        // Keyboard open taller than safe area: base + imeBottomPx (never base + safeArea + ime).
+        assertEquals(
+            1044,
+            resolveRaftImeAwareBottomPaddingPx(basePaddingPx = 36, bottomSafeAreaPx = 102, imeBottomPx = 1008),
+        )
+        // Keyboard animating below safe area: floor stays at safe area.
+        assertEquals(
+            138,
+            resolveRaftImeAwareBottomPaddingPx(basePaddingPx = 36, bottomSafeAreaPx = 102, imeBottomPx = 48),
+        )
+        // Zero safe area / negative inputs clamped cleanly to 0.
+        assertEquals(
+            300,
+            resolveRaftImeAwareBottomPaddingPx(basePaddingPx = -4, bottomSafeAreaPx = -10, imeBottomPx = 300),
+        )
+        assertEquals(
+            0,
+            resolveRaftImeAwareBottomPaddingPx(basePaddingPx = 0, bottomSafeAreaPx = 0, imeBottomPx = -20),
+        )
+    }
+
+    @Test
+    fun resolveRaftImeExtraAboveSafeAreaPxAvoidsDoubleSafeArea() {
+        assertEquals(0, resolveRaftImeExtraAboveSafeAreaPx(bottomSafeAreaPx = 102, imeBottomPx = 0))
+        assertEquals(0, resolveRaftImeExtraAboveSafeAreaPx(bottomSafeAreaPx = 102, imeBottomPx = 80))
+        assertEquals(906, resolveRaftImeExtraAboveSafeAreaPx(bottomSafeAreaPx = 102, imeBottomPx = 1008))
+        assertEquals(300, resolveRaftImeExtraAboveSafeAreaPx(bottomSafeAreaPx = -10, imeBottomPx = 300))
+    }
+
+    @Test
+    fun resolveRaftImeAwareSheetHeightPxKeepsClosedParityAndExpandsAboveOpenKeyboard() {
+        // Keyboard closed: exact 50% of 780px viewport.
+        assertEquals(390, resolveRaftImeAwareSheetHeightPx(maxHeightPx = 780, fraction = 0.5f, imeBottomPx = 0))
+        // Keyboard open (336px on 780px viewport): expands to 726px so visible area above keyboard stays 390px.
+        assertEquals(726, resolveRaftImeAwareSheetHeightPx(maxHeightPx = 780, fraction = 0.5f, imeBottomPx = 336))
+        // Compact viewport (667px SE): clamps cleanly to maxHeightPx (never exceeds parent).
+        assertEquals(667, resolveRaftImeAwareSheetHeightPx(maxHeightPx = 667, fraction = 0.5f, imeBottomPx = 336))
+        // Negative inputs clamped cleanly.
+        assertEquals(0, resolveRaftImeAwareSheetHeightPx(maxHeightPx = -10, fraction = 0.5f, imeBottomPx = 336))
+    }
 }

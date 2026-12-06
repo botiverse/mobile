@@ -12,6 +12,7 @@ import build.raft.app.settings.localizedMessage
 import build.raft.app.shell.authenticatedRouteOwnerOrNull
 import build.raft.app.shell.openRaftPage
 import build.raft.app.shell.raftBottomSafeAreaPadding
+import build.raft.app.compat.ui.raftImeAwareSheetHeight
 import build.raft.app.shell.raftKeyboardInsetExcludesBottomSafeArea
 import build.raft.app.shell.raftShellStoreScope
 import build.raft.app.shell.raftShellStoreScopeOrNull
@@ -4738,7 +4739,7 @@ internal fun RaftFilePreviewAttachmentCommentsPanel(
     onSend: () -> Unit,
     onClearAnchor: () -> Unit,
     onAnchorJump: ((ThreadAttachmentCommentAnchor) -> Unit)? = null,
-    modifier: Modifier = Modifier.fillMaxWidth().fillMaxHeight(RaftFilePreviewCommentsSheetHeightFraction)
+    modifier: Modifier = Modifier.fillMaxWidth().raftImeAwareSheetHeight(RaftFilePreviewCommentsSheetHeightFraction)
 ) {
     RaftAttachmentCommentsPanel(
         state = state,

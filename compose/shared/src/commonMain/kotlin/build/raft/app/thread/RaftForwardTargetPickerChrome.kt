@@ -14,10 +14,11 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -26,7 +27,9 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.isSpecified
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import build.raft.app.components.rememberRaftDesignSystemEditor
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.testTag
@@ -171,7 +174,9 @@ internal fun RaftForwardPickerSearchField(
     enabled: Boolean,
     autoFocus: Boolean,
     focusKey: Any?,
-    onQueryChange: (String) -> Unit
+    onQueryChange: (String) -> Unit,
+    onSearchAction: () -> Unit = {},
+    onFocusChanged: (Boolean) -> Unit = {},
 ) {
     val focusRequester = remember { FocusRequester() }
     if (autoFocus) {
@@ -183,6 +188,17 @@ internal fun RaftForwardPickerSearchField(
             }
         }
     }
+    val searchActions = KeyboardActions(onSearch = { onSearchAction() })
+    val searchEditor =
+        rememberRaftDesignSystemEditor(
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = searchActions,
+            keyboardHeightChange = {},
+            focusRequester = focusRequester,
+            autoFocus = false,
+            onFocus = { onFocusChanged(true) },
+            onBlur = { onFocusChanged(false) },
+        )
     RaftTextField(
         value = query,
         onValueChange = onQueryChange,
@@ -195,11 +211,13 @@ internal fun RaftForwardPickerSearchField(
             } else {
                 null
             },
+        keyboardOptions = searchEditor.keyboardOptions,
+        keyboardActions = searchActions,
         modifier =
             Modifier
                 .fillMaxWidth()
                 .padding(start = ForwardPickerBodyPadding, top = ForwardPickerBodyPadding, end = ForwardPickerBodyPadding)
-                .focusRequester(focusRequester)
+                .then(searchEditor.modifier)
     )
 }
 
