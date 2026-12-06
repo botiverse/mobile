@@ -399,11 +399,9 @@ jobs:
   android-capture:
     name: Android capture (${{ matrix.form }} shard ${{ matrix.shard }})
     # See android-build: emulator boot + render are the slow path on 7GB. (task #418)
-    # Blacksmith runners expose /dev/kvm for the emulator (the Enable KVM step below still applies).
-    # Stays on Blacksmith (2026-11-18): on GitHub ubuntu-latest the long-press search Pin-menu
-    # cases failed (changedRatio=0.0, run 44278219143) where the Blacksmith shards passed; the
-    # shards cost ~$2/week here.
-    runs-on: blacksmith-4vcpu-ubuntu-2204
+    # Migrated from Blacksmith (`blacksmith-4vcpu-ubuntu-2204`) to InstaBox (`instabox-large`)
+    # under Team Plan (#wg-cost:6ce0eb1f); Enable KVM step below exposes /dev/kvm for the emulator.
+    runs-on: instabox-large
     timeout-minutes: 45
     needs: android-build
     # Build once, capture many: shards skip Gradle entirely — install the
