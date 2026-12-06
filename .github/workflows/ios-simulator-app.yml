@@ -45,13 +45,13 @@ on:
         type: string
         default: ""
       macos_runner:
-        description: "instabox-macos-large (default; 12-core Apple Silicon, 16GB RAM, Xcode 27.2) | xcode-27 (GitHub Xcode 27 image, 7GB; Debug only) | xcode-27-xlarge (GitHub, ~30GB, Xcode 27.1) | macos-latest (Xcode <= 26.6 only)"
+        description: "xcode-27 (default; free GitHub Xcode 27 image on public repo, 7GB; Debug only) | instabox-macos-large (opt-in paid, 12-core Apple Silicon, 16GB RAM, Xcode 27.2; for Release LTO) | xcode-27-xlarge (GitHub paid, ~30GB, Xcode 27.1) | macos-latest (free, Xcode <= 26.6 only)"
         required: false
         type: choice
-        default: "instabox-macos-large"
+        default: "xcode-27"
         options:
-          - instabox-macos-large
           - xcode-27
+          - instabox-macos-large
           - xcode-27-xlarge
           - macos-latest
       # Signed-in home screenshot (release check: the native tab bar per iOS version). Off by
@@ -105,7 +105,7 @@ on:
       macos_runner:
         type: string
         required: false
-        default: "instabox-macos-large"
+        default: "xcode-27"
       # Concurrency scope for callers. github.ref is the caller's (a tag, or the branch a
       # release was dispatched from), so without it a call would share, and could hold or
       # replace a pending run in, the on-demand group of that ref. Empty for dispatch/push.
@@ -130,8 +130,8 @@ concurrency:
 jobs:
   build-app:
     name: Build installable Simulator app
-    # push has no inputs: instabox-macos-large + Xcode 27.2 + Debug. workflow_call passes the same inputs.
-    runs-on: ${{ inputs.macos_runner || 'instabox-macos-large' }}
+    # push has no inputs: free GitHub xcode-27 + Xcode 27.1 + Debug. workflow_call passes the same inputs.
+    runs-on: ${{ inputs.macos_runner || 'xcode-27' }}
     env:
       LANG: en_US.UTF-8
       LC_ALL: en_US.UTF-8
@@ -143,7 +143,7 @@ jobs:
         id: config
         shell: bash
         env:
-          RUNNER: ${{ inputs.macos_runner || 'instabox-macos-large' }}
+          RUNNER: ${{ inputs.macos_runner || 'xcode-27' }}
           REQUESTED_XCODE_APP: ${{ inputs.xcode_app_path }}
           BUILD_CONFIG: ${{ inputs.configuration || 'Debug' }}
           HOME_SCREENSHOT: ${{ inputs.home_screenshot && 'true' || 'false' }}
