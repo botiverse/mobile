@@ -7,6 +7,7 @@ import coil3.PlatformContext
 import coil3.decode.Decoder
 import coil3.request.maxBitmapSize
 import coil3.size.Size
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okio.Path
@@ -24,6 +25,8 @@ internal actual fun raftImageDiskCacheDirectory(context: PlatformContext): Path?
 internal actual fun raftDeleteUnbuiltImageDiskCacheDirectory() {
     runCatching { RaftDesktopPaths.cacheDir.resolve("raft_image_cache").deleteRecursively() }
 }
+
+internal actual val raftImageCacheIoDispatcher: CoroutineDispatcher = Dispatchers.IO
 
 /**
  * Decoded images at most [RAFT_DESKTOP_MAX_BITMAP_EDGE_PX] on the long edge (Coil's default is

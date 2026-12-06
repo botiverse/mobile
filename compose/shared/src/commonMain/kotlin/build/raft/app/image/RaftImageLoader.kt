@@ -27,6 +27,7 @@ import kotlinx.atomicfu.atomic
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -243,7 +244,7 @@ suspend fun raftClearImageCaches() {
             pendingFullDiskCacheClear = true
             pendingEvictAttachmentIds.clear()
         }
-        withContext(Dispatchers.Default) {
+        withContext(raftImageCacheIoDispatcher) {
             runCatching { raftDeleteUnbuiltImageDiskCacheDirectory() }
         }
         return
@@ -252,7 +253,7 @@ suspend fun raftClearImageCaches() {
         pendingFullDiskCacheClear = false
         pendingEvictAttachmentIds.clear()
     }
-    withContext(Dispatchers.Default) {
+    withContext(raftImageCacheIoDispatcher) {
         runCatching { loader.memoryCache?.clear() }
         runCatching { loader.diskCache?.clear() }
     }
@@ -280,7 +281,7 @@ suspend fun raftEvictAttachmentImageCaches(attachmentIds: Collection<String>) {
         }
         return
     }
-    withContext(Dispatchers.Default) {
+    withContext(raftImageCacheIoDispatcher) {
         runCatching {
             val memoryCache = loader.memoryCache
             if (memoryCache != null) {
@@ -312,7 +313,7 @@ suspend fun raftClearAttachmentImageCaches() {
             pendingFullDiskCacheClear = true
             pendingEvictAttachmentIds.clear()
         }
-        withContext(Dispatchers.Default) {
+        withContext(raftImageCacheIoDispatcher) {
             runCatching { raftDeleteUnbuiltImageDiskCacheDirectory() }
         }
         return
@@ -321,7 +322,7 @@ suspend fun raftClearAttachmentImageCaches() {
         pendingFullDiskCacheClear = false
         pendingEvictAttachmentIds.clear()
     }
-    withContext(Dispatchers.Default) {
+    withContext(raftImageCacheIoDispatcher) {
         runCatching {
             val memoryCache = loader.memoryCache
             if (memoryCache != null) {
@@ -447,6 +448,13 @@ internal expect fun ImageLoader.Builder.raftPlatformImageLoaderDefaults(): Image
  * singleton [ImageLoader], so files never survive a cold-start logout followed by process death.
  */
 internal expect fun raftDeleteUnbuiltImageDiskCacheDirectory()
+
+/**
+ * Blocking disk-cache I/O dispatcher for cache eviction and directory deletion (`Dispatchers.IO`).
+ * On iOS Kotlin/Native this uses the dedicated I/O worker pool instead of Darwin GCD global queues
+ * (`Dispatchers.Default`), avoiding both CPU-pool contention and simulator GCD starvation.
+ */
+internal expect val raftImageCacheIoDispatcher: CoroutineDispatcher
 
 /**
  * Platform default upper bound (in px) applied by [raftPlatformImageLoaderDefaults] to display

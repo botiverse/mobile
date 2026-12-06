@@ -8,6 +8,9 @@ import kotlinx.cinterop.BetaInteropApi
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.usePinned
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.IO
 import okio.Path
 import okio.Path.Companion.toPath
 import platform.Foundation.NSBundle
@@ -48,6 +51,8 @@ internal actual fun raftDeleteUnbuiltImageDiskCacheDirectory() {
     val path = raftImageDiskCacheDirectory(PlatformContext.INSTANCE)?.toString() ?: return
     NSFileManager.defaultManager.removeItemAtPath(path, error = null)
 }
+
+internal actual val raftImageCacheIoDispatcher: CoroutineDispatcher = Dispatchers.IO
 
 @OptIn(BetaInteropApi::class)
 private fun readRaftFile(path: String): ByteArray? = NSData.dataWithContentsOfFile(path)?.toRaftByteArray()

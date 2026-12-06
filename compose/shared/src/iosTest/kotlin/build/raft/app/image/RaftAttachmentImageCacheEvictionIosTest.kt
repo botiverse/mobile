@@ -18,6 +18,7 @@ import coil3.request.SuccessResult
 import kotlinx.atomicfu.atomic
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.IO
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
@@ -53,7 +54,9 @@ class RaftAttachmentImageCacheEvictionIosTest {
      * `NSRunLoop`. Coil 3's `RealImageLoader.execute` dispatches continuations through
      * `Dispatchers.Main.immediate` (`dispatch_get_main_queue()`), so parking the main thread in
      * `runBlocking` deadlocks as soon as a disk fetch/decode suspends on a background worker and
-     * resumes onto the main queue. Run the suspend body on [Dispatchers.Default] while pumping
+     * resumes onto the main queue. Run the suspend body on [Dispatchers.IO] (Kotlin/Native's own
+     * worker pool, immune to GCD global-queue starvation left behind by earlier WKWebView
+     * `iosTest`s in headless `simctl spawn test.kexe`, #proj-mobile:#513) while pumping
      * `NSRunLoop.mainRunLoop` with a bounded timeout.
      */
     private fun runIosSuspendTest(
@@ -62,7 +65,7 @@ class RaftAttachmentImageCacheEvictionIosTest {
     ) {
         val finished = atomic(false)
         val failure = atomic<Throwable?>(null)
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         try {
             val job =
                 scope.launch {

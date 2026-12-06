@@ -6,6 +6,7 @@ import coil3.PlatformContext
 import coil3.decode.Decoder
 import coil3.request.allowHardware
 import coil3.serviceLoaderEnabled
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okio.Path
@@ -25,6 +26,8 @@ internal actual fun raftDeleteUnbuiltImageDiskCacheDirectory() {
         RaftAndroidSqlDatabaseContext.require().cacheDir?.resolve("raft_image_cache")?.deleteRecursively()
     }
 }
+
+internal actual val raftImageCacheIoDispatcher: CoroutineDispatcher = Dispatchers.IO
 
 /**
  * Software bitmaps only: see the expect declaration (hardware bitmaps crash software canvases).
