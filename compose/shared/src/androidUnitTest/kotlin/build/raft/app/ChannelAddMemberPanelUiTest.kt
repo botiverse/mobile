@@ -2,12 +2,20 @@ package build.raft.app
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.SoftwareKeyboardController
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.isToggleable
@@ -16,8 +24,14 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.unit.dp
+import build.raft.app.compat.ui.LocalRaftHostImeInsets
+import build.raft.app.compat.ui.RaftHostImeInsets
 import build.raft.app.components.RaftDesignSystemTheme
+import kotlin.math.roundToInt
 import build.raft.app.data.AppLocale
 import build.raft.app.data.stringDescLocaleType
 import build.raft.app.members.MembersCreateAgentMode
@@ -65,7 +79,16 @@ class ChannelAddMemberPanelUiTest {
     private class Calls {
         val batches = mutableListOf<List<String>>()
         val creates = mutableListOf<Pair<String, MembersCreateAgentMode>>()
+        var keyboardHideCount = 0
     }
+
+    private fun recordingKeyboardController(calls: Calls): SoftwareKeyboardController =
+        object : SoftwareKeyboardController {
+            override fun show() {}
+            override fun hide() {
+                calls.keyboardHideCount += 1
+            }
+        }
 
     private val candidates =
         listOf(
@@ -79,20 +102,29 @@ class ChannelAddMemberPanelUiTest {
         calls: Calls,
         members: List<RaftThreadMemberItem> = emptyList(),
         canCreateAgents: Boolean = true,
+        hostIme: RaftHostImeInsets? = null,
+        bottomSafeAreaDp: Int = 0,
+        customCandidates: List<RaftThreadMemberItem> = candidates,
     ) = setContent {
-        RaftDesignSystemTheme {
-            Box(Modifier.fillMaxSize()) {
-                ThreadAddMemberPanel(
-                    members = members,
-                    candidates = candidates,
-                    canAddMembers = true,
-                    channelName = "design",
-                    addMemberStatus = "idle",
-                    addMemberErrorCode = null,
-                    onSubmitBatch = { picked -> calls.batches += picked.map { it.id } },
-                    canCreateAgents = canCreateAgents,
-                    onCreateAgent = { name, mode -> calls.creates += name to mode },
-                )
+        CompositionLocalProvider(
+            LocalSoftwareKeyboardController provides recordingKeyboardController(calls),
+            LocalRaftHostImeInsets provides hostIme,
+        ) {
+            RaftDesignSystemTheme {
+                Box(Modifier.fillMaxSize()) {
+                    ThreadAddMemberPanel(
+                        members = members,
+                        candidates = customCandidates,
+                        canAddMembers = true,
+                        channelName = "design",
+                        addMemberStatus = "idle",
+                        addMemberErrorCode = null,
+                        bottomSafeArea = bottomSafeAreaDp.dp,
+                        onSubmitBatch = { picked -> calls.batches += picked.map { it.id } },
+                        canCreateAgents = canCreateAgents,
+                        onCreateAgent = { name, mode -> calls.creates += name to mode },
+                    )
+                }
             }
         }
     }
@@ -183,6 +215,106 @@ class ChannelAddMemberPanelUiTest {
             assertEquals(
                 listOf("scout" to MembersCreateAgentMode.Managed, "" to MembersCreateAgentMode.External),
                 calls.creates,
+            )
+        }
+
+    @Test
+    fun tappingCandidateAfterSearchClearsFocusAndHidesKeyboard() =
+        runRobolectricComposeUiTest {
+            val calls = Calls()
+            show(calls)
+
+            val searchField = onNode(hasSetTextAction())
+            searchField.performClick()
+            searchField.performTextInput("Cindy")
+            searchField.assertIsFocused()
+            assertEquals(0, calls.keyboardHideCount)
+
+            row("Cindy").performClick()
+
+            searchField.assertIsNotFocused()
+            assertTrue(calls.keyboardHideCount >= 1, "selecting a candidate must dismiss the keyboard")
+            onNodeWithText("Add selected (1)").assertIsEnabled()
+        }
+
+    @Test
+    fun openKeyboardLiftsAddSelectedButtonAboveIme() =
+        runRobolectricComposeUiTest {
+            val calls = Calls()
+            val hostIme = RaftHostImeInsets()
+            var densityValue = 1f
+            setContent {
+                densityValue = LocalDensity.current.density
+                CompositionLocalProvider(
+                    LocalSoftwareKeyboardController provides recordingKeyboardController(calls),
+                    LocalRaftHostImeInsets provides hostIme,
+                ) {
+                    RaftDesignSystemTheme {
+                        Box(Modifier.fillMaxSize()) {
+                            ThreadAddMemberPanel(
+                                members = emptyList(),
+                                candidates = candidates,
+                                canAddMembers = true,
+                                channelName = "design",
+                                addMemberStatus = "idle",
+                                addMemberErrorCode = null,
+                                bottomSafeArea = 34.dp,
+                                onSubmitBatch = { picked -> calls.batches += picked.map { it.id } },
+                                canCreateAgents = false,
+                            )
+                        }
+                    }
+                }
+            }
+
+            val restingBounds = onNodeWithText("Add selected (0)").getUnclippedBoundsInRoot()
+            val keyboardDp = 336f
+            runOnIdle { hostIme.imeBottomPx = (keyboardDp * densityValue).roundToInt() }
+            waitForIdle()
+
+            val liftedBounds = onNodeWithText("Add selected (0)").getUnclippedBoundsInRoot()
+            // Expected lift = (336 - 34) = 302dp because IME subsumes the 34dp bottom safe area.
+            val expectedLiftDp = keyboardDp - 34f
+            val actualLiftDp = (restingBounds.bottom - liftedBounds.bottom).value
+            assertTrue(
+                actualLiftDp in (expectedLiftDp - 2f)..(expectedLiftDp + 2f),
+                "expected button to lift ~${expectedLiftDp}dp above IME, actual=${actualLiftDp}dp (resting=${restingBounds.bottom}, lifted=${liftedBounds.bottom})",
+            )
+
+            runOnIdle { hostIme.imeBottomPx = 0 }
+            waitForIdle()
+            val restoredBounds = onNodeWithText("Add selected (0)").getUnclippedBoundsInRoot()
+            assertTrue(
+                kotlin.math.abs((restoredBounds.bottom - restingBounds.bottom).value) <= 2f,
+                "expected button to return to resting bottom=${restingBounds.bottom}, actual=${restoredBounds.bottom}",
+            )
+        }
+
+    @Test
+    fun draggingCandidateListDismissesFocusedSearchKeyboard() =
+        runRobolectricComposeUiTest {
+            val calls = Calls()
+            val manyCandidates =
+                (1..20).map { i ->
+                    RaftThreadMemberItem("user-$i", "Member $i", handle = "member$i")
+                }
+            show(calls, customCandidates = manyCandidates, canCreateAgents = false)
+
+            val searchField = onNode(hasSetTextAction())
+            searchField.performClick()
+            searchField.performTextInput("Member")
+            searchField.assertIsFocused()
+            val hidesBeforeDrag = calls.keyboardHideCount
+
+            row("Member 3").performTouchInput {
+                swipeUp(startY = bottom, endY = top - 160f)
+            }
+            waitForIdle()
+
+            searchField.assertIsNotFocused()
+            assertTrue(
+                calls.keyboardHideCount > hidesBeforeDrag,
+                "dragging the candidate list must dismiss the focused search keyboard",
             )
         }
 }

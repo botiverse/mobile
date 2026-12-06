@@ -7,8 +7,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -22,8 +24,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.constrainHeight
+import androidx.compose.ui.unit.constrainWidth
+import androidx.compose.ui.unit.offset
+import build.raft.app.compat.ui.LocalRaftHostImeInsets
+import build.raft.app.compat.ui.raftImeBottomPx
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -201,15 +214,41 @@ internal fun ThreadAddMemberPanel(
                     },
             )
         }
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val searchFocused = remember { BooleanArray(1) }
+    fun dismissKeyboard() {
+        searchFocused[0] = false
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
+    }
+    val dismissKeyboardOnDrag =
+        remember(focusManager, keyboardController, searchFocused) {
+            object : NestedScrollConnection {
+                override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                    if (source == NestedScrollSource.UserInput && available.y != 0f && searchFocused[0]) {
+                        searchFocused[0] = false
+                        focusManager.clearFocus(force = true)
+                        keyboardController?.hide()
+                    }
+                    return Offset.Zero
+                }
+            }
+        }
     fun toggle(keys: Set<String>) {
         val touched = (selectedKeys - keys) + (keys - selectedKeys)
         selectedKeys = keys
         failedKeys = failedKeys - touched
+        dismissKeyboard()
     }
     Column(
         Modifier
             .fillMaxSize()
-            .padding(start = 16.dp, top = 12.dp, end = 16.dp, bottom = 12.dp + bottomSafeArea),
+            .padding(start = 16.dp, top = 12.dp, end = 16.dp)
+            .raftAddMemberPanelBottomInsetPadding(
+                baseBottomPadding = 12.dp,
+                bottomSafeArea = bottomSafeArea,
+            ),
     ) {
         if (!errorText.isNullOrBlank()) {
             RaftBanner(
@@ -252,7 +291,11 @@ internal fun ThreadAddMemberPanel(
             clearSearchLabel = stringResource(Res.string.thread_add_member_clear_search),
             noMatchLabel = stringResource(Res.string.thread_add_member_no_matches, query.trim()),
             emptyLabel = stringResource(Res.string.thread_add_member_all_added),
-            modifier = Modifier.weight(1f),
+            modifier =
+                Modifier
+                    .weight(1f)
+                    .onFocusChanged { searchFocused[0] = it.hasFocus }
+                    .nestedScroll(dismissKeyboardOnDrag),
             enabled = !blocked && !adding,
             groups =
                 listOf(
@@ -273,6 +316,7 @@ internal fun ThreadAddMemberPanel(
                                     createName = createName,
                                     channelName = channelName,
                                     enabled = !adding,
+                                    onBeforeOpenChooser = ::dismissKeyboard,
                                     onCreateAgent = onCreateAgent,
                                 )
                             }
@@ -294,11 +338,53 @@ internal fun ThreadAddMemberPanel(
             // web ChannelMembersPanel: Lucide `UserPlus` on Add Selected.
             leadingIcon = { RaftSlotIcon(RaftLucideIconName.UserPlus) },
             enabled = !blocked && !adding && selectedCandidates.isNotEmpty(),
-            onClick = { onSubmitBatch(selectedCandidates) },
+            onClick = {
+                dismissKeyboard()
+                onSubmitBatch(selectedCandidates)
+            },
             variant = RaftButtonVariant.Primary,
             size = RaftButtonSize.Lg,
         )
     }
+}
+
+/**
+ * Bottom padding for [ThreadAddMemberPanel] so the bottom "Add Selected (N)" button stays clear of
+ * both the system safe area and an open software keyboard without double-counting the safe area
+ * while the keyboard covers it (`#wg-mobile-feedback:#370`).
+ */
+internal fun resolveAddMemberPanelBottomPaddingPx(
+    basePaddingPx: Int,
+    bottomSafeAreaPx: Int,
+    imeBottomPx: Int,
+): Int = basePaddingPx.coerceAtLeast(0) + maxOf(bottomSafeAreaPx.coerceAtLeast(0), imeBottomPx.coerceAtLeast(0))
+
+@Composable
+private fun Modifier.raftAddMemberPanelBottomInsetPadding(
+    baseBottomPadding: Dp,
+    bottomSafeArea: Dp,
+): Modifier {
+    val ime = WindowInsets.ime
+    val hostIme = LocalRaftHostImeInsets.current
+    return this.then(
+        remember(ime, hostIme, baseBottomPadding, bottomSafeArea) {
+            Modifier.layout { measurable, constraints ->
+                val bottomPx =
+                    resolveAddMemberPanelBottomPaddingPx(
+                        basePaddingPx = baseBottomPadding.roundToPx(),
+                        bottomSafeAreaPx = bottomSafeArea.roundToPx(),
+                        imeBottomPx = raftImeBottomPx(ime, hostIme, this),
+                    )
+                val childConstraints = constraints.offset(vertical = -bottomPx)
+                val placeable = measurable.measure(childConstraints)
+                val width = constraints.constrainWidth(placeable.width)
+                val height = constraints.constrainHeight(placeable.height + bottomPx)
+                layout(width, height) {
+                    placeable.placeRelative(0, 0)
+                }
+            }
+        },
+    )
 }
 
 /**
@@ -460,6 +546,7 @@ internal fun ThreadAddMemberCreateAgentRows(
     createName: String,
     channelName: String,
     enabled: Boolean,
+    onBeforeOpenChooser: () -> Unit = {},
     onCreateAgent: (name: String, mode: MembersCreateAgentMode) -> Unit,
 ) {
     val spec = threadAddMemberCreateRowSpec(canCreateAgents = canCreateAgents, createName = createName, adding = !enabled)
@@ -474,7 +561,10 @@ internal fun ThreadAddMemberCreateAgentRows(
             spec = spec,
             canCreateAgents = canCreateAgents,
             channelName = channelName,
-            onClick = { chooserOpen = true },
+            onClick = {
+                onBeforeOpenChooser()
+                chooserOpen = true
+            },
         )
         if (chooserOpen && spec.enabled) {
             ThreadAddMemberCreateAgentChooserDialog(

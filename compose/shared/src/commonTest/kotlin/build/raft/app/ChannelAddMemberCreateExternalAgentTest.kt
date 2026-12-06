@@ -89,6 +89,18 @@ class ChannelAddMemberCreateExternalAgentTest {
             createdAgentAfterJoinSteps(MembersCreateAgentMode.Managed, isExternalAgent = true),
         )
     }
+
+    @Test
+    fun addMemberBottomPaddingAvoidsKeyboardWithoutDoubleCountingSafeArea() {
+        // Resting (keyboard closed): base padding + safe area.
+        assertEquals(46, resolveAddMemberPanelBottomPaddingPx(basePaddingPx = 12, bottomSafeAreaPx = 34, imeBottomPx = 0))
+        // Keyboard open and taller than safe area: base padding + keyboard height (no safe-area double count).
+        assertEquals(348, resolveAddMemberPanelBottomPaddingPx(basePaddingPx = 12, bottomSafeAreaPx = 34, imeBottomPx = 336))
+        // Partial keyboard animation below safe area: safe area still dominates.
+        assertEquals(46, resolveAddMemberPanelBottomPaddingPx(basePaddingPx = 12, bottomSafeAreaPx = 34, imeBottomPx = 20))
+        // Negative inputs clamp safely to zero.
+        assertEquals(0, resolveAddMemberPanelBottomPaddingPx(basePaddingPx = -4, bottomSafeAreaPx = -10, imeBottomPx = -20))
+    }
 }
 
 private fun JsonObject.string(key: String): String = getValue(key).jsonPrimitive.content

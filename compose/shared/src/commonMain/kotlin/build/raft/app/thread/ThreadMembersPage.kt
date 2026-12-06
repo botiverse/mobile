@@ -4,6 +4,8 @@ import build.raft.app.components.enabled
 import build.raft.app.components.rememberRaftRealtimePagePullToRefreshMode
 import build.raft.app.components.silent
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.style.TextOverflow
 import build.raft.app.resources.*
 import build.raft.app.settings.settingsBillingOffersUpgrade
@@ -775,8 +777,12 @@ private fun ThreadMembersPageScreen() {
         addMemberErrorMessage = null
         addMemberErrorTraceId = null
     }
+    val screenFocusManager = LocalFocusManager.current
+    val screenKeyboardController = LocalSoftwareKeyboardController.current
     fun dismissAddMember() {
         if (addMemberStatus == "adding") return
+        screenFocusManager.clearFocus(force = true)
+        screenKeyboardController?.hide()
         addDialogVisible = false
         clearAddMemberErrorState()
     }
@@ -1822,6 +1828,8 @@ internal fun ThreadMembersPageContent(
             remember(sidePane, addDialogVisible) {
                 if (sidePane != null && addDialogVisible) RaftSidePanePage(sidePane.depth + 1, sidePane.close) else sidePane
             }
+        val focusManager = LocalFocusManager.current
+        val keyboardController = LocalSoftwareKeyboardController.current
         CompositionLocalProvider(LocalRaftSidePanePage provides headSidePane) {
             ChannelMembersPageHeader(
                 title = stringResource(if (addDialogVisible) Res.string.thread_action_add_member else Res.string.thread_members_heading),
@@ -1829,7 +1837,11 @@ internal fun ThreadMembersPageContent(
                 refreshing = rosterPullState.headerRefreshing(refreshing),
                 onBack = {
                     if (addDialogVisible) {
-                        if (addMemberStatus != "adding") onAddVisibleChange(false)
+                        if (addMemberStatus != "adding") {
+                            focusManager.clearFocus(force = true)
+                            keyboardController?.hide()
+                            onAddVisibleChange(false)
+                        }
                     } else onBack()
                 },
             )
@@ -1853,7 +1865,11 @@ internal fun ThreadMembersPageContent(
                             ExternalInviteEntryRow(
                                 serverName = section.serverName,
                                 enabled = addMemberStatus != "adding",
-                                onClick = section.onOpenInvite,
+                                onClick = {
+                                    focusManager.clearFocus(force = true)
+                                    keyboardController?.hide()
+                                    section.onOpenInvite()
+                                },
                                 loading = section.state.openingEntry,
                             )
                         }
