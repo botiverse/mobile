@@ -60,6 +60,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.changedToUp
+import androidx.compose.ui.input.pointer.isOutOfBounds
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -82,6 +84,7 @@ import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.LayoutDirection
 import build.raft.designsystem.components.RaftSideDrawerDefaults
 import build.raft.designsystem.components.RaftSideDrawerSurface
+import build.raft.designsystem.components.rememberRaftKeyboardDismiss
 import build.raft.designsystem.components.RaftButton
 import build.raft.designsystem.components.RaftDialogSheetDefaults
 import build.raft.designsystem.components.RaftDialogSheetSurface
@@ -110,18 +113,46 @@ private val RaftUnifiedDialogLegacyPadding = 24.dp
  * independently accessible action below it. Merely observing the gesture is sufficient here:
  * the topmost card stays in the hit path while descendant controls remain free to consume it.
  */
-internal fun Modifier.raftDialogContentPointerBarrier(): Modifier =
-    pointerInput(Unit) {
+internal fun Modifier.raftDialogContentPointerBarrier(onBlankTap: (() -> Unit)? = null): Modifier =
+    pointerInput(onBlankTap) {
         awaitEachGesture {
-            awaitFirstDown(requireUnconsumed = false)
+            val down = awaitFirstDown(requireUnconsumed = false)
+            var trackBlankTap = onBlankTap != null && !down.isConsumed
+            var lastPosition = down.position
             while (true) {
                 val event = awaitPointerEvent()
+                val change = event.changes.firstOrNull { it.id == down.id }
+                if (change != null) {
+                    if (change.isConsumed) trackBlankTap = false
+                    if (trackBlankTap && (change.position - down.position).getDistance() > viewConfiguration.touchSlop) {
+                        trackBlankTap = false
+                    }
+                    lastPosition = change.position
+                }
+                if (event.changes.size > 1) trackBlankTap = false
                 if (event.changes.all { !it.pressed }) {
+                    val liftedCleanly =
+                        change != null &&
+                            change.changedToUp() &&
+                            !change.isOutOfBounds(size, extendedTouchPadding)
+                    if (trackBlankTap && liftedCleanly && (lastPosition - down.position).getDistance() <= viewConfiguration.touchSlop) {
+                        onBlankTap?.invoke()
+                    }
                     break
                 }
             }
         }
     }
+
+/**
+ * Dialog/sheet card pointer barrier that also clears focus and hides the keyboard on a tap
+ * over blank card space (aligned with DS `RaftDialog` / `RaftSheet` in #6539).
+ */
+@Composable
+internal fun Modifier.raftDialogCardPointerBarrier(): Modifier {
+    val dismissKeyboard = rememberRaftKeyboardDismiss()
+    return raftDialogContentPointerBarrier(onBlankTap = dismissKeyboard)
+}
 
 /**
  * Handles taps on the scrim without creating a full-screen accessibility button.
@@ -503,7 +534,8 @@ internal fun RaftUnifiedDialog(
     // Uppercased through raftDisplayUppercase, so CJK titles keep their case.
     uppercaseTitle: Boolean = true,
     contentSpacing: Dp = 16.dp,
-    keyboardAvoidanceEnabled: Boolean = false,
+    // Modals avoid the software keyboard by default; when the keyboard is closed the clearance is 0dp.
+    keyboardAvoidanceEnabled: Boolean = true,
     hostRoute: String = RaftUnifiedDialogGenericHostRoute,
     // Long-press copy (raftCopyable) of the title / overline when they show an identifier
     // (a task number, a channel); null (default): not copyable.
@@ -775,7 +807,7 @@ internal fun RaftUnifiedDialogSurface(
                             bottom = outerClearance.bottom
                         )
                         .widthIn(min = minWidth, max = maxWidth)
-                        .raftDialogContentPointerBarrier()
+                        .raftDialogCardPointerBarrier()
             ) {
                 Column(
                     modifier =
@@ -965,7 +997,7 @@ private fun RaftUnifiedDialogPhoneSheet(
                     .graphicsLayer { translationY = (size.height + keyboardOffset.toPx()) * slide.value }
                     // A cap, not a height (RaftDialogSheet, #5933): the web's phone sheet fits its content.
                     .heightIn(max = sheetHeight)
-                    .raftDialogContentPointerBarrier(),
+                    .raftDialogCardPointerBarrier(),
             commitEnabled = commit.enabled && commit.onCommit != null,
             commitLoading = commit.loading,
             commitVariant = commit.variant,
@@ -1124,7 +1156,7 @@ private fun RaftUnifiedSideDrawerWindow(
                 modifier
                     .align(Alignment.CenterEnd)
                     .graphicsLayer { translationX = size.width * slide.value * direction }
-                    .raftDialogContentPointerBarrier(),
+                    .raftDialogCardPointerBarrier(),
             titleTrailing = titleTrailing,
             closeLabel = closeLabel,
             closeEnabled = dismissEnabled,

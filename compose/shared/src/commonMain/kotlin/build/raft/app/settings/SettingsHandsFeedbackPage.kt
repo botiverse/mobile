@@ -255,6 +255,7 @@ private fun SettingsHandsFeedbackScreen(active: Boolean = true) {
     SettingsDetailShell(
         title = settingsHandsFeedbackTitle(),
         subtitle = settingsHandsFeedbackSubtitle(),
+        imePaddingEnabled = false,
         onBack = {
             voiceDictationHost.controller.cancel()
             router.closePage()

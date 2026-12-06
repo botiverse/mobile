@@ -782,6 +782,7 @@ internal fun SettingsFeedbackTicketsScreen(
         subtitle = "",
         iconName = if (detail == null) RaftLucideIconName.Feedback else null,
         onBack = actions.onBack,
+        imePaddingEnabled = detail == null,
         titleContent = if (detail != null && ticket != null) {
             { FeedbackTicketHeadTitle(ticket) }
         } else {

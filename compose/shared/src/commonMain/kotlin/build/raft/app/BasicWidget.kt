@@ -90,6 +90,11 @@ import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.unit.Velocity
+import build.raft.designsystem.components.rememberRaftKeyboardDismiss
 import build.raft.app.data.RaftComposerSendKey
 import androidx.compose.material3.Text
 import androidx.compose.ui.Alignment
@@ -1127,6 +1132,14 @@ internal val LocalRaftInputFocusOwnerRegistry =
     compositionLocalOf<RaftInputFocusOwnerRegistry?> { null }
 
 /**
+ * Tracks whether any descendant inside the nearest [RaftInputFocusDismissHost] currently holds
+ * Compose focus (including design-system inputs that do not register in [LocalRaftInputFocusOwnerRegistry]).
+ * Backed by a single-element [BooleanArray] so focus flips never trigger recomposition.
+ */
+internal val LocalRaftHostDescendantFocus =
+    compositionLocalOf<BooleanArray?> { null }
+
+/**
  * Resolves focused-input geometry from the registry that is current where this resolver is
  * composed. Modal installs its own focus-dismiss host, so callers must acquire this resolver from
  * inside modal content rather than capture the page-level registry before entering [Modal].
@@ -1206,14 +1219,63 @@ internal fun RaftInputFocusDismissHost(
     content: @Composable (Modifier) -> Unit
 ) {
     val registry = remember { RaftInputFocusOwnerRegistry() }
-    CompositionLocalProvider(LocalRaftInputFocusOwnerRegistry provides registry) {
+    val descendantFocus = remember { BooleanArray(1) }
+    CompositionLocalProvider(
+        LocalRaftInputFocusOwnerRegistry provides registry,
+        LocalRaftHostDescendantFocus provides descendantFocus,
+    ) {
         content(
-            Modifier.dismissInputFocusOnOutsidePointerDown(
-                registry = registry,
-                enabled = registry.hasActiveOwner
-            )
+            Modifier
+                .onFocusChanged { descendantFocus[0] = it.hasFocus }
+                .dismissInputFocusOnOutsidePointerDown(
+                    registry = registry,
+                    enabled = registry.hasActiveOwner
+                )
         )
     }
+}
+
+/**
+ * Dismisses active focus and the software keyboard on the first user vertical scroll delta.
+ *
+ * When [isFocused] is omitted, reads the enclosing [RaftInputFocusDismissHost]'s descendant focus
+ * flag and registry (falling back to unconditional dismissal if no host is installed), doing zero
+ * work on scroll frames while no input has focus.
+ */
+@Composable
+internal fun Modifier.raftDismissKeyboardOnScroll(
+    isFocused: (() -> Boolean)? = null,
+): Modifier {
+    val dismissKeyboard = rememberRaftKeyboardDismiss()
+    val registry = LocalRaftInputFocusOwnerRegistry.current
+    val descendantFocus = LocalRaftHostDescendantFocus.current
+    val currentIsFocused by rememberUpdatedState(isFocused)
+    val connection =
+        remember(dismissKeyboard, registry, descendantFocus) {
+            object : NestedScrollConnection {
+                private var dismissedThisDrag = false
+
+                override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                    if (source == NestedScrollSource.UserInput && available.y != 0f && !dismissedThisDrag) {
+                        val active =
+                            currentIsFocused?.invoke()
+                                ?: (descendantFocus?.get(0) == true || registry?.hasActiveOwner == true || (descendantFocus == null && registry == null))
+                        if (active) {
+                            dismissedThisDrag = true
+                            descendantFocus?.set(0, false)
+                            dismissKeyboard()
+                        }
+                    }
+                    return Offset.Zero
+                }
+
+                override suspend fun onPreFling(available: Velocity): Velocity {
+                    dismissedThisDrag = false
+                    return Velocity.Zero
+                }
+            }
+        }
+    return this.nestedScroll(connection)
 }
 
 /**

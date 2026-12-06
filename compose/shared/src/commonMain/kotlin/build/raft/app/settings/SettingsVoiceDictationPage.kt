@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -22,13 +24,18 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import build.raft.app.RaftColor
 import build.raft.app.RaftLucideIconName
 import build.raft.app.RaftTraceIdNote
+import build.raft.app.raftDismissKeyboardOnScroll
 import build.raft.app.components.RaftSlotIcon
+import build.raft.app.components.rememberRaftDesignSystemEditor
+import build.raft.designsystem.components.rememberRaftKeyboardDismiss
 import build.raft.app.data.DataRequestPriority
 import build.raft.app.data.RaftSharedStoreRegistry
 import build.raft.app.data.SharedVoiceDictationDictionaryStore
@@ -124,7 +131,13 @@ internal fun SettingsVoiceDictationContent(
 
     LazyColumn(
         state = rememberSettingsSearchListState(),
-        modifier = Modifier.fillMaxSize().background(RaftColor.Canvas).raftSafeAreaHorizontalPadding().padding(horizontal = settingsPageHorizontalPadding()),
+        modifier =
+            Modifier
+                .fillMaxSize()
+                .background(RaftColor.Canvas)
+                .raftSafeAreaHorizontalPadding()
+                .raftDismissKeyboardOnScroll()
+                .padding(horizontal = settingsPageHorizontalPadding()),
         contentPadding = PaddingValues(vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(RaftTheme.controls.settingsCardGap),
     ) {
@@ -299,6 +312,23 @@ private fun SettingsVoiceDictionaryCard(
             )
         }
         if (canEdit) {
+            val dismissKeyboard = rememberRaftKeyboardDismiss()
+            val termEditor =
+                rememberRaftDesignSystemEditor(
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions =
+                        KeyboardActions(
+                            onDone = {
+                                dismissKeyboard()
+                                if (draft.isNotBlank()) submitDraft()
+                            }
+                        ),
+                    keyboardHeightChange = {},
+                    focusRequester = remember { FocusRequester() },
+                    autoFocus = false,
+                    onFocus = {},
+                    onBlur = {},
+                )
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -314,7 +344,9 @@ private fun SettingsVoiceDictionaryCard(
                     placeholder = stringResource(Res.string.settings_voice_dictionary_add_placeholder),
                     invalid = localInvalid != null || localFull || failure?.first == VoiceDictionaryAction.Add,
                     enabled = !adding,
-                    modifier = Modifier.weight(1f).testTag(SettingsVoiceDictionaryAddFieldTag),
+                    keyboardOptions = termEditor.keyboardOptions,
+                    keyboardActions = termEditor.keyboardActions,
+                    modifier = Modifier.weight(1f).testTag(SettingsVoiceDictionaryAddFieldTag).then(termEditor.modifier),
                 )
                 RaftButton(
                     text = stringResource(Res.string.settings_voice_dictionary_add_action),

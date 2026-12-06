@@ -34,6 +34,7 @@ import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import build.raft.designsystem.components.rememberRaftKeyboardDismiss
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -334,23 +335,31 @@ internal fun AgentContextViewPanelSurface(
     val isVerified = loadedContext?.verification == AgentContextViewVerification.Verified
     var showVerifiedInfo by remember(request.messageId, loadedContext?.verification) { mutableStateOf(false) }
 
-    CompositionLocalProvider(LocalRaftSurfaceColor provides colors.layerCanvas) {
-        Column(
-            modifier =
-                modifier
-                    .fillMaxSize()
-                    .background(colors.layerCanvas)
-                    .testTag(AGENT_CONTEXT_PANEL_ROOT_TAG),
-        ) {
-            AgentContextPanelHeader(
-                request = request,
-                isSidePanel = isSidePanel,
-                isVerified = isVerified,
-                onToggleVerified = { showVerifiedInfo = !showVerifiedInfo },
-                rawJson = okAnswer?.rawJson,
-                onCopyRaw = onCopyRaw,
-                onClose = onClose,
-            )
+    val dismissKeyboard = rememberRaftKeyboardDismiss()
+    val closePanel: () -> Unit = {
+        dismissKeyboard()
+        onClose()
+    }
+
+    RaftInputFocusDismissHost { focusDismissModifier ->
+        CompositionLocalProvider(LocalRaftSurfaceColor provides colors.layerCanvas) {
+            Column(
+                modifier =
+                    modifier
+                        .then(focusDismissModifier)
+                        .fillMaxSize()
+                        .background(colors.layerCanvas)
+                        .testTag(AGENT_CONTEXT_PANEL_ROOT_TAG),
+            ) {
+                AgentContextPanelHeader(
+                    request = request,
+                    isSidePanel = isSidePanel,
+                    isVerified = isVerified,
+                    onToggleVerified = { showVerifiedInfo = !showVerifiedInfo },
+                    rawJson = okAnswer?.rawJson,
+                    onCopyRaw = onCopyRaw,
+                    onClose = closePanel,
+                )
 
             Box(
                 Modifier
@@ -424,6 +433,7 @@ internal fun AgentContextViewPanelSurface(
                     Modifier
                         .weight(1f)
                         .fillMaxWidth()
+                        .raftDismissKeyboardOnScroll()
                         .verticalScroll(scrollState)
                         .padding(horizontal = 16.dp, vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -482,6 +492,7 @@ internal fun AgentContextViewPanelSurface(
                     )
                 }
             }
+        }
         }
     }
 }

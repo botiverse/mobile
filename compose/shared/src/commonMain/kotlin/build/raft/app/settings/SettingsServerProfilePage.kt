@@ -40,6 +40,8 @@ import build.raft.designsystem.components.RaftTextFieldAddonVariant
 import build.raft.designsystem.components.RaftSwitch
 import build.raft.app.components.raftLookOverlaySurface
 import build.raft.app.components.rememberRaftDesignSystemEditor
+import build.raft.app.raftDismissKeyboardOnScroll
+import build.raft.designsystem.components.rememberRaftKeyboardDismiss
 import build.raft.app.compat.ui.keyboardHeightChange
 import build.raft.app.shell.raftBottomSafeAreaPadding
 import build.raft.app.shell.raftWindowTopSafeAreaPadding
@@ -209,7 +211,13 @@ internal fun SharedSettingsServerContent(
     // Web: each section is `mb-6`, 24dp apart.
     LazyColumn(
         state = rememberSettingsSearchListState(),
-        modifier = Modifier.fillMaxSize().background(RaftColor.Canvas).raftSafeAreaHorizontalPadding().padding(16.dp),
+        modifier =
+            Modifier
+                .fillMaxSize()
+                .background(RaftColor.Canvas)
+                .raftSafeAreaHorizontalPadding()
+                .raftDismissKeyboardOnScroll()
+                .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(24.dp)
     ) {
         if (showProfileCard) {
@@ -351,9 +359,28 @@ private fun SettingsServerProfileFormCard(
                 labelSize = RaftFieldLabelSize.Sm,
                 enabled = canSave && !busy
             ) {
+                val dismissKeyboard = rememberRaftKeyboardDismiss()
+                val nameEditor =
+                    rememberRaftDesignSystemEditor(
+                        keyboardOptions = RaftTextFieldDefaults.NoAutoCorrectKeyboardOptions.copy(imeAction = ImeAction.Done),
+                        keyboardActions =
+                            KeyboardActions(
+                                onDone = {
+                                    dismissKeyboard()
+                                    if (enabled) onSubmit()
+                                }
+                            ),
+                        keyboardHeightChange = {},
+                        focusRequester = remember { FocusRequester() },
+                        autoFocus = false,
+                        onFocus = {},
+                        onBlur = {},
+                    )
                 RaftTextField(
                     value = if (canSave) draftName else currentName,
-                    keyboardOptions = RaftTextFieldDefaults.NoAutoCorrectKeyboardOptions,
+                    modifier = Modifier.fillMaxWidth().then(nameEditor.modifier),
+                    keyboardOptions = nameEditor.keyboardOptions,
+                    keyboardActions = nameEditor.keyboardActions,
                     onValueChange = onNameChange,
                     placeholder = currentName.ifBlank { stringResource(Res.string.settings_server_placeholder_name) }
                 )

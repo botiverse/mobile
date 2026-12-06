@@ -108,7 +108,12 @@ private fun AssistantLoadingView(onBack: () -> Unit) {
 @Composable
 private fun AssistantCreateView(form: AssistantCreateForm, actions: AssistantPageActions) {
     val colors = RaftTheme.colors
-    SettingsDetailShell(title = stringResource(Res.string.assistant_title), subtitle = "", onBack = actions.onBack) {
+    SettingsDetailShell(
+        title = stringResource(Res.string.assistant_title),
+        subtitle = "",
+        onBack = actions.onBack,
+        imePaddingEnabled = false,
+    ) {
         Column(
             Modifier
                 .fillMaxSize()
@@ -232,6 +237,7 @@ private fun AssistantConversationView(
         title = assistant.name,
         subtitle = subtitle,
         onBack = actions.onBack,
+        imePaddingEnabled = false,
         titleContent = { AssistantConversationTitle(assistant.name, subtitle, paused) },
         trailingContent = {
             RaftIconButton(
