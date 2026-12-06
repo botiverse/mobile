@@ -18,7 +18,7 @@ import build.raft.app.network.RaftRequestPriority
 import build.raft.app.network.RaftWireTransferProgress
 import java.nio.charset.StandardCharsets
 import java.util.Base64
-import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -33,7 +33,7 @@ class AndroidNetworkPrewarmControllerTest {
     private val nowMs = 1_800_000_000_000L
 
     @Test
-    fun foregroundPrewarmProactivelyRefreshesExpiredJwtBeforeCallingAuthMe() = runTest {
+    fun foregroundPrewarmProactivelyRefreshesExpiredJwtBeforeCallingAuthMe() = runBlocking {
         val expiredJwt = testJwt(iatSec = (nowMs / 1_000L) - 1_200L, expSec = (nowMs / 1_000L) - 300L)
         val freshJwt = testJwt(iatSec = nowMs / 1_000L, expSec = (nowMs / 1_000L) + 900L)
         val sessionStore = KeyValueAuthSessionStore(InMemoryRaftKeyValueStore()).apply {
@@ -98,7 +98,10 @@ class AndroidNetworkPrewarmControllerTest {
 
         val response = AndroidNetworkPrewarmController.executeForegroundPrewarm(client, serverId = "server-1")
 
-        assertTrue(response.isSuccessful)
+        assertTrue(
+            "expected successful prewarm, got code=${response.code} error=${response.errorBodyText} calls=$calls",
+            response.isSuccessful,
+        )
         assertEquals(200, response.code)
         assertEquals(freshJwt, sessionStore.readSession()?.accessToken)
         assertEquals(
