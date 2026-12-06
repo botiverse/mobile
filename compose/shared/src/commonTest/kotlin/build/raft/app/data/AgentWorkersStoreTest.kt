@@ -573,4 +573,48 @@ class AgentWorkersStoreTest {
         assertTrue(owner.acceptProcessMutation(grant, event, source = "process_normal_realtime"))
         assertEquals(listOf(RaftAgentWorkersChangedSignal(serverId, agent1, "d0000042", "2026-11-25T10:15:00.000Z")), received)
     }
+
+    @Test
+    fun freshnessAndVisibilityCatchUpAlsoRefreshRecentWorkersWhenPanelOpen() = runTest {
+        var reads = 0
+        var recentReads = 0
+        val freshness = MutableSharedFlow<RaftFreshnessEvent>(extraBufferCapacity = 8)
+        var now = 1_000_000L
+        val store =
+            AgentWorkersStore(
+                listWorkers = { _, _ -> reads += 1; known() },
+                stopWorker = { _, _ -> DataResult.Content(AgentWorkerStopOutcome.Stopped) },
+                scope = backgroundScope,
+                listRecentWorkers = { _, _, _ -> recentReads += 1; DataResult.Content(emptyList()) },
+                freshness = freshness,
+                wallNowMillis = { now },
+                monotonicNowMillis = { now },
+                liveConnectionToken = { 1L },
+            )
+        store.dispatch(AgentWorkersIntent.Bind(serverId, agent1, enabled = true))
+        runCurrent()
+        store.dispatch(AgentWorkersIntent.SetPanelOpen(true))
+        runCurrent()
+        assertEquals(2, reads)
+        assertEquals(1, recentReads)
+
+        // Reconnect catch-up refreshes both live workers and recent workers when panel is open.
+        freshness.tryEmit(RaftFreshnessEvent(RaftFreshnessTrigger.Reconnect, serverId = serverId, transportEpoch = 2L))
+        runCurrent()
+        assertEquals(3, reads)
+        assertEquals(2, recentReads, "Reconnect catch-up must also refresh recent workers when panel is open")
+
+        // Visibility return draining a held Foreground event also refreshes recent workers.
+        store.dispatch(AgentWorkersIntent.SetPageVisible(false))
+        now += RAFT_FRESHNESS_CONNECTED_FOREGROUND_SKIP_MILLIS + 1L
+        freshness.tryEmit(RaftFreshnessEvent(RaftFreshnessTrigger.Foreground))
+        runCurrent()
+        assertEquals(3, reads)
+        assertEquals(2, recentReads)
+
+        store.dispatch(AgentWorkersIntent.SetPageVisible(true))
+        runCurrent()
+        assertEquals(4, reads)
+        assertEquals(3, recentReads, "Visibility catch-up must also refresh recent workers when panel is open")
+    }
 }

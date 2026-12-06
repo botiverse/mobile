@@ -118,7 +118,6 @@ import kotlin.time.TimeSource
         var toCancel: Job? = null
         val toStart =
             synchronized(lock) {
-                gateForLocked(normalizedServerId).noteRealtimeSync()
                 val eventAt = timeSource.markNow()
                 val existing = pendingRealtime[normalizedServerId]
                 val existingActive = existing?.isPendingOrActive() == true
@@ -189,6 +188,9 @@ import kotlin.time.TimeSource
                                         coalesceFreshWithin,
                                         target.eventAt,
                                     )
+                                    synchronized(lock) {
+                                        gateForLocked(normalizedServerId).noteRealtimeSync()
+                                    }
                                 } catch (cancellation: CancellationException) {
                                     throw cancellation
                                 } catch (error: Throwable) {
