@@ -146,6 +146,32 @@ class CanonicalMessageV2RetractionTest {
                     ),
                 )
                 assertEquals(listOf(setOf("att-1"), setOf("att-3")), evictedBatches)
+
+                // Message whose text body itself contains `"attachments":[]` AND carries a real
+                // attachment must still evict that attachment on retraction (fail-safe pre-filter).
+                val attTricky = CanonicalAttachmentV2("att-tricky", "secret.png", "image/png", 40, hasThumbnail = true)
+                store.applyIncremental(
+                    CanonicalMessageV2IncrementalFrame(
+                        scope,
+                        listOf(
+                            envelope(
+                                fact(3).copy(
+                                    content = """debug payload {"attachments":[]} with real image""",
+                                    attachments = listOf(attTricky),
+                                ),
+                            ),
+                        ),
+                        cursor(3),
+                    ),
+                )
+                store.applyIncremental(
+                    CanonicalMessageV2IncrementalFrame(
+                        scope,
+                        listOf(envelope(fact(3).copy(deletedAt = retractedAt, attachments = emptyList()))),
+                        cursor(3),
+                    ),
+                )
+                assertEquals(listOf(setOf("att-1"), setOf("att-3"), setOf("att-tricky")), evictedBatches)
             }
         } finally {
             RaftImageCacheHooks.evictAttachmentImageCaches = previousEvict

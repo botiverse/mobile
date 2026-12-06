@@ -1530,7 +1530,9 @@ fun CanonicalMessageV2ScopePoisoned.diagnosticsLabel(): String = "fact=${factId.
         val bytes = encodeCanonicalMessageV2(envelope, scope.serverId)
         // #raft-architecture:#56: evict cached attachment bytes whenever a stored message is
         // retracted (`deletedAt != null`) or has one or more attachments removed while staying live.
-        if (storedRow != null && !storedRow.canonicalFactJson.contains(EMPTY_ATTACHMENTS_BYTES_MARKER)) {
+        // Fail-safe pre-filter: skip only when canonical bytes cannot contain any attachment object
+        // (`"attachments":[{`). A false positive merely decodes once and can never miss an eviction.
+        if (storedRow != null && storedRow.canonicalFactJson.contains(NON_EMPTY_ATTACHMENTS_BYTES_MARKER)) {
             val priorEnvelope = stored?.envelope ?: decodeStoredFact(scope, incoming.fact.id, storedRow.canonicalFactJson)
             val priorIds = priorEnvelope.fact.attachments.mapNotNull { it.id.trim().takeIf(String::isNotEmpty) }.toSet()
             if (priorIds.isNotEmpty()) {
@@ -3189,8 +3191,8 @@ private fun encodeUnknownFields(fields: Set<MessageAggregateField>): String? =
 /** The `$.fact.deletedAt` key as it appears in canonical bytes (pre-filter only; the decode decides). */
 private const val RETRACTION_BYTES_MARKER = "\"deletedAt\":"
 
-/** Empty attachments array in canonical bytes (pre-filter to avoid decoding attachmentless messages on update). */
-private const val EMPTY_ATTACHMENTS_BYTES_MARKER = "\"attachments\":[]"
+/** Non-empty attachments array prefix in compact canonical bytes (fail-safe pre-filter; decode decides). */
+private const val NON_EMPTY_ATTACHMENTS_BYTES_MARKER = "\"attachments\":[{"
 
 /** The `$.fact.systemSubtype` key as it appears in canonical bytes (pre-filter only; the decode decides). */
 private const val SYSTEM_SUBTYPE_BYTES_MARKER = "\"systemSubtype\":"
