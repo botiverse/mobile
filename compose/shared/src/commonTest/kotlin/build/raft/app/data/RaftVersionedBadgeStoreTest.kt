@@ -1137,4 +1137,139 @@ class RaftVersionedBadgeStoreTest {
         assertEquals(10L, engine.serverState("s1")?.lastSnapshotReadSeq)
         assertEquals(1, engine.diagnosticsSnapshot("s1", nowMs = now).readSeqRegressed)
     }
+
+    @Test
+    fun laggingNonHttpBadgeRaiseBehindLocalReadSeqIsGuardedAndCountedPerSource() {
+        var now = 100_000L
+        val engine = newEngine(nowProvider = { now })
+
+        // Authoritative HTTP snapshot establishes baseline count=2, readSeq=10.
+        engine.applyFullSnapshot(
+            RaftVersionedBadgeSnapshot(
+                computedAt = 1_000L,
+                total = 2,
+                byServer = listOf(RaftServerBadgeTerm("s1", count = 2, readSeq = 10L)),
+            ),
+            source = RaftVersionedBadgeSource.Http,
+            nowMs = now,
+        )
+
+        // Normal read advances localReadSeq=20 without arming a hold (recordObservedReadSeq).
+        now += 1_000L
+        engine.recordObservedReadSeq(serverId = "s1", readSeq = 20L, nowMs = now)
+        assertNull(engine.serverState("s1")?.hold)
+        assertEquals(20L, engine.serverState("s1")?.localReadSeq)
+
+        // 1) Lagging realtime full snapshot (readSeq=15 < localReadSeq=20) trying to raise 2 -> 5 is guarded.
+        now += 1_000L
+        val rtRaise =
+            engine.applyFullSnapshot(
+                RaftVersionedBadgeSnapshot(
+                    computedAt = 2_000L,
+                    total = 5,
+                    byServer = listOf(RaftServerBadgeTerm("s1", count = 5, readSeq = 15L)),
+                ),
+                source = RaftVersionedBadgeSource.Realtime,
+                nowMs = now,
+            )
+        assertEquals(2, rtRaise.effectiveTotal)
+        assertEquals(15L, engine.serverState("s1")?.lastSnapshotReadSeq)
+
+        // 2) Lagging sync & retract single-server terms trying to raise 2 -> 4 are guarded and counted separately.
+        now += 1_000L
+        val syncRaise =
+            engine.applySingleServerTerm(
+                RaftSingleServerBadgeTerm("s1", serverBadge = 4, computedAt = 3_000L, readSeq = 16L),
+                source = RaftVersionedBadgeSource.Sync,
+                nowMs = now,
+            )
+        assertEquals(2, syncRaise.effectiveServerCount)
+        now += 1_000L
+        val retractRaise =
+            engine.applySingleServerTerm(
+                RaftSingleServerBadgeTerm("s1", serverBadge = 4, computedAt = 4_000L, readSeq = 17L),
+                source = RaftVersionedBadgeSource.Retract,
+                nowMs = now,
+            )
+        assertEquals(2, retractRaise.effectiveServerCount)
+
+        // 3) Lagging realtime lowering (2 -> 1) is NOT blocked and NOT counted as guarded.
+        now += 1_000L
+        val rtLower =
+            engine.applyFullSnapshot(
+                RaftVersionedBadgeSnapshot(
+                    computedAt = 5_000L,
+                    total = 1,
+                    byServer = listOf(RaftServerBadgeTerm("s1", count = 1, readSeq = 18L)),
+                ),
+                source = RaftVersionedBadgeSource.Realtime,
+                nowMs = now,
+            )
+        assertEquals(1, rtLower.effectiveTotal)
+
+        // 4) Non-lagging alert push (readSeq=0 omitted) is NOT blocked when hold is null.
+        now += 1_000L
+        val alertOmittedSeq =
+            engine.applySingleServerTerm(
+                RaftSingleServerBadgeTerm("s1", serverBadge = 3, computedAt = 6_000L, readSeq = 0L),
+                source = RaftVersionedBadgeSource.Alert,
+                nowMs = now,
+            )
+        assertEquals(3, alertOmittedSeq.effectiveServerCount)
+
+        // 5) Arm an active ReadSeq hold (target=30, count=0) without double-counting header; lagging HTTP raise is guarded.
+        now += 1_000L
+        engine.recordLocalLoweringWrite(
+            serverId = "s1",
+            newLocalCount = 0,
+            readSeq = 30L,
+            nowMs = now,
+            countReadSeqHeader = false,
+        )
+        assertIs<ActiveBadgeHold.ReadSeq>(engine.serverState("s1")?.hold)
+        now += 1_000L
+        val heldHttpRaise =
+            engine.applyFullSnapshot(
+                RaftVersionedBadgeSnapshot(
+                    computedAt = 7_000L,
+                    total = 3,
+                    byServer = listOf(RaftServerBadgeTerm("s1", count = 3, readSeq = 25L)),
+                ),
+                source = RaftVersionedBadgeSource.Http,
+                nowMs = now,
+            )
+        assertEquals(0, heldHttpRaise.effectiveTotal)
+        assertEquals(1, heldHttpRaise.heldServerCount)
+
+        // 6) Verify per-source guarded counters & single header count, and reset on resetCounters=true.
+        val diag = engine.diagnosticsSnapshot("s1", nowMs = now, resetCounters = true)
+        assertEquals(1, diag.readSeqHeadersSeen)
+        assertEquals(1, diag.readSeqGuardedRealtime)
+        assertEquals(1, diag.readSeqGuardedSync)
+        assertEquals(1, diag.readSeqGuardedRetract)
+        assertEquals(0, diag.readSeqGuardedAlert)
+        assertEquals(1, diag.readSeqGuardedHttp)
+
+        val afterReset = engine.diagnosticsSnapshot("s1", nowMs = now)
+        assertEquals(0, afterReset.readSeqGuardedRealtime)
+        assertEquals(0, afterReset.readSeqGuardedSync)
+        assertEquals(0, afterReset.readSeqGuardedRetract)
+        assertEquals(0, afterReset.readSeqGuardedHttp)
+
+        // 7) Caught-up realtime snapshot (readSeq=30 >= localReadSeq=30) releases hold and applies new count=2.
+        now += 1_000L
+        val caughtUp =
+            engine.applyFullSnapshot(
+                RaftVersionedBadgeSnapshot(
+                    computedAt = 8_000L,
+                    total = 2,
+                    byServer = listOf(RaftServerBadgeTerm("s1", count = 2, readSeq = 30L)),
+                ),
+                source = RaftVersionedBadgeSource.Realtime,
+                nowMs = now,
+            )
+        assertEquals(2, caughtUp.effectiveTotal)
+        assertEquals(0, caughtUp.heldServerCount)
+        assertEquals(1, caughtUp.holdsReleased)
+    }
 }

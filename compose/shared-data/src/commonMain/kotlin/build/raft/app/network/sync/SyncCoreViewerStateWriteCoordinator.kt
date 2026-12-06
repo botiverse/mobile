@@ -51,6 +51,7 @@ import kotlinx.coroutines.flow.asSharedFlow
         val succeeded: Boolean = true,
         val readStateVersion: Long? = null,
         val maxReadSeq: Long? = null,
+        val readSeq: Long? = null,
         val taskId: TaskId? = null,
         val readStateEvent: PerReceiverReadStateChanged? = null,
         val invalidateReason: String = "read_ack",

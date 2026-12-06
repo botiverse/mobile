@@ -716,6 +716,11 @@ class RaftBadgeTelemetryTest {
                 holdsReleasedBySnapshot = 2,
                 snapshotReadSeqMax = 57L,
                 activeInSnapshot = true,
+                readSeqGuardedAlert = 1,
+                readSeqGuardedSync = 2,
+                readSeqGuardedRetract = 3,
+                readSeqGuardedRealtime = 4,
+                readSeqGuardedHttp = 5,
             )
         assertTrue(
             recorder.onForegroundSyncCompleted(
@@ -755,6 +760,11 @@ class RaftBadgeTelemetryTest {
         assertEquals(3, attrs["read_seq_headers_seen"]?.jsonPrimitive?.int)
         assertEquals(57L, attrs["snapshot_read_seq_max"]?.jsonPrimitive?.long)
         assertEquals(true, attrs["active_in_snapshot"]?.jsonPrimitive?.boolean)
+        assertEquals(1, attrs["read_seq_guarded_alert"]?.jsonPrimitive?.int)
+        assertEquals(2, attrs["read_seq_guarded_sync"]?.jsonPrimitive?.int)
+        assertEquals(3, attrs["read_seq_guarded_retract"]?.jsonPrimitive?.int)
+        assertEquals(4, attrs["read_seq_guarded_realtime"]?.jsonPrimitive?.int)
+        assertEquals(5, attrs["read_seq_guarded_http"]?.jsonPrimitive?.int)
         assertEquals("cold", attrs["launch"]?.jsonPrimitive?.content)
         assertEquals(true, attrs["sync_ok"]?.jsonPrimitive?.boolean)
 
