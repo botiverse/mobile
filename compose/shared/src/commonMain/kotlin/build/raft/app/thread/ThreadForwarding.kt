@@ -21,6 +21,13 @@ import build.raft.designsystem.components.RaftBannerSize
 import build.raft.designsystem.components.RaftBannerStatus
 import build.raft.designsystem.gesture.rememberRaftBackSwipeScroll
 import build.raft.app.components.rememberRaftTextareaEditorModifier
+import build.raft.app.compat.ui.raftImeAwareBottomPadding
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import build.raft.app.currentRaftTimeContextProvider
 import build.raft.designsystem.components.RaftField
 import build.raft.designsystem.components.RaftTextarea
@@ -1214,6 +1221,8 @@ internal fun <T> RaftForwardTargetPicker(
     allowMultiSelect: Boolean = singleTapContinues,
     // The Agent Lounge is available to the viewer here: the destination filter offers "Lounges".
     loungeFilterAvailable: Boolean = false,
+    // Set false when the outer host (e.g. RaftWebPageForwardSheet) already applies safeDrawing/IME padding.
+    imePaddingEnabled: Boolean = true,
 ) {
     var multiSelect by remember(state.sessionKey) { mutableStateOf(!singleTapContinues) }
     // The destination type filter lasts one picker session (a new open starts unfiltered).
@@ -1267,6 +1276,28 @@ internal fun <T> RaftForwardTargetPicker(
                     .background(RaftColor.SurfaceWhite)
                     .raftNativeDispatchCapture()
         )
+        val focusManager = LocalFocusManager.current
+        val keyboardController = LocalSoftwareKeyboardController.current
+        val searchFocused = remember { BooleanArray(1) }
+        fun dismissKeyboard() {
+            searchFocused[0] = false
+            focusManager.clearFocus(force = true)
+            keyboardController?.hide()
+        }
+        val dismissKeyboardOnDrag =
+            remember(focusManager, keyboardController, searchFocused) {
+                object : NestedScrollConnection {
+                    override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                        if (source == NestedScrollSource.UserInput && available.y != 0f && searchFocused[0]) {
+                            searchFocused[0] = false
+                            focusManager.clearFocus(force = true)
+                            keyboardController?.hide()
+                        }
+                        return Offset.Zero
+                    }
+                }
+            }
+        val showBottomActionBar = multiSelect && state.selectedItems.isNotEmpty()
         Column(modifier = Modifier.fillMaxSize().background(RaftColor.SurfaceWhite)) {
             RaftForwardPickerHeader(
                 subtitle =
@@ -1279,6 +1310,7 @@ internal fun <T> RaftForwardTargetPicker(
                 multiSelectAvailable = allowMultiSelect,
                 dismissEnabled = state.dismissEnabled,
                 onBack = {
+                    dismissKeyboard()
                     if (singleTapContinues && multiSelect) {
                         state.selectedKeys.forEach { key ->
                             onIntent(RaftForwardTargetPickerIntent.RemoveSelection(key))
@@ -1289,6 +1321,7 @@ internal fun <T> RaftForwardTargetPicker(
                     }
                 },
                 onStartMultiSelect = {
+                    dismissKeyboard()
                     state.selectedKeys.forEach { key ->
                         onIntent(RaftForwardTargetPickerIntent.RemoveSelection(key))
                     }
@@ -1313,7 +1346,9 @@ internal fun <T> RaftForwardTargetPicker(
                 enabled = searchInputInteractive,
                 autoFocus = singleTapContinues && raftPlatformHasFinePointer(),
                 focusKey = state.sessionKey,
-                onQueryChange = { onIntent(RaftForwardTargetPickerIntent.QueryChanged(it)) }
+                onQueryChange = { onIntent(RaftForwardTargetPickerIntent.QueryChanged(it)) },
+                onSearchAction = ::dismissKeyboard,
+                onFocusChanged = { searchFocused[0] = it },
             )
             key(state.sessionKey) {
                 RaftForwardDestinationFilterButton(
@@ -1337,7 +1372,19 @@ internal fun <T> RaftForwardTargetPicker(
             } else {
                 Spacer(modifier = Modifier.height(ForwardPickerBodyPadding))
             }
-            Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
+            Box(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .then(
+                            if (showBottomActionBar || !imePaddingEnabled) {
+                                Modifier
+                            } else {
+                                Modifier.raftImeAwareBottomPadding(baseBottomPadding = 0.dp, bottomSafeArea = 0.dp)
+                            }
+                        )
+            ) {
                 if (shown.items.isEmpty() && conversationItems.isEmpty() && (loading || filterNeedsNextPage)) {
                     Column(modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) {
                         repeat(4) { ThreadForwardSearchingSkeletonRow() }
@@ -1374,7 +1421,11 @@ internal fun <T> RaftForwardTargetPicker(
                 } else {
                     LazyColumn(
                         state = listState,
-                        modifier = Modifier.fillMaxWidth().background(RaftColor.Canvas),
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .background(RaftColor.Canvas)
+                                .nestedScroll(dismissKeyboardOnDrag),
                         contentPadding = PaddingValues(bottom = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(ForwardPickerListRowGap)
                     ) {
@@ -1396,6 +1447,7 @@ internal fun <T> RaftForwardTargetPicker(
                                     showCheckbox = multiSelect,
                                     interactive = state.interactive,
                                     onClick = {
+                                        dismissKeyboard()
                                         raftForwardPickerRowTap(
                                             state = state,
                                             rowTarget = rowTarget,
@@ -1427,6 +1479,7 @@ internal fun <T> RaftForwardTargetPicker(
                                 showCheckbox = multiSelect,
                                 interactive = state.interactive,
                                 onClick = {
+                                    dismissKeyboard()
                                     raftForwardPickerRowTap(
                                         state = state,
                                         rowTarget = rowTarget,
@@ -1473,17 +1526,22 @@ internal fun <T> RaftForwardTargetPicker(
                     }
                 }
             }
-            if (multiSelect && state.selectedItems.isNotEmpty()) {
+            if (showBottomActionBar) {
                 Column(
                     modifier =
                         Modifier
                             .fillMaxWidth()
                             .background(RaftColor.Canvas)
-                            .padding(
-                                start = 12.dp,
-                                top = 12.dp,
-                                end = 12.dp,
-                                bottom = raftForwardPickerActionBottomPadding(bottomSafeArea)
+                            .padding(start = 12.dp, top = 12.dp, end = 12.dp)
+                            .then(
+                                if (imePaddingEnabled) {
+                                    Modifier.raftImeAwareBottomPadding(
+                                        baseBottomPadding = 12.dp,
+                                        bottomSafeArea = bottomSafeArea.coerceAtLeast(0.dp),
+                                    )
+                                } else {
+                                    Modifier.padding(bottom = 12.dp + bottomSafeArea.coerceAtLeast(0.dp))
+                                }
                             ),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -1504,6 +1562,7 @@ internal fun <T> RaftForwardTargetPicker(
                                 trailingIcon = RaftLucideIconName.X,
                                 modifier = Modifier.semantics { contentDescription = removeLabel },
                                 onClick = {
+                                    dismissKeyboard()
                                     onIntent(RaftForwardTargetPickerIntent.RemoveSelection(selected.stableKey))
                                 },
                                 enabled = state.interactive
@@ -1513,7 +1572,10 @@ internal fun <T> RaftForwardTargetPicker(
                     RaftModalFullWidthActionButton(
                         label = stringResource(Res.string.common_continue),
                         icon = RaftLucideIconName.ChevronRight,
-                        onClick = { onIntent(RaftForwardTargetPickerIntent.Continue) },
+                        onClick = {
+                            dismissKeyboard()
+                            onIntent(RaftForwardTargetPickerIntent.Continue)
+                        },
                         enabled = state.interactive
                     )
                 }

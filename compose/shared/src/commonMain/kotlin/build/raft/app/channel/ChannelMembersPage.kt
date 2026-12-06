@@ -13,20 +13,27 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.isSpecified
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import build.raft.app.compat.ui.raftImeAwareBottomPadding
+import build.raft.app.components.rememberRaftDesignSystemEditor
 import build.raft.app.data.RaftAvatarCacheSubject
 import build.raft.app.members.RaftAvatarWithOriginCorner
 import build.raft.app.model.MemberServerRef
@@ -98,15 +105,30 @@ internal fun ChannelMembersPageHeader(
 internal fun ChannelMembersSearchBar(
     query: TextFieldValue,
     onQueryChange: (TextFieldValue) -> Unit,
+    onSearchAction: () -> Unit = {},
+    onFocusChanged: (Boolean) -> Unit = {},
 ) {
+    val searchActions = KeyboardActions(onSearch = { onSearchAction() })
+    val searchEditor =
+        rememberRaftDesignSystemEditor(
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = searchActions,
+            keyboardHeightChange = {},
+            focusRequester = remember { FocusRequester() },
+            autoFocus = false,
+            onFocus = { onFocusChanged(true) },
+            onBlur = { onFocusChanged(false) },
+        )
     Column(Modifier.fillMaxWidth()) {
         Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
             RaftTextField(
                 value = query,
                 onValueChange = onQueryChange,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().then(searchEditor.modifier),
                 placeholder = stringResource(Res.string.thread_members_search_placeholder),
                 leading = { ChannelMembersIcon(RaftLucideIconName.Search) },
+                keyboardOptions = searchEditor.keyboardOptions,
+                keyboardActions = searchActions,
             )
         }
         Box(Modifier.fillMaxWidth().height(RaftAppStroke.Thin).background(RaftTheme.colors.lineHairline))
@@ -303,7 +325,11 @@ internal fun ChannelMembersAddBar(
         Column(
             Modifier
                 .fillMaxWidth()
-                .padding(start = 12.dp, top = 12.dp, end = 12.dp, bottom = 12.dp + bottomSafeArea),
+                .padding(start = 12.dp, top = 12.dp, end = 12.dp)
+                .raftImeAwareBottomPadding(
+                    baseBottomPadding = 12.dp,
+                    bottomSafeArea = bottomSafeArea,
+                ),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (showAddMember) {
