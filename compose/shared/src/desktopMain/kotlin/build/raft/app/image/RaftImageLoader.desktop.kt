@@ -21,6 +21,10 @@ internal actual suspend fun raftReadBundledImageAsset(context: PlatformContext, 
 internal actual fun raftImageDiskCacheDirectory(context: PlatformContext): Path? =
     RaftDesktopPaths.cacheDir.resolve("raft_image_cache").toOkioPath()
 
+internal actual fun raftDeleteUnbuiltImageDiskCacheDirectory() {
+    runCatching { RaftDesktopPaths.cacheDir.resolve("raft_image_cache").deleteRecursively() }
+}
+
 /**
  * Decoded images at most [RAFT_DESKTOP_MAX_BITMAP_EDGE_PX] on the long edge (Coil's default is
  * 4096). Raft's painters ask Coil for the original size (`rememberAsyncImagePainter` without a

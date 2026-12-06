@@ -97,10 +97,19 @@ import kotlinx.serialization.json.jsonObject
         val expectedGen = generationEngine.partitionGeneration(partition)
         val kinds = generationEngine.baselinedScopeKinds(partition, cleanChannel).ifEmpty { listOf("channel") }
         var updated = 0
+        val evictedAttachmentIds = LinkedHashSet<String>()
         for (kind in kinds) {
             val scope = SyncScopeKey(partition = partition, scopeId = cleanChannel, scopeKind = kind)
+            generationEngine.readFactById(scope, messageId)?.envelope?.fact?.attachments?.forEach { att ->
+                att.id.trim().takeIf(String::isNotEmpty)?.let(evictedAttachmentIds::add)
+            }
             if (generationEngine.recordHiddenForMeOverlay(scope, messageId, expectedGen)) {
                 updated += 1
+            }
+        }
+        if (updated > 0 && evictedAttachmentIds.isNotEmpty()) {
+            build.raft.app.data.runCatchingPreservingCancellation {
+                build.raft.app.data.RaftImageCacheHooks.evictAttachmentImageCaches(evictedAttachmentIds)
             }
         }
         return if (updated > 0) {

@@ -140,3 +140,26 @@ internal fun List<RaftThreadMessageItem>.withKnownRetractionsFrom(
     return if (changed) merged else this
 }
 
+/**
+ * Attachment IDs currently held on [messageId] (in [RaftThreadScreenPayload.originMessage] or
+ * [RaftThreadScreenPayload.messages]), used to evict immutable Coil image caches when a message
+ * is deleted/retracted, hidden, or has attachments revoked (#raft-architecture:#56).
+ */
+internal fun RaftThreadScreenPayload.attachmentIdsForMessage(messageId: String): List<String> {
+    val cleanId = messageId.trim()
+    if (cleanId.isEmpty()) return emptyList()
+    val ids = LinkedHashSet<String>()
+    originMessage?.takeIf { it.id == cleanId }?.attachments?.forEach { att ->
+        att.id.trim().takeIf(String::isNotEmpty)?.let(ids::add)
+    }
+    messages.forEach { message ->
+        if (message.id == cleanId) {
+            message.attachments.forEach { att ->
+                att.id.trim().takeIf(String::isNotEmpty)?.let(ids::add)
+            }
+        }
+    }
+    return ids.toList()
+}
+
+

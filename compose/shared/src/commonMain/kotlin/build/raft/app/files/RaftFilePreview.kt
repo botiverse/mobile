@@ -1559,6 +1559,15 @@ internal class RaftFilePreviewAttachmentUrlCache(
     private fun ThreadAttachmentOpenTarget.containsUrl(candidate: String): Boolean =
         url == candidate || thumbnailUrl == candidate || rasterPreviewUrl == candidate
 
+    /** Drops every cached signed URL entry for [attachmentId] across all owners and dispositions. */
+    fun invalidateAttachment(attachmentId: String) {
+        val cleanId = attachmentId.trim().takeIf { it.isNotEmpty() } ?: return
+        synchronized(lock) {
+            val victims = entries.keys.filter { it.attachmentId == cleanId }
+            victims.forEach(entries::remove)
+        }
+    }
+
     /** Clears all cached signed URLs (called on account sign-out). */
     fun clear() {
         synchronized(lock) { entries.clear() }

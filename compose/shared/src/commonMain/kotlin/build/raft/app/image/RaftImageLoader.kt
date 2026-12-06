@@ -59,6 +59,16 @@ private val raftPrewarmScope = CoroutineScope(SupervisorJob() + Dispatchers.Defa
 /** The loader [raftBuildImageLoader] built last (the singleton), for [raftClearImageCaches]. */
 private val raftBuiltImageLoader = atomic<ImageLoader?>(null)
 
+private val raftImageCacheEvictionLock = SynchronizedObject()
+private var pendingFullDiskCacheClear: Boolean = false
+private val pendingEvictAttachmentIds = LinkedHashSet<String>()
+
+private fun registerRaftImageCacheHooks() {
+    RaftImageCacheHooks.clearImageCaches = ::raftClearImageCaches
+    RaftImageCacheHooks.evictAttachmentImageCaches = ::raftEvictAttachmentImageCaches
+    RaftImageCacheHooks.clearAttachmentImageCaches = ::raftClearAttachmentImageCaches
+}
+
 /** The installed Raft loader, or null before the first page host built it. */
 internal fun raftCurrentImageLoader(): ImageLoader? = raftBuiltImageLoader.value
 
@@ -212,6 +222,10 @@ internal fun raftScheduleStartupAvatarPrewarm(
  * Drops every decoded and on-disk image of the previous account: called when the session is
  * cleared (logout, forced sign-out) or replaced by a different account. Image URLs can be
  * account-scoped (attachments, avatars), so they must not survive into the next session.
+ *
+ * If called on cold start before Coil's singleton [ImageLoader] has been built, records a
+ * pending full disk-cache clear so [raftBuildImageLoader] wipes the on-disk cache before
+ * serving any image to the new session (#raft-architecture:#56).
  */
 suspend fun raftClearImageCaches() {
     RaftSentAttachmentLocalImages.registry.clear()
@@ -223,10 +237,119 @@ suspend fun raftClearImageCaches() {
             raftPrewarmJob.also { raftPrewarmJob = null }
         }
     runCatching { runningPrewarm?.cancelAndJoin() }
-    val loader = raftBuiltImageLoader.value ?: return
+    val loader = raftBuiltImageLoader.value
+    if (loader == null) {
+        synchronized(raftImageCacheEvictionLock) {
+            pendingFullDiskCacheClear = true
+            pendingEvictAttachmentIds.clear()
+        }
+        withContext(Dispatchers.Default) {
+            runCatching { raftDeleteUnbuiltImageDiskCacheDirectory() }
+        }
+        return
+    }
+    synchronized(raftImageCacheEvictionLock) {
+        pendingFullDiskCacheClear = false
+        pendingEvictAttachmentIds.clear()
+    }
     withContext(Dispatchers.Default) {
         runCatching { loader.memoryCache?.clear() }
         runCatching { loader.diskCache?.clear() }
+    }
+}
+
+/**
+ * Evicts Coil memory + disk cache entries (original, thumbnail, and raster-preview keys) and
+ * signed URL cache entries for [attachmentIds] when a message is deleted/retracted or an
+ * attachment is revoked (#raft-architecture:#56).
+ *
+ * Safe to call before [raftBuildImageLoader] runs: pending IDs are evicted from disk on init.
+ */
+suspend fun raftEvictAttachmentImageCaches(attachmentIds: Collection<String>) {
+    val cleanIds = attachmentIds.map(String::trim).filter(String::isNotEmpty).distinct()
+    if (cleanIds.isEmpty()) return
+    val urlCache = build.raft.app.raftFilePreviewAttachmentUrlCache()
+    cleanIds.forEach(urlCache::invalidateAttachment)
+    val keysToEvict = cleanIds.flatMap(::raftAttachmentAllImageCacheKeys).toSet()
+    val loader = raftBuiltImageLoader.value
+    if (loader == null) {
+        synchronized(raftImageCacheEvictionLock) {
+            if (!pendingFullDiskCacheClear) {
+                pendingEvictAttachmentIds.addAll(cleanIds)
+            }
+        }
+        return
+    }
+    withContext(Dispatchers.Default) {
+        runCatching {
+            val memoryCache = loader.memoryCache
+            if (memoryCache != null) {
+                memoryCache.keys
+                    .filter { it.key in keysToEvict }
+                    .forEach(memoryCache::remove)
+            }
+        }
+        runCatching {
+            val diskCache = loader.diskCache
+            if (diskCache != null) {
+                keysToEvict.forEach { key -> runCatching { diskCache.remove(key) } }
+            }
+        }
+    }
+}
+
+/**
+ * Fail-closed eviction of all cached attachment images (all `raft-img-v1:attachment*` memory
+ * keys + Coil disk cache + signed URL cache) when channel or server access is lost
+ * (#raft-architecture:#56).
+ */
+suspend fun raftClearAttachmentImageCaches() {
+    RaftSentAttachmentLocalImages.registry.clear()
+    build.raft.app.raftFilePreviewAttachmentUrlCache().clear()
+    val loader = raftBuiltImageLoader.value
+    if (loader == null) {
+        synchronized(raftImageCacheEvictionLock) {
+            pendingFullDiskCacheClear = true
+            pendingEvictAttachmentIds.clear()
+        }
+        withContext(Dispatchers.Default) {
+            runCatching { raftDeleteUnbuiltImageDiskCacheDirectory() }
+        }
+        return
+    }
+    synchronized(raftImageCacheEvictionLock) {
+        pendingFullDiskCacheClear = false
+        pendingEvictAttachmentIds.clear()
+    }
+    withContext(Dispatchers.Default) {
+        runCatching {
+            val memoryCache = loader.memoryCache
+            if (memoryCache != null) {
+                memoryCache.keys
+                    .filter { raftImageDiskKeyIsImmutable(it.key) }
+                    .forEach(memoryCache::remove)
+            }
+        }
+        runCatching { loader.diskCache?.clear() }
+    }
+}
+
+private fun drainPendingDiskCacheEvictions(diskCache: DiskCache?) {
+    val (shouldClearAll, idsToEvict) =
+        synchronized(raftImageCacheEvictionLock) {
+            val clearAll = pendingFullDiskCacheClear
+            val ids = if (clearAll) emptyList() else pendingEvictAttachmentIds.toList()
+            pendingFullDiskCacheClear = false
+            pendingEvictAttachmentIds.clear()
+            clearAll to ids
+        }
+    if (diskCache == null) return
+    if (shouldClearAll) {
+        runCatching { diskCache.clear() }
+    } else if (idsToEvict.isNotEmpty()) {
+        idsToEvict
+            .flatMap(::raftAttachmentAllImageCacheKeys)
+            .forEach { key -> runCatching { diskCache.remove(key) } }
     }
 }
 
@@ -241,7 +364,7 @@ suspend fun raftClearImageCaches() {
  * Coil 3 has no public "is the default loader created" check, so the exception is the signal.
  */
 fun raftInstallImageLoader() {
-    RaftImageCacheHooks.clearImageCaches = ::raftClearImageCaches
+    registerRaftImageCacheHooks()
     if (!raftImageLoaderInstalled.compareAndSet(expect = false, update = true)) return
     try {
         SingletonImageLoader.setSafe { context -> raftBuildImageLoader(context) }
@@ -260,6 +383,10 @@ internal fun resetRaftImageLoaderForTest() {
         raftPrewarmJob?.cancel()
         raftPrewarmJob = null
         raftStartupAvatarPrewarmStarted.value = false
+    }
+    synchronized(raftImageCacheEvictionLock) {
+        pendingFullDiskCacheClear = false
+        pendingEvictAttachmentIds.clear()
     }
     raftImageLoaderInstalled.value = false
     raftBuiltImageLoader.value = null
@@ -297,8 +424,9 @@ fun raftBuildImageLoader(context: PlatformContext): ImageLoader {
             raftPlatformRasterImageDecoderFactory()?.let { add(it) }
         }
         .build()
+    drainPendingDiskCacheEvictions(loader.diskCache)
     raftBuiltImageLoader.value = loader
-    RaftImageCacheHooks.clearImageCaches = ::raftClearImageCaches
+    registerRaftImageCacheHooks()
     return loader
 }
 
@@ -312,6 +440,13 @@ fun raftBuildImageLoader(context: PlatformContext): ImageLoader {
  * (`readPixels`), which raw-ImageBitmap callers may do.
  */
 internal expect fun ImageLoader.Builder.raftPlatformImageLoaderDefaults(): ImageLoader.Builder
+
+/**
+ * Deletes the on-disk Coil cache directory when [raftClearImageCaches] or
+ * [raftClearAttachmentImageCaches] runs on cold start before [raftBuildImageLoader] has built the
+ * singleton [ImageLoader], so files never survive a cold-start logout followed by process death.
+ */
+internal expect fun raftDeleteUnbuiltImageDiskCacheDirectory()
 
 /**
  * Platform default upper bound (in px) applied by [raftPlatformImageLoaderDefaults] to display
