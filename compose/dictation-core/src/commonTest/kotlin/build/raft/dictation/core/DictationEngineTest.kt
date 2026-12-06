@@ -1212,7 +1212,7 @@ class DictationEngineTest {
         assertEquals(0, permitCalls)
         assertEquals(1, prewarmCalls)
         assertEquals(listOf("https://live.example.test/health"), healthUrls)
-        assertEquals(DictationOpusHostStatus.Supported, cache.status("https://live.example.test"))
+        assertEquals(DictationOpusHostStatus.Supported, cache.status("wss://live.example.test"))
 
         // Attempt 1: permission not pre-authorized -> serial connect_mode, session_seq = 1, engine_preloaded = false.
         engine.start(DictationStartRequest(scopeKey = "srv-1"), DictationTranscriptSink { DictationApplyResult.Applied })
