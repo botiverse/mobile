@@ -12,6 +12,7 @@ import build.raft.app.model.ChannelId
 import build.raft.app.model.MemberId
 import build.raft.app.model.MessageId
 import build.raft.app.model.ServerId
+import build.raft.app.model.parseRaftTimestampEpochMillisOrNull
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -397,5 +398,59 @@ class ConversationFailedTurnsContractAndStoreTest {
         // Server switch clears cached details.
         store.bindServer("srv-2")
         assertTrue(store.state.value.rawDetailByTurnId.isEmpty())
+    }
+
+    @Test
+    fun elapsedQuotaExhaustedIsIgnoredOnPushAndPrunedAtResetWhileManagerUnblockedKeepsRetry() = runTest {
+        val beforeResetMs = parseRaftTimestampEpochMillisOrNull("2026-12-02T11:59:00.000Z")!!
+        val atResetMs = parseRaftTimestampEpochMillisOrNull("2026-12-02T12:00:00.000Z")!!
+        var clock = beforeResetMs
+        val store =
+            SharedConversationFailedTurnStore(
+                scope = backgroundScope,
+                fetchNotices = { _, _ -> emptyList() },
+                fetchDetail = { _, _, _ -> null },
+                dispatchRetry = { _, _ -> AgentFailedTurnRetryResult.Success },
+                now = { clock },
+            )
+        val target = FailedTurnConversationTarget(channelId = "ch-1")
+        store.acquire(server, target)
+        runCurrent()
+
+        val quotaWithReset =
+            noticeFixture(
+                turnId = "turn-quota",
+                agentId = "agent-niko",
+                failureClass = AgentFailedTurnFailureClass.QuotaExhausted,
+                resetsAt = "2026-12-02T12:00:00.000Z",
+                canRetry = false,
+            )
+        assertFalse(isFailedTurnQuotaResetElapsed(quotaWithReset, beforeResetMs))
+        assertTrue(isFailedTurnQuotaResetElapsed(quotaWithReset, atResetMs))
+
+        // Before reset: accepted and visible.
+        store.consume(server, AgentTurnFailedUpdated(quotaWithReset))
+        assertEquals(listOf("turn-quota"), store.state.value.heldNoticesFor(server, target).map { it.notice.turnId })
+
+        // At reset: pruned locally immediately (0 ms) and subsequent already-elapsed pushes are ignored.
+        clock = atResetMs
+        assertEquals(1, store.pruneExpiredQuotaNotices(server, target, atResetMs))
+        assertTrue(store.state.value.heldNoticesFor(server, target).isEmpty())
+
+        store.consume(server, AgentTurnFailedUpdated(quotaWithReset))
+        assertTrue(store.state.value.heldNoticesFor(server, target).isEmpty())
+
+        // Manager switched model early -> server sends resetsAt = null, canRetry = true -> still shown for Retry.
+        val unblockedEarly =
+            noticeFixture(
+                turnId = "turn-unblocked",
+                agentId = "agent-niko",
+                failureClass = AgentFailedTurnFailureClass.QuotaExhausted,
+                resetsAt = null,
+                canRetry = true,
+            )
+        assertFalse(isFailedTurnQuotaResetElapsed(unblockedEarly, atResetMs))
+        store.consume(server, AgentTurnFailedUpdated(unblockedEarly))
+        assertEquals(listOf("turn-unblocked"), store.state.value.heldNoticesFor(server, target).map { it.notice.turnId })
     }
 }

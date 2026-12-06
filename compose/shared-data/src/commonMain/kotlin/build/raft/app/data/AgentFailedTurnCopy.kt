@@ -134,7 +134,6 @@ fun formatFailedTurnResetDuration(
 private data class FormattedReason(
     val reason: String,
     val quotaFutureReset: Boolean = false,
-    val quotaResetElapsed: Boolean = false,
 )
 
 private fun formatReason(
@@ -189,13 +188,11 @@ private fun formatReason(
                 FormattedReason(
                     reason = strings.reasonQuotaWithReset.substituteFailedTurnTemplate(mapOf("duration" to duration)),
                     quotaFutureReset = true,
-                    quotaResetElapsed = false,
                 )
             } else {
                 FormattedReason(
                     reason = strings.reasonQuota,
                     quotaFutureReset = false,
-                    quotaResetElapsed = resetsAtMs != null && resetsAtMs <= nowMs,
                 )
             }
         }
@@ -271,7 +268,7 @@ fun formatFailedTurnNotice(
         )
     }
 
-    val (reason, quotaFutureReset, quotaResetElapsed) = formatReason(strings, notice, nowMs)
+    val (reason, quotaFutureReset) = formatReason(strings, notice, nowMs)
     val sentenceTemplate =
         if (notice.partialOutput) strings.stoppedBeforeFinishing else strings.couldntReply
     val sentence =
@@ -279,8 +276,7 @@ fun formatFailedTurnNotice(
             mapOf("agent" to agentName, "reason" to reason),
         )
 
-    val canRetryNow = notice.canRetry || (allowElapsedQuotaOptimisticRetry && quotaResetElapsed)
-    if (canRetryNow) {
+    if (notice.canRetry) {
         return FormattedFailedTurnNotice(
             sentence = sentence,
             othersHint = null,
@@ -291,8 +287,8 @@ fun formatFailedTurnNotice(
         )
     }
 
-    // Multi-target turn where the failure is retryable (or quota reset passed), but viewer cannot post in every target.
-    if (notice.failureClass.isImmediatelyRetryable || quotaResetElapsed) {
+    // Multi-target turn where the failure is retryable, but viewer cannot post in every target.
+    if (notice.failureClass.isImmediatelyRetryable) {
         return FormattedFailedTurnNotice(
             sentence = sentence,
             othersHint = formatOthersHint(notice, strings.othersCanRetry, strings.othersCanRetryAnon),

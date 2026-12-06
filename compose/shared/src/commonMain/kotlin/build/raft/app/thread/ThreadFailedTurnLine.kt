@@ -82,6 +82,7 @@ import build.raft.app.data.formatAgentTypingSentence
 import build.raft.app.data.formatFailedTurnNotice
 import build.raft.app.data.fullSummaryText
 import build.raft.app.data.heldNoticesFor
+import build.raft.app.data.isFailedTurnQuotaResetElapsed
 import build.raft.app.data.substituteFailedTurnTemplate
 import build.raft.app.members.RaftMemberAvatar
 import build.raft.app.members.RaftMemberAvatarIdentity
@@ -298,7 +299,7 @@ internal fun rememberThreadFailedTurns(
         }
     }
 
-    val heldNotices by
+    val rawHeldNotices by
         key(store, server, target) {
             val initialHeldNotices = remember { store.state.value.heldNoticesFor(server, target) }
             remember {
@@ -307,6 +308,10 @@ internal fun rememberThreadFailedTurns(
         }
     val lifecycleOwner = LocalLifecycleOwner.current
     var tickNowMs by remember { mutableLongStateOf(defaultNowMillis()) }
+    val heldNotices =
+        remember(rawHeldNotices, tickNowMs) {
+            rawHeldNotices.filterNot { isFailedTurnQuotaResetElapsed(it.notice, tickNowMs) }
+        }
     val earliestFutureReset = remember(heldNotices, tickNowMs) { earliestFutureQuotaResetMs(heldNotices, tickNowMs) }
     LaunchedEffect(earliestFutureReset, server, target, lifecycleOwner) {
         val resetAt = earliestFutureReset ?: return@LaunchedEffect
@@ -316,6 +321,7 @@ internal fun rememberThreadFailedTurns(
             val now = defaultNowMillis()
             tickNowMs = now
             if (now >= resetAt) {
+                store.pruneExpiredQuotaNotices(server, target, now)
                 store.refresh(server, target)
             }
         }
