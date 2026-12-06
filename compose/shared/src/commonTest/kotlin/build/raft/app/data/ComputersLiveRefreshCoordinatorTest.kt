@@ -1120,6 +1120,56 @@ class ComputersLiveRefreshCoordinatorTest {
             freshnessJob.cancel()
         }
 
+    @Test
+    fun throttledMachineRealtimeEventDoesNotBlockSilentPullBeforeRefreshActuallyRuns() =
+        runTest {
+            val api = ScriptedMachinesApi()
+            val computersStore =
+                SharedComputersStore(
+                    computersApiClient = RaftComputersApiClient(api),
+                    scope = backgroundScope,
+                )
+            computersStore.ensureComputerPickerForServer("server-1")
+
+            var clock = 1_000_000L
+            val refreshReasons = mutableListOf<String>()
+            val coordinator =
+                ComputersLiveRefreshCoordinator(
+                    scope = backgroundScope,
+                    loadedOrObservedServerIds = { computersStore.loadedOrObservedServerIds() },
+                    hasLoadedOrObservedServer = computersStore::hasLoadedOrObservedServer,
+                    hasActiveObservers = computersStore::hasActiveObservers,
+                    refreshMachines = { _, reason, _, _ ->
+                        refreshReasons += reason
+                        true
+                    },
+                    syncChangesPullAllowed = { false },
+                    windowMillis = 1_500L,
+                    minRefreshIntervalMillis = 15_000L,
+                    nowMillis = { clock },
+                    timeSource = testScheduler.timeSource,
+                )
+
+            // First machine:status executes at t=1.5s and marks sync fresh.
+            coordinator.onMachinesRealtimeEvent("server-1", "machine:status")
+            advanceTimeBy(1_500L)
+            clock += 1_500L
+            runCurrent()
+            assertEquals(listOf("realtime_machine:status"), refreshReasons)
+
+            // Advance 11s (past the 10s silent-pull coalesce window, still inside 15s realtime cooldown).
+            // A throttled machine:status arriving now has NOT fetched yet, so SilentPull must not be blocked.
+            advanceTimeBy(11_000L)
+            clock += 11_000L
+            coordinator.onMachinesRealtimeEvent("server-1", "machine:status")
+            runCurrent()
+            assertEquals(1, refreshReasons.size, "second realtime event is still throttled behind 15s cooldown")
+
+            coordinator.requestSilentPull("server-1")
+            runCurrent()
+            assertEquals(listOf("realtime_machine:status", "freshness_foreground"), refreshReasons)
+        }
+
     private class SwitchingAuthSessionStore(
         initial: StoredAuthSession,
         private val inner: InMemoryRaftAuthSessionStore = InMemoryRaftAuthSessionStore(initial),

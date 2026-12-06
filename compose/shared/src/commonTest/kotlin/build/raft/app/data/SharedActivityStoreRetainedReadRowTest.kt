@@ -138,6 +138,7 @@ class SharedActivityStoreRetainedReadRowTest {
                 store.dispatch(SharedActivityIntent.SetFilter(InboxFilter.Unread))
             },
             "pull to refresh" to { store -> store.dispatch(SharedActivityIntent.PullRefresh) },
+            "silent pull" to { store -> store.dispatch(SharedActivityIntent.SilentPull) },
             "leave the Activity tab or route" to { store -> store.dispatch(SharedActivityIntent.SurfaceHidden) },
         ).forEach { (name, moveOn) ->
             val inbox = FakeInboxRepository(initialSnapshots = listOf(snapshot(listOf(rowA, rowB, rowC)), snapshot(listOf(rowC))))

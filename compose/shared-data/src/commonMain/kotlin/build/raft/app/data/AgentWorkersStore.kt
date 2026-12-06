@@ -391,6 +391,9 @@ import kotlinx.coroutines.launch
             freshnessGate.onVisibilityChanged(visible = true, serverId = boundServerId)?.let {
                 freshnessCatchUpInFlight = true
                 triggerRead(DataRequestPriority.Background)
+                if (panelOpen && listRecentWorkers != null) {
+                    triggerRecentRead(DataRequestPriority.Background)
+                }
             }
         }
         reconcilePeriodicJobs()
@@ -415,6 +418,9 @@ import kotlinx.coroutines.launch
         ) {
             freshnessCatchUpInFlight = true
             triggerRead(DataRequestPriority.Background)
+            if (panelOpen && listRecentWorkers != null) {
+                triggerRecentRead(DataRequestPriority.Background)
+            }
         }
     }
 

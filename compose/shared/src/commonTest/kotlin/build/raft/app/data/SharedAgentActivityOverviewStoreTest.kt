@@ -741,4 +741,56 @@ class SharedAgentActivityOverviewStoreTest {
         assertFalse(store.state.value.refreshing)
         assertEquals(listOf("e1"), store.state.value.operatorEvents.map { it.id })
     }
+
+    @Test
+    fun liveBusyEdgesReloadAndNonEdgePresenceDoesNotBlockSilentPullAndCatchUpRetriesFailedReplies() = runTest {
+        val repository = FakeRepository()
+        val freshness = MutableSharedFlow<RaftFreshnessEvent>(extraBufferCapacity = 16)
+        var clock = 1_000_000L
+        val flakyReply = MessageId("flaky-reply")
+        repository.replies[flakyReply] = ArrayDeque(
+            listOf(AgentActivityTurnReply.Failed, AgentActivityTurnReply.Loaded("recovered", 9L)),
+        )
+        val store =
+            SharedAgentActivityOverviewStore(
+                repository = repository,
+                scope = backgroundScope,
+                freshness = freshness,
+                nowMillis = { clock },
+                liveConnectionToken = { 7L },
+            )
+        store.dispatch(AgentActivityOverviewIntent.ObserveFreshness(Any(), serverId = "server-1"))
+        store.dispatch(AgentActivityOverviewIntent.Open(agent))
+        runCurrent()
+        repository.calls[0].result.complete(page(turn("t1", 1_000)))
+        runCurrent()
+
+        // Seed initial idle activity, then transition idle -> busy: should reload so running turn appears live.
+        store.dispatch(AgentActivityOverviewIntent.ObserveLiveActivity(agent, "idle"))
+        store.dispatch(AgentActivityOverviewIntent.ObserveLiveActivity(agent, "thinking"))
+        passDebounce()
+        assertEquals(2, repository.calls.size, "idle -> busy edge triggers live reload")
+        repository.calls[1].result.complete(page(turn("t1", 1_000)))
+        runCurrent()
+
+        // Wait past 10 s coalesce window, then emit non-edge busy -> busy activity updates: must NOT block SilentPull.
+        clock += RAFT_FRESHNESS_COALESCE_MILLIS + 1_000L
+        store.dispatch(AgentActivityOverviewIntent.ObserveLiveActivity(agent, "working"))
+        clock += 1_000L
+        // Also seed a failed reply to verify SilentPull catch-up retries failed replies like Refresh.
+        store.dispatch(AgentActivityOverviewIntent.LoadReply(flakyReply))
+        runCurrent()
+        assertEquals(AgentActivityReplyState.Failed, store.state.value.replies[flakyReply])
+
+        store.dispatch(AgentActivityOverviewIntent.SilentPull)
+        runCurrent()
+        assertEquals(3, repository.calls.size, "non-edge activity updates must not suppress SilentPull")
+        assertEquals(2, repository.replyCalls.size, "SilentPull catch-up retries failed turn replies")
+        assertEquals(
+            AgentActivityReplyState.Ready(AgentActivityTurnReply.Loaded("recovered", 9L)),
+            store.state.value.replies[flakyReply],
+        )
+        repository.calls[2].result.complete(page(turn("t1", 1_000)))
+        runCurrent()
+    }
 }

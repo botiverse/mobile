@@ -344,6 +344,8 @@ class SharedAgentActivityOverviewStore(
                 liveReloadJob?.cancel()
                 liveReloadJob = null
                 loadLatest(DataRequestPriority.Background)
+                // Match Refresh: retry failed turn replies on silent pull / catch-up too.
+                _state.value.replies.filterValues { it == AgentActivityReplyState.Failed }.keys.forEach(::loadReply)
             }
             is AgentActivityOverviewStatus.Error -> {
                 freshnessCatchUpInFlight = true
@@ -432,10 +434,11 @@ class SharedAgentActivityOverviewStore(
         if (_state.value.agentId != agentId) return
         val previous = lastLiveActivity
         lastLiveActivity = activity
-        if (previous != null && activity != previous && !activity.isNullOrBlank()) {
+        val crossedBusyEdge = previous != null && isAgentActivityBusy(previous) != isAgentActivityBusy(activity)
+        if (crossedBusyEdge) {
             freshnessGate.noteRealtimeSync()
+            scheduleLiveReload()
         }
-        if (isAgentActivityBusy(previous) && !isAgentActivityBusy(activity)) scheduleLiveReload()
     }
 
     private fun scheduleLiveReload() {

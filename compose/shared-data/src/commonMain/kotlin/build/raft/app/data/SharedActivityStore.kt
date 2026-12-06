@@ -1011,6 +1011,8 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             }
             SharedActivityIntent.SilentPull -> {
                 activitySurfaceHidden = false
+                // Match PullRefresh: an explicit silent pull moves on and clears rows read this visit.
+                releaseRetainedReadRows(intent)
                 requestSilentPull()
             }
             SharedActivityIntent.LoadMore -> load(refresh = false, intent = intent)
@@ -1113,11 +1115,13 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 is SharedActivityIntent.ApplyRealtimeSummaryEvent -> intent.event
                 else -> error("applyLiveRealtime only accepts realtime intents")
             }
-        synchronized(realtimeOwnerLock) {
-            val ownerServerId = _state.value.ownerServerId?.trim()?.takeIf { it.isNotEmpty() }
-            val eventServerId = (event as? PerReceiverReadStateChanged)?.serverId?.value?.trim()?.takeIf { it.isNotEmpty() }
-            if (ownerServerId != null && (eventServerId == null || eventServerId == ownerServerId)) {
-                silentPullGate.noteRealtimeSync()
+        if (event.notesActivitySilentPullRealtimeSync()) {
+            synchronized(realtimeOwnerLock) {
+                val ownerServerId = _state.value.ownerServerId?.trim()?.takeIf { it.isNotEmpty() }
+                val eventServerId = (event as? PerReceiverReadStateChanged)?.serverId?.value?.trim()?.takeIf { it.isNotEmpty() }
+                if (ownerServerId != null && (eventServerId == null || eventServerId == ownerServerId)) {
+                    silentPullGate.noteRealtimeSync()
+                }
             }
         }
         when (intent) {
@@ -2102,6 +2106,33 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             val threadChannelId = event.threadChannelId
             val hasRow = _state.value.items.any { it.isTaskConversation && it.threadChannelId == threadChannelId }
             return if (hasRow) scheduleRealtimeBackgroundReconcileLocked(InboxRefreshTrigger.Other) else null
+        }
+        if (event is build.raft.app.model.TaskDeleted) {
+            val hasTaskRow =
+                _state.value.items.any { item ->
+                    item.isTaskConversation &&
+                        (
+                            item.taskConversation?.taskId == event.taskId ||
+                                (event.conversationChannelId != null && item.threadChannelId == event.conversationChannelId)
+                            )
+                }
+            return if (hasTaskRow) scheduleRealtimeBackgroundReconcileLocked(InboxRefreshTrigger.Other) else null
+        }
+        if (event is RealtimeRefreshRequired && event.scope == RealtimeRefreshScope.Reminders) {
+            return scheduleRealtimeBackgroundReconcileLocked(InboxRefreshTrigger.Other)
+        }
+        if (event is build.raft.app.model.NotificationLevelChanged || event is build.raft.app.model.PerReceiverNotificationPrefsChanged) {
+            val ownerServerId = _state.value.ownerServerId
+            val eventServerId =
+                when (event) {
+                    is build.raft.app.model.NotificationLevelChanged -> event.serverId.value
+                    is build.raft.app.model.PerReceiverNotificationPrefsChanged -> event.serverId?.value
+                    else -> null
+                }
+            if (ownerServerId != null && (eventServerId == null || eventServerId == ownerServerId)) {
+                return scheduleRealtimeBackgroundReconcileLocked(InboxRefreshTrigger.Other)
+            }
+            return null
         }
         if (!event.refreshesActivity()) return null
         // Web socketBridge messageNew: a message the list already shows (a repeat delivery) is an echo.
@@ -9690,6 +9721,21 @@ private fun SharedActivityState.showsMessage(messageId: MessageId): Boolean =
     }
 
 private fun RealtimeEvent.refreshesActivity(): Boolean = affectsActivityContent()
+
+/**
+ * Only realtime events that actually update Activity state count as a recent sync for the
+ * silent-pull debounce gate. Unrelated presence/typing/worker frames must not block silent pull.
+ */
+private fun RealtimeEvent.notesActivitySilentPullRealtimeSync(): Boolean =
+    refreshesActivity() ||
+        this is PerReceiverReadStateChanged ||
+        this is NotificationRetracted ||
+        this is ActivityDoneUpdated ||
+        this is ThreadFollowersUpdated ||
+        this is build.raft.app.model.TaskDeleted ||
+        this is build.raft.app.model.NotificationLevelChanged ||
+        this is build.raft.app.model.PerReceiverNotificationPrefsChanged ||
+        (this is RealtimeRefreshRequired && scope == RealtimeRefreshScope.Reminders)
 
 /**
  * `inbox_row_position_v1`: an event a hidden list that owns the badge cannot count by its +1 path
