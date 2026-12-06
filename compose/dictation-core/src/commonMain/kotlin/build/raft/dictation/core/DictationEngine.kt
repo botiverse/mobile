@@ -76,6 +76,9 @@ class DictationEngine(
         val sessionTag: Any?,
         val audioSource: DictationAudioSource,
         val startedAtMs: Long,
+        val sessionSeq: Int,
+        val enginePreloaded: Boolean,
+        val micWarmed: Boolean?,
         mode: DictationSessionMode,
         deferStartMode: Boolean,
         val sink: DictationTranscriptSink,
@@ -189,6 +192,9 @@ class DictationEngine(
                     },
                 parallelPermit = parallelPermit,
                 callerContextFallback = callerContextFallback,
+                sessionSeq = sessionSeq,
+                enginePreloaded = enginePreloaded,
+                micWarmed = micWarmed,
             )
 
         fun markRecorderNeedsStop() {
@@ -487,10 +493,17 @@ class DictationEngine(
             return DictationSessionKey.None
         }
 
+        val preloadedBeforeStart = runCatching { deps.isEnginePreloaded() }.getOrDefault(false)
+        val micWarmedBeforeStart = runCatching { deps.isMicWarmed() }.getOrNull()
         var fallbackEvent: DictationEvent.FallbackChanged? = null
         val session =
             synchronized(stateLock) {
                 nextSessionId += 1L
+                val seq =
+                    runCatching { deps.nextSessionSeq?.invoke() }
+                        .getOrNull()
+                        ?.takeIf { it > 0 }
+                        ?: nextSessionId.toInt().coerceAtLeast(1)
                 val created =
                     Session(
                         key = DictationSessionKey(nextSessionId),
@@ -500,6 +513,9 @@ class DictationEngine(
                         sessionTag = request.sessionTag,
                         audioSource = audioSource,
                         startedAtMs = now,
+                        sessionSeq = seq,
+                        enginePreloaded = preloadedBeforeStart,
+                        micWarmed = micWarmedBeforeStart,
                         mode = request.mode,
                         deferStartMode = request.deferStartMode,
                         sink = sink,
@@ -3355,12 +3371,47 @@ class DictationEngine(
         return result
     }
 
+    /**
+     * Idle/composer prewarm (#wg-live:#62 Phase 1): warms platform Opus encoder discovery off the
+     * hot path and, when a previously observed stream URL is supplied, populates the `/health`
+     * codec cache and warms the HTTP/TLS connection pool without minting a permit or dialing a WS.
+     */
+    fun prewarm(streamUrl: String? = null) {
+        val factory = runCatching { deps.opusEncoderFactoryProvider() }.getOrNull()
+        if (factory != null && !deps.opusCapabilityCache.encoderFailed()) {
+            val dispatcher = deps.encoderDispatcher
+            scope.launch {
+                runCatching {
+                    if (dispatcher == null) {
+                        factory.prewarm()
+                    } else {
+                        withContext(dispatcher) { factory.prewarm() }
+                    }
+                }
+            }
+        }
+        val url = streamUrl?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        if (isValidDictationStreamUrl(url, allowInsecureLocalhost = config.allowInsecureLocalhost)) {
+            ensureCodecProbe(url)
+        }
+    }
+
     private fun emitImmediateStartFailureTelemetry(
         scopeKey: String,
         mode: DictationSessionMode,
         startedAtMs: Long,
         errorCode: DictationSessionErrorCode,
     ) {
+        val seq =
+            synchronized(stateLock) {
+                nextSessionId += 1L
+                runCatching { deps.nextSessionSeq?.invoke() }
+                    .getOrNull()
+                    ?.takeIf { it > 0 }
+                    ?: nextSessionId.toInt().coerceAtLeast(1)
+            }
+        val preloaded = runCatching { deps.isEnginePreloaded() }.getOrDefault(false)
+        val micWarmed = runCatching { deps.isMicWarmed() }.getOrNull()
         val metrics = DictationSessionMetrics(mode = mode, startedAtMs = startedAtMs)
         metrics.freezeStop(stoppedBy = DictationStopReason.Error, stopAtMs = startedAtMs)
         val summary =
@@ -3370,7 +3421,17 @@ class DictationEngine(
                 errorCode = errorCode,
                 nowMs = startedAtMs,
             )
-        emitSessionTelemetrySafely(DictationSessionKey.None, scopeKey, summary)
+        emitSessionTelemetrySafely(
+            key = DictationSessionKey.None,
+            scopeKey = scopeKey,
+            summary = summary,
+            timing =
+                DictationSessionTiming(
+                    sessionSeq = seq,
+                    enginePreloaded = preloaded,
+                    micWarmed = micWarmed,
+                ),
+        )
     }
 
     private fun emitSessionTelemetrySafely(
@@ -3380,10 +3441,22 @@ class DictationEngine(
         timing: DictationSessionTiming = DictationSessionTiming(),
     ) {
         if (summary == null) return
+        val resolvedPermitMs = summary.permitMs ?: timing.permitMs
+        val resolvedConnectMode =
+            summary.connectMode ?: when {
+                timing.parallelPermit -> "parallel"
+                resolvedPermitMs != null -> "serial"
+                else -> null
+            }
         val enrichedSummary =
             summary.copy(
-                permitMs = summary.permitMs ?: timing.permitMs,
+                permitMs = resolvedPermitMs,
                 wsConnectMs = summary.wsConnectMs ?: timing.wsConnectMs,
+                readyWaitMs = summary.readyWaitMs ?: timing.readyWaitMs,
+                sessionSeq = summary.sessionSeq ?: timing.sessionSeq,
+                enginePreloaded = summary.enginePreloaded ?: timing.enginePreloaded,
+                micWarmed = summary.micWarmed ?: timing.micWarmed,
+                connectMode = resolvedConnectMode,
             )
         runCatching {
             deps.logger.log(

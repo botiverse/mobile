@@ -65,6 +65,9 @@ interface DictationOpusEncoder {
 /** Creates platform Opus encoders; returns `null` when the device cannot encode Opus (session stays PCM16). */
 fun interface DictationOpusEncoderFactory {
     fun createOpusEncoder(inputSampleRateHz: Int): DictationOpusEncoder?
+
+    /** Optional idle/composer prewarm (e.g. caching platform codec discovery off the hot path). */
+    fun prewarm(inputSampleRateHz: Int = DICTATION_DEFAULT_SAMPLE_RATE_HZ) = Unit
 }
 
 private val dictationHealthJson = Json { ignoreUnknownKeys = true }

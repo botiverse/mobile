@@ -130,7 +130,7 @@ internal class AndroidOpusDictationEncoder(
     companion object {
         internal const val DEFAULT_OUTPUT_WAIT_US: Long = 10_000L
         internal const val DEFAULT_MAX_INPUT_STALLS: Int = 50
-        internal const val DEFAULT_MAX_END_OF_STREAM_POLLS: Int = 10
+        internal const val DEFAULT_MAX_END_OF_STREAM_POLLS: Int = 4
     }
 }
 
@@ -216,16 +216,40 @@ internal class AndroidMediaCodecOpusEncoderFactory(
     },
     private val logWarning: (String) -> Unit = {},
 ) : DictationOpusEncoderFactory {
+    private val lookupLock = Any()
+    private val cachedEncoderNameByRate = HashMap<Int, String?>()
+
+    override fun prewarm(inputSampleRateHz: Int) {
+        if (inputSampleRateHz !in DICTATION_OPUS_SAMPLE_RATES_HZ) return
+        runCatching { resolveEncoderName(inputSampleRateHz, opusEncoderFormat(inputSampleRateHz)) }
+    }
+
     override fun createOpusEncoder(inputSampleRateHz: Int): DictationOpusEncoder? {
         if (inputSampleRateHz !in DICTATION_OPUS_SAMPLE_RATES_HZ) return null
         return try {
             val format = opusEncoderFormat(inputSampleRateHz)
-            val name = findEncoderName(format) ?: return null
+            val name = resolveEncoderName(inputSampleRateHz, format) ?: return null
             AndroidOpusDictationEncoder(port = createPort(name, format), wireSampleRateHz = inputSampleRateHz)
         } catch (error: Throwable) {
             logWarning("dictation_opus_encoder_unavailable error=${error.javaClass.simpleName}")
             null
         }
+    }
+
+    private fun resolveEncoderName(
+        inputSampleRateHz: Int,
+        format: MediaFormat,
+    ): String? {
+        synchronized(lookupLock) {
+            if (cachedEncoderNameByRate.containsKey(inputSampleRateHz)) {
+                return cachedEncoderNameByRate[inputSampleRateHz]
+            }
+        }
+        val resolved = findEncoderName(format)
+        synchronized(lookupLock) {
+            cachedEncoderNameByRate[inputSampleRateHz] = resolved
+        }
+        return resolved
     }
 
     internal companion object {
