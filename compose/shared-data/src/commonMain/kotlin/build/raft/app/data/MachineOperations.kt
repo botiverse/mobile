@@ -134,7 +134,14 @@ private data class MachineOperationViewDto(val state: String? = null, val status
     }
 }
 
-/** Reads until the operation is done; null when it is gone (404). */
+/**
+ * Whether a machine-operation poll response status is terminal and must stop polling immediately
+ * (botiverse/slock #18431 `machineOperationPollGivesUp`): every 4xx except transient 408/429.
+ */
+@RaftCoreInternalApi fun machineOperationPollGivesUp(status: Int): Boolean =
+    status in 400..499 && status != 408 && status != 429
+
+/** Reads until the operation is done; null when the poll is refused or the operation is gone. */
 private suspend fun pollMachineOperation(
     operationId: String,
     diagnostics: (String) -> Unit,
@@ -150,8 +157,8 @@ private suspend fun pollMachineOperation(
             } catch (_: Exception) {
                 continue
             }
-        // Gone (expired, another replica's restart): never learned. A blip: read again.
-        if (response.code == 404) return null
+        // Refused or gone (400/401/403/404/... except transient 408/429): stop at once.
+        if (machineOperationPollGivesUp(response.code)) return null
         if (!response.isSuccessful) continue
         val view = parseMachineOperationView(response.bodyText, diagnostics)
         if (view is MachineOperationView.Done) return view
