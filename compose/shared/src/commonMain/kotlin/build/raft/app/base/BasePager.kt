@@ -6,6 +6,7 @@ import build.raft.app.RaftDatabaseLaunchGate
 import build.raft.app.RaftEnvironmentIndicatorHost
 import build.raft.app.RaftMinBuildGateLayer
 import build.raft.app.RAFT_EMBEDDED_CHILD_PAGE_PARAM
+import build.raft.app.RAFT_HOST_PAGE_DID_REAPPEAR_PAGER_EVENT
 import build.raft.app.RaftSearchTabHandoff
 import build.raft.app.RaftSearchTabHandoffAction
 import build.raft.app.RaftSearchTabHandoffRole
@@ -44,6 +45,7 @@ internal abstract class BasePager : ComposeContainer() {
     protected var raftPageVisible by mutableStateOf(false)
         private set
     private var raftHasAppeared = false
+    private var lastSearchTabHandoffCloseNonce: Long? = null
 
     /**
      * iPhone Duo's side column (raft-design #859), from the host's adaptive-pane payload. Only a
@@ -171,8 +173,14 @@ internal abstract class BasePager : ComposeContainer() {
 
     private fun handleSearchTabHandoff(initialAppearance: Boolean) {
         when (RaftSearchTabHandoff.onPageAppeared(raftSearchTabHandoffRole, initialAppearance)) {
-            RaftSearchTabHandoffAction.ClosePage ->
+            RaftSearchTabHandoffAction.ClosePage -> {
+                val nonce = RaftSearchTabHandoff.pendingNonce
+                if (nonce != null && lastSearchTabHandoffCloseNonce == nonce) {
+                    return
+                }
+                lastSearchTabHandoffCloseNonce = nonce
                 acquireModule<RouterModule>(RouterModule.MODULE_NAME).closePage()
+            }
             RaftSearchTabHandoffAction.Consume ->
                 RaftSearchTabHandoff.consume()?.let(::onRaftSearchTabHandoff)
             RaftSearchTabHandoffAction.None -> Unit
@@ -227,6 +235,9 @@ internal abstract class BasePager : ComposeContainer() {
 
     override fun onReceivePagerEvent(pagerEvent: String, eventData: JSONObject) {
         super.onReceivePagerEvent(pagerEvent, eventData)
+        if (pagerEvent == RAFT_HOST_PAGE_DID_REAPPEAR_PAGER_EVENT) {
+            handleSearchTabHandoff(initialAppearance = false)
+        }
         if (pagerEvent == RaftAdaptivePanePagerEvent) {
             // A payload without window facts keeps the last posture, as the pane reducer does.
             eventData.toRaftAdaptivePaneEventOrNull()?.let { raftSideColumnPosture = it.toRaftSideColumnPosture() }
