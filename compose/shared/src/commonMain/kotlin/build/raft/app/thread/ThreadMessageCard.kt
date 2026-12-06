@@ -1986,17 +1986,33 @@ private fun ThreadMessageCardContent(
                                         ) {
                                             val bilingualOriginalBody =
                                                 translation?.bilingualOriginalBody?.takeIf { !translation.pendingPlaceholder }
+                                            val hasBilingualOriginalBody = bilingualOriginalBody != null
+                                            val longMessageContentKey =
+                                                if (longMessageCollapse != null) {
+                                                    remember(message.id, bodyForRender, hasBilingualOriginalBody) {
+                                                        "${message.id}:${bodyForRender.length}:${bodyForRender.hashCode()}:" +
+                                                            "$hasBilingualOriginalBody"
+                                                    }
+                                                } else {
+                                                    ""
+                                                }
+                                            val onToggleLongMessageGated =
+                                                if (longMessageCollapse != null) {
+                                                    remember(tapMovementGate, onToggleLongMessage) {
+                                                        {
+                                                            tapMovementGate.rejectChildAction("long_message_toggle")
+                                                            onToggleLongMessage()
+                                                        }
+                                                    }
+                                                } else {
+                                                    onToggleLongMessage
+                                                }
                                             RaftLongMessageCollapsibleBody(
                                                 controller = longMessageCollapse,
                                                 messageId = message.id,
-                                                contentKey =
-                                                    "${message.id}:${bodyForRender.length}:${bodyForRender.hashCode()}:" +
-                                                        "${bilingualOriginalBody != null}",
+                                                contentKey = longMessageContentKey,
                                                 alignEnd = alignOwnMessageRight,
-                                                onToggle = {
-                                                    tapMovementGate.rejectChildAction("long_message_toggle")
-                                                    onToggleLongMessage()
-                                                }
+                                                onToggle = onToggleLongMessageGated,
                                             ) {
                                                 ThreadInPlaceSelectableBody(
                                                     controller = inPlaceSelection,

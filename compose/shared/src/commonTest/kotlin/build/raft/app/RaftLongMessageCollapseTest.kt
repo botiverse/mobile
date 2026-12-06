@@ -22,6 +22,7 @@ import build.raft.app.model.Presence
 import build.raft.app.model.ServerId
 import build.raft.app.model.ServerSummary
 import build.raft.app.model.ThreadId
+import build.raft.app.thread.RaftLongMessageBodyLayoutState
 import build.raft.app.thread.RaftLongMessageCollapseController
 import build.raft.app.thread.RaftLongMessageRawScrollRequest
 import build.raft.app.thread.RaftThreadScreenPayload
@@ -34,7 +35,9 @@ import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotSame
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 // The viewport-fraction tests run without the fixed 320dp cap.
@@ -468,6 +471,25 @@ class RaftLongMessageCollapseTest {
         val preview = raftForwardPreviewTruncatedText(body, lineLimit = 8, charLimit = 10)
         assertEquals("a".repeat(9) + "…", preview)
         assertNull(raftForwardPreviewTruncatedText("short", lineLimit = 8, charLimit = 10))
+    }
+
+    @Test
+    fun expandedPeekAvoidsStateAllocationAndFadeResourcesAreReused() {
+        val controller = RaftLongMessageCollapseController()
+        assertFalse(controller.isExpandedPeek("short-msg"))
+        assertEquals(0, controller.expandedStateCountForTest(), "peeking untouched rows must not allocate MutableState")
+
+        controller.autoExpand("focused-msg")
+        assertTrue(controller.isExpandedPeek("focused-msg"))
+        assertEquals(1, controller.expandedStateCountForTest())
+        assertFalse(controller.hasFadePaintAllocatedForTest(), "fade Paint must stay unallocated until a row actually clips")
+
+        val layoutState = RaftLongMessageBodyLayoutState()
+        val brush1 = layoutState.fadeBrushFor(height = 960f, fade = 144f)
+        val brush2 = layoutState.fadeBrushFor(height = 960f, fade = 144f)
+        val brush3 = layoutState.fadeBrushFor(height = 800f, fade = 144f)
+        assertSame(brush1, brush2, "same geometry must reuse cached fade Brush")
+        assertNotSame(brush1, brush3, "height change must rebuild fade Brush")
     }
 
     /** The global switch stored ON (no revision bump), as a person who turned collapsing on has it. */
