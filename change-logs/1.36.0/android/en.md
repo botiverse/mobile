@@ -7,7 +7,7 @@
 
 🐛 **Fixed**
 - Fixed Tasks list unread dots and reply counts falling behind live replies, and fixed missing loading states or title flashes when opening uncached conversations or tasks from Activity.
-- Fixed the App Update screen hiding the download progress bar and percentage during Hands incremental patch downloads; live download progress now displays and transitions to "Preparing" while applying the patch.
+- Fixed the App Update screen hiding the download progress bar and percentage during in-app incremental patch downloads; live download progress now displays and transitions to "Preparing" while applying the patch.
 - Fixed bottom padding jumps when the typing line appears, kept agent avatars and working indicators intact alongside failed-turn notices, and removed layout flashes when expanding folded system-message groups.
 - Fixed opening a joint channel's host-server message link when you are not a member of the host server so it resolves through your own server's joint channel instead of failing.
 - Fixed scrolling up with a mouse wheel or trackpad being pulled back to the bottom while a reply streams, and hardened local caches against brief backend outages.
