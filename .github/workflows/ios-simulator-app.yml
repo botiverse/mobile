@@ -351,7 +351,7 @@ jobs:
             echo "org.gradle.java.home=${JAVA_HOME}"
             echo "org.gradle.jvmargs=-Xmx1536m -Xss4m -XX:MaxMetaspaceSize=1g -XX:+UseParallelGC -XX:+UseCompactObjectHeaders -Dfile.encoding=UTF-8"
             echo "kotlin.native.disableCompilerDaemon=true"
-            echo "kotlin.native.jvmArgs=-Xmx20g -Xss4m -XX:MaxMetaspaceSize=1g -XX:+UseParallelGC -XX:+UseCompactObjectHeaders -XX:MaxNewSize=1g -Xlog:gc*:file=${PROBE_DIR}/gc-konan.log:time,uptime,level,tags:filecount=0"
+            echo "kotlin.native.jvmArgs=-Xmx24g -Xss4m -XX:MaxMetaspaceSize=1g -XX:+UseParallelGC -XX:+UseCompactObjectHeaders -XX:MaxNewSize=1g -Xlog:gc*:file=${PROBE_DIR}/gc-konan.log:time,uptime,level,tags:filecount=0"
           } >> "$props"
           echo "== $props"; cat "$props"
 
@@ -474,13 +474,6 @@ jobs:
         if: ${{ always() && steps.config.outputs.configuration == 'Release' }}
         shell: bash
         run: |
-          KONANC_BIN="$(find "$HOME/.konan" -maxdepth 4 -path '*/bin/konanc' -type f 2>/dev/null | head -n 1 || true)"
-          if [ -n "${KONANC_BIN}" ]; then
-            echo "== konanc -X (relevant options) =="
-            "${KONANC_BIN}" -X 2>&1 | grep -iE "binary|phase|thread|memory|devirt|lto|cache|inline|llvm|small|gc|opt|partial|alloc|strip|export|pre-link" || true
-            echo "== konanc -Xlist-phases =="
-            "${KONANC_BIN}" -Xlist-phases 2>&1 | head -n 150 || true
-          fi
           python3 - <<'PY'
           import os, re
           from pathlib import Path
