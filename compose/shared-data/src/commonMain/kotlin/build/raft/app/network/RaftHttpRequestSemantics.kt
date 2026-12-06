@@ -119,9 +119,27 @@ private const val RAFT_USER_AGENT_HEADER = "User-Agent"
     return headers + (RAFT_CLIENT_VERSION_HEADER to value)
 }
 
-/** The app-identity headers every Raft API request ([execute] and multipart) carries. */
+@RaftCoreInternalApi const val RAFT_MEDIA_CAPABILITIES_HEADER = "X-Raft-Media-Capabilities"
+@RaftCoreInternalApi const val RAFT_MEDIA_CAPABILITIES_SIGNED_THUMBNAILS_V1 = "signed_thumbnails_v1"
+
+/**
+ * Declares media CDN client capabilities (`signed_thumbnails_v1`, #raft-architecture:#56).
+ * Servers return expiring signed thumbnail URLs on HTTP lists/messages only when this capability
+ * is advertised; older clients that omit it receive `thumbnailUrl: null` and fall back cleanly.
+ * A caller's own value wins.
+ */
+@RaftCoreInternalApi fun withRaftMediaCapabilities(
+    headers: Map<String, String>,
+    capabilities: () -> String? = { RAFT_MEDIA_CAPABILITIES_SIGNED_THUMBNAILS_V1 },
+): Map<String, String> {
+    if (headers.keys.any { it.equals(RAFT_MEDIA_CAPABILITIES_HEADER, ignoreCase = true) }) return headers
+    val value = runCatching(capabilities).getOrNull()?.trim()?.takeIf { it.isNotEmpty() } ?: return headers
+    return headers + (RAFT_MEDIA_CAPABILITIES_HEADER to value)
+}
+
+/** The app-identity and capability headers every Raft API request ([execute] and multipart) carries. */
 @RaftCoreInternalApi fun withRaftApiClientHeaders(headers: Map<String, String>): Map<String, String> =
-    withRaftClientVersion(withRaftClientPlatform(withRaftNetworkUserAgent(headers)))
+    withRaftMediaCapabilities(withRaftClientVersion(withRaftClientPlatform(withRaftNetworkUserAgent(headers))))
 private const val RAFT_TRACEPARENT_HEADER = "traceparent"
 
 /** A W3C trace id (32 hex digits) and span id (16), neither all zero. */

@@ -142,6 +142,7 @@ private fun CanonicalAttachmentV2.toAttachmentItem(index: Int): RaftThreadAttach
         commentCount = 0,
         width = width,
         height = height,
+        hasThumbnail = hasThumbnail,
     )
 
 /**

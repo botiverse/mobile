@@ -30,10 +30,12 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import coil3.compose.AsyncImagePainter
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -149,7 +151,9 @@ internal data class RaftThreadFileItem(
     val sourceParentMessageId: String = "",
     val sourceParentMessageShortId: String = "",
     val mimeType: String = "",
-    val thumbnailUrl: String? = null
+    val thumbnailUrl: String? = null,
+    val rasterPreviewUrl: String? = null,
+    val hasThumbnail: Boolean? = null,
 )
 
 internal fun threadFileCreatedAtValue(value: String?): String = value.orEmpty()
@@ -598,8 +602,77 @@ internal fun ThreadAttachmentOpenUiState?.localizedThreadAttachmentStatusLabel()
 // shows its 18dp type icon. The file-type chip sits in the bottom-left corner.
 @Composable
 private fun ThreadFileThumbnail(item: RaftThreadFileItem) {
-    val thumbnailUrl = item.thumbnailUrl?.takeIf { it.isNotBlank() }
     val isImage = raftFilePreviewIsImageAttachment(fileName = item.name, mimeType = item.mimeType)
+    val fallbackHost = if (isImage) LocalThreadInlineImageFallbackHost.current else null
+    val fallbackFailed = fallbackHost != null && item.attachmentId in fallbackHost.state.failedAttachmentIds
+    val fallbackRefreshing = fallbackHost != null && item.attachmentId in fallbackHost.state.refreshingAttachmentIds
+    val fallbackAttempt = fallbackHost?.state?.resolutionAttempts?.get(item.attachmentId) ?: 0
+    val resolvedTarget =
+        if (!isImage || fallbackFailed || fallbackRefreshing) {
+            null
+        } else {
+            fallbackHost?.state?.resolvedTarget(item.attachmentId)
+                ?: remember(
+                    item.attachmentId,
+                    fallbackHost?.peekCachedTarget,
+                    fallbackHost?.peekCachedUrl,
+                    fallbackFailed,
+                    fallbackRefreshing,
+                ) {
+                    fallbackHost?.peekCachedTarget?.invoke(item.attachmentId)
+                        ?: fallbackHost?.peekCachedUrl?.invoke(item.attachmentId)
+                            ?.trim()
+                            ?.takeIf { it.isNotEmpty() }
+                            ?.let { build.raft.app.data.ThreadAttachmentOpenTarget(url = it, expiresAt = null) }
+                }
+        }
+    val effectiveThumbnail =
+        when {
+            !isImage || fallbackRefreshing -> null
+            !resolvedTarget?.thumbnailUrl.isNullOrBlank() -> resolvedTarget?.thumbnailUrl
+            !resolvedTarget?.rasterPreviewUrl.isNullOrBlank() -> resolvedTarget?.rasterPreviewUrl
+            resolvedTarget != null && fallbackAttempt > 0 && isSignedExpiringMediaUrl(item.thumbnailUrl) -> null
+            !item.thumbnailUrl.isNullOrBlank() -> item.thumbnailUrl
+            !item.rasterPreviewUrl.isNullOrBlank() -> item.rasterPreviewUrl
+            else -> null
+        }
+    val effectiveFallback = if (isImage) resolvedTarget?.url?.trim()?.takeIf { it.isNotEmpty() } else null
+    val shouldRequestRemote =
+        isImage &&
+            fallbackHost != null &&
+            effectiveThumbnail == null &&
+            effectiveFallback == null &&
+            !fallbackFailed &&
+            !fallbackRefreshing
+    LaunchedEffect(item.attachmentId, shouldRequestRemote, fallbackHost != null) {
+        if (shouldRequestRemote) {
+            fallbackHost?.requestFallback?.invoke(item.attachmentId)
+        }
+    }
+    val sourceIsRaster =
+        effectiveThumbnail != null &&
+            (effectiveThumbnail == resolvedTarget?.rasterPreviewUrl || effectiveThumbnail == item.rasterPreviewUrl) &&
+            effectiveThumbnail != resolvedTarget?.thumbnailUrl &&
+            effectiveThumbnail != item.thumbnailUrl
+    val sourceCacheKey =
+        remember(item.attachmentId, effectiveThumbnail, sourceIsRaster) {
+            when {
+                effectiveThumbnail == null -> null
+                sourceIsRaster -> build.raft.app.image.raftAttachmentRasterPreviewImageCacheKey(item.attachmentId)
+                else -> build.raft.app.image.raftAttachmentThumbnailImageCacheKey(item.attachmentId)
+            }
+        }
+    val fallbackCacheKey =
+        remember(item.attachmentId, effectiveFallback) {
+            if (effectiveFallback != null) {
+                build.raft.app.image.raftAttachmentOriginalImageCacheKey(item.attachmentId)
+            } else {
+                null
+            }
+        }
+    val sourceCount = listOfNotNull(effectiveThumbnail, effectiveFallback).distinct().size
+    var failedSources by remember(effectiveThumbnail, effectiveFallback, fallbackAttempt) { mutableStateOf(0) }
+    val showImage = isImage && sourceCount > 0 && failedSources < sourceCount
     val shape = RoundedCornerShape(RaftAppRadius.Control)
     Box(
         modifier = Modifier
@@ -611,16 +684,42 @@ private fun ThreadFileThumbnail(item: RaftThreadFileItem) {
             .padding(RaftAppStroke.Thin),
         contentAlignment = Alignment.Center
     ) {
-        if (isImage && thumbnailUrl != null) {
-            RaftAspectFitImagePreviewSurface(
-                source = thumbnailUrl,
-                contentDescription = null,
-                modifier = Modifier.fillMaxSize(),
-                backgroundColor = RaftColor.FillMuted,
-                borderWidth = 0.dp,
-                contentScale = RaftImageThumbnailContentScale
-            )
-        } else {
+        if (showImage) {
+            key(fallbackAttempt) {
+                RaftAspectFitImagePreviewSurface(
+                    source = effectiveThumbnail,
+                    fallbackSource = effectiveFallback,
+                    contentDescription = null,
+                    modifier = Modifier.fillMaxSize(),
+                    backgroundColor = RaftColor.FillMuted,
+                    borderWidth = 0.dp,
+                    contentScale = RaftImageThumbnailContentScale,
+                    sourceCacheKey = sourceCacheKey,
+                    fallbackCacheKey = fallbackCacheKey,
+                    onImageStateChange = { state ->
+                        if (state is AsyncImagePainter.State.Error) {
+                            val failedData = state.result.request.data.toString().trim()
+                            val isSignedOrResolved =
+                                isSignedExpiringMediaUrl(failedData) ||
+                                    (resolvedTarget != null && (
+                                        failedData == resolvedTarget.url ||
+                                            failedData == resolvedTarget.thumbnailUrl ||
+                                            failedData == resolvedTarget.rasterPreviewUrl
+                                        ))
+                            val startedRefresh =
+                                if (isSignedOrResolved && failedData.isNotEmpty()) {
+                                    fallbackHost?.onFallbackError?.invoke(item.attachmentId, failedData) == true
+                                } else {
+                                    false
+                                }
+                            if (!startedRefresh) {
+                                failedSources += 1
+                            }
+                        }
+                    },
+                )
+            }
+        } else if (!fallbackRefreshing) {
             RaftLucideIcon(
                 name = item.threadFileTypeIconName().wireName,
                 modifier = Modifier.size(18.dp),

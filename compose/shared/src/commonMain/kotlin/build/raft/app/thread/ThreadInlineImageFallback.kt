@@ -29,10 +29,18 @@ internal const val ThreadInlineAttachmentUrlRefreshCoalesceMillis = 50L
 internal data class ThreadInlineImageFallbackState(
     val requestedAttachmentIds: Set<String> = emptySet(),
     val resolvedUrls: Map<String, String> = emptyMap(),
+    val resolvedTargets: Map<String, ThreadAttachmentOpenTarget> = emptyMap(),
     val failedAttachmentIds: Set<String> = emptySet(),
     val refreshingAttachmentIds: Set<String> = emptySet(),
     val resolutionAttempts: Map<String, Int> = emptyMap(),
 ) {
+    fun resolvedTarget(attachmentId: String): ThreadAttachmentOpenTarget? {
+        val cleanId = attachmentId.trim()
+        if (cleanId.isEmpty()) return null
+        return resolvedTargets[cleanId]
+            ?: resolvedUrls[cleanId]?.let { ThreadAttachmentOpenTarget(url = it, expiresAt = null) }
+    }
+
     fun beginRequest(attachmentId: String): Pair<ThreadInlineImageFallbackState, Boolean> {
         val cleanId = attachmentId.trim()
         if (cleanId.isEmpty() || cleanId in requestedAttachmentIds) return this to false
@@ -45,11 +53,15 @@ internal data class ThreadInlineImageFallbackState(
     fun beginRefresh(attachmentId: String, expectedUrl: String? = null): Pair<ThreadInlineImageFallbackState, Boolean> {
         val cleanId = attachmentId.trim()
         if (cleanId.isEmpty()) return this to false
-        val current = resolvedUrls[cleanId]
-        if (expectedUrl != null && current != null && current != expectedUrl.trim()) return this to false
+        val currentTarget = resolvedTarget(cleanId)
+        val cleanExpected = expectedUrl?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanExpected != null && currentTarget != null && !currentTarget.matchesUrl(cleanExpected)) {
+            return this to false
+        }
         return copy(
             requestedAttachmentIds = requestedAttachmentIds + cleanId,
             resolvedUrls = resolvedUrls - cleanId,
+            resolvedTargets = resolvedTargets - cleanId,
             failedAttachmentIds = failedAttachmentIds - cleanId,
             refreshingAttachmentIds = refreshingAttachmentIds + cleanId,
         ) to true
@@ -58,22 +70,38 @@ internal data class ThreadInlineImageFallbackState(
     fun resolve(attachmentId: String, url: String): ThreadInlineImageFallbackState =
         resolveAll(mapOf(attachmentId to url))
 
-    fun resolveAll(urlsByAttachmentId: Map<String, String>): ThreadInlineImageFallbackState {
-        if (urlsByAttachmentId.isEmpty()) return this
+    fun resolveTarget(attachmentId: String, target: ThreadAttachmentOpenTarget): ThreadInlineImageFallbackState =
+        resolveTargets(mapOf(attachmentId to target))
+
+    fun resolveAll(urlsByAttachmentId: Map<String, String>): ThreadInlineImageFallbackState =
+        resolveTargets(
+            urlsByAttachmentId.mapValues { (_, url) -> ThreadAttachmentOpenTarget(url = url, expiresAt = null) }
+        )
+
+    fun resolveTargets(targetsByAttachmentId: Map<String, ThreadAttachmentOpenTarget>): ThreadInlineImageFallbackState {
+        if (targetsByAttachmentId.isEmpty()) return this
         val nextUrls = LinkedHashMap(resolvedUrls)
+        val nextTargets = LinkedHashMap(resolvedTargets)
         val nextAttempts = LinkedHashMap(resolutionAttempts)
         var nextFailed = failedAttachmentIds
         var nextRefreshing = refreshingAttachmentIds
         var changed = false
-        urlsByAttachmentId.forEach { (id, rawUrl) ->
+        targetsByAttachmentId.forEach { (id, rawTarget) ->
             val cleanId = id.trim()
-            val cleanUrl = rawUrl.trim()
+            val cleanUrl = rawTarget.url.trim()
             if (cleanId.isNotEmpty() && cleanUrl.isNotEmpty()) {
-                val urlChanged = nextUrls[cleanId] != cleanUrl
+                val normalized =
+                    rawTarget.copy(
+                        url = cleanUrl,
+                        thumbnailUrl = rawTarget.thumbnailUrl?.trim()?.takeIf { it.isNotEmpty() },
+                        rasterPreviewUrl = rawTarget.rasterPreviewUrl?.trim()?.takeIf { it.isNotEmpty() },
+                    )
+                val targetChanged = nextTargets[cleanId] != normalized || nextUrls[cleanId] != cleanUrl
                 val wasFailed = cleanId in nextFailed
                 val wasRefreshing = cleanId in nextRefreshing
-                if (urlChanged) {
+                if (targetChanged) {
                     nextUrls[cleanId] = cleanUrl
+                    nextTargets[cleanId] = normalized
                     changed = true
                 }
                 if (wasFailed) {
@@ -84,7 +112,7 @@ internal data class ThreadInlineImageFallbackState(
                     nextRefreshing = nextRefreshing - cleanId
                     changed = true
                 }
-                if (urlChanged || wasFailed || wasRefreshing) {
+                if (targetChanged || wasFailed || wasRefreshing) {
                     nextAttempts[cleanId] = (nextAttempts[cleanId] ?: 0) + 1
                     changed = true
                 }
@@ -93,6 +121,7 @@ internal data class ThreadInlineImageFallbackState(
         return if (changed) {
             copy(
                 resolvedUrls = nextUrls,
+                resolvedTargets = nextTargets,
                 failedAttachmentIds = nextFailed,
                 refreshingAttachmentIds = nextRefreshing,
                 resolutionAttempts = nextAttempts,
@@ -151,16 +180,23 @@ internal data class ThreadInlineImageFallbackState(
     fun invalidate(attachmentId: String, expectedUrl: String? = null): ThreadInlineImageFallbackState {
         val cleanId = attachmentId.trim()
         if (cleanId.isEmpty()) return this
-        val current = resolvedUrls[cleanId]
-        if (expectedUrl != null && current != null && current != expectedUrl.trim()) return this
+        val currentTarget = resolvedTarget(cleanId)
+        val cleanExpected = expectedUrl?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanExpected != null && currentTarget != null && !currentTarget.matchesUrl(cleanExpected)) {
+            return this
+        }
         return copy(
             requestedAttachmentIds = requestedAttachmentIds - cleanId,
             resolvedUrls = resolvedUrls - cleanId,
+            resolvedTargets = resolvedTargets - cleanId,
             failedAttachmentIds = failedAttachmentIds - cleanId,
             refreshingAttachmentIds = refreshingAttachmentIds - cleanId,
         )
     }
 }
+
+private fun ThreadAttachmentOpenTarget.matchesUrl(candidate: String): Boolean =
+    url == candidate || thumbnailUrl == candidate || rasterPreviewUrl == candidate
 
 /**
  * Coalesces missing-thumbnail inline image URL requests on one screen into a single
@@ -187,6 +223,7 @@ internal class ThreadInlineAttachmentUrlBatcher(
     private val lock = SynchronizedObject()
     private val pendingIds = LinkedHashSet<String>()
     private val retriedIds = mutableSetOf<String>()
+    private val thumbnailUpgradedIds = mutableSetOf<String>()
     private var pendingDebounceMillis: Long = debounceMillis
     private var flight: Job? = null
 
@@ -196,10 +233,10 @@ internal class ThreadInlineAttachmentUrlBatcher(
         val owner = ownerProvider()?.normalizedOrNull()
         if (owner != null) {
             val cacheKey = RaftFilePreviewAttachmentUrlCacheKey(owner, cleanId, "inline")
-            val cachedUrl = urlCache.get(cacheKey)
-            if (cachedUrl != null) {
+            val cachedTarget = urlCache.getTarget(cacheKey)
+            if (cachedTarget != null) {
                 val (begun, _) = readState().beginRequest(cleanId)
-                writeState(begun.resolve(cleanId, cachedUrl))
+                writeState(begun.resolveTarget(cleanId, cachedTarget))
                 logger("thread_inline_image_fallback status=cache_hit attachmentId=${cleanId.take(8)}")
                 return
             }
@@ -211,18 +248,25 @@ internal class ThreadInlineAttachmentUrlBatcher(
     }
 
     /** Synchronous cache peek safe for Frame 1 composition (avoids 1-frame blank flash on re-entry). */
-    fun peekCachedUrl(attachmentId: String): String? {
+    fun peekCachedUrl(attachmentId: String): String? =
+        peekCachedTarget(attachmentId)?.url
+
+    /** Synchronous full target cache peek (`{ url, expiresAt, thumbnailUrl?, rasterPreviewUrl? }`). */
+    fun peekCachedTarget(attachmentId: String): ThreadAttachmentOpenTarget? {
         val cleanId = attachmentId.trim()
         if (cleanId.isEmpty()) return null
         val owner = ownerProvider()?.normalizedOrNull() ?: return null
-        return urlCache.get(RaftFilePreviewAttachmentUrlCacheKey(owner, cleanId, "inline"))
+        return urlCache.getTarget(RaftFilePreviewAttachmentUrlCacheKey(owner, cleanId, "inline"))
     }
 
     /** Clears a failed/stale inline fallback state and re-requests the URL (explicit tap-to-retry). */
     fun retry(attachmentId: String) {
         val cleanId = attachmentId.trim()
         if (cleanId.isEmpty()) return
-        synchronized(lock) { retriedIds.remove(cleanId) }
+        synchronized(lock) {
+            retriedIds.remove(cleanId)
+            thumbnailUpgradedIds.remove(cleanId)
+        }
         ownerProvider()?.normalizedOrNull()?.let { owner ->
             urlCache.invalidate(RaftFilePreviewAttachmentUrlCacheKey(owner, cleanId, "inline"))
         }
@@ -231,9 +275,35 @@ internal class ThreadInlineAttachmentUrlBatcher(
     }
 
     /**
-     * Drops a cached inline URL that failed to load (e.g. expired signature) and schedules one
-     * coalesced refetch. Returns `true` when a refresh was started (or is already in flight) so
-     * callers keep their loading appearance instead of flashing the failed placeholder.
+     * #raft-architecture:#56: called when `message:updated` flips `hasThumbnail` to `true` after
+     * async direct-upload thumbnail generation finishes. Drops a stale no-thumbnail cache entry
+     * once and fetches the fresh `{ url, thumbnailUrl?, rasterPreviewUrl? }` bundle in a coalesced batch.
+     */
+    fun upgradeToThumbnail(attachmentId: String): Boolean {
+        val cleanId = attachmentId.trim()
+        if (cleanId.isEmpty()) return false
+        val currentState = readState()
+        if (cleanId in currentState.refreshingAttachmentIds) return false
+        val currentTarget = currentState.resolvedTarget(cleanId) ?: peekCachedTarget(cleanId)
+        if (currentTarget != null && (!currentTarget.thumbnailUrl.isNullOrBlank() || !currentTarget.rasterPreviewUrl.isNullOrBlank())) {
+            return false
+        }
+        val canUpgrade = synchronized(lock) { thumbnailUpgradedIds.add(cleanId) }
+        if (!canUpgrade) return false
+        ownerProvider()?.normalizedOrNull()?.let { owner ->
+            urlCache.invalidate(RaftFilePreviewAttachmentUrlCacheKey(owner, cleanId, "inline"))
+        }
+        val (nextState, started) = readState().beginRefresh(cleanId)
+        if (!started) return false
+        writeState(nextState)
+        enqueue(cleanId, waitMillis = refreshCoalesceMillis)
+        return true
+    }
+
+    /**
+     * Drops a cached inline or signed-thumbnail URL that failed to load (e.g. expired signature)
+     * and schedules one coalesced refetch. Returns `true` when a refresh was started (or is already
+     * in flight) so callers keep their loading appearance instead of flashing the failed placeholder.
      */
     fun invalidateAndRetry(attachmentId: String, failedUrl: String): Boolean {
         val cleanId = attachmentId.trim()
@@ -241,8 +311,8 @@ internal class ThreadInlineAttachmentUrlBatcher(
         if (cleanId.isEmpty() || cleanFailed.isEmpty()) return false
         val currentState = readState()
         if (cleanId in currentState.refreshingAttachmentIds) return true
-        val currentUrl = currentState.resolvedUrls[cleanId]
-        if (currentUrl != null && currentUrl != cleanFailed) return false
+        val currentTarget = currentState.resolvedTarget(cleanId)
+        if (currentTarget != null && !currentTarget.matchesUrl(cleanFailed)) return false
         val canRetry = synchronized(lock) { retriedIds.add(cleanId) }
         if (!canRetry) return false
         ownerProvider()?.normalizedOrNull()?.let { owner ->
@@ -294,14 +364,14 @@ internal class ThreadInlineAttachmentUrlBatcher(
                     }
                 for (chunk in batch.chunked(maxBatchSize.coerceAtLeast(1))) {
                     val owner = ownerProvider()?.normalizedOrNull()
-                    val cacheHits = LinkedHashMap<String, String>()
+                    val cacheHits = LinkedHashMap<String, ThreadAttachmentOpenTarget>()
                     val missing = ArrayList<String>(chunk.size)
                     chunk.forEach { id ->
-                        val cached = owner?.let { urlCache.get(RaftFilePreviewAttachmentUrlCacheKey(it, id, "inline")) }
+                        val cached = owner?.let { urlCache.getTarget(RaftFilePreviewAttachmentUrlCacheKey(it, id, "inline")) }
                         if (cached != null) cacheHits[id] = cached else missing += id
                     }
                     if (cacheHits.isNotEmpty()) {
-                        writeState(readState().resolveAll(cacheHits))
+                        writeState(readState().resolveTargets(cacheHits))
                     }
                     if (missing.isEmpty()) continue
                     logger("thread_inline_image_fallback status=batch_start count=${missing.size}")
@@ -327,31 +397,37 @@ internal class ThreadInlineAttachmentUrlBatcher(
                     }
                     when (response) {
                         is ThreadApiResult.Success -> {
-                            val resolvedUrls = LinkedHashMap<String, String>()
+                            val resolvedTargets = LinkedHashMap<String, ThreadAttachmentOpenTarget>()
                             response.data.forEach { (id, target) ->
                                 val cleanId = id.trim()
                                 val cleanUrl = target.url.trim()
                                 if (cleanId.isNotEmpty() && cleanUrl.isNotEmpty()) {
-                                    resolvedUrls[cleanId] = cleanUrl
-                                    if (currentOwner != null) {
-                                        urlCache.put(
-                                            key = RaftFilePreviewAttachmentUrlCacheKey(currentOwner, cleanId, "inline"),
+                                    val normalized =
+                                        target.copy(
                                             url = cleanUrl,
-                                            expiresAtEpochMillis = parseRaftTimestampEpochMillisOrNull(target.expiresAt),
+                                            thumbnailUrl = target.thumbnailUrl?.trim()?.takeIf { it.isNotEmpty() },
+                                            rasterPreviewUrl = target.rasterPreviewUrl?.trim()?.takeIf { it.isNotEmpty() },
+                                        )
+                                    resolvedTargets[cleanId] = normalized
+                                    if (currentOwner != null) {
+                                        urlCache.putTarget(
+                                            key = RaftFilePreviewAttachmentUrlCacheKey(currentOwner, cleanId, "inline"),
+                                            target = normalized,
+                                            expiresAtEpochMillis = parseRaftTimestampEpochMillisOrNull(normalized.expiresAt),
                                             fallbackTtlMillis = RaftFilePreviewAttachmentUrlCache.DefaultInlineFallbackUrlTtlMillis,
                                         )
                                     }
                                 }
                             }
-                            val unresolved = missing.filter { id -> id !in resolvedUrls }
+                            val unresolved = missing.filter { id -> id !in resolvedTargets }
                             val before = readState()
-                            val after = before.resolveAll(resolvedUrls).markFailed(unresolved)
+                            val after = before.resolveTargets(resolvedTargets).markFailed(unresolved)
                             if (after != before) {
                                 writeState(after)
                             }
                             logger(
                                 "thread_inline_image_fallback status=batch_resolved " +
-                                    "requested=${missing.size} resolved=${resolvedUrls.size} unresolved=${unresolved.size}"
+                                    "requested=${missing.size} resolved=${resolvedTargets.size} unresolved=${unresolved.size}"
                             )
                         }
                         is ThreadApiResult.Failure -> {
@@ -384,6 +460,29 @@ internal fun shouldRequestThreadInlineImageFallbackForMissingThumbnail(
 ): Boolean = thumbnailUrl.isNullOrBlank() && fallbackUrl.isNullOrBlank()
 
 /**
+ * Returns `true` when [url] carries expiring signature query parameters from either Raft's edge
+ * media Worker (`exp=` + `sig=`) or S3/R2 presigning (`X-Amz-Signature=` / `X-Amz-Expires=`).
+ */
+internal fun isSignedExpiringMediaUrl(url: String?): Boolean {
+    val clean = url?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+    val queryIndex = clean.indexOf('?')
+    if (queryIndex < 0) return false
+    val query = clean.substring(queryIndex + 1).substringBefore('#')
+    if (query.isEmpty()) return false
+    var hasExp = false
+    var hasSig = false
+    query.split('&').forEach { part ->
+        val name = part.substringBefore('=').trim().lowercase()
+        when (name) {
+            "x-amz-signature", "x-amz-expires" -> return true
+            "exp" -> hasExp = true
+            "sig" -> hasSig = true
+        }
+    }
+    return hasExp && hasSig
+}
+
+/**
  * What a thread inline image loads. An image this device just uploaded ([localModel], see
  * `RaftSentAttachmentLocalImages`) renders from the local copy and never asks for the remote
  * inline URL; the remote thumbnail / fallback stays as the error fallback.
@@ -398,16 +497,22 @@ internal data class ThreadInlineImageSourcePlan(
     val fallbackSource: String?,
     val requestRemoteFallback: Boolean,
     /** [source] is the server thumbnail: the only source an animated image plays from. */
-    val sourceIsThumbnail: Boolean = false
+    val sourceIsThumbnail: Boolean = false,
+    /** [source] is the server-rasterized preview (e.g. SVG / HEIC) rather than a 320px thumbnail. */
+    val sourceIsRasterPreview: Boolean = false,
 )
 
 internal fun threadInlineImageSourcePlan(
     thumbnailUrl: String?,
     fallbackUrl: String?,
     localModel: String?,
-    mayAnimate: Boolean = false
+    mayAnimate: Boolean = false,
+    rasterPreviewUrl: String? = null,
 ): ThreadInlineImageSourcePlan {
     val thumbnail = thumbnailUrl?.takeIf { it.isNotBlank() }
+    val rasterPreview = rasterPreviewUrl?.takeIf { it.isNotBlank() }
+    val previewSource = thumbnail ?: rasterPreview
+    val previewIsRaster = thumbnail == null && rasterPreview != null
     val fallback = fallbackUrl?.takeIf { it.isNotBlank() }
     val local = localModel?.takeIf { it.isNotBlank() }
     if (local != null) {
@@ -416,38 +521,46 @@ internal fun threadInlineImageSourcePlan(
                 source = thumbnail,
                 fallbackSource = local,
                 requestRemoteFallback = false,
-                sourceIsThumbnail = true
+                sourceIsThumbnail = true,
             )
         }
         return ThreadInlineImageSourcePlan(
             source = local,
-            fallbackSource = thumbnail ?: fallback,
-            requestRemoteFallback = false
+            fallbackSource = previewSource ?: fallback,
+            requestRemoteFallback = false,
         )
     }
     return ThreadInlineImageSourcePlan(
-        source = thumbnail,
+        source = previewSource,
         fallbackSource = fallback,
-        requestRemoteFallback = shouldRequestThreadInlineImageFallbackForMissingThumbnail(thumbnail, fallback),
-        sourceIsThumbnail = thumbnail != null
+        requestRemoteFallback = shouldRequestThreadInlineImageFallbackForMissingThumbnail(previewSource, fallback),
+        sourceIsThumbnail = previewSource != null,
+        sourceIsRasterPreview = previewIsRaster,
     )
 }
 
 /**
- * Whether an inline image load error belongs to a resolved signed-URL fallback source and should
- * trigger one cache-invalidating URL refresh before showing the failed placeholder.
+ * Whether an inline image load error belongs to an expiring signed URL (either a batch-resolved
+ * original/thumbnail/raster URL or a message-embedded signed thumbnail URL) and should trigger
+ * one cache-invalidating `POST /api/attachments/urls` refresh before showing the failed placeholder.
  *
- * Thumbnail sources keep their immediate placeholder behavior and never request a signed URL.
+ * Unsigned legacy public CDN thumbnail URLs keep their immediate placeholder behavior.
  */
 internal fun shouldRefetchInlineSignedImageUrlOnError(
     sourcePlan: ThreadInlineImageSourcePlan,
     fallbackUrl: String?,
     failedData: String?,
+    resolvedTarget: ThreadAttachmentOpenTarget? = null,
 ): Boolean {
-    if (sourcePlan.sourceIsThumbnail) return false
+    val cleanFailed = failedData?.trim()?.takeIf { it.isNotEmpty() }
+    if (cleanFailed != null && resolvedTarget != null && resolvedTarget.matchesUrl(cleanFailed)) {
+        return true
+    }
+    if (sourcePlan.sourceIsThumbnail) {
+        return cleanFailed != null && isSignedExpiringMediaUrl(cleanFailed)
+    }
     val cleanFallback = fallbackUrl?.trim()?.takeIf { it.isNotEmpty() } ?: return false
     if (sourcePlan.fallbackSource != cleanFallback) return false
-    val cleanFailed = failedData?.trim()?.takeIf { it.isNotEmpty() }
     return sourcePlan.source == null || cleanFailed == cleanFallback
 }
 
@@ -457,6 +570,8 @@ internal data class ThreadInlineImageFallbackHost(
     val onFallbackError: ((attachmentId: String, failedUrl: String) -> Boolean)? = null,
     val retryFallback: ((attachmentId: String) -> Unit)? = null,
     val peekCachedUrl: ((attachmentId: String) -> String?)? = null,
+    val peekCachedTarget: ((attachmentId: String) -> ThreadAttachmentOpenTarget?)? = null,
+    val upgradeToThumbnail: ((attachmentId: String) -> Boolean)? = null,
 )
 
 internal val LocalThreadInlineImageFallbackHost =

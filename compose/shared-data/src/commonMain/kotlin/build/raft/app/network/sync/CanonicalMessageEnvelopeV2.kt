@@ -186,6 +186,8 @@ data class CanonicalAttachmentV2(
     val width: Int? = null,
     val height: Int? = null,
     val thumbnailUrl: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val hasThumbnail: Boolean? = null,
 )
 
 /** Exact typed action-card action shared by the authoritative V2 node. */

@@ -1,5 +1,6 @@
 package build.raft.app
 
+import build.raft.app.data.ThreadAttachmentOpenTarget
 import build.raft.app.files.RaftFilePreviewDiffPanel
 import build.raft.app.files.computeUnifiedDiffStats
 import build.raft.app.files.isDiffPatchAttachment
@@ -1456,18 +1457,27 @@ internal data class RaftFilePreviewAttachmentUrlCacheKey(
 )
 
 internal class RaftFilePreviewAttachmentUrlCache(
-    private val maxEntries: Int = 64,
+    private val maxEntries: Int = 256,
     private val timeSource: TimeSource = TimeSource.Monotonic
 ) {
-    private val lock = SynchronizedObject()
-    private val entries = LinkedHashMap<RaftFilePreviewAttachmentUrlCacheKey, Pair<String, TimeMark>>()
+    private data class CachedEntry(
+        val target: ThreadAttachmentOpenTarget,
+        val expiresAtMark: TimeMark,
+    )
 
-    fun get(key: RaftFilePreviewAttachmentUrlCacheKey): String? {
+    private val lock = SynchronizedObject()
+    private val entries = LinkedHashMap<RaftFilePreviewAttachmentUrlCacheKey, CachedEntry>()
+
+    fun get(key: RaftFilePreviewAttachmentUrlCacheKey): String? =
+        getTarget(key)?.url
+
+    /** Returns the full cached `{ url, expiresAt, thumbnailUrl, rasterPreviewUrl }` bundle if unexpired. */
+    fun getTarget(key: RaftFilePreviewAttachmentUrlCacheKey): ThreadAttachmentOpenTarget? {
         val entry =
             synchronized(lock) {
                 entries[key] ?: return null
             }
-        return if (!entry.second.hasPassedNow()) entry.first else null
+        return if (!entry.expiresAtMark.hasPassedNow()) entry.target else null
     }
 
     /**
@@ -1485,11 +1495,39 @@ internal class RaftFilePreviewAttachmentUrlCache(
     ) {
         val trimmed = url.trim()
         if (trimmed.isEmpty()) return
+        putTarget(
+            key = key,
+            target = ThreadAttachmentOpenTarget(url = trimmed, expiresAt = null),
+            expiresAtEpochMillis = expiresAtEpochMillis,
+            expirySafetyMarginMillis = expirySafetyMarginMillis,
+            fallbackTtlMillis = fallbackTtlMillis,
+        )
+    }
+
+    /**
+     * Stores `{ url, expiresAt, thumbnailUrl?, rasterPreviewUrl? }` under one shared key and TTL
+     * (#raft-architecture:#56) so thumbnails and full-screen previews reuse one `POST /api/attachments/urls` batch.
+     */
+    fun putTarget(
+        key: RaftFilePreviewAttachmentUrlCacheKey,
+        target: ThreadAttachmentOpenTarget,
+        expiresAtEpochMillis: Long? = null,
+        expirySafetyMarginMillis: Long = 60_000L,
+        fallbackTtlMillis: Long? = null,
+    ) {
+        val cleanUrl = target.url.trim()
+        if (cleanUrl.isEmpty()) return
+        val normalized =
+            target.copy(
+                url = cleanUrl,
+                thumbnailUrl = target.thumbnailUrl?.trim()?.takeIf { it.isNotEmpty() },
+                rasterPreviewUrl = target.rasterPreviewUrl?.trim()?.takeIf { it.isNotEmpty() },
+            )
         val lifetimeMillis =
             if (expiresAtEpochMillis != null) {
                 expiresAtEpochMillis - currentEpochMillis() - expirySafetyMarginMillis
             } else {
-                // Batch `POST /api/attachments/urls` intentionally omits `expiresAt` (slock
+                // Older servers' `POST /api/attachments/urls` omitted `expiresAt` (slock
                 // ATTACHMENT_PRESIGNED_URL_TTL_SECONDS = 300 s); callers that opt in supply a
                 // conservative fallback TTL and invalidate on load failure. Single-URL callers
                 // keep `fallbackTtlMillis == null` so an unparseable/absent expiry is never cached.
@@ -1497,7 +1535,7 @@ internal class RaftFilePreviewAttachmentUrlCache(
             }
         if (lifetimeMillis <= 0) return
         synchronized(lock) {
-            entries[key] = trimmed to timeSource.markNow().plus(lifetimeMillis.milliseconds)
+            entries[key] = CachedEntry(normalized, timeSource.markNow().plus(lifetimeMillis.milliseconds))
             while (entries.size > maxEntries) {
                 val oldest = entries.keys.firstOrNull() ?: break
                 entries.remove(oldest)
@@ -1505,7 +1543,7 @@ internal class RaftFilePreviewAttachmentUrlCache(
         }
     }
 
-    /** Drops a cached entry (e.g. after an image load error on an expired presigned URL). */
+    /** Drops a cached entry (e.g. after an image load error on an expired signed original or thumbnail URL). */
     fun invalidate(
         key: RaftFilePreviewAttachmentUrlCacheKey,
         expectedUrl: String? = null,
@@ -1513,10 +1551,13 @@ internal class RaftFilePreviewAttachmentUrlCache(
         val expected = expectedUrl?.trim()?.takeIf { it.isNotEmpty() }
         synchronized(lock) {
             val current = entries[key] ?: return
-            if (expected != null && current.first != expected) return
+            if (expected != null && !current.target.containsUrl(expected)) return
             entries.remove(key)
         }
     }
+
+    private fun ThreadAttachmentOpenTarget.containsUrl(candidate: String): Boolean =
+        url == candidate || thumbnailUrl == candidate || rasterPreviewUrl == candidate
 
     /** Clears all cached signed URLs (called on account sign-out). */
     fun clear() {

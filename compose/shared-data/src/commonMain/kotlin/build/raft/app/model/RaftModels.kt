@@ -1167,7 +1167,9 @@ data class Attachment(
     val thumbnailUrl: String? = null,
     val width: Int? = null,
     val height: Int? = null,
-    val commentCount: Int = 0
+    val commentCount: Int = 0,
+    val rasterPreviewUrl: String? = null,
+    val hasThumbnail: Boolean? = null,
 )
 
 @Serializable

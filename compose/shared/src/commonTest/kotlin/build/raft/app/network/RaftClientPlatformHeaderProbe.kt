@@ -22,7 +22,11 @@ internal object RaftClientPlatformHeaderProbe {
     /** The version name of the identity the probe installs; the header carries it without the build number. */
     const val VERSION_NAME: String = "1.26.0"
 
-    data class ClientHeaders(val platform: String?, val version: String?)
+    data class ClientHeaders(
+        val platform: String?,
+        val version: String?,
+        val mediaCapabilities: String? = RAFT_MEDIA_CAPABILITIES_SIGNED_THUMBNAILS_V1,
+    )
 
     /** Request path (relative to the API base) → the client headers it carried (null where absent). */
     suspend fun clientHeadersByPath(dispatcher: CoroutineDispatcher): Map<String, ClientHeaders> {
@@ -86,6 +90,7 @@ internal object RaftClientPlatformHeaderProbe {
                 ClientHeaders(
                     platform = request.headers[RAFT_CLIENT_PLATFORM_HEADER],
                     version = request.headers[RAFT_CLIENT_VERSION_HEADER],
+                    mediaCapabilities = request.headers[RAFT_MEDIA_CAPABILITIES_HEADER],
                 )
         }
     }

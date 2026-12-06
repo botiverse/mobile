@@ -8,7 +8,7 @@
     {"path":"$","exactKeys":["schemaVersion","kind","fact","context","childReplyScope","replyMembership"]},
     {"path":"$.fact","exactKeys":["id","seq","senderType","senderId","content","messageType","createdAt","randomId","senderName","senderDescription","senderMembershipStatus","mentions","attachments","reactions","actionMetadata","replyCount","deletedAt","systemSubtype","bodyRevision","editedAt","updatedAt"],"optionalKeys":["deletedAt","systemSubtype","bodyRevision","editedAt","updatedAt"]},
     {"path":"$.fact.mentions[]","exactKeys":["id","name","type"]},
-    {"path":"$.fact.attachments[]","exactKeys":["id","filename","mimeType","sizeBytes","width","height","thumbnailUrl"]},
+    {"path":"$.fact.attachments[]","exactKeys":["id","filename","mimeType","sizeBytes","width","height","thumbnailUrl","hasThumbnail"],"optionalKeys":["hasThumbnail"]},
     {"path":"$.fact.reactions[]","exactKeys":["emoji","count","previewK"]},
     {"path":"$.fact.reactions[].previewK[]","exactKeys":["id","displayName"]},
     {"path":"$.context{top-level}","exactKeys":["kind","scope"]},
@@ -82,6 +82,7 @@
     {"path":"$.fact.attachments[].width","kotlinType":"Int?","nullable":true,"provenance":"room-common","mergePolicy":"parent-replace","producerFaces":["message:new","message:updated","snapshot"],"orderPolicy":"producer-order","backing":"SyncScope","invalidationParentScope":"durable message scope","allowedCommands":[]},
     {"path":"$.fact.attachments[].height","kotlinType":"Int?","nullable":true,"provenance":"room-common","mergePolicy":"parent-replace","producerFaces":["message:new","message:updated","snapshot"],"orderPolicy":"producer-order","backing":"SyncScope","invalidationParentScope":"durable message scope","allowedCommands":[]},
     {"path":"$.fact.attachments[].thumbnailUrl","kotlinType":"String?","nullable":true,"provenance":"room-common","mergePolicy":"parent-replace","producerFaces":["message:new","message:updated","snapshot"],"orderPolicy":"producer-order","backing":"SyncScope","invalidationParentScope":"durable message scope","allowedCommands":[]},
+    {"path":"$.fact.attachments[].hasThumbnail","kotlinType":"Boolean?","nullable":false,"provenance":"room-common","mergePolicy":"parent-replace","producerFaces":["message:new","message:updated","snapshot"],"orderPolicy":"producer-order","backing":"SyncScope","invalidationParentScope":"durable message scope","allowedCommands":[]},
 
     {"path":"$.fact.reactions[].emoji","kotlinType":"String","nullable":false,"provenance":"room-common","mergePolicy":"parent-replace","producerFaces":["message:new","message:updated","snapshot","reaction:updated"],"orderPolicy":"sort-by-emoji","backing":"SyncScope","invalidationParentScope":"durable message scope","allowedCommands":["Interaction"]},
     {"path":"$.fact.reactions[].count","kotlinType":"Int","nullable":false,"provenance":"room-common","mergePolicy":"parent-replace","producerFaces":["message:new","message:updated","snapshot","reaction:updated"],"orderPolicy":"sort-by-emoji","backing":"SyncScope","invalidationParentScope":"durable message scope","allowedCommands":["Interaction"]},

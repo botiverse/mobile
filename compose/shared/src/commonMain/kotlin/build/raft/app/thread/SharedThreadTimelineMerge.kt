@@ -680,7 +680,9 @@ internal fun ChannelFilesSnapshot.toRaftThreadFilesPayload(
             sourceParentMessageId = item.sourceParentMessageId?.value.orEmpty(),
             sourceParentMessageShortId = item.sourceParentMessageShortId.orEmpty(),
             mimeType = attachment.mimeType,
-            thumbnailUrl = attachment.thumbnailUrl
+            thumbnailUrl = attachment.thumbnailUrl,
+            rasterPreviewUrl = attachment.rasterPreviewUrl,
+            hasThumbnail = attachment.hasThumbnail,
         )
     }
     val merged =

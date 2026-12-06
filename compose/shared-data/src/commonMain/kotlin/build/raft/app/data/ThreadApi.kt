@@ -300,7 +300,12 @@ private val threadApiJson = Json {
                 parseDispatcher = parseDispatcher
             ) { wire ->
                 val url = wire.url.takeIf { it.isNotBlank() } ?: return@mapThreadBody null
-                ThreadAttachmentOpenTarget(url = url, expiresAt = wire.expiresAt)
+                ThreadAttachmentOpenTarget(
+                    url = url,
+                    expiresAt = wire.expiresAt,
+                    thumbnailUrl = wire.thumbnailUrl?.trim()?.takeIf { it.isNotEmpty() },
+                    rasterPreviewUrl = wire.rasterPreviewUrl?.trim()?.takeIf { it.isNotEmpty() },
+                )
             }
 
     override suspend fun attachmentUrls(
@@ -325,7 +330,15 @@ private val threadApiJson = Json {
                     val id = entry.id.trim()
                     val url = entry.url.trim()
                     if (id.isNotEmpty() && url.isNotEmpty()) {
-                        put(id, ThreadAttachmentOpenTarget(url = url, expiresAt = entry.expiresAt))
+                        put(
+                            id,
+                            ThreadAttachmentOpenTarget(
+                                url = url,
+                                expiresAt = entry.expiresAt,
+                                thumbnailUrl = entry.thumbnailUrl?.trim()?.takeIf { it.isNotEmpty() },
+                                rasterPreviewUrl = entry.rasterPreviewUrl?.trim()?.takeIf { it.isNotEmpty() },
+                            )
+                        )
                     }
                 }
             }
@@ -690,7 +703,9 @@ private data class ThreadReadToSeqRequest(val seq: Long)
 
 @RaftCoreInternalApi data class ThreadAttachmentOpenTarget(
     val url: String,
-    val expiresAt: String?
+    val expiresAt: String?,
+    val thumbnailUrl: String? = null,
+    val rasterPreviewUrl: String? = null,
 )
 
 @RaftCoreInternalApi data class ThreadAttachmentCommentsPage(
@@ -906,6 +921,8 @@ private data class ChannelMessagesResponseDto(
 private data class ThreadAttachmentUrlResponseDto(
     val url: String,
     val expiresAt: String? = null,
+    val thumbnailUrl: String? = null,
+    val rasterPreviewUrl: String? = null,
 )
 
 @Serializable
@@ -918,6 +935,8 @@ private data class ThreadAttachmentBatchUrlItemDto(
     val id: String,
     val url: String,
     val expiresAt: String? = null,
+    val thumbnailUrl: String? = null,
+    val rasterPreviewUrl: String? = null,
 )
 
 @Serializable

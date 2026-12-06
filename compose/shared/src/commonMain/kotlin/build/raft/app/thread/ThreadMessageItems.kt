@@ -346,7 +346,9 @@ internal data class RaftThreadAttachmentItem(
     val commentCount: Int = 0,
     /** Intrinsic pixel size when the server knows it: reserves the inline image's box before it loads. */
     val width: Int? = null,
-    val height: Int? = null
+    val height: Int? = null,
+    val rasterPreviewUrl: String? = null,
+    val hasThumbnail: Boolean? = null,
 )
 
 internal data class ThreadAttachmentCommentsDialogState(
