@@ -1735,7 +1735,12 @@ private data class ExactChannelSnapshotFreshness(
      * no `task:updated` for a reply. Each [messageId] counts once (the frame can reach both the
      * conversation's room and the reader's own room); a task not loaded here is left alone.
      */
-    suspend fun bumpTaskConversationReplyCount(serverId: String, taskId: TaskId, messageId: MessageId): Boolean {
+    suspend fun bumpTaskConversationReplyCount(
+        serverId: String,
+        taskId: TaskId,
+        messageId: MessageId,
+        incrementUnread: Boolean = false,
+    ): Boolean {
         bindCurrentOwnerIdentity()
         val normalizedServerId = serverId.normalizedTasksStoreId() ?: return false
         return loadMutex.withLock {
@@ -1744,7 +1749,20 @@ private data class ExactChannelSnapshotFreshness(
             if (!countedReplyKeySet.add(key)) return@withLock false
             countedReplyKeys.addLast(key)
             while (countedReplyKeys.size > CountedReplyKeyLimit) countedReplyKeySet.remove(countedReplyKeys.removeFirst())
-            val bumped = fact.copy(conversationReplyCount = fact.conversationReplyCount + 1)
+            val shouldIncrementUnread =
+                incrementUnread &&
+                    fact.conversationFollowed != false &&
+                    (fact.conversationUnreadCount != null || fact.conversationFollowed == true)
+            val bumped =
+                if (shouldIncrementUnread) {
+                    fact.copy(
+                        conversationReplyCount = fact.conversationReplyCount + 1,
+                        conversationUnreadCount = (fact.conversationUnreadCount ?: 0) + 1,
+                        conversationUnreadReported = true,
+                    )
+                } else {
+                    fact.copy(conversationReplyCount = fact.conversationReplyCount + 1)
+                }
             val current = state.value
             state.value =
                 current.copy(
@@ -1785,6 +1803,47 @@ private data class ExactChannelSnapshotFreshness(
             state.value =
                 current.copy(
                     canonicalTaskFacts = current.canonicalTaskFacts + read.associateBy { it.id },
+                    serverSnapshots = serverSnapshots,
+                    channelSnapshots = channelSnapshots,
+                )
+            true
+        }
+    }
+
+    /**
+     * Applies a remote/server read-state update with non-zero unread or `markedUnread` onto the
+     * matching task row so the board's unread indicator turns on in realtime across devices.
+     */
+    suspend fun updateTaskConversationUnread(
+        serverId: String,
+        conversationChannelId: ChannelId,
+        taskId: TaskId? = null,
+        unreadCount: Int,
+    ): Boolean {
+        bindCurrentOwnerIdentity()
+        if (serverId.normalizedTasksStoreId() == null) return false
+        val channelId = conversationChannelId.value.normalizedTasksStoreId() ?: return false
+        val nextUnread = unreadCount.coerceAtLeast(0)
+        return loadMutex.withLock {
+            val current = state.value
+            val updated =
+                current.canonicalTaskFacts.values
+                    .filter { fact ->
+                        (fact.id == taskId || fact.conversationChannelId?.value == channelId) &&
+                            fact.conversationFollowed != false &&
+                            fact.conversationUnreadCount != nextUnread
+                    }
+                    .map { fact -> fact.copy(conversationUnreadCount = nextUnread, conversationUnreadReported = true) }
+            if (updated.isEmpty()) return@withLock false
+            var serverSnapshots = current.serverSnapshots
+            var channelSnapshots = current.channelSnapshots
+            updated.forEach { fact ->
+                serverSnapshots = serverSnapshots.reprojectServerTask(fact, current.taskProjectionRoutes)
+                channelSnapshots = channelSnapshots.reprojectChannelTask(fact, current.taskProjectionRoutes)
+            }
+            state.value =
+                current.copy(
+                    canonicalTaskFacts = current.canonicalTaskFacts + updated.associateBy { it.id },
                     serverSnapshots = serverSnapshots,
                     channelSnapshots = channelSnapshots,
                 )

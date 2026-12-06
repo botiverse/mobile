@@ -6557,6 +6557,9 @@ internal class RaftSharedStoreProvider private constructor(
                         owner.installTaskConversationIdResolver { serverId, conversationId ->
                             provider.resolveTaskIdForConversation(serverId, conversationId)
                         }
+                        owner.installViewerAccountIdProvider {
+                            provider.authStore.readCommittedSessionSnapshot()?.user?.id
+                        }
                         owner.installChannelAuthorityUpdatedSink { serverId, event ->
                             provider.channelAuthorityStore.onChannelAuthorityUpdated(serverId, event)
                         }
