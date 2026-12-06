@@ -3559,7 +3559,6 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
         // concurrent auth clear.
         val write = presenceWrite(serverId) ?: return
         presenceRegistry.apply(write.owner, event, write.writeGeneration)
-        noteServerMembersRealtimeSync(serverId.value)
     }
 
     /** Capture before issuing a current agent-detail request. */

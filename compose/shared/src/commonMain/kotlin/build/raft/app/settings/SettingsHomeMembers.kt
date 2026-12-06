@@ -35,6 +35,8 @@ import build.raft.app.inCreatingServer
 import build.raft.app.localizedErrorPresentationStrings
 import build.raft.app.memberDetailAccessMode
 import build.raft.app.membersShowGuests
+import build.raft.app.data.SharedServerMembersEntry
+import build.raft.app.data.SharedServerMembersLoadStatus
 import build.raft.app.data.SharedServerMembersStore
 import build.raft.app.data.MemberSnapshot
 import build.raft.app.model.AvatarReference
@@ -90,6 +92,7 @@ import build.raft.app.compat.pager.Pager
 import build.raft.app.createdAgentLanding
 import build.raft.app.members.createdAgentMemberProfile
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapNotNull
 import build.raft.app.data.map
@@ -163,6 +166,31 @@ internal fun SharedMembersScreen(
     var state by remember(currentServerId) {
         mutableStateOf<SharedMembersUiState>(initialContent ?: SharedMembersUiState.Loading)
     }
+    var optimisticMembers by remember(currentServerId) { mutableStateOf<List<MemberProfile>>(emptyList()) }
+    val liveMembersEntry by remember(serverMembersStore, currentServerId) {
+        val cleanServerId = currentServerId?.trim().orEmpty()
+        if (cleanServerId.isBlank()) {
+            flowOf(SharedServerMembersEntry(serverId = ""))
+        } else {
+            serverMembersStore.serverMembersEntryFlow(ServerId(cleanServerId))
+        }
+    }.collectAsState(
+        remember(serverMembersStore, currentServerId) {
+            currentServerId?.trim()?.takeIf { it.isNotBlank() }
+                ?.let { serverMembersStore.currentServerMembersEntry(ServerId(it)) }
+                ?: SharedServerMembersEntry(serverId = currentServerId.orEmpty())
+        }
+    )
+    val archivedAgentIds by remember(serverMembersStore, currentServerId) {
+        val cleanServerId = currentServerId?.trim().orEmpty()
+        if (cleanServerId.isBlank()) flowOf(emptySet()) else serverMembersStore.deletedAgentIdsFlow(ServerId(cleanServerId))
+    }.collectAsState(
+        remember(serverMembersStore, currentServerId) {
+            currentServerId?.trim()?.takeIf { it.isNotBlank() }
+                ?.let { serverMembersStore.deletedAgentIds(ServerId(it)) }
+                .orEmpty()
+        }
+    )
     var refreshing by remember { mutableStateOf(false) }
     // The agent just created here, until it lands (see the effect beside MembersAdaptiveWorkspace):
     // the app shell's Members (Settings and the server menu) creates through this screen, not
@@ -315,14 +343,52 @@ internal fun SharedMembersScreen(
             )
         is SharedMembersUiState.Content -> {
             val serverId = current.server.id.value
+            val liveServer =
+                liveMembersEntry.server?.takeIf { it.id.value == serverId } ?: current.server
+            val liveMembers =
+                remember(current.members, liveMembersEntry.members, liveMembersEntry.status, liveMembersEntry.serverId, serverId, optimisticMembers, archivedAgentIds) {
+                    resolveSharedMembersLiveRoster(
+                        serverId = serverId,
+                        cachedMembers = current.members,
+                        entry = liveMembersEntry,
+                        optimisticMembers = optimisticMembers,
+                        archivedAgentIds = archivedAgentIds,
+                    )
+                }
+            LaunchedEffect(liveMembersEntry.members, liveMembersEntry.status, liveMembersEntry.server, archivedAgentIds, serverId) {
+                if (liveMembersEntry.serverId != serverId) return@LaunchedEffect
+                if (optimisticMembers.isNotEmpty()) {
+                    val liveIds = liveMembersEntry.members.mapTo(hashSetOf()) { it.id.value }
+                    val remaining = optimisticMembers.filterNot { it.id.value in liveIds || it.id.value in archivedAgentIds }
+                    if (remaining.size != optimisticMembers.size) {
+                        optimisticMembers = remaining
+                    }
+                }
+                val latest = state as? SharedMembersUiState.Content ?: return@LaunchedEffect
+                if (latest.server.id.value != serverId) return@LaunchedEffect
+                val projectedMembers =
+                    resolveSharedMembersLiveRoster(
+                        serverId = serverId,
+                        cachedMembers = latest.members,
+                        entry = liveMembersEntry,
+                        optimisticMembers = optimisticMembers,
+                        archivedAgentIds = archivedAgentIds,
+                    )
+                val projectedServer = liveMembersEntry.server?.takeIf { it.id.value == serverId } ?: latest.server
+                if (projectedMembers != latest.members || projectedServer != latest.server) {
+                    val updated = latest.copy(server = projectedServer, members = projectedMembers)
+                    state = updated
+                    onContentLoaded(updated)
+                }
+            }
             val agentPanelTabOrder =
                 if (agentPanelTabOrderState.serverId == serverId) {
                     agentPanelTabOrderState.order
                 } else {
                     emptyList()
                 }
-            val membersPayload = buildHostMembersPayload(current.server, timeContext, agentPanelTabOrder)
-            val renderMembersPayload = membersPayload.copy(members = current.members)
+            val membersPayload = buildHostMembersPayload(liveServer, timeContext, agentPanelTabOrder)
+            val renderMembersPayload = membersPayload.copy(members = liveMembers)
             LaunchedEffect(detailOpenRequest, membersPayload, showMemberSplit) {
                 val request = detailOpenRequest ?: return@LaunchedEffect
                 // The same payload a row tap in the split builds (identity only; the detail loads the rest).
@@ -413,10 +479,11 @@ internal fun SharedMembersScreen(
                     createAgentFormStore.rememberCreatedAgent(serverId, submit)
                     val profile = createdAgentMemberProfile(result.data, submit, computersSlice.machines, currentUserId = current.currentUserId)
                     created = profile
+                    optimisticMembers = optimisticMembers.filterNot { it.id == profile.id } + profile
                     val nextState =
                         when (val latest = state) {
                             is SharedMembersUiState.Content ->
-                                latest.copy(members = latest.members + profile)
+                                latest.copy(members = latest.members.filterNot { it.id == profile.id } + profile)
                             else -> latest
                         }
                     state = nextState
@@ -436,6 +503,7 @@ internal fun SharedMembersScreen(
                         )
                     val latest = state as? SharedMembersUiState.Content
                     if (refreshed is DataResult.Content && latest != null) {
+                        optimisticMembers = optimisticMembers.filterNot { it.id == profile.id }
                         serverMembersStore.currentServerMembersContent(ServerId(serverId), fallbackServer = latest.server)
                             ?.let { snapshot ->
                                 val content = latest.copy(server = snapshot.server, members = snapshot.members)
@@ -468,6 +536,7 @@ internal fun SharedMembersScreen(
                     create = { submit -> createAgentProfile(submit, false) },
                     onFinished = { profile -> pendingCreatedAgent = CreatedAgentLanding.SetupGuide(profile) },
                     onDiscarded = { profile ->
+                        optimisticMembers = optimisticMembers.filterNot { it.id == profile.id }
                         (state as? SharedMembersUiState.Content)?.let { latest ->
                             val content = latest.copy(members = latest.members.filterNot { it.id == profile.id })
                             state = content
@@ -603,12 +672,12 @@ internal fun SharedMembersScreen(
                             createAgentMachines = computersSlice.machines,
                             createAgentMachinesLoading = computersSlice.initialLoadInFlight,
                             createAgentMachinesErrorMessage = computersSlice.initialLoadError?.userFacingMessage(errorStrings),
-                            createAgentCurrentAgentCount = current.members.count { it.kind == MemberKind.Agent },
+                            createAgentCurrentAgentCount = liveMembers.count { it.kind == MemberKind.Agent },
                             createAgentLoadMachines = loadMachines,
                             createAgentRetryMachines = retryMachines,
                             createAgentFormStore = createAgentFormStore,
                             createAgentServerId = serverId,
-                            createAgentTakenAgentNames = current.members.takenAgentNames(),
+                            createAgentTakenAgentNames = liveMembers.takenAgentNames(),
                             createAgentAddComputer = { pager.openSettingsComputersPage(storeScope, openAddComputer = true) }
                         ),
                         inviteHuman = MembersInviteHumanInputs(inviteHumanDialog = inviteHumanDialog),
@@ -634,6 +703,7 @@ internal fun SharedMembersScreen(
                             onRetry()
                         },
                         onSilentRefresh = {
+                            retryMachines()
                             serverMembersStore.requestServerMembersSilentPull(ServerId(serverId), routeScope)
                         }
                     )
@@ -845,3 +915,31 @@ private fun JsonObject.avatarWireValue(): String? =
         "profileAvatar",
         "pictureUrl"
     )
+
+/**
+ * Projects the live [SharedServerMembersStore] roster onto [SharedMembersScreen]:
+ * - Uses [entry.members] once the store has a loaded or non-empty roster for [serverId], so
+ *   realtime member/agent mutations, reconnect refetches, and silent pulls update the AppShell
+ *   Members screen immediately without waiting for a tab remount.
+ * - Merges stand-in [optimisticMembers] until the server's row arrives, and strips [archivedAgentIds].
+ */
+internal fun resolveSharedMembersLiveRoster(
+    serverId: String,
+    cachedMembers: List<MemberProfile>,
+    entry: SharedServerMembersEntry,
+    optimisticMembers: List<MemberProfile> = emptyList(),
+    archivedAgentIds: Set<String> = emptySet(),
+): List<MemberProfile> {
+    val storeAuthoritative =
+        entry.serverId == serverId &&
+            (entry.status == SharedServerMembersLoadStatus.Loaded || entry.members.isNotEmpty())
+    val base = if (storeAuthoritative) entry.members else cachedMembers
+    val merged =
+        if (optimisticMembers.isEmpty()) {
+            base
+        } else {
+            val baseIds = base.mapTo(hashSetOf()) { it.id.value }
+            base + optimisticMembers.filter { it.id.value !in baseIds }
+        }
+    return if (archivedAgentIds.isEmpty()) merged else merged.filterNot { it.id.value in archivedAgentIds }
+}
