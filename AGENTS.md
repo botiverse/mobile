@@ -26,6 +26,8 @@ summarizes.
   jumps, or "is the fix in this build".
 - `raft-feedback-diagnostics` — reading a Hands feedback ticket and its
   diagnostics logs.
+- `raft-ios-ipsw-symbols` — extracting same-UUID iOS system symbols from an
+  official IPSW and symbolicating dyld-cache offsets.
 - `raft-visual-parity` — web vs Android/iOS visual cases, targeted
   `visual-testing.yml` rounds, reading diffs and residuals.
 - `raft-ci-validation` — choosing hosted CI tiers, forcing iOS/full runs,
