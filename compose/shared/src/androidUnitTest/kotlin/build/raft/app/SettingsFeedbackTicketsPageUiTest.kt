@@ -882,10 +882,11 @@ class SettingsFeedbackTicketsPageUiTest {
             assertTrue(message.bottom.value - message.top.value >= 80f - 0.5f, "expected all 4 lines of the message, got $message")
             val phoneButtonCenterY = (phoneButton.top.value + phoneButton.bottom.value) / 2f
             assertTrue(phoneButtonCenterY >= message.bottom.value + 4f, "expected the action ($phoneButton) under the message ($message)")
-            // The ghost control's box starts 8dp before the text, so its label lines up with it.
+            // A ghost text button is pulled out by its label inset (raft-ui 0.116.0 `--label-inset`,
+            // 12dp): its box starts 12dp before the text, so its label lines up with it.
             assertTrue(
-                abs(phoneButton.left.value - (message.left.value - 8f)) <= 1f,
-                "expected the action ($phoneButton) 8dp before the text start ($message)",
+                abs(phoneButton.left.value - (message.left.value - 12f)) <= 1f,
+                "expected the action ($phoneButton) 12dp before the text start ($message)",
             )
             assertTrue(phoneButtonCenterY <= phoneNotice.bottom.value - 10f, "expected the action inside the notice ($phoneNotice)")
 

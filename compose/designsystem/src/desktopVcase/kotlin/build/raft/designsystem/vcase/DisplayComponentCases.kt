@@ -1110,6 +1110,12 @@ fun PanelNoticeActionsByWidth() {
                 }
             },
         )
+        Caption("380: a text button first starts by its label (raft-ui 0.116.0 --label-inset)")
+        RaftPanelNotice(
+            "Couldn't check the conversion's status.",
+            Modifier.width(380.dp),
+            actions = { RaftButton("Check status", onClick = {}, variant = RaftButtonVariant.Ghost) },
+        )
         Caption("520: actions on the right of the first line")
         RaftPanelNotice("Claude Code turn failed: You've hit your weekly limit · resets 7am (UTC)", Modifier.width(520.dp), actions = actions)
         RaftPanelNotice(
