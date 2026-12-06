@@ -50,6 +50,7 @@ import build.raft.designsystem.theme.RaftTheme
  */
 
 internal const val SettingsOrphanedJointChannelsSectionTag = "orphaned-joint-channels-section"
+internal const val SettingsOrphanedJointChannelsToggleTag = "orphaned-joint-channels-section-toggle"
 internal const val SettingsOrphanedJointChannelsErrorTag = "orphaned-joint-channels-error"
 internal const val SettingsOrphanedJointChannelsConfirmDialogTag = "orphaned-joint-channels-confirm-dialog"
 internal const val SettingsOrphanedJointChannelsConfirmButtonTag = "orphaned-joint-channels-confirm-button"
@@ -109,7 +110,10 @@ internal fun rememberSettingsOrphanedJointChannels(
 }
 
 @Composable
-internal fun SettingsOrphanedJointChannelsSection(ui: SettingsOrphanedJointChannelsUi) {
+internal fun SettingsOrphanedJointChannelsSection(
+    ui: SettingsOrphanedJointChannelsUi,
+    forceExpanded: Boolean = false,
+) {
     if (!ui.visible) return
     val state = ui.state
     RaftDesignSystemTheme {
@@ -117,13 +121,16 @@ internal fun SettingsOrphanedJointChannelsSection(ui: SettingsOrphanedJointChann
             iconName = RaftLucideIconName.GitBranch,
             title = stringResource(Res.string.settings_orphaned_joint_channels_title),
             count = state.orphaned.size,
+            collapsible = true,
+            initiallyExpanded = forceExpanded || state.orphaned.size <= SettingsArchiveDefaultCollapsedThreshold,
+            headerTestTag = SettingsOrphanedJointChannelsToggleTag,
+            modifier =
+                Modifier
+                    .testTag(SettingsOrphanedJointChannelsSectionTag)
+                    .settingsSearchAnchor("orphaned-joint-channels"),
         ) {
             Column(
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .testTag(SettingsOrphanedJointChannelsSectionTag)
-                        .settingsSearchAnchor("orphaned-joint-channels"),
+                modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 RaftText(

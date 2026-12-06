@@ -229,13 +229,13 @@ internal fun SharedSettingsServerContent(
         }
         // Web ServerTabContent: Archived channels, Orphaned joint channels, then Archived agents, before the Danger zone.
         if (archive != null && archive.channelsVisible) {
-            item(key = SettingsArchivedChannelsSectionTag) { SettingsArchivedChannelsSection(archive) }
+            item(key = SettingsArchivedChannelsSectionTag) { SettingsArchivedChannelsSection(archive, forceExpanded = visualFullHeight) }
         }
         if (orphanedJointChannels != null && orphanedJointChannels.visible) {
-            item(key = SettingsOrphanedJointChannelsSectionTag) { SettingsOrphanedJointChannelsSection(orphanedJointChannels) }
+            item(key = SettingsOrphanedJointChannelsSectionTag) { SettingsOrphanedJointChannelsSection(orphanedJointChannels, forceExpanded = visualFullHeight) }
         }
         if (archive != null && archive.agentsVisible) {
-            item(key = SettingsArchivedAgentsSectionTag) { SettingsArchivedAgentsSection(archive) }
+            item(key = SettingsArchivedAgentsSectionTag) { SettingsArchivedAgentsSection(archive, forceExpanded = visualFullHeight) }
         }
         payload.sections.forEach { section ->
             when (section.title) {
