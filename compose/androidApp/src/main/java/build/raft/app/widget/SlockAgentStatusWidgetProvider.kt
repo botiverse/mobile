@@ -13,6 +13,7 @@ import build.raft.app.core.data.auth.androidMMKVAuthKeyValueStore
 import build.raft.app.core.data.diagnostics.RaftAppLog
 import build.raft.app.core.data.network.RealRaftNetworkClientFactory
 import build.raft.app.data.DataRequestPriority
+import build.raft.app.data.RaftProcessForegroundGate
 import build.raft.app.data.InMemoryRaftAuthSessionStore
 import build.raft.app.data.KeyValueAuthSessionStore
 import build.raft.app.model.AgentCredentialHoldReason
@@ -107,29 +108,28 @@ class SlockAgentStatusWidgetProvider : AppWidgetProvider() {
         fun refreshAllWidgets(context: Context) {
             val appContext = context.applicationContext
             scope.launch {
+                if (!RaftProcessForegroundGate.foreground.value) return@launch
                 val appWidgetManager = AppWidgetManager.getInstance(appContext)
                 val appWidgetIds =
                     appWidgetManager.getAppWidgetIds(
                         ComponentName(appContext, SlockAgentStatusWidgetProvider::class.java)
                     )
                 if (appWidgetIds.isEmpty()) return@launch
-                val cache = RaftAgentWidgetCache(appContext)
-                appWidgetIds.forEach { widgetId ->
-                    val views = buildRemoteViews(appContext, widgetId, cache.read(widgetId, refreshing = true))
-                    appWidgetManager.updateAppWidget(widgetId, views)
-                }
-                refreshWidgetsOnIo(appContext, appWidgetManager, appWidgetIds)
+                refreshWidgetsOnIo(appContext, appWidgetManager, appWidgetIds, requireForeground = true)
             }
         }
 
         private suspend fun refreshWidgetsOnIo(
             context: Context,
             appWidgetManager: AppWidgetManager,
-            appWidgetIds: IntArray
+            appWidgetIds: IntArray,
+            requireForeground: Boolean = false,
         ) {
             val cache = RaftAgentWidgetCache(context)
             appWidgetIds.forEach { appWidgetId ->
+                if (requireForeground && !RaftProcessForegroundGate.foreground.value) return
                 val state = loadWidgetState(context, appWidgetId, cache.read(appWidgetId))
+                if (requireForeground && !RaftProcessForegroundGate.foreground.value) return
                 cache.write(appWidgetId, state)
                 val views = buildRemoteViews(context, appWidgetId, state)
                 appWidgetManager.updateAppWidget(appWidgetId, views)

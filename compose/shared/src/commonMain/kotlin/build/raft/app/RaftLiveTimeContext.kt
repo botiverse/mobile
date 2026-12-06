@@ -12,6 +12,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import build.raft.app.data.ProcessRaftDatetimeFoundationOwner
 import build.raft.app.data.RaftDatetimeFoundationOwner
+import build.raft.app.data.RaftProcessForegroundGate
 import build.raft.app.data.RaftTimeFormatRuntime
 import build.raft.app.data.RaftTimeZoneRuntime
 import build.raft.app.data.defaultNowMillis
@@ -218,8 +219,21 @@ internal fun rememberLiveRaftTimeContext(
                     )
                 }
             )
-        if (active) controller.start()
+        // Observe the process foreground gate directly via a coroutine instead of collectAsState()
+        // so Android's paused Recomposer on ON_STOP never blocks controller.stop() from cancelling
+        // the 60-second background timer.
+        val foregroundGateJob =
+            composeScope.launch {
+                RaftProcessForegroundGate.foreground.collect { foreground ->
+                    if (active && foreground) {
+                        controller.start()
+                    } else {
+                        controller.stop()
+                    }
+                }
+            }
         onDispose {
+            foregroundGateJob.cancel()
             controller.stop()
             timeoutScheduler.close()
         }

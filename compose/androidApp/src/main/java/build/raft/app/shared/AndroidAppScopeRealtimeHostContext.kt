@@ -218,11 +218,26 @@ internal class AndroidAppScopeRealtimeHostContext private constructor(
         return DataResult.Content(Unit)
     }
 
-    override fun disconnect() {
+    internal fun stopPushDeliveryStatusRefresh() {
         synchronized(pushDeliveryStatusRefreshLock) {
             pushDeliveryStatusRefreshJob?.cancel()
             pushDeliveryStatusRefreshJob = null
         }
+    }
+
+    internal fun ensurePushDeliveryStatusRefresh() {
+        val state = client.state
+        if (state != RealtimeConnectionState.Connected && state != RealtimeConnectionState.RoomsJoined) {
+            return
+        }
+        synchronized(pushDeliveryStatusRefreshLock) {
+            if (pushDeliveryStatusRefreshJob?.isActive == true) return
+            startPushDeliveryStatusRefresh()
+        }
+    }
+
+    override fun disconnect() {
+        stopPushDeliveryStatusRefresh()
         repository.disconnect()
     }
 

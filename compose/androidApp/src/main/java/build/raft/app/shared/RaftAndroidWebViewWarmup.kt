@@ -1,6 +1,7 @@
 package build.raft.app.shared
 
 import android.content.Context
+import android.os.Handler
 import android.os.Looper
 import android.os.MessageQueue
 import android.util.Log
@@ -139,14 +140,69 @@ internal object RaftAndroidWebViewWarmup {
     @Volatile
     private var warmInstance: Any? = null
 
+    @Volatile
+    private var appHidden: Boolean = false
+
+    /**
+     * Test seams for pausing/resuming the detached warm WebView when the process moves to/from
+     * background, preventing cached-process Chromium Binder IPC churn.
+     */
+    @Volatile
+    internal var dispatchMain: (() -> Unit) -> Unit = ::dispatchOnMainThread
+
+    @Volatile
+    internal var pauseWarmInstance: (Any) -> Unit = { instance ->
+        // Use per-WebView onPause() only (never process-global pauseTimers()): the warm WebView
+        // runs with RENDERER_PRIORITY_WAIVED, so LMK may destroy it while hidden and leaving
+        // process-global timers paused would freeze all future product WebViews in this process.
+        (instance as? WebView)?.onPause()
+    }
+
+    @Volatile
+    internal var resumeWarmInstance: (Any) -> Unit = { instance ->
+        (instance as? WebView)?.onResume()
+    }
+
     /** Test-only view of the kept instance. */
     internal val warmInstanceForTest: Any? get() = warmInstance
 
     /** The warm WebView: no settings beyond the defaults, a client that only survives its renderer. */
     internal fun newWarmWebView(context: Context): WebView =
         WebView(context).apply {
+            setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_WAIVED, true)
             webViewClient = RaftDetachedWebViewClient(WARMUP_SURFACE) { view, detail -> onWarmRendererGone(view, detail) }
         }
+
+    /**
+     * Called when the app process has no visible activities. Pauses the detached warm WebView so a
+     * cached process does not keep firing renderer Binder IPCs while Android tries to freeze it.
+     */
+    fun onAppHidden() {
+        appHidden = true
+        warmInstance ?: return
+        runCatching {
+            dispatchMain {
+                if (appHidden) {
+                    val current = warmInstance ?: return@dispatchMain
+                    runCatching { pauseWarmInstance(current) }
+                }
+            }
+        }
+    }
+
+    /** Called when any activity returns to the foreground; resumes the warm instance if still live. */
+    fun onAppShown() {
+        appHidden = false
+        warmInstance ?: return
+        runCatching {
+            dispatchMain {
+                if (!appHidden) {
+                    val current = warmInstance ?: return@dispatchMain
+                    runCatching { resumeWarmInstance(current) }
+                }
+            }
+        }
+    }
 
     /**
      * The warm instance's renderer is gone: let it go (drop and destroy it). Main thread, from
@@ -285,6 +341,9 @@ internal object RaftAndroidWebViewWarmup {
                 // the renderer), then keep the instance detached. Defaults only (no JS, no
                 // navigation): this instance must never be able to reach product content.
                 (warm as? WebView)?.loadUrl("about:blank")
+                if (appHidden) {
+                    runCatching { pauseWarmInstance(warm) }
+                }
                 val elapsedMs = (System.nanoTime() - startedNs) / 1_000_000L
                 runCatching { log("webview_warmup completed elapsedMs=$elapsedMs") }
             }
@@ -302,13 +361,26 @@ internal object RaftAndroidWebViewWarmup {
     internal fun resetForTest() {
         attempted.set(false)
         warmInstance = null
+        appHidden = false
         createWarmInstance = { context -> newWarmWebView(context as Context) }
         dispatch = ::dispatchOnMainIdle
+        dispatchMain = ::dispatchOnMainThread
+        pauseWarmInstance = { instance -> (instance as? WebView)?.onPause() }
+        resumeWarmInstance = { instance -> (instance as? WebView)?.onResume() }
         resolveContext = { context -> (context as Context).applicationContext ?: context }
         log = { message -> Log.i(LOG_TAG, message) }
         logWarn = { message -> RaftAndroidLocalDiagnostics.recordLog("warn", LOG_TAG, message) }
         runAsyncStartup = ::defaultRunAsyncStartup
         resolveAsyncStartupPreferred = { isRaftAndroidWebContainerEnabledSnapshot() }
+    }
+
+    private fun dispatchOnMainThread(task: () -> Unit) {
+        val mainLooper = Looper.getMainLooper()
+        if (Looper.myLooper() == mainLooper) {
+            task()
+        } else {
+            Handler(mainLooper).post(task)
+        }
     }
 
     /** Runs [task] once, the next time the main looper has nothing due. Any thread. */

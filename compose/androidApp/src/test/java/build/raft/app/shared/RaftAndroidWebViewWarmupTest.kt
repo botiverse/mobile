@@ -254,4 +254,54 @@ class RaftAndroidWebViewWarmupTest {
         assertEquals(1, warmCreations.get())
         assertTrue(warnLogs.any { it.contains("webview_async_startup status=exception") })
     }
+
+    @Test
+    fun backgroundPausesWarmWebViewAndForegroundResumesAndHandlesWarmupCompletingWhileHidden() {
+        val paused = mutableListOf<Any>()
+        val resumed = mutableListOf<Any>()
+        val warmSentinel = Any()
+        RaftAndroidWebViewWarmup.resolveContext = { context }
+        RaftAndroidWebViewWarmup.resolveAsyncStartupPreferred = { false }
+        RaftAndroidWebViewWarmup.dispatch = { task ->
+            task()
+            true
+        }
+        RaftAndroidWebViewWarmup.dispatchMain = { task -> task() }
+        RaftAndroidWebViewWarmup.pauseWarmInstance = { paused += it }
+        RaftAndroidWebViewWarmup.resumeWarmInstance = { resumed += it }
+        RaftAndroidWebViewWarmup.createWarmInstance = { warmSentinel }
+
+        RaftAndroidWebViewWarmup.scheduleForTest(context)
+        assertEquals(0, paused.size)
+        assertEquals(0, resumed.size)
+
+        RaftAndroidWebViewWarmup.onAppHidden()
+        assertEquals(listOf(warmSentinel), paused)
+        assertEquals(0, resumed.size)
+
+        RaftAndroidWebViewWarmup.onAppShown()
+        assertEquals(listOf(warmSentinel), resumed)
+
+        // Warmup completing after app already moved to background must pause immediately.
+        RaftAndroidWebViewWarmup.resetForTest()
+        RaftAndroidWebViewWarmup.log = { }
+        RaftAndroidWebViewWarmup.resolveContext = { context }
+        RaftAndroidWebViewWarmup.resolveAsyncStartupPreferred = { false }
+        RaftAndroidWebViewWarmup.dispatchMain = { task -> task() }
+        RaftAndroidWebViewWarmup.pauseWarmInstance = { paused += it }
+        RaftAndroidWebViewWarmup.resumeWarmInstance = { resumed += it }
+        val deferredWarmSentinel = Any()
+        var pendingTask: (() -> Unit)? = null
+        RaftAndroidWebViewWarmup.dispatch = { task ->
+            pendingTask = task
+            true
+        }
+        RaftAndroidWebViewWarmup.createWarmInstance = { deferredWarmSentinel }
+
+        RaftAndroidWebViewWarmup.scheduleForTest(context)
+        RaftAndroidWebViewWarmup.onAppHidden()
+        assertEquals(1, paused.size)
+        pendingTask?.invoke()
+        assertEquals(listOf(warmSentinel, deferredWarmSentinel), paused)
+    }
 }

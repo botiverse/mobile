@@ -211,7 +211,29 @@ internal object AndroidFcmReachabilityController : RaftFcmProbeHostListener {
         val appContext = context.applicationContext
         appContextRef = appContext
         isForeground = false
-        launchEvaluation(appContext, refreshNetworkSnapshot = false, source = "app_backgrounded")
+        // Synchronously abort any in-flight probe and cancel background timers so a cached process
+        // is never woken up to fire Binder IPCs while frozen, and a quick foreground return can
+        // never strand the state machine in Probing.
+        cancelJob { activeProbeJob.also { activeProbeJob = null } }
+        val effects = stateMachine.onAppBackgrounded()
+        val deferredEffects = mutableListOf<FcmProbeEffect>()
+        for (effect in effects) {
+            when (effect) {
+                FcmProbeEffect.CancelMissTimeout -> cancelJob { missTimeoutJob.also { missTimeoutJob = null } }
+                FcmProbeEffect.CancelRetryProbe -> cancelJob { retryJob.also { retryJob = null } }
+                FcmProbeEffect.CancelDwellExpiry -> cancelJob { dwellJob.also { dwellJob = null } }
+                else -> deferredEffects += effect
+            }
+        }
+        if (deferredEffects.isNotEmpty()) {
+            val scope = scopeProvider()
+            val dispatcher = dispatcherForTests
+            if (dispatcher != null) {
+                scope.launch(dispatcher) { executeEffects(appContext, deferredEffects) }
+            } else {
+                scope.launch { executeEffects(appContext, deferredEffects) }
+            }
+        }
     }
 
     fun onNetworkChanged(context: Context, snapshot: AndroidNetworkSnapshot, source: String) {
@@ -275,11 +297,21 @@ internal object AndroidFcmReachabilityController : RaftFcmProbeHostListener {
         evaluateSync(appContext, refreshNetworkSnapshot = refreshNetworkSnapshot, source = "test")
     }
 
-    private fun launchEvaluation(appContext: Context, refreshNetworkSnapshot: Boolean, source: String) {
+    private fun launchEvaluation(
+        appContext: Context,
+        refreshNetworkSnapshot: Boolean,
+        source: String,
+        allowNetworkQuery: Boolean = true,
+    ) {
         val scope = scopeProvider()
         val dispatcher = dispatcherForTests
         val launchBlock: suspend () -> Unit = {
-            evaluateSync(appContext, refreshNetworkSnapshot = refreshNetworkSnapshot, source = source)
+            evaluateSync(
+                appContext,
+                refreshNetworkSnapshot = refreshNetworkSnapshot,
+                source = source,
+                allowNetworkQuery = allowNetworkQuery,
+            )
         }
         if (dispatcher != null) {
             scope.launch(dispatcher) { launchBlock() }
@@ -288,14 +320,19 @@ internal object AndroidFcmReachabilityController : RaftFcmProbeHostListener {
         }
     }
 
-    private fun evaluateSync(appContext: Context, refreshNetworkSnapshot: Boolean, source: String) {
-        if (refreshNetworkSnapshot || lastNetworkSnapshot == null) {
+    private fun evaluateSync(
+        appContext: Context,
+        refreshNetworkSnapshot: Boolean,
+        source: String,
+        allowNetworkQuery: Boolean = true,
+    ) {
+        if (allowNetworkQuery && (refreshNetworkSnapshot || lastNetworkSnapshot == null)) {
             val rawFlag = runCatching { featureFlagEnabledProvider(appContext) }.getOrDefault(false)
             if (rawFlag) {
                 lastNetworkSnapshot = runCatching { networkSnapshotProvider(appContext) }.getOrNull()
             }
         }
-        val eligibility = currentEligibility(appContext)
+        val eligibility = currentEligibility(appContext, allowNetworkQuery = allowNetworkQuery)
         val before = stateMachine.snapshot()
         val effects = stateMachine.evaluate(eligibility)
         val after = stateMachine.snapshot()
@@ -312,7 +349,10 @@ internal object AndroidFcmReachabilityController : RaftFcmProbeHostListener {
         }
     }
 
-    private fun currentEligibility(appContext: Context): ProbeEligibility {
+    private fun currentEligibility(
+        appContext: Context,
+        allowNetworkQuery: Boolean = true,
+    ): ProbeEligibility {
         val flagEnabled = runCatching { featureFlagEnabledProvider(appContext) }.getOrDefault(false)
         if (!flagEnabled) {
             return ProbeEligibility(
@@ -326,7 +366,13 @@ internal object AndroidFcmReachabilityController : RaftFcmProbeHostListener {
                 networkKey = null,
             )
         }
-        val snapshot = lastNetworkSnapshot ?: runCatching { networkSnapshotProvider(appContext) }.getOrNull()
+        val snapshot =
+            lastNetworkSnapshot
+                ?: if (allowNetworkQuery) {
+                    runCatching { networkSnapshotProvider(appContext) }.getOrNull()
+                } else {
+                    null
+                }
         if (snapshot != null) lastNetworkSnapshot = snapshot
         return ProbeEligibility(
             featureEnabled = true,
@@ -348,7 +394,12 @@ internal object AndroidFcmReachabilityController : RaftFcmProbeHostListener {
                 FcmProbeEffect.CancelMissTimeout -> cancelJob { missTimeoutJob.also { missTimeoutJob = null } }
                 is FcmProbeEffect.ScheduleRetryProbe -> scheduleRetryProbe(appContext, effect.delayMillis)
                 FcmProbeEffect.CancelRetryProbe -> cancelJob { retryJob.also { retryJob = null } }
-                is FcmProbeEffect.ScheduleDwellExpiry -> scheduleDwellExpiry(appContext, effect.delayMillis)
+                is FcmProbeEffect.ScheduleDwellExpiry ->
+                    if (isForeground) {
+                        scheduleDwellExpiry(appContext, effect.delayMillis)
+                    } else {
+                        cancelJob { dwellJob.also { dwellJob = null } }
+                    }
                 FcmProbeEffect.CancelDwellExpiry -> cancelJob { dwellJob.also { dwellJob = null } }
                 is FcmProbeEffect.RequestPushReRegistration ->
                     runCatching { reRegisterAction(appContext, effect.reason) }

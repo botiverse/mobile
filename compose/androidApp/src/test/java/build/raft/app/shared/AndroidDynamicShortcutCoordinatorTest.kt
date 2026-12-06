@@ -561,6 +561,46 @@ class AndroidDynamicShortcutCoordinatorTest {
         return false
     }
 
+    @Test
+    fun backgroundShortcutUpdatesDeferUntilForegroundWhileExplicitClearRunsImmediately() {
+        val backend = FakeShortcutBackend(sdkInt = 34, maxSlots = 4)
+        var foreground = false
+        val engine =
+            AndroidDynamicShortcutCoordinatorEngine(
+                context = context,
+                backend = backend,
+                executor = { _, task -> task() },
+                launchIdClock = { 12345L },
+                iconFactory = { ctx, _ -> IconCompat.createWithResource(ctx, R.mipmap.ic_launcher) },
+                isProcessForeground = { foreground },
+                logDebug = {},
+                logWarn = {}
+            )
+
+        // While hidden, pinned/share updates must not hit ShortcutManager Binder IPCs.
+        engine.updatePinnedShortcuts(listOf(pinnedItem("srv-1", "ch-1", "#general")))
+        engine.publish(
+            "acc-1",
+            "srv-1",
+            listOf(shareSuggestion("srv-1", RaftShareSuggestionKind.Channel, "ch-2", "#design"))
+        )
+        assertTrue(backend.lastPushBatch.isEmpty())
+        assertTrue(backend.shortcutsById.isEmpty())
+
+        // Returning to foreground flushes the latest coalesced snapshot once.
+        foreground = true
+        engine.onAppForegrounded()
+        assertTrue(backend.shortcutsById.containsKey("shortcut_srv-1_ch-1"))
+        assertTrue(backend.shortcutsById.containsKey("raft_share:v1:srv-1:channel:ch-2"))
+
+        // Explicit logout clear must still execute immediately even if hidden.
+        foreground = false
+        backend.clearBatchLog()
+        engine.clear("logout")
+        assertTrue(backend.removeAllDynamicCalled)
+        assertTrue(backend.shortcutsById.isEmpty())
+    }
+
     private fun createEngine(backend: FakeShortcutBackend): AndroidDynamicShortcutCoordinatorEngine =
         AndroidDynamicShortcutCoordinatorEngine(
             context = context,

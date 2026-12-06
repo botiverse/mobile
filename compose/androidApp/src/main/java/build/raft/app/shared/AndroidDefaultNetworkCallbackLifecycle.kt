@@ -5,21 +5,23 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
 /**
- * When the process keeps its default-network callback registered (Hands a8cd6426, fe049641).
+ * When the process keeps its default-network callback registered (Hands a8cd6426, fe049641,
+ * PJX110 13502002 cached Binder traffic kills).
  *
  * Every callback ConnectivityService sends is a binder transaction into this process. A cached
- * process is frozen, and on Android 17 a process whose freeze keeps failing because binder
- * transactions are pending is killed ("excessive binder traffic during cached"). Nothing hidden
- * needs the callback unless a background connection is being kept up, so it is registered only
- * while the app is in the foreground, background keep-alive is on, or the background connection
- * service is running (or starting).
+ * process is frozen, and on Android 14-17 a process whose freeze keeps failing because binder
+ * transactions are pending is killed ("excessive binder traffic during cached"). Without an active
+ * foreground service ([backgroundConnectionServiceActive]), the OS freezes the hidden process
+ * regardless of [backgroundKeepAliveEnabled], so keeping a system network callback registered while
+ * cached only delivers fatal binder traffic. Register the callback only while the app is in the
+ * foreground or the background connection foreground service is actually active (running or starting).
  */
 internal object AndroidDefaultNetworkCallbackPolicy {
     fun shouldBeRegistered(
         foreground: Boolean,
-        backgroundKeepAliveEnabled: Boolean,
+        @Suppress("UNUSED_PARAMETER") backgroundKeepAliveEnabled: Boolean,
         backgroundConnectionServiceActive: Boolean,
-    ): Boolean = foreground || backgroundKeepAliveEnabled || backgroundConnectionServiceActive
+    ): Boolean = foreground || backgroundConnectionServiceActive
 }
 
 internal enum class AndroidNetworkCallbackTransition {
