@@ -435,7 +435,7 @@ internal fun ChannelConversionStatus(
 
 /**
  * The strip (raft-design channel.md "The announcement"): on paper with one seam under it, one line
- * and 40dp at every width: a spinner, the title (it truncates first), the bar (from 560dp wide),
+ * at every width, [channelPaneRowHeight] tall (40dp on a phone, the pane head beside it on a wide window): a spinner, the title (it truncates first), the bar (from 560dp wide),
  * the percentage in mono figures, and View.
  */
 @Composable
@@ -446,7 +446,7 @@ private fun ChannelConversionStripRow(title: String, percent: Int, onView: () ->
     BoxWithConstraints(
         modifier
             .fillMaxWidth()
-            .height(40.dp)
+            .height(channelPaneRowHeight)
             .background(colors.layerCanvas)
             .drawBehind {
                 val y = size.height - 0.5.dp.toPx()

@@ -75,6 +75,8 @@ import build.raft.designsystem.components.RaftStatusVariant
 import build.raft.designsystem.components.rememberRaftSkeletonDelayPassed
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
+import build.raft.designsystem.theme.RaftScale
+import androidx.compose.ui.unit.Dp
 
 /*
  * Channel announcements' UI (#proj-chat:#29, flag channel_announcement_v0), as the web draws them
@@ -111,6 +113,18 @@ internal object ChannelAnnouncementTestTags {
     const val RemoveConfirm = "channel-settings-announcement-remove-confirm"
 }
 
+/**
+ * A strip under a conversation's head (web `PaneRow phone="line"`, slock #18359, #triage:#779): its
+ * box, seam included, is one 40dp line on a phone, where nothing sits beside it, and the head
+ * height every pane shares on a wide window ([build.raft.designsystem.theme.RaftControlMetrics.headHeight]:
+ * 48 by touch, 44 with a mouse, as web's `h-panel-header`), so in a split view its seam joins the
+ * head of the pane beside it (an Artifact's version row). The announcement strip, its placeholder
+ * and the conversion strip all take it.
+ */
+internal val channelPaneRowHeight: Dp
+    @Composable
+    get() = if (RaftTheme.scale == RaftScale.Wide) RaftTheme.controls.headHeight else 40.dp
+
 /** Below the web's `md` (768px) the strip drops the updater's avatar and the time (Kirby, #14069). */
 private val ChannelAnnouncementStripWideFrom = 768.dp
 
@@ -137,7 +151,7 @@ internal fun channelAnnouncementStripLine(announcement: RaftChannelAnnouncement,
 }
 
 /**
- * Reserved 40dp placeholder for a pinned announcement whose full payload is still loading
+ * Reserved placeholder, as tall as the strip ([channelPaneRowHeight]), for a pinned announcement whose full payload is still loading
  * (web `ChannelAnnouncementStripPlaceholder`, slock #17116): blank for the first [delayMillis]
  * (1000ms by default) so fast loads never flash, then paints quiet skeleton bars matching the
  * strip's layout without an options button.
@@ -147,13 +161,14 @@ internal fun ChannelAnnouncementStripPlaceholder(
     modifier: Modifier = Modifier,
     delayMillis: Long = LocalRaftListSkeletonDelayMillis.current,
 ) {
+    val stripHeight = channelPaneRowHeight
     val colors = RaftTheme.colors
     val seam = colors.lineSeam
     val shown = rememberRaftSkeletonDelayPassed(delayMillis = delayMillis)
     BoxWithConstraints(
         modifier
             .fillMaxWidth()
-            .height(40.dp)
+            .height(stripHeight)
             .background(colors.layerCanvas)
             .drawBehind {
                 val y = size.height - 0.5.dp.toPx()
@@ -167,7 +182,7 @@ internal fun ChannelAnnouncementStripPlaceholder(
         Row(
             Modifier
                 .fillMaxWidth()
-                .height(40.dp)
+                .height(stripHeight)
                 .raftSafeAreaHorizontalPadding()
                 .padding(start = if (wide) 20.dp else 16.dp, end = if (wide) 12.dp else 8.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -207,7 +222,7 @@ internal fun ChannelAnnouncementStripPlaceholder(
 /**
  * The strip above the timeline: megaphone, the title (bold while the current version is unseen,
  * at most 55% of the text), one sentence, the attention dot while unseen, the time (wide only),
- * and ⋯. One line at every width, 40dp, on paper with one seam under it. The whole row opens the
+ * and ⋯. One line at every width, [channelPaneRowHeight] tall, on paper with one seam under it. The whole row opens the
  * announcement; ⋯ is a button of its own (Copy link; Announcement settings for who may change
  * it). It can't be hidden.
  */
@@ -222,6 +237,7 @@ internal fun ChannelAnnouncementStrip(
     modifier: Modifier = Modifier,
     onOpenMenu: (() -> Unit)? = null,
 ) {
+    val stripHeight = channelPaneRowHeight
     val colors = RaftTheme.colors
     val typography = RaftTheme.typography
     val unread = !announcement.seen
@@ -231,7 +247,7 @@ internal fun ChannelAnnouncementStrip(
     BoxWithConstraints(
         modifier
             .fillMaxWidth()
-            .height(40.dp)
+            .height(stripHeight)
             .background(colors.layerCanvas)
             .drawBehind {
                 val y = size.height - 0.5.dp.toPx()
@@ -242,13 +258,13 @@ internal fun ChannelAnnouncementStrip(
         val wide = maxWidth >= ChannelAnnouncementStripWideFrom
         // The row opens it; ⋯ is a button of its own beside it, never inside the row's target.
         Row(
-            Modifier.fillMaxWidth().height(40.dp).raftSafeAreaHorizontalPadding().padding(end = if (wide) 12.dp else 8.dp),
+            Modifier.fillMaxWidth().height(stripHeight).raftSafeAreaHorizontalPadding().padding(end = if (wide) 12.dp else 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
         Row(
             Modifier
                 .weight(1f)
-                .height(40.dp)
+                .height(stripHeight)
                 // Hover lays `fill-subtle` over the row, as the web strip's `hover:bg-fill-subtle`.
                 .raftClickable(onClick = onOpen, onClickLabel = linkName, tier = RaftHoverTier.Subtle)
                 .padding(start = if (wide) 20.dp else 16.dp, end = 10.dp),
