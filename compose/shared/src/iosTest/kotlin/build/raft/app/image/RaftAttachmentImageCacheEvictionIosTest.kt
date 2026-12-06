@@ -18,6 +18,7 @@ import coil3.request.SuccessResult
 import kotlinx.atomicfu.atomic
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.IO
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
@@ -53,16 +54,18 @@ class RaftAttachmentImageCacheEvictionIosTest {
      * `NSRunLoop`. Coil 3's `RealImageLoader.execute` dispatches continuations through
      * `Dispatchers.Main.immediate` (`dispatch_get_main_queue()`), so parking the main thread in
      * `runBlocking` deadlocks as soon as a disk fetch/decode suspends on a background worker and
-     * resumes onto the main queue. Run the suspend body on [Dispatchers.Default] while pumping
+     * resumes onto the main queue. Run the suspend body on [Dispatchers.IO] (Kotlin/Native's own
+     * worker pool, immune to GCD global-queue starvation left behind by earlier WKWebView
+     * `iosTest`s in headless `simctl spawn test.kexe`, #proj-mobile:#513) while pumping
      * `NSRunLoop.mainRunLoop` with a bounded timeout.
      */
     private fun runIosSuspendTest(
-        timeout: Duration = 30.seconds,
+        timeout: Duration = 60.seconds,
         block: suspend () -> Unit,
     ) {
         val finished = atomic(false)
         val failure = atomic<Throwable?>(null)
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         try {
             val job =
                 scope.launch {
@@ -85,9 +88,14 @@ class RaftAttachmentImageCacheEvictionIosTest {
             }
             if (!finished.value) {
                 job.cancel()
-                throw AssertionError("iOS suspend test timed out after $timeout")
+                val msg = "iOS suspend test timed out after $timeout"
+                println("RaftAttachmentImageCacheEvictionIosTest: $msg")
+                throw AssertionError(msg)
             }
-            failure.value?.let { throw it }
+            failure.value?.let {
+                println("RaftAttachmentImageCacheEvictionIosTest failed: ${it::class.simpleName}: ${it.message}")
+                throw it
+            }
         } finally {
             scope.cancel()
         }
@@ -131,8 +139,15 @@ class RaftAttachmentImageCacheEvictionIosTest {
         assertIs<SuccessResult>(result)
     }
 
+    private fun resetProcessImageCacheState() {
+        raftFilePreviewAttachmentUrlCache().clear()
+        resetRaftImageLoaderForTest()
+        SingletonImageLoader.reset()
+    }
+
     @Test
     fun iosEvictAttachmentImageCachesRemovesOriginalThumbRasterFromMemoryDiskAndUrlCache() = runIosSuspendTest {
+        resetProcessImageCacheState()
         val revokedId = "ios-revoked-1111-2222-3333"
         val keptId = "ios-kept-aaaa-bbbb-cccc"
         val owner = AuthenticatedRouteOwner("env-test", "account-a", "server-a")
@@ -184,6 +199,7 @@ class RaftAttachmentImageCacheEvictionIosTest {
 
     @Test
     fun iosClearAttachmentImageCachesEvictsAttachmentKeysAndDiskCache() = runIosSuspendTest {
+        resetProcessImageCacheState()
         val attachmentId = "ios-access-lost-1111"
         val thumbKey = assertNotNull(raftAttachmentThumbnailImageCacheKey(attachmentId))
         val avatarUrl = "https://cdn.example/avatars/ios-u1.png"
@@ -213,6 +229,7 @@ class RaftAttachmentImageCacheEvictionIosTest {
 
     @Test
     fun iosColdLaunchClearImageCachesDeletesDiskDirectoryImmediatelyAndStaysEmptyOnInit() = runIosSuspendTest {
+        resetProcessImageCacheState()
         val attachmentId = "ios-cold-logout-1111"
         val thumbKey = assertNotNull(raftAttachmentThumbnailImageCacheKey(attachmentId))
         val diskDir = assertNotNull(raftImageDiskCacheDirectory(PlatformContext.INSTANCE)).toString()

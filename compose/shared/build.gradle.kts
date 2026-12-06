@@ -118,8 +118,13 @@ kotlin {
     listOf(iosArm64(), iosSimulatorArm64()).forEach { iosTarget ->
         // SQLDelight moved to :shared-data (#5683), so its plugin no longer appends -lsqlite3 to
         // :shared's standalone Kotlin/Native test binaries (the app links sqlite3 via CocoaPods).
+        // Disable CoreSymbolication on simulator test executables: on macOS 27 / iOS 27 Simulator,
+        // Throwable.dumpStackTrace() inside TeamCityLogger#fail calls coresymbolicationd via
+        // synchronous XPC (CSCppDaemonConnection::send_sync_message), which hangs until the 20-min
+        // Gradle timeout kills test.kexe and masks the real failure (#wg-mobile-sync:#470).
         iosTarget.binaries.withType(org.jetbrains.kotlin.gradle.plugin.mpp.TestExecutable::class.java).configureEach {
             linkerOpts("-lsqlite3")
+            binaryOption("sourceInfoType", "noop")
         }
     }
 
