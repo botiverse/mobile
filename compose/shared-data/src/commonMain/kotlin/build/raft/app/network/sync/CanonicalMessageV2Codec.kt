@@ -120,6 +120,10 @@ fun validateCanonicalMessageV2(
             card.sourceServerId?.isNotCanonicalString() == true ||
             card.targetServerName?.isNotCanonicalString() == true ||
             card.executedByUserId?.isNotCanonicalString() == true ||
+            card.expiresAt?.isNotCanonicalString() == true ||
+            card.requesterUserId?.isNotCanonicalString() == true ||
+            card.requesterAgentId?.isNotCanonicalString() == true ||
+            card.closedAt?.isNotCanonicalString() == true ||
             (card.confirmationVersion ?: 0) < 0
         ) return CANONICAL_MESSAGE_V2_EXACT_KEYS
     }
@@ -271,10 +275,38 @@ private val CANONICAL_ACTION_CARD_KEYS = setOf(
     "kind", "version", "action", "state", "executedAt", "executedByUserName", "result",
 )
 
-/** Manifest v8 (+ v9 `executedByUserId`): the additive optional action-card keys (absent = not known; never `null`). */
+/** Manifest v8 (+ v9 `executedByUserId`, + v10 card lifecycle): additive optional action-card keys (absent = not known; never `null`). */
 private val CANONICAL_ACTION_CARD_OPTIONAL_KEYS = setOf(
-    "sourceServerId", "targetServerName", "confirmationVersion", "presentation", "executedByUserId",
+    "sourceServerId",
+    "targetServerName",
+    "confirmationVersion",
+    "presentation",
+    "executedByUserId",
+    "expiresAt",
+    "requesterUserId",
+    "requesterAgentId",
+    "answererCanClose",
+    "closedAt",
+    "closedBy",
+    "handledBy",
+    "seatOutcome",
 )
+
+private val CANONICAL_FORWARDED_ITEM_BASE_KEYS = setOf(
+    "index", "author", "createdAt", "target", "content", "attachments",
+)
+private val CANONICAL_FORWARDED_ITEM_OPTIONAL_KEYS = setOf(
+    "sourceMessageSeq",
+    "sourceIsThreadParent",
+    "attachmentPolicy",
+    "publicSourceChannelId",
+    "publicSourceMessageId",
+    "publicSourceTaskTitle",
+)
+private val CANONICAL_FORWARDED_AUTHOR_BASE_KEYS = setOf("type", "name", "uniqueName")
+private val CANONICAL_FORWARDED_AUTHOR_OPTIONAL_KEYS = setOf("id")
+private val CANONICAL_FORWARDED_ATTACHMENT_BASE_KEYS = setOf("filename", "mimeType")
+private val CANONICAL_FORWARDED_ATTACHMENT_OPTIONAL_KEYS = setOf("id", "width", "height")
 
 /** Optional `$.fact` key (RFC 077): present only on a retracted message. */
 private const val CANONICAL_MESSAGE_V2_RETRACTION_KEY = "deletedAt"
@@ -376,9 +408,12 @@ private fun validateActionMetadataShape(element: JsonElement?): String? {
             ) {
                 return CANONICAL_MESSAGE_V2_EXACT_KEYS
             }
-            // Manifest v8 optional keys: present only with a value, never `null`.
+            // Manifest v8..v10 optional keys: present only with a value, never `null`.
             if (CANONICAL_ACTION_CARD_OPTIONAL_KEYS.any { action[it] is JsonNull }) return CANONICAL_MESSAGE_V2_EXACT_KEYS
             action["presentation"]?.let { if (it !is JsonObject) return CANONICAL_MESSAGE_V2_EXACT_KEYS }
+            action["closedBy"]?.let { if (it !is JsonObject) return CANONICAL_MESSAGE_V2_EXACT_KEYS }
+            action["handledBy"]?.let { if (it !is JsonObject) return CANONICAL_MESSAGE_V2_EXACT_KEYS }
+            action["seatOutcome"]?.let { if (it !is JsonObject) return CANONICAL_MESSAGE_V2_EXACT_KEYS }
             val body = action["action"] as? JsonObject ?: return CANONICAL_MESSAGE_V2_EXACT_KEYS
             if (!body.hasExactKeys(
                     "type", "name", "description", "visibility", "channel", "suggestedComputer", "requiredComputer",
@@ -393,17 +428,27 @@ private fun validateActionMetadataShape(element: JsonElement?): String? {
             val items = action["items"] as? JsonArray ?: return CANONICAL_MESSAGE_V2_EXACT_KEYS
             if (items.any { itemElement ->
                     val item = itemElement as? JsonObject ?: return@any true
-                    if (!item.hasExactKeys("index", "author", "createdAt", "target", "content", "attachments")) return@any true
+                    if (!item.hasBaseAndNonNullOptionalKeys(CANONICAL_FORWARDED_ITEM_BASE_KEYS, CANONICAL_FORWARDED_ITEM_OPTIONAL_KEYS)) {
+                        return@any true
+                    }
                     val author = item["author"]
                     if (author != null && author !is JsonNull &&
-                        (author as? JsonObject)?.hasExactKeys("type", "name", "uniqueName") != true
+                        (author as? JsonObject)?.hasBaseAndNonNullOptionalKeys(
+                            CANONICAL_FORWARDED_AUTHOR_BASE_KEYS,
+                            CANONICAL_FORWARDED_AUTHOR_OPTIONAL_KEYS,
+                        ) != true
                     ) return@any true
                     val target = item["target"]
                     if (target != null && target !is JsonNull &&
                         (target as? JsonObject)?.hasExactKeys("type", "label", "labelVisibility") != true
                     ) return@any true
                     val itemAttachments = item["attachments"] as? JsonArray ?: return@any true
-                    itemAttachments.any { (it as? JsonObject)?.hasExactKeys("filename", "mimeType") != true }
+                    itemAttachments.any {
+                        (it as? JsonObject)?.hasBaseAndNonNullOptionalKeys(
+                            CANONICAL_FORWARDED_ATTACHMENT_BASE_KEYS,
+                            CANONICAL_FORWARDED_ATTACHMENT_OPTIONAL_KEYS,
+                        ) != true
+                    }
                 }
             ) CANONICAL_MESSAGE_V2_EXACT_KEYS else null
         }
@@ -450,6 +495,14 @@ private fun CanonicalMessageEnvelopeV2.embeddedServerIds(): List<String> = build
 
 private fun JsonObject.hasExactKeys(vararg expected: String): Boolean =
     keys.size == expected.size && keys == expected.toSet()
+
+private fun JsonObject.hasBaseAndNonNullOptionalKeys(
+    base: Set<String>,
+    optional: Set<String>,
+): Boolean =
+    keys.containsAll(base) &&
+        (base + optional).containsAll(keys) &&
+        optional.none { this[it] is JsonNull }
 
 private fun JsonPrimitive.canonicalStringOrNull(): String? =
     content.takeIf { isString && it.isNotBlank() && it == it.trim() }

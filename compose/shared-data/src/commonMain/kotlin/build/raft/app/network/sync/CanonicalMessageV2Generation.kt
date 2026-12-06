@@ -3262,6 +3262,13 @@ private val ACTION_CARD_ONE_WAY_BYTES_MARKERS = listOf(
     "\"targetServerName\":",
     "\"confirmationVersion\":",
     "\"presentation\":",
+    "\"expiresAt\":",
+    "\"requesterUserId\":",
+    "\"requesterAgentId\":",
+    "\"closedAt\":",
+    "\"closedBy\":",
+    "\"handledBy\":",
+    "\"seatOutcome\":",
     "\"state\":\"executed\"",
     "\"state\":\"closed\"",
     "\"state\":\"withdrawn\"",
@@ -3298,6 +3305,13 @@ private fun CanonicalMessageEnvelopeV2.withStoredActionCardKeys(
                 targetServerName = storedCard.targetServerName ?: card.targetServerName,
                 confirmationVersion = listOfNotNull(incomingVer, storedVer).maxOrNull(),
                 presentation = storedCard.presentation ?: card.presentation,
+                expiresAt = storedCard.expiresAt ?: card.expiresAt,
+                requesterUserId = storedCard.requesterUserId ?: card.requesterUserId,
+                requesterAgentId = storedCard.requesterAgentId ?: card.requesterAgentId,
+                closedAt = storedCard.closedAt ?: card.closedAt,
+                closedBy = storedCard.closedBy ?: card.closedBy,
+                handledBy = storedCard.handledBy ?: card.handledBy,
+                seatOutcome = storedCard.seatOutcome ?: card.seatOutcome,
             )
         } else {
             card.copy(
@@ -3305,6 +3319,13 @@ private fun CanonicalMessageEnvelopeV2.withStoredActionCardKeys(
                 targetServerName = card.targetServerName ?: storedCard.targetServerName,
                 confirmationVersion = listOfNotNull(incomingVer, storedVer).maxOrNull(),
                 presentation = card.presentation ?: storedCard.presentation,
+                expiresAt = card.expiresAt ?: storedCard.expiresAt,
+                requesterUserId = card.requesterUserId ?: storedCard.requesterUserId,
+                requesterAgentId = card.requesterAgentId ?: storedCard.requesterAgentId,
+                closedAt = card.closedAt ?: storedCard.closedAt,
+                closedBy = card.closedBy ?: storedCard.closedBy,
+                handledBy = card.handledBy ?: storedCard.handledBy,
+                seatOutcome = card.seatOutcome ?: storedCard.seatOutcome,
             )
         }
     return if (kept == card) this else copy(fact = fact.copy(actionMetadata = kept))

@@ -178,10 +178,18 @@ private fun CanonicalActionMetadataV2.toWireActionCardMetadata(): WireActionCard
                     clientName = it.clientName,
                     ownerAgentId = it.ownerAgentId,
                     ownerAgentName = it.ownerAgentName,
+                    agentId = it.agentId,
+                    mcpServerId = it.mcpServerId,
+                    targetMachineId = it.targetMachineId,
                     addedHumanIds = it.addedHumanIds,
                     addedAgentIds = it.addedAgentIds,
                     ticketId = it.ticketId,
                     source = it.source,
+                    addresses = it.addresses,
+                    setupUrl = it.setupUrl,
+                    batchId = it.batchId,
+                    state = it.state,
+                    outcome = it.outcome,
                 )
             },
             presentation = presentation?.let {
@@ -189,15 +197,37 @@ private fun CanonicalActionMetadataV2.toWireActionCardMetadata(): WireActionCard
                     canonicalV2PresentationJson.decodeFromJsonElement(WireActionCardPresentation.serializer(), it)
                 }.getOrNull()
             },
+            expiresAt = expiresAt,
+            requesterUserId = requesterUserId,
+            requesterAgentId = requesterAgentId,
+            answererCanClose = answererCanClose?.let { kotlinx.serialization.json.JsonPrimitive(it) },
+            closedAt = closedAt,
+            closedBy = closedBy,
+            handledBy = handledBy,
+            seatOutcome = seatOutcome,
         )
         is CanonicalActionMetadataV2.ForwardedBundle -> WireActionCardMetadata(
             kind = "forwarded-bundle",
             version = version,
             forwardedItems = items.map { item ->
+                val isPublicThread = item.target?.type == "thread" && item.publicSourceChannelId != null
+                val hasPublicNav = item.publicSourceChannelId != null && item.publicSourceMessageId != null
                 WireForwardedBundleItem(
                     index = item.index,
+                    sourceMessageSeq = item.sourceMessageSeq,
+                    sourceIsThreadParent = item.sourceIsThreadParent,
+                    sourceTargetId = if (!isPublicThread) item.publicSourceChannelId else null,
+                    sourceThreadId = if (isPublicThread) item.publicSourceChannelId else null,
+                    parentChannelId = if (isPublicThread) item.publicSourceChannelId else null,
+                    sourceTaskTitle = item.publicSourceTaskTitle,
+                    sourceMessageId = item.publicSourceMessageId,
                     sourceAuthorSnapshot = item.author?.let {
-                        WireForwardedBundleAuthor(type = it.type, name = it.name, uniqueName = it.uniqueName)
+                        WireForwardedBundleAuthor(
+                            type = it.type,
+                            id = it.id,
+                            name = it.name,
+                            uniqueName = it.uniqueName,
+                        )
                     },
                     sourceCreatedAt = item.createdAt,
                     sourceTargetSnapshot = item.target?.let {
@@ -205,8 +235,16 @@ private fun CanonicalActionMetadataV2.toWireActionCardMetadata(): WireActionCard
                     },
                     contentSnapshot = item.content,
                     attachmentSnapshots = item.attachments.map {
-                        WireForwardedBundleAttachment(filename = it.filename, mimeType = it.mimeType)
+                        WireForwardedBundleAttachment(
+                            id = it.id,
+                            filename = it.filename,
+                            mimeType = it.mimeType,
+                            width = it.width,
+                            height = it.height,
+                        )
                     },
+                    attachmentPolicy = item.attachmentPolicy,
+                    provenanceState = if (hasPublicNav) "available" else null,
                 )
             },
         )

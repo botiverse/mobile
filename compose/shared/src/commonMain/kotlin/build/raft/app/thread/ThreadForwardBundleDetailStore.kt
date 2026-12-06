@@ -207,6 +207,7 @@ internal class AuthenticatedThreadForwardBundleDetailRepository(
     owner: build.raft.app.data.AuthenticatedRouteOwner,
     gateway: AuthenticatedRouteAuthorityGateway,
     private val candidateCacheScopeIdProvider: () -> String? = { null },
+    private val syncCoreBundleReader: (suspend (ThreadForwardBundleRoute) -> ForwardMessageBundle?)? = null,
     private val logger: (String) -> Unit = {},
 ) : ThreadForwardBundleDetailRepository {
     private val runner = AuthenticatedRouteOperationRunner(owner, gateway)
@@ -218,6 +219,17 @@ internal class AuthenticatedThreadForwardBundleDetailRepository(
 
     override suspend fun load(route: ThreadForwardBundleRoute): DataResult<ForwardMessageBundle> =
         runner.run { receipt, networkClient ->
+            val syncCoreBundle =
+                try {
+                    syncCoreBundleReader?.invoke(route)
+                } catch (cancellation: CancellationException) {
+                    throw cancellation
+                } catch (_: Throwable) {
+                    null
+                }
+            if (syncCoreBundle != null) {
+                return@run DataResult.Content(syncCoreBundle)
+            }
             val conversationRepository =
                 RealConversationRepository(
                     sessionStore = authStore,

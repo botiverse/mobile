@@ -42,7 +42,11 @@ import build.raft.app.data.ForwardMessageTargetRepository
 import build.raft.app.data.ForwardMessageTargetRequiredAction
 import build.raft.app.data.isForwardConversationTarget
 import build.raft.app.data.RealSettingsRepository
+import build.raft.app.data.DataRequestPriority
 import build.raft.app.data.DataResult
+import build.raft.app.data.NetworkRaftThreadApi
+import build.raft.app.data.RaftThreadApiClient
+import build.raft.app.data.ThreadApiResult
 import build.raft.app.data.failureTraceIdOrNull
 import build.raft.app.data.map
 import build.raft.app.data.RaftShellStoreScope
@@ -63,7 +67,11 @@ import build.raft.app.model.MessageConversationContext
 import build.raft.app.markdown.RaftMarkdownBody
 import build.raft.app.memberDetailIdentity
 import build.raft.app.memberDetailIdentityFromWire
+import build.raft.app.members.LocalRaftMemberAppBotResolver
 import build.raft.app.members.iconName
+import build.raft.app.members.rememberRaftMemberAppBotResolver
+import build.raft.app.members.rememberRaftMemberAvatarResolver
+import build.raft.app.members.rememberRaftMemberModelLabelResolver
 import build.raft.app.messages
 import build.raft.app.model.ChannelId
 import build.raft.app.model.MessageId
@@ -86,8 +94,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -881,6 +891,13 @@ private fun ThreadForwardBundleScreen() {
                     candidateCacheScopeIdProvider = {
                         sharedStores.currentAuthenticatedRouteCandidateCacheScopeId(storeScope, routeOwner)
                     },
+                    syncCoreBundleReader = { target ->
+                        sharedStores.readStoredForwardBundle(
+                            owner = routeOwner,
+                            channelId = target.channelId,
+                            messageId = target.messageId,
+                        )
+                    },
                     logger = { message -> bridge.log("thread_forward_bundle_repository $message") },
                 )
             }
@@ -909,7 +926,69 @@ private fun ThreadForwardBundleScreen() {
         }
     }
     val bundle = if (visualFixture) threadForwardBundleVisualFixtureBundle() else detailState.bundle
-    CompositionLocalProvider(LocalRaftTimeContextProvider provides timeContextProvider) {
+    val coroutineScope = rememberCoroutineScope()
+    val serverMembersStore = remember(sharedStores, storeScope) { sharedStores.serverMembersStore(storeScope) }
+    val memberAvatarResolver =
+        rememberRaftMemberAvatarResolver(
+            serverId = route?.serverId?.value,
+            serverMembersStore = serverMembersStore,
+            diagnosticsLogger = { message -> bridge.log("forward_bundle_avatar_member $message") },
+        )
+    val memberAppBotResolver =
+        rememberRaftMemberAppBotResolver(
+            serverMembersStore = serverMembersStore,
+            serverId = route?.serverId?.value,
+        )
+    val memberModelLabelResolver =
+        rememberRaftMemberModelLabelResolver(
+            serverMembersStore = serverMembersStore,
+            serverId = route?.serverId?.value,
+        )
+    val bundleAttachmentApi =
+        remember(sharedStores, storeScope) {
+            RaftThreadApiClient(NetworkRaftThreadApi(sharedStores.networkClient(storeScope)))
+        }
+    val inlineImageFallbackStateHolder = remember(routeOwner, route) { mutableStateOf(ThreadInlineImageFallbackState()) }
+    val inlineImageFallbackBatcher =
+        remember(coroutineScope, sharedStores, storeScope, bundleAttachmentApi, inlineImageFallbackStateHolder) {
+            ThreadInlineAttachmentUrlBatcher(
+                coroutineScope = coroutineScope,
+                ownerProvider = { sharedStores.currentAuthenticatedRouteOwner(storeScope) },
+                fetchBatch = { ids -> bundleAttachmentApi.attachmentUrls(DataRequestPriority.Visible, ids) },
+                readState = { inlineImageFallbackStateHolder.value },
+                writeState = { next -> inlineImageFallbackStateHolder.value = next },
+                logger = { line -> bridge.log(line) },
+            )
+        }
+    val inlineImageFallbackHost =
+        ThreadInlineImageFallbackHost(
+            state = inlineImageFallbackStateHolder.value,
+            requestFallback = inlineImageFallbackBatcher::request,
+            onFallbackError = inlineImageFallbackBatcher::invalidateAndRetry,
+            retryFallback = inlineImageFallbackBatcher::retry,
+            peekCachedUrl = inlineImageFallbackBatcher::peekCachedUrl,
+        )
+    val openForwardedAttachment: (String) -> Unit = { attachmentId ->
+        val cleanId = attachmentId.trim()
+        if (cleanId.isNotEmpty() && !visualFixture) {
+            val cachedUrl = inlineImageFallbackBatcher.peekCachedUrl(cleanId)
+            if (cachedUrl != null) {
+                linkNavigator.open(cachedUrl)
+            } else {
+                coroutineScope.launch {
+                    val result = bundleAttachmentApi.attachmentUrl(DataRequestPriority.Foreground, cleanId, disposition = null)
+                    if (result is ThreadApiResult.Success && result.data.url.isNotBlank()) {
+                        linkNavigator.open(result.data.url)
+                    }
+                }
+            }
+        }
+    }
+    CompositionLocalProvider(
+        LocalRaftTimeContextProvider provides timeContextProvider,
+        LocalRaftMemberAppBotResolver provides memberAppBotResolver,
+        LocalThreadInlineImageFallbackHost provides inlineImageFallbackHost,
+    ) {
     Column(modifier = Modifier.fillMaxSize().background(RaftColor.SurfaceWhite)) {
         RaftTopPageHeader(
             title = bundle?.localizedForwardTitle() ?: stringResource(Res.string.thread_forward_bundle_fallback_title),
@@ -958,9 +1037,11 @@ private fun ThreadForwardBundleScreen() {
                                 onOpenTask = {},
                                 onOpenTaskStatusMenu = {},
                                 onToggleReaction = {},
-                                onOpenAttachment = {},
+                                onOpenAttachment = openForwardedAttachment,
                                 onOpenMarkdownTag = { _, _ -> },
                                 onOpenMarkdownUrl = { url -> linkNavigator.open(url) },
+                                memberAvatarResolver = memberAvatarResolver,
+                                memberModelLabelResolver = memberModelLabelResolver,
                                 showReplyAction = false,
                                 showSaveAction = false,
                                 taskOpenEnabled = false,
@@ -969,7 +1050,8 @@ private fun ThreadForwardBundleScreen() {
                             if (item.attachments.isNotEmpty() || item.attachmentCount > 0) {
                                 ThreadForwardAttachments(
                                     item = item,
-                                    modifier = Modifier.padding(start = 60.dp, end = RaftAppSpacing.Md, bottom = RaftAppSpacing.Sm)
+                                    modifier = Modifier.padding(start = 60.dp, end = RaftAppSpacing.Md, bottom = RaftAppSpacing.Sm),
+                                    onOpenAttachment = openForwardedAttachment,
                                 )
                             }
                         }
