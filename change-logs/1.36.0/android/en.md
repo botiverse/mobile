@@ -1,0 +1,13 @@
+🔧 **Improved**
+- **Faster opens with fewer list jumps**: Foreground resume and initial sync are faster; opening channels and reply threads now paints cached working-agent bars, inline reply previews, app link cards, and Artifact summaries on the first frame, and reserves the outline rail on wide reply threads to avoid post-open layout jumps.
+- **Instant local playback for downloaded media**: Previewing or playing downloaded video and audio attachments now reads directly from local storage without waiting for network buffering and works offline; finishing a download while streaming switches seamlessly to the local file while preserving playback position.
+- **Clearer search scope & matching**: Searching inside a channel or DM now shows the conversation scope chip in the same selected filter style with an × to tap and search everywhere; local first-paint entity matching aligns with server search, including member descriptions and self-DM aliases.
+- **Panel notices & UI consistency**: Panel notices (such as agent profile error banners) now place actions like Copy and View logs on their own start-aligned row under the text on phones and show the full message without a two-line cutoff; status-line buttons, controls, tap targets, and detail text match the web; the Move agent computer list shows full runtime marks and usage and wraps cleanly on narrow screens.
+- **Folded task-edit notices & read-only state history**: Task rename and description-edit system lines are now localized across all languages and fold consecutive edits into a single summary; Agent state history aligns with the web by removing retired per-pair grant controls while keeping the read-only access log for server owners and admins.
+
+🐛 **Fixed**
+- Fixed Tasks list unread dots and reply counts falling behind live replies, and fixed missing loading states or title flashes when opening uncached conversations or tasks from Activity.
+- Fixed the App Update screen hiding the download progress bar and percentage during in-app incremental patch downloads; live download progress now displays and transitions to "Preparing" while applying the patch.
+- Fixed bottom padding jumps when the typing line appears, kept agent avatars and working indicators intact alongside failed-turn notices, and removed layout flashes when expanding folded system-message groups.
+- Fixed opening a joint channel's host-server message link when you are not a member of the host server so it resolves through your own server's joint channel instead of failing.
+- Fixed scrolling up with a mouse wheel or trackpad being pulled back to the bottom while a reply streams, and hardened local caches against brief backend outages.
