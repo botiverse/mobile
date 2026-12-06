@@ -2571,9 +2571,11 @@ private fun ThreadMessagesListContent(
                     )
                 }
             val hoistedGutterClockWidth = rememberThreadMessageGutterClockWidth()
+            val hoistedRowStrings = rememberThreadMessageRowStrings()
             CompositionLocalProvider(
                 LocalThreadMessageDisplayPreferences provides hoistedMessageDisplayPreferences,
                 LocalThreadMessageGutterClockWidth provides hoistedGutterClockWidth,
+                LocalThreadMessageRowStrings provides hoistedRowStrings,
             ) {
             LazyColumn(
                 state = listState.raw,
