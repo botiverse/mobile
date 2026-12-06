@@ -320,16 +320,27 @@ internal fun MembersAgentSkillsSection(
                     }
                 }
                 if (totalSkills > 0) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth().padding(top = MembersProfileEyebrowGap),
-                        verticalArrangement = Arrangement.spacedBy(RaftAppSpacing.Md),
-                    ) {
-                        groups.forEach { group ->
-                            MembersAgentSkillSubSection(group)
-                        }
-                    }
+                    MembersAgentDeferredSkillGroups(groups = groups, totalSkills = totalSkills)
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun MembersAgentDeferredSkillGroups(
+    groups: List<AgentSkillGroup>,
+    totalSkills: Int,
+) {
+    val renderSkillGroups =
+        totalSkills <= MemberDetailMotionEagerSkillsCap || rememberMemberDetailMotionSettled()
+    if (!renderSkillGroups) return
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(top = MembersProfileEyebrowGap),
+        verticalArrangement = Arrangement.spacedBy(RaftAppSpacing.Md),
+    ) {
+        groups.forEach { group ->
+            MembersAgentSkillSubSection(group)
         }
     }
 }

@@ -352,6 +352,10 @@ internal class MemberDetailRouteProvider(
     val agentsApiClient: build.raft.app.data.RaftAgentsApiClient? = null,
     val runtimeAccountUsageStore: SharedRuntimeAccountUsageStore? = null,
     val computersOwner: suspend () -> SharedComputersOwner? = { null },
+    val computersOwnerSync: () -> SharedComputersOwner? = { null },
+    val committedAuthSessionSnapshot: () -> build.raft.app.data.StoredAuthSession? = {
+        (authStore as? build.raft.app.data.KeyValueAuthSessionStore)?.readCommittedSessionSnapshot()
+    },
     val serverFeatureFlags: build.raft.app.data.SharedServerFeatureFlags? = null,
     val activityOverviewRepository: build.raft.app.data.AgentActivityOverviewRepository? = null,
     val agentActivityOverviewCache: build.raft.app.data.AgentActivityOverviewSnapshotCache? = null,
@@ -417,6 +421,13 @@ internal class MemberDetailRouteProvider(
 
     /** The identity the shared network client currently authenticates as (task #137 usage reads). */
     suspend fun currentRuntimeAccountUsageOwner(): SharedComputersOwner? = computersOwner()
+
+    /** Non-suspending last-committed identity for first-frame runtime usage seeding. */
+    fun currentRuntimeAccountUsageOwnerSync(): SharedComputersOwner? = computersOwnerSync()
+
+    /** Non-suspending last-committed auth session snapshot for first-frame viewer seeding. */
+    fun currentCommittedAuthSessionSnapshot(): build.raft.app.data.StoredAuthSession? =
+        committedAuthSessionSnapshot()
 
     suspend fun currentAgentDetailOwner(
         expectedServerId: ServerId,

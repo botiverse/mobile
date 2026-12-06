@@ -94,7 +94,6 @@ import build.raft.app.model.RaftWorkspaceNode
 import build.raft.app.model.RaftTimeContext
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -741,14 +740,17 @@ internal fun MembersDetailContent(
             !detail?.summary?.machineId.isNullOrBlank()
     val fallbackMigrationState = remember { MutableStateFlow(AgentMigrationState()) }
     val migrationState by (migrationBinding?.store?.state ?: fallbackMigrationState).collectAsState()
-    DisposableEffect(member.id.value, migrationVisible, migrationBinding?.store) {
+    MemberDetailAfterMotionDisposableEffect(member.id.value, migrationVisible, migrationBinding?.store) {
         if (migrationVisible) migrationBinding?.store?.dispatch(AgentMigrationIntent.Watch(member.id))
         onDispose { migrationBinding?.store?.dispatch(AgentMigrationIntent.StopWatching) }
     }
     val scope = rememberCoroutineScope()
     val pager = LocalActivity.current.getPager() as Pager
-    val fallbackAgentDetailStore = remember { SharedAgentDetailStore() }
-    val storeState by (sharedAgentDetailStore ?: fallbackAgentDetailStore).state.collectAsState()
+    val fallbackAgentDetailStore =
+        remember(sharedAgentDetailStore == null) {
+            if (sharedAgentDetailStore == null) SharedAgentDetailStore() else null
+        }
+    val storeState by (sharedAgentDetailStore ?: requireNotNull(fallbackAgentDetailStore)).state.collectAsState()
     var actionState by remember(member.id.value, initialVisualMode) {
         mutableStateOf<MembersAgentActionState?>(null)
     }
@@ -854,9 +856,14 @@ internal fun MembersDetailContent(
     // never show up on another (same pattern as ThreadPage's listState). The
     // map covers the FULL enum, so getValue below is total whatever the
     // visible-tab set is.
-    val agentTabListStates = key(member.id.value) {
-        MembersAgentDetailTab.entries.associateWith { rememberLazyListState() }
-    }
+    val agentTabListStates =
+        if (member.kind == MemberKind.Agent) {
+            key(member.id.value) {
+                MembersAgentDetailTab.entries.associateWith { rememberLazyListState() }
+            }
+        } else {
+            emptyMap()
+        }
     var managementMenuOpen by remember(member.id.value, initialVisualMode) { mutableStateOf(false) }
     val storeLifecycleInFlight: String? = storeState.lifecycleActionInFlight
     val storeDiagnosticInFlight: String? = storeState.diagnosticActionInFlight

@@ -52,7 +52,9 @@ import kotlin.concurrent.Volatile
     override suspend fun read(key: RaftDurableSnapshotKey): T? {
         val id = key.rowId ?: return null
         return try {
-            storage.read(id)?.let { encoded -> DurableJson.decodeFromString(serializer, encoded) }
+            RaftStoreThreading.runOffStoreDispatcher {
+                storage.read(id)?.let { encoded -> DurableJson.decodeFromString(serializer, encoded) }
+            }
         } catch (cancellation: CancellationException) {
             throw cancellation
         } catch (error: Throwable) {
@@ -64,23 +66,25 @@ import kotlin.concurrent.Volatile
     /** Persists [value] for [key] unless a boundary / eviction happened after [expectedEpoch]. */
     override suspend fun write(key: RaftDurableSnapshotKey, value: T, expectedEpoch: Long): Boolean {
         val id = key.rowId ?: return false
-        return mutex.withLock {
-            if (expectedEpoch != epochValue) {
-                logger("${label}_durable_write result=fenced serverId=${key.serverId}")
-                return@withLock false
-            }
-            try {
-                storage.write(id, DurableJson.encodeToString(serializer, value))
-                val index = readIndexLocked().filterNot { it == id } + id
-                val victims = capVictims(index)
-                victims.forEach { victim -> storage.delete(victim) }
-                writeIndexLocked(index.filterNot(victims::contains))
-                true
-            } catch (cancellation: CancellationException) {
-                throw cancellation
-            } catch (error: Throwable) {
-                logger("${label}_durable_write result=failure type=${error::class.simpleName}")
-                false
+        return RaftStoreThreading.runOffStoreDispatcher {
+            mutex.withLock {
+                if (expectedEpoch != epochValue) {
+                    logger("${label}_durable_write result=fenced serverId=${key.serverId}")
+                    return@withLock false
+                }
+                try {
+                    storage.write(id, DurableJson.encodeToString(serializer, value))
+                    val index = readIndexLocked().filterNot { it == id } + id
+                    val victims = capVictims(index)
+                    victims.forEach { victim -> storage.delete(victim) }
+                    writeIndexLocked(index.filterNot(victims::contains))
+                    true
+                } catch (cancellation: CancellationException) {
+                    throw cancellation
+                } catch (error: Throwable) {
+                    logger("${label}_durable_write result=failure type=${error::class.simpleName}")
+                    false
+                }
             }
         }
     }

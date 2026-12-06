@@ -85,6 +85,18 @@ internal fun membersAgentRecentActivityOtter(status: AgentStatus?): RaftStepStat
         else -> RaftStepStatus.Wait
     }
 
+@Composable
+private fun MembersAgentRecentActivityAfterMotionEffects(
+    overview: MembersAgentActivityOverviewBinding,
+    agentId: MemberId,
+    liveActivity: String?,
+    serverId: String?,
+) {
+    if (rememberMemberDetailMotionSettled()) {
+        MembersAgentActivityOverviewEffects(overview, agentId, liveActivity, serverId)
+    }
+}
+
 /**
  * The profile's Recent activity for [agentId]: follows the agent's turns as the Activity overview
  * does (the same store and effects) and shows them in [MembersAgentRecentActivityCard]. [status]
@@ -100,7 +112,7 @@ internal fun MembersAgentRecentActivity(
     modifier: Modifier = Modifier,
     status: @Composable () -> Unit,
 ) {
-    MembersAgentActivityOverviewEffects(inputs.overview, agentId, liveActivity, inputs.serverId)
+    MembersAgentRecentActivityAfterMotionEffects(inputs.overview, agentId, liveActivity, inputs.serverId)
     val state by inputs.overview.state.collectAsState()
     // Another agent's turns never show while this one's load (the store is the detail page's).
     val shown = state.takeIf { it.agentId == agentId && it.status == AgentActivityOverviewStatus.Loaded }

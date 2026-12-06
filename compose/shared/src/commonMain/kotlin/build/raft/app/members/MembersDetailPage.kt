@@ -113,6 +113,7 @@ import build.raft.app.data.RaftComputersApiClient
 import build.raft.app.data.RaftComputersNetworkApi
 import build.raft.app.data.SharedComputersIntent
 import build.raft.app.data.SharedComputersPickerSlice
+import build.raft.app.data.selectComputerPickerSlice
 import build.raft.app.data.selectComputerServerSlice
 import build.raft.app.data.SharedRuntimeAccountUsageStore
 import build.raft.app.data.SharedCreateAgentFormStore
@@ -365,6 +366,8 @@ private fun rememberMemberDetailRouteProvider(
         MemberDetailRouteProvider(
             cacheScope = cacheScope,
             computersOwner = { sharedStores.computersOwner(storeScope) },
+            computersOwnerSync = { sharedStores.computersOwnerSync(storeScope) },
+            committedAuthSessionSnapshot = { sharedStores.authStore.readCommittedSessionSnapshot() },
             bridge = bridge,
             authStore = authStore,
             apiEnvironmentStore = sharedStores.apiEnvironmentStore,
@@ -676,9 +679,15 @@ internal fun MemberDetailPageContent(
                 current.server.id.value.takeIf { current.accessMode.allowsPrivateAgentSurfaces }
             else -> null
         }
-    val computerPickerSlice by provider.computersStore.computerPickerSliceFlow(statusLookupServerId).collectAsState(
-        SharedComputersPickerSlice()
-    )
+    val computerPickerSlice by
+        remember(provider.computersStore, statusLookupServerId) {
+            provider.computersStore.computerPickerSliceFlow(statusLookupServerId)
+        }.collectAsState(
+            initial =
+                remember(provider.computersStore, statusLookupServerId) {
+                    provider.computersStore.state.value.selectComputerPickerSlice(statusLookupServerId)
+                }
+        )
     var agentRuntimeModelCatalogs by remember(memberIdentity, statusLookupServerId) {
         mutableStateOf<Map<Pair<String, String>, SharedCreateAgentRuntimeModelCatalog>>(emptyMap())
     }
@@ -688,8 +697,8 @@ internal fun MemberDetailPageContent(
     var agentRuntimeOptionRequestGenerations by remember(memberIdentity, statusLookupServerId) {
         mutableStateOf<Map<Pair<String, String>, Long>>(emptyMap())
     }
-    LaunchedEffect(provider.computersStore, statusLookupServerId) {
-        val serverId = statusLookupServerId?.trim()?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+    MemberDetailAfterMotionEffect(provider.computersStore, statusLookupServerId) {
+        val serverId = statusLookupServerId?.trim()?.takeIf { it.isNotBlank() } ?: return@MemberDetailAfterMotionEffect
         provider.computersStore.dispatch(SharedComputersIntent.EnsureComputerPicker(serverId))
     }
     // Task #259: the status row's truth source is the computers store, not `machineId != null`.
@@ -997,8 +1006,8 @@ internal fun MemberDetailPageContent(
         val identity = memberIdentity?.takeIf { it.kind == MemberKind.Agent } ?: return@LaunchedEffect
         if (pageVisibleTick > 0 && currentBillingErrorShown) rereadAgentDetailInBackground(identity)
     }
-    LaunchedEffect(provider.serverMembersStore, statusResolverServerId) {
-        val serverId = statusResolverServerId ?: return@LaunchedEffect
+    MemberDetailAfterMotionEffect(provider.serverMembersStore, statusResolverServerId) {
+        val serverId = statusResolverServerId ?: return@MemberDetailAfterMotionEffect
         provider.serverMembersStore.refreshMembers(ServerId(serverId), DataRequestPriority.Background)
     }
     LaunchedEffect(
@@ -1049,9 +1058,11 @@ internal fun MemberDetailPageContent(
     }
 
     val runtimeAccountUsageOwnerTracker = remember(provider) {
-        MembersRuntimeAccountUsageOwnerTracker { provider.currentRuntimeAccountUsageOwner() }
+        MembersRuntimeAccountUsageOwnerTracker(
+            initialOwner = provider.currentRuntimeAccountUsageOwnerSync(),
+        ) { provider.currentRuntimeAccountUsageOwner() }
     }
-    LaunchedEffect(runtimeAccountUsageOwnerTracker, activeServerId, pageVisibleTick) {
+    MemberDetailAfterMotionEffect(runtimeAccountUsageOwnerTracker, activeServerId, pageVisibleTick) {
         runtimeAccountUsageOwnerTracker.refresh()
     }
     // Live identity boundary: a sign-out / account / environment change clears a usage card that
@@ -1063,8 +1074,16 @@ internal fun MemberDetailPageContent(
     }
     val runtimeAccountUsageOwner by runtimeAccountUsageOwnerTracker.owner.collectAsState()
     // Who is looking, for the pickers' quota lines (web canViewMachineRuntimeAccountUsage).
-    var runtimeAccountUsageViewer by remember { mutableStateOf<build.raft.app.data.RuntimeAccountUsageViewer?>(null) }
-    LaunchedEffect(runtimeAccountUsageOwner, activeServerId) {
+    var runtimeAccountUsageViewer by remember(runtimeAccountUsageOwner, activeServerId) {
+        mutableStateOf(
+            if (runtimeAccountUsageOwner == null) {
+                null
+            } else {
+                build.raft.app.data.runtimeAccountUsageViewerFor(provider.currentCommittedAuthSessionSnapshot())
+            }
+        )
+    }
+    MemberDetailAfterMotionEffect(runtimeAccountUsageOwner, activeServerId) {
         runtimeAccountUsageViewer =
             if (runtimeAccountUsageOwner == null) null
             else build.raft.app.data.runtimeAccountUsageViewerFor(provider.authStore.readSession())
@@ -1351,7 +1370,7 @@ internal fun MemberDetailPageContent(
                             current.accessMode.allowsPrivateAgentSurfaces &&
                             !member.isExternal &&
                             !build.raft.app.model.isExternalAgentRuntime(selectedAgentDetail.summary?.runtime)
-                    LaunchedEffect(agentWorkersStore, current.server.id, member.id, workersPanelEnabled) {
+                    MemberDetailAfterMotionEffect(agentWorkersStore, current.server.id, member.id, workersPanelEnabled) {
                         agentWorkersStore?.dispatch(
                             AgentWorkersIntent.Bind(
                                 serverId = current.server.id.value,
@@ -1360,7 +1379,7 @@ internal fun MemberDetailPageContent(
                             )
                         )
                     }
-                    LaunchedEffect(agentWorkerTimelineStore, current.server.id, member.id, workersPanelEnabled) {
+                    MemberDetailAfterMotionEffect(agentWorkerTimelineStore, current.server.id, member.id, workersPanelEnabled) {
                         agentWorkerTimelineStore?.dispatch(
                             AgentWorkerTimelineIntent.SetServer(current.server.id.value)
                         )
@@ -1378,7 +1397,7 @@ internal fun MemberDetailPageContent(
                             current.accessMode.allowsPrivateAgentSurfaces &&
                             !member.isExternal &&
                             selectedAgentDetail.summary?.runtime?.trim()?.equals("bottega", ignoreCase = true) == true
-                    LaunchedEffect(agentScreenStore, current.server.id, member.id, screenViewEnabled) {
+                    MemberDetailAfterMotionEffect(agentScreenStore, current.server.id, member.id, screenViewEnabled) {
                         agentScreenStore?.dispatch(
                             AgentScreenIntent.Bind(
                                 serverId = current.server.id.value,

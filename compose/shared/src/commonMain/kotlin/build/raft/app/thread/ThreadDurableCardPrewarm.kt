@@ -4,6 +4,7 @@ package build.raft.app.thread
 
 import build.raft.app.ReplyCacheProvenance
 import build.raft.app.data.ArtifactLinkTarget
+import build.raft.app.data.RaftStoreThreading
 import build.raft.app.data.SharedAppLinkPreviewStore
 import build.raft.app.data.SharedArtifactSummaryStore
 import build.raft.app.data.appLinkBatchReadMode
@@ -74,29 +75,31 @@ internal suspend fun prewarmThreadDurableMessageCards(
     payload: RaftThreadScreenPayload,
     localeTag: String? = runtimeFormRequestLanguageTag(),
 ) {
-    val selected = selectDurableCardPrewarmMessages(payload)
-    if (selected.isEmpty()) return
-    val serverId = provenance.serverId.trim().takeIf { it.isNotEmpty() } ?: return
-    val principalId = provenance.principalId.trim().takeIf { it.isNotEmpty() } ?: return
-    val viewerKey = appLinkViewerKey(principalId, serverId)
-    val mode = appLinkBatchReadMode(appLinkCardReadLocale(localeTag))
-    appLinkPreviewStore.prewarmFromDisk(
-        viewerKey = viewerKey,
-        serverId = serverId,
-        messages = selected,
-        mode = mode,
-    )
-    if (!artifactsEnabled) return
-    val targets = ArrayList<ArtifactLinkTarget>()
-    val seenTargetKeys = HashSet<String>()
-    for ((_, body) in selected) {
-        for (target in planRaftMessageLinks(body, appHosts).objectTargets) {
-            if (seenTargetKeys.add(target.key)) {
-                targets += target
+    RaftStoreThreading.runOffStoreDispatcher {
+        val selected = selectDurableCardPrewarmMessages(payload)
+        if (selected.isEmpty()) return@runOffStoreDispatcher
+        val serverId = provenance.serverId.trim().takeIf { it.isNotEmpty() } ?: return@runOffStoreDispatcher
+        val principalId = provenance.principalId.trim().takeIf { it.isNotEmpty() } ?: return@runOffStoreDispatcher
+        val viewerKey = appLinkViewerKey(principalId, serverId)
+        val mode = appLinkBatchReadMode(appLinkCardReadLocale(localeTag))
+        appLinkPreviewStore.prewarmFromDisk(
+            viewerKey = viewerKey,
+            serverId = serverId,
+            messages = selected,
+            mode = mode,
+        )
+        if (!artifactsEnabled) return@runOffStoreDispatcher
+        val targets = ArrayList<ArtifactLinkTarget>()
+        val seenTargetKeys = HashSet<String>()
+        for ((_, body) in selected) {
+            for (target in planRaftMessageLinks(body, appHosts).objectTargets) {
+                if (seenTargetKeys.add(target.key)) {
+                    targets += target
+                }
             }
         }
-    }
-    if (targets.isNotEmpty()) {
-        artifactSummaryStore.prewarmFromDisk(serverId = serverId, targets = targets)
+        if (targets.isNotEmpty()) {
+            artifactSummaryStore.prewarmFromDisk(serverId = serverId, targets = targets)
+        }
     }
 }

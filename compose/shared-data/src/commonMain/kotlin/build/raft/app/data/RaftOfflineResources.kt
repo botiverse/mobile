@@ -484,10 +484,12 @@ import org.mobilenativefoundation.store.store5.StoreReadResponseOrigin
 
     suspend fun read(key: RaftOfflineResourceKey<P>): T? {
         val rowId = rowId(key) ?: return null
-        val encoded = cache.read(rowId, spec.maxAgeMillis) ?: return null
-        val decoded = decodeOrNull(encoded)
-        if (decoded == null) cache.delete(rowId, confirmed = false)
-        return decoded
+        return RaftStoreThreading.runOffStoreDispatcher {
+            val encoded = cache.read(rowId, spec.maxAgeMillis) ?: return@runOffStoreDispatcher null
+            val decoded = decodeOrNull(encoded)
+            if (decoded == null) cache.delete(rowId, confirmed = false)
+            decoded
+        }
     }
 
     /**
@@ -500,7 +502,9 @@ import org.mobilenativefoundation.store.store5.StoreReadResponseOrigin
 
     @RaftCoreInternalApi suspend fun writeOutcome(key: RaftOfflineResourceKey<P>, value: T, startedAt: Long): RaftOfflineWriteOutcome {
         val rowId = rowId(key) ?: return RaftOfflineWriteOutcome.Failed
-        return cache.write(rowId, encode(value), key.mintedAt, startedAt, spec.maxEntriesPerAccount)
+        return RaftStoreThreading.runOffStoreDispatcher {
+            cache.write(rowId, encode(value), key.mintedAt, startedAt, spec.maxEntriesPerAccount)
+        }
     }
 
     /**
