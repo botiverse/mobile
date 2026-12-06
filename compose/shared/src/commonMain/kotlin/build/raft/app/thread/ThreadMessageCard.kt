@@ -2048,15 +2048,17 @@ private fun ThreadMessageCardContent(
                                                                     ).threadMarkdownRenderSignature()
                                                                 }
                                                             }
-                                                        DisposableEffect(markdownRenderSignature) {
-                                                            diagnosticsLogger(
-                                                                "thread_markdown_row key=${messagePerformanceKey.orEmpty()} " +
-                                                                    "message=${message.id.take(8)} bodyLen=${bodyForRender.length} " +
-                                                                    "sourceBodyLen=${renderedBody.length} " +
-                                                                    "bodyHash=${bodyForRender.hashCode().toString(16)} " +
-                                                                    "context=$markdownTagContextSignature"
-                                                            )
-                                                            onDispose {}
+                                                        if (build.raft.app.RaftVerboseDiagnostics.enabled) {
+                                                            DisposableEffect(markdownRenderSignature) {
+                                                                diagnosticsLogger(
+                                                                    "thread_markdown_row key=${messagePerformanceKey.orEmpty()} " +
+                                                                        "message=${message.id.take(8)} bodyLen=${bodyForRender.length} " +
+                                                                        "sourceBodyLen=${renderedBody.length} " +
+                                                                        "bodyHash=${bodyForRender.hashCode().toString(16)} " +
+                                                                        "context=$markdownTagContextSignature"
+                                                                )
+                                                                onDispose {}
+                                                            }
                                                         }
                                                         key(markdownRenderSignature) {
                                                             // web MessageItem taskByNumber: the message's own
@@ -2108,6 +2110,20 @@ private fun ThreadMessageCardContent(
                                                                     alignEnd = alignOwnMessageRight,
                                                                     hasAttachments = messageHasAttachments,
                                                                 ) { markdownBody ->
+                                                                val gatedOnOpenMarkdownTag: (ThreadMarkdownTag, String) -> Unit =
+                                                                    remember(tapMovementGate, onOpenMarkdownTag) {
+                                                                        { tag, actionId ->
+                                                                            tapMovementGate.rejectChildAction("markdown_tag")
+                                                                            onOpenMarkdownTag(tag, actionId)
+                                                                        }
+                                                                    }
+                                                                val gatedOnOpenMarkdownUrl: (String) -> Unit =
+                                                                    remember(tapMovementGate, onOpenMarkdownUrl) {
+                                                                        { url ->
+                                                                            tapMovementGate.rejectChildAction("markdown_url")
+                                                                            onOpenMarkdownUrl(url)
+                                                                        }
+                                                                    }
                                                                 RaftMarkdownBody(
                                                                     body = markdownBody,
                                                                     fillWidth = !alignOwnMessageRight,
@@ -2117,14 +2133,8 @@ private fun ThreadMessageCardContent(
                                                                     resolveTagLabel = resolveMarkdownTagLabel,
                                                                     inlineContentScope = markdownRenderSignature.inlineContentScope,
                                                                     activeTagKey = activeMarkdownTagKey,
-                                                                    onOpenTagAction = { tag, actionId ->
-                                                                        tapMovementGate.rejectChildAction("markdown_tag")
-                                                                        onOpenMarkdownTag(tag, actionId)
-                                                                    },
-                                                                    onOpenUrl = { url ->
-                                                                        tapMovementGate.rejectChildAction("markdown_url")
-                                                                        onOpenMarkdownUrl(url)
-                                                                    },
+                                                                    onOpenTagAction = gatedOnOpenMarkdownTag,
+                                                                    onOpenUrl = gatedOnOpenMarkdownUrl,
                                                                     performanceKey = messagePerformanceKey,
                                                                     performanceLogger = diagnosticsLogger,
                                                                     externalMentionSpans =

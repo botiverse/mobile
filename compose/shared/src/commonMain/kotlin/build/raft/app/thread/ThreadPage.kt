@@ -1695,6 +1695,52 @@ internal fun rememberServerFeatureFlagRevision(
 }
 
 @Composable
+private fun ThreadChannelLimitDeadlineEffect(
+    deadlineIso: String?,
+    instanceId: String,
+    nowEpochMillis: Long?,
+    onDeadlineReached: () -> Unit,
+) {
+    if (deadlineIso == null) return
+    val currentOnDeadlineReached by rememberUpdatedState(onDeadlineReached)
+    LaunchedEffect(deadlineIso, instanceId) {
+        val deadline = parseRaftTimestampEpochMillisOrNull(deadlineIso, 0)
+        if (deadline != null) {
+            val remaining =
+                deadline -
+                    (nowEpochMillis ?: kotlin.time.Clock.System.now().toEpochMilliseconds())
+            if (remaining > 0) {
+                delay(remaining + 50L)
+                currentOnDeadlineReached()
+            }
+        }
+    }
+}
+
+@Composable
+private fun ThreadTaskUiEventsEffect(
+    viewModel: SharedTasksViewModel?,
+    unableToUpdateTaskLabel: String,
+    unableToUpdateAssigneeLabel: String,
+    routeHaptics: build.raft.designsystem.haptics.RaftHaptics,
+    bridge: BridgeModule,
+    routeAuthRequired: (DataResult.NoPermission) -> Boolean,
+) {
+    if (viewModel == null) return
+    val currentRouteAuthRequired by rememberUpdatedState(routeAuthRequired)
+    LaunchedEffect(viewModel, unableToUpdateTaskLabel) {
+        viewModel.uiEvents.collect { event ->
+            ThreadTaskHaptics.onEvent(event, routeHaptics)
+            if (event is SharedTasksEvent.OperationFailed) {
+                bridge.showTaskOperationFailedToast(event, unableToUpdateTaskLabel, unableToUpdateAssigneeLabel) {
+                    currentRouteAuthRequired(it)
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun rememberPendingLocalDeletes(
     host: ThreadMessageMutationHost?,
 ): ThreadPendingLocalDeletes =
@@ -2012,57 +2058,72 @@ private fun rememberThreadTaskConversationState(
         payload.resolvedAuxiliaryThreadId()
             ?.takeIf { payload.channelKind == RaftTaskConversationChannelKind }
             ?.let(::ChannelId)
+    val taskConversationDetailsRepository =
+        remember(sharedStores, storeScope) { TaskConversationDetailsRepository(sharedStores.networkClient(storeScope)) }
+    if (taskConversationId == null) {
+        return remember(taskConversationDetailsRepository) {
+            ThreadTaskConversationState(
+                conversationId = null,
+                headerViewModel = null,
+                headerState = null,
+                parentChannelId = null,
+                tasksViewModel = null,
+                tasksState = null,
+                task = null,
+                detailsRepository = taskConversationDetailsRepository,
+                detailsViewModel = null,
+                detailsState = TaskConversationDetailsState(),
+            )
+        }
+    }
     val taskParentChannelIdRef = remember(taskConversationId) { mutableStateOf<String?>(null) }
     val latestTaskServerId by rememberUpdatedState(currentServerId)
-    val taskConversationHeaderViewModel: TaskConversationHeaderViewModel? =
-        taskConversationId?.let { conversationId ->
-            viewModel(key = "task-conversation-header-${conversationId.value}") {
-                TaskConversationHeaderViewModel(
-                    conversationChannelId = conversationId,
-                    loadRef = dataSource::loadTaskConversationRef,
-                    follow = { id ->
-                        dataSource.followTaskConversation(id).also { result ->
-                            if (result is DataResult.Content || result is DataResult.Empty) {
-                                latestTaskServerId?.takeIf { it.isNotBlank() }?.let { serverId ->
-                                    sharedHomeStore?.dispatch(
-                                        SharedHomeIntent.NoteLoungeThreadFollowed(
-                                            serverId = serverId,
-                                            parentChannelId = taskParentChannelIdRef.value,
-                                            threadChannelId = (result as? DataResult.Content)?.data?.threadChannelId?.value ?: id.value,
-                                        )
+    val taskConversationHeaderViewModel: TaskConversationHeaderViewModel =
+        viewModel(key = "task-conversation-header-${taskConversationId.value}") {
+            TaskConversationHeaderViewModel(
+                conversationChannelId = taskConversationId,
+                loadRef = dataSource::loadTaskConversationRef,
+                follow = { id ->
+                    dataSource.followTaskConversation(id).also { result ->
+                        if (result is DataResult.Content || result is DataResult.Empty) {
+                            latestTaskServerId?.takeIf { it.isNotBlank() }?.let { serverId ->
+                                sharedHomeStore?.dispatch(
+                                    SharedHomeIntent.NoteLoungeThreadFollowed(
+                                        serverId = serverId,
+                                        parentChannelId = taskParentChannelIdRef.value,
+                                        threadChannelId = (result as? DataResult.Content)?.data?.threadChannelId?.value ?: id.value,
                                     )
-                                }
+                                )
                             }
                         }
-                    },
-                    unfollow = { conversationId ->
-                        unfollowThreadProjectingHome(
-                            conversationId,
-                            project = { intent -> sharedHomeStore?.dispatch(intent) },
-                            unfollow = dataSource::unfollowThread,
-                            parentChannelId = taskParentChannelIdRef.value,
-                        )
-                    },
-                    log = { bridge.log(it) },
-                    loadTask = { serverId, parentChannelId, taskNumber ->
-                        tasksDataSource
-                            .loadChannelTaskByNumber(ServerId(serverId), parentChannelId, taskNumber, DataRequestPriority.Background)
-                            .map { it.task }
-                    },
-                )
-            }
+                    }
+                },
+                unfollow = { conversationId ->
+                    unfollowThreadProjectingHome(
+                        conversationId,
+                        project = { intent -> sharedHomeStore?.dispatch(intent) },
+                        unfollow = dataSource::unfollowThread,
+                        parentChannelId = taskParentChannelIdRef.value,
+                    )
+                },
+                log = { bridge.log(it) },
+                loadTask = { serverId, parentChannelId, taskNumber ->
+                    tasksDataSource
+                        .loadChannelTaskByNumber(ServerId(serverId), parentChannelId, taskNumber, DataRequestPriority.Background)
+                        .map { it.task }
+                },
+            )
         }
-    val taskConversationHeaderState =
-        taskConversationHeaderViewModel?.state?.collectAsState()?.value
-    LaunchedEffect(taskConversationHeaderViewModel) { taskConversationHeaderViewModel?.start() }
-    val taskConversationParentChannelId = taskConversationHeaderState?.ref?.parentChannelId
+    val taskConversationHeaderState by taskConversationHeaderViewModel.state.collectAsState()
+    LaunchedEffect(taskConversationHeaderViewModel) { taskConversationHeaderViewModel.start() }
+    val taskConversationParentChannelId = taskConversationHeaderState.ref?.parentChannelId
     taskParentChannelIdRef.value = taskConversationParentChannelId?.value
     // The task channel's tasks store, shared with the pending task page ([TaskOpenSurfaceHost]).
     val taskConversationTasksViewModel: SharedTasksViewModel? =
         rememberTaskChannelTasksViewModel(taskConversationParentChannelId, authStore, tasksDataSource, tasksDataStore) { bridge.log(it) }
     val taskConversationTasksState = taskConversationTasksViewModel?.state?.collectAsState()?.value
     val taskConversationListedTask =
-        taskConversationHeaderState?.ref?.taskId?.let { taskId ->
+        taskConversationHeaderState.ref?.taskId?.let { taskId ->
             (taskConversationTasksState?.loadState as? ScreenLoadState.Content)
                 ?.data
                 ?.tasks
@@ -2070,24 +2131,26 @@ private fun rememberThreadTaskConversationState(
         }
     // The channel list can be status-filtered, so a task moved to Done / Closed may leave it: the
     // bar keeps the last copy seen, and only `task:deleted` marks the task deleted.
-    LaunchedEffect(taskConversationListedTask) {
-        taskConversationListedTask?.let { taskConversationHeaderViewModel?.onTaskSeen(it) }
+    if (taskConversationListedTask != null) {
+        LaunchedEffect(taskConversationListedTask) {
+            taskConversationHeaderViewModel.onTaskSeen(taskConversationListedTask)
+        }
     }
-    val taskConversationTask = taskConversationHeaderState?.barTask(taskConversationListedTask)
+    val taskConversationTask = taskConversationHeaderState.barTask(taskConversationListedTask)
     val taskConversationDeletedLabel = stringResource(Res.string.task_conversation_deleted)
     val taskConversationFollowFailedLabel = stringResource(Res.string.task_conversation_follow_failed)
     val latestOnBack by rememberUpdatedState(onBack)
     val latestFollowFailedLabel by rememberUpdatedState(taskConversationFollowFailedLabel)
-    LaunchedEffect(taskConversationHeaderState?.removed == true) {
-        if (taskConversationHeaderState?.removed == true) {
+    if (taskConversationHeaderState.removed) {
+        LaunchedEffect(taskConversationId) {
             // Web closes the task dialog when its task is deleted; the page says why, then closes.
-            bridge.log("task_conversation_removed conversationId=${taskConversationId?.value.orEmpty()}")
+            bridge.log("task_conversation_removed conversationId=${taskConversationId.value}")
             bridge.toast(taskConversationDeletedLabel)
             latestOnBack()
         }
     }
     LaunchedEffect(taskConversationHeaderViewModel) {
-        taskConversationHeaderViewModel?.events?.collect { event ->
+        taskConversationHeaderViewModel.events.collect { event ->
             when (event) {
                 is TaskConversationHeaderEvent.FollowFailed -> bridge.errorToast(latestFollowFailedLabel, event.toScreenError())
             }
@@ -2096,31 +2159,28 @@ private fun rememberThreadTaskConversationState(
     // Task v2 (web TaskConversationDialog head): the task's history, its source message and a pre-v2
     // task's earlier discussion, read for the task the head shows (again for each newer revision).
     val taskConversationDetailsServerId by rememberUpdatedState(currentServerId)
-    val taskConversationDetailsRepository =
-        remember(sharedStores, storeScope) { TaskConversationDetailsRepository(sharedStores.networkClient(storeScope)) }
-    val taskConversationDetailsViewModel: TaskConversationDetailsViewModel? =
-        taskConversationId?.let { conversationId ->
-            viewModel(key = "task-conversation-details-${conversationId.value}") {
-                fun server(): ServerId? = taskConversationDetailsServerId?.let(::ServerId)
-                val noServer = DataResult.Error(ScreenError(code = "task_head_no_server", retryable = true, traceId = null))
-                TaskConversationDetailsViewModel(
-                    loadHistory = { taskId ->
-                        server()?.let { taskConversationDetailsRepository.loadHistory(it, taskId) } ?: noServer
-                    },
-                    loadSource = { channelId, messageId ->
-                        server()?.let { taskConversationDetailsRepository.loadSourceMessage(it, channelId, messageId) } ?: noServer
-                    },
-                    loadEarlierDiscussion = { channelId, hostMessageId ->
-                        server()?.let { taskConversationDetailsRepository.loadEarlierDiscussion(it, channelId, hostMessageId) } ?: noServer
-                    },
-                    log = { bridge.log(it) },
-                )
-            }
+    val taskConversationDetailsViewModel: TaskConversationDetailsViewModel =
+        viewModel(key = "task-conversation-details-${taskConversationId.value}") {
+            fun server(): ServerId? = taskConversationDetailsServerId?.let(::ServerId)
+            val noServer = DataResult.Error(ScreenError(code = "task_head_no_server", retryable = true, traceId = null))
+            TaskConversationDetailsViewModel(
+                loadHistory = { taskId ->
+                    server()?.let { taskConversationDetailsRepository.loadHistory(it, taskId) } ?: noServer
+                },
+                loadSource = { channelId, messageId ->
+                    server()?.let { taskConversationDetailsRepository.loadSourceMessage(it, channelId, messageId) } ?: noServer
+                },
+                loadEarlierDiscussion = { channelId, hostMessageId ->
+                    server()?.let { taskConversationDetailsRepository.loadEarlierDiscussion(it, channelId, hostMessageId) } ?: noServer
+                },
+                log = { bridge.log(it) },
+            )
         }
-    val taskConversationDetailsState =
-        taskConversationDetailsViewModel?.state?.collectAsState()?.value ?: TaskConversationDetailsState()
-    LaunchedEffect(taskConversationDetailsViewModel, taskConversationTask, currentServerId) {
-        if (currentServerId != null) taskConversationTask?.let { taskConversationDetailsViewModel?.onTask(it) }
+    val taskConversationDetailsState by taskConversationDetailsViewModel.state.collectAsState()
+    if (currentServerId != null && taskConversationTask != null) {
+        LaunchedEffect(taskConversationDetailsViewModel, taskConversationTask, currentServerId) {
+            taskConversationDetailsViewModel.onTask(taskConversationTask)
+        }
     }
     return ThreadTaskConversationState(
         conversationId = taskConversationId,
@@ -3267,20 +3327,12 @@ private fun SharedThreadRouteContentContent(
     // §18.8 / slock #15653: flip Upcoming/Grace -> Frozen/Locked locally at the deadline without
     // waiting for a new server snapshot. Recompute notice state via a state bump (+50ms margin
     // against sub-millisecond wakeup jitter).
-    LaunchedEffect(nextChannelLimitDeadline, payload.instanceId) {
-        val deadline =
-            nextChannelLimitDeadline?.let { parseRaftTimestampEpochMillisOrNull(it, 0) }
-        if (deadline != null) {
-            val remaining =
-                deadline -
-                    (payload.nowEpochMillis
-                        ?: kotlin.time.Clock.System.now().toEpochMilliseconds())
-            if (remaining > 0) {
-                delay(remaining + 50L)
-                jointBillingDeadlineTick++
-            }
-        }
-    }
+    ThreadChannelLimitDeadlineEffect(
+        deadlineIso = nextChannelLimitDeadline,
+        instanceId = payload.instanceId,
+        nowEpochMillis = payload.nowEpochMillis,
+        onDeadlineReached = { jointBillingDeadlineTick++ },
+    )
     // The channel a bare `#N` chips and opens against (Web `taskContextChannelId`): the task's host
     // channel in a task conversation, and never gated on write access (unlike [taskChannelId]).
     val markdownTaskContextChannelId =
@@ -3556,27 +3608,22 @@ private fun SharedThreadRouteContentContent(
     // strike-through starts, a reaction as its pill updates, a decided Action Card buzzes when the
     // server confirms it; a failure that comes back after the finger left buzzes result(false).
     val routeHaptics = rememberRaftHaptics()
-    LaunchedEffect(taskConversation.tasksViewModel, unableToUpdateTaskLabel) {
-        taskConversation.tasksViewModel?.uiEvents?.collect { event ->
-            ThreadTaskHaptics.onEvent(event, routeHaptics)
-            if (event is SharedTasksEvent.OperationFailed) {
-                bridge.showTaskOperationFailedToast(event, unableToUpdateTaskLabel, unableToUpdateAssigneeLabel) {
-                    routeAuthRequired(it)
-                }
-            }
-        }
-    }
-
-    LaunchedEffect(tasksViewModel, unableToUpdateTaskLabel) {
-        tasksViewModel?.uiEvents?.collect { event ->
-            ThreadTaskHaptics.onEvent(event, routeHaptics)
-            if (event is SharedTasksEvent.OperationFailed) {
-                bridge.showTaskOperationFailedToast(event, unableToUpdateTaskLabel, unableToUpdateAssigneeLabel) {
-                    routeAuthRequired(it)
-                }
-            }
-        }
-    }
+    ThreadTaskUiEventsEffect(
+        viewModel = taskConversation.tasksViewModel,
+        unableToUpdateTaskLabel = unableToUpdateTaskLabel,
+        unableToUpdateAssigneeLabel = unableToUpdateAssigneeLabel,
+        routeHaptics = routeHaptics,
+        bridge = bridge,
+        routeAuthRequired = ::routeAuthRequired,
+    )
+    ThreadTaskUiEventsEffect(
+        viewModel = tasksViewModel,
+        unableToUpdateTaskLabel = unableToUpdateTaskLabel,
+        unableToUpdateAssigneeLabel = unableToUpdateAssigneeLabel,
+        routeHaptics = routeHaptics,
+        bridge = bridge,
+        routeAuthRequired = ::routeAuthRequired,
+    )
 
     val latestThreadFeatureRealtimeEventHandler by rememberUpdatedState<suspend (String, RealtimeEvent) -> Unit>(
         { serverId, event ->

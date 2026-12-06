@@ -183,4 +183,34 @@ class ThreadTimelinePlacementTest {
         assertEquals(544, forward.usableViewportHeightPx())
         assertEquals(544, reversed.usableViewportHeightPx())
     }
+
+    @Test
+    fun hasPlacementTracksArmedLifecycleForResizeEffectGate() {
+        val tracker = ThreadTimelinePlacementTracker()
+        kotlin.test.assertFalse(tracker.hasPlacement)
+
+        tracker.place("m1", LazyViewportAnchorPlacement.Focused, 0, 600, 400)
+        kotlin.test.assertTrue(tracker.hasPlacement)
+
+        tracker.clear()
+        kotlin.test.assertFalse(tracker.hasPlacement)
+
+        tracker.placeIfAbsent("m2", LazyViewportAnchorPlacement.FocusedThreadReplies, 1, 600, 400)
+        kotlin.test.assertTrue(tracker.hasPlacement)
+
+        val cleared =
+            tracker.onViewportGeometry(
+                viewportHeightPx = 500,
+                viewportWidthPx = 400,
+                currentUserScrollGeneration = 2,
+                scrollInProgress = false,
+                imeOpen = false,
+                followingLatest = false,
+            )
+        assertEquals(ThreadTimelinePlacementResizeDecision.Cleared, cleared)
+        kotlin.test.assertFalse(tracker.hasPlacement)
+
+        tracker.place("m3", LazyViewportAnchorPlacement.ExactOffset, 2, 500, 400)
+        kotlin.test.assertFalse(tracker.hasPlacement)
+    }
 }
