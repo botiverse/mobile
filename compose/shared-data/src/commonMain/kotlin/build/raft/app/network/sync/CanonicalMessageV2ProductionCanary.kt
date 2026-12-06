@@ -1724,6 +1724,7 @@ private fun replyParentMismatchOrNull(
                 width = it.width,
                 height = it.height,
                 thumbnailUrl = it.thumbnailUrl,
+                hasThumbnail = it.hasThumbnail,
             )
         },
         reactions = normalizedReactions,

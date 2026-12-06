@@ -508,7 +508,12 @@ private fun RaftImageLightboxRemoteImage(
     val inlinePlaceholder = item.inlinePlaceholderUrl?.trim()?.takeIf { it.isNotBlank() }
     val thumbnail = explicitThumbnail ?: inlinePlaceholder
     val originalCacheKey = build.raft.app.image.raftAttachmentOriginalImageCacheKey(item.attachment.id)
-    val thumbnailCacheKey = if (explicitThumbnail == null && inlinePlaceholder != null) originalCacheKey else null
+    val thumbnailCacheKey =
+        when {
+            explicitThumbnail != null -> build.raft.app.image.raftAttachmentThumbnailImageCacheKey(item.attachment.id)
+            inlinePlaceholder != null -> originalCacheKey
+            else -> null
+        }
     var fullLoaded by remember(fullUrl) { mutableStateOf(false) }
     var thumbnailFailed by remember(thumbnail) { mutableStateOf(false) }
     var fullFailed by remember(fullUrl) { mutableStateOf(false) }

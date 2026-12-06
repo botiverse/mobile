@@ -5,6 +5,8 @@ import build.raft.app.data.ThreadApiResult
 import build.raft.app.data.ThreadAttachmentOpenTarget
 import build.raft.app.image.parseRaftHttpCacheControl
 import build.raft.app.image.raftAttachmentOriginalImageCacheKey
+import build.raft.app.image.raftAttachmentRasterPreviewImageCacheKey
+import build.raft.app.image.raftAttachmentThumbnailImageCacheKey
 import build.raft.app.image.raftImageDiskEntryFresh
 import build.raft.app.image.raftImageDiskKeyIsImmutable
 import build.raft.app.image.raftImageDiskMetadataFromHttpHeaders
@@ -12,6 +14,7 @@ import build.raft.app.thread.RaftThreadAttachmentItem
 import build.raft.app.thread.ThreadInlineAttachmentUrlBatcher
 import build.raft.app.thread.ThreadInlineAttachmentUrlRefreshCoalesceMillis
 import build.raft.app.thread.ThreadInlineImageFallbackState
+import build.raft.app.thread.isSignedExpiringMediaUrl
 import build.raft.app.thread.key
 import build.raft.app.thread.shouldRefetchInlineSignedImageUrlOnError
 import build.raft.app.thread.threadInlineImageShowsFailure
@@ -549,6 +552,140 @@ class ThreadInlineImageWebParityTest {
                 failedData = "https://r2.example/att-1.png",
             ),
             "signed URL fallback failure after local copy should refetch once",
+        )
+    }
+
+    @Test
+    fun thumbnailAndRasterPreviewCacheKeysAreStableImmutableAndDistinctFromOriginal() {
+        val id = "4239508c-1111-4222-8333-444444444444"
+        val origKey = assertNotNull(raftAttachmentOriginalImageCacheKey(id))
+        val thumbKey = assertNotNull(raftAttachmentThumbnailImageCacheKey(id))
+        val rasterKey = assertNotNull(raftAttachmentRasterPreviewImageCacheKey(id))
+        assertTrue(raftImageDiskKeyIsImmutable(origKey))
+        assertTrue(raftImageDiskKeyIsImmutable(thumbKey))
+        assertTrue(raftImageDiskKeyIsImmutable(rasterKey))
+        assertEquals(3, setOf(origKey, thumbKey, rasterKey).size)
+    }
+
+    @Test
+    fun signedExpiringThumbnailTriggersOneShotRefetchWhileUnsignedCdnDoesNot() {
+        val signedThumb = "https://media.raftusercontent.com/t/att-1?kid=k1&exp=1799999999&sig=abc123"
+        val presignedR2 = "https://r2.example/t/att-1?X-Amz-Signature=deadbeef&X-Amz-Expires=300"
+        val unsignedCdn = "https://cdn.example/thumbs/att-1.webp"
+
+        assertTrue(isSignedExpiringMediaUrl(signedThumb))
+        assertTrue(isSignedExpiringMediaUrl(presignedR2))
+        assertFalse(isSignedExpiringMediaUrl(unsignedCdn))
+
+        val signedThumbPlan =
+            threadInlineImageSourcePlan(
+                thumbnailUrl = signedThumb,
+                fallbackUrl = null,
+                localModel = null,
+            )
+        assertTrue(
+            shouldRefetchInlineSignedImageUrlOnError(
+                sourcePlan = signedThumbPlan,
+                fallbackUrl = null,
+                failedData = signedThumb,
+            ),
+            "expired signed thumbnail URL must trigger one-shot refresh via POST /api/attachments/urls",
+        )
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun batcherResolvesSignedThumbnailBundleRefreshesOnThumbnailErrorAndUpgradesOnceOnHasThumbnail() = runTest {
+        val urlCache = RaftFilePreviewAttachmentUrlCache()
+        var state = ThreadInlineImageFallbackState()
+        val batches = mutableListOf<List<String>>()
+        var callCount = 0
+        val batcher =
+            ThreadInlineAttachmentUrlBatcher(
+                coroutineScope = this,
+                ownerProvider = { owner },
+                urlCache = urlCache,
+                fetchBatch = { ids ->
+                    batches += ids
+                    callCount += 1
+                    val targets =
+                        ids.associateWith { id ->
+                            when (callCount) {
+                                1 ->
+                                    // First fetch: direct upload before async thumbnail finished.
+                                    ThreadAttachmentOpenTarget(
+                                        url = "https://media.raftusercontent.com/o/$id?exp=100&sig=o1",
+                                        expiresAt = null,
+                                        thumbnailUrl = null,
+                                        rasterPreviewUrl = null,
+                                    )
+                                2 ->
+                                    // Second fetch (hasThumbnail upgrade): signed thumbnail is now ready.
+                                    ThreadAttachmentOpenTarget(
+                                        url = "https://media.raftusercontent.com/o/$id?exp=200&sig=o2",
+                                        expiresAt = null,
+                                        thumbnailUrl = "https://media.raftusercontent.com/t/$id?exp=200&sig=t2",
+                                        rasterPreviewUrl = null,
+                                    )
+                                else ->
+                                    // Third fetch (403 refresh on expired signed thumbnail).
+                                    ThreadAttachmentOpenTarget(
+                                        url = "https://media.raftusercontent.com/o/$id?exp=300&sig=o3",
+                                        expiresAt = null,
+                                        thumbnailUrl = "https://media.raftusercontent.com/t/$id?exp=300&sig=t3",
+                                        rasterPreviewUrl = null,
+                                    )
+                            }
+                        }
+                    ThreadApiResult.Success(targets)
+                },
+                readState = { state },
+                writeState = { state = it },
+                debounceMillis = 10L,
+                refreshCoalesceMillis = 10L,
+            )
+
+        // 1. Initial missing-thumbnail request resolves original URL.
+        batcher.request("att-async")
+        advanceUntilIdle()
+        assertEquals(1, batches.size)
+        assertNull(state.resolvedTarget("att-async")?.thumbnailUrl)
+        assertEquals("https://media.raftusercontent.com/o/att-async?exp=100&sig=o1", state.resolvedUrls["att-async"])
+
+        // 2. message:updated flips hasThumbnail=true -> upgrades once to signed thumbnail.
+        assertTrue(batcher.upgradeToThumbnail("att-async"))
+        advanceUntilIdle()
+        assertEquals(2, batches.size)
+        assertEquals(
+            "https://media.raftusercontent.com/t/att-async?exp=200&sig=t2",
+            state.resolvedTarget("att-async")?.thumbnailUrl,
+        )
+        assertEquals(
+            "https://media.raftusercontent.com/t/att-async?exp=200&sig=t2",
+            batcher.peekCachedTarget("att-async")?.thumbnailUrl,
+        )
+        // Repeat upgrade call is a no-op (zero storm on unrelated message:updated).
+        assertFalse(batcher.upgradeToThumbnail("att-async"))
+
+        // 3. Expired signed thumbnail errors -> invalidates shared bundle and refreshes once.
+        assertTrue(
+            batcher.invalidateAndRetry(
+                "att-async",
+                "https://media.raftusercontent.com/t/att-async?exp=200&sig=t2",
+            )
+        )
+        advanceUntilIdle()
+        assertEquals(3, batches.size)
+        assertEquals(
+            "https://media.raftusercontent.com/t/att-async?exp=300&sig=t3",
+            state.resolvedTarget("att-async")?.thumbnailUrl,
+        )
+        // Second error on the refreshed thumbnail does NOT infinite-loop.
+        assertFalse(
+            batcher.invalidateAndRetry(
+                "att-async",
+                "https://media.raftusercontent.com/t/att-async?exp=300&sig=t3",
+            )
         )
     }
 }

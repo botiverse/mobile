@@ -266,14 +266,39 @@ internal fun ThreadImageAttachmentContent(
     val fallbackFailed = fallbackHost != null && attachment.id in fallbackHost.state.failedAttachmentIds
     val fallbackRefreshing = fallbackHost != null && attachment.id in fallbackHost.state.refreshingAttachmentIds
     val fallbackAttempt = fallbackHost?.state?.resolutionAttempts?.get(attachment.id) ?: 0
-    val fallbackUrl =
+    val resolvedTarget =
         when {
             fallbackFailed || fallbackRefreshing -> null
             else ->
-                fallbackHost?.state?.resolvedUrls?.get(attachment.id)
-                    ?: remember(attachment.id, fallbackHost?.peekCachedUrl, fallbackFailed, fallbackRefreshing) {
-                        fallbackHost?.peekCachedUrl?.invoke(attachment.id)?.trim()?.takeIf { it.isNotEmpty() }
+                fallbackHost?.state?.resolvedTarget(attachment.id)
+                    ?: remember(
+                        attachment.id,
+                        fallbackHost?.peekCachedTarget,
+                        fallbackHost?.peekCachedUrl,
+                        fallbackFailed,
+                        fallbackRefreshing,
+                    ) {
+                        fallbackHost?.peekCachedTarget?.invoke(attachment.id)
+                            ?: fallbackHost?.peekCachedUrl?.invoke(attachment.id)
+                                ?.trim()
+                                ?.takeIf { it.isNotEmpty() }
+                                ?.let { build.raft.app.data.ThreadAttachmentOpenTarget(url = it, expiresAt = null) }
                     }
+        }
+    val fallbackUrl = resolvedTarget?.url?.trim()?.takeIf { it.isNotEmpty() }
+    val effectiveThumbnailUrl =
+        when {
+            fallbackRefreshing -> null
+            !resolvedTarget?.thumbnailUrl.isNullOrBlank() -> resolvedTarget?.thumbnailUrl
+            resolvedTarget != null && fallbackAttempt > 0 && isSignedExpiringMediaUrl(attachment.thumbnailUrl) -> null
+            else -> attachment.thumbnailUrl
+        }
+    val effectiveRasterPreviewUrl =
+        when {
+            fallbackRefreshing -> null
+            !resolvedTarget?.rasterPreviewUrl.isNullOrBlank() -> resolvedTarget?.rasterPreviewUrl
+            resolvedTarget != null && fallbackAttempt > 0 && isSignedExpiringMediaUrl(attachment.rasterPreviewUrl) -> null
+            else -> attachment.rasterPreviewUrl
         }
     // An image this device just uploaded renders from its local copy (by attachment id), so the
     // canonical message neither re-downloads it nor asks for the signed inline URL. A GIF / WebP
@@ -284,10 +309,11 @@ internal fun ThreadImageAttachmentContent(
     val mayAnimate = raftImageMayBeAnimated(attachment.mimeType, attachment.name)
     val sourcePlan =
         threadInlineImageSourcePlan(
-            thumbnailUrl = attachment.thumbnailUrl,
+            thumbnailUrl = effectiveThumbnailUrl,
             fallbackUrl = fallbackUrl,
             localModel = localModel,
-            mayAnimate = mayAnimate
+            mayAnimate = mayAnimate,
+            rasterPreviewUrl = effectiveRasterPreviewUrl,
         )
     val fallbackHostAvailable = fallbackHost != null
     val shouldRequestRemoteFallback = sourcePlan.requestRemoteFallback && !fallbackFailed && !fallbackRefreshing
@@ -296,11 +322,35 @@ internal fun ThreadImageAttachmentContent(
             fallbackHost.requestFallback(attachment.id)
         }
     }
+    // #raft-architecture:#56: direct-upload thumbnails finish asynchronously and announce readiness
+    // via `message:updated` (`hasThumbnail = true`, `thumbnailUrl = null` on room broadcasts).
+    // When we resolved the original URL before the thumbnail existed, upgrade once to the signed thumbnail.
+    val shouldUpgradeToThumbnail =
+        attachment.hasThumbnail == true &&
+            attachment.thumbnailUrl.isNullOrBlank() &&
+            attachment.rasterPreviewUrl.isNullOrBlank() &&
+            resolvedTarget != null &&
+            resolvedTarget.thumbnailUrl.isNullOrBlank() &&
+            resolvedTarget.rasterPreviewUrl.isNullOrBlank() &&
+            !fallbackFailed &&
+            !fallbackRefreshing
+    LaunchedEffect(attachment.id, shouldUpgradeToThumbnail, fallbackHostAvailable) {
+        if (fallbackHost != null && shouldUpgradeToThumbnail) {
+            fallbackHost.upgradeToThumbnail?.invoke(attachment.id)
+        }
+    }
     // Every source the surface will try (it moves to the fallback after the first fails); the
     // image has failed once each has errored.
     val sourceCount = listOfNotNull(sourcePlan.source, sourcePlan.fallbackSource).distinct().size
     val reloadKey =
-        if (sourcePlan.fallbackSource != null && sourcePlan.fallbackSource == fallbackUrl) {
+        if (
+            fallbackAttempt > 0 &&
+            (
+                (sourcePlan.fallbackSource != null && sourcePlan.fallbackSource == fallbackUrl) ||
+                    (sourcePlan.source != null && sourcePlan.source == resolvedTarget?.thumbnailUrl) ||
+                    (sourcePlan.source != null && sourcePlan.source == resolvedTarget?.rasterPreviewUrl)
+                )
+        ) {
             fallbackAttempt
         } else {
             0
@@ -318,7 +368,7 @@ internal fun ThreadImageAttachmentContent(
     // It holds its frame while "Generate image" captures the rows. Only the server thumbnail
     // plays, bounded to 320px: a just-sent GIF's full-size local copy and the fallback (the
     // original file) show a still. Other images keep the plain static request.
-    val animates = mayAnimate && sourcePlan.sourceIsThumbnail
+    val animates = mayAnimate && sourcePlan.sourceIsThumbnail && !sourcePlan.sourceIsRasterPreview
     var onScreen by remember { mutableStateOf(false) }
     val pageActive = LocalRaftPageActive.current
     val shareCaptureActive = LocalThreadShareCaptureActive.current
@@ -332,6 +382,18 @@ internal fun ThreadImageAttachmentContent(
         }
     val originalCacheKey =
         remember(attachment.id) { build.raft.app.image.raftAttachmentOriginalImageCacheKey(attachment.id) }
+    val thumbnailCacheKey =
+        remember(attachment.id) { build.raft.app.image.raftAttachmentThumbnailImageCacheKey(attachment.id) }
+    val rasterPreviewCacheKey =
+        remember(attachment.id) { build.raft.app.image.raftAttachmentRasterPreviewImageCacheKey(attachment.id) }
+    val sourceCacheKey =
+        when {
+            sourcePlan.source == null -> null
+            localModel != null && sourcePlan.source == localModel -> null
+            sourcePlan.sourceIsRasterPreview -> rasterPreviewCacheKey
+            sourcePlan.sourceIsThumbnail -> thumbnailCacheKey
+            else -> originalCacheKey
+        }
     val fallbackCacheKey =
         if (sourcePlan.fallbackSource != null && sourcePlan.fallbackSource == fallbackUrl) {
             originalCacheKey
@@ -354,6 +416,7 @@ internal fun ThreadImageAttachmentContent(
             contentScale = if (fit == RaftMessageImageFit.Cover) RaftImageThumbnailContentScale else ContentScale.Fit,
             animateSource = animates,
             animationActive = onScreen && pageActive && !shareCaptureActive,
+            sourceCacheKey = sourceCacheKey,
             fallbackCacheKey = fallbackCacheKey,
             onImageStateChange = { state ->
                 if (state is AsyncImagePainter.State.Error) {
@@ -363,10 +426,12 @@ internal fun ThreadImageAttachmentContent(
                             sourcePlan = sourcePlan,
                             fallbackUrl = fallbackUrl,
                             failedData = failedData,
+                            resolvedTarget = resolvedTarget,
                         )
+                    val failedUrlToRefresh = failedData.takeIf { it.isNotEmpty() } ?: fallbackUrl
                     val startedRefetch =
-                        if (shouldRefetchSignedFallback && fallbackUrl != null) {
-                            fallbackHost?.onFallbackError?.invoke(attachment.id, fallbackUrl) == true
+                        if (shouldRefetchSignedFallback && failedUrlToRefresh != null) {
+                            fallbackHost?.onFallbackError?.invoke(attachment.id, failedUrlToRefresh) == true
                         } else {
                             false
                         }
@@ -378,8 +443,12 @@ internal fun ThreadImageAttachmentContent(
         )
     }
     if (failed) {
+        val canRetry =
+            !sourcePlan.sourceIsThumbnail ||
+                isSignedExpiringMediaUrl(sourcePlan.source) ||
+                resolvedTarget != null
         val retryAction =
-            if (!sourcePlan.sourceIsThumbnail) {
+            if (canRetry) {
                 fallbackHost?.retryFallback?.let { retry ->
                     {
                         failedSources = 0

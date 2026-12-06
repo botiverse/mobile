@@ -1,8 +1,10 @@
 package build.raft.app
 
 import build.raft.app.data.AuthenticatedRouteOwner
+import build.raft.app.data.ThreadAttachmentOpenTarget
 import build.raft.app.thread.key
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertNull
 
 class RaftFilePreviewAttachmentUrlCacheTest {
@@ -68,5 +70,33 @@ class RaftFilePreviewAttachmentUrlCacheTest {
                 RaftFilePreviewAttachmentUrlCacheKey(owner, "att-2", "inline")
             )
         )
+    }
+
+    @Test
+    fun targetEntryCachesSignedThumbnailAndRasterPreviewAndInvalidatesOnThumbnailFailure() {
+        val cache = RaftFilePreviewAttachmentUrlCache()
+        val now = 2_000_000L
+        cache.currentEpochMillis = { now }
+        val key = RaftFilePreviewAttachmentUrlCacheKey(owner, "att-signed", "inline")
+        val target =
+            ThreadAttachmentOpenTarget(
+                url = "https://media.raftusercontent.com/o/att-signed?exp=9999&sig=orig",
+                expiresAt = "2026-12-06T12:00:00Z",
+                thumbnailUrl = "https://media.raftusercontent.com/t/att-signed?exp=9999&sig=thumb",
+                rasterPreviewUrl = "https://media.raftusercontent.com/p/att-signed?exp=9999&sig=raster",
+            )
+        cache.putTarget(key, target, expiresAtEpochMillis = now + 30 * 60_000L)
+
+        assertEquals(target.url, cache.get(key))
+        assertEquals(target, cache.getTarget(key))
+
+        // Unrelated expectedUrl does not evict the entry.
+        cache.invalidate(key, expectedUrl = "https://media.raftusercontent.com/t/other?exp=1&sig=x")
+        assertEquals(target, cache.getTarget(key))
+
+        // Thumbnail URL match evicts the whole shared bundle so original + thumbnail re-sign together.
+        cache.invalidate(key, expectedUrl = target.thumbnailUrl)
+        assertNull(cache.getTarget(key))
+        assertNull(cache.get(key))
     }
 }

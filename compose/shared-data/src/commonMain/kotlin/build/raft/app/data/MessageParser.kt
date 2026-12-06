@@ -81,6 +81,8 @@ private data class MessagesWireAttachment(
     val height: Int? = null,
     val thumbnailUrl: String? = null,
     val commentCount: Int = 0,
+    val rasterPreviewUrl: String? = null,
+    val hasThumbnail: Boolean? = null,
 )
 
 @Serializable
@@ -746,6 +748,8 @@ private fun MessagesWireAttachment.toDomain(): Attachment = Attachment(
     height = height,
     thumbnailUrl = thumbnailUrl,
     commentCount = commentCount.coerceAtLeast(0),
+    rasterPreviewUrl = rasterPreviewUrl,
+    hasThumbnail = hasThumbnail,
 )
 
 private fun MessagesWireCommentRef.toDomain(): MessageCommentRef? {

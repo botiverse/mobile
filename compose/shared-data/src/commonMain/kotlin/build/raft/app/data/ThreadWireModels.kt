@@ -133,6 +133,7 @@ private val threadMessagesJson = Json {
     val height: Int? = null,
     val thumbnailUrl: String? = null,
     val rasterPreviewUrl: String? = null,
+    val hasThumbnail: Boolean? = null,
     val commentCount: Int = 0,
 )
 

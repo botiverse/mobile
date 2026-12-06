@@ -541,16 +541,23 @@ internal class ThreadRouteAttachmentActions(
             onFallbackError = ::handleInlineImageFallbackError,
             retryFallback = ::retryInlineImageFallback,
             peekCachedUrl = ::peekCachedInlineImageUrl,
+            peekCachedTarget = ::peekCachedInlineImageTarget,
+            upgradeToThumbnail = ::upgradeInlineImageToThumbnail,
         )
 
-    fun peekCachedInlineAttachmentUrl(attachmentId: String): String? {
+    fun peekCachedInlineAttachmentTarget(attachmentId: String): build.raft.app.data.ThreadAttachmentOpenTarget? {
         val cleanId = attachmentId.trim()
         if (cleanId.isEmpty()) return null
-        RaftAttachmentLocalPlaybackUriCache.get(attachmentOwner, cleanId)?.let { return it }
+        RaftAttachmentLocalPlaybackUriCache.get(attachmentOwner, cleanId)?.let { localUri ->
+            return build.raft.app.data.ThreadAttachmentOpenTarget(url = localUri, expiresAt = null)
+        }
         val owner = routeOwnerProvider()?.normalizedOrNull() ?: return null
         return raftFilePreviewAttachmentUrlCache()
-            .get(RaftFilePreviewAttachmentUrlCacheKey(owner, cleanId, "inline"))
+            .getTarget(RaftFilePreviewAttachmentUrlCacheKey(owner, cleanId, "inline"))
     }
+
+    fun peekCachedInlineAttachmentUrl(attachmentId: String): String? =
+        peekCachedInlineAttachmentTarget(attachmentId)?.url
 
     private suspend fun promoteInlineMediaToLocalIfDownloaded(
         attachment: RaftThreadAttachmentItem,
@@ -586,8 +593,14 @@ internal class ThreadRouteAttachmentActions(
         }
     }
 
+    fun peekCachedInlineImageTarget(attachmentId: String): build.raft.app.data.ThreadAttachmentOpenTarget? =
+        inlineImageUrlBatcher?.peekCachedTarget(attachmentId) ?: peekCachedInlineAttachmentTarget(attachmentId)
+
     fun peekCachedInlineImageUrl(attachmentId: String): String? =
-        inlineImageUrlBatcher?.peekCachedUrl(attachmentId) ?: peekCachedInlineAttachmentUrl(attachmentId)
+        peekCachedInlineImageTarget(attachmentId)?.url
+
+    fun upgradeInlineImageToThumbnail(attachmentId: String): Boolean =
+        inlineImageUrlBatcher?.upgradeToThumbnail(attachmentId) == true
 
     fun requestInlineImageFallback(attachmentId: String) {
         val batcher = inlineImageUrlBatcher
@@ -597,9 +610,9 @@ internal class ThreadRouteAttachmentActions(
         }
         val cleanId = attachmentId.trim()
         if (cleanId.isEmpty()) return
-        peekCachedInlineAttachmentUrl(cleanId)?.let { cachedUrl ->
+        peekCachedInlineAttachmentTarget(cleanId)?.let { cachedTarget ->
             val (begun, _) = inlineImageFallbackState.beginRequest(cleanId)
-            inlineImageFallbackState = begun.resolve(cleanId, cachedUrl)
+            inlineImageFallbackState = begun.resolveTarget(cleanId, cachedTarget)
             bridge.log("thread_inline_image_fallback status=cache_hit attachmentId=${cleanId.take(8)}")
             return
         }
@@ -626,16 +639,22 @@ internal class ThreadRouteAttachmentActions(
                 is ThreadApiResult.Success -> {
                     val resolvedUrl = response.data.url.trim()
                     if (resolvedUrl.isNotEmpty()) {
+                        val normalizedTarget =
+                            response.data.copy(
+                                url = resolvedUrl,
+                                thumbnailUrl = response.data.thumbnailUrl?.trim()?.takeIf { it.isNotEmpty() },
+                                rasterPreviewUrl = response.data.rasterPreviewUrl?.trim()?.takeIf { it.isNotEmpty() },
+                            )
                         val currentOwner = routeOwnerProvider()?.normalizedOrNull()
                         if (startOwner != null && currentOwner == startOwner) {
-                            raftFilePreviewAttachmentUrlCache().put(
+                            raftFilePreviewAttachmentUrlCache().putTarget(
                                 key = RaftFilePreviewAttachmentUrlCacheKey(startOwner, cleanId, "inline"),
-                                url = resolvedUrl,
-                                expiresAtEpochMillis = parseRaftTimestampEpochMillisOrNull(response.data.expiresAt),
+                                target = normalizedTarget,
+                                expiresAtEpochMillis = parseRaftTimestampEpochMillisOrNull(normalizedTarget.expiresAt),
                             )
                         }
                         inlineImageFallbackState =
-                            inlineImageFallbackState.resolve(cleanId, resolvedUrl)
+                            inlineImageFallbackState.resolveTarget(cleanId, normalizedTarget)
                         bridge.log("thread_inline_image_fallback status=resolved attachmentId=${cleanId.take(8)}")
                     } else {
                         inlineImageFallbackState = inlineImageFallbackState.markFailed(cleanId)

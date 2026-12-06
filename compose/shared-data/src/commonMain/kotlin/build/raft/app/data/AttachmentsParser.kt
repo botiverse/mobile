@@ -39,6 +39,7 @@ private data class WireAttachmentDto(
     val height: Int? = null,
     val thumbnailUrl: String? = null,
     val rasterPreviewUrl: String? = null,
+    val hasThumbnail: Boolean? = null,
 )
 
 @Serializable
@@ -72,6 +73,8 @@ private data class WireChannelFileDto(
     val width: Int? = null,
     val height: Int? = null,
     val thumbnailUrl: String? = null,
+    val rasterPreviewUrl: String? = null,
+    val hasThumbnail: Boolean? = null,
     val createdAt: String? = null,
     val messageId: String? = null,
     val uploader: WireChannelFileUploaderDto? = null,
@@ -147,6 +150,8 @@ private fun WireAttachmentDto.toDomain(index: Int): Attachment =
         thumbnailUrl = thumbnailUrl,
         width = width,
         height = height,
+        rasterPreviewUrl = rasterPreviewUrl,
+        hasThumbnail = hasThumbnail,
     )
 
 private fun WireChannelFileDto.toChannelFileItem(index: Int): ChannelFileItem? {
@@ -159,6 +164,8 @@ private fun WireChannelFileDto.toChannelFileItem(index: Int): ChannelFileItem? {
             width = width,
             height = height,
             thumbnailUrl = thumbnailUrl,
+            rasterPreviewUrl = rasterPreviewUrl,
+            hasThumbnail = hasThumbnail,
         )
     return ChannelFileItem(
         attachment = attachmentWire.toDomain(index),

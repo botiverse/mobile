@@ -21,6 +21,7 @@ data class CanonicalAttachmentWire(
     val width: Int? = null,
     val height: Int? = null,
     val thumbnailUrl: String? = null,
+    val hasThumbnail: Boolean? = null,
 )
 
 /** commentRef host source (6) — raw wire; type/routeKind are string-union-raw. */

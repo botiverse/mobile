@@ -121,6 +121,8 @@ private const val SVG_DATA_URI_MIME = "image/svg+xml"
  * owner context for a bare URL (accepted trade-off in the design, §5).
  */
 internal const val RaftAttachmentImageCacheKeyPrefix = "raft-img-v1:attachment:"
+internal const val RaftAttachmentThumbnailImageCacheKeyPrefix = "raft-img-v1:attachment-thumb:"
+internal const val RaftAttachmentRasterPreviewImageCacheKeyPrefix = "raft-img-v1:attachment-raster:"
 
 /**
  * #proj-mobile:#293: stable Coil memory/disk cache key for an original attachment image, keyed by
@@ -133,8 +135,29 @@ internal fun raftAttachmentOriginalImageCacheKey(attachmentId: String?): String?
     return RaftAttachmentImageCacheKeyPrefix + clean
 }
 
+/**
+ * #raft-architecture:#56: stable Coil memory/disk cache key for an attachment's thumbnail bytes,
+ * keyed by attachment id so 30–60 minute signed-URL rotations reuse the exact cached bytes across
+ * message list, Files tab, and Lightbox underlays.
+ */
+internal fun raftAttachmentThumbnailImageCacheKey(attachmentId: String?): String? {
+    val clean = attachmentId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    return RaftAttachmentThumbnailImageCacheKeyPrefix + clean
+}
+
+/**
+ * #raft-architecture:#56: stable Coil memory/disk cache key for an attachment's server-rasterized
+ * preview (e.g. SVG / HEIC), kept distinct from both the 320px thumbnail and raw original bytes.
+ */
+internal fun raftAttachmentRasterPreviewImageCacheKey(attachmentId: String?): String? {
+    val clean = attachmentId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    return RaftAttachmentRasterPreviewImageCacheKeyPrefix + clean
+}
+
 internal fun raftImageDiskKeyIsImmutable(diskKey: String): Boolean =
-    diskKey.startsWith(RaftAttachmentImageCacheKeyPrefix)
+    diskKey.startsWith(RaftAttachmentImageCacheKeyPrefix) ||
+        diskKey.startsWith(RaftAttachmentThumbnailImageCacheKeyPrefix) ||
+        diskKey.startsWith(RaftAttachmentRasterPreviewImageCacheKeyPrefix)
 
 internal fun raftNetworkImageCacheKey(url: String): String {
     val canonical = raftRewriteRetiredContentHost(url.trim())

@@ -116,6 +116,9 @@ data class CanonicalAttachmentV1(
     val width: Int? = null,
     val height: Int? = null,
     val thumbnailUrl: String? = null,
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val hasThumbnail: Boolean? = null,
 )
 
 @Serializable
@@ -191,7 +194,7 @@ fun CanonicalMessageRow.toPersistedV1(): CanonicalMessagePersistedV1 = Canonical
     senderMembershipStatus = senderMembershipStatus,
     mentions = mentions.map { CanonicalMentionV1(it.id, it.name, it.type) },
     attachments = attachments.map {
-        CanonicalAttachmentV1(it.id, it.filename, it.mimeType, it.sizeBytes, it.width, it.height, it.thumbnailUrl)
+        CanonicalAttachmentV1(it.id, it.filename, it.mimeType, it.sizeBytes, it.width, it.height, it.thumbnailUrl, it.hasThumbnail)
     },
     reactions = reactions.map { CanonicalReactionV1(it.emoji, it.count, it.reactorIds, it.reactorNames) },
     commentRef = commentRef?.let { ref ->
@@ -251,7 +254,7 @@ fun CanonicalMessagePersistedV1.toCanonicalRow(): CanonicalMessageRow = Canonica
     senderMembershipStatus = senderMembershipStatus,
     mentions = mentions.map { CanonicalMentionWire(it.id, it.name, it.type) },
     attachments = attachments.map {
-        CanonicalAttachmentWire(it.id, it.filename, it.mimeType, it.sizeBytes, it.width, it.height, it.thumbnailUrl)
+        CanonicalAttachmentWire(it.id, it.filename, it.mimeType, it.sizeBytes, it.width, it.height, it.thumbnailUrl, it.hasThumbnail)
     },
     reactions = reactions.map { CanonicalReactionWire(it.emoji, it.count, it.reactorIds, it.reactorNames) },
     commentRef = commentRef?.let { ref ->

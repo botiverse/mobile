@@ -239,7 +239,11 @@ private fun WireAttachment.toAttachmentItem(index: Int): RaftThreadAttachmentIte
         sizeBytes = sizeBytes,
         sizeLabel = "",
         thumbnailUrl = thumbnailUrl,
-        commentCount = commentCount.coerceAtLeast(0)
+        commentCount = commentCount.coerceAtLeast(0),
+        width = width,
+        height = height,
+        rasterPreviewUrl = rasterPreviewUrl,
+        hasThumbnail = hasThumbnail,
     )
 
 private fun WireCommentRef.toMessageCommentRef(): RaftThreadMessageCommentRef? {

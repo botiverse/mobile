@@ -3834,9 +3834,9 @@ private fun SharedThreadRouteContentContent(
                     when (val response = dataSource.attachmentUrl(DataRequestPriority.Visible, attachmentId, disposition = "inline")) {
                         is ThreadApiResult.Success -> {
                             if (cacheKey != null) {
-                                raftFilePreviewAttachmentUrlCache().put(
+                                raftFilePreviewAttachmentUrlCache().putTarget(
                                     key = cacheKey,
-                                    url = response.data.url,
+                                    target = response.data,
                                     expiresAtEpochMillis = parseRaftTimestampEpochMillisOrNull(response.data.expiresAt),
                                 )
                             }
