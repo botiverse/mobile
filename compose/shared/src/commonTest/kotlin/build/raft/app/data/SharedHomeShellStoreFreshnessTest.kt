@@ -301,7 +301,7 @@ class SharedHomeShellStoreFreshnessTest {
         val freshness = MutableSharedFlow<RaftFreshnessEvent>(extraBufferCapacity = 16)
         var homeRefreshAttempts = 0
         val badgeSummaryCalls = mutableListOf<Pair<String?, String>>()
-        var hiddenServerRefreshes = 0
+        val searchSavedIntents = mutableListOf<SharedHomeSearchSavedIntent>()
 
         val store =
             SharedHomeShellStore(
@@ -310,9 +310,8 @@ class SharedHomeShellStoreFreshnessTest {
                 searchSavedState = MutableStateFlow(SharedHomeSearchSavedState()),
                 dispatchHome = {},
                 dispatchActivity = {},
-                dispatchSearchSaved = {},
+                dispatchSearchSaved = { searchSavedIntents += it },
                 refreshActivitySummary = { serverId, reason -> badgeSummaryCalls += serverId to reason },
-                refreshHiddenServerActivityUnread = { hiddenServerRefreshes += 1 },
                 scope = backgroundScope,
                 freshness = freshness,
                 freshnessNowMillis = { nowMs },
@@ -335,8 +334,8 @@ class SharedHomeShellStoreFreshnessTest {
         store.requestSilentPull()
         runCurrent()
         assertEquals(1, homeRefreshAttempts)
-        assertEquals(listOf("silent_home_pull"), badgeSummaryCalls.map { it.second })
-        assertEquals(1, hiddenServerRefreshes)
+        assertEquals(listOf("server-1" to "silent_home_pull"), badgeSummaryCalls)
+        assertEquals(listOf<SharedHomeSearchSavedIntent>(SharedHomeSearchSavedIntent.RefreshSaved), searchSavedIntents)
 
         // A Home-affecting realtime event does count as a recent sync within 10 s.
         nowMs = 15_000L

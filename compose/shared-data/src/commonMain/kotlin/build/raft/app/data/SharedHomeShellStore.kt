@@ -424,7 +424,7 @@ class SharedHomeShellStore(
                 }
             refreshSavedSummary()
             if (silentPull) {
-                refreshBadgeSummaries(observedHomeServerId, "silent_home_pull")
+                refreshActivitySummary(observedHomeServerId ?: freshnessServerId, "silent_home_pull")
             }
             ok
         }
