@@ -2526,7 +2526,7 @@ private fun RaftAppShellReadyContent(
     )
     val homeSurfaceVisible =
         pageVisible &&
-            selectedTab == "home" &&
+            (selectedTab == "home" || selectedTab == "dms") &&
             selectedHomeDestination == null
     AppShellHomeStartEffects(
         pageVisible = pageVisible,
