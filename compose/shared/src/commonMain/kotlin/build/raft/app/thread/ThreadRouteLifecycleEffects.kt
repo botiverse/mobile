@@ -105,23 +105,25 @@ internal fun ThreadRouteLifecycleEffects(
     // sent while the socket was joining the room are not missed.
     val latestMutePageLoungeChannelId by rememberUpdatedState(mutePageLounge?.channelId?.value)
     val latestLoungeContentReady by rememberUpdatedState(payload.status == "content" && !payload.mainLoadFailed)
-    LaunchedEffect(sharedStores.channelJoinedSignals, threadInstanceKey) {
-        sharedStores.channelJoinedSignals.events.collect { signal ->
-            if (
-                latestRouteActive &&
-                latestLoungeContentReady &&
-                build.raft.app.data.shouldCatchUpOpenLoungeOnChannelJoined(
-                    openServerId = latestCurrentSession?.currentServerId,
-                    openChannelId = latestMutePageLoungeChannelId,
-                    isOpenChannelLounge = latestMutePageLoungeChannelId != null,
-                    ackServerId = signal.serverId,
-                    ackChannelId = signal.channelId,
-                )
-            ) {
-                bridge.log(
-                    "thread_lounge_channel_joined_catch_up channelId=${signal.channelId.take(8)} shell=${storeScope.shellInstanceId}"
-                )
-                threadViewModel.dispatch(SharedThreadIntent.RefreshLatestAfterVisibleMaxSeq)
+    if (mutePageLounge != null) {
+        LaunchedEffect(sharedStores.channelJoinedSignals, threadInstanceKey) {
+            sharedStores.channelJoinedSignals.events.collect { signal ->
+                if (
+                    latestRouteActive &&
+                    latestLoungeContentReady &&
+                    build.raft.app.data.shouldCatchUpOpenLoungeOnChannelJoined(
+                        openServerId = latestCurrentSession?.currentServerId,
+                        openChannelId = latestMutePageLoungeChannelId,
+                        isOpenChannelLounge = latestMutePageLoungeChannelId != null,
+                        ackServerId = signal.serverId,
+                        ackChannelId = signal.channelId,
+                    )
+                ) {
+                    bridge.log(
+                        "thread_lounge_channel_joined_catch_up channelId=${signal.channelId.take(8)} shell=${storeScope.shellInstanceId}"
+                    )
+                    threadViewModel.dispatch(SharedThreadIntent.RefreshLatestAfterVisibleMaxSeq)
+                }
             }
         }
     }

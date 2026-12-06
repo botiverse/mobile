@@ -5,7 +5,11 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.lazy.LazyListLayoutInfo
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.platform.LocalDensity
 import build.raft.app.compat.ui.LocalRaftHostImeInsets
@@ -58,6 +62,17 @@ internal class ThreadTimelinePlacementTracker {
     var current: ThreadTimelinePlacement? = null
         private set
 
+    internal var hasPlacement: Boolean by mutableStateOf(false)
+        private set
+
+    private fun updateCurrent(next: ThreadTimelinePlacement?) {
+        current = next
+        val active = next != null
+        if (hasPlacement != active) {
+            hasPlacement = active
+        }
+    }
+
     /**
      * Monotonic counter incremented after a height-change re-placement command settles; watched by
      * [ThreadMessagesListFocusEffects] so its short stabilization watch loop re-baselines
@@ -78,10 +93,10 @@ internal class ThreadTimelinePlacementTracker {
             (placement != LazyViewportAnchorPlacement.Focused &&
                 placement != LazyViewportAnchorPlacement.FocusedThreadReplies)
         ) {
-            current = null
+            updateCurrent(null)
             return
         }
-        current =
+        updateCurrent(
             ThreadTimelinePlacement(
                 messageId = messageId,
                 placement = placement,
@@ -89,6 +104,7 @@ internal class ThreadTimelinePlacementTracker {
                 viewportHeightPx = viewportHeightPx?.takeIf { it > 0 },
                 viewportWidthPx = viewportWidthPx?.takeIf { it > 0 },
             )
+        )
     }
 
     /**
@@ -111,7 +127,7 @@ internal class ThreadTimelinePlacementTracker {
     }
 
     fun clear() {
-        current = null
+        updateCurrent(null)
     }
 
     fun noteRePlacementSettled() {
@@ -133,7 +149,7 @@ internal class ThreadTimelinePlacementTracker {
             imeOpen ||
             followingLatest
         ) {
-            current = null
+            updateCurrent(null)
             return ThreadTimelinePlacementResizeDecision.Cleared
         }
         if (viewportHeightPx <= 0) return ThreadTimelinePlacementResizeDecision.None
@@ -143,11 +159,12 @@ internal class ThreadTimelinePlacementTracker {
         // Always update stored dimensions (matching web `timelinePlacement.ts`): a width change
         // yields to width-resize ownership without emitting a height-only Replace, while a later
         // height-only change compares against the post-width-change height.
-        current =
+        updateCurrent(
             placed.copy(
                 viewportHeightPx = viewportHeightPx,
                 viewportWidthPx = cleanWidth ?: previousWidth,
             )
+        )
         val widthChanged = previousWidth != null && cleanWidth != null && cleanWidth != previousWidth
         if (widthChanged) return ThreadTimelinePlacementResizeDecision.None
         if (previousHeight != null && viewportHeightPx != previousHeight) {
@@ -204,6 +221,15 @@ internal fun ThreadTimelinePlacementResizeEffect(
     awaitViewportCommandSettlement: suspend (LazyViewportCommandId) -> Unit,
     diagnosticsLogger: (String) -> Unit,
 ) {
+    // Sticky latch per route/tracker: normal opens never arm a focused placement and skip both the
+    // SharedFlow drag collector and snapshotFlow; once armed, keep ThreadListScrollOwnerEffect
+    // mounted until route disposal so clearing the placement (e.g. Back to Bottom) never fires
+    // ThreadListViewportRetireOnDispose prematurely.
+    var everPlaced by remember(threadInstanceKey, tracker) { mutableStateOf(tracker.hasPlacement) }
+    if (tracker.hasPlacement && !everPlaced) {
+        everPlaced = true
+    }
+    if (!everPlaced) return
     // Direct drag clears placement (catches Robolectric swipeDown() as well as touch drags;
     // ignores programmatic scrolls).
     ThreadUserScrollEffect(listState.raw) {

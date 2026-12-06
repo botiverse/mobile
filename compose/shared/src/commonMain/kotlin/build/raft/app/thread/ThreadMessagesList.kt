@@ -1135,8 +1135,10 @@ private fun ThreadMessagesListContent(
     val menuState = remember(threadInstanceKey) { ThreadMessageMenuState() }
     // Only the user's own scroll closes the author popover: a programmatic scroll such as the
     // reading-anchor correction (ThreadReadingAnchorKeeper.kt) after a Save or a reaction must not.
-    ThreadUserScrollEffect(listState.raw) {
-        if (menuState.authorDescriptionPopover != null) menuState.authorDescriptionPopover = null
+    if (menuState.authorDescriptionPopover != null) {
+        ThreadUserScrollEffect(listState.raw) {
+            if (menuState.authorDescriptionPopover != null) menuState.authorDescriptionPopover = null
+        }
     }
 
     val userScrollGeneration = remember(threadInstanceKey) { ThreadUserScrollGeneration() }

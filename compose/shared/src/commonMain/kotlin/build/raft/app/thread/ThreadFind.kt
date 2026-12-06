@@ -120,6 +120,12 @@ internal fun rememberThreadFindController(threadInstanceKey: String, taskSurface
             )
         }
     DisposableEffect(store) { onDispose { store.clear() } }
+    return remember(store, taskSurface) { ThreadFindController(store, taskSurface) }
+}
+
+@Composable
+internal fun ThreadFindEventsEffect(store: SharedThreadFindStore) {
+    val environment = LocalThreadFindEnvironment.current
     val onLoadFailed = rememberUpdatedState(environment?.onLoadFailed)
     LaunchedEffect(store) {
         store.events.collect { event ->
@@ -128,7 +134,6 @@ internal fun rememberThreadFindController(threadInstanceKey: String, taskSurface
             }
         }
     }
-    return remember(store, taskSurface) { ThreadFindController(store, taskSurface) }
 }
 
 internal fun RaftThreadMessageItem.toThreadFindMessage(): ThreadFindMessage =

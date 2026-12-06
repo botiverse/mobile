@@ -68,9 +68,17 @@ internal fun rememberThreadRouteTaskProjection(
         remember(timelineSlice) {
             timelineSlice.threadLinkedTaskReferences()
         }
-    val initialTaskProjectionSlice =
-        remember(tasksDataStore, taskProjectionOwnerIdentity, currentServerId, taskChannelId?.value, baseRenderedPayload.title) {
-            val channelId = taskChannelId
+    val markdownTaskContextChannelName =
+        baseRenderedPayload.title.takeUnless { payload.channelKind == RaftTaskConversationChannelKind }
+    // Share one stable channel-projection subscription across Frame 1 -> Frame 2 when write access
+    // resolves (`taskChannelId` flipping `null -> markdownTaskContextChannelId` on reply threads),
+    // preventing a teardown/resubscribe CancellationException Throw and redundant projection churn.
+    val primaryChannelProjectionId =
+        taskChannelId
+            ?: markdownTaskContextChannelId?.takeIf { markdownTaskContextChannelName == baseRenderedPayload.title }
+    val initialPrimaryChannelProjectionSlice =
+        remember(tasksDataStore, taskProjectionOwnerIdentity, currentServerId, primaryChannelProjectionId?.value, baseRenderedPayload.title) {
+            val channelId = primaryChannelProjectionId
             if (tasksDataStore != null && channelId != null) {
                 tasksDataStore.projectionForOwner(
                     expectedOwnerIdentity = taskProjectionOwnerIdentity,
@@ -82,22 +90,29 @@ internal fun rememberThreadRouteTaskProjection(
                 null
             } ?: SharedTasksProjectionSlice()
         }
-    val taskProjectionSliceState =
-        if (tasksDataStore != null && taskChannelId != null) {
+    val primaryChannelProjectionState =
+        if (tasksDataStore != null && primaryChannelProjectionId != null) {
             remember(
                 tasksDataStore,
                 currentServerId,
-                taskChannelId.value,
+                primaryChannelProjectionId.value,
                 baseRenderedPayload.title
             ) {
                 tasksDataStore.channelProjectionFlow(
                     serverId = currentServerId,
-                    channelId = taskChannelId.value,
+                    channelId = primaryChannelProjectionId.value,
                     channelName = baseRenderedPayload.title
                 )
-            }.collectAsStateWhileStarted(initialTaskProjectionSlice)
+            }.collectAsStateWhileStarted(initialPrimaryChannelProjectionSlice)
         } else {
-            rememberUpdatedState(initialTaskProjectionSlice)
+            rememberUpdatedState(initialPrimaryChannelProjectionSlice)
+        }
+    val emptyTaskProjectionSlice = remember { SharedTasksProjectionSlice() }
+    val taskProjectionSliceState =
+        if (taskChannelId != null) {
+            primaryChannelProjectionState
+        } else {
+            rememberUpdatedState(emptyTaskProjectionSlice)
         }
     val taskProjectionSlice by taskProjectionSliceState
     val initialServerTaskProjectionSlice =
@@ -208,16 +223,14 @@ internal fun rememberThreadRouteTaskProjection(
     }
     // The task context channel's tasks (Web `taskByChannelNumber` for `taskContextChannelId`). In a
     // task conversation that is the host channel, whose tasks [taskConversationTasksViewModel] loads.
-    // On channels and reply threads `markdownTaskContextChannelId == taskChannelId`, so reuse
-    // `taskProjectionSliceState` directly to avoid a duplicate flow collector and projection lookup.
-    val markdownTaskContextChannelName =
-        baseRenderedPayload.title.takeUnless { payload.channelKind == RaftTaskConversationChannelKind }
+    // On channels and reply threads `markdownTaskContextChannelId == primaryChannelProjectionId`, so
+    // reuse `primaryChannelProjectionState` directly to avoid a duplicate flow collector or churn.
     val shareMarkdownTaskContextSlice =
-        markdownTaskContextChannelId == taskChannelId &&
+        markdownTaskContextChannelId == primaryChannelProjectionId &&
             markdownTaskContextChannelName == baseRenderedPayload.title
     val markdownTaskContextProjectionSliceState =
         if (shareMarkdownTaskContextSlice) {
-            taskProjectionSliceState
+            primaryChannelProjectionState
         } else {
             val initialMarkdownTaskContextProjectionSlice =
                 remember(
@@ -260,6 +273,8 @@ internal fun rememberThreadRouteTaskProjection(
     // A reader without write access (or whose access is still resolving) has no [taskChannelId], so
     // nothing above loads the context channel's tasks; load them for its task refs once the push
     // slide settles so Frame 1 and transition frames stay free of background task-load churn.
+    // Skip entirely when the exact channel snapshot is already fresh in memory (e.g. reply thread
+    // opened from its parent channel whose 1,400 tasks are already loaded).
     if (
         currentServerId != null &&
         markdownTaskContextChannelId != null &&
@@ -268,9 +283,25 @@ internal fun rememberThreadRouteTaskProjection(
             payload = payload,
             contextChannelId = markdownTaskContextChannelId,
             taskChannelId = taskChannelId
+        ) &&
+        !tasksDataStore.isExactChannelSnapshotFresh(
+            serverId = currentServerId,
+            channelId = markdownTaskContextChannelId,
+            maxAge = THREAD_TASKS_PROJECTION_FRESH_WINDOW,
+            expectedOwnerIdentity = taskProjectionOwnerIdentity,
         )
     ) {
         ThreadAfterMotionEffect(currentServerId, markdownTaskContextChannelId.value, taskChannelId?.value, payload.status) {
+            if (
+                tasksDataStore.isExactChannelSnapshotFresh(
+                    serverId = currentServerId,
+                    channelId = markdownTaskContextChannelId,
+                    maxAge = THREAD_TASKS_PROJECTION_FRESH_WINDOW,
+                    expectedOwnerIdentity = taskProjectionOwnerIdentity,
+                )
+            ) {
+                return@ThreadAfterMotionEffect
+            }
             val result =
                 tasksDataStore.loadSnapshot(
                     serverId = currentServerId,

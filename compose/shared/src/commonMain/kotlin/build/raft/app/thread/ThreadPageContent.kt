@@ -736,32 +736,32 @@ private fun rememberThreadPageContentScaffoldSlotsContent(
         )
     }
     var visibleTasksStartThreadId by remember(threadInstanceKey) { mutableStateOf<String?>(null) }
-    LaunchedEffect(selectedTab, sideCards.tasks, taskChannelId?.value, payload.status, tasksViewModel) {
-        val resolvedTaskChannelId = taskChannelId ?: return@LaunchedEffect
-        tasksViewModel ?: return@LaunchedEffect
-        // An open Tasks card loads the channel's tasks as the Tasks tab did.
-        val tasksShownTab = if (sideCards.tasks) RaftThreadTab.Tasks else selectedTab
-        if (
-            !shouldStartThreadTasksJoin(
-                payload = payload.copy(selectedTab = tasksShownTab.wireValue),
-                startedThreadId = visibleTasksStartThreadId,
-                taskChannelId = resolvedTaskChannelId
+    if ((selectedTab == RaftThreadTab.Tasks || sideCards.tasks) && taskChannelId != null && tasksViewModel != null) {
+        LaunchedEffect(selectedTab, sideCards.tasks, taskChannelId.value, payload.status, tasksViewModel) {
+            // An open Tasks card loads the channel's tasks as the Tasks tab did.
+            val tasksShownTab = if (sideCards.tasks) RaftThreadTab.Tasks else selectedTab
+            if (
+                !shouldStartThreadTasksJoin(
+                    payload = payload.copy(selectedTab = tasksShownTab.wireValue),
+                    startedThreadId = visibleTasksStartThreadId,
+                    taskChannelId = taskChannelId
+                )
+            ) {
+                return@LaunchedEffect
+            }
+            visibleTasksStartThreadId = taskChannelId.value
+            diagnosticsLogger(
+                "thread_tasks_join_start threadId=${payload.sourceThreadId.orEmpty()} reason=selected_tasks_tab"
             )
-        ) {
-            return@LaunchedEffect
+            onTasksIntent(SharedTasksRouteIntent.Start)
         }
-        visibleTasksStartThreadId = resolvedTaskChannelId.value
-        diagnosticsLogger(
-            "thread_tasks_join_start threadId=${payload.sourceThreadId.orEmpty()} reason=selected_tasks_tab"
-        )
-        onTasksIntent(SharedTasksRouteIntent.Start)
     }
     val activeModalState = remember(threadInstanceKey) { mutableStateOf<String?>(null) }
     var activeModal by activeModalState
     // A phone opens the settings as a pushed page (ThreadSettingsPage.kt); a wide window as the drawer.
     val settingsOpensAsPage = rememberThreadSettingsOpensAsPage()
-    LaunchedEffect(channelProfileUpdateStatus, activeModal) {
-        if (channelProfileUpdateStatus == ChannelProfileUpdateStatus.Succeeded) {
+    if (channelProfileUpdateStatus == ChannelProfileUpdateStatus.Succeeded) {
+        LaunchedEffect(activeModal) {
             // web inline Save: the drawer stays open and Save reads "Changes saved" for a moment.
             if (activeModal == "settings") delay(ThreadSettingsSavedNoticeMillis)
             onClearChannelProfileUpdateStatus()
@@ -779,6 +779,9 @@ private fun rememberThreadPageContentScaffoldSlotsContent(
         rememberThreadFindController(threadInstanceKey, taskSurface = payload.isTaskConversationSurface())
     val threadFindState by threadFind.store.state.collectAsState()
     val inlineSearchVisible = threadFindState.open
+    if (inlineSearchVisible) {
+        ThreadFindEventsEffect(threadFind.store)
+    }
     val insertMentionRequestNonceState = remember(threadInstanceKey) { mutableStateOf(0) }
     val insertMentionRequestState = remember(threadInstanceKey) { mutableStateOf<ThreadComposerInsertMentionRequest?>(null) }
     var insertMentionRequest by insertMentionRequestState

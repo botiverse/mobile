@@ -6,8 +6,10 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import build.raft.app.RaftThreadSurfaceKind
 import build.raft.app.base.BridgeModule
 import build.raft.app.compat.pager.Pager
@@ -96,6 +98,18 @@ internal fun rememberThreadRouteActionCards(
     feedbackCardEntryEnabled: Boolean,
     taskParentChannelId: String? = null,
 ): ThreadRouteActionCards {
+    // Only mount action-card StateFlow/SharedFlow collectors and localized toast stringResource
+    // lookups once this conversation actually contains an action card (sticky latch per route).
+    val hasActionCardMessages =
+        remember(renderedThread.messages, renderedThread.originMessage) {
+            renderedThread.originMessage?.threadActionCard() != null ||
+                renderedThread.messages.any { message -> message.threadActionCard() != null }
+        }
+    var actionCardEffectsActive by remember(threadInstanceKey) { mutableStateOf(hasActionCardMessages) }
+    if (hasActionCardMessages && !actionCardEffectsActive) {
+        actionCardEffectsActive = true
+    }
+
     // A card execute refused for a fresh second step (two-step verification on; approver-class
     // cards: Approve Login, Install App, and their spec-card forms): "Verify it's you", then the
     // card runs once more. One dialog for the typed commit, the install confirmation and spec cards.
@@ -103,7 +117,12 @@ internal fun rememberThreadRouteActionCards(
         remember(sharedStores, storeScope, threadInstanceKey) {
             threadActionCardStepUpCoordinator(sharedStores.networkClient(storeScope))
         }
-    val actionCardStepUpStateHolder = actionCardStepUp.state.collectAsState()
+    val actionCardStepUpStateHolder =
+        if (actionCardEffectsActive) {
+            actionCardStepUp.state.collectAsState()
+        } else {
+            rememberUpdatedState<SecondFactorStepUpDialogState?>(null)
+        }
     // web InstallAppCardDialog: an install card's button opens this; only its Install executes,
     // and what the admin consents to comes from the App's live Marketplace record.
     val marketplaceInstallRecordDataSource =
@@ -146,7 +165,12 @@ internal fun rememberThreadRouteActionCards(
                 stepUp = actionCardStepUp,
             )
         }
-    val installAppDialogStateHolder = installAppDialogStore.state.collectAsState()
+    val installAppDialogStateHolder =
+        if (actionCardEffectsActive) {
+            installAppDialogStore.state.collectAsState()
+        } else {
+            rememberUpdatedState<ThreadInstallAppActionDialogState?>(null)
+        }
 
     val latestActionCardThread by rememberUpdatedState(renderedThread)
     val latestReplyMetadataByParentId by rememberUpdatedState(replyMetadataByParentId)
@@ -195,41 +219,47 @@ internal fun rememberThreadRouteActionCards(
             )
         }
     // The page reads only the open confirm / form / seat-request / external-invite sheet; each card reads its own slice (ThreadActionCardSpecView).
-    val actionCardSpecDialogsFlow =
-        remember(actionCardSpecStore) {
-            actionCardSpecStore.state
-                .map { ThreadActionCardSpecDialogs(it.confirm, it.form, it.seatRequest, it.inviteExternal) }
-                .distinctUntilChanged()
-        }
-    val actionCardSpecStateHolder = actionCardSpecDialogsFlow.collectAsState(ThreadActionCardSpecDialogs())
-    val actionCardAlreadyExecutedLabel = stringResource(Res.string.thread_action_card_already_executed)
-    val actionCardAlreadyExecutedByTemplate =
-        stringResource(Res.string.thread_action_card_already_executed_by, ThreadLocalizedFeedbackPlaceholder)
-    val actionCardOpenInWebFailedLabel = stringResource(Res.string.thread_action_card_open_in_web_failed)
-    val actionCardFrozenClosedLabel = stringResource(Res.string.thread_action_card_frozen_closed)
-    LaunchedEffect(actionCardSpecStore) {
-        actionCardSpecStore.effects.collect { effect ->
-            when (effect) {
-                is ThreadActionCardSpecEffect.AlreadyExecuted ->
-                    bridge.toast(
-                        when {
-                            effect.frozen -> actionCardFrozenClosedLabel
-                            effect.executedByUserName != null ->
-                                actionCardAlreadyExecutedByTemplate.replace(ThreadLocalizedFeedbackPlaceholder, effect.executedByUserName)
-                            else -> actionCardAlreadyExecutedLabel
-                        }
-                    )
-                ThreadActionCardSpecEffect.OpenInWebFailed -> bridge.toast(actionCardOpenInWebFailedLabel)
-                is ThreadActionCardSpecEffect.OpenSeatRequestInWeb ->
-                    actionCardSpecStore.dispatch(
-                        ThreadActionCardSpecIntent.OpenInWeb(
-                            effect.messageId,
-                            latestActionCardThread.threadMessageLink(effect.messageId, latestActionCardServerSlug),
-                        )
-                    )
+    val actionCardSpecStateHolder =
+        if (actionCardEffectsActive) {
+            val actionCardSpecDialogsFlow =
+                remember(actionCardSpecStore) {
+                    actionCardSpecStore.state
+                        .map { ThreadActionCardSpecDialogs(it.confirm, it.form, it.seatRequest, it.inviteExternal) }
+                        .distinctUntilChanged()
+                }
+            val collected = actionCardSpecDialogsFlow.collectAsState(ThreadActionCardSpecDialogs())
+            val actionCardAlreadyExecutedLabel = stringResource(Res.string.thread_action_card_already_executed)
+            val actionCardAlreadyExecutedByTemplate =
+                stringResource(Res.string.thread_action_card_already_executed_by, ThreadLocalizedFeedbackPlaceholder)
+            val actionCardOpenInWebFailedLabel = stringResource(Res.string.thread_action_card_open_in_web_failed)
+            val actionCardFrozenClosedLabel = stringResource(Res.string.thread_action_card_frozen_closed)
+            LaunchedEffect(actionCardSpecStore) {
+                actionCardSpecStore.effects.collect { effect ->
+                    when (effect) {
+                        is ThreadActionCardSpecEffect.AlreadyExecuted ->
+                            bridge.toast(
+                                when {
+                                    effect.frozen -> actionCardFrozenClosedLabel
+                                    effect.executedByUserName != null ->
+                                        actionCardAlreadyExecutedByTemplate.replace(ThreadLocalizedFeedbackPlaceholder, effect.executedByUserName)
+                                    else -> actionCardAlreadyExecutedLabel
+                                }
+                            )
+                        ThreadActionCardSpecEffect.OpenInWebFailed -> bridge.toast(actionCardOpenInWebFailedLabel)
+                        is ThreadActionCardSpecEffect.OpenSeatRequestInWeb ->
+                            actionCardSpecStore.dispatch(
+                                ThreadActionCardSpecIntent.OpenInWeb(
+                                    effect.messageId,
+                                    latestActionCardThread.threadMessageLink(effect.messageId, latestActionCardServerSlug),
+                                )
+                            )
+                    }
+                }
             }
+            collected
+        } else {
+            rememberUpdatedState(remember { ThreadActionCardSpecDialogs() })
         }
-    }
     // Home's DM rows: a navigate to a message in a DM opens the DM route.
     val actionCardDirectMessageIds =
         remember(sharedHomeState.content) {
