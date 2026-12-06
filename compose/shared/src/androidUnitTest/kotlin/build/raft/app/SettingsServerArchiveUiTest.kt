@@ -20,9 +20,13 @@ import build.raft.app.data.SharedServerArchiveIntent
 import build.raft.app.data.SharedServerArchiveState
 import build.raft.app.data.stringDescLocaleType
 import build.raft.app.resources.StringDesc
+import build.raft.app.settings.SettingsArchiveDefaultCollapsedThreshold
 import build.raft.app.settings.SettingsArchivedAgentsSection
+import build.raft.app.settings.SettingsArchivedAgentsToggleTag
 import build.raft.app.settings.SettingsArchivedChannelsSection
+import build.raft.app.settings.SettingsArchivedChannelsToggleTag
 import build.raft.app.settings.SettingsServerArchiveUi
+import build.raft.app.settings.settingsArchivedAgentRowTag
 import build.raft.app.settings.settingsArchivedAgentWorkspaceTag
 import build.raft.app.settings.settingsArchivedChannelRowTag
 import kotlin.test.AfterTest
@@ -109,6 +113,70 @@ class SettingsServerArchiveUiTest {
             assertEquals(listOf("a-1"), openedWorkspaces)
             assertEquals(emptyList<String>(), openedAgents)
         }
+    }
+
+    @Test
+    fun archivedSectionsCollapseAndExpandWhenHeaderTapped() = runRobolectricComposeUiTest {
+        show()
+        // Under threshold (2 channels, 3 agents): both start expanded with item count shown.
+        onNodeWithText("2").assertIsDisplayed()
+        onNodeWithText("3").assertIsDisplayed()
+        onNodeWithTag(settingsArchivedChannelRowTag("c-new")).assertIsDisplayed()
+        onNodeWithTag(settingsArchivedAgentRowTag("a-1")).assertIsDisplayed()
+
+        // Tap Archived channels header -> collapses rows while keeping header + count visible.
+        onNodeWithTag(SettingsArchivedChannelsToggleTag).performClick()
+        onAllNodesWithTag(settingsArchivedChannelRowTag("c-new")).assertCountEquals(0)
+        onNodeWithText("2").assertIsDisplayed()
+        onNodeWithTag(settingsArchivedAgentRowTag("a-1")).assertIsDisplayed()
+
+        // Tap Archived agents header -> collapses agent rows too.
+        onNodeWithTag(SettingsArchivedAgentsToggleTag).performClick()
+        onAllNodesWithTag(settingsArchivedAgentRowTag("a-1")).assertCountEquals(0)
+        onNodeWithText("3").assertIsDisplayed()
+
+        // Tap Archived channels header again -> expands back.
+        onNodeWithTag(SettingsArchivedChannelsToggleTag).performClick()
+        onNodeWithTag(settingsArchivedChannelRowTag("c-new")).assertIsDisplayed()
+    }
+
+    @Test
+    fun archivedSectionsStartCollapsedWhenAboveThresholdAndExpandOnTap() = runRobolectricComposeUiTest {
+        val count = SettingsArchiveDefaultCollapsedThreshold + 1
+        val manyChannels =
+            (1..count).map { i ->
+                ArchivedChannel("ch-$i", "archived-$i", "channel", "2026-10-0${i}T08:00:00.000Z", hasExternalRelation = false)
+            }
+        val manyAgents =
+            (1..count).map { i ->
+                ArchivedAgent("ag-$i", "Agent$i", null, "2026-10-0${i}T08:00:00.000Z", ArchivedAgentWorkspace.Deleted, null)
+            }
+        val ui =
+            SettingsServerArchiveUi(
+                state = SharedServerArchiveState(serverId = "server-1", channels = manyChannels, agents = manyAgents),
+                canArchiveChannels = true,
+                dispatch = {},
+                onOpenChannel = {},
+                onOpenAgent = {},
+                onOpenAgentWorkspace = {},
+            )
+        setContent {
+            MigrationFixtureHost {
+                Column {
+                    SettingsArchivedChannelsSection(ui)
+                    SettingsArchivedAgentsSection(ui)
+                }
+            }
+        }
+        onAllNodesWithTag(settingsArchivedChannelRowTag("ch-1")).assertCountEquals(0)
+        onAllNodesWithTag(settingsArchivedAgentRowTag("ag-1")).assertCountEquals(0)
+
+        onNodeWithTag(SettingsArchivedChannelsToggleTag).performClick()
+        onNodeWithTag(settingsArchivedChannelRowTag("ch-1")).assertIsDisplayed()
+        onAllNodesWithTag(settingsArchivedAgentRowTag("ag-1")).assertCountEquals(0)
+
+        onNodeWithTag(SettingsArchivedAgentsToggleTag).performClick()
+        onNodeWithTag(settingsArchivedAgentRowTag("ag-1")).assertIsDisplayed()
     }
 }
 

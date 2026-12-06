@@ -45,8 +45,12 @@ import build.raft.app.raftArgbHex
 import build.raft.app.raftGesturePointerInput
 import build.raft.app.rememberRaftGestureOwner
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -56,6 +60,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -65,6 +70,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -162,9 +169,25 @@ private fun SettingsServerSectionHeader(
     title: String,
     loading: Boolean,
     count: Int? = null,
+    expanded: Boolean? = null,
+    onToggleExpanded: (() -> Unit)? = null,
+    headerTestTag: String? = null,
 ) {
+    val toggleModifier =
+        if (onToggleExpanded != null && expanded != null) {
+            Modifier
+                .then(if (headerTestTag != null) Modifier.testTag(headerTestTag) else Modifier)
+                .raftClickable(
+                    onClick = onToggleExpanded,
+                    role = Role.Button,
+                    shape = RoundedCornerShape(8.dp),
+                )
+                .padding(vertical = 4.dp)
+        } else {
+            Modifier
+        }
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().then(toggleModifier),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -181,6 +204,14 @@ private fun SettingsServerSectionHeader(
                 color = RaftTheme.colors.foregroundHint,
             )
         }
+        if (onToggleExpanded != null && expanded != null) {
+            Spacer(Modifier.weight(1f))
+            RaftLucideIcon(
+                if (expanded) RaftLucideIconName.ChevronDown else RaftLucideIconName.ChevronRight,
+                modifier = Modifier.size(16.dp),
+                color = raftArgbHex(RaftTheme.colors.foregroundHint),
+            )
+        }
     }
 }
 
@@ -189,9 +220,21 @@ internal fun SettingsFormSectionCard(
     iconName: RaftLucideIconName,
     title: String,
     loading: Boolean = false,
+    collapsible: Boolean = false,
+    initiallyExpanded: Boolean = true,
+    headerTestTag: String? = null,
+    modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    SettingsFormSection(iconName = iconName, title = title, loading = loading) {
+    SettingsFormSection(
+        iconName = iconName,
+        title = title,
+        loading = loading,
+        collapsible = collapsible,
+        initiallyExpanded = initiallyExpanded,
+        headerTestTag = headerTestTag,
+        modifier = modifier,
+    ) {
         RaftCard(modifier = Modifier.fillMaxWidth()) {
             // The card's own `p-4`, grown to 20 under a mouse or trackpad (sizing v12, raft-ui 0.65
             // desktop density): nothing more with a finger.
@@ -215,14 +258,33 @@ internal fun SettingsFormSection(
     title: String,
     loading: Boolean = false,
     count: Int? = null,
+    collapsible: Boolean = false,
+    initiallyExpanded: Boolean = true,
+    headerTestTag: String? = null,
+    modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit
 ) {
+    val visualFullHeight = settingsVisualFullHeightEnabled()
+    var expanded by rememberSaveable(headerTestTag ?: title, visualFullHeight) {
+        mutableStateOf(if (!collapsible || visualFullHeight) true else initiallyExpanded)
+    }
+    val showContent = !collapsible || expanded
     Column(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        SettingsServerSectionHeader(iconName = iconName, title = title, loading = loading, count = count)
-        content()
+        SettingsServerSectionHeader(
+            iconName = iconName,
+            title = title,
+            loading = loading,
+            count = count,
+            expanded = if (collapsible) expanded else null,
+            onToggleExpanded = if (collapsible) ({ expanded = !expanded }) else null,
+            headerTestTag = headerTestTag,
+        )
+        if (showContent) {
+            content()
+        }
     }
 }
 

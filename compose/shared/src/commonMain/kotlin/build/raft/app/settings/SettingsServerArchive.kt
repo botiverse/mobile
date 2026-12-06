@@ -88,6 +88,15 @@ import build.raft.designsystem.components.raftAvatarInitials
 
 internal const val SettingsArchivedChannelsSectionTag = "archived-channels-section"
 internal const val SettingsArchivedAgentsSectionTag = "archived-agents-section"
+internal const val SettingsArchivedChannelsToggleTag = "archived-channels-section-toggle"
+internal const val SettingsArchivedAgentsToggleTag = "archived-agents-section-toggle"
+
+/**
+ * Archived / orphaned list sections on Server Info (`#proj-mobile:#580`) start collapsed once they
+ * hold more than this many rows so users on phones can reach later sections without scrolling past
+ * dozens of archived entries; headers remain one-tap collapsible at any size.
+ */
+internal const val SettingsArchiveDefaultCollapsedThreshold = 5
 
 internal fun settingsArchivedChannelRowTag(id: String) = "archived-channel-row-$id"
 
@@ -201,28 +210,36 @@ internal fun SettingsArchivedChannelsSection(ui: SettingsServerArchiveUi) {
     if (!ui.channelsVisible) return
     val state = ui.state
     RaftDesignSystemTheme {
-    SettingsFormSection(iconName = RaftLucideIconName.Archive, title = stringResource(Res.string.settings_archived_channels_title)) {
-        Column(
-            Modifier.fillMaxWidth().testTag(SettingsArchivedChannelsSectionTag).settingsSearchAnchor("archived-channels"),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+        SettingsFormSection(
+            iconName = RaftLucideIconName.Archive,
+            title = stringResource(Res.string.settings_archived_channels_title),
+            count = state.channels.size,
+            collapsible = true,
+            initiallyExpanded = state.channels.size <= SettingsArchiveDefaultCollapsedThreshold,
+            headerTestTag = SettingsArchivedChannelsToggleTag,
+            modifier = Modifier.testTag(SettingsArchivedChannelsSectionTag).settingsSearchAnchor("archived-channels"),
         ) {
-            val error = state.unarchiveError ?: if (state.unarchiveFailedGeneric) stringResource(Res.string.channel_settings_unarchive_failed) else null
-            error?.let { RaftBanner(description = it, status = RaftBannerStatus.Warning, size = RaftBannerSize.Sm) }
-            RaftListRowGroup(Modifier.fillMaxWidth()) {
-                state.channels.forEachIndexed { index, channel ->
-                    SettingsArchivedChannelRow(
-                        channel = channel,
-                        divider = index > 0,
-                        busy = state.unarchivingChannelId == channel.id,
-                        enabled = state.unarchivingChannelId == null,
-                        timeContext = ui.timeContext,
-                        onOpen = { ui.onOpenChannel(channel) },
-                    ) { ui.dispatch(SharedServerArchiveIntent.Unarchive(channel.id)) }
+            Column(
+                Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                val error = state.unarchiveError ?: if (state.unarchiveFailedGeneric) stringResource(Res.string.channel_settings_unarchive_failed) else null
+                error?.let { RaftBanner(description = it, status = RaftBannerStatus.Warning, size = RaftBannerSize.Sm) }
+                RaftListRowGroup(Modifier.fillMaxWidth()) {
+                    state.channels.forEachIndexed { index, channel ->
+                        SettingsArchivedChannelRow(
+                            channel = channel,
+                            divider = index > 0,
+                            busy = state.unarchivingChannelId == channel.id,
+                            enabled = state.unarchivingChannelId == null,
+                            timeContext = ui.timeContext,
+                            onOpen = { ui.onOpenChannel(channel) },
+                        ) { ui.dispatch(SharedServerArchiveIntent.Unarchive(channel.id)) }
+                    }
                 }
             }
         }
     }
-}
 }
 
 /** External first (a guest, a guest server or an open invite), as the channel's header tags it. */
@@ -292,20 +309,28 @@ private fun SettingsArchivedChannelRow(
 internal fun SettingsArchivedAgentsSection(ui: SettingsServerArchiveUi) {
     if (!ui.agentsVisible) return
     RaftDesignSystemTheme {
-    SettingsFormSection(iconName = RaftLucideIconName.Archive, title = stringResource(Res.string.settings_archived_agents_title)) {
-        RaftListRowGroup(Modifier.fillMaxWidth().testTag(SettingsArchivedAgentsSectionTag).settingsSearchAnchor("archived-agents")) {
-            ui.state.agents.forEachIndexed { index, agent ->
-                SettingsArchivedAgentRow(
-                    agent,
-                    divider = index > 0,
-                    timeContext = ui.timeContext,
-                    onOpen = { ui.onOpenAgent(agent.agentId) },
-                    onOpenWorkspace = { ui.onOpenAgentWorkspace(agent.agentId) },
-                )
+        SettingsFormSection(
+            iconName = RaftLucideIconName.Archive,
+            title = stringResource(Res.string.settings_archived_agents_title),
+            count = ui.state.agents.size,
+            collapsible = true,
+            initiallyExpanded = ui.state.agents.size <= SettingsArchiveDefaultCollapsedThreshold,
+            headerTestTag = SettingsArchivedAgentsToggleTag,
+            modifier = Modifier.testTag(SettingsArchivedAgentsSectionTag).settingsSearchAnchor("archived-agents"),
+        ) {
+            RaftListRowGroup(Modifier.fillMaxWidth()) {
+                ui.state.agents.forEachIndexed { index, agent ->
+                    SettingsArchivedAgentRow(
+                        agent,
+                        divider = index > 0,
+                        timeContext = ui.timeContext,
+                        onOpen = { ui.onOpenAgent(agent.agentId) },
+                        onOpenWorkspace = { ui.onOpenAgentWorkspace(agent.agentId) },
+                    )
+                }
             }
         }
     }
-}
 }
 
 @Composable
