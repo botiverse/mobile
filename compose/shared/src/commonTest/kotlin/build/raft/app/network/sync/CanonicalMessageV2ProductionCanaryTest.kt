@@ -408,7 +408,7 @@ class CanonicalMessageV2ProductionCanaryTest {
     }
 
     private inner class Fixture(val store: FakeStore = FakeStore()) {
-        private val engine = CanonicalMessageV2GenerationEngine(
+        val engine = CanonicalMessageV2GenerationEngine(
             coordinator = CanonicalMessageV2BaselineCoordinator(),
             store = store,
             snapshotCommitObserver = CanonicalMessageV2SnapshotCommitObserver {},
