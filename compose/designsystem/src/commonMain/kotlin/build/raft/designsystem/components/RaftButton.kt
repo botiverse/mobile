@@ -702,7 +702,20 @@ fun RaftButton(
     RaftButtonBox(
         look = look,
         onClick = onClick,
-        modifier = modifier.raftSlot("button").height(metrics.height),
+        modifier =
+            modifier
+                .raftSlot("button")
+                .height(metrics.height)
+                // raft-ui 0.116.0 `--label-inset` (ghost `xs`/`sm`/`md`): its label's distance from the
+                // edge, inside the 1.5dp border, 12dp (10 with a leading icon). A stacked
+                // RaftPanelNotice pulls it out by that much so the label starts with the text.
+                .then(
+                    if (variant == RaftButtonVariant.Ghost && size == RaftButtonSize.Md && !LocalRaftButtonsStacked.current) {
+                        Modifier.raftLeadInset(if (leadingIcon != null) metrics.iconSidePaddingX else metrics.paddingX)
+                    } else {
+                        Modifier
+                    },
+                ),
         enabled = enabled,
         loading = loading,
         loadingLabel = loadingLabel,
@@ -870,7 +883,19 @@ fun RaftIconButton(
         box = if (onFrame) controls.topBarItemSize else size.boxIn(controls, bar),
         glyph = if (onFrame) 20.dp else size.glyphIn(controls, bar),
         // raft-ui's `button` slot; a page's own name wins (visual-testing component comparison).
-        modifier = modifier.raftDefaultSlot("button"),
+        // A ghost icon button declares raft-ui's `--icon-inset`, its icon box from its edge
+        // (7dp in the 32dp `icon-md`, 6 in the 28dp `icon-sm`), which a stacked RaftPanelNotice pulls it
+        // out by. The inline [RaftIconButtonSize.Xs] has no web Button size to follow.
+        modifier =
+            modifier
+                .raftDefaultSlot("button")
+                .then(
+                    if (variant == RaftButtonVariant.Ghost && size != RaftIconButtonSize.Xs) {
+                        Modifier.raftLeadInset((size.boxIn(controls, bar) - size.glyphIn(controls, bar)) / 2)
+                    } else {
+                        Modifier
+                    },
+                ),
         variant = variant,
         enabled = enabled,
         loading = loading,

@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import build.raft.designsystem.theme.LocalRaftStrings
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -16,7 +17,6 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentHeight
@@ -338,9 +338,6 @@ private fun RaftBannerBody(
  */
 internal val RaftNoticeInlineActionsMinWidth = 480.dp
 
-/** A ghost control's inset from its box to its glyph or label (a 32dp icon button's 16dp icon). */
-private val RaftPanelNoticeActionInset = 8.dp
-
 /** [RaftNoticeInlineActionsMinWidth] as banner content: 452dp inside a `md` banner's 14dp sides. */
 private val RaftBannerInlineActionMinWidth = RaftNoticeInlineActionsMinWidth - raftBannerMetrics(RaftBannerSize.Md).paddingX * 2
 
@@ -443,20 +440,13 @@ fun RaftPanelNotice(
             if (stacked && actions != null) {
                 // Under the text (web PanelNotice, raft-ui 0.116.0): 10dp below it, a line one 20dp
                 // line tall that 32dp controls overhang (`-my-1.5`), so the strip keeps 10dp under
-                // it; pulled back by a ghost control's 8dp inset so a lone glyph or label lines up
-                // with the text start. The same 12dp between actions.
+                // it. The same 12dp between actions.
+                val noticeRow = this
                 Column(Modifier.weight(1f)) {
                     messageText(Modifier)
-                    Box(
-                        Modifier.padding(top = 10.dp).height(20.dp).offset(x = -RaftPanelNoticeActionInset),
-                        contentAlignment = Alignment.CenterStart,
-                    ) {
+                    Box(Modifier.padding(top = 10.dp).height(20.dp), contentAlignment = Alignment.CenterStart) {
                         CompositionLocalProvider(LocalRaftSurfaceColor provides raftBannerFill(status, colors).compositeOver(RaftTheme.surfaceColor)) {
-                            Row(
-                                Modifier.wrapContentHeight(unbounded = true),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) { actions() }
+                            RaftPanelNoticeStackedActions(Modifier.wrapContentHeight(unbounded = true)) { noticeRow.actions() }
                         }
                     }
                 }
@@ -474,6 +464,38 @@ fun RaftPanelNotice(
                         ) { actions() }
                     }
                 }
+            }
+        }
+    }
+}
+
+/**
+ * [RaftPanelNotice]'s actions on their own line: a row with 12dp between them, centred on
+ * the line, whose first one is pulled out by what it declares ([raftLeadInset]) so what you
+ * see starts with the text: a ghost text button's label (12dp, 10 with a leading icon), a ghost
+ * icon button's icon box (7dp in the 32dp one); a TextLink declares nothing and starts there
+ * itself (raft-ui 0.116.0 PanelNotice: the first frameless button by its `--icon-inset` or
+ * `--label-inset`, raft-design #1628).
+ */
+@Composable
+private fun RaftPanelNoticeStackedActions(modifier: Modifier, content: @Composable () -> Unit) {
+    Layout(content, modifier) { measurables, constraints ->
+        val gap = 12.dp.roundToPx()
+        val pull = measurables.firstOrNull()?.raftLeadInset?.roundToPx() ?: 0
+        var remaining = if (constraints.hasBoundedWidth) constraints.maxWidth else Constraints.Infinity
+        val placeables =
+            measurables.map { measurable ->
+                measurable.measure(Constraints(maxWidth = remaining.coerceAtLeast(0))).also {
+                    if (remaining != Constraints.Infinity) remaining -= it.width + gap
+                }
+            }
+        val height = placeables.maxOfOrNull { it.height } ?: 0
+        val total = placeables.sumOf { it.width } + gap * (placeables.size - 1).coerceAtLeast(0)
+        layout((total - pull).coerceIn(0, constraints.maxWidth), height) {
+            var x = -pull
+            placeables.forEach {
+                it.placeRelative(x, (height - it.height) / 2)
+                x += it.width + gap
             }
         }
     }
