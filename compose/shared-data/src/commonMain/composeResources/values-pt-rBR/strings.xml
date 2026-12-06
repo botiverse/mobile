@@ -6200,6 +6200,8 @@
     <string name="member_activity_workers_no_conversation">não mantém nenhuma conversa</string>
     <string name="member_activity_workers_unknown">Não dá para ver os Workers deste agente agora.</string>
     <string name="member_activity_workers_last_seen">Visto pela última vez %1$s</string>
+    <string name="member_activity_workers_omitted_one">Mais %1$d não exibido</string>
+    <string name="member_activity_workers_omitted_other">Mais %1$d não exibidos</string>
     <string name="member_activity_workers_empty_title">Nenhum Worker agora</string>
     <string name="member_activity_workers_stop">Parar</string>
     <string name="member_activity_workers_stop_aria">Parar %1$s</string>

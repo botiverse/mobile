@@ -200,6 +200,8 @@ import kotlinx.serialization.json.JsonObject
         val digest: String?,
         val workers: List<AgentWorkerRow>,
         val computer: AgentWorkersComputerSnapshot? = null,
+        /** Worker rows dropped by the server's snapshot caps (`slock#18461`); 0 when absent. */
+        val omitted: Int = 0,
     ) : AgentWorkersReadSnapshot
 }
 
@@ -359,6 +361,7 @@ private data class AgentWorkersReadResponseDto(
     val stale: Boolean? = null,
     val digest: String? = null,
     val workers: List<AgentWorkerRowDto>? = null,
+    val omitted: Int? = null,
     val computer: AgentWorkersComputerDto? = null,
 )
 
@@ -379,6 +382,7 @@ private data class AgentWorkerStopResponseDto(
                 val stale = dto.stale ?: (ageMs > AGENT_WORKERS_SNAPSHOT_STALE_MS)
                 val digest = dto.digest?.trim()?.takeIf { it.isNotEmpty() }
                 val workers = dto.workers.orEmpty().mapNotNull { it.toDomain() }
+                val omitted = (dto.omitted ?: 0).coerceAtLeast(0)
                 AgentWorkersReadSnapshot.Known(
                     receivedAt = receivedAt,
                     ageMs = ageMs,
@@ -386,6 +390,7 @@ private data class AgentWorkerStopResponseDto(
                     digest = digest,
                     workers = workers,
                     computer = dto.computer?.toDomain(),
+                    omitted = omitted,
                 )
             }
             else -> null

@@ -94,6 +94,7 @@ import kotlinx.coroutines.flow.StateFlow
 internal const val MembersAgentWorkersListTag = "members_agent_workers_list"
 internal const val MembersAgentWorkersUnknownTag = "members_agent_workers_unknown"
 internal const val MembersAgentWorkersStaleTag = "members_agent_workers_stale"
+internal const val MembersAgentWorkersOmittedTag = "members_agent_workers_omitted"
 internal const val MembersAgentWorkersRecentGroupTag = "members_agent_workers_recent_group"
 internal const val MembersAgentWorkerMarkTag = "members_agent_worker_mark"
 internal const val MembersAgentWorkerStopDialogTag = "members_agent_worker_stop_dialog"
@@ -369,8 +370,10 @@ internal fun MembersAgentWorkersList(
     }
 
     val recentEnded = remember(state.recentWorkers) { recentEndedAgentWorkers(state.recentWorkers) }
+    val omittedCount = state.omitted.coerceAtLeast(0)
     val workersShown =
         state.workers.isNotEmpty() ||
+            omittedCount > 0 ||
             state.stale ||
             state.status == AgentWorkersLoadStatus.Unknown ||
             recentEnded.isNotEmpty()
@@ -421,9 +424,9 @@ internal fun MembersAgentWorkersList(
                                 .testTag(MembersAgentWorkersUnknownTag),
                         )
                     }
-                } else if (state.workers.isNotEmpty() || state.stale) {
+                } else if (state.workers.isNotEmpty() || omittedCount > 0 || state.stale) {
                     item(key = "workers-heading-live") {
-                        MembersAgentWorkersGroupHeading(count = state.workers.size, live = !state.stale)
+                        MembersAgentWorkersGroupHeading(count = state.workers.size + omittedCount, live = !state.stale)
                     }
                     if (state.stale) {
                         item(key = "workers-stale") {
@@ -458,6 +461,25 @@ internal fun MembersAgentWorkersList(
                                     )
                                 }
                             }
+                        }
+                    }
+                    if (omittedCount > 0) {
+                        item(key = "workers-omitted") {
+                            val omittedText =
+                                if (omittedCount == 1) {
+                                    stringResource(Res.string.member_activity_workers_omitted_one, omittedCount)
+                                } else {
+                                    stringResource(Res.string.member_activity_workers_omitted_other, omittedCount)
+                                }
+                            RaftText(
+                                text = omittedText,
+                                style = RaftTheme.typography.caption,
+                                color = RaftTheme.colors.foregroundHint,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 4.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)
+                                    .testTag(MembersAgentWorkersOmittedTag),
+                            )
                         }
                     }
                 }

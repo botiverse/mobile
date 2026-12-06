@@ -276,7 +276,11 @@ internal fun MembersAgentActivityTab(
                             showScreen = screen != null,
                             subagentCount =
                                 if (showSubagents) {
-                                    if (workersEnabled) subagents.size + workersState.workers.size else subagents.size
+                                    if (workersEnabled) {
+                                        subagents.size + workersState.workers.size + workersState.omitted.coerceAtLeast(0)
+                                    } else {
+                                        subagents.size
+                                    }
                                 } else {
                                     null
                                 },

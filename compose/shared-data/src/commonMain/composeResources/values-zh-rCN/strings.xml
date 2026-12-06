@@ -6413,6 +6413,8 @@
     <string name="member_activity_workers_no_conversation">未持有对话</string>
     <string name="member_activity_workers_unknown">现在看不到这个 Agent 的 Worker。</string>
     <string name="member_activity_workers_last_seen">最后更新于%1$s</string>
+    <string name="member_activity_workers_omitted_one">另有 %1$d 个未显示</string>
+    <string name="member_activity_workers_omitted_other">另有 %1$d 个未显示</string>
     <string name="member_activity_workers_empty_title">现在没有 Worker</string>
     <string name="member_activity_workers_stop">停止</string>
     <string name="member_activity_workers_stop_aria">停止 %1$s</string>

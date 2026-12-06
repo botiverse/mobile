@@ -6200,6 +6200,8 @@
     <string name="member_activity_workers_no_conversation">не ведёт ни одного диалога</string>
     <string name="member_activity_workers_unknown">Сейчас не видно Workers этого агента.</string>
     <string name="member_activity_workers_last_seen">Последнее обновление %1$s</string>
+    <string name="member_activity_workers_omitted_one">Ещё %1$d не показан</string>
+    <string name="member_activity_workers_omitted_other">Ещё %1$d не показаны</string>
     <string name="member_activity_workers_empty_title">Сейчас нет Workers</string>
     <string name="member_activity_workers_stop">Остановить</string>
     <string name="member_activity_workers_stop_aria">Остановить %1$s</string>
