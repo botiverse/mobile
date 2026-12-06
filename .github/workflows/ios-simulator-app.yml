@@ -132,6 +132,9 @@ jobs:
     name: Build installable Simulator app
     # push has no inputs: instabox-macos-large + Xcode 27.2 + Debug. workflow_call passes the same inputs.
     runs-on: ${{ inputs.macos_runner || 'instabox-macos-large' }}
+    env:
+      LANG: en_US.UTF-8
+      LC_ALL: en_US.UTF-8
     # Home screenshot adds a simulator boot/download + UI test; Release runs Kotlin/Native LTO.
     timeout-minutes: ${{ (inputs.home_screenshot || (inputs.configuration || 'Debug') == 'Release') && 120 || 60 }}
     steps:

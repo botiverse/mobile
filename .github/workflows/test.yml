@@ -1286,6 +1286,8 @@ jobs:
       matrix:
         lane: ${{ fromJSON(needs.plan.outputs.ios_lanes) }}
     env:
+      LANG: en_US.UTF-8
+      LC_ALL: en_US.UTF-8
       IOS_LANE_XCODE_REQUEST: ${{ matrix.lane == 'github-xcode27.1' && '/Applications/Xcode_27.1.app' || '/Applications/Xcode_27.2.app' }}
     runs-on: ${{ matrix.lane == 'github-xcode27.1' && 'xcode-27' || 'instabox-macos-large' }}
     # The 3-core GitHub Mac is slow, so keep headroom. 90 min for compile-only runs (scope=ios,
