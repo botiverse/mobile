@@ -6200,6 +6200,8 @@
     <string name="member_activity_workers_no_conversation">담당 중인 대화 없음</string>
     <string name="member_activity_workers_unknown">지금은 이 에이전트의 Worker를 볼 수 없어요.</string>
     <string name="member_activity_workers_last_seen">마지막 확인 %1$s</string>
+    <string name="member_activity_workers_omitted_one">%1$d개 더 표시되지 않음</string>
+    <string name="member_activity_workers_omitted_other">%1$d개 더 표시되지 않음</string>
     <string name="member_activity_workers_empty_title">지금은 Worker가 없어요</string>
     <string name="member_activity_workers_stop">중지</string>
     <string name="member_activity_workers_stop_aria">%1$s 중지</string>

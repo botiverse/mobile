@@ -44,6 +44,7 @@ class AgentWorkersStoreTest {
         workers: List<AgentWorkerRow> = listOf(workerRow()),
         digest: String = "d0000001",
         stale: Boolean = ageMs > AGENT_WORKERS_SNAPSHOT_STALE_MS,
+        omitted: Int = 0,
     ): DataResult.Content<AgentWorkersReadSnapshot> =
         DataResult.Content(
             AgentWorkersReadSnapshot.Known(
@@ -52,6 +53,7 @@ class AgentWorkersStoreTest {
                 stale = stale,
                 digest = digest,
                 workers = workers,
+                omitted = omitted,
             )
         )
 
@@ -616,5 +618,107 @@ class AgentWorkersStoreTest {
         runCurrent()
         assertEquals(4, reads)
         assertEquals(3, recentReads, "Visibility catch-up must also refresh recent workers when panel is open")
+    }
+
+    @Test
+    fun parseSharedAgentWorkersReadParsesAndClampsOmitted() {
+        val olderServerBody =
+            """{"status":"known","receivedAt":"2026-12-06T18:17:38.000Z","ageMs":1200,"stale":false,"digest":"d1","workers":[]}"""
+        val older = assertIs<AgentWorkersReadSnapshot.Known>(parseSharedAgentWorkersRead(olderServerBody))
+        assertEquals(0, older.omitted)
+
+        val omittedBody =
+            """{"status":"known","receivedAt":"2026-12-06T18:17:38.000Z","ageMs":1200,"stale":false,"digest":"d2","omitted":7,"workers":[]}"""
+        val omitted = assertIs<AgentWorkersReadSnapshot.Known>(parseSharedAgentWorkersRead(omittedBody))
+        assertEquals(7, omitted.omitted)
+
+        val negativeBody =
+            """{"status":"known","receivedAt":"2026-12-06T18:17:38.000Z","ageMs":1200,"stale":false,"digest":"d3","omitted":-3,"workers":[]}"""
+        val clamped = assertIs<AgentWorkersReadSnapshot.Known>(parseSharedAgentWorkersRead(negativeBody))
+        assertEquals(0, clamped.omitted)
+    }
+
+    @Test
+    fun omittedWorkersPopulateStatePollWhenRowsEmptyAndResetOnUnknown() = runTest {
+        var reads = 0
+        var nextAnswer: DataResult<AgentWorkersReadSnapshot> =
+            known(workers = emptyList(), omitted = 7, digest = "d-omitted-7")
+        val fg = MutableStateFlow(true)
+        var now = 1_000_000L
+        val store =
+            AgentWorkersStore(
+                listWorkers = { _, _ -> reads += 1; nextAnswer },
+                stopWorker = { _, _ -> DataResult.Content(AgentWorkerStopOutcome.Stopped) },
+                scope = backgroundScope,
+                freshness = MutableSharedFlow(),
+                foreground = fg,
+                wallNowMillis = { now },
+                monotonicNowMillis = { now },
+            )
+        store.dispatch(AgentWorkersIntent.Bind(serverId, agent1, enabled = true))
+        runCurrent()
+        assertEquals(1, reads)
+        assertEquals(AgentWorkersLoadStatus.Known, store.state.value.status)
+        assertEquals(emptyList(), store.state.value.workers)
+        assertEquals(7, store.state.value.omitted)
+
+        // Open panel with omitted > 0 and workers empty: 30 s periodic poll still runs (web parity).
+        store.dispatch(AgentWorkersIntent.SetPanelOpen(true))
+        runCurrent()
+        assertEquals(2, reads)
+
+        now += AGENT_WORKERS_PANEL_REREAD_MS
+        advanceTimeBy(AGENT_WORKERS_PANEL_REREAD_MS)
+        runCurrent()
+        assertEquals(3, reads)
+
+        // Transitioning to Unknown resets omitted to 0 and stops periodic re-read polling.
+        nextAnswer = DataResult.Content(AgentWorkersReadSnapshot.Unknown)
+        store.dispatch(AgentWorkersIntent.Refresh)
+        runCurrent()
+        assertEquals(4, reads)
+        assertEquals(AgentWorkersLoadStatus.Unknown, store.state.value.status)
+        assertEquals(0, store.state.value.omitted)
+
+        now += AGENT_WORKERS_PANEL_REREAD_MS
+        advanceTimeBy(AGENT_WORKERS_PANEL_REREAD_MS)
+        runCurrent()
+        assertEquals(4, reads)
+
+        // Known with 0 workers and 0 omitted keeps omitted = 0 and does not poll.
+        nextAnswer = known(workers = emptyList(), omitted = 0, digest = "d-empty")
+        store.dispatch(AgentWorkersIntent.Refresh)
+        runCurrent()
+        assertEquals(5, reads)
+        assertEquals(0, store.state.value.omitted)
+
+        now += AGENT_WORKERS_PANEL_REREAD_MS
+        advanceTimeBy(AGENT_WORKERS_PANEL_REREAD_MS)
+        runCurrent()
+        assertEquals(5, reads)
+
+        // Error response resets omitted to 0.
+        nextAnswer = known(workers = emptyList(), omitted = 4, digest = "d-omitted-4")
+        store.dispatch(AgentWorkersIntent.Refresh)
+        runCurrent()
+        assertEquals(4, store.state.value.omitted)
+
+        nextAnswer = DataResult.Error(ScreenError(AgentControlErrorCodes.NetworkError))
+        store.dispatch(AgentWorkersIntent.Refresh)
+        runCurrent()
+        assertEquals(AgentWorkersLoadStatus.Unknown, store.state.value.status)
+        assertEquals(0, store.state.value.omitted)
+
+        // Switching agent clears previous omitted count immediately.
+        nextAnswer = known(workers = emptyList(), omitted = 6, digest = "d-omitted-6")
+        store.dispatch(AgentWorkersIntent.Refresh)
+        runCurrent()
+        assertEquals(6, store.state.value.omitted)
+
+        nextAnswer = known(workers = emptyList(), omitted = 0, digest = "d-agent2")
+        store.dispatch(AgentWorkersIntent.Bind(serverId, agent2, enabled = true))
+        runCurrent()
+        assertEquals(agent2, store.state.value.agentId)
+        assertEquals(0, store.state.value.omitted)
     }
 }

@@ -47,6 +47,7 @@ import build.raft.app.members.MembersAgentWorkerStopDialogTag
 import build.raft.app.members.MembersAgentWorkersBinding
 import build.raft.app.members.MembersAgentWorkersList
 import build.raft.app.members.MembersAgentWorkersListTag
+import build.raft.app.members.MembersAgentWorkersOmittedTag
 import build.raft.app.members.MembersAgentWorkersStaleTag
 import build.raft.app.members.MembersAgentWorkersUnknownTag
 import build.raft.app.members.membersAgentWorkerRowTag
@@ -122,6 +123,7 @@ class MembersAgentWorkersUiTest {
     private fun workersState(
         status: AgentWorkersLoadStatus = AgentWorkersLoadStatus.Known,
         workers: List<AgentWorkerRow> = listOf(workerRow()),
+        omitted: Int = 0,
         receivedAtMillis: Long? = nowMillis - 5_000L,
         serverStale: Boolean = false,
         stoppingWorker: String? = null,
@@ -136,6 +138,7 @@ class MembersAgentWorkersUiTest {
             serverStale = serverStale,
             nowMillis = nowMillis,
             stoppingWorker = stoppingWorker,
+            omitted = omitted,
         )
 
     @Composable
@@ -626,5 +629,120 @@ class MembersAgentWorkersUiTest {
                 ),
                 rendered,
             )
+        }
+
+    @Test
+    fun omittedWorkersCountInSegmentAndHeadingAndRenderMutedLine() =
+        runRobolectricComposeUiTest {
+            val detail =
+                AgentDetailSnapshot(
+                    agentId = agentId,
+                    directMessages = emptyList(),
+                    reminders = emptyList(),
+                    activity = subagentLog,
+                )
+            val stateFlow =
+                MutableStateFlow(
+                    workersState(
+                        workers = listOf(workerRow(worker = "w1"), workerRow(worker = "w2")),
+                        omitted = 3,
+                    )
+                )
+            val binding =
+                MembersAgentWorkersBinding(
+                    state = stateFlow,
+                    parentHandle = "tenny",
+                    canStop = true,
+                    computerOffline = false,
+                    onIntent = {},
+                )
+            setContent {
+                WorkersTestShell {
+                    MembersAgentActivityTab(
+                        detail = detail,
+                        serverId = "server-1",
+                        agentStatusIndicatorState = null,
+                        loadState = MembersAgentActivityLoadState.Idle,
+                        diagnosticActionState = null,
+                        onCopyDiagnostics = {},
+                        timeContext = SubagentsFixtureTimeContext,
+                        onOpenUrl = {},
+                        modifier = Modifier.fillMaxSize(),
+                        autoScrollToLatest = false,
+                        workers = binding,
+                    )
+                }
+            }
+            waitForIdle()
+            onNodeWithText("Workers").assertIsDisplayed().performClick()
+            waitForIdle()
+            // Combined segment count = subagents (3) + live rows (2) + omitted (3) = 8; group heading = 2 + 3 = 5.
+            onNodeWithText((subagentGroups.size + 5).toString()).assertIsDisplayed()
+            onNodeWithText("5").assertIsDisplayed()
+            onNodeWithTag(MembersAgentWorkersOmittedTag).assertIsDisplayed()
+            onNodeWithText("3 more not shown").assertIsDisplayed()
+
+            // When omitted drops back to 0, the omitted line disappears.
+            stateFlow.value = workersState(workers = listOf(workerRow(worker = "w1")), omitted = 0)
+            waitForIdle()
+            onAllNodesWithTag(MembersAgentWorkersOmittedTag).assertCountEquals(0)
+        }
+
+    @Test
+    fun allOmittedWorkersNeverShowEmptyStateAndRenderHeadingAndNote() =
+        runRobolectricComposeUiTest {
+            val stateFlow =
+                MutableStateFlow(
+                    workersState(
+                        workers = emptyList(),
+                        omitted = 7,
+                    )
+                )
+            val binding =
+                MembersAgentWorkersBinding(
+                    state = stateFlow,
+                    parentHandle = "tenny",
+                    canStop = true,
+                    computerOffline = false,
+                    onIntent = {},
+                )
+            setContent {
+                WorkersTestShell {
+                    MembersAgentWorkersList(
+                        agentId = agentId,
+                        workers = binding,
+                        groups = emptyList(),
+                        timeContext = SubagentsFixtureTimeContext,
+                        onOpenSubagent = {},
+                        contentPadding = PaddingValues(16.dp),
+                        modifier = Modifier.fillMaxSize(),
+                        nowEpochMillis = { nowMillis },
+                    )
+                }
+            }
+            waitForIdle()
+            onAllNodesWithText("No Workers right now").assertCountEquals(0)
+            onNodeWithText("Workers").assertIsDisplayed()
+            onNodeWithText("7").assertIsDisplayed()
+            onNodeWithTag(MembersAgentWorkersOmittedTag).assertIsDisplayed()
+            onNodeWithText("7 more not shown").assertIsDisplayed()
+
+            stateFlow.value = workersState(workers = emptyList(), omitted = 1)
+            waitForIdle()
+            onNodeWithText("1 more not shown").assertIsDisplayed()
+
+            // Stale snapshot with omitted-only rows renders heading, stale note, and omitted note together.
+            stateFlow.value =
+                workersState(
+                    workers = emptyList(),
+                    omitted = 3,
+                    receivedAtMillis = nowMillis - 45_000L,
+                    serverStale = true,
+                )
+            waitForIdle()
+            onNodeWithText("3").assertIsDisplayed()
+            onNodeWithTag(MembersAgentWorkersStaleTag).assertIsDisplayed()
+            onNodeWithTag(MembersAgentWorkersOmittedTag).assertIsDisplayed()
+            onNodeWithText("3 more not shown").assertIsDisplayed()
         }
 }

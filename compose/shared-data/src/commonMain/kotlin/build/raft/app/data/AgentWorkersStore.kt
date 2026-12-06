@@ -161,6 +161,8 @@ import kotlinx.coroutines.launch
     /** One-shot stop feedback for [feedbackAgentId]. */
     val feedback: AgentWorkerStopFeedback? = null,
     val feedbackAgentId: MemberId? = null,
+    /** Worker rows dropped by the server's snapshot caps (`slock#18461`); 0 when absent. */
+    val omitted: Int = 0,
 ) {
     /**
      * Exact web parity (`agentWorkers.ts`): stale is the server's `stale` from the latest read,
@@ -461,6 +463,7 @@ import kotlinx.coroutines.launch
                                         enabled = true,
                                         status = AgentWorkersLoadStatus.Known,
                                         workers = rawWorkers,
+                                        omitted = snapshot.omitted.coerceAtLeast(0),
                                         computer = snapshot.computer,
                                         refreshing = false,
                                         readAtMillis = completedAtMillis,
@@ -480,6 +483,7 @@ import kotlinx.coroutines.launch
                                         enabled = true,
                                         status = AgentWorkersLoadStatus.Unknown,
                                         workers = emptyList(),
+                                        omitted = 0,
                                         computer = null,
                                         refreshing = false,
                                         readAtMillis = completedAtMillis,
@@ -503,6 +507,7 @@ import kotlinx.coroutines.launch
                                 enabled = true,
                                 status = AgentWorkersLoadStatus.Unknown,
                                 workers = emptyList(),
+                                omitted = 0,
                                 computer = null,
                                 refreshing = false,
                                 readAtMillis = completedAtMillis,
@@ -657,7 +662,7 @@ import kotlinx.coroutines.launch
     private fun reconcilePeriodicJobs() {
         val current = _state.value
         val shouldTick = boundEnabled && panelOpen && pageVisible && boundAgentId != null
-        val shouldPoll = shouldTick && current.status == AgentWorkersLoadStatus.Known && rawWorkers.isNotEmpty()
+        val shouldPoll = shouldTick && current.status == AgentWorkersLoadStatus.Known && (rawWorkers.isNotEmpty() || current.omitted > 0)
         if (shouldPoll) {
             if (rereadPollJob?.isActive != true) {
                 rereadPollJob =
