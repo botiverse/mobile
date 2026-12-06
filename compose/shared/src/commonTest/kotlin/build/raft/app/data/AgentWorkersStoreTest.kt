@@ -606,7 +606,7 @@ class AgentWorkersStoreTest {
 
         // Visibility return draining a held Foreground event also refreshes recent workers.
         store.dispatch(AgentWorkersIntent.SetPageVisible(false))
-        now += RAFT_FRESHNESS_COALESCE_MILLIS + 1L
+        now += RAFT_FRESHNESS_CONNECTED_FOREGROUND_SKIP_MILLIS + 1L
         freshness.tryEmit(RaftFreshnessEvent(RaftFreshnessTrigger.Foreground))
         runCurrent()
         assertEquals(3, reads)
