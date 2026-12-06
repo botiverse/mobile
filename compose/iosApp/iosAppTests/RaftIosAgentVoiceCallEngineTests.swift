@@ -199,12 +199,50 @@ final class RaftIosAgentVoiceCallEngineTests: XCTestCase {
         }
         RaftIosVoiceDictationRecorderHost.shared.unregister()
         XCTAssertFalse(RaftIosVoiceDictationRecorderHost.shared.isInstalled())
+        XCTAssertFalse(RaftIosVoiceDictationRecorderHost.shared.isOpusEncoderFactoryInstalled())
         RaftIosVoiceDictationAudioRecorder.install()
         XCTAssertTrue(RaftIosVoiceDictationRecorderHost.shared.isInstalled())
+        XCTAssertTrue(RaftIosVoiceDictationRecorderHost.shared.isOpusEncoderFactoryInstalled())
         XCTAssertEqual(
             RaftIosVoiceDictationRecorderHost.shared.currentSampleRateHz(),
             Int32(RaftIosVoiceDictationPolicy.sampleRateHz)
         )
+    }
+
+    func testVoiceDictationOpusEncoderFactoryEncodes16kHzPcm16IntoRawOpusPackets() throws {
+        let factory = RaftIosVoiceDictationOpusEncoderFactory()
+        XCTAssertNil(factory.createOpusEncoder(inputSampleRateHz: 44_100))
+
+        let encoder = try XCTUnwrap(factory.createOpusEncoder(inputSampleRateHz: 16_000))
+        defer { encoder.releaseEncoder() }
+        XCTAssertTrue([16_000, 48_000].contains(Int(encoder.wireSampleRateHz)))
+
+        // 10 x 20 ms frames = 200 ms of 440 Hz sine wave at 16 kHz Int16 LE mono (6,400 bytes raw).
+        let samplesPerFrame = 320
+        var totalEncodedBytes = 0
+        var packets: [Data] = []
+        for frameIndex in 0..<10 {
+            var frame = Data(capacity: samplesPerFrame * MemoryLayout<Int16>.size)
+            for i in 0..<samplesPerFrame {
+                let sampleIdx = frameIndex * samplesPerFrame + i
+                let value = Int16(sin(2.0 * Double.pi * 440.0 * Double(sampleIdx) / 16_000.0) * 12_000.0)
+                var le = value.littleEndian
+                withUnsafeBytes(of: &le) { frame.append(contentsOf: $0) }
+            }
+            let emitted = encoder.encodeFrame(pcm16LeMono: frame)
+            packets.append(contentsOf: emitted)
+        }
+        packets.append(contentsOf: encoder.flush())
+
+        XCTAssertFalse(packets.isEmpty, "Opus encoder should emit at least one compressed packet")
+        for packet in packets {
+            XCTAssertFalse(packet.isEmpty)
+            XCTAssertLessThanOrEqual(packet.count, 4_000)
+            XCTAssertFalse(packet.starts(with: Data("OggS".utf8)))
+            XCTAssertFalse(packet.starts(with: Data("OpusHead".utf8)))
+            totalEncodedBytes += packet.count
+        }
+        XCTAssertLessThan(totalEncodedBytes, 3_200, "24 kbps Opus should compress 6,400 bytes of PCM16 by >50%")
     }
 
     func testVoiceDictationPolicyDrainPendingChunksPreservesRemainderUntilIncludeTailAndAlignsEvenBytes() {

@@ -104,8 +104,96 @@ class IosVoiceDictationAudioRecorderBridgeIosTest {
         )
     }
 
+    @Test
+    fun opusEncoderHostSlices20MsFramesFiltersContainerHeadersAndFlushesPaddedTail() {
+        val seenFrames = mutableListOf<ByteArray>()
+        var flushCalls = 0
+        var releaseCalls = 0
+        val validPacket1 = byteArrayOf(0x78, 0x11, 0x22, 0x33)
+        val validPacket2 = byteArrayOf(0x78, 0x44, 0x55)
+        val oggHeaderPacket = "OggS\u0000\u0002".encodeToByteArray()
+        val opusHeadPacket = "OpusHead\u0001".encodeToByteArray()
+        val fakeFactory =
+            object : RaftIosVoiceDictationNativeOpusEncoderFactory {
+                override fun createOpusEncoder(inputSampleRateHz: Int): RaftIosVoiceDictationNativeOpusEncoder? {
+                    if (inputSampleRateHz != DICTATION_DEFAULT_SAMPLE_RATE_HZ) return null
+                    return object : RaftIosVoiceDictationNativeOpusEncoder {
+                        override val wireSampleRateHz: Int = inputSampleRateHz
+
+                        override fun encodeFrame(pcm16LeMono: NSData): List<NSData> {
+                            val bytes = ByteArray(pcm16LeMono.length.toInt())
+                            if (bytes.isNotEmpty() && pcm16LeMono.bytes != null) {
+                                bytes.usePinned { pinned ->
+                                    platform.posix.memcpy(pinned.addressOf(0), pcm16LeMono.bytes, pcm16LeMono.length)
+                                }
+                            }
+                            seenFrames += bytes
+                            return listOf(
+                                oggHeaderPacket.toNsData(),
+                                validPacket1.toNsData(),
+                                ByteArray(0).toNsData(),
+                            )
+                        }
+
+                        override fun flush(): List<NSData> {
+                            flushCalls += 1
+                            return listOf(opusHeadPacket.toNsData(), validPacket2.toNsData())
+                        }
+
+                        override fun releaseEncoder() {
+                            releaseCalls += 1
+                        }
+                    }
+                }
+            }
+
+        try {
+            RaftIosVoiceDictationRecorderHost.installOpusEncoderFactory(fakeFactory)
+            assertTrue(RaftIosVoiceDictationRecorderHost.isOpusEncoderFactoryInstalled())
+            val factory = assertNotNull(defaultVoiceDictationPlatformPorts().opusEncoderFactoryProvider())
+
+            // Unsupported input rate rejected before hitting native factory.
+            assertNull(factory.createOpusEncoder(44_100))
+
+            val encoder = assertNotNull(factory.createOpusEncoder(DICTATION_DEFAULT_SAMPLE_RATE_HZ))
+            assertEquals(DICTATION_DEFAULT_SAMPLE_RATE_HZ, encoder.wireSampleRateHz)
+
+            // 16 kHz * 20 ms * 2 bytes = 640 bytes per frame; feed 1.5 frames (960 bytes).
+            val pcm = ByteArray(960) { index -> (index % 127).toByte() }
+            val livePackets = encoder.encode(pcm)
+            assertEquals(1, seenFrames.size)
+            assertEquals(640, seenFrames[0].size)
+            assertEquals(1, livePackets.size)
+            assertContentEquals(validPacket1, livePackets[0])
+
+            // Flush pads remaining 320 bytes with silence to a 640-byte 20 ms frame and drains flush().
+            val flushed = encoder.flush()
+            assertEquals(2, seenFrames.size)
+            assertEquals(640, seenFrames[1].size)
+            assertTrue(seenFrames[1].copyOfRange(320, 640).all { it == 0.toByte() })
+            assertEquals(1, flushCalls)
+            assertEquals(2, flushed.size)
+            assertContentEquals(validPacket1, flushed[0])
+            assertContentEquals(validPacket2, flushed[1])
+
+            // Second flush and second release are safe idempotent no-ops.
+            assertTrue(encoder.flush().isEmpty())
+            encoder.release()
+            encoder.release()
+            assertEquals(1, releaseCalls)
+        } finally {
+            RaftIosVoiceDictationRecorderHost.unregister()
+            assertFalse(RaftIosVoiceDictationRecorderHost.isOpusEncoderFactoryInstalled())
+            assertNull(defaultVoiceDictationPlatformPorts().opusEncoderFactoryProvider())
+        }
+    }
+
     private fun ByteArray.toNsData(): NSData =
-        usePinned { pinned ->
-            NSData.create(bytes = pinned.addressOf(0), length = size.toULong())
+        if (isEmpty()) {
+            NSData()
+        } else {
+            usePinned { pinned ->
+                NSData.create(bytes = pinned.addressOf(0), length = size.toULong())
+            }
         }
 }
