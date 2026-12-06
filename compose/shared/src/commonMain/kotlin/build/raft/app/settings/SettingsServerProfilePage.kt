@@ -39,6 +39,12 @@ import build.raft.app.components.RaftSlotIcon
 import build.raft.designsystem.components.RaftTextFieldAddonVariant
 import build.raft.designsystem.components.RaftSwitch
 import build.raft.app.components.raftLookOverlaySurface
+import build.raft.app.components.rememberRaftDesignSystemEditor
+import build.raft.app.compat.ui.keyboardHeightChange
+import build.raft.app.shell.raftBottomSafeAreaPadding
+import build.raft.app.shell.raftWindowTopSafeAreaPadding
+import build.raft.app.raftUnifiedDialogEffectiveBottomInset
+import build.raft.app.raftUnifiedDialogOuterClearance
 import build.raft.app.data.SharedSettingsActionState
 import build.raft.app.data.ServerPublicExposedChannel
 import build.raft.app.data.ServerPublicVisibilityRepository
@@ -83,11 +89,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -764,9 +777,29 @@ internal fun SettingsServerDeleteConfirmationDialog(
 ) {
     val resolvedName = serverName.ifBlank { stringResource(Res.string.settings_server_this_server) }
     val resolvedSlug = expectedServerSlug.ifBlank { "server-slug" }
+    val topInset = raftWindowTopSafeAreaPadding()
+    val bottomSafeArea = raftBottomSafeAreaPadding()
     Modal(onWillDismiss = { if (!deleteBusy) onDismiss() }) {
+        var keyboardHeightDp by remember { mutableStateOf(0f) }
+        val effectiveBottom =
+            raftUnifiedDialogEffectiveBottomInset(
+                hostBottomInset = bottomSafeArea,
+                keyboardHeightDp = keyboardHeightDp,
+                keyboardAvoidanceEnabled = true,
+            )
+        val outerClearance =
+            raftUnifiedDialogOuterClearance(
+                outerPadding = 18.dp,
+                topInset = topInset,
+                bottomInset = effectiveBottom,
+            )
+        val focusManager = LocalFocusManager.current
+        val keyboardController = LocalSoftwareKeyboardController.current
         Box(
-            modifier = Modifier.fillMaxSize(),
+            modifier =
+                Modifier
+                    .fillMaxSize()
+                    .keyboardHeightChange { keyboardHeightDp = it.height.coerceAtLeast(0f) },
             contentAlignment = Alignment.Center
         ) {
             RaftModalDismissBarrier(
@@ -778,7 +811,12 @@ internal fun SettingsServerDeleteConfirmationDialog(
             Box(
                 modifier =
                     Modifier
-                        .padding(horizontal = 18.dp)
+                        .padding(
+                            start = outerClearance.start,
+                            top = outerClearance.top,
+                            end = outerClearance.end,
+                            bottom = outerClearance.bottom,
+                        )
                         .widthIn(max = 384.dp)
                         .raftFloatingContentClickTarget()
             ) {
@@ -787,6 +825,7 @@ internal fun SettingsServerDeleteConfirmationDialog(
                         Modifier
                             .fillMaxWidth()
                             .raftLookOverlaySurface(RaftAppRadius.Dialog)
+                            .verticalScroll(rememberScrollState())
                             // raft-ui Dialog: p-5 insets.
                             .padding(20.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp)
@@ -850,7 +889,12 @@ internal fun SettingsServerDeleteConfirmationDialog(
                             value = confirmationSlug,
                             placeholder = resolvedSlug,
                             enabled = !deleteBusy,
-                            onValueChange = onConfirmationSlugChange
+                            onValueChange = onConfirmationSlugChange,
+                            onDone = {
+                                focusManager.clearFocus(force = true)
+                                keyboardController?.hide()
+                                if (deleteEnabled) onDelete()
+                            },
                         )
                     }
                     errorMessage?.takeIf { it.isNotBlank() }?.let {
@@ -933,7 +977,8 @@ private fun SettingsServerSlugInput(
     value: String,
     placeholder: String,
     enabled: Boolean,
-    onValueChange: (String) -> Unit
+    onValueChange: (String) -> Unit,
+    onDone: () -> Unit = {},
 ) {
     // Caller-local TextFieldValue owns the confirmation-slug editor for this
     // modal's mount; the durable store keeps the String projection (task #130
@@ -941,6 +986,16 @@ private fun SettingsServerSlugInput(
     // (the only normalisation is a .trim() at submit), so there is nothing to
     // coerce the selection against here — the editor value is forwarded verbatim.
     var slugValue by remember { mutableStateOf(textFieldValueAtEnd(value)) }
+    val slugEditor =
+        rememberRaftDesignSystemEditor(
+            keyboardOptions = RaftTextFieldDefaults.NoAutoCorrectKeyboardOptions.copy(imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = { onDone() }),
+            keyboardHeightChange = {},
+            focusRequester = remember { FocusRequester() },
+            autoFocus = false,
+            onFocus = {},
+            onBlur = {},
+        )
     // Web `SlugInput`: InputGroup with a container `/` addon.
     RaftTextField(
         value = slugValue,
@@ -948,12 +1003,13 @@ private fun SettingsServerSlugInput(
             slugValue = it
             onValueChange(it.text)
         },
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().then(slugEditor.modifier),
         placeholder = placeholder.ifEmpty { null },
         enabled = enabled,
         prefix = "/",
         addonVariant = RaftTextFieldAddonVariant.Container,
-        keyboardOptions = RaftTextFieldDefaults.NoAutoCorrectKeyboardOptions
+        keyboardOptions = slugEditor.keyboardOptions,
+        keyboardActions = slugEditor.keyboardActions,
     )
 }
 

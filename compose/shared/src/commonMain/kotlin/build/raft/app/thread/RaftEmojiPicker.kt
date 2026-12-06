@@ -17,6 +17,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -30,8 +31,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -48,6 +57,7 @@ import build.raft.app.DualPaneMinimumWidthDp
 import build.raft.app.RaftLucideIconName
 import build.raft.app.RaftUnifiedDialog
 import build.raft.app.components.RaftSlotIcon
+import build.raft.app.components.rememberRaftDesignSystemEditor
 import build.raft.app.data.raftSharedPreferenceStore
 import build.raft.app.emoji.RaftEmoji
 import build.raft.app.emoji.RaftEmojiCatalog
@@ -262,9 +272,31 @@ internal fun RaftEmojiPickerPanel(
     val currentSection by remember(headerIndices) {
         derivedStateOf { raftEmojiPickerSectionAt(headerIndices, gridState.firstVisibleItemIndex) }
     }
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val searchFocused = remember { BooleanArray(1) }
+    fun dismissKeyboard() {
+        searchFocused[0] = false
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
+    }
+    val dismissKeyboardOnDrag =
+        remember(focusManager, keyboardController, searchFocused) {
+            object : NestedScrollConnection {
+                override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                    if (source == NestedScrollSource.UserInput && available.y != 0f && searchFocused[0]) {
+                        searchFocused[0] = false
+                        focusManager.clearFocus(force = true)
+                        keyboardController?.hide()
+                    }
+                    return Offset.Zero
+                }
+            }
+        }
     val chineseNames = stringResource(Res.string.emoji_picker_names_language) == "zh"
     val labelOf: (RaftEmoji) -> String = { if (chineseNames) it.chineseName else it.englishName }
     val pick: (RaftEmoji) -> Unit = { emoji ->
+        dismissKeyboard()
         preferences.recordPick(emoji)
         onSelect(emoji.withSkinTone(skinTone))
     }
@@ -275,13 +307,27 @@ internal fun RaftEmojiPickerPanel(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            val searchEditor =
+                rememberRaftDesignSystemEditor(
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { dismissKeyboard() }),
+                    keyboardHeightChange = {},
+                    focusRequester = remember { FocusRequester() },
+                    autoFocus = false,
+                    onFocus = {},
+                    onBlur = {},
+                )
             RaftTextField(
                 value = query,
                 onValueChange = { next ->
                     query = next
                     scope.launch { gridState.scrollToItem(0) }
                 },
-                modifier = Modifier.weight(1f),
+                modifier =
+                    Modifier
+                        .weight(1f)
+                        .onFocusChanged { searchFocused[0] = it.hasFocus }
+                        .then(searchEditor.modifier),
                 placeholder = stringResource(Res.string.emoji_picker_search_placeholder),
                 leading = { RaftSlotIcon(RaftLucideIconName.Search) },
                 trailingAction =
@@ -291,7 +337,8 @@ internal fun RaftEmojiPickerPanel(
                             scope.launch { gridState.scrollToItem(0) }
                         })
                     }) else null,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardOptions = searchEditor.keyboardOptions,
+                keyboardActions = searchEditor.keyboardActions,
             )
             RaftEmojiPickerSquare(
                 text = raftEmojiSkinToneSample(catalog, skinTone),
@@ -299,7 +346,10 @@ internal fun RaftEmojiPickerPanel(
                 selected = toneMenuOpen,
                 size = RaftEmojiPickerToneButtonSize,
                 fontSize = 22,
-                onClick = { toneMenuOpen = !toneMenuOpen },
+                onClick = {
+                    dismissKeyboard()
+                    toneMenuOpen = !toneMenuOpen
+                },
             )
         }
         if (toneMenuOpen) {
@@ -328,6 +378,7 @@ internal fun RaftEmojiPickerPanel(
                     selected = !searching && index == currentSection,
                     modifier = Modifier.weight(1f),
                     onClick = {
+                        dismissKeyboard()
                         if (searching) {
                             query = ""
                             pendingSection = index
@@ -341,7 +392,11 @@ internal fun RaftEmojiPickerPanel(
         LazyVerticalGrid(
             columns = GridCells.Adaptive(RaftEmojiPickerCellSize),
             state = gridState,
-            modifier = Modifier.fillMaxWidth().then(if (gridHeight != null) Modifier.height(gridHeight) else Modifier.weight(1f)),
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .then(if (gridHeight != null) Modifier.height(gridHeight) else Modifier.weight(1f))
+                    .nestedScroll(dismissKeyboardOnDrag),
         ) {
             if (searching) {
                 if (results.isEmpty()) {

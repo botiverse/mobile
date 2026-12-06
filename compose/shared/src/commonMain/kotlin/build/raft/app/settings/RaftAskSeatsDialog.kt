@@ -1,8 +1,11 @@
 package build.raft.app.settings
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -22,6 +25,7 @@ import build.raft.app.members.RaftMemberAvatar
 import build.raft.app.members.RaftMemberAvatarIdentity
 import build.raft.app.RaftThreadSurfaceKind
 import build.raft.app.RaftUnifiedDialog
+import build.raft.app.components.rememberRaftTextareaEditorModifier
 import build.raft.app.ThreadLaunchConversationIdentity
 import build.raft.app.base.Utils
 import build.raft.app.buildThreadLaunchConversationIdentity
@@ -426,57 +430,64 @@ internal fun RaftAskSeatsDialog(
         modifier = Modifier.testTag(ASK_SEATS_DIALOG_TAG),
         dismissEnabled = !sending,
         dismissOnOutsideTap = false,
+        keyboardAvoidanceEnabled = true,
         maxWidth = 480.dp,
         titleMaxLines = 3,
     ) {
-        val seatCount = usage?.seats ?: 0
-        if (seatCount > 0 && serverName.isNotBlank()) {
-            RaftText(
-                text =
-                    stringResource(
-                        if (seatCount == 1) Res.string.ask_seats_hint_one else Res.string.ask_seats_hint_other,
-                        seatCount,
-                        serverName,
-                    ),
-                style = RaftTheme.typography.subhead,
-                color = RaftTheme.colors.foregroundMuted,
-            )
-        }
-        if (!errorMessage.isNullOrBlank()) {
-            RaftBanner(
-                description = errorMessage,
-                status = RaftBannerStatus.Warning,
-                size = RaftBannerSize.Sm,
-                modifier = Modifier.fillMaxWidth().testTag(ASK_SEATS_ERROR_BANNER_TAG),
-            )
-        }
-        RaftText(
-            text = askSeatsIntroText(purpose),
-            style = RaftTheme.typography.callout,
-            color = RaftTheme.colors.foreground,
-        )
-        AskSeatsOwnerSection(
-            serverId = serverId,
-            ownerState = ownerState,
-            sending = sending,
-            onSelectOwner = onSelectOwner,
-            onRetryOwners = onRetryOwners,
-        )
-        RaftField(
-            label = stringResource(Res.string.ask_seats_reason_label),
-            modifier = Modifier.fillMaxWidth(),
-            enabled = !sending,
+        val reasonEditorModifier = rememberRaftTextareaEditorModifier()
+        Column(
+            modifier = Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            RaftTextarea(
-                value = reason,
-                onValueChange = onReasonChange,
-                modifier = Modifier.fillMaxWidth(),
-                inputModifier = Modifier.testTag(ASK_SEATS_REASON_FIELD_TAG),
-                placeholder = stringResource(Res.string.ask_seats_reason_placeholder),
-                enabled = !sending,
-                invalid = reasonTooLong,
-                limit = SEAT_REQUEST_REASON_MAX_LENGTH,
+            val seatCount = usage?.seats ?: 0
+            if (seatCount > 0 && serverName.isNotBlank()) {
+                RaftText(
+                    text =
+                        stringResource(
+                            if (seatCount == 1) Res.string.ask_seats_hint_one else Res.string.ask_seats_hint_other,
+                            seatCount,
+                            serverName,
+                        ),
+                    style = RaftTheme.typography.subhead,
+                    color = RaftTheme.colors.foregroundMuted,
+                )
+            }
+            if (!errorMessage.isNullOrBlank()) {
+                RaftBanner(
+                    description = errorMessage,
+                    status = RaftBannerStatus.Warning,
+                    size = RaftBannerSize.Sm,
+                    modifier = Modifier.fillMaxWidth().testTag(ASK_SEATS_ERROR_BANNER_TAG),
+                )
+            }
+            RaftText(
+                text = askSeatsIntroText(purpose),
+                style = RaftTheme.typography.callout,
+                color = RaftTheme.colors.foreground,
             )
+            AskSeatsOwnerSection(
+                serverId = serverId,
+                ownerState = ownerState,
+                sending = sending,
+                onSelectOwner = onSelectOwner,
+                onRetryOwners = onRetryOwners,
+            )
+            RaftField(
+                label = stringResource(Res.string.ask_seats_reason_label),
+                modifier = Modifier.fillMaxWidth(),
+                enabled = !sending,
+            ) {
+                RaftTextarea(
+                    value = reason,
+                    onValueChange = onReasonChange,
+                    modifier = Modifier.fillMaxWidth(),
+                    inputModifier = reasonEditorModifier.testTag(ASK_SEATS_REASON_FIELD_TAG),
+                    placeholder = stringResource(Res.string.ask_seats_reason_placeholder),
+                    enabled = !sending,
+                    invalid = reasonTooLong,
+                    limit = SEAT_REQUEST_REASON_MAX_LENGTH,
+                )
+            }
         }
         if (canShowSend) {
             val sendLabel =
