@@ -8,8 +8,7 @@ description: Use when deciding how to validate a Raft Mobile change in hosted CI
 Default to hosted CI; keep local work to source inspection and cheap scripts.
 Heavy local Gradle/Konan builds only when the owner asks or no hosted lane
 exists (say so in the thread). If local Gradle fails on cache corruption or a
-locked daemon, stop and report; don't retry. For a warm interactive VM see
-`blacksmith-testbox` / `blacksmith-visual-testbox`.
+locked daemon, stop and report; don't retry.
 
 ## 1. What the `Test` workflow runs
 
