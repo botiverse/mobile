@@ -132,6 +132,11 @@ internal data class BufferedBadgeReconciledEvent(
     val readSeqHeadersSeen: Int? = null,
     val snapshotReadSeqMax: Long? = null,
     val activeInSnapshot: Boolean? = null,
+    val readSeqGuardedAlert: Int? = null,
+    val readSeqGuardedSync: Int? = null,
+    val readSeqGuardedRetract: Int? = null,
+    val readSeqGuardedRealtime: Int? = null,
+    val readSeqGuardedHttp: Int? = null,
 )
 
 @Serializable
@@ -237,6 +242,21 @@ internal fun BufferedBadgeReconciledEvent.toTraceAttrs(reportedAtMs: Long): Json
                 ?.takeIf { it >= 0L }
                 ?.let { put("snapshot_read_seq_max", JsonPrimitive(it)) }
             activeInSnapshot?.let { put("active_in_snapshot", JsonPrimitive(it)) }
+            readSeqGuardedAlert
+                ?.takeIf { it >= 0 }
+                ?.let { put("read_seq_guarded_alert", JsonPrimitive(it)) }
+            readSeqGuardedSync
+                ?.takeIf { it >= 0 }
+                ?.let { put("read_seq_guarded_sync", JsonPrimitive(it)) }
+            readSeqGuardedRetract
+                ?.takeIf { it >= 0 }
+                ?.let { put("read_seq_guarded_retract", JsonPrimitive(it)) }
+            readSeqGuardedRealtime
+                ?.takeIf { it >= 0 }
+                ?.let { put("read_seq_guarded_realtime", JsonPrimitive(it)) }
+            readSeqGuardedHttp
+                ?.takeIf { it >= 0 }
+                ?.let { put("read_seq_guarded_http", JsonPrimitive(it)) }
         }
     )
 
@@ -680,6 +700,11 @@ class BadgeAccuracyRecorder(
                         readSeqHeadersSeen = versionedDiagnostics?.readSeqHeadersSeen,
                         snapshotReadSeqMax = versionedDiagnostics?.snapshotReadSeqMax,
                         activeInSnapshot = versionedDiagnostics?.activeInSnapshot,
+                        readSeqGuardedAlert = versionedDiagnostics?.readSeqGuardedAlert,
+                        readSeqGuardedSync = versionedDiagnostics?.readSeqGuardedSync,
+                        readSeqGuardedRetract = versionedDiagnostics?.readSeqGuardedRetract,
+                        readSeqGuardedRealtime = versionedDiagnostics?.readSeqGuardedRealtime,
+                        readSeqGuardedHttp = versionedDiagnostics?.readSeqGuardedHttp,
                     )
                 val kept =
                     persisted.pendingReconciled

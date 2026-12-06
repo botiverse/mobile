@@ -3020,6 +3020,7 @@ internal class RaftSharedStoreProvider private constructor(
                                         request = request,
                                         succeeded = write.succeeded,
                                         maxReadSeq = write.maxReadSeq,
+                                        readSeq = write.readSeq,
                                     )
                                 )
                             readStateEvent != null ->
@@ -5391,6 +5392,7 @@ internal class RaftSharedStoreProvider private constructor(
                             succeeded = result.isReadReceiptSuccess(),
                             readStateVersion = content?.data?.readStateVersion,
                             maxReadSeq = content?.data?.maxReadSeq,
+                            readSeq = content?.data?.readSeq,
                             invalidateReason = "read_result:${request.revision}",
                         )
                     )

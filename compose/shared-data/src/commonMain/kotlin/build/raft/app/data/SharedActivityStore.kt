@@ -646,6 +646,8 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
     private var readPredictionItemKeys: Map<ChannelId, Set<String>> = emptyMap()
     /** Channel -> (registering prediction revision, pending read-overlay generations). */
     private var readPredictionHolds: Map<ChannelId, Pair<Long, Map<String, Long>>> = emptyMap()
+    /** Channel -> (registering prediction revision, unread count cleared locally for versioned badge lowering on ack). */
+    private var readPredictionRemovedUnread: Map<ChannelId, Pair<Long, Int>> = emptyMap()
     /** Unlisted / off-page channels with an in-flight local read prediction waiting on server ack. */
     private var offPageReadPredictionRevisions: Map<ChannelId, Long> = emptyMap()
     /**
@@ -1053,7 +1055,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             is SharedActivityIntent.ApplyReadReceiptPrediction -> applyReadReceiptPrediction(intent.prediction)
             is SharedActivityIntent.ApplyReadReceiptFailure -> handleReadReceiptFailure(intent.request)
             is SharedActivityIntent.ApplyReadReceiptResult ->
-                handleReadReceiptResult(intent.request, intent.succeeded, intent.maxReadSeq)
+                handleReadReceiptResult(intent.request, intent.succeeded, intent.maxReadSeq, intent.readSeq)
             is SharedActivityIntent.PrewarmVisibleReplyThreads -> prewarmVisibleReplyThreads(intent.markers)
             is SharedActivityIntent.PrewarmActivityTail -> prewarmActivityTail(intent.orderedMarkers)
             SharedActivityIntent.DetachPrewarmViewport -> prewarmVisibleReplyThreads(emptySet())
@@ -1453,6 +1455,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             readPredictionRevisions = emptyMap()
             readPredictionItemKeys = emptyMap()
             readPredictionHolds = emptyMap()
+            readPredictionRemovedUnread = emptyMap()
             offPageReadPredictionRevisions = emptyMap()
             resolvedMentionActionKeys = emptyMap()
             pendingThreadFollowMutations = emptySet()
@@ -7722,6 +7725,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         loweredUnreadCount: Int,
         readSeq: Long? = null,
         isTimeOnlyAction: Boolean = false,
+        countReadSeqHeader: Boolean = true,
     ) {
         val cleanServerId = serverId?.trim()?.takeIf { it.isNotEmpty() } ?: return
         val badgeState = RaftVersionedBadgeStore.state.value
@@ -7746,12 +7750,13 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                         newLocalCount = nextCount,
                         readSeq = cleanReadSeq,
                         isTimeOnlyAction = isTimeOnlyAction,
+                        countReadSeqHeader = countReadSeqHeader,
                     )
                     return
                 }
             }
         }
-        if (cleanReadSeq != null) {
+        if (cleanReadSeq != null && countReadSeqHeader) {
             RaftVersionedBadgeStore.recordObservedReadSeq(
                 serverId = cleanServerId,
                 readSeq = cleanReadSeq,
@@ -7809,6 +7814,10 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             val matchingKeys = matchingUnread.mapTo(mutableSetOf(), InboxItem::key)
             readPredictionItemKeys = readPredictionItemKeys + (prediction.channelId to matchingKeys)
             val removedUnreadCount = matchingUnread.sumOf(InboxItem::unreadCount)
+            if (removedUnreadCount > 0) {
+                readPredictionRemovedUnread =
+                    readPredictionRemovedUnread + (prediction.channelId to (prediction.revision to removedUnreadCount))
+            }
             val updatedItems =
                 snapshot.items.mapNotNull { item ->
                     when {
@@ -7850,6 +7859,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 readPredictionItemKeys[request.channelId].orEmpty().forEach(::forgetUnreadCleared)
                 readPredictionItemKeys = readPredictionItemKeys - request.channelId
                 readPredictionHolds = readPredictionHolds - request.channelId
+                readPredictionRemovedUnread = readPredictionRemovedUnread - request.channelId
                 offPageReadPredictionRevisions = offPageReadPredictionRevisions - request.channelId
                 true
             }
@@ -7866,21 +7876,36 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
      * request's own result. An entry no result ever reaches lapses at its
      * pending backstop.
      */
-    @RaftCoreInternalApi fun handleReadReceiptResult(request: ReadReceiptRequest, succeeded: Boolean, maxReadSeq: Long? = null) {
+    @RaftCoreInternalApi fun handleReadReceiptResult(
+        request: ReadReceiptRequest,
+        succeeded: Boolean,
+        maxReadSeq: Long? = null,
+        readSeq: Long? = null,
+    ) {
         if (!succeeded) return
         var offPageReconcileJob: Job? = null
+        var loweredUnreadForBadge = 0
         val owned =
             synchronized(realtimeOwnerLock) {
                 val current = _state.value
                 if (!current.matchesReadReceiptOwner(request.owner)) return@synchronized false
+                val removedEntry = readPredictionRemovedUnread[request.channelId]
                 val held = readPredictionHolds[request.channelId]
                 if (held != null) {
                     val (revision, generations) = held
                     if (request.revision < revision) return@synchronized true
+                    if (removedEntry != null && request.revision >= removedEntry.first) {
+                        loweredUnreadForBadge = removedEntry.second
+                        readPredictionRemovedUnread = readPredictionRemovedUnread - request.channelId
+                    }
                     readOverlay.confirmAll(overlayOwner(current), generations)
                     readPredictionHolds = readPredictionHolds - request.channelId
                     offPageReadPredictionRevisions = offPageReadPredictionRevisions - request.channelId
                     return@synchronized true
+                }
+                if (removedEntry != null && request.revision >= removedEntry.first) {
+                    loweredUnreadForBadge = removedEntry.second
+                    readPredictionRemovedUnread = readPredictionRemovedUnread - request.channelId
                 }
                 val offPageRevision = offPageReadPredictionRevisions[request.channelId]
                 if (offPageRevision != null && request.revision >= offPageRevision) {
@@ -7910,6 +7935,14 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             // The read ack: an answer the server computed before it does not bring the unread back.
             rowPositions.noteRead(request.channelId.value, maxReadSeq?.toString())
             localReadAckHold.noteAck(request.channelId.value, maxReadSeq)
+            if (loweredUnreadForBadge > 0) {
+                recordVersionedBadgeLocalLowering(
+                    serverId = request.owner.serverId,
+                    loweredUnreadCount = loweredUnreadForBadge,
+                    readSeq = readSeq,
+                    countReadSeqHeader = false,
+                )
+            }
         }
     }
 
@@ -9466,7 +9499,8 @@ sealed interface SharedActivityIntent {
     data class ApplyReadReceiptResult(
         val request: ReadReceiptRequest,
         val succeeded: Boolean,
-        val maxReadSeq: Long? = null
+        val maxReadSeq: Long? = null,
+        val readSeq: Long? = null,
     ) : SharedActivityIntent
     data class PrewarmVisibleReplyThreads(
         val markers: Set<ActivityReplyThreadPrewarmMarker>

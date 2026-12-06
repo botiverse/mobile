@@ -209,6 +209,12 @@ data class VersionedBadgeDiagnosticsSnapshot(
     val snapshotReadSeqMax: Long? = null,
     /** Whether the active server appears in the reconciling snapshot's `byServer`; `null` when unknown. */
     val activeInSnapshot: Boolean? = null,
+    /** Lagging badge raises (`0 < incomingReadSeq < localReadSeq`, `incomingCount > effectiveCount`) guarded per trigger (`#proj-o11y:#55`). */
+    val readSeqGuardedAlert: Int = 0,
+    val readSeqGuardedSync: Int = 0,
+    val readSeqGuardedRetract: Int = 0,
+    val readSeqGuardedRealtime: Int = 0,
+    val readSeqGuardedHttp: Int = 0,
 ) {
     /**
      * Records what the reconciling snapshot carried on the wire, independent of how the store merged it:
@@ -256,6 +262,16 @@ data class VersionedBadgeDiagnosticsSnapshot(
                 RaftVersionedBadgeSource.Retract to staleDroppedRetract,
                 RaftVersionedBadgeSource.Realtime to staleDroppedRealtime,
                 RaftVersionedBadgeSource.Http to staleDroppedHttp,
+            )
+
+    val readSeqGuardedBySource: Map<RaftVersionedBadgeSource, Int>
+        get() =
+            mapOf(
+                RaftVersionedBadgeSource.Alert to readSeqGuardedAlert,
+                RaftVersionedBadgeSource.Sync to readSeqGuardedSync,
+                RaftVersionedBadgeSource.Retract to readSeqGuardedRetract,
+                RaftVersionedBadgeSource.Realtime to readSeqGuardedRealtime,
+                RaftVersionedBadgeSource.Http to readSeqGuardedHttp,
             )
 
     /** Signed gap (`incomingServerComputedAt - appliedComputedAt`), bounded to ±86,400,000 ms (`version_gap_ms`). */
@@ -464,6 +480,7 @@ class VersionedBadgeEngine(
     private val servers = LinkedHashMap<String, ServerBadgeState>()
 
     private val staleDroppedBySource = mutableMapOf<RaftVersionedBadgeSource, Int>()
+    private val readSeqGuardedBySource = mutableMapOf<RaftVersionedBadgeSource, Int>()
     private var holdExpiredCount = 0
     private var holdExpiredMaxAgeMs = 0L
     private var readSeqRegressedCount = 0
@@ -508,21 +525,50 @@ class VersionedBadgeEngine(
                     readSeqRegressedCount += 1
                     anyRegressed = true
                 }
+                val laggingLocalReadRaise =
+                    existing != null &&
+                        term.readSeq > 0L &&
+                        existing.localReadSeq > 0L &&
+                        term.readSeq < existing.localReadSeq &&
+                        term.count > existing.effectiveCount
+                val guardedWithoutHold =
+                    existing != null &&
+                        existing.serverComputedAt > 0L &&
+                        existing.hold == null &&
+                        source != RaftVersionedBadgeSource.Http &&
+                        laggingLocalReadRaise
                 val (nextCount, nextHold) =
-                    resolveFullSnapshotCountAndHold(
-                        existing = existing,
-                        incomingCount = term.count,
-                        incomingReadSeq = term.readSeq,
-                        snapshotComputedAt = snapshot.computedAt,
-                    )
+                    if (guardedWithoutHold && existing != null) {
+                        existing.effectiveCount to null
+                    } else {
+                        resolveFullSnapshotCountAndHold(
+                            existing = existing,
+                            incomingCount = term.count,
+                            incomingReadSeq = term.readSeq,
+                            snapshotComputedAt = snapshot.computedAt,
+                        )
+                    }
+                val guardedByReadSeqHold =
+                    existing?.hold is ActiveBadgeHold.ReadSeq &&
+                        nextHold is ActiveBadgeHold.ReadSeq &&
+                        laggingLocalReadRaise
+                if (guardedWithoutHold || guardedByReadSeqHold) {
+                    incrementReadSeqGuardedLocked(source)
+                }
                 if (existing?.hold != null && nextHold == null) {
                     holdsReleased += 1
                 }
+                val nextSnapshotReadSeq =
+                    if (guardedWithoutHold && existing != null) {
+                        maxOf(existing.lastSnapshotReadSeq, term.readSeq)
+                    } else {
+                        term.readSeq
+                    }
                 servers[serverId] =
                     ServerBadgeState(
                         effectiveCount = nextCount,
                         serverComputedAt = snapshot.computedAt,
-                        lastSnapshotReadSeq = term.readSeq,
+                        lastSnapshotReadSeq = nextSnapshotReadSeq,
                         localReadSeq = existing?.localReadSeq ?: 0L,
                         hold = nextHold,
                     )
@@ -629,17 +675,46 @@ class VersionedBadgeEngine(
                 readSeqRegressedCount += 1
             }
 
+            val laggingLocalReadRaise =
+                existing != null &&
+                    hasIncomingReadSeq &&
+                    existing.localReadSeq > 0L &&
+                    term.readSeq < existing.localReadSeq &&
+                    term.serverBadge > existing.effectiveCount
+            val guardedWithoutHold =
+                existing != null &&
+                    existing.serverComputedAt > 0L &&
+                    existing.hold == null &&
+                    source != RaftVersionedBadgeSource.Http &&
+                    laggingLocalReadRaise
             val (nextCount, nextHold) =
-                resolveSingleServerCountAndHold(
-                    existing = existing,
-                    incomingCount = term.serverBadge,
-                    incomingReadSeq = term.readSeq,
-                )
+                if (guardedWithoutHold && existing != null) {
+                    existing.effectiveCount to null
+                } else {
+                    resolveSingleServerCountAndHold(
+                        existing = existing,
+                        incomingCount = term.serverBadge,
+                        incomingReadSeq = term.readSeq,
+                    )
+                }
+            val guardedByReadSeqHold =
+                existing?.hold is ActiveBadgeHold.ReadSeq &&
+                    nextHold is ActiveBadgeHold.ReadSeq &&
+                    laggingLocalReadRaise
+            if (guardedWithoutHold || guardedByReadSeqHold) {
+                incrementReadSeqGuardedLocked(source)
+            }
+            val resolvedSnapshotReadSeq =
+                if (guardedWithoutHold && existing != null) {
+                    maxOf(existing.lastSnapshotReadSeq, term.readSeq)
+                } else {
+                    nextSnapshotReadSeq
+                }
             servers[serverId] =
                 ServerBadgeState(
                     effectiveCount = nextCount,
                     serverComputedAt = term.computedAt,
-                    lastSnapshotReadSeq = nextSnapshotReadSeq,
+                    lastSnapshotReadSeq = resolvedSnapshotReadSeq,
                     localReadSeq = existing?.localReadSeq ?: 0L,
                     hold = nextHold,
                 )
@@ -661,7 +736,7 @@ class VersionedBadgeEngine(
                     val legacy = term.legacyTotalBadge
                     if (legacy != null) {
                         val heldReduction =
-                            if (nextHold != null && nextCount < term.serverBadge) {
+                            if ((nextHold != null || guardedWithoutHold) && nextCount < term.serverBadge) {
                                 term.serverBadge - nextCount
                             } else {
                                 0
@@ -693,6 +768,7 @@ class VersionedBadgeEngine(
         readSeq: Long? = null,
         isTimeOnlyAction: Boolean = false,
         nowMs: Long = nowEpochMillis(),
+        countReadSeqHeader: Boolean = true,
     ): VersionedBadgePublicState =
         synchronized(lock) {
             ensureLoadedLocked()
@@ -711,7 +787,9 @@ class VersionedBadgeEngine(
             val nextHold: ActiveBadgeHold?
             when {
                 readSeq != null && readSeq > 0L -> {
-                    readSeqHeadersSeenCount += 1
+                    if (countReadSeqHeader) {
+                        readSeqHeadersSeenCount += 1
+                    }
                     nextLocalReadSeq = maxOf(existingLocalReadSeq, readSeq)
                     nextHold =
                         if (currentLastSnapshotReadSeq < nextLocalReadSeq) {
@@ -875,9 +953,15 @@ class VersionedBadgeEngine(
                     holdExpiredAgeMs = holdExpiredMaxAgeMs,
                     readSeqRegressed = readSeqRegressedCount,
                     readSeqHeadersSeen = readSeqHeadersSeenCount,
+                    readSeqGuardedAlert = readSeqGuardedBySource[RaftVersionedBadgeSource.Alert] ?: 0,
+                    readSeqGuardedSync = readSeqGuardedBySource[RaftVersionedBadgeSource.Sync] ?: 0,
+                    readSeqGuardedRetract = readSeqGuardedBySource[RaftVersionedBadgeSource.Retract] ?: 0,
+                    readSeqGuardedRealtime = readSeqGuardedBySource[RaftVersionedBadgeSource.Realtime] ?: 0,
+                    readSeqGuardedHttp = readSeqGuardedBySource[RaftVersionedBadgeSource.Http] ?: 0,
                 )
             if (resetCounters) {
                 staleDroppedBySource.clear()
+                readSeqGuardedBySource.clear()
                 holdExpiredCount = 0
                 holdExpiredMaxAgeMs = 0L
                 readSeqRegressedCount = 0
@@ -975,6 +1059,10 @@ class VersionedBadgeEngine(
         staleDroppedBySource[source] = (staleDroppedBySource[source] ?: 0) + 1
     }
 
+    private fun incrementReadSeqGuardedLocked(source: RaftVersionedBadgeSource) {
+        readSeqGuardedBySource[source] = (readSeqGuardedBySource[source] ?: 0) + 1
+    }
+
     private fun countHeldServersLocked(): Int =
         servers.values.count { it.hold != null }
 
@@ -1011,6 +1099,7 @@ class VersionedBadgeEngine(
         lastSource = null
         servers.clear()
         staleDroppedBySource.clear()
+        readSeqGuardedBySource.clear()
         holdExpiredCount = 0
         holdExpiredMaxAgeMs = 0L
         readSeqRegressedCount = 0
@@ -1180,6 +1269,7 @@ object RaftVersionedBadgeStore {
         readSeq: Long? = null,
         isTimeOnlyAction: Boolean = false,
         nowMs: Long? = null,
+        countReadSeqHeader: Boolean = true,
     ): VersionedBadgePublicState =
         runCatching {
             val target = engine()
@@ -1191,6 +1281,7 @@ object RaftVersionedBadgeStore {
                         readSeq = readSeq,
                         isTimeOnlyAction = isTimeOnlyAction,
                         nowMs = nowMs,
+                        countReadSeqHeader = countReadSeqHeader,
                     )
                 } else {
                     target.recordLocalLoweringWrite(
@@ -1198,6 +1289,7 @@ object RaftVersionedBadgeStore {
                         newLocalCount = newLocalCount,
                         readSeq = readSeq,
                         isTimeOnlyAction = isTimeOnlyAction,
+                        countReadSeqHeader = countReadSeqHeader,
                     )
                 }
             _state.value = updated
