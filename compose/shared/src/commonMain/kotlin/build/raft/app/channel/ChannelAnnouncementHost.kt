@@ -43,6 +43,7 @@ import build.raft.app.data.SharedHomeContentState
 import build.raft.app.data.SharedServerFeatureFlags
 import build.raft.app.data.answersFor
 import build.raft.app.data.artifactWebUrl
+import build.raft.app.thread.ThreadAfterMotionEffect
 import build.raft.app.data.channelTypeSupportsAnnouncement
 import build.raft.app.data.raftForegroundGateNowMillis
 import build.raft.app.data.rememberServerFeatureLatched
@@ -428,7 +429,7 @@ internal fun rememberThreadChannelAnnouncementStripSlot(
                 build.raft.app.model.ChannelViewerAuthorityView.Loading
             }
         )
-    LaunchedEffect(sharedStores, key, observeChannelAuthority, viewerAuthority) {
+    ThreadAfterMotionEffect(sharedStores, key, observeChannelAuthority, viewerAuthority) {
         if (observeChannelAuthority && viewerAuthority is build.raft.app.model.ChannelViewerAuthorityView.Loading) {
             sharedStores.channelAuthorityStore.requestChannelAuthority(key.serverId, key.channelId)
         }

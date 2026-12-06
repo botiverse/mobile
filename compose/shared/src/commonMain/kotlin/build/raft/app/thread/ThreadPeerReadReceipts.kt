@@ -16,6 +16,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -43,7 +44,9 @@ import build.raft.app.data.SharedServerMembersStore
 import build.raft.app.model.MemberKind
 import build.raft.app.model.MemberProfile
 import build.raft.app.model.MessageMention
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import build.raft.app.model.ScopeReadUpdated
 import build.raft.app.model.ServerId
 import build.raft.app.raftArgbHex
@@ -207,8 +210,8 @@ internal fun rememberThreadPeerReadReceipts(
     val scopeId = payload.peerReadReceiptScopeId()
     val firstPageSettled = payload.status != "loading"
     LaunchedEffect(store, owner) { bindThreadPeerReadReceiptsOwner(store, owner) }
-    LaunchedEffect(store, owner, scopeId, firstPageSettled, active) {
-        val currentOwner = owner ?: return@LaunchedEffect
+    ThreadAfterMotionEffect(store, owner, scopeId, firstPageSettled, active) {
+        val currentOwner = owner ?: return@ThreadAfterMotionEffect
         if (scopeId != null && firstPageSettled && active) store.hydrate(currentOwner, scopeId)
     }
     val realtimeOwner = remember(sharedStores, storeScope) { sharedStores.realtimeDomainEventOwner(storeScope) }
@@ -222,8 +225,23 @@ internal fun rememberThreadPeerReadReceipts(
         realtimeOwner.registerGuardedActiveThreadSink(sink)
         onDispose { realtimeOwner.unregisterGuardedActiveThreadSink(sink) }
     }
-    val state by store.state.collectAsState()
-    val scope = if (owner != null && state.owner == owner && scopeId != null) state.scopes[scopeId] else null
+    val scope by
+        key(store, owner, scopeId) {
+            val initialScope =
+                remember {
+                    val current = store.state.value
+                    if (owner != null && current.owner == owner && scopeId != null) current.scopes[scopeId] else null
+                }
+            remember {
+                if (owner == null || scopeId == null) {
+                    flowOf(null)
+                } else {
+                    store.state
+                        .map { current -> if (current.owner == owner) current.scopes[scopeId] else null }
+                        .distinctUntilChanged()
+                }
+            }.collectAsState(initialScope)
+        }
     if (scope == null) return null
     val dmSurface = payload.isPeerReadReceiptDmSurface()
     val scopedServerId = remember(owner) { owner?.let { ServerId(it.serverId) } }

@@ -165,7 +165,6 @@ private data class ThreadMessagesListData(
     val selectedShareMessageIds: Set<String>,
     val shareSelectToHere: ThreadShareSelectToHere?,
     val translationStore: SharedMessageTranslationStore?,
-    val visibleReadTailIndex: Int?,
     /** A4 destination contract: non-null marks this list as a detail-pane child. */
     val adaptiveCloseRequest: RaftAdaptiveDetailCloseRequest?,
     val adaptiveStoreScope: RaftShellStoreScope,
@@ -265,7 +264,6 @@ internal fun ThreadMessagesList(
     onOpenForwardBundle: (String) -> Unit = {},
     translationStore: SharedMessageTranslationStore? = null,
     onThreadContentReady: () -> Unit = {},
-    visibleReadTailIndex: Int? = null,
     onVisibleReadTailChange: (Int?) -> Unit = {},
     onViewportFollowsLatestChange: (Boolean) -> Unit = {},
     adaptiveCloseRequest: RaftAdaptiveDetailCloseRequest? = null,
@@ -314,7 +312,6 @@ internal fun ThreadMessagesList(
                 selectedShareMessageIds = selectedShareMessageIds,
                 shareSelectToHere = shareSelectToHere,
                 translationStore = translationStore,
-                visibleReadTailIndex = visibleReadTailIndex,
                 adaptiveCloseRequest = adaptiveCloseRequest,
                 adaptiveStoreScope = adaptiveStoreScope,
                 adaptiveEventBus = adaptiveEventBus,
@@ -438,7 +435,6 @@ private fun ThreadMessagesListContent(
     val onOpenForwardBundle = callbacks.onOpenForwardBundle
     val translationStore = data.translationStore
     val onThreadContentReady = callbacks.onThreadContentReady
-    val visibleReadTailIndex = data.visibleReadTailIndex
     val adaptiveCloseRequest = data.adaptiveCloseRequest
     val adaptiveStoreScope = data.adaptiveStoreScope
     val adaptiveEventBus = data.adaptiveEventBus
@@ -1070,7 +1066,7 @@ private fun ThreadMessagesListContent(
     // Frozen once initialized while the keyboard compresses the viewport so rows sliding past the
     // shrinking top edge do not nudge the average row height and flip the budget mid-animation.
     var measuredListBeyondBoundsItems by remember(threadInstanceKey) { mutableStateOf(0) }
-    LaunchedEffect(threadInstanceKey, listState, threadDensity.density) {
+    ThreadAfterMotionEffect(threadInstanceKey, listState, threadDensity.density) {
         val density = threadDensity.density
         var smoothedRowHeightPx = 0f
         snapshotFlow {
@@ -1232,7 +1228,7 @@ private fun ThreadMessagesListContent(
     }
 
     // Jump pills (ThreadJumpPills.kt). Page-local viewport state, like the back-to-bottom guard.
-    var newMessagesBelow by remember(threadInstanceKey) { mutableStateOf(ThreadNewMessagesBelow()) }
+    val newMessagesBelowState = remember(threadInstanceKey) { mutableStateOf(ThreadNewMessagesBelow()) }
     var unreadThreadJumpDismissedAtCount by remember(threadInstanceKey) { mutableStateOf<Int?>(null) }
     var visibleMessageIndexes by remember(threadInstanceKey) { mutableStateOf<IntRange?>(null) }
     val jumpParentCandidates =
@@ -1272,13 +1268,12 @@ private fun ThreadMessagesListContent(
             .distinctUntilChanged()
             .collect { range -> if (range != visibleMessageIndexes) visibleMessageIndexes = range }
     }
-    var backToBottomInteractionGuardActive by remember(threadInstanceKey) {
+    val backToBottomInteractionGuardActiveState = remember(threadInstanceKey) {
         mutableStateOf(false)
     }
     // Back to Bottom is loading the newest messages (the loaded window ends before them): the
     // button shows it (raft-ui busy pill) until they land or the load fails.
     val backToBottomLoadingState = remember(threadInstanceKey) { mutableStateOf(false) }
-    var backToBottomLoading by backToBottomLoadingState
     val latestLocalSendBottomAnchorActiveKeyState = remember(threadInstanceKey) { mutableStateOf<String?>(null) }
     var latestLocalSendBottomAnchorActiveKey by latestLocalSendBottomAnchorActiveKeyState
     val latestLocalSendBottomAnchorStartUserScrollGenerationState = remember(threadInstanceKey) { mutableStateOf(0) }
@@ -1797,7 +1792,7 @@ private fun ThreadMessagesListContent(
                 contentExtrasVisible = contentExtrasVisible
             )
         }
-    LaunchedEffect(
+    ThreadAfterMotionEffect(
         threadInstanceKey,
         initialMarkdownPreparsePlan.key,
         focusedMessageTargetSignature,
@@ -1808,17 +1803,17 @@ private fun ThreadMessagesListContent(
                 "thread_markdown_preparse_plan scope=priority_anchor result=empty " +
                     "messages=${renderPayload.messages.size} extrasVisible=$contentExtrasVisible"
             )
-            return@LaunchedEffect
+            return@ThreadAfterMotionEffect
         }
         if (!initialBottomAnchorReady) {
             diagnosticsLogger(
                 "thread_markdown_preparse_plan scope=priority_anchor result=awaiting_viewport " +
                     "messages=${renderPayload.messages.size}"
             )
-            return@LaunchedEffect
+            return@ThreadAfterMotionEffect
         }
         if (initialMarkdownPreparsePlan.priorityCandidates.isEmpty()) {
-            return@LaunchedEffect
+            return@ThreadAfterMotionEffect
         }
         val startedAt = TimeSource.Monotonic.markNow()
         val result =
@@ -2575,8 +2570,10 @@ private fun ThreadMessagesListContent(
                         showSenderDescription = hoistedShowSenderDescription,
                     )
                 }
+            val hoistedGutterClockWidth = rememberThreadMessageGutterClockWidth()
             CompositionLocalProvider(
-                LocalThreadMessageDisplayPreferences provides hoistedMessageDisplayPreferences
+                LocalThreadMessageDisplayPreferences provides hoistedMessageDisplayPreferences,
+                LocalThreadMessageGutterClockWidth provides hoistedGutterClockWidth,
             ) {
             LazyColumn(
                 state = listState.raw,
@@ -2711,28 +2708,35 @@ private fun ThreadMessagesListContent(
                         end =
                             threadTimelineOuterInset() +
                                 run {
-                                    val outlineState = LocalThreadOutlineState.current
                                     val outlineHostActive =
                                         renderPayload.replyThreadSurface &&
                                             !shareSelectionActive &&
                                             !shareSelectionCaptureActive
-                                    val outlineListWidth = with(LocalDensity.current) { lazyWindowViewportWidthPxState.intValue.toDp() }
                                     val reserveRail =
-                                        outlineHostActive &&
-                                            outlineState != null &&
-                                            if (outlineListWidth > 0.dp) {
-                                                threadOutlineReserveRailInset(
-                                                    scale = RaftTheme.scale,
-                                                    listWidth = outlineListWidth,
-                                                    serverItems = outlineState.serverItems,
-                                                    serverLoaded = outlineState.loaded,
-                                                    leadingMessageId = renderPayload.parentMessageId ?: renderPayload.originMessage?.id,
-                                                    origin = renderPayload.originMessage,
-                                                    loadedMessages = renderPayload.messages,
-                                                )
+                                        if (outlineHostActive) {
+                                            val outlineState = LocalThreadOutlineState.current
+                                            if (outlineState != null) {
+                                                val outlineListWidth =
+                                                    with(LocalDensity.current) { lazyWindowViewportWidthPxState.intValue.toDp() }
+                                                if (outlineListWidth > 0.dp) {
+                                                    threadOutlineReserveRailInset(
+                                                        scale = RaftTheme.scale,
+                                                        listWidth = outlineListWidth,
+                                                        serverItems = outlineState.serverItems,
+                                                        serverLoaded = outlineState.loaded,
+                                                        leadingMessageId = renderPayload.parentMessageId ?: renderPayload.originMessage?.id,
+                                                        origin = renderPayload.originMessage,
+                                                        loadedMessages = renderPayload.messages,
+                                                    )
+                                                } else {
+                                                    outlineState.railShown
+                                                }
                                             } else {
-                                                outlineState.railShown
+                                                false
                                             }
+                                        } else {
+                                            false
+                                        }
                                     if (reserveRail) ThreadOutlineRailInset else 0.dp
                                 },
                     ),
@@ -2826,53 +2830,7 @@ private fun ThreadMessagesListContent(
                     .onSizeChanged { size -> threadFindBarHeightPx = size.height }
             )
         }
-        // Read through a derived state: this scope is huge, and reading canScrollForward /
-        // layoutInfo here directly recomposed all of it on every scroll frame while scrolled up.
-        // It now recomposes only when one of the two booleans flips.
-        val backToBottomViewportSignals by rememberThreadBackToBottomViewportSignals(listState, latestItemIndex)
-        val shouldShowBackToBottomButton =
-            shouldShowThreadBackToBottomButton(
-                ThreadBackToBottomButtonState(
-                    initialBottomAnchorReady = initialBottomAnchorReady,
-                    pendingKeyboardBottomAnchor = pendingKeyboardBottomAnchor,
-                    bottomAutoAnchorOwnsViewport = allowBottomAutoAnchor,
-                    canScrollTowardBottom = backToBottomViewportSignals.canScrollTowardBottom,
-                    canonicalTailMissing = renderPayload.canLoadMoreAfter,
-                    latestItemOffBottom = backToBottomViewportSignals.latestItemOffBottom
-                )
-            )
         RaftScrollFrameSignalEffect(list = "thread") { listState.isScrollInProgress }
-        // One line whenever an input of the "Back to bottom" pill changes (not on every scroll frame),
-        // with the raw list position at that moment: reversed lists left the pill on after a local send
-        // (HuaTuo, #raft-mobile-reconcile:6dbbf8b9) and the pill's inputs were not logged anywhere.
-        val bottomJumpCount =
-            threadBottomJumpCount(
-                canLoadMoreAfter = renderPayload.canLoadMoreAfter,
-                conversationUnreadCount = jumpInputs.conversationUnreadCount,
-                newMessagesBelow = newMessagesBelow.count,
-            )
-        val backToBottomPillInputs =
-            "visible=$shouldShowBackToBottomButton count=$bottomJumpCount newBelow=${newMessagesBelow.count} " +
-                "laidOut=${backToBottomViewportSignals.latestItemLaidOut} " +
-                "reverse=${listState.reverse} allow=$allowBottomAutoAnchor " +
-                "canScrollForward=${backToBottomViewportSignals.canScrollTowardBottom} " +
-                "latestItemOffBottom=${backToBottomViewportSignals.latestItemOffBottom} " +
-                "tailMissing=${renderPayload.canLoadMoreAfter} kbd=$pendingKeyboardBottomAnchor " +
-                "scrolling=${listState.isScrollInProgress}"
-        LaunchedEffect(threadInstanceKey, backToBottomPillInputs) {
-            diagnosticsLogger(
-                "thread_back_to_bottom_pill $backToBottomPillInputs " +
-                    "rawFirst=${listState.raw.firstVisibleItemIndex}:${listState.raw.firstVisibleItemScrollOffset} " +
-                    listState.threadViewportGeometryDiagnostics(latestItemIndex)
-            )
-        }
-        val backToBottomMounted =
-            !shareSelectionCaptureActive &&
-                (!newerPageCycleActive || backToBottomInteractionGuardActive) &&
-                shouldKeepThreadBackToBottomOverlayMounted(
-                    shouldShowButton = shouldShowBackToBottomButton,
-                    interactionGuardActive = backToBottomInteractionGuardActive
-                )
         val jumpToastPager = LocalActivity.current.getPager() as? Pager
         val jumpToastBridge = remember(jumpToastPager) { jumpToastPager?.let { Utils.bridgeModule(it.pagerId) } }
         val jumpLoadFailedLabel = stringResource(Res.string.thread_jump_load_failed)
@@ -2880,8 +2838,10 @@ private fun ThreadMessagesListContent(
         lateinit var onBackToBottomClick: () -> Unit
         onBackToBottomClick = onClick@{
             // One tap is one jump: further taps while it loads or scrolls do nothing (no second request).
-            if (backToBottomInteractionGuardActive) {
-                diagnosticsLogger("thread_back_to_bottom_click result=ignored reason=in_flight loading=$backToBottomLoading")
+            if (backToBottomInteractionGuardActiveState.value) {
+                diagnosticsLogger(
+                    "thread_back_to_bottom_click result=ignored reason=in_flight loading=${backToBottomLoadingState.value}"
+                )
                 return@onClick
             }
             // Keep both the visual button and its native dispatch
@@ -2891,7 +2851,7 @@ private fun ThreadMessagesListContent(
             // underneath (Hands 71862159). Activity's "x updates"
             // button follows the same lifetime rule: it clears its
             // visibility state only after the scroll completes.
-            backToBottomInteractionGuardActive = true
+            backToBottomInteractionGuardActiveState.value = true
             timelinePlacementTracker.clear()
             // Explicit user navigation: end any active open trace as UserTookOver before retiring
             // focus or jumping to latest (#proj-mobile:#258).
@@ -2918,7 +2878,7 @@ private fun ThreadMessagesListContent(
                     "canLoadMoreAfter=${renderPayload.canLoadMoreAfter}"
             )
             // The newest messages are not loaded: the jump asks for them first, and says so.
-            backToBottomLoading = renderPayload.canLoadMoreAfter
+            backToBottomLoadingState.value = renderPayload.canLoadMoreAfter
             coroutineScope.launch {
                 try {
                     val clickUserScrollGeneration = userScrollGeneration.value
@@ -2926,7 +2886,7 @@ private fun ThreadMessagesListContent(
                         try {
                             onJumpToLatest()
                         } finally {
-                            backToBottomLoading = false
+                            backToBottomLoadingState.value = false
                         }
                     val canonicalTailLoaded = outcome == ThreadLatestJumpOutcome.Landed
                     if (outcome == ThreadLatestJumpOutcome.Failed) {
@@ -2967,26 +2927,11 @@ private fun ThreadMessagesListContent(
                     // native release frame can no longer be retargeted.
                     withContext(NonCancellable) {
                         delay(ThreadBackToBottomReleaseGuardMillis)
-                        backToBottomInteractionGuardActive = false
+                        backToBottomInteractionGuardActiveState.value = false
                     }
                 }
             }
         }
-        // Web ChatPanel `newMessageCount`: arrivals below while the Back to Bottom pill shows.
-        ThreadNewMessagesBelowEffect(
-            instanceKey = threadInstanceKey,
-            tailSignature = renderPayload.messages.size to renderPayload.messages.lastOrNull()?.id,
-            awayFromBottom = shouldShowBackToBottomButton,
-            canLoadMoreAfter = renderPayload.canLoadMoreAfter,
-            viewportMeasured = backToBottomViewportSignals.latestItemLaidOut,
-            current = { newMessagesBelow },
-            onChange = { newMessagesBelow = it },
-            arrivals = {
-                renderPayload.messages.map { message ->
-                    ThreadJumpArrival(messageId = message.id, countable = !message.hasLocalSendState())
-                }
-            },
-        )
         val unreadThreadJumpActive =
             jumpInputs.unreadThreadPillEnabled &&
                 routeActive &&
@@ -3102,9 +3047,16 @@ private fun ThreadMessagesListContent(
             selectToHereOrderedIds = selectToHereOrderedIds,
             selectToHereVisibleIds = selectToHereVisibleIds,
             selectToHerePillDirection = selectToHerePillDirection,
-            backToBottomMounted = backToBottomMounted,
+            threadInstanceKey = threadInstanceKey,
+            latestItemIndex = latestItemIndex,
+            initialBottomAnchorReady = initialBottomAnchorReady,
+            pendingKeyboardBottomAnchor = pendingKeyboardBottomAnchor,
+            allowBottomAutoAnchor = allowBottomAutoAnchor,
+            newerPageCycleActive = newerPageCycleActive,
+            conversationUnreadCount = jumpInputs.conversationUnreadCount,
+            newMessagesBelowState = newMessagesBelowState,
+            backToBottomInteractionGuardActiveState = backToBottomInteractionGuardActiveState,
             backToBottomLoadingState = backToBottomLoadingState,
-            bottomJumpCount = bottomJumpCount,
             onBackToBottomClick = onBackToBottomClick,
             unreadThreadJump = unreadThreadJump,
             nextUnreadThread = nextUnreadThread,

@@ -61,9 +61,11 @@ internal fun ThreadRenderReconcileEffect(
     }
 }
 
-/** Marks what is on screen as read. Takes the page's states, not their values: the effects read them live. */
+/**
+ * Marks what is on screen as read. Restartable so [visibleReadTailIndexState] updates recompose
+ * only this leaf instead of the enclosing thread route.
+ */
 @Composable
-@NonRestartableComposable
 internal fun ThreadVisibleReadEffects(
     bridge: BridgeModule,
     threadViewModel: SharedThreadViewModel,

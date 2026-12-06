@@ -21,6 +21,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -103,6 +104,8 @@ import build.raft.designsystem.components.RaftDialog
 import build.raft.designsystem.components.RaftDialogSize
 import build.raft.designsystem.components.RaftGlyph
 import build.raft.designsystem.components.RaftGlyphIcon
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import build.raft.designsystem.components.RaftHoverTier
 import build.raft.designsystem.components.RaftSheet
 import build.raft.designsystem.components.RaftSheetSurface
@@ -280,7 +283,7 @@ internal fun rememberThreadFailedTurns(
     if (!failedTurnNoticeEnabled || server == null || target == null) return null
 
     val store = remember(sharedStores, storeScope) { sharedStores.conversationFailedTurnStore(storeScope) }
-    DisposableEffect(store, server, target, realtimeEvents) {
+    ThreadAfterMotionDisposableEffect(store, server, target, realtimeEvents) {
         store.bindServer(server)
         store.acquire(server, target)
         val subscription =
@@ -295,8 +298,13 @@ internal fun rememberThreadFailedTurns(
         }
     }
 
-    val storeState by store.state.collectAsState()
-    val heldNotices = remember(storeState, server, target) { storeState.heldNoticesFor(server, target) }
+    val heldNotices by
+        key(store, server, target) {
+            val initialHeldNotices = remember { store.state.value.heldNoticesFor(server, target) }
+            remember {
+                store.state.map { it.heldNoticesFor(server, target) }.distinctUntilChanged()
+            }.collectAsState(initialHeldNotices)
+        }
     val lifecycleOwner = LocalLifecycleOwner.current
     var tickNowMs by remember { mutableLongStateOf(defaultNowMillis()) }
     val earliestFutureReset = remember(heldNotices, tickNowMs) { earliestFutureQuotaResetMs(heldNotices, tickNowMs) }

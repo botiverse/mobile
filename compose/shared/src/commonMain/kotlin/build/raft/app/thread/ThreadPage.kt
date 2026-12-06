@@ -935,15 +935,8 @@ private fun ThreadPageScreen(
             )
         }
     val computersStore =
-        remember(computersApiClient, routeScope) {
-            SharedComputersStore(
-                computersApiClient = computersApiClient,
-                scope = routeScope,
-                logger = { message -> bridge.log("thread_$message") },
-                ownerProvider = {
-                    sharedStores.computersOwner(storeScope)
-                }
-            )
+        remember(sharedStores, storeScope) {
+            sharedStores.computersStore(storeScope)
         }
     val selectedServerStore =
         remember(sharedStores, storeScope) { sharedStores.selectedServerStore(storeScope) }
@@ -1835,24 +1828,38 @@ private fun rememberThreadProducerContext(
     var captured by remember(threadViewModel, dataSource, threadInstanceKey) {
         mutableStateOf(initial != null)
     }
-    LaunchedEffect(threadViewModel, dataSource, threadInstanceKey) {
+    val initialSeededWithSlug = initial != null && initial.session.currentServerSlug() != null
+    val refreshProducerContext: suspend () -> Unit = {
         val producerContext = dataSource.captureReplyCacheProducerContext()
-        currentSession = producerContext?.session
-        replyCacheProvenanceOwner = producerContext?.provenance
-        currentServerSlug = producerContext?.session?.currentServerSlug()
-        captured = true
+        val nextSession = producerContext?.session
+        val nextProvenance = producerContext?.provenance
+        val nextSlug = nextSession?.currentServerSlug()
+        if (currentSession != nextSession) currentSession = nextSession
+        if (replyCacheProvenanceOwner != nextProvenance) replyCacheProvenanceOwner = nextProvenance
+        if (currentServerSlug != nextSlug) currentServerSlug = nextSlug
+        if (!captured) captured = true
         // task #1153: the captured session snapshot can precede server-roster
         // population, leaving the slug permanently null and silently disabling
         // quoted permalink cards for the whole thread session. Re-read the
         // (freshly captured) session for a bounded window until it resolves.
         if (currentServerSlug == null) {
-            currentServerSlug =
+            val resolvedSlug =
                 resolveThreadServerSlugWithRetry {
                     dataSource
                         .captureReplyCacheProducerContext()
                         ?.session
                         ?.currentServerSlug()
                 }
+            if (currentServerSlug != resolvedSlug) currentServerSlug = resolvedSlug
+        }
+    }
+    if (initialSeededWithSlug) {
+        ThreadAfterMotionEffect(threadViewModel, dataSource, threadInstanceKey) {
+            refreshProducerContext()
+        }
+    } else {
+        LaunchedEffect(threadViewModel, dataSource, threadInstanceKey) {
+            refreshProducerContext()
         }
     }
     return ThreadProducerContextState(
@@ -3887,7 +3894,6 @@ private fun SharedThreadRouteContentContent(
     // task #232: rendered visible tail reported by the messages list; the read
     // marker must track what the user sees, not the loaded payload tail.
     val visibleReadTailIndexState = remember(threadInstanceKey) { mutableStateOf<Int?>(null) }
-    var visibleReadTailIndex by visibleReadTailIndexState
     ThreadVisibleReadEffects(
         bridge = bridge,
         threadViewModel = threadViewModel,
@@ -5107,9 +5113,8 @@ private fun SharedThreadRouteContentContent(
             onFirstContentReady = {
                 threadViewModel.dispatch(SharedThreadIntent.FirstContentReady)
             },
-            onVisibleReadTailChange = { index -> visibleReadTailIndex = index },
+            onVisibleReadTailChange = { index -> visibleReadTailIndexState.value = index },
             onViewportFollowsLatestChange = { follows -> threadViewModel.setViewportFollowsLatest(follows) },
-            visibleReadTailIndex = visibleReadTailIndex,
             adaptiveCloseRequest = adaptiveCloseRequest,
             adaptiveStoreScope = storeScope,
             adaptiveEventBus = eventBus,
@@ -5524,6 +5529,27 @@ internal fun ThreadAfterMotionEffect(
     }
 }
 
+/**
+ * Like [ThreadAfterMotionEffect], for a [DisposableEffect] whose acquire/subscribe work should not
+ * compete with push-in slide frames. Latches one-way once [LocalRaftStackPageInMotion] becomes
+ * false so pop-out motion never disposes and re-acquires the resource; if the page leaves before
+ * settling, neither acquire nor dispose runs.
+ */
+@Composable
+internal fun ThreadAfterMotionDisposableEffect(
+    vararg keys: Any?,
+    effect: androidx.compose.runtime.DisposableEffectScope.() -> androidx.compose.runtime.DisposableEffectResult,
+) {
+    val settledLatch = remember { booleanArrayOf(false) }
+    val settledOnce = settledLatch[0] || !LocalRaftStackPageInMotion.current
+    if (settledOnce && !settledLatch[0]) {
+        SideEffect { settledLatch[0] = true }
+    }
+    if (settledOnce) {
+        DisposableEffect(*keys, effect = effect)
+    }
+}
+
 @Composable
 private fun rememberDmMainTimelineLabHidden(
     serverFeatureFlags: build.raft.app.data.SharedServerFeatureFlags,
@@ -5617,7 +5643,7 @@ private fun rememberThreadComposerMentionScope(
                 SharedServerChannelMembersSlice(serverId = serverId?.value, channelId = scopeChannelId.orEmpty())
             }
         )
-    LaunchedEffect(needsSeparateScopeSlice, serverMembersStore, serverId, scopeChannelIdObj) {
+    ThreadAfterMotionEffect(needsSeparateScopeSlice, serverMembersStore, serverId, scopeChannelIdObj) {
         if (needsSeparateScopeSlice && serverMembersStore != null && serverId != null && scopeChannelIdObj != null) {
             serverMembersStore.loadChannelMembers(
                 serverId = serverId,

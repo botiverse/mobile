@@ -8,6 +8,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
@@ -45,6 +46,9 @@ import build.raft.app.data.SharedHomeContentState
 import build.raft.app.data.raftMessageDisplayPrefsKey
 import build.raft.app.model.ChannelId
 import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import build.raft.designsystem.components.RaftTextLink
 import build.raft.designsystem.theme.RaftTheme
@@ -536,20 +540,35 @@ internal fun rememberRaftLongMessageCollapseConversationSetting(
         remember(store, serverId, conversationId, revision) {
             store.readConversation(serverId, conversationId)
         }
-    LaunchedEffect(store, serverId, conversationId, revision) {
+    ThreadAfterMotionEffect(store, serverId, conversationId, revision) {
         store.pruneVoidOverride(serverId, conversationId)
     }
-    val accountPrefs by RaftMessageDisplayPrefsStore.state.collectAsState()
-    val unsupported by RaftMessageDisplayPrefsStore.unsupported.collectAsState()
-    val key = raftMessageDisplayPrefsKey(serverId, conversationId)
-    val accountEnabled =
-        key
-            ?.takeIf { it !in unsupported }
-            ?.let { accountPrefs[it]?.collapseLongMessages }
-    // Read the account's value when the conversation opens; the first time, move this device's
-    // value there (raftLongMessageCollapseMigrationWrite).
-    LaunchedEffect(store, serverId, conversationId) {
-        if (serverId.isNullOrBlank() || conversationId.isNullOrBlank()) return@LaunchedEffect
+    val prefsKey = raftMessageDisplayPrefsKey(serverId, conversationId)
+    val accountEnabled by
+        key(prefsKey) {
+            val initialAccountEnabled =
+                remember {
+                    prefsKey
+                        ?.takeIf { it !in RaftMessageDisplayPrefsStore.unsupported.value }
+                        ?.let { RaftMessageDisplayPrefsStore.state.value[it]?.collapseLongMessages }
+                }
+            remember {
+                if (prefsKey == null) {
+                    flowOf(null)
+                } else {
+                    combine(
+                        RaftMessageDisplayPrefsStore.state,
+                        RaftMessageDisplayPrefsStore.unsupported,
+                    ) { prefs, unsupportedKeys ->
+                        if (prefsKey in unsupportedKeys) null else prefs[prefsKey]?.collapseLongMessages
+                    }.distinctUntilChanged()
+                }
+            }.collectAsState(initialAccountEnabled)
+        }
+    // Read the account's value once the push transition settles; the first time, move this
+    // device's value there (raftLongMessageCollapseMigrationWrite).
+    ThreadAfterMotionEffect(store, serverId, conversationId) {
+        if (serverId.isNullOrBlank() || conversationId.isNullOrBlank()) return@ThreadAfterMotionEffect
         val loaded = RaftMessageDisplayPrefsStore.refresh(serverId, conversationId)
         if (loaded is RaftMessageDisplayPrefsResult.Loaded) store.migrateToAccountOnce(serverId, conversationId, loaded.prefs)
     }

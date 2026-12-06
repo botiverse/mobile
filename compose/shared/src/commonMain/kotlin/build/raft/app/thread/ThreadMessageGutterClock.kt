@@ -2,6 +2,7 @@ package build.raft.app.thread
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -29,6 +30,23 @@ internal val ThreadMessageGutterClockStyle: TextStyle
 private val ThreadMessageGutterClockGapAllowance = 4.dp
 
 /**
+ * List-level measured width of `"00:00"` in [ThreadMessageGutterClockStyle]. Provided once by
+ * [ThreadMessagesListContent] so every message row does not allocate a [rememberTextMeasurer] and
+ * measure Space Mono text on frame 1.
+ */
+internal val LocalThreadMessageGutterClockWidth = staticCompositionLocalOf<Dp?> { null }
+
+@Composable
+internal fun rememberThreadMessageGutterClockWidth(): Dp {
+    val measurer = rememberTextMeasurer(cacheSize = 1)
+    val density = LocalDensity.current
+    val style = ThreadMessageGutterClockStyle
+    return remember(measurer, density, style) {
+        with(density) { measurer.measure("00:00", style, maxLines = 1).size.width.toDp() }
+    }
+}
+
+/**
  * The width of the message rows' avatar column: the avatar's [minWidth], widened when the widest
  * gutter clock ("00:00": every Space Mono digit is as wide) at the current font scale would not fit
  * it. One value for every row, header rows too, so the bodies stay aligned while the clock is never
@@ -36,11 +54,6 @@ private val ThreadMessageGutterClockGapAllowance = 4.dp
  */
 @Composable
 internal fun rememberThreadMessageGutterWidth(minWidth: Dp): Dp {
-    val measurer = rememberTextMeasurer(cacheSize = 1)
-    val density = LocalDensity.current
-    val style = ThreadMessageGutterClockStyle
-    return remember(measurer, density, style, minWidth) {
-        val clockWidth = with(density) { measurer.measure("00:00", style, maxLines = 1).size.width.toDp() }
-        maxOf(minWidth, clockWidth - ThreadMessageGutterClockGapAllowance)
-    }
+    val clockWidth = LocalThreadMessageGutterClockWidth.current ?: rememberThreadMessageGutterClockWidth()
+    return maxOf(minWidth, clockWidth - ThreadMessageGutterClockGapAllowance)
 }

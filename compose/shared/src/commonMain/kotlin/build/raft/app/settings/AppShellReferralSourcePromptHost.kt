@@ -35,6 +35,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import build.raft.app.compat.ui.LocalRaftPageActive
 import build.raft.app.data.REFERRAL_SOURCE_OTHER_MAX_LENGTH
 import build.raft.app.data.ReferralSourceOption
 import build.raft.app.data.ReferralSourcePromptAction
@@ -98,10 +99,13 @@ internal fun AppShellReferralSourcePromptHost(
     announcementBlocking: Boolean,
     userDialogActive: Boolean,
     onSettingsSurface: Boolean,
-    pageVisibleAndActive: Boolean,
+    pageVisible: Boolean,
     isWideLayout: Boolean,
     bottomBarClearance: Dp = 0.dp,
 ) {
+    // Read LocalRaftPageActive inside this leaf so pushing a route over AppShell never
+    // invalidates the enclosing RaftAppShellContent composition on frame 1.
+    val pageVisibleAndActive = pageVisible && LocalRaftPageActive.current
     val cleanAccountId = accountId?.trim()?.takeIf(String::isNotEmpty)
     LaunchedEffect(flagEnabled, cleanAccountId) {
         if (flagEnabled && cleanAccountId != null) {

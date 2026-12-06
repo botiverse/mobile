@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.IntState
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.State
@@ -68,9 +69,16 @@ internal fun BoxScope.ThreadMessagesListOverlays(
     selectToHereOrderedIds: List<String>,
     selectToHereVisibleIds: () -> List<String>,
     selectToHerePillDirection: ThreadSelectToHereDirection?,
-    backToBottomMounted: Boolean,
+    threadInstanceKey: String,
+    latestItemIndex: Int,
+    initialBottomAnchorReady: Boolean,
+    pendingKeyboardBottomAnchor: Boolean,
+    allowBottomAutoAnchor: Boolean,
+    newerPageCycleActive: Boolean,
+    conversationUnreadCount: Int,
+    newMessagesBelowState: MutableState<ThreadNewMessagesBelow>,
+    backToBottomInteractionGuardActiveState: State<Boolean>,
     backToBottomLoadingState: State<Boolean>,
-    bottomJumpCount: Int,
     onBackToBottomClick: () -> Unit,
     unreadThreadJump: ThreadUnreadThreadJump?,
     nextUnreadThread: ThreadUnreadThreadJump?,
@@ -79,7 +87,6 @@ internal fun BoxScope.ThreadMessagesListOverlays(
     diagnosticsLogger: (String) -> Unit,
 ) {
     var outlineOriginJumpRequest by outlineOriginJumpRequestState
-    val backToBottomLoading by backToBottomLoadingState
     // The list's end fade (raft-ui MessageListEndFade), always on; while the typing line shows it
     // grows by the line's height, solid under the line (web ChatPanel / ThreadPanel).
     // Except while "Generate image" captures the list: the export reads the window's pixels
@@ -171,6 +178,133 @@ internal fun BoxScope.ThreadMessagesListOverlays(
                 )
         }
     }
+    ThreadBottomJumpControlsOverlay(
+        threadInstanceKey = threadInstanceKey,
+        renderPayload = renderPayload,
+        listState = listState,
+        latestItemIndex = latestItemIndex,
+        initialBottomAnchorReady = initialBottomAnchorReady,
+        pendingKeyboardBottomAnchor = pendingKeyboardBottomAnchor,
+        allowBottomAutoAnchor = allowBottomAutoAnchor,
+        newerPageCycleActive = newerPageCycleActive,
+        shareSelectionCaptureActive = shareSelectionCaptureActive,
+        conversationUnreadCount = conversationUnreadCount,
+        agentTypingLineShown = agentTypingLineShown,
+        bottomLineHeight = bottomLineHeight,
+        newMessagesBelowState = newMessagesBelowState,
+        backToBottomInteractionGuardActiveState = backToBottomInteractionGuardActiveState,
+        backToBottomLoadingState = backToBottomLoadingState,
+        onBackToBottomClick = onBackToBottomClick,
+        selectToHere = selectToHere,
+        selectToHereOrderedIds = selectToHereOrderedIds,
+        selectToHereVisibleIds = selectToHereVisibleIds,
+        selectToHerePillDirection = selectToHerePillDirection,
+        nextUnreadThread = nextUnreadThread,
+        unreadThreadPill = unreadThreadPill,
+        diagnosticsLogger = diagnosticsLogger,
+    )
+    unreadThreadJump?.takeIf { it.direction == ThreadUnreadThreadJumpDirection.Earliest }?.let { earliest ->
+        RaftMessageListJumpControls(
+            modifier = Modifier.align(Alignment.TopCenter).raftSafeAreaHorizontalPadding().zIndex(ThreadJumpControlsZIndex).raftNativeDispatchCapture(),
+            side = RaftMessageListJumpSide.Top,
+        ) {
+            unreadThreadPill(earliest)
+        }
+    }
+}
+
+/**
+ * Restartable leaf hosting the Back-to-bottom viewport signals, new-messages-below tracker, and
+ * bottom jump pills so [rememberThreadBackToBottomViewportSignals] and [listState.isScrollInProgress]
+ * never recompose the enclosing 3,000-line [ThreadMessagesListContent] on frame 2 or scroll start/stop.
+ */
+@Composable
+private fun BoxScope.ThreadBottomJumpControlsOverlay(
+    threadInstanceKey: String,
+    renderPayload: ThreadTimelineSlice,
+    listState: ThreadListViewport,
+    latestItemIndex: Int,
+    initialBottomAnchorReady: Boolean,
+    pendingKeyboardBottomAnchor: Boolean,
+    allowBottomAutoAnchor: Boolean,
+    newerPageCycleActive: Boolean,
+    shareSelectionCaptureActive: Boolean,
+    conversationUnreadCount: Int,
+    agentTypingLineShown: Boolean,
+    bottomLineHeight: Dp,
+    newMessagesBelowState: MutableState<ThreadNewMessagesBelow>,
+    backToBottomInteractionGuardActiveState: State<Boolean>,
+    backToBottomLoadingState: State<Boolean>,
+    onBackToBottomClick: () -> Unit,
+    selectToHere: ThreadShareSelectToHere?,
+    selectToHereOrderedIds: List<String>,
+    selectToHereVisibleIds: () -> List<String>,
+    selectToHerePillDirection: ThreadSelectToHereDirection?,
+    nextUnreadThread: ThreadUnreadThreadJump?,
+    unreadThreadPill: @Composable (ThreadUnreadThreadJump) -> Unit,
+    diagnosticsLogger: (String) -> Unit,
+) {
+    var newMessagesBelow by newMessagesBelowState
+    val backToBottomInteractionGuardActive by backToBottomInteractionGuardActiveState
+    val backToBottomLoading by backToBottomLoadingState
+    val backToBottomViewportSignals by rememberThreadBackToBottomViewportSignals(listState, latestItemIndex)
+    val shouldShowBackToBottomButton =
+        shouldShowThreadBackToBottomButton(
+            ThreadBackToBottomButtonState(
+                initialBottomAnchorReady = initialBottomAnchorReady,
+                pendingKeyboardBottomAnchor = pendingKeyboardBottomAnchor,
+                bottomAutoAnchorOwnsViewport = allowBottomAutoAnchor,
+                canScrollTowardBottom = backToBottomViewportSignals.canScrollTowardBottom,
+                canonicalTailMissing = renderPayload.canLoadMoreAfter,
+                latestItemOffBottom = backToBottomViewportSignals.latestItemOffBottom
+            )
+        )
+    // One line whenever an input of the "Back to bottom" pill changes (not on every scroll frame),
+    // with the raw list position at that moment: reversed lists left the pill on after a local send
+    // (HuaTuo, #raft-mobile-reconcile:6dbbf8b9) and the pill's inputs were not logged anywhere.
+    val bottomJumpCount =
+        threadBottomJumpCount(
+            canLoadMoreAfter = renderPayload.canLoadMoreAfter,
+            conversationUnreadCount = conversationUnreadCount,
+            newMessagesBelow = newMessagesBelow.count,
+        )
+    val backToBottomPillInputs =
+        "visible=$shouldShowBackToBottomButton count=$bottomJumpCount newBelow=${newMessagesBelow.count} " +
+            "laidOut=${backToBottomViewportSignals.latestItemLaidOut} " +
+            "reverse=${listState.reverse} allow=$allowBottomAutoAnchor " +
+            "canScrollForward=${backToBottomViewportSignals.canScrollTowardBottom} " +
+            "latestItemOffBottom=${backToBottomViewportSignals.latestItemOffBottom} " +
+            "tailMissing=${renderPayload.canLoadMoreAfter} kbd=$pendingKeyboardBottomAnchor " +
+            "scrolling=${listState.isScrollInProgress}"
+    LaunchedEffect(threadInstanceKey, backToBottomPillInputs) {
+        diagnosticsLogger(
+            "thread_back_to_bottom_pill $backToBottomPillInputs " +
+                "rawFirst=${listState.raw.firstVisibleItemIndex}:${listState.raw.firstVisibleItemScrollOffset} " +
+                listState.threadViewportGeometryDiagnostics(latestItemIndex)
+        )
+    }
+    // Web ChatPanel `newMessageCount`: arrivals below while the Back to Bottom pill shows.
+    ThreadNewMessagesBelowEffect(
+        instanceKey = threadInstanceKey,
+        tailSignature = renderPayload.messages.size to renderPayload.messages.lastOrNull()?.id,
+        awayFromBottom = shouldShowBackToBottomButton,
+        canLoadMoreAfter = renderPayload.canLoadMoreAfter,
+        viewportMeasured = backToBottomViewportSignals.latestItemLaidOut,
+        current = { newMessagesBelow },
+        onChange = { newMessagesBelow = it },
+        arrivals = {
+            renderPayload.messages.map { message ->
+                ThreadJumpArrival(messageId = message.id, countable = !message.hasLocalSendState())
+            }
+        },
+    )
+    val backToBottomMounted =
+        !shareSelectionCaptureActive &&
+            (!newerPageCycleActive || backToBottomInteractionGuardActive) &&
+            shouldKeepThreadBackToBottomOverlayMounted(
+                shouldShowButton = shouldShowBackToBottomButton,
+                interactionGuardActive = backToBottomInteractionGuardActive
+            )
     if (backToBottomMounted || nextUnreadThread != null || selectToHerePillDirection != null) {
         // Kuikly-era rule kept: the native dispatch capture sits on the pills' ancestor path so
         // a tap on a pill never also starts a gesture on the message row underneath.
@@ -219,14 +353,6 @@ internal fun BoxScope.ThreadMessagesListOverlays(
                 )
             }
             if (nextUnreadThread != null) unreadThreadPill(nextUnreadThread)
-        }
-    }
-    unreadThreadJump?.takeIf { it.direction == ThreadUnreadThreadJumpDirection.Earliest }?.let { earliest ->
-        RaftMessageListJumpControls(
-            modifier = Modifier.align(Alignment.TopCenter).raftSafeAreaHorizontalPadding().zIndex(ThreadJumpControlsZIndex).raftNativeDispatchCapture(),
-            side = RaftMessageListJumpSide.Top,
-        ) {
-            unreadThreadPill(earliest)
         }
     }
 }

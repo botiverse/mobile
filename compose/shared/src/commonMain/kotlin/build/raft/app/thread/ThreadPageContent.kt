@@ -226,7 +226,6 @@ internal data class ThreadPageContentData(
     val newMessageMenuEnabled: Boolean,
     val currentServerSlug: String?,
     val translationStore: SharedMessageTranslationStore?,
-    val visibleReadTailIndex: Int?,
     /** A4 destination contract (task #18, spec §9): non-null when hosted as a detail pane. */
     val adaptiveCloseRequest: RaftAdaptiveDetailCloseRequest?,
     val adaptiveStoreScope: RaftShellStoreScope,
@@ -379,7 +378,6 @@ fun rememberThreadPageContentScaffoldSlots(
     onExportShareImage: suspend (ThreadShareCaptureRect?) -> JSONObject?,
     onSaveShareImage: suspend (String) -> JSONObject?,
     onFirstContentReady: () -> Unit = {},
-    visibleReadTailIndex: Int? = null,
     onVisibleReadTailChange: (Int?) -> Unit = {},
     onViewportFollowsLatestChange: (Boolean) -> Unit = {},
     adaptiveCloseRequest: RaftAdaptiveDetailCloseRequest? = null,
@@ -477,7 +475,6 @@ fun rememberThreadPageContentScaffoldSlots(
                 newMessageMenuEnabled = newMessageMenuEnabled,
                 currentServerSlug = currentServerSlug,
                 translationStore = translationStore,
-                visibleReadTailIndex = visibleReadTailIndex,
                 adaptiveCloseRequest = adaptiveCloseRequest,
                 adaptiveStoreScope = adaptiveStoreScope,
                 adaptiveEventBus = adaptiveEventBus,
@@ -658,7 +655,6 @@ private fun rememberThreadPageContentScaffoldSlotsContent(
     val onExportShareImage = callbacks.onExportShareImage
     val onSaveShareImage = callbacks.onSaveShareImage
     val onFirstContentReady = callbacks.onFirstContentReady
-    val visibleReadTailIndex = data.visibleReadTailIndex
     val adaptiveCloseRequest = data.adaptiveCloseRequest
     val adaptiveStoreScope = data.adaptiveStoreScope
     val adaptiveEventBus = data.adaptiveEventBus

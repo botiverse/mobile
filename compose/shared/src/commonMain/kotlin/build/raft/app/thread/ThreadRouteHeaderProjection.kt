@@ -255,7 +255,7 @@ internal fun rememberThreadRouteHeaderProjection(
             memberAvatarResolver.forJointSurface(jointMessageSurface)
         }
     val lastAcceptedHeaderProjectionState = remember(headerProjectionInput) {
-        mutableStateOf<SharedConversationDirectoryProjection?>(null)
+        mutableStateOf(directoryConversationProjection?.takeIf(headerProjectionInput::acceptsForDisplay))
     }
     var lastAcceptedHeaderProjection by lastAcceptedHeaderProjectionState
     val headerProjectionSource =
@@ -311,7 +311,7 @@ internal fun rememberThreadRouteHeaderProjection(
                     "accepted=${accepted != null}"
             )
         }
-        if (accepted != null) {
+        if (accepted != null && accepted != previous) {
             if (headerProjectionInput.surfaceKind == RaftThreadSurfaceKind.DirectMessage) {
                 bridge.log(
                     "thread_header_dm_diag stage=accepted_store " +

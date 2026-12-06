@@ -473,8 +473,8 @@ internal fun rememberComposerVoiceDictationHost(
     val serverIdObj = remember(effectiveServerId) { effectiveServerId?.let(::ServerId) }
     val signedInUserId = currentSession?.user?.id?.trim()?.takeIf { it.isNotEmpty() }
 
-    LaunchedEffect(serverFeatureFlags, serverIdObj, signedInUserId, prefetchIfUnresolved) {
-        if (!prefetchIfUnresolved || signedInUserId == null || serverIdObj == null) return@LaunchedEffect
+    ThreadAfterMotionEffect(serverFeatureFlags, serverIdObj, signedInUserId, prefetchIfUnresolved) {
+        if (!prefetchIfUnresolved || signedInUserId == null || serverIdObj == null) return@ThreadAfterMotionEffect
         if (!serverFeatureFlags.snapshotFor(serverIdObj).resolved) {
             runCatchingPreservingCancellation {
                 serverFeatureFlags.prefetch(serverIdObj)
@@ -486,8 +486,8 @@ internal fun rememberComposerVoiceDictationHost(
         remember(serverFeatureFlags, serverIdObj, flagRevision) {
             serverFeatureFlags.isVoiceDictationEnabled(serverIdObj)
         }
-    LaunchedEffect(serverFeatureFlags, serverIdObj, signedInUserId, flagEnabled) {
-        if (!flagEnabled || signedInUserId == null || serverIdObj == null) return@LaunchedEffect
+    ThreadAfterMotionEffect(serverFeatureFlags, serverIdObj, signedInUserId, flagEnabled) {
+        if (!flagEnabled || signedInUserId == null || serverIdObj == null) return@ThreadAfterMotionEffect
         runCatchingPreservingCancellation {
             serverFeatureFlags.prefetchVoiceDictationCoreLegacy(serverIdObj)
         }

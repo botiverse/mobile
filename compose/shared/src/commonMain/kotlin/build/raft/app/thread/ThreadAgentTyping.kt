@@ -24,6 +24,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -83,6 +84,9 @@ import build.raft.designsystem.theme.RaftTheme
 import build.raft.designsystem.components.rememberRaftInteractionSource
 import build.raft.designsystem.components.collectIsHoveredAsStateDirect
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 
 /**
  * Agent typing line (raft-design 0042, `working-agents.md` "Who is about to post"; web
@@ -325,11 +329,22 @@ internal fun rememberThreadAgentTyping(
     val store = remember(sharedStores, storeScope) { sharedStores.agentTypingStore(storeScope) }
     val server = serverId?.trim()?.takeIf { it.isNotBlank() }
     LaunchedEffect(store, server) { store.bindServer(server) }
-    val state by store.state.collectAsState()
     val conversation = payload.agentTypingConversation()
-    val agentIds =
-        remember(state, server, conversation) {
-            state.typingAgentIds(server, conversation?.first, conversation?.second)
+    val agentIds by
+        key(store, server, conversation) {
+            val initialAgentIds =
+                remember {
+                    store.state.value.typingAgentIds(server, conversation?.first, conversation?.second)
+                }
+            remember {
+                if (server == null || conversation == null) {
+                    flowOf(emptyList())
+                } else {
+                    store.state
+                        .map { it.typingAgentIds(server, conversation.first, conversation.second) }
+                        .distinctUntilChanged()
+                }
+            }.collectAsState(initialAgentIds)
         }
     // A channel's agents at work (web useChannelWorkingAgents), with the Live agent activity setting.
     val lounges by RaftAgentLounges.lounges.collectAsState()
