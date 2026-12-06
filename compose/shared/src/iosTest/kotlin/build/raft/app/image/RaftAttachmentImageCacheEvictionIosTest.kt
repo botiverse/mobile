@@ -15,8 +15,20 @@ import coil3.request.CachePolicy
 import coil3.request.ErrorResult
 import coil3.request.ImageRequest
 import coil3.request.SuccessResult
-import kotlinx.coroutines.runBlocking
+import kotlinx.atomicfu.atomic
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import platform.Foundation.NSDate
 import platform.Foundation.NSFileManager
+import platform.Foundation.NSRunLoop
+import platform.Foundation.NSThread
+import platform.Foundation.dateWithTimeIntervalSinceNow
+import platform.Foundation.runUntilDate
+import platform.darwin.dispatch_async
+import platform.darwin.dispatch_get_main_queue
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -24,6 +36,10 @@ import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeSource
 
 /**
  * iOS Coil 3 attachment image cache eviction verification (#raft-architecture:#56):
@@ -32,6 +48,51 @@ import kotlin.test.assertTrue
  * memory cache, disk cache, and signed URL cache on iOS as well.
  */
 class RaftAttachmentImageCacheEvictionIosTest {
+    /**
+     * Kotlin/Native `@Test` executes on Darwin's `com.apple.main-thread` without a running
+     * `NSRunLoop`. Coil 3's `RealImageLoader.execute` dispatches continuations through
+     * `Dispatchers.Main.immediate` (`dispatch_get_main_queue()`), so parking the main thread in
+     * `runBlocking` deadlocks as soon as a disk fetch/decode suspends on a background worker and
+     * resumes onto the main queue. Run the suspend body on [Dispatchers.Default] while pumping
+     * `NSRunLoop.mainRunLoop` with a bounded timeout.
+     */
+    private fun runIosSuspendTest(
+        timeout: Duration = 30.seconds,
+        block: suspend () -> Unit,
+    ) {
+        val finished = atomic(false)
+        val failure = atomic<Throwable?>(null)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val job =
+                scope.launch {
+                    try {
+                        block()
+                    } catch (t: Throwable) {
+                        failure.value = t
+                    } finally {
+                        finished.value = true
+                        dispatch_async(dispatch_get_main_queue()) {}
+                    }
+                }
+            val start = TimeSource.Monotonic.markNow()
+            while (!finished.value && start.elapsedNow() < timeout) {
+                val tick = TimeSource.Monotonic.markNow()
+                NSRunLoop.mainRunLoop.runUntilDate(NSDate.dateWithTimeIntervalSinceNow(0.01))
+                if (!finished.value && tick.elapsedNow() < 1.milliseconds) {
+                    NSThread.sleepForTimeInterval(0.002)
+                }
+            }
+            if (!finished.value) {
+                job.cancel()
+                throw AssertionError("iOS suspend test timed out after $timeout")
+            }
+            failure.value?.let { throw it }
+        } finally {
+            scope.cancel()
+        }
+    }
+
     // Valid 1x1 RGB PNG (69 bytes).
     private val samplePngBytes =
         byteArrayOf(
@@ -44,7 +105,7 @@ class RaftAttachmentImageCacheEvictionIosTest {
         val editor = assertNotNull(diskCache.openEditor(key), "iOS disk cache editor must open for $key")
         diskCache.fileSystem.write(editor.data) { write(samplePngBytes) }
         diskCache.fileSystem.write(editor.metadata) {
-            writeUtf8(RaftImageDiskMetadata("image/png", storedAtEpochMillis = 1L).encode())
+            writeUtf8(RaftImageDiskMetadata("image/png", storedAtEpochMillis = raftImageNowEpochMillis()).encode())
         }
         editor.commit()
         assertNotNull(diskCache.openSnapshot(key), "iOS disk cache entry must be readable after commit").close()
@@ -71,7 +132,7 @@ class RaftAttachmentImageCacheEvictionIosTest {
     }
 
     @Test
-    fun iosEvictAttachmentImageCachesRemovesOriginalThumbRasterFromMemoryDiskAndUrlCache(): Unit = runBlocking {
+    fun iosEvictAttachmentImageCachesRemovesOriginalThumbRasterFromMemoryDiskAndUrlCache() = runIosSuspendTest {
         val revokedId = "ios-revoked-1111-2222-3333"
         val keptId = "ios-kept-aaaa-bbbb-cccc"
         val owner = AuthenticatedRouteOwner("env-test", "account-a", "server-a")
@@ -111,7 +172,6 @@ class RaftAttachmentImageCacheEvictionIosTest {
                 assertNotNull(diskCache.openSnapshot(key), "iOS unrelated attachment disk key $key must stay").close()
             }
             assertNotNull(urlCache.get(keptUrlKey))
-            Unit
         } finally {
             urlCache.clear()
             runCatching { loader.memoryCache?.clear() }
@@ -123,7 +183,7 @@ class RaftAttachmentImageCacheEvictionIosTest {
     }
 
     @Test
-    fun iosClearAttachmentImageCachesEvictsAttachmentKeysAndDiskCache() = runBlocking {
+    fun iosClearAttachmentImageCachesEvictsAttachmentKeysAndDiskCache() = runIosSuspendTest {
         val attachmentId = "ios-access-lost-1111"
         val thumbKey = assertNotNull(raftAttachmentThumbnailImageCacheKey(attachmentId))
         val avatarUrl = "https://cdn.example/avatars/ios-u1.png"
@@ -152,7 +212,7 @@ class RaftAttachmentImageCacheEvictionIosTest {
     }
 
     @Test
-    fun iosColdLaunchClearImageCachesDeletesDiskDirectoryImmediatelyAndStaysEmptyOnInit() = runBlocking {
+    fun iosColdLaunchClearImageCachesDeletesDiskDirectoryImmediatelyAndStaysEmptyOnInit() = runIosSuspendTest {
         val attachmentId = "ios-cold-logout-1111"
         val thumbKey = assertNotNull(raftAttachmentThumbnailImageCacheKey(attachmentId))
         val diskDir = assertNotNull(raftImageDiskCacheDirectory(PlatformContext.INSTANCE)).toString()
