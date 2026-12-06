@@ -61,7 +61,6 @@ class SharedActivityStoreLiveRealtimeTest {
 
     @Test
     fun presenceNoiseDoesNotBlockSilentPullAndTaskDeleteRemindersPrefsReconcileActivity() = runTest {
-        var clock = 100_000L
         val taskRow =
             threadItem("task-ch-1").copy(
                 key = "task:task-1",
@@ -73,19 +72,20 @@ class SharedActivityStoreLiveRealtimeTest {
                 backgroundScope,
                 inbox,
                 realtimeBackgroundRefreshIntervalMillis = 1_000L,
-                nowMillis = { clock },
+                nowMillis = { testScheduler.currentTime },
             )
         store.dispatch(SharedActivityIntent.LoadInitial)
         runCurrent()
         assertEquals(1, inbox.initialLoadCount)
 
-        // Presence frame must not mark silentPullGate synced.
+        // Wait past LoadInitial's coalesce window, then deliver presence noise: must not block SilentPull.
+        advanceTimeBy(RAFT_FRESHNESS_COALESCE_MILLIS + 1_000L)
         store.applyLiveRealtime(
             SharedActivityIntent.ApplyRealtimeEvent(
                 MemberPresenceUpdated(memberId = MemberId("agent-1"), presence = Presence.Active),
             ),
         )
-        clock += 2_000L
+        advanceTimeBy(2_000L)
         store.dispatch(SharedActivityIntent.SilentPull)
         runCurrent()
         assertEquals(2, inbox.initialLoadCount, "presence noise must not block SilentPull")

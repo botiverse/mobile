@@ -592,6 +592,7 @@ class AgentWorkersStoreTest {
                 liveConnectionToken = { 1L },
             )
         store.dispatch(AgentWorkersIntent.Bind(serverId, agent1, enabled = true))
+        runCurrent()
         store.dispatch(AgentWorkersIntent.SetPanelOpen(true))
         runCurrent()
         assertEquals(2, reads)
