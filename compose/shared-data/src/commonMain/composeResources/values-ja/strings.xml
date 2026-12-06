@@ -3190,6 +3190,7 @@
     <string name="drafts_row_task_untitled">タスク</string>
     <string name="drafts_row_unknown_conversation">会話</string>
     <string name="drafts_row_draft_label">下書き：</string>
+    <string name="drafts_row_failed_send_label">送信失敗：</string>
     <string name="drafts_empty_title">下書きはありません</string>
     <string name="drafts_empty_detail">どの会話でも、書きかけで送っていないメッセージはここに残ります。</string>
     <string name="saved_action_load_more">さらに読み込む</string>

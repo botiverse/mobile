@@ -682,6 +682,7 @@ internal fun SharedHomeScreen(
                     draftPersistSlice = draftPersistSlice,
                     networkClient = draftsSource?.networkClient,
                     refreshTick = if (active) 1 else 0,
+                    failedSendsSource = draftsSource?.failedSendsSource,
                 )
             val conversationDirectoryIds =
                 remember(snapshot.channels, snapshot.directMessages) {

@@ -521,4 +521,68 @@ class ThreadPendingSendJournalTest {
             createdAtEpochMillis = 123L,
         )
     }
+
+    @Test
+    fun listFailedSendsForServerReturnsOnlyFailedRowsAndBumpsChangeVersion() {
+        withDatabase { path ->
+            val provenance = provenance()
+            val otherServer = provenance(serverId = "server-b")
+            val otherPrincipal = provenance(principalId = "principal-b")
+            val channelRoute = route("channel-a")
+            val sendingMsg = message("local-send-sending", "rand-sending")
+            val failedMsg = message("local-send-failed", "rand-failed")
+            val otherServerMsg = message("local-send-other-server", "rand-other-server")
+            val otherPrincipalMsg = message("local-send-other-principal", "rand-other-principal")
+
+            JdbcSqliteDriver(url(path)).use { driver ->
+                val journal = journal(driver)
+                val v0 = journal.changeVersion.value
+                assertTrue(journal.persistSending(provenance, channelRoute, sendingMsg))
+                assertTrue(journal.persistSending(provenance, channelRoute, failedMsg))
+                assertTrue(journal.persistSending(otherServer, channelRoute, otherServerMsg))
+                assertTrue(journal.persistSending(otherPrincipal, channelRoute, otherPrincipalMsg))
+                assertTrue(journal.changeVersion.value > v0)
+
+                // While still "sending", nothing appears in failed listings.
+                assertEquals(
+                    emptyList(),
+                    journal.listFailedSendsForServer(provenance.environmentId, provenance.principalId, provenance.serverId),
+                )
+
+                val vBeforeFail = journal.changeVersion.value
+                assertTrue(journal.markFailed(provenance, channelRoute, failedMsg.id, "network_error", "offline"))
+                assertTrue(journal.markFailed(otherServer, channelRoute, otherServerMsg.id, "network_error", "offline"))
+                assertTrue(journal.markFailed(otherPrincipal, channelRoute, otherPrincipalMsg.id, "network_error", "offline"))
+                assertTrue(journal.changeVersion.value > vBeforeFail)
+
+                val listed =
+                    journal.listFailedSendsForServer(
+                        environmentId = provenance.environmentId,
+                        principalId = provenance.principalId,
+                        serverId = provenance.serverId,
+                    )
+                assertEquals(1, listed.size)
+                val item = listed.single()
+                assertEquals("local-send-failed", item.localId)
+                assertEquals("server-a", item.serverId)
+                assertEquals("channel-a", item.sendChannelId)
+                assertEquals("hello", item.text)
+                assertEquals(123L, item.createdAtEpochMillis)
+                assertEquals("network_error", item.errorCode)
+                assertEquals("offline", item.errorMessage)
+
+                // Consuming the failed message removes it and increments changeVersion.
+                val vBeforeConsume = journal.changeVersion.value
+                assertEquals(
+                    ThreadPendingSendJournal.ConsumeResult.Deleted,
+                    journal.consume(provenance, channelRoute, failedMsg.id),
+                )
+                assertTrue(journal.changeVersion.value > vBeforeConsume)
+                assertEquals(
+                    emptyList(),
+                    journal.listFailedSendsForServer(provenance.environmentId, provenance.principalId, provenance.serverId),
+                )
+            }
+        }
+    }
 }

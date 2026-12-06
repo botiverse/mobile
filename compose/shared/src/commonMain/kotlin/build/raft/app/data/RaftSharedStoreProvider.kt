@@ -657,6 +657,30 @@ internal class RaftSharedStoreProvider private constructor(
      * stop them. Cancelled on remove / send, sign-out and lost server access; not persisted.
      */
     internal val composerDraftUploads = RaftComposerDraftUploads(threadSendScope)
+
+    /** Failed-to-send messages for the currently bound account, surfaced in Drafts (`#proj-mobile:#579`). */
+    internal val failedSendsSource: RaftFailedSendsSource =
+        object : RaftFailedSendsSource {
+            private fun readForBinding(
+                binding: RaftAccountBinding<ProcessPresenceAuthContext>,
+                serverId: String,
+            ): List<ThreadPendingSendFailedListing> {
+                val account = (binding as? RaftAccountBinding.SignedIn)?.account ?: return emptyList()
+                return threadPendingSendJournal.listFailedSendsForServer(
+                    environmentId = account.environmentId,
+                    principalId = account.accountId,
+                    serverId = serverId,
+                )
+            }
+
+            override fun current(serverId: String): List<ThreadPendingSendFailedListing> =
+                readForBinding(accountBinding.value, serverId)
+
+            override fun observe(serverId: String): Flow<List<ThreadPendingSendFailedListing>> =
+                combine(accountBinding, threadPendingSendJournal.changeVersion) { binding, _ ->
+                    readForBinding(binding, serverId)
+                }
+        }
     /** `slock #16493`: `channel:joined` acks for open Agent Lounge tail catch-up. */
     internal val channelJoinedSignals = RaftChannelJoinedSignals()
     /**

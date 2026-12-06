@@ -3191,6 +3191,7 @@
     <string name="drafts_row_task_untitled">Task</string>
     <string name="drafts_row_unknown_conversation">A conversation</string>
     <string name="drafts_row_draft_label">Draft:</string>
+    <string name="drafts_row_failed_send_label">Failed to send:</string>
     <string name="drafts_empty_title">No drafts</string>
     <string name="drafts_empty_detail">A message you start and don't send waits here, from any conversation.</string>
     <string name="saved_action_load_more">Load more</string>

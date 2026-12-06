@@ -38,9 +38,11 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import build.raft.app.data.RaftAgentLounges
@@ -51,11 +53,13 @@ import build.raft.app.data.HomeDirectMessageRow
 import build.raft.app.data.HomeSnapshot
 import build.raft.app.data.RaftDraftChannelPlace
 import build.raft.app.data.RaftDraftPlaceKind
+import build.raft.app.data.RaftFailedSendsSource
 import build.raft.app.data.RaftNetworkClient
 import build.raft.app.data.SharedConversationDirectoryState
 import build.raft.app.data.SharedPreferenceStore
 import build.raft.app.data.SharedTasksDataStore
 import build.raft.app.data.SharedTasksScope
+import build.raft.app.data.ThreadPendingSendFailedListing
 import build.raft.app.data.extractQuoteReplyPreviewText
 import build.raft.app.data.formatTaskConversationRef
 import build.raft.app.data.parseRaftDraftChannelPlace
@@ -298,13 +302,15 @@ internal fun SharedThreadComposerDraftRecord.resolveRaftDraftPlace(
     }
 }
 
-/** One listed draft. */
+/** One listed draft or failed-to-send message. */
 @Immutable
 internal data class RaftDraftEntry(
     val key: String,
     val text: String,
     val editedAtEpochMillis: Long?,
     val place: RaftDraftPlace,
+    val isFailedSend: Boolean = false,
+    val attachmentCount: Int = 0,
 )
 
 /** The Drafts list and the conversations still to ask the server about. */
@@ -334,15 +340,19 @@ internal data class RaftDraftListing(
     }
 }
 
+private const val RaftFailedSendEntryKeyPrefix = "failed-send:"
+
 /**
- * The listed drafts: a draft whose text is only whitespace (an attachment or an "as task" toggle
- * alone keeps a key) is not one; nor is one this server can't place. Newest edit first; drafts saved
- * before edit times were kept come last, in key order.
+ * The listed drafts and failed-to-send messages: a composer draft whose text is only whitespace
+ * (an attachment or an "as task" toggle alone keeps a key) is not one; a failed-to-send message
+ * with text or attachments is included; nor is one this server can't place. Newest first; drafts
+ * saved before edit times were kept come last, in key order.
  */
 internal fun raftDraftListing(
     drafts: List<SharedThreadComposerDraftListing>,
     directory: RaftDraftDirectory,
     lookups: Map<String, RaftDraftChannelPlace?>,
+    failedSends: List<ThreadPendingSendFailedListing> = emptyList(),
 ): RaftDraftListing {
     val entries = mutableListOf<RaftDraftEntry>()
     val lookupIds = linkedSetOf<String>()
@@ -355,10 +365,41 @@ internal fun raftDraftListing(
             RaftDraftPlaceResolution.NotHere -> Unit
         }
     }
+    failedSends.forEach { failed ->
+        if (failed.text.isBlank() && failed.attachmentCount <= 0) return@forEach
+        val entryKey = "$RaftFailedSendEntryKeyPrefix${failed.localId}"
+        val record =
+            SharedThreadComposerDraftRecord(
+                key = entryKey,
+                sendChannelId = failed.sendChannelId,
+                parentMessageId = failed.parentMessageId,
+                mentionChannelId = failed.mentionChannelId,
+            )
+        when (val resolution = record.resolveRaftDraftPlace(directory, lookups, draftServerId = failed.serverId)) {
+            is RaftDraftPlaceResolution.Placed ->
+                entries +=
+                    RaftDraftEntry(
+                        key = entryKey,
+                        text = failed.text,
+                        editedAtEpochMillis = failed.createdAtEpochMillis,
+                        place = resolution.place,
+                        isFailedSend = true,
+                        attachmentCount = failed.attachmentCount,
+                    )
+            is RaftDraftPlaceResolution.NeedsLookup -> lookupIds += resolution.channelId
+            RaftDraftPlaceResolution.NotHere -> Unit
+        }
+    }
     val deduplicated =
         entries
             .sortedWith(RaftDraftEntryOrder)
-            .distinctBy { entry -> entry.place.canonicalDraftListIdentity() }
+            .distinctBy { entry ->
+                if (entry.isFailedSend) {
+                    "failed:${entry.key}"
+                } else {
+                    entry.place.canonicalDraftListIdentity()
+                }
+            }
     return RaftDraftListing(entries = deduplicated, lookupChannelIds = lookupIds)
 }
 
@@ -648,6 +689,7 @@ internal class RaftDraftPlaceLookups(
 internal class RaftDraftsSource(
     val networkClient: RaftNetworkClient?,
     val tasksDataStore: SharedTasksDataStore?,
+    val failedSendsSource: RaftFailedSendsSource? = null,
 )
 
 /**
@@ -675,9 +717,10 @@ internal val SharedRaftDraftPlaceLookups =
 internal const val RaftDraftLookupRetryMillis = 30_000L
 
 /**
- * The current server's draft listing, kept up to date with the draft store, Home and the task store,
- * asking the server (three at a time) for what only it can place, once Home has loaded ([directory]
- * built from a Home snapshot: before that every channel draft would look unknown and cost a request).
+ * The current server's draft listing (composer drafts + durably failed sends), kept up to date with
+ * the draft store, pending-send journal, Home and the task store, asking the server (three at a
+ * time) for what only it can place, once Home has loaded ([directory] built from a Home snapshot:
+ * before that every channel draft would look unknown and cost a request).
  */
 @Composable
 internal fun rememberRaftDraftListing(
@@ -687,18 +730,28 @@ internal fun rememberRaftDraftListing(
     /** Re-read the stored texts (they change without the set of keys changing). */
     refreshTick: Int = 0,
     lookups: RaftDraftPlaceLookups = SharedRaftDraftPlaceLookups,
+    failedSendsSource: RaftFailedSendsSource? = null,
 ): RaftDraftListing {
     if (directory == null || draftPersistSlice == null) return RaftDraftListing.Empty
     val records by draftPersistSlice.activeDraftRecordsState.collectAsState()
     val recordsKnown by draftPersistSlice.activeDraftRecordsKnown.collectAsState()
     val drafts = remember(draftPersistSlice, records, refreshTick) { draftPersistSlice.draftListings() }
+    val failedSendsFlow =
+        remember(failedSendsSource, directory.serverId, refreshTick) {
+            failedSendsSource?.observe(directory.serverId) ?: flowOf(emptyList())
+        }
+    val initialFailedSends =
+        remember(failedSendsSource, directory.serverId, refreshTick) {
+            failedSendsSource?.current(directory.serverId).orEmpty()
+        }
+    val failedSends by failedSendsFlow.collectAsState(initialFailedSends)
     val allAnswers by lookups.state.collectAsState()
     val boundAccount by lookups.boundAccountState.collectAsState()
     val serverAnswers =
         boundAccount?.let { account -> allAnswers[RaftDraftPlaceLookups.Scope(account, directory.serverId)] }.orEmpty()
     val listing =
-        remember(drafts, directory, serverAnswers, recordsKnown) {
-            raftDraftListing(drafts, directory, serverAnswers).copy(recordsKnown = recordsKnown)
+        remember(drafts, failedSends, directory, serverAnswers, recordsKnown) {
+            raftDraftListing(drafts, directory, serverAnswers, failedSends).copy(recordsKnown = recordsKnown)
         }
     if (networkClient != null && boundAccount != null) {
         LaunchedEffect(boundAccount, directory.serverId, listing.lookupChannelIds, networkClient) {
@@ -789,6 +842,8 @@ internal data class RaftDraftRowModel(
     val preview: String,
     /** ISO-8601, for the relative time; null for a draft without an edit time. */
     val editedAt: String?,
+    /** True when this row represents a durably failed local message send rather than an unsent composer draft. */
+    val isFailedSend: Boolean = false,
 )
 
 /** The localized words a draft row needs. */
@@ -798,6 +853,7 @@ internal data class RaftDraftRowLabels(
     val taskUntitled: String,
     val unknownConversation: String,
     val prefix: (String) -> String,
+    val attachments: (Int) -> String = { count -> if (count == 1) "1 attachment" else "$count attachments" },
 )
 
 private fun HomeConversationRow.raftDraftDmPeer(): ActivityConversationDmPeer =
@@ -820,7 +876,8 @@ private fun HomeConversationRow?.raftDraftChannelRef(fallback: String): String =
 internal fun RaftDraftEntry.toRaftDraftRowModel(directory: RaftDraftDirectory, labels: RaftDraftRowLabels): RaftDraftRowModel {
     // web DraftsPanel (botiverse/slock #16158): a quote reply's draft reads its own words, or the
     // quote's words while nothing is typed after it, never `>` or its `msg=` line.
-    val preview = extractQuoteReplyPreviewText(text).lineSequence().map(String::trim).firstOrNull(String::isNotEmpty).orEmpty()
+    val rawPreview = extractQuoteReplyPreviewText(text).lineSequence().map(String::trim).firstOrNull(String::isNotEmpty).orEmpty()
+    val preview = rawPreview.ifEmpty { if (attachmentCount > 0) labels.attachments(attachmentCount) else "" }
     val editedAt = editedAtEpochMillis?.let { Instant.fromEpochMilliseconds(it).toString() }
     fun leading(
         kind: ActivityConversationLeadingKind,
@@ -873,6 +930,7 @@ internal fun RaftDraftEntry.toRaftDraftRowModel(directory: RaftDraftDirectory, l
                 prefix = null,
                 preview = preview,
                 editedAt = editedAt,
+                isFailedSend = isFailedSend,
             )
         }
         is RaftDraftPlace.Thread -> {
@@ -898,6 +956,7 @@ internal fun RaftDraftEntry.toRaftDraftRowModel(directory: RaftDraftDirectory, l
                 prefix = null,
                 preview = preview,
                 editedAt = editedAt,
+                isFailedSend = isFailedSend,
             )
         }
         is RaftDraftPlace.Task -> {
@@ -927,6 +986,7 @@ internal fun RaftDraftEntry.toRaftDraftRowModel(directory: RaftDraftDirectory, l
                 prefix = ref?.let(labels.prefix),
                 preview = preview,
                 editedAt = editedAt,
+                isFailedSend = isFailedSend,
             )
         }
     }
@@ -938,12 +998,17 @@ internal fun rememberRaftDraftRowLabels(): RaftDraftRowLabels {
     val taskUntitled = stringResource(Res.string.drafts_row_task_untitled)
     val unknown = stringResource(Res.string.drafts_row_unknown_conversation)
     val prefix = stringResource(Res.string.activity_list_thread_channel, RaftDraftLabelSlot)
-    return remember(threadIn, taskUntitled, unknown, prefix) {
+    val attachmentsOne = stringResource(Res.string.thread_inline_reply_attachments_one)
+    val attachmentsMany = stringResource(Res.string.thread_inline_reply_attachments_many, 0)
+    return remember(threadIn, taskUntitled, unknown, prefix, attachmentsOne, attachmentsMany) {
         RaftDraftRowLabels(
             threadIn = { name -> threadIn.replace(RaftDraftLabelSlot, name) },
             taskUntitled = taskUntitled,
             unknownConversation = unknown,
             prefix = { ref -> prefix.replace(RaftDraftLabelSlot, ref) },
+            attachments = { count ->
+                if (count <= 1) attachmentsOne else attachmentsMany.replace("0", count.toString())
+            },
         )
     }
 }
@@ -982,6 +1047,7 @@ internal fun RaftDraftRow(
     val titleLine = with(density) { typography.subhead.lineHeight.toDp() }
     val bodyLine = with(density) { typography.callout.lineHeight.toDp() }
     val draftLabel = stringResource(Res.string.drafts_row_draft_label)
+    val failedSendLabel = stringResource(Res.string.drafts_row_failed_send_label)
     val openLabel = stringResource(Res.string.common_open)
     var pressed by remember(model.key) { mutableStateOf(false) }
     val hoverSource = rememberRaftInteractionSource()
@@ -1065,32 +1131,47 @@ internal fun RaftDraftRow(
                 }
                 val markWidth = with(density) { (RaftDraftMarkSize + 4.dp).toSp() }
                 val markHeight = with(density) { RaftDraftMarkSize.toSp() }
-                val hint = colors.foregroundHint
+                val markIcon = if (model.isFailedSend) RaftLucideIconName.TriangleAlert else RaftLucideIconName.Pencil
+                val markColor = if (model.isFailedSend) colors.dangerStrong else colors.foregroundHint
                 val inlineContent =
-                    remember(markWidth, markHeight, hint) {
+                    remember(markWidth, markHeight, markIcon, markColor) {
                         mapOf(
                             RaftDraftMarkInlineId to
                                 InlineTextContent(Placeholder(markWidth, markHeight, PlaceholderVerticalAlign.TextCenter)) {
                                     RaftLucideIcon(
-                                        RaftLucideIconName.Pencil,
+                                        markIcon,
                                         Modifier.padding(end = 4.dp).size(RaftDraftMarkSize),
-                                        color = raftArgbHex(hint),
+                                        color = raftArgbHex(markColor),
                                     )
                                 }
                         )
                     }
+                val danger = colors.dangerStrong
                 val body =
-                    remember(model.prefix, model.preview) {
+                    remember(model.isFailedSend, failedSendLabel, danger, model.prefix, model.preview) {
                         buildAnnotatedString {
                             appendInlineContent(RaftDraftMarkInlineId, alternateText = " ")
+                            if (model.isFailedSend) {
+                                withStyle(SpanStyle(color = danger, fontWeight = FontWeight.Medium)) {
+                                    append(failedSendLabel)
+                                }
+                                if (model.prefix != null || model.preview.isNotEmpty()) {
+                                    append(" ")
+                                }
+                            }
                             model.prefix?.let { append("$it ") }
                             append(model.preview)
                         }
                     }
                 ActivityExcerptBesideMarks(
                     text = body,
-                    // Screen readers hear "Draft:" where the pencil is (web `aria-label`).
-                    accessibilityText = listOfNotNull(draftLabel, model.prefix, model.preview).joinToString(" "),
+                    // Screen readers hear "Draft:" (or "Failed to send:") where the mark icon is.
+                    accessibilityText =
+                        listOfNotNull(
+                            if (model.isFailedSend) failedSendLabel else draftLabel,
+                            model.prefix,
+                            model.preview.takeIf { it.isNotEmpty() },
+                        ).joinToString(" "),
                     style = typography.callout,
                     color = colors.foregroundMuted,
                     inlineContent = inlineContent,

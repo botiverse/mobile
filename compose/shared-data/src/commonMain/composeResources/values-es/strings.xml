@@ -3187,6 +3187,7 @@
     <string name="drafts_row_task_untitled">Tarea</string>
     <string name="drafts_row_unknown_conversation">Una conversación</string>
     <string name="drafts_row_draft_label">Borrador:</string>
+    <string name="drafts_row_failed_send_label">Error al enviar:</string>
     <string name="drafts_empty_title">No hay borradores</string>
     <string name="drafts_empty_detail">Un mensaje que empiezas y no envías espera aquí, de cualquier conversación.</string>
     <string name="saved_action_load_more">Cargar más</string>

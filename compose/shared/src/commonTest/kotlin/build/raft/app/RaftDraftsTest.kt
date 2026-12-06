@@ -5,6 +5,7 @@ import build.raft.app.data.HomeDirectMessageRow
 import build.raft.app.data.InMemoryRaftKeyValueStore
 import build.raft.app.data.RaftDraftChannelPlace
 import build.raft.app.data.SharedConversationDirectoryState
+import build.raft.app.data.ThreadPendingSendFailedListing
 import build.raft.app.data.parseRaftDraftChannelPlace
 import build.raft.app.model.ChannelId
 import build.raft.app.model.ConversationKind
@@ -704,5 +705,186 @@ class RaftDraftsTest {
         restarted.bindAccount("env|user-a")
         val scope = RaftDraftPlaceLookups.Scope("env|user-a", "s1")
         assertEquals(setOf("c3", "c4", "c5"), restarted.state.value[scope]?.keys)
+    }
+
+    @Test
+    fun failedSendsAreListedAlongsideComposerDraftsSortedNewestFirst() {
+        val drafts =
+            listOf(
+                draft(root("general"), "still typing in general", 200, serverId = "s1"),
+                draft(root("dm-alice"), "draft for alice", 50, serverId = "s1"),
+            )
+        val failed =
+            listOf(
+                ThreadPendingSendFailedListing(
+                    localId = "local-send-1",
+                    serverId = "s1",
+                    sendChannelId = "general",
+                    parentMessageId = null,
+                    mentionChannelId = "general",
+                    text = "failed channel msg",
+                    attachmentCount = 0,
+                    createdAtEpochMillis = 300,
+                    errorCode = "network_error",
+                    errorMessage = "offline",
+                ),
+                ThreadPendingSendFailedListing(
+                    localId = "local-send-2",
+                    serverId = "s1",
+                    sendChannelId = "thread-1",
+                    parentMessageId = "msg-1",
+                    mentionChannelId = "general",
+                    text = "failed thread reply",
+                    attachmentCount = 0,
+                    createdAtEpochMillis = 150,
+                    errorCode = "timeout",
+                    errorMessage = null,
+                ),
+                ThreadPendingSendFailedListing(
+                    localId = "local-send-3",
+                    serverId = "s1",
+                    sendChannelId = "conv-7",
+                    parentMessageId = null,
+                    mentionChannelId = "conv-7",
+                    text = "failed task reply",
+                    attachmentCount = 0,
+                    createdAtEpochMillis = 100,
+                    errorCode = "http_500",
+                    errorMessage = null,
+                ),
+                // Failed send on another server is excluded without network lookup.
+                ThreadPendingSendFailedListing(
+                    localId = "local-send-other",
+                    serverId = "s-other",
+                    sendChannelId = "other-chan",
+                    parentMessageId = null,
+                    mentionChannelId = "other-chan",
+                    text = "wrong server",
+                    attachmentCount = 0,
+                    createdAtEpochMillis = 999,
+                    errorCode = "network_error",
+                    errorMessage = null,
+                ),
+            )
+
+        val listing = raftDraftListing(drafts, directory, lookups = emptyMap(), failedSends = failed)
+
+        assertEquals(emptySet(), listing.lookupChannelIds)
+        // Same conversation (#general) keeps BOTH the failed send AND the composer draft.
+        assertEquals(5, listing.count)
+        assertEquals(
+            listOf(
+                "failed-send:local-send-1" to true,
+                "send=general|parent=_|mention=general" to false,
+                "failed-send:local-send-2" to true,
+                "failed-send:local-send-3" to true,
+                "send=dm-alice|parent=_|mention=dm-alice" to false,
+            ),
+            listing.entries.map { it.key to it.isFailedSend },
+        )
+        assertEquals(
+            listOf(
+                RaftDraftPlace.Conversation("general", directMessage = false),
+                RaftDraftPlace.Conversation("general", directMessage = false),
+                RaftDraftPlace.Thread("general", "msg-1", "thread-1"),
+                RaftDraftPlace.Task("conv-7", parentChannelId = "general", taskId = "task-7"),
+                RaftDraftPlace.Conversation("dm-alice", directMessage = true),
+            ),
+            listing.entries.map { it.place },
+        )
+    }
+
+    @Test
+    fun attachmentOnlyFailedSendIsListedAndRendersAttachmentFallbackPreview() {
+        val failed =
+            listOf(
+                ThreadPendingSendFailedListing(
+                    localId = "local-send-att",
+                    serverId = "s1",
+                    sendChannelId = "dm-alice",
+                    parentMessageId = null,
+                    mentionChannelId = "dm-alice",
+                    text = "   ",
+                    attachmentCount = 2,
+                    createdAtEpochMillis = 500,
+                    errorCode = "network_error",
+                    errorMessage = null,
+                ),
+                // Multiple failed sends in the same DM remain distinct entries.
+                ThreadPendingSendFailedListing(
+                    localId = "local-send-att-2",
+                    serverId = "s1",
+                    sendChannelId = "dm-alice",
+                    parentMessageId = null,
+                    mentionChannelId = "dm-alice",
+                    text = "",
+                    attachmentCount = 1,
+                    createdAtEpochMillis = 400,
+                    errorCode = "network_error",
+                    errorMessage = null,
+                ),
+                // Truly empty (no text, no attachments) is skipped.
+                ThreadPendingSendFailedListing(
+                    localId = "local-send-empty",
+                    serverId = "s1",
+                    sendChannelId = "general",
+                    parentMessageId = null,
+                    mentionChannelId = "general",
+                    text = " ",
+                    attachmentCount = 0,
+                    createdAtEpochMillis = 600,
+                    errorCode = "network_error",
+                    errorMessage = null,
+                ),
+            )
+
+        val listing = raftDraftListing(emptyList(), directory, lookups = emptyMap(), failedSends = failed)
+        assertEquals(2, listing.count)
+
+        val labels =
+            RaftDraftRowLabels(
+                threadIn = { "Thread in $it" },
+                taskUntitled = "Task",
+                unknownConversation = "A conversation",
+                prefix = { "$it ·" },
+                attachments = { count -> if (count == 1) "1 attachment" else "$count attachments" },
+            )
+        val rows = listing.entries.map { it.toRaftDraftRowModel(directory, labels) }
+        assertTrue(rows.all { it.isFailedSend })
+        assertEquals(listOf("2 attachments", "1 attachment"), rows.map { it.preview })
+    }
+
+    @Test
+    fun failedSendInUnknownChannelRequestsLookupAndPlacesOnceResolved() {
+        val failed =
+            listOf(
+                ThreadPendingSendFailedListing(
+                    localId = "local-send-unjoined",
+                    serverId = "s1",
+                    sendChannelId = "unjoined-chan",
+                    parentMessageId = null,
+                    mentionChannelId = "unjoined-chan",
+                    text = "retry me",
+                    attachmentCount = 0,
+                    createdAtEpochMillis = 100,
+                    errorCode = "network_error",
+                    errorMessage = null,
+                ),
+            )
+        val asking = raftDraftListing(emptyList(), directory, lookups = emptyMap(), failedSends = failed)
+        assertEquals(0, asking.count)
+        assertEquals(setOf("unjoined-chan"), asking.lookupChannelIds)
+
+        val resolved =
+            raftDraftListing(
+                emptyList(),
+                directory,
+                lookups = mapOf("unjoined-chan" to RaftDraftChannelPlace("unjoined-chan", "channel")),
+                failedSends = failed,
+            )
+        assertEquals(emptySet(), resolved.lookupChannelIds)
+        assertEquals(1, resolved.count)
+        assertTrue(resolved.entries.single().isFailedSend)
+        assertEquals(RaftDraftPlace.Conversation("unjoined-chan", directMessage = false), resolved.entries.single().place)
     }
 }
