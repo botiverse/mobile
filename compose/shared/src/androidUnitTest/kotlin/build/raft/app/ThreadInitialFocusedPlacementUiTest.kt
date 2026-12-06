@@ -308,4 +308,102 @@ class ThreadInitialFocusedPlacementUiTest {
             mainClock.autoAdvance = true
             waitForIdle()
         }
+
+    @Test
+    fun cachedFocusedOpenNearTailClampsCleanlyToRenderedBottomWithoutExtraScrolls() =
+        runRobolectricComposeUiTest {
+            val totalMessages = 30
+            val messages = (0 until totalMessages).map { "m$it" }
+            val focusedIndex = 27
+            val positioned = mutableStateOf(false)
+            val refreshing = mutableStateOf(true)
+            val session =
+                ThreadOpenTraceSession(
+                    surfaceKind = RaftThreadSurfaceKind.ReplyThread,
+                    openKind = "focused",
+                    sampleRate = 1.0,
+                    recordCondition = "trace_sample",
+                    viewKey = "focused-open-near-tail",
+                    nowMs = { mainClock.currentTime },
+                    nowEpochMs = { 0L },
+                )
+            lateinit var viewport: ThreadListViewport
+            lateinit var owner: ThreadInitialFocusedPlacementOwner
+            lateinit var scope: CoroutineScope
+            mainClock.autoAdvance = false
+            setContent {
+                val raw =
+                    rememberLazyListState(
+                        initialFirstVisibleItemIndex =
+                            threadInitialFirstVisibleItemIndex(
+                                reverseLayout = true,
+                                latestItemIndex = totalMessages - 1,
+                                lazyItemCount = totalMessages,
+                                focusedItemIndex = focusedIndex,
+                            )
+                    )
+                viewport = remember(raw) { ThreadListViewport(raw, reverse = true) }
+                scope = rememberCoroutineScope()
+                owner =
+                    remember(viewport) {
+                        ThreadInitialFocusedPlacementOwner(
+                            listState = viewport,
+                            scope = scope,
+                            armed = true,
+                        )
+                    }
+                LazyColumn(
+                    state = raw,
+                    reverseLayout = true,
+                    verticalArrangement = Arrangement.Bottom,
+                    modifier =
+                        Modifier
+                            .fillMaxSize()
+                            .onGloballyPositioned {
+                                owner.afterLayout(
+                                    owns = { !viewport.isScrollInProgress && !viewport.isRetired },
+                                    retiredByHost = { positioned.value },
+                                    focusedForwardIndex = { focusedIndex },
+                                    placement = { LazyViewportAnchorPlacement.Focused },
+                                    minBottomReservePx = 100,
+                                )
+                            },
+                ) {
+                    items(messages.asReversed(), key = { it }) {
+                        Box(Modifier.fillMaxWidth().height(120.dp))
+                    }
+                }
+                ThreadOpenShiftRecorderEffect(session = session, listState = viewport, typeScaleKey = 0) { inputs ->
+                    inputs.status = "content"
+                    inputs.messageRows = totalMessages
+                    inputs.backgroundRefreshing = refreshing.value
+                    inputs.positioned = positioned.value
+                }
+            }
+            repeat(3) { mainClock.advanceTimeByFrame() }
+            assertTrue(owner.applied, "initial focused placement should apply before Frame 1 draws")
+            val visible = viewport.layoutInfo.visibleItemsInfo
+            val focusedItem = visible.firstOrNull { it.index == focusedIndex }
+            val latestItem = visible.firstOrNull { it.index == totalMessages - 1 }
+            assertNotNull(focusedItem, "near-tail focused item m$focusedIndex must be visible")
+            assertNotNull(latestItem, "latest item m${totalMessages - 1} must stay clamped in view at bottom")
+            assertFalse(viewport.canScrollForward, "near-tail focus must clamp cleanly to the rendered bottom")
+            assertEquals(0, session.shiftCount, "no jump shift on Frame 1")
+
+            val scrollsBeforeConfirm = viewport.issuedScrolls
+            runOnUiThread {
+                scope.launch {
+                    viewport.scrollThreadItemToFocusedViewport(focusedIndex) { true }
+                }
+                positioned.value = true
+                refreshing.value = false
+                Snapshot.sendApplyNotifications()
+            }
+            repeat(8) { mainClock.advanceTimeByFrame() }
+            assertEquals(scrollsBeforeConfirm, viewport.issuedScrolls, "already clamped at bottom: no extra scroll")
+            assertEquals(0, session.shiftCount, "zero shifts after focused confirmation")
+
+            mainClock.autoAdvance = true
+            waitForIdle()
+        }
 }
