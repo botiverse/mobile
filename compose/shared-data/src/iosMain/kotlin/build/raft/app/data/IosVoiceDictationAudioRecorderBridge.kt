@@ -35,6 +35,7 @@ interface RaftIosVoiceDictationRecorderListener {
  */
 interface RaftIosVoiceDictationNativeRecorder {
     val sampleRateHz: Int
+    fun hasMicrophonePermission(): Boolean = false
     fun startCapture(listener: RaftIosVoiceDictationRecorderListener)
     fun stopCapture()
 }
@@ -89,7 +90,8 @@ private class IosVoiceDictationAudioRecorderAdapter(
     override val sampleRateHz: Int
         get() = nativeRecorder.sampleRateHz
 
-    override fun hasPermission(): Boolean = false
+    override fun hasPermission(): Boolean =
+        runCatching { nativeRecorder.hasMicrophonePermission() }.getOrDefault(false)
 
     override suspend fun start(
         onChunk: (pcm16: ByteArray, level: Float?) -> Unit,

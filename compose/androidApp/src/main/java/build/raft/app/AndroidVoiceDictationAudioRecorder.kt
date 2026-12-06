@@ -19,6 +19,7 @@ import build.raft.dictation.core.DictationAudioStartResult
 import build.raft.dictation.core.dictationChunkByteSize
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -58,8 +59,12 @@ private class AudioRecordPcmSource(
             audioRecord.recordingState == AudioRecord.RECORDSTATE_RECORDING
         }.getOrElse { false }
 
-    override fun read(buffer: ByteArray, offset: Int, size: Int): Int =
-        audioRecord.read(buffer, offset, size)
+    override fun read(buffer: ByteArray, offset: Int, size: Int): Int {
+        // Read in ~20 ms slices (640 B @ 16 kHz PCM16 mono) instead of full 100 ms chunks so
+        // `stop()` exits the blocking HAL read promptly without waiting for a full 100 ms fill.
+        val sliceSize = minOf(size, ANDROID_AUDIO_RECORD_READ_SLICE_BYTES).coerceAtLeast(1)
+        return audioRecord.read(buffer, offset, sliceSize)
+    }
 
     override fun stopRecording() {
         synchronized(stateLock) {
@@ -162,12 +167,14 @@ class AndroidVoiceDictationAudioRecorder internal constructor(
         val source: AndroidVoiceDictationPcmSource,
         val stopRequested: AtomicBoolean = AtomicBoolean(false),
         val discardTail: AtomicBoolean = AtomicBoolean(false),
+        val tailFlushed: CompletableDeferred<Unit> = CompletableDeferred(),
         var readJob: Job? = null,
     )
 
     private val lock = Any()
     private val captureScope = CoroutineScope(SupervisorJob() + captureDispatcher)
     private var activeCapture: ActiveCapture? = null
+    private var pendingReleaseJob: Job? = null
 
     override fun hasPermission(): Boolean =
         runCatching { hasRecordAudioPermissionProvider() }.getOrDefault(false)
@@ -176,6 +183,7 @@ class AndroidVoiceDictationAudioRecorder internal constructor(
         onChunk: (pcm16: ByteArray, level: Float?) -> Unit,
     ): DictationAudioStartResult {
         stopCapture(discardTail = true)
+        awaitPendingRelease()
 
         val permissionOutcome =
             try {
@@ -254,7 +262,11 @@ class AndroidVoiceDictationAudioRecorder internal constructor(
                         val visualLevel = audioLevelMeter.processPcm16Le(tail)
                         onChunk(tail, visualLevel)
                     }
+                    // Signal tail flush BEFORE blocking AudioRecord.release() IPC so DictationEngine
+                    // can transmit {"deck":"stop"} immediately while HAL teardown finishes on IO.
+                    capture.tailFlushed.complete(Unit)
                 } finally {
+                    capture.tailFlushed.complete(Unit)
                     source.stopAndRelease()
                     synchronized(lock) {
                         if (activeCapture === capture) {
@@ -277,6 +289,11 @@ class AndroidVoiceDictationAudioRecorder internal constructor(
         stopCapture(discardTail = false)
     }
 
+    private suspend fun awaitPendingRelease() {
+        val pending = synchronized(lock) { pendingReleaseJob.also { pendingReleaseJob = null } } ?: return
+        runCatching { withTimeoutOrNull(STOP_FALLBACK_JOIN_TIMEOUT_MS) { pending.join() } }
+    }
+
     private suspend fun stopCapture(discardTail: Boolean) {
         val previous =
             synchronized(lock) {
@@ -288,29 +305,37 @@ class AndroidVoiceDictationAudioRecorder internal constructor(
         previous.stopRequested.set(true)
         val joinTimeout = stopJoinTimeoutMs.coerceAtLeast(1L)
         if (discardTail) {
-            previous.source.stopAndRelease()
+            withContext(captureDispatcher) { previous.source.stopAndRelease() }
             previous.readJob?.cancel()
             runCatching { withTimeoutOrNull(joinTimeout) { previous.readJob?.join() } }
             return
         }
-        previous.source.stopRecording()
-        val joined =
+        withContext(captureDispatcher) { previous.source.stopRecording() }
+        val flushed =
             withTimeoutOrNull(joinTimeout) {
-                previous.readJob?.join()
+                previous.tailFlushed.await()
                 true
             } == true
-        if (!joined) {
-            previous.discardTail.set(true)
-            previous.source.stopAndRelease()
-            previous.readJob?.cancel()
-            runCatching { withTimeoutOrNull(STOP_FALLBACK_JOIN_TIMEOUT_MS) { previous.readJob?.join() } }
+        if (flushed) {
+            val releaseJob = previous.readJob
+            if (releaseJob != null && releaseJob.isActive) {
+                synchronized(lock) {
+                    pendingReleaseJob = releaseJob
+                }
+            }
+            return
         }
+        previous.discardTail.set(true)
+        withContext(captureDispatcher) { previous.source.stopAndRelease() }
+        previous.readJob?.cancel()
+        runCatching { withTimeoutOrNull(STOP_FALLBACK_JOIN_TIMEOUT_MS) { previous.readJob?.join() } }
     }
 
     companion object {
         private const val LOG_TAG = "RaftVoiceDictation"
-        private const val DEFAULT_STOP_JOIN_TIMEOUT_MS = 500L
-        private const val STOP_FALLBACK_JOIN_TIMEOUT_MS = 250L
+        private const val ANDROID_AUDIO_RECORD_READ_SLICE_BYTES = 640
+        private const val DEFAULT_STOP_JOIN_TIMEOUT_MS = 150L
+        private const val STOP_FALLBACK_JOIN_TIMEOUT_MS = 100L
 
         fun createPlatformPorts(application: Application): VoiceDictationPlatformPorts {
             AndroidRecordAudioPermissionBridge.install(application)

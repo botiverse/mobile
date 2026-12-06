@@ -360,4 +360,10 @@ class DictationDeps(
     val onEvent: ((DictationEvent) -> Unit)? = null,
     /** Optional synchronous listener called outside the engine lock when audio level changes. */
     val onAudioLevelChanged: ((Float) -> Unit)? = null,
+    /** Optional process-wide 1-based attempt counter for `session_seq` telemetry (defaults to per-engine count). */
+    val nextSessionSeq: (() -> Int)? = null,
+    /** Reports whether client HTTP/codec prewarm completed before this attempt (`engine_preloaded`). */
+    val isEnginePreloaded: () -> Boolean = { false },
+    /** Reports whether microphone capture reused a prewarmed pipeline (`mic_warmed`, null if not applicable). */
+    val isMicWarmed: () -> Boolean? = { null },
 )

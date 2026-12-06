@@ -302,10 +302,21 @@ class VoiceDictationSessionMetricsTest {
                 fullSummary.copy(
                     permitMs = 340L,
                     wsConnectMs = 220L,
+                    readyWaitMs = 145L,
+                    sessionSeq = 2,
+                    enginePreloaded = true,
+                    micWarmed = false,
+                    connectMode = "parallel",
                 ),
             )
         assertEquals(340L, splitAttrs["permit_ms"]?.jsonPrimitive?.long)
         assertEquals(220L, splitAttrs["ws_connect_ms"]?.jsonPrimitive?.long)
+        assertEquals(220L, splitAttrs["ws_open_ms"]?.jsonPrimitive?.long)
+        assertEquals(145L, splitAttrs["ready_wait_ms"]?.jsonPrimitive?.long)
+        assertEquals(2, splitAttrs["session_seq"]?.jsonPrimitive?.int)
+        assertEquals("true", splitAttrs["engine_preloaded"]?.jsonPrimitive?.content)
+        assertEquals("false", splitAttrs["mic_warmed"]?.jsonPrimitive?.content)
+        assertEquals("parallel", splitAttrs["connect_mode"]?.jsonPrimitive?.content)
         assertEquals(646L, splitAttrs["connect_ms"]?.jsonPrimitive?.long)
 
         val clampedSplitAttrs =
@@ -313,10 +324,17 @@ class VoiceDictationSessionMetricsTest {
                 fullSummary.copy(
                     permitMs = -10L,
                     wsConnectMs = -5L,
+                    readyWaitMs = -3L,
+                    sessionSeq = 0,
+                    connectMode = "invalid_mode",
                 ),
             )
         assertEquals(0L, clampedSplitAttrs["permit_ms"]?.jsonPrimitive?.long)
         assertEquals(0L, clampedSplitAttrs["ws_connect_ms"]?.jsonPrimitive?.long)
+        assertEquals(0L, clampedSplitAttrs["ws_open_ms"]?.jsonPrimitive?.long)
+        assertEquals(0L, clampedSplitAttrs["ready_wait_ms"]?.jsonPrimitive?.long)
+        assertFalse("session_seq" in clampedSplitAttrs)
+        assertFalse("connect_mode" in clampedSplitAttrs)
 
         // Error stop attaches error_code (defaulting to "failed" when null), clamps negatives, omits nulls.
         val errorSummary =

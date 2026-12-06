@@ -137,6 +137,29 @@ class AndroidOpusDictationEncoderRobolectricTest {
         assertEquals(16_000, ok?.wireSampleRateHz)
         ok?.release()
     }
+
+    @Test
+    fun prewarmCachesCodecLookupSoCreateOpusEncoderDoesNotRescanMediaCodecList() {
+        var lookupCount = 0
+        val factory =
+            AndroidMediaCodecOpusEncoderFactory(
+                findEncoderName = {
+                    lookupCount += 1
+                    "c2.android.opus.encoder"
+                },
+                createPort = { _, _ -> NoopPort },
+            )
+        factory.prewarm(16_000)
+        factory.prewarm(16_000)
+        assertEquals(1, lookupCount)
+        val first = factory.createOpusEncoder(16_000)
+        val second = factory.createOpusEncoder(16_000)
+        assertEquals(1, lookupCount)
+        assertEquals(16_000, first?.wireSampleRateHz)
+        assertEquals(16_000, second?.wireSampleRateHz)
+        first?.release()
+        second?.release()
+    }
 }
 
 private object NoopPort : AndroidOpusCodecPort {

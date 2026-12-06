@@ -729,6 +729,13 @@ final class RaftIosVoiceDictationAudioRecorder: NSObject, RaftIosVoiceDictationN
     private static let sharedInstance = RaftIosVoiceDictationAudioRecorder()
 
     private let lock = NSLock()
+    /// Serializes `AVAudioSession.setActive(true/false)` so stopping dictation can flush tail audio
+    /// and return immediately to send `{"deck":"stop"}` without blocking on `mediaserverd` IPC, while
+    /// keeping rapid stop -> start transitions strictly ordered.
+    private let audioSessionQueue = DispatchQueue(
+        label: "build.raft.ios.dictation.audio-session",
+        qos: .userInitiated
+    )
     private var generationCounter: UInt64 = 0
     private var activeCapture: ActiveCapture?
 
@@ -738,6 +745,14 @@ final class RaftIosVoiceDictationAudioRecorder: NSObject, RaftIosVoiceDictationN
 
     var sampleRateHz: Int32 {
         Int32(RaftIosVoiceDictationPolicy.sampleRateHz)
+    }
+
+    func hasMicrophonePermission() -> Bool {
+        if #available(iOS 17.0, *) {
+            return AVAudioApplication.shared.recordPermission == .granted
+        } else {
+            return AVAudioSession.sharedInstance().recordPermission == .granted
+        }
     }
 
     func startCapture(listener: RaftIosVoiceDictationRecorderListener) {
@@ -783,10 +798,8 @@ final class RaftIosVoiceDictationAudioRecorder: NSObject, RaftIosVoiceDictationN
             return
         }
 
-        let audioSession = AVAudioSession.sharedInstance()
         do {
-            try audioSession.setCategory(.record, mode: .measurement, options: [])
-            try audioSession.setActive(true, options: [])
+            try await activateRecordingAudioSession()
         } catch {
             _ = clearIfCurrent(capture)
             capture.listener.onStarted(
@@ -804,7 +817,7 @@ final class RaftIosVoiceDictationAudioRecorder: NSObject, RaftIosVoiceDictationN
         lock.unlock()
 
         if !stillCurrentAfterSession {
-            try? audioSession.setActive(false, options: .notifyOthersOnDeactivation)
+            scheduleAudioSessionDeactivation(expectedGeneration: capture.generation)
             return
         }
 
@@ -1010,6 +1023,33 @@ final class RaftIosVoiceDictationAudioRecorder: NSObject, RaftIosVoiceDictationN
         }
 
         if shouldDeactivateSession {
+            scheduleAudioSessionDeactivation(expectedGeneration: capture.generation)
+        }
+    }
+
+    private func activateRecordingAudioSession() async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            audioSessionQueue.async {
+                do {
+                    let audioSession = AVAudioSession.sharedInstance()
+                    try audioSession.setCategory(.record, mode: .measurement, options: [])
+                    try audioSession.setActive(true, options: [])
+                    continuation.resume()
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+    }
+
+    private func scheduleAudioSessionDeactivation(expectedGeneration: UInt64) {
+        audioSessionQueue.async { [weak self] in
+            guard let self else { return }
+            self.lock.lock()
+            let shouldStillDeactivate =
+                self.generationCounter == expectedGeneration && self.activeCapture == nil
+            self.lock.unlock()
+            guard shouldStillDeactivate else { return }
             try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         }
     }
