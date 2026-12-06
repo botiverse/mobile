@@ -54,15 +54,26 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.Text
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onVisibilityChanged
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import build.raft.app.compat.ui.LocalRaftPageActive
+import build.raft.app.compat.ui.keyboardHeightChange
+import build.raft.app.compat.ui.raftKeyboardHeightExcludesNavigationBars
 import build.raft.app.image.raftImageMayBeAnimated
 import build.raft.app.messages
 import build.raft.app.raftArgbHex
 import build.raft.app.shell.raftBottomSafeAreaPadding
+import build.raft.app.shell.raftWindowTopSafeAreaPadding
 import build.raft.app.raftDialogContentPointerBarrier
+import build.raft.app.raftUnifiedDialogSheetKeyboardOffset
 import build.raft.app.raftFilePreviewAttachmentSupportsViewerComments
 import build.raft.app.raftFilePreviewIsAudioAttachment
 import build.raft.app.raftFilePreviewIsImageAttachment
@@ -640,20 +651,54 @@ internal fun ThreadAttachmentCommentsSheet(
 ) {
     // Read before entering Modal: its content is rehosted in a native window where the
     // page host's safe-area locals are gone (same caveat as RaftUnifiedDialog).
+    val topInset = raftWindowTopSafeAreaPadding()
     val bottomInset = raftBottomSafeAreaPadding()
     // Not Kuikly's ModalBottomSheet: its Dialog hard-codes dismissOnClickOutside, which on
     // iOS turns the whole window into one accessibility leaf and hides the comment editor
     // (see raftWindowDialogPlatformProperties). Modal + RaftModalDismissBarrier is the established
     // bottom-sheet pattern for content with text fields.
-    Modal(onWillDismiss = { onDismiss() }) {
-        Box(modifier = Modifier.fillMaxSize()) {
-            RaftModalDismissBarrier(overlayAlpha = 0.60f, onDismiss = onDismiss)
+    val hostFocusManager = LocalFocusManager.current
+    val hostKeyboardController = LocalSoftwareKeyboardController.current
+    Modal(
+        onWillDismiss = {
+            hostFocusManager.clearFocus(force = true)
+            hostKeyboardController?.hide()
+            onDismiss()
+        }
+    ) {
+        val focusManager = LocalFocusManager.current
+        val keyboardController = LocalSoftwareKeyboardController.current
+        val dismissSheet: () -> Unit = {
+            focusManager.clearFocus(force = true)
+            keyboardController?.hide()
+            onDismiss()
+        }
+        var keyboardHeightDp by remember { mutableStateOf(0f) }
+        val keyboardOffset =
+            raftUnifiedDialogSheetKeyboardOffset(
+                keyboardHeightDp = keyboardHeightDp,
+                bottomSafeArea = bottomInset,
+                keyboardExcludesNavigationBars = raftKeyboardHeightExcludesNavigationBars,
+            )
+        val sheetBottomPadding = maxOf(bottomInset, keyboardOffset) + RaftAppSpacing.Sm
+        Box(
+            modifier =
+                Modifier
+                    .fillMaxSize()
+                    .keyboardHeightChange { keyboardHeightDp = it.height.coerceAtLeast(0f) }
+        ) {
+            RaftModalDismissBarrier(overlayAlpha = 0.60f, onDismiss = dismissSheet)
             Box(
                 modifier =
                     Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .padding(start = 12.dp, end = 12.dp, bottom = bottomInset + RaftAppSpacing.Sm)
+                        .padding(
+                            start = 12.dp,
+                            top = topInset + RaftAppSpacing.Sm,
+                            end = 12.dp,
+                            bottom = sheetBottomPadding,
+                        )
                         .raftDialogContentPointerBarrier()
             ) {
                 // raft-ui dialog surface: dialog radius, popover layer, seam ring, float shadow.
@@ -680,7 +725,7 @@ internal fun ThreadAttachmentCommentsSheet(
                             overflow = TextOverflow.Ellipsis
                         )
                         RaftCloseButton(
-                            onClick = onDismiss,
+                            onClick = dismissSheet,
                             label = stringResource(Res.string.common_close),
                         )
                     }
@@ -732,6 +777,22 @@ internal fun ThreadAttachmentCommentsContent(
         } else {
             threadAttachmentCommentsListHeight(comments.size)
         }
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val composerFocused = remember { BooleanArray(1) }
+    val dismissKeyboardOnDrag =
+        remember(focusManager, keyboardController, composerFocused) {
+            object : NestedScrollConnection {
+                override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                    if (composerFocused[0] && source == NestedScrollSource.UserInput && available.y != 0f) {
+                        composerFocused[0] = false
+                        focusManager.clearFocus(force = true)
+                        keyboardController?.hide()
+                    }
+                    return Offset.Zero
+                }
+            }
+        }
     Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         ThreadAttachmentCommentsHeader(state.attachment)
         // All / Unresolved: two views of the same comments, one always picked (raft-ui SegmentedControl).
@@ -765,7 +826,11 @@ internal fun ThreadAttachmentCommentsContent(
                     traceId = state.errorTraceId
                 )
             else ->
-                RaftModalListShell(height = commentsListHeight) {
+                RaftModalListShell(
+                    height = commentsListHeight,
+                    modifier = Modifier.weight(1f, fill = false),
+                    listModifier = Modifier.nestedScroll(dismissKeyboardOnDrag),
+                ) {
                     if (comments.isEmpty()) {
                         item {
                             ThreadModalEmptyState(
@@ -815,7 +880,8 @@ internal fun ThreadAttachmentCommentsContent(
             reason = page?.viewer?.reason,
             onDraftChange = onDraftChange,
             onSend = onSend,
-            compact = compact
+            compact = compact,
+            modifier = Modifier.onFocusChanged { composerFocused[0] = it.hasFocus },
         )
     }
 }
@@ -949,10 +1015,11 @@ private fun ThreadAttachmentCommentComposer(
     reason: String?,
     onDraftChange: (TextFieldValue) -> Unit,
     onSend: () -> Unit,
-    compact: Boolean = false
+    compact: Boolean = false,
+    modifier: Modifier = Modifier,
 ) {
     val enabled = canComment && state.status == "loaded" && !state.sending
-    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(RaftAppSpacing.Xs),

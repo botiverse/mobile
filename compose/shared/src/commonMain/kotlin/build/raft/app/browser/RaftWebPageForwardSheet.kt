@@ -391,6 +391,7 @@ internal fun RaftWebPageForwardHost(
                 loungeFilterAvailable = rememberForwardPickerLoungeAvailable(targetRepository, selectedServerId),
                 searchInputInteractive = !sending,
                 bottomSafeArea = bottomSafeArea,
+                imePaddingEnabled = false,
                 topContent =
                     if (serverSwitcherItems.size > 1) {
                         {

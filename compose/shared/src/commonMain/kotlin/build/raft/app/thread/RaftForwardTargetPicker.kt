@@ -1,7 +1,5 @@
 package build.raft.app.thread
 
-import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.dp
 import build.raft.app.JointChannelKindWireValue
 import build.raft.app.RaftLucideIconName
 import build.raft.app.accepts
@@ -23,9 +21,6 @@ import build.raft.app.thread.iconName
 import build.raft.app.thread.reduce
 import build.raft.app.toRaftAvatarLabel
 import kotlinx.coroutines.delay
-
-internal fun raftForwardPickerActionBottomPadding(bottomSafeArea: Dp): Dp =
-    12.dp + if (bottomSafeArea > 0.dp) bottomSafeArea else 0.dp
 
 /** Stable for one picker open. Query, retry, paging, and note steps must not replace it. */
 data class RaftForwardPickerSessionKey(

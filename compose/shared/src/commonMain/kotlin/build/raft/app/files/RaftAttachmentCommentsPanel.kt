@@ -29,9 +29,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -40,6 +47,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import build.raft.app.compat.ui.raftImeAwareBottomPadding
 import build.raft.app.components.RaftDesignSystemTheme
 import build.raft.app.data.ThreadAttachmentCommentAnchor
 import build.raft.app.data.ThreadAttachmentCommentItem
@@ -112,16 +120,48 @@ internal fun RaftAttachmentCommentsPanel(
 ) {
     RaftDesignSystemTheme {
         val colors = RaftTheme.colors
-        Column(modifier = modifier.background(colors.layerCanvas)) {
-            AttachmentCommentsHeader(filename = state.attachment.name, onClose = onClose)
-            Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
+        val focusManager = LocalFocusManager.current
+        val keyboardController = LocalSoftwareKeyboardController.current
+        val composerFocused = remember { BooleanArray(1) }
+        val dismissKeyboardOnDrag =
+            remember(focusManager, keyboardController, composerFocused) {
+                object : NestedScrollConnection {
+                    override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                        if (composerFocused[0] && source == NestedScrollSource.UserInput && available.y != 0f) {
+                            composerFocused[0] = false
+                            focusManager.clearFocus(force = true)
+                            keyboardController?.hide()
+                        }
+                        return Offset.Zero
+                    }
+                }
+            }
+        Column(
+            modifier =
+                modifier
+                    .background(colors.layerCanvas)
+                    .raftImeAwareBottomPadding(baseBottomPadding = 0.dp, bottomSafeArea = 0.dp)
+        ) {
+            AttachmentCommentsHeader(
+                filename = state.attachment.name,
+                onClose =
+                    onClose?.let { close ->
+                        {
+                            focusManager.clearFocus(force = true)
+                            keyboardController?.hide()
+                            close()
+                        }
+                    },
+            )
+            Box(modifier = Modifier.fillMaxWidth().weight(1f).nestedScroll(dismissKeyboardOnDrag)) {
                 AttachmentCommentsList(state = state, onRetry = onRetry, onAnchorJump = onAnchorJump)
             }
             AttachmentCommentsDock(
                 state = state,
                 onDraftChange = onDraftChange,
                 onSend = onSend,
-                onClearAnchor = onClearAnchor
+                onClearAnchor = onClearAnchor,
+                modifier = Modifier.onFocusChanged { composerFocused[0] = it.hasFocus },
             )
         }
     }
@@ -393,11 +433,12 @@ private fun AttachmentCommentsDock(
     onDraftChange: (TextFieldValue) -> Unit,
     onSend: () -> Unit,
     onClearAnchor: (() -> Unit)?,
+    modifier: Modifier = Modifier,
 ) {
     val colors = RaftTheme.colors
     val viewer = state.page?.viewer
     val canComment = viewer?.canComment ?: true
-    Column(modifier = Modifier.fillMaxWidth()) {
+    Column(modifier = modifier.fillMaxWidth()) {
         Box(Modifier.fillMaxWidth().heightIn(min = RaftStroke.Hairline, max = RaftStroke.Hairline).background(colors.lineSeam.compositeOver(colors.layerCanvas)))
         Column(
             modifier = Modifier.fillMaxWidth().padding(CommentsEdge),

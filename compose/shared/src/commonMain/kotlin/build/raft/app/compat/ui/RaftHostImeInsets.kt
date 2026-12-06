@@ -15,9 +15,17 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.constrainHeight
+import androidx.compose.ui.unit.constrainWidth
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.offset
 import build.raft.designsystem.components.LocalRaftToastAvoidanceActive
 import build.raft.designsystem.components.RaftToastBottomInsetProvider
+import kotlin.math.roundToInt
 
 /*
  * The keyboard as the host window last reported it (Hands 1af517cc, Android 16, Huawei: in a DM
@@ -180,4 +188,128 @@ fun RaftToastHostImeBottomInset() {
     RaftToastBottomInsetProvider {
         maxOf(nonImeBottom.getBottom(this), raftImeBottomPx(ime, hostIme, this)).toFloat()
     }
+}
+
+/**
+ * Resolves bottom padding for a bottom-pinned bar or full-screen panel so content stays clear of
+ * both the system bottom safe area and an open software keyboard without double-counting the safe
+ * area while the keyboard covers it (`dm:@artin:#13`).
+ */
+internal fun resolveRaftImeAwareBottomPaddingPx(
+    basePaddingPx: Int,
+    bottomSafeAreaPx: Int,
+    imeBottomPx: Int,
+): Int = basePaddingPx.coerceAtLeast(0) + maxOf(bottomSafeAreaPx.coerceAtLeast(0), imeBottomPx.coerceAtLeast(0))
+
+/**
+ * Layout-phase bottom padding following live [raftImeBottomPx] (iOS curve-matched host insets,
+ * Android host insets, or Compose [WindowInsets.ime] in tests/desktop) with zero per-frame
+ * recomposition and exact pixel parity when the keyboard is closed.
+ */
+@Composable
+internal fun Modifier.raftImeAwareBottomPadding(
+    baseBottomPadding: Dp = 0.dp,
+    bottomSafeArea: Dp = 0.dp,
+): Modifier {
+    val ime = WindowInsets.ime
+    val hostIme = LocalRaftHostImeInsets.current
+    return this.then(
+        remember(ime, hostIme, baseBottomPadding, bottomSafeArea) {
+            Modifier.layout { measurable, constraints ->
+                val bottomPx =
+                    resolveRaftImeAwareBottomPaddingPx(
+                        basePaddingPx = baseBottomPadding.roundToPx(),
+                        bottomSafeAreaPx = bottomSafeArea.roundToPx(),
+                        imeBottomPx = raftImeBottomPx(ime, hostIme, this),
+                    )
+                val childConstraints = constraints.offset(vertical = -bottomPx)
+                val placeable = measurable.measure(childConstraints)
+                val width = constraints.constrainWidth(placeable.width)
+                val height = constraints.constrainHeight(placeable.height + bottomPx)
+                layout(width, height) {
+                    placeable.placeRelative(0, 0)
+                }
+            }
+        },
+    )
+}
+
+/**
+ * Resolves only the keyboard height exceeding an already-applied [bottomSafeAreaPx] (e.g. a list
+ * whose `contentPadding` already includes `bottomSafeArea`), preventing double-counted safe area
+ * while keeping edge-to-edge scrolling untouched when the keyboard is closed.
+ */
+internal fun resolveRaftImeExtraAboveSafeAreaPx(
+    bottomSafeAreaPx: Int,
+    imeBottomPx: Int,
+): Int = (imeBottomPx.coerceAtLeast(0) - bottomSafeAreaPx.coerceAtLeast(0)).coerceAtLeast(0)
+
+@Composable
+internal fun Modifier.raftImeExtraBottomPadding(bottomSafeArea: Dp = 0.dp): Modifier {
+    val ime = WindowInsets.ime
+    val hostIme = LocalRaftHostImeInsets.current
+    return this.then(
+        remember(ime, hostIme, bottomSafeArea) {
+            Modifier.layout { measurable, constraints ->
+                val bottomPx =
+                    resolveRaftImeExtraAboveSafeAreaPx(
+                        bottomSafeAreaPx = bottomSafeArea.roundToPx(),
+                        imeBottomPx = raftImeBottomPx(ime, hostIme, this),
+                    )
+                val childConstraints = constraints.offset(vertical = -bottomPx)
+                val placeable = measurable.measure(childConstraints)
+                val width = constraints.constrainWidth(placeable.width)
+                val height = constraints.constrainHeight(placeable.height + bottomPx)
+                layout(width, height) {
+                    placeable.placeRelative(0, 0)
+                }
+            }
+        },
+    )
+}
+
+/**
+ * Resolves the total height of a bottom-split sheet (such as attachment comments under a file
+ * preview) so it keeps [fraction] of the viewport when the keyboard is closed and expands upward
+ * by [imeBottomPx] (clamped to [maxHeightPx]) while the keyboard is open, keeping the visible
+ * sheet area above the keyboard unstarved.
+ */
+internal fun resolveRaftImeAwareSheetHeightPx(
+    maxHeightPx: Int,
+    fraction: Float,
+    imeBottomPx: Int,
+): Int {
+    val boundedMax = maxHeightPx.coerceAtLeast(0)
+    val baseHeight = (boundedMax * fraction.coerceIn(0f, 1f)).roundToInt().coerceAtLeast(0)
+    return (baseHeight + imeBottomPx.coerceAtLeast(0)).coerceAtMost(boundedMax)
+}
+
+@Composable
+internal fun Modifier.raftImeAwareSheetHeight(fraction: Float): Modifier {
+    val ime = WindowInsets.ime
+    val hostIme = LocalRaftHostImeInsets.current
+    return this.then(
+        remember(ime, hostIme, fraction) {
+            Modifier.layout { measurable, constraints ->
+                if (!constraints.hasBoundedHeight) {
+                    val placeable = measurable.measure(constraints)
+                    layout(placeable.width, placeable.height) { placeable.placeRelative(0, 0) }
+                } else {
+                    val targetHeight =
+                        resolveRaftImeAwareSheetHeightPx(
+                            maxHeightPx = constraints.maxHeight,
+                            fraction = fraction,
+                            imeBottomPx = raftImeBottomPx(ime, hostIme, this),
+                        ).coerceAtLeast(constraints.minHeight)
+                    val placeable =
+                        measurable.measure(
+                            constraints.copy(minHeight = targetHeight, maxHeight = targetHeight),
+                        )
+                    layout(placeable.width, placeable.height) {
+                        placeable.placeRelative(0, 0)
+                    }
+                }
+            }
+        },
+    )
 }
