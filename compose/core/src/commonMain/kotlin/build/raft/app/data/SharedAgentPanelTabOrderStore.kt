@@ -1,6 +1,8 @@
 package build.raft.app.data
 
 import build.raft.app.RaftCoreInternalApi
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -38,6 +40,8 @@ class SharedAgentPanelTabOrderStore(
 ) {
     private val _state = MutableStateFlow(SharedAgentPanelTabOrderState())
     val state: StateFlow<SharedAgentPanelTabOrderState> = _state.asStateFlow()
+    private val cacheLock = SynchronizedObject()
+    private val memoryCachedOrders = LinkedHashMap<String, List<String>?>()
 
     /**
      * The order to render for [serverId] right now, or `null` while it is unknown: the store's
@@ -196,10 +200,25 @@ class SharedAgentPanelTabOrderStore(
         )
     }
 
-    private fun readCachedOrder(serverId: String): List<String>? =
-        runCatching { cache?.readOrder(serverId) }.getOrNull()
+    private fun readCachedOrder(serverId: String): List<String>? {
+        synchronized(cacheLock) {
+            if (memoryCachedOrders.containsKey(serverId)) {
+                return memoryCachedOrders[serverId]
+            }
+        }
+        val persisted = runCatching { cache?.readOrder(serverId) }.getOrNull()
+        synchronized(cacheLock) {
+            if (!memoryCachedOrders.containsKey(serverId)) {
+                memoryCachedOrders[serverId] = persisted
+            }
+            return memoryCachedOrders[serverId]
+        }
+    }
 
     private fun writeCachedOrder(serverId: String, order: List<String>) {
+        synchronized(cacheLock) {
+            memoryCachedOrders[serverId] = order
+        }
         runCatching { cache?.writeOrder(serverId, order) }
     }
 }

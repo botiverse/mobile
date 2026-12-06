@@ -1063,9 +1063,20 @@ private fun MembersHumanCreatedAgentsSection(
                 color = RaftTheme.colors.foregroundHint
             )
         } else {
+            val visibleCount =
+                if (createdAgents.size <= MemberDetailMotionVisibleCreatedAgentsCap) {
+                    createdAgents.size
+                } else {
+                    memberDetailMotionDeferredCount(
+                        totalCount = createdAgents.size,
+                        motionSettled = rememberMemberDetailMotionSettled(),
+                        inMotionCap = MemberDetailMotionVisibleCreatedAgentsCap,
+                    )
+                }
             // Web: raft-ui ListRowGroup (the inset card) of AvatarListRows, hairlines between rows.
             RaftListRowGroup(modifier = Modifier.fillMaxWidth()) {
-                createdAgents.forEachIndexed { index, agent ->
+                for (index in 0 until visibleCount) {
+                    val agent = createdAgents[index]
                     MembersHumanCreatedAgentRow(
                         agent = agent,
                         // The agents a person created on this server: its runtime catalog names them.

@@ -370,7 +370,7 @@ internal fun MembersAgentRuntimeConfigSection(
         agentProfileEditAuthority?.serverId?.value?.let { createAgentFormStore?.runtimeFormV2Access(it) }
     var runtimeFormV2ErrorFields by remember(member.id.value, editingRuntimeConfig) { mutableStateOf(emptySet<String>()) }
 
-    LaunchedEffect(canonicalRuntimeId) {
+    MemberDetailAfterMotionEffect(canonicalRuntimeId) {
         canonicalRuntimeId?.let { onAgentRuntimeModelsRequest(it, false) }
     }
 
@@ -382,10 +382,10 @@ internal fun MembersAgentRuntimeConfigSection(
         mutableStateOf<ExistingAgentRuntimeOptions?>(null)
     }
     val agentMachineRuntimesKey = remember(agentMachineRuntimes) { agentMachineRuntimes.sorted() }
-    LaunchedEffect(createAgentFormStore, agentRuntimeOptionsServerId, member.id.value, canonicalRuntimeId, agentMachineRuntimesKey) {
-        val store = createAgentFormStore ?: return@LaunchedEffect
-        val serverId = agentRuntimeOptionsServerId ?: return@LaunchedEffect
-        if (canonicalRuntimeId == null) return@LaunchedEffect
+    MemberDetailAfterMotionEffect(createAgentFormStore, agentRuntimeOptionsServerId, member.id.value, canonicalRuntimeId, agentMachineRuntimesKey) {
+        val store = createAgentFormStore ?: return@MemberDetailAfterMotionEffect
+        val serverId = agentRuntimeOptionsServerId ?: return@MemberDetailAfterMotionEffect
+        if (canonicalRuntimeId == null) return@MemberDetailAfterMotionEffect
         agentRuntimeOptions = (store.loadAgentRuntimeOptions(serverId, member.id.value) as? DataResult.Content)?.data
     }
 
