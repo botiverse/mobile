@@ -351,7 +351,7 @@ jobs:
             echo "org.gradle.java.home=${JAVA_HOME}"
             echo "org.gradle.jvmargs=-Xmx1536m -Xss4m -XX:MaxMetaspaceSize=1g -XX:+UseParallelGC -XX:+UseCompactObjectHeaders -Dfile.encoding=UTF-8"
             echo "kotlin.native.disableCompilerDaemon=true"
-            echo "kotlin.native.jvmArgs=-Xmx24g -Xss4m -XX:MaxMetaspaceSize=1g -XX:+UseParallelGC -XX:+UseCompactObjectHeaders -XX:MaxNewSize=1g -Xlog:gc*:file=${PROBE_DIR}/gc-konan.log:time,uptime,level,tags:filecount=0"
+            echo "kotlin.native.jvmArgs=-Xmx28g -Xss4m -XX:MaxMetaspaceSize=1g -XX:+UseG1GC -XX:G1HeapRegionSize=32m -XX:+UseCompactObjectHeaders -XX:+UseStringDeduplication -XX:G1PeriodicGCInterval=10000 -XX:G1PeriodicGCSystemLoadThreshold=0 -XX:MaxHeapFreeRatio=25 -XX:MinHeapFreeRatio=10 -Xlog:gc*:file=${PROBE_DIR}/gc-konan.log:time,uptime,level,tags:filecount=0"
           } >> "$props"
           echo "== $props"; cat "$props"
 
@@ -409,12 +409,12 @@ jobs:
 
             sample_memory() {
               set +e +o pipefail
-              printf 'epoch\tgradle_kb\tkonan_kb\tall_java_kb\tswap_used\tfree_pages\tcompressor_pages\tswapouts\n'
+              printf 'epoch\tgradle_kb\tkonan_kb\tother_big_kb\tswap_used\tfree_pages\tcompressor_pages\tswapouts\n'
               while :; do
                 procs="$(ps -axww -o rss= -o command= 2>/dev/null)"
                 gradle_kb="$(printf '%s\n' "${procs}" | awk '/GradleDaemon/ && !/kotlin\.native|konan|MainKt/ { s += $1 } END { print s + 0 }')"
                 konan_kb="$(printf '%s\n' "${procs}" | awk '/kotlin-native-compiler-embeddable|org\.jetbrains\.kotlin\.cli\.utilities\.MainKt/ && !/awk/ { s += $1 } END { print s + 0 }')"
-                all_java_kb="$(printf '%s\n' "${procs}" | awk '$2 ~ /\/java$/ { s += $1 } END { print s + 0 }')"
+                other_big_kb="$(printf '%s\n' "${procs}" | awk '!/\/java / && ($2 ~ /\/(ld|ld-prime|clang|clang\+\+|dsymutil|swift-frontend|llc|opt)$/ || $1 > 262144) && !/\/java$/ { s += $1 } END { print s + 0 }')"
                 if [ ! -s "${PROBE_DIR}/gradle-cmdline.txt" ]; then
                   printf '%s\n' "${procs}" | awk '/GradleDaemon/ && !/kotlin-native-compiler-embeddable/ { sub(/^[ \t]*[0-9]+[ \t]+/, ""); print; exit }' > "${PROBE_DIR}/gradle-cmdline.txt"
                 fi
@@ -427,7 +427,7 @@ jobs:
                   /^Pages occupied by compressor/ { gsub(/[ .]/, "", $2); c = $2 }
                   /^Swapouts/ { gsub(/[ .]/, "", $2); s = $2 }
                   END { printf "%s\t%s\t%s", f, c, s }')"
-                printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(date +%s)" "${gradle_kb}" "${konan_kb}" "${all_java_kb}" "${swap:--}" "${pages}"
+                printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(date +%s)" "${gradle_kb}" "${konan_kb}" "${other_big_kb}" "${swap:--}" "${pages}"
                 sleep 2
               done
             }
