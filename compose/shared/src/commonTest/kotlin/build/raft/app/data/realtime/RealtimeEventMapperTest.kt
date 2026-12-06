@@ -32,6 +32,7 @@ import build.raft.app.model.ThreadReplyUpdated
 import build.raft.app.model.ThreadUpdated
 import build.raft.app.model.ToAnswerChangeKind
 import build.raft.app.model.ToAnswerChanged
+import build.raft.app.data.isAgentCreatedRefresh
 import build.raft.app.data.isAgentProfileUpdate
 import kotlin.test.Test
 import kotlin.test.assertFalse
@@ -1020,6 +1021,19 @@ class RealtimeEventMapperTest {
                 .map(RealtimeSocketEvents.AgentSession, """{"agentId":"agent-1","sessionId":"s-1"}""")!!
                 .isAgentProfileUpdate()
         )
+    }
+
+    @Test
+    fun agentCreatedIsSubscribedAndTriggersAgentRosterRefresh() {
+        assertTrue(RealtimeSocketEvents.AgentCreated in RealtimeSocketEvents.ServerWireEvents)
+
+        val event = RealtimeEventMapper().map(RealtimeSocketEvents.AgentCreated, """{"agentId":"agent-new"}""")
+
+        val refresh = assertIs<RealtimeRefreshRequired>(event)
+        assertEquals(RealtimeRefreshScope.Agents, refresh.scope)
+        assertEquals(RealtimeSocketEvents.AgentCreated, refresh.reason)
+        assertTrue(refresh.isAgentCreatedRefresh())
+        assertFalse(refresh.isAgentProfileUpdate())
     }
 
     @Test

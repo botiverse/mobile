@@ -1133,6 +1133,15 @@ private class RealtimeGuardedSinkRegistration(
         reason == build.raft.app.data.realtime.RealtimeSocketEvents.AgentUpdated
 
 /**
+ * A realtime `agent:created`: a new agent joined this server. Like `agent:updated`, re-reading
+ * `/agents` brings the new row into `SharedServerMembersStore` for every open Members view.
+ */
+@RaftCoreInternalApi fun RealtimeEvent.isAgentCreatedRefresh(): Boolean =
+    this is RealtimeRefreshRequired &&
+        scope == RealtimeRefreshScope.Agents &&
+        reason == build.raft.app.data.realtime.RealtimeSocketEvents.AgentCreated
+
+/**
  * A realtime `machine:status` push (web `executeMachineReloadRecovery`, slock `socketBridge.ts` /
  * `agentOrchestrator.ts`): a Computer came online or went offline. Re-reading `/agents` recovers
  * server-derived activity for idle agents that receive no `agent:activity_state: "online"` push.

@@ -80,6 +80,7 @@ import build.raft.app.data.SharedHomeShellStore
 import build.raft.app.data.RealtimeGuardedDomainEventSinks
 import build.raft.app.data.RaftSharedStoreProvider
 import build.raft.app.data.AgentProfileRefreshCoalescer
+import build.raft.app.data.isAgentCreatedRefresh
 import build.raft.app.data.isAgentProfileUpdate
 import build.raft.app.data.RaftShellStoreScope
 import build.raft.app.data.ScreenLoadState
@@ -1834,11 +1835,13 @@ internal fun AppShellRealtimeSinkAndNetworkEffects(
                     // ServerMembers pays for a full roster refetch — except agent:updated
                     // (a profile edit, e.g. a new avatar), which re-reads only the agents,
                     // as web re-reads /api/agents.
-                    if (event.isAgentProfileUpdate()) {
+                    if (event.isAgentProfileUpdate() || event.isAgentCreatedRefresh()) {
                         agentProfileRefreshCoalescer.request(serverId)
                         // An open agent Profile shows `GET /agents/:id`, not the roster: it re-reads too.
-                        event.updatedAgentIdOrNull()?.let { agentId ->
-                            sharedStores.agentUpdatedSignals.publish(serverId, agentId)
+                        if (event.isAgentProfileUpdate()) {
+                            event.updatedAgentIdOrNull()?.let { agentId ->
+                                sharedStores.agentUpdatedSignals.publish(serverId, agentId)
+                            }
                         }
                     }
                     if (
