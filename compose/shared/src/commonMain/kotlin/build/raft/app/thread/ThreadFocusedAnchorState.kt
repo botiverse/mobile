@@ -30,6 +30,10 @@ internal class ThreadFocusedAnchorState {
     var focusedAnchorSessionReanchors by mutableStateOf(0)
     var focusedAnchorStartUserScrollGeneration by mutableStateOf<Int?>(null)
     var correctedFocusedOriginIdentity by mutableStateOf<String?>(null)
+    // Bumped when thread_focused_origin_correction settles a correction so the
+    // sibling focus-anchor watcher refreshes its anchoredOffset instead of
+    // fighting the correction as drift (Hands 5458345d).
+    var originCorrectionSettledGeneration by mutableStateOf(0)
     var focusedAnchorPlacementState by mutableStateOf(resetThreadFocusedAnchorPlacement(identity = null))
     var bottomAnchorFocusedYieldElapsedMs by mutableStateOf(0L)
 }

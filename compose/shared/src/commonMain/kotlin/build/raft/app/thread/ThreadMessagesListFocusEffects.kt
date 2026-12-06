@@ -356,7 +356,6 @@ internal fun ThreadMessagesListFocusEffects(
             )
         }
         focusedAnchorStartUserScrollGeneration = userScrollGeneration.value
-        correctedFocusedOriginIdentity = null
         // task #567 first-principles invariant: once anchored, the target must
         // hold its viewport position until the user scrolls. The list is
         // item-key anchored and the target itself becomes the anchor item
@@ -367,6 +366,11 @@ internal fun ThreadMessagesListFocusEffects(
         // non-animated: corrections are invisible unless something moved the
         // viewport, in which case they restore what the user was promised.
         if (focusedAnchorSessionIdentity != targetIdentity) {
+            correctedFocusedOriginIdentity =
+                initialCorrectedFocusedOriginIdentity(
+                    targetIdentity = targetIdentity,
+                    originStatus = renderPayload.originStatus,
+                )
             focusedAnchorSessionIdentity = targetIdentity
             focusedAnchorSessionElapsedMs = 0L
             focusedAnchorSessionReanchors = 0
@@ -375,6 +379,7 @@ internal fun ThreadMessagesListFocusEffects(
         var watchedViewportHeightPx = listState.raw.layoutInfo.usableViewportHeightPx()
         var watchedTrailingPaddingPx = liveBottomAnchorTrailingPaddingPxState.value
         var watchedRePlacementSettledGen = timelinePlacementTracker.rePlacementSettledGeneration
+        var watchedOriginCorrectionSettledGen = focusedAnchorState.originCorrectionSettledGeneration
         var quietMs = 0L
         var driftMaxPx = 0
         while (true) {
@@ -450,6 +455,14 @@ internal fun ThreadMessagesListFocusEffects(
                     }
                 }
                 val currentViewportHeightPx = listState.raw.layoutInfo.usableViewportHeightPx()
+                val currentOriginCorrectionSettledGen = focusedAnchorState.originCorrectionSettledGeneration
+                if (currentOriginCorrectionSettledGen != watchedOriginCorrectionSettledGen) {
+                    anchoredOffset = listState.focusedAnchorTargetOffset(targetIndex)
+                    watchedViewportHeightPx = currentViewportHeightPx
+                    watchedOriginCorrectionSettledGen = currentOriginCorrectionSettledGen
+                    quietMs = 0L
+                    continue
+                }
                 val currentRePlacementSettledGen = timelinePlacementTracker.rePlacementSettledGeneration
                 if (currentRePlacementSettledGen != watchedRePlacementSettledGen) {
                     anchoredOffset = listState.focusedAnchorTargetOffset(targetIndex)
@@ -686,6 +699,7 @@ internal fun ThreadMessagesListFocusEffects(
             )
         }
         val corrected = correctedOffset != null
+        focusedAnchorState.originCorrectionSettledGeneration += 1
         if (corrected && timelinePlacementTracker.current?.messageId == targetMessageId) {
             val rawInfo = listState.raw.layoutInfo
             timelinePlacementTracker.place(

@@ -85,6 +85,20 @@ internal fun focusedAnchorSessionUserOverrideActive(
                 startUserScrollGeneration != currentUserScrollGeneration
         )
 
+/**
+ * Initial [ThreadFocusedAnchorState.correctedFocusedOriginIdentity] recorded when the focused
+ * anchor settles. If the reply thread's origin was already settled (`loaded` / `error`) before the
+ * anchor ran, there is no pending origin hydration to correct after the fact — mark the identity
+ * already corrected so the sibling origin-correction effect does not fire a redundant re-anchor
+ * (Hands 5458345d). When the origin is still `"loading"` (or `"none"`), return `null` so real
+ * hydration still triggers one correction.
+ */
+internal fun initialCorrectedFocusedOriginIdentity(
+    targetIdentity: String,
+    originStatus: String,
+): String? =
+    if (originStatus != "none" && originStatus != "loading") targetIdentity else null
+
 internal fun shouldCorrectFocusedAnchorAfterOriginHydration(
     originStatus: String,
     targetIdentity: String,

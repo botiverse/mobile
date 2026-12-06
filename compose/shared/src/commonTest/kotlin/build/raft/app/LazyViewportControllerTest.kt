@@ -15,8 +15,10 @@ import build.raft.app.thread.ThreadFocusedReanchorTarget
 import build.raft.app.thread.ThreadViewportOwnerTag
 import build.raft.app.thread.accepts
 import build.raft.app.thread.anchorSnapshotOrNull
+import build.raft.app.thread.initialCorrectedFocusedOriginIdentity
 import build.raft.app.thread.reduceLazyViewport
 import build.raft.app.thread.resolveThreadFocusedReanchorTarget
+import build.raft.app.thread.shouldCorrectFocusedAnchorAfterOriginHydration
 import build.raft.app.thread.shouldKeepVisibleFocusedAnchorOffset
 import build.raft.app.thread.threadFocusedDispatchOwnerTag
 import kotlin.test.Test
@@ -603,5 +605,43 @@ class LazyViewportControllerTest {
         assertEquals(ThreadViewportOwnerTag.FocusedReanchor, threadFocusedDispatchOwnerTag(LazyViewportAnchorPlacement.Focused))
         assertEquals(ThreadViewportOwnerTag.JumpPill, threadFocusedDispatchOwnerTag(LazyViewportAnchorPlacement.FocusedThreadReplies))
         assertEquals(ThreadViewportOwnerTag.RenderedTail, threadFocusedDispatchOwnerTag(LazyViewportAnchorPlacement.RenderedBottom))
+    }
+
+    @Test
+    fun initialCorrectedFocusedOriginIdentitySkipsSpuriousCorrectionWhenOriginAlreadySettled() {
+        val target = "77fb920e:1"
+        // Cached reply thread open already carries a loaded/error origin -> no post-hydration
+        // correction should fire (Hands 5458345d).
+        val loadedInitial = initialCorrectedFocusedOriginIdentity(target, originStatus = "loaded")
+        assertEquals(target, loadedInitial)
+        assertFalse(
+            shouldCorrectFocusedAnchorAfterOriginHydration(
+                originStatus = "loaded",
+                targetIdentity = target,
+                anchoredIdentity = target,
+                correctedIdentity = loadedInitial,
+                scrollInterruptedIdentity = null,
+                startUserScrollGeneration = 0,
+                currentUserScrollGeneration = 0,
+            ),
+        )
+        assertEquals(target, initialCorrectedFocusedOriginIdentity(target, originStatus = "error"))
+
+        // Cold reply thread open starts with originStatus=loading -> leaves correction armed until
+        // origin hydrates to loaded.
+        val loadingInitial = initialCorrectedFocusedOriginIdentity(target, originStatus = "loading")
+        assertNull(loadingInitial)
+        assertTrue(
+            shouldCorrectFocusedAnchorAfterOriginHydration(
+                originStatus = "loaded",
+                targetIdentity = target,
+                anchoredIdentity = target,
+                correctedIdentity = loadingInitial,
+                scrollInterruptedIdentity = null,
+                startUserScrollGeneration = 0,
+                currentUserScrollGeneration = 0,
+            ),
+        )
+        assertNull(initialCorrectedFocusedOriginIdentity(target, originStatus = "none"))
     }
 }
