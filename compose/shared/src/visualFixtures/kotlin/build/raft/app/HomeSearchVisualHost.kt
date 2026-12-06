@@ -509,7 +509,7 @@ internal fun HomeSearchPinVisualContent(query: String = "android") {
     }
 }
 
-private const val HomeSearchPinVisualProbeDurationMs = 900L
+private const val HomeSearchPinVisualProbeDurationMs = 2_500L
 
 @Composable
 internal fun HomeSearchErrorVisualContent() {

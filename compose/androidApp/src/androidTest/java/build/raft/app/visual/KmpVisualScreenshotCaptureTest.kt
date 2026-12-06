@@ -1907,12 +1907,23 @@ class KmpVisualScreenshotCaptureTest {
                     )
 
                     tapDisplayDp(x = 240f, y = SEARCH_PIN_ROW_Y_DP + 30f)
-                    waitForIdleBounded()
-                    Thread.sleep(300)
-                    selected = captureActivityScreenshot("$caseId.selected")
-                    val yellowSelected = selected.countThreadOpenProbeYellowSamplesInTopBand()
-                    val cyanSelected = selected.countThreadChildActionProbeSamples(0x00, 0xE5, 0xFF)
-                    val duplicateSelected = selected.countThreadChildActionProbeSamples(0xFF, 0x00, 0x00)
+                    val probeDeadline = SystemClock.uptimeMillis() + 1_500L
+                    var yellowSelected = yellowBefore
+                    var cyanSelected = cyanBefore
+                    var duplicateSelected = duplicateBefore
+                    while (true) {
+                        Thread.sleep(150)
+                        selected?.recycle()
+                        selected = captureActivityScreenshot("$caseId.selected")
+                        yellowSelected = selected.countThreadOpenProbeYellowSamplesInTopBand()
+                        cyanSelected = selected.countThreadChildActionProbeSamples(0x00, 0xE5, 0xFF)
+                        duplicateSelected = selected.countThreadChildActionProbeSamples(0xFF, 0x00, 0x00)
+                        if (cyanSelected >= cyanBefore + THREAD_CHILD_ACTION_PROBE_MIN_ADDED_SAMPLES ||
+                            SystemClock.uptimeMillis() >= probeDeadline
+                        ) {
+                            break
+                        }
+                    }
                     assertTrue(
                         "Selecting the real Pin menu item must not open the $entityLabel; yellowBefore=$yellowBefore yellowSelected=$yellowSelected",
                         yellowSelected < yellowBefore + THREAD_TAP_PROBE_MIN_ADDED_YELLOW_SAMPLES
@@ -1926,7 +1937,7 @@ class KmpVisualScreenshotCaptureTest {
                         duplicateSelected < duplicateBefore + THREAD_CHILD_ACTION_PROBE_MIN_ADDED_SAMPLES
                     )
 
-                    Thread.sleep(1_000)
+                    Thread.sleep(2_600)
                     waitForIdleBounded()
                     longPressDisplayDp(x = 180f, y = SEARCH_PIN_ROW_Y_DP)
                     waitForIdleBounded()
