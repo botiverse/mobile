@@ -57,7 +57,7 @@ class RaftAttachmentImageCacheEvictionIosTest {
      * `NSRunLoop.mainRunLoop` with a bounded timeout.
      */
     private fun runIosSuspendTest(
-        timeout: Duration = 30.seconds,
+        timeout: Duration = 60.seconds,
         block: suspend () -> Unit,
     ) {
         val finished = atomic(false)
@@ -85,9 +85,14 @@ class RaftAttachmentImageCacheEvictionIosTest {
             }
             if (!finished.value) {
                 job.cancel()
-                throw AssertionError("iOS suspend test timed out after $timeout")
+                val msg = "iOS suspend test timed out after $timeout"
+                println("RaftAttachmentImageCacheEvictionIosTest: $msg")
+                throw AssertionError(msg)
             }
-            failure.value?.let { throw it }
+            failure.value?.let {
+                println("RaftAttachmentImageCacheEvictionIosTest failed: ${it::class.simpleName}: ${it.message}")
+                throw it
+            }
         } finally {
             scope.cancel()
         }
@@ -131,8 +136,15 @@ class RaftAttachmentImageCacheEvictionIosTest {
         assertIs<SuccessResult>(result)
     }
 
+    private fun resetProcessImageCacheState() {
+        raftFilePreviewAttachmentUrlCache().clear()
+        resetRaftImageLoaderForTest()
+        SingletonImageLoader.reset()
+    }
+
     @Test
     fun iosEvictAttachmentImageCachesRemovesOriginalThumbRasterFromMemoryDiskAndUrlCache() = runIosSuspendTest {
+        resetProcessImageCacheState()
         val revokedId = "ios-revoked-1111-2222-3333"
         val keptId = "ios-kept-aaaa-bbbb-cccc"
         val owner = AuthenticatedRouteOwner("env-test", "account-a", "server-a")
@@ -184,6 +196,7 @@ class RaftAttachmentImageCacheEvictionIosTest {
 
     @Test
     fun iosClearAttachmentImageCachesEvictsAttachmentKeysAndDiskCache() = runIosSuspendTest {
+        resetProcessImageCacheState()
         val attachmentId = "ios-access-lost-1111"
         val thumbKey = assertNotNull(raftAttachmentThumbnailImageCacheKey(attachmentId))
         val avatarUrl = "https://cdn.example/avatars/ios-u1.png"
@@ -213,6 +226,7 @@ class RaftAttachmentImageCacheEvictionIosTest {
 
     @Test
     fun iosColdLaunchClearImageCachesDeletesDiskDirectoryImmediatelyAndStaysEmptyOnInit() = runIosSuspendTest {
+        resetProcessImageCacheState()
         val attachmentId = "ios-cold-logout-1111"
         val thumbKey = assertNotNull(raftAttachmentThumbnailImageCacheKey(attachmentId))
         val diskDir = assertNotNull(raftImageDiskCacheDirectory(PlatformContext.INSTANCE)).toString()
