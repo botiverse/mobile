@@ -529,10 +529,10 @@ class ThreadPendingSendJournalTest {
             val otherServer = provenance(serverId = "server-b")
             val otherPrincipal = provenance(principalId = "principal-b")
             val channelRoute = route("channel-a")
-            val sendingMsg = message("local-sending", "rand-sending")
-            val failedMsg = message("local-failed", "rand-failed")
-            val otherServerMsg = message("local-other-server", "rand-other-server")
-            val otherPrincipalMsg = message("local-other-principal", "rand-other-principal")
+            val sendingMsg = message("local-send-sending", "rand-sending")
+            val failedMsg = message("local-send-failed", "rand-failed")
+            val otherServerMsg = message("local-send-other-server", "rand-other-server")
+            val otherPrincipalMsg = message("local-send-other-principal", "rand-other-principal")
 
             JdbcSqliteDriver(url(path)).use { driver ->
                 val journal = journal(driver)
@@ -563,7 +563,7 @@ class ThreadPendingSendJournalTest {
                     )
                 assertEquals(1, listed.size)
                 val item = listed.single()
-                assertEquals("local-failed", item.localId)
+                assertEquals("local-send-failed", item.localId)
                 assertEquals("server-a", item.serverId)
                 assertEquals("channel-a", item.sendChannelId)
                 assertEquals("hello", item.text)
