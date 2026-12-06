@@ -207,7 +207,6 @@ private data class ThreadChatTabData(
     val selectedShareMessageIds: Set<String>,
     val shareSelectToHere: ThreadShareSelectToHere?,
     val translationStore: SharedMessageTranslationStore?,
-    val visibleReadTailIndex: Int?,
     /** A4 destination contract (task #18, spec §9): non-null when hosted as a detail pane. */
     val adaptiveCloseRequest: RaftAdaptiveDetailCloseRequest?,
     val adaptiveStoreScope: RaftShellStoreScope,
@@ -304,7 +303,6 @@ fun ThreadChatTab(
     onOpenForwardBundle: (String) -> Unit = {},
     translationStore: SharedMessageTranslationStore? = null,
     onThreadContentReady: () -> Unit = {},
-    visibleReadTailIndex: Int? = null,
     onVisibleReadTailChange: (Int?) -> Unit = {},
     onViewportFollowsLatestChange: (Boolean) -> Unit = {},
     adaptiveCloseRequest: RaftAdaptiveDetailCloseRequest? = null,
@@ -352,7 +350,6 @@ fun ThreadChatTab(
                 selectedShareMessageIds = selectedShareMessageIds,
                 shareSelectToHere = shareSelectToHere,
                 translationStore = translationStore,
-                visibleReadTailIndex = visibleReadTailIndex,
                 adaptiveCloseRequest = adaptiveCloseRequest,
                 adaptiveStoreScope = adaptiveStoreScope,
                 adaptiveEventBus = adaptiveEventBus,
@@ -451,7 +448,6 @@ private fun ThreadChatTabContent(
     val onOpenForwardBundle = callbacks.onOpenForwardBundle
     val translationStore = data.translationStore
     val onThreadContentReady = callbacks.onThreadContentReady
-    val visibleReadTailIndex = data.visibleReadTailIndex
     val adaptiveCloseRequest = data.adaptiveCloseRequest
     val adaptiveStoreScope = data.adaptiveStoreScope
     val adaptiveEventBus = data.adaptiveEventBus
@@ -838,7 +834,6 @@ private fun ThreadChatTabContent(
                 onThreadContentReady = onThreadContentReady,
                 onVisibleReadTailChange = onVisibleReadTailChange,
                 onViewportFollowsLatestChange = onViewportFollowsLatestChange,
-                visibleReadTailIndex = visibleReadTailIndex,
                 adaptiveCloseRequest = adaptiveCloseRequest,
                 adaptiveStoreScope = adaptiveStoreScope,
                 adaptiveEventBus = adaptiveEventBus,

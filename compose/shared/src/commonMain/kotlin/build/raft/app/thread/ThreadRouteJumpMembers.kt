@@ -127,7 +127,7 @@ internal fun rememberThreadRouteJump(
             }
         }
     }
-    LaunchedEffect(threadViewModel, jumpUnresolvedUnreadThreadIds) {
+    ThreadAfterMotionEffect(threadViewModel, jumpUnresolvedUnreadThreadIds) {
         if (jumpUnresolvedUnreadThreadIds.isNotEmpty()) {
             threadViewModel.dispatch(SharedThreadIntent.ResolveUnreadThreadParents(jumpUnresolvedUnreadThreadIds))
         }

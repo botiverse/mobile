@@ -5801,12 +5801,14 @@ private fun RaftAppShellReadyContent(
         searchOverlayOpen = true
         bridge.log("app_shell_search_overlay_open from=$source")
     }
-    val shellPageActive = LocalRaftPageActive.current
-    val latestShellPageActive by rememberUpdatedState(shellPageActive)
-    LaunchedEffect(searchShortcutTick) {
-        if (searchShortcutTick > 0 && latestPageVisible && latestShellPageActive) openSearchOverlay(source = "host_shortcut")
-    }
-    if (searchOverlayOpen && navRailActive && pageVisible && shellPageActive) {
+    AppShellSearchOverlayHost(
+        searchShortcutTick = searchShortcutTick,
+        latestPageVisible = latestPageVisible,
+        searchOverlayOpen = searchOverlayOpen,
+        navRailActive = navRailActive,
+        pageVisible = pageVisible,
+        onOpenSearchOverlay = ::openSearchOverlay,
+    ) {
         val density = LocalDensity.current
         val fieldBounds = appShellTopBar.searchFieldBounds.takeIf { appShellTopBar.drawn }
         val visited = remember(wideNavHistory) { wideNavHistory.visitedThreadIds() }
@@ -8643,7 +8645,7 @@ private fun RaftAppShellReadyContent(
                             appShellModalHostState.entries.isNotEmpty() ||
                             updatePromptShown,
                     onSettingsSurface = referralPromptOnSettingsSurface,
-                    pageVisibleAndActive = pageVisible && LocalRaftPageActive.current,
+                    pageVisible = pageVisible,
                     isWideLayout = navRailActive,
                     bottomBarClearance = referralPromptBottomClearance,
                 )
@@ -9462,3 +9464,31 @@ private fun rememberHomeActivityReplyThreadPrewarmDataSource(
             onReplyThreadMaterialized = sharedStores::clearStaleThreadPreviewsOnMaterializedIdAsync,
         )
     }
+
+/**
+ * Isolates [LocalRaftPageActive] from [RaftAppShellContent] so pushing another page onto the stack
+ * does not recompose the full AppShell root on frame 1 of the transition.
+ */
+@Composable
+private fun AppShellSearchOverlayHost(
+    searchShortcutTick: Int,
+    latestPageVisible: Boolean,
+    searchOverlayOpen: Boolean,
+    navRailActive: Boolean,
+    pageVisible: Boolean,
+    onOpenSearchOverlay: (String) -> Unit,
+    overlayContent: @Composable () -> Unit,
+) {
+    val shellPageActive = LocalRaftPageActive.current
+    val currentShellPageActive by rememberUpdatedState(shellPageActive)
+    val currentLatestPageVisible by rememberUpdatedState(latestPageVisible)
+    val currentOnOpenSearchOverlay by rememberUpdatedState(onOpenSearchOverlay)
+    LaunchedEffect(searchShortcutTick) {
+        if (searchShortcutTick > 0 && currentLatestPageVisible && currentShellPageActive) {
+            currentOnOpenSearchOverlay("host_shortcut")
+        }
+    }
+    if (searchOverlayOpen && navRailActive && pageVisible && shellPageActive) {
+        overlayContent()
+    }
+}

@@ -681,13 +681,12 @@ internal fun rememberNewMessageMenuEnabled(
     preferenceStore: ChatLayoutPreferenceStore,
     eventBus: RaftEventBus,
 ): Boolean {
-    var enabled by remember(preferenceStore) { mutableStateOf(preferenceStore.readNewMessageMenuEnabledSync()) }
+    var enabled by remember(preferenceStore, eventBus) { mutableStateOf(preferenceStore.readNewMessageMenuEnabledSync()) }
     DisposableEffect(preferenceStore, eventBus) {
         val subscription =
             RaftChatLayoutPreferenceEvents(eventBus).addPreferenceListener { snapshot ->
                 enabled = snapshot.newMessageMenuEnabled
             }
-        enabled = preferenceStore.readNewMessageMenuEnabledSync()
         onDispose { subscription.close() }
     }
     return enabled
@@ -702,13 +701,12 @@ internal fun rememberComposerSendKeyEnabled(
     preferenceStore: ChatLayoutPreferenceStore,
     eventBus: RaftEventBus,
 ): Boolean {
-    var enabled by remember(preferenceStore) { mutableStateOf(preferenceStore.readComposerSendKeyEnabledSync()) }
+    var enabled by remember(preferenceStore, eventBus) { mutableStateOf(preferenceStore.readComposerSendKeyEnabledSync()) }
     DisposableEffect(preferenceStore, eventBus) {
         val subscription =
             RaftChatLayoutPreferenceEvents(eventBus).addPreferenceListener { snapshot ->
                 enabled = snapshot.composerSendKeyEnabled
             }
-        enabled = preferenceStore.readComposerSendKeyEnabledSync()
         onDispose { subscription.close() }
     }
     return enabled

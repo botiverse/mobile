@@ -72,20 +72,23 @@ internal class SharedThreadComposerDraftAccountStore(
     private val lock = SynchronizedObject()
     private var bound: SharedThreadComposerDraftAccount? = null
     private val registeredOwners = mutableSetOf<String>()
+    private val readCache = HashMap<String, String?>()
 
     /** The account reads and writes go to right now; null fails closed. */
     fun currentAccount(): SharedThreadComposerDraftAccount? {
         val live = runCatching(liveAccount).getOrNull() ?: return null
-        return synchronized(lock) {
-            val current = bound
-            when {
-                current == null -> {
-                    bindLocked(live)
-                    live
-                }
-                current == live -> current
-                else -> null
+        return synchronized(lock) { resolveAccountLocked(live) }
+    }
+
+    private fun resolveAccountLocked(live: SharedThreadComposerDraftAccount): SharedThreadComposerDraftAccount? {
+        val current = bound
+        return when {
+            current == null -> {
+                bindLocked(live)
+                live
             }
+            current == live -> current
+            else -> null
         }
     }
 
@@ -94,6 +97,7 @@ internal class SharedThreadComposerDraftAccountStore(
         synchronized(lock) {
             if (account == null) {
                 bound = null
+                readCache.clear()
             } else if (bound != account) {
                 bindLocked(account)
             }
@@ -101,18 +105,40 @@ internal class SharedThreadComposerDraftAccountStore(
     }
 
     override fun getString(key: String): String? {
-        val account = currentAccount() ?: return null
-        return base.getString(SharedThreadComposerDraftAccountKeys.scopedKey(account, key))
+        val live = runCatching(liveAccount).getOrNull() ?: return null
+        return synchronized(lock) {
+            val account = resolveAccountLocked(live) ?: return@synchronized null
+            val scoped = SharedThreadComposerDraftAccountKeys.scopedKey(account, key)
+            if (readCache.containsKey(scoped)) {
+                readCache[scoped]
+            } else {
+                base.getString(scoped).also { readCache[scoped] = it }
+            }
+        }
     }
 
     override fun putString(key: String, value: String?) {
-        val account = currentAccount()
-        if (account == null) {
+        val live = runCatching(liveAccount).getOrNull()
+        if (live == null) {
             if (value != null) safeDiagnostics("thread_composer_draft_account_write_dropped reason=no_account")
             return
         }
-        if (value != null) registerOwner(account)
-        base.putString(SharedThreadComposerDraftAccountKeys.scopedKey(account, key), value)
+        synchronized(lock) {
+            val account = resolveAccountLocked(live)
+            if (account == null) {
+                if (value != null) safeDiagnostics("thread_composer_draft_account_write_dropped reason=no_account")
+                return
+            }
+            if (value != null) registerOwnerLocked(account)
+            val scoped = SharedThreadComposerDraftAccountKeys.scopedKey(account, key)
+            try {
+                base.putString(scoped, value)
+                readCache[scoped] = value
+            } catch (error: Throwable) {
+                readCache.remove(scoped)
+                throw error
+            }
+        }
     }
 
     /** Accounts whose rows may still be on this device. */
@@ -121,6 +147,7 @@ internal class SharedThreadComposerDraftAccountStore(
     fun forgetOwner(storageToken: String) {
         synchronized(lock) {
             registeredOwners -= storageToken
+            readCache.clear()
             writeOwnersLocked(readOwnersLocked() - storageToken)
         }
     }
@@ -144,6 +171,7 @@ internal class SharedThreadComposerDraftAccountStore(
 
     private fun bindLocked(account: SharedThreadComposerDraftAccount) {
         bound = account
+        readCache.clear()
         adoptLegacyDraftsLocked(account)
     }
 
@@ -183,10 +211,6 @@ internal class SharedThreadComposerDraftAccountStore(
             SharedThreadComposerDraftPersistence.draftRowKeys(draftKey).forEach { row -> base.putString(row, null) }
         }
         base.putString(SharedThreadComposerDraftPersistence.ActiveIndexKey, null)
-    }
-
-    private fun registerOwner(account: SharedThreadComposerDraftAccount) {
-        synchronized(lock) { registerOwnerLocked(account) }
     }
 
     private fun registerOwnerLocked(account: SharedThreadComposerDraftAccount) {

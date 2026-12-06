@@ -28,6 +28,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -113,6 +114,8 @@ import build.raft.designsystem.components.raftSafeAreaHorizontalPadding
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
 import build.raft.designsystem.components.rememberRaftInteractionSource
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import build.raft.designsystem.components.collectIsHoveredAsStateDirect
 import kotlinx.coroutines.delay
 
@@ -521,7 +524,7 @@ internal fun rememberThreadWorkerConversation(
     if (!workerV1Enabled || server == null || target == null) return null
 
     val store = remember(sharedStores, storeScope) { sharedStores.conversationWorkerStateStore(storeScope) }
-    DisposableEffect(store, server, target, realtimeEvents) {
+    ThreadAfterMotionDisposableEffect(store, server, target, realtimeEvents) {
         store.bindServer(server)
         store.acquire(server, target)
         val subscription =
@@ -536,8 +539,13 @@ internal fun rememberThreadWorkerConversation(
         }
     }
 
-    val storeState by store.state.collectAsState()
-    val heldStates = remember(storeState, server, target) { storeState.heldStatesFor(server, target) }
+    val heldStates by
+        key(store, server, target) {
+            val initialHeldStates = remember { store.state.value.heldStatesFor(server, target) }
+            remember {
+                store.state.map { it.heldStatesFor(server, target) }.distinctUntilChanged()
+            }.collectAsState(initialHeldStates)
+        }
     val lifecycleOwner = LocalLifecycleOwner.current
     var tickNowMs by remember { mutableLongStateOf(defaultNowMillis()) }
     LaunchedEffect(heldStates.isNotEmpty(), lifecycleOwner) {

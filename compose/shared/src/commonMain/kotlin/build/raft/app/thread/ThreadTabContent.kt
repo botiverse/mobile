@@ -106,7 +106,6 @@ internal fun ThreadTabContent(
     val newMessageMenuEnabled = data.newMessageMenuEnabled
     val currentServerSlug = data.currentServerSlug
     val translationStore = data.translationStore
-    val visibleReadTailIndex = data.visibleReadTailIndex
     val adaptiveCloseRequest = data.adaptiveCloseRequest
     val adaptiveStoreScope = data.adaptiveStoreScope
     val adaptiveEventBus = data.adaptiveEventBus
@@ -333,7 +332,6 @@ internal fun ThreadTabContent(
                     onThreadContentReady = onFirstContentReady,
                     onVisibleReadTailChange = onVisibleReadTailChange,
                     onViewportFollowsLatestChange = onViewportFollowsLatestChange,
-                    visibleReadTailIndex = visibleReadTailIndex,
                     adaptiveCloseRequest = adaptiveCloseRequest,
                     adaptiveStoreScope = adaptiveStoreScope,
                     adaptiveEventBus = adaptiveEventBus

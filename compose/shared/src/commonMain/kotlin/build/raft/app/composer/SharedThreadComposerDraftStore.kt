@@ -834,10 +834,20 @@ internal class SharedThreadComposerDraftPersistence(
         matchingSiblingKeysUnlocked(key)
     }
 
+    private fun matchingSiblingRecordsUnlocked(
+        key: String,
+        currentRecord: SharedThreadComposerDraftRecord
+    ): List<SharedThreadComposerDraftRecord> =
+        activeKeys().mapNotNull { candidateKey ->
+            if (candidateKey == key) return@mapNotNull null
+            val record = candidateKey.toSharedThreadComposerDraftRecord() ?: return@mapNotNull null
+            if (!record.matchesSharedDraftIdentity(currentRecord)) return@mapNotNull null
+            record.takeIf { hasDurableContentUnlocked(candidateKey) }
+        }
+
     private fun matchingSiblingKeysUnlocked(key: String): List<String> {
         val currentRecord = key.toSharedThreadComposerDraftRecord() ?: return emptyList()
-        return activeDraftRecordsUnlocked()
-            .filter { record -> record.key != key && record.matchesSharedDraftIdentity(currentRecord) }
+        return matchingSiblingRecordsUnlocked(key, currentRecord)
             .map { record -> record.key }
             .sorted()
     }
@@ -846,9 +856,7 @@ internal class SharedThreadComposerDraftPersistence(
         val directDraft = readUnlocked(key)
         val currentRecord = key.toSharedThreadComposerDraftRecord()
             ?: return directDraft?.let { key to it }
-        val siblings =
-            activeDraftRecordsUnlocked()
-                .filter { record -> record.key != key && record.matchesSharedDraftIdentity(currentRecord) }
+        val siblings = matchingSiblingRecordsUnlocked(key, currentRecord)
         if (siblings.isEmpty()) {
             return directDraft?.let { key to it }
         }
