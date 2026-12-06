@@ -104,6 +104,7 @@ import build.raft.app.data.SharedServerMembersStore
 import build.raft.app.data.SharedTasksDataStore
 import build.raft.app.data.RaftAuthSessionStore
 import build.raft.app.data.RaftComputersNetworkApi
+import build.raft.app.data.RaftFailedSendsSource
 import build.raft.app.data.RaftNetworkClient
 import build.raft.app.data.RaftSharedStoreRegistry
 import build.raft.app.data.artifactWebUrl
@@ -166,6 +167,7 @@ private data class HomeSecondaryRouteEnvironment(
     val serverMembersStore: SharedServerMembersStore,
     val computersStore: SharedComputersStore,
     val composerDraftPersistSlice: SharedThreadComposerDraftPersistSlice,
+    val failedSendsSource: RaftFailedSendsSource,
     val tasksDataStore: SharedTasksDataStore,
     val settingsCapabilities: BridgeSettingsPlatformCapabilities,
     val homeSavedStateCache: SharedHomeSavedStateCache,
@@ -301,6 +303,7 @@ private fun rememberHomeSecondaryRouteEnvironment(
         serverMembersStore,
         computersStore,
         sharedStores.composerDraftPersistSlice,
+        sharedStores.failedSendsSource,
         sharedStores.homeSavedStateCache,
         timeContextProvider,
         timeContext,
@@ -324,6 +327,7 @@ private fun rememberHomeSecondaryRouteEnvironment(
             serverMembersStore = serverMembersStore,
             computersStore = computersStore,
             composerDraftPersistSlice = sharedStores.composerDraftPersistSlice,
+            failedSendsSource = sharedStores.failedSendsSource,
             tasksDataStore = sharedStores.tasksDataStore,
             settingsCapabilities = settingsCapabilities,
             homeSavedStateCache = sharedStores.homeSavedStateCache,
@@ -1595,9 +1599,18 @@ private fun HomeDraftsRouterContent(
     val homeState by homeStateFlow.collectAsState(environment.sharedHomeStore?.state?.value)
     val snapshot = (homeState?.content as? SharedHomeContentState.Content)?.snapshot
     val serverId = snapshot?.server?.id?.value
-    val source = remember(environment.networkClient, environment.tasksDataStore) {
-        RaftDraftsSource(environment.networkClient, environment.tasksDataStore)
-    }
+    val source =
+        remember(
+            environment.networkClient,
+            environment.tasksDataStore,
+            environment.failedSendsSource,
+        ) {
+            RaftDraftsSource(
+                networkClient = environment.networkClient,
+                tasksDataStore = environment.tasksDataStore,
+                failedSendsSource = environment.failedSendsSource,
+            )
+        }
     val directory = rememberRaftDraftDirectory(source, snapshot)
     val listing =
         rememberRaftDraftListing(
@@ -1605,6 +1618,7 @@ private fun HomeDraftsRouterContent(
             draftPersistSlice = environment.composerDraftPersistSlice,
             networkClient = environment.networkClient,
             refreshTick = routeVisibleTick,
+            failedSendsSource = environment.failedSendsSource,
         )
     val labels = rememberRaftDraftRowLabels()
     val rows =

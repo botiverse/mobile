@@ -14,9 +14,40 @@ import build.raft.app.threadPendingSendOwnerScopeId
 import build.raft.app.model.ConversationKind
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+
+/**
+ * Projection of one durably failed local message send for the Drafts list (`#proj-mobile:#579`).
+ * Only `status == "failed"` rows are returned — in-flight `"sending"` rows and signed-out
+ * `"awaiting_relogin_confirmation"` rows are intentionally excluded.
+ */
+internal data class ThreadPendingSendFailedListing(
+    val localId: String,
+    val serverId: String,
+    val sendChannelId: String,
+    val parentMessageId: String?,
+    val mentionChannelId: String?,
+    val text: String,
+    val attachmentCount: Int,
+    val createdAtEpochMillis: Long,
+    val errorCode: String?,
+    val errorMessage: String?,
+)
+
+/**
+ * Reactive read source of failed local message sends scoped to the currently signed-in account.
+ */
+internal interface RaftFailedSendsSource {
+    fun current(serverId: String): List<ThreadPendingSendFailedListing>
+    fun observe(serverId: String): Flow<List<ThreadPendingSendFailedListing>>
+}
 
 internal data class ThreadPendingSendRow(
     val environmentId: String,
@@ -831,89 +862,126 @@ internal class ThreadPendingSendJournal private constructor(
     }
 
     private val lock = SynchronizedObject()
+    private val _changeVersion = MutableStateFlow(0L)
+
+    /** Monotonic revision incremented after any mutation to the pending-send journal. */
+    val changeVersion: StateFlow<Long> = _changeVersion.asStateFlow()
+
+    private fun bumpChangeVersion() {
+        _changeVersion.update { it + 1L }
+    }
 
     fun persistSending(
         provenance: ReplyCacheProvenance,
         route: ThreadRouteIdentity,
         message: RaftThreadMessageItem,
-    ): Boolean = synchronized(lock) {
-        val ownerScopeId = provenance.threadPendingSendOwnerScopeId ?: return@synchronized false
-        if (!route.hasCompleteReplyIdentity || !route.isValidPendingSendRoute()) return@synchronized false
-        val localId = message.id.trim().takeIf { it.isNotBlank() } ?: return@synchronized false
-        val context = message.pendingSendContext ?: return@synchronized false
-        val randomId = context.randomId?.trim()?.takeIf { it.isNotBlank() } ?: return@synchronized false
-        val isExplicitRetry =
-            message.id.startsWith(ThreadTransientLocalSendIdPrefix) &&
-                message.deliveryState.equals(ThreadMessageDeliveryFailed, ignoreCase = true)
-        if (!message.isTransientLocalSendingMessage() && !isExplicitRetry) {
-            return@synchronized false
-        }
-        if (failureInjector?.rejectAdmissionSafely() == true) return@synchronized false
-        var admitted = false
-        runCatching {
-            val messageJson = json.encodeToString(message)
-            val contextJson = json.encodeToString(context)
-            val createdAtMs = message.createdAtEpochMillis ?: nowMillis()
-            backend.transactionBlocking {
-                val existing =
-                    candidateRows(provenance, ownerScopeId)
-                        .filter { row -> row.localId == localId || row.randomId == randomId }
-                if (existing.size > 1) return@transactionBlocking
-                val retainedRoute = existing.singleOrNull()?.also { row ->
-                    if (
-                        row.localId != localId ||
-                        row.randomId != randomId ||
-                        !row.matchesRoute(route)
-                    ) {
-                        return@transactionBlocking
+    ): Boolean {
+        val admitted =
+            synchronized(lock) {
+                val ownerScopeId = provenance.threadPendingSendOwnerScopeId ?: return@synchronized false
+                if (!route.hasCompleteReplyIdentity || !route.isValidPendingSendRoute()) return@synchronized false
+                val localId = message.id.trim().takeIf { it.isNotBlank() } ?: return@synchronized false
+                val context = message.pendingSendContext ?: return@synchronized false
+                val randomId = context.randomId?.trim()?.takeIf { it.isNotBlank() } ?: return@synchronized false
+                val isExplicitRetry =
+                    message.id.startsWith(ThreadTransientLocalSendIdPrefix) &&
+                        message.deliveryState.equals(ThreadMessageDeliveryFailed, ignoreCase = true)
+                if (!message.isTransientLocalSendingMessage() && !isExplicitRetry) {
+                    return@synchronized false
+                }
+                if (failureInjector?.rejectAdmissionSafely() == true) return@synchronized false
+                var admitted = false
+                runCatching {
+                    val messageJson = json.encodeToString(message)
+                    val contextJson = json.encodeToString(context)
+                    val createdAtMs = message.createdAtEpochMillis ?: nowMillis()
+                    backend.transactionBlocking {
+                        val existing =
+                            candidateRows(provenance, ownerScopeId)
+                                .filter { row -> row.localId == localId || row.randomId == randomId }
+                        if (existing.size > 1) return@transactionBlocking
+                        val retainedRoute = existing.singleOrNull()?.also { row ->
+                            if (
+                                row.localId != localId ||
+                                row.randomId != randomId ||
+                                !row.matchesRoute(route)
+                            ) {
+                                return@transactionBlocking
+                            }
+                        }
+                        if (retainedRoute != null) {
+                            val updated = backend.updateThreadPendingSendSending(
+                                messageJson = messageJson,
+                                pendingContextJson = contextJson,
+                                createdAtMs = createdAtMs,
+                                environmentId = provenance.environmentId,
+                                principalId = provenance.principalId,
+                                serverId = provenance.serverId,
+                                ownerScopeId = ownerScopeId,
+                                authGeneration = provenance.authGeneration,
+                                selectionGeneration = provenance.selectionGeneration,
+                                routeInstanceKey = retainedRoute.routeInstanceKey,
+                                localId = localId,
+                                randomId = randomId,
+                            )
+                            check(updated == 1L) { "pending-send retry update affected $updated rows" }
+                        } else {
+                            backend.insertThreadPendingSend(
+                                ThreadPendingSendRow(
+                                    environmentId = provenance.environmentId,
+                                    principalId = provenance.principalId,
+                                    serverId = provenance.serverId,
+                                    ownerScopeId = ownerScopeId,
+                                    authGeneration = provenance.authGeneration,
+                                    selectionGeneration = provenance.selectionGeneration,
+                                    routeInstanceKey = route.instanceKey,
+                                    routeSurfaceKind = route.surfaceKind,
+                                    routeChannelKind = route.channelKind,
+                                    routeParentConversationKind = route.parentConversationKind?.name,
+                                    routeTimelineKey = route.timelineKey,
+                                    routeParentKey = route.parentKey,
+                                    localId = localId,
+                                    randomId = randomId,
+                                    messageJson = messageJson,
+                                    pendingContextJson = contextJson,
+                                    status = "sending",
+                                    createdAtMs = createdAtMs,
+                                    lastErrorCode = null,
+                                    lastErrorMessage = null,
+                                ),
+                            )
+                        }
+                        admitted = true
                     }
-                }
-                if (retainedRoute != null) {
-                    val updated = backend.updateThreadPendingSendSending(
-                        messageJson = messageJson,
-                        pendingContextJson = contextJson,
-                        createdAtMs = createdAtMs,
-                        environmentId = provenance.environmentId,
-                        principalId = provenance.principalId,
-                        serverId = provenance.serverId,
-                        ownerScopeId = ownerScopeId,
-                        authGeneration = provenance.authGeneration,
-                        selectionGeneration = provenance.selectionGeneration,
-                        routeInstanceKey = retainedRoute.routeInstanceKey,
-                        localId = localId,
-                        randomId = randomId,
-                    )
-                    check(updated == 1L) { "pending-send retry update affected $updated rows" }
-                } else {
-                    backend.insertThreadPendingSend(
-                        ThreadPendingSendRow(
-                            environmentId = provenance.environmentId,
-                            principalId = provenance.principalId,
-                            serverId = provenance.serverId,
-                            ownerScopeId = ownerScopeId,
-                            authGeneration = provenance.authGeneration,
-                            selectionGeneration = provenance.selectionGeneration,
-                            routeInstanceKey = route.instanceKey,
-                            routeSurfaceKind = route.surfaceKind,
-                            routeChannelKind = route.channelKind,
-                            routeParentConversationKind = route.parentConversationKind?.name,
-                            routeTimelineKey = route.timelineKey,
-                            routeParentKey = route.parentKey,
-                            localId = localId,
-                            randomId = randomId,
-                            messageJson = messageJson,
-                            pendingContextJson = contextJson,
-                            status = "sending",
-                            createdAtMs = createdAtMs,
-                            lastErrorCode = null,
-                            lastErrorMessage = null,
-                        ),
-                    )
-                }
-                admitted = true
+                }.onFailure { admitted = false }
+                admitted
             }
-        }.onFailure { admitted = false }
-        admitted
+        if (admitted) bumpChangeVersion()
+        return admitted
+    }
+
+    /**
+     * Lists durably failed local message sends (`status == "failed"`) for one `(environmentId,
+     * principalId, serverId)` partition, used to surface failed sends in Drafts (`#proj-mobile:#579`).
+     */
+    fun listFailedSendsForServer(
+        environmentId: String,
+        principalId: String,
+        serverId: String,
+    ): List<ThreadPendingSendFailedListing> = synchronized(lock) {
+        val cleanEnv = environmentId.trim()
+        val cleanPrincipal = principalId.trim()
+        val cleanServer = serverId.trim()
+        if (cleanEnv.isBlank() || cleanPrincipal.isBlank() || cleanServer.isBlank()) {
+            return@synchronized emptyList()
+        }
+        runCatching {
+            backend.selectThreadPendingSendForStableIdentity(
+                environmentId = cleanEnv,
+                principalId = cleanPrincipal,
+                serverId = cleanServer,
+            ).mapNotNull { row -> decodeFailedListing(row) }
+        }.getOrElse { emptyList() }
     }
 
     fun restore(
@@ -932,23 +1000,28 @@ internal class ThreadPendingSendJournal private constructor(
         localId: String,
         errorCode: String?,
         errorMessage: String?,
-    ): Boolean = synchronized(lock) {
-        runCatching {
-            val row =
-                stableIdentityRows(provenance)
-                    .filter { candidate -> candidate.localId == localId && candidate.matchesRoute(route) }
-                    .singleOrNull()
-                    ?: return@runCatching false
-            backend.updateThreadPendingSendFailureForStableIdentity(
-                lastErrorCode = errorCode,
-                lastErrorMessage = errorMessage,
-                environmentId = provenance.environmentId,
-                principalId = provenance.principalId,
-                serverId = provenance.serverId,
-                routeInstanceKey = row.routeInstanceKey,
-                localId = localId,
-            ) == 1L
-        }.getOrDefault(false)
+    ): Boolean {
+        val updated =
+            synchronized(lock) {
+                runCatching {
+                    val row =
+                        stableIdentityRows(provenance)
+                            .filter { candidate -> candidate.localId == localId && candidate.matchesRoute(route) }
+                            .singleOrNull()
+                            ?: return@runCatching false
+                    backend.updateThreadPendingSendFailureForStableIdentity(
+                        lastErrorCode = errorCode,
+                        lastErrorMessage = errorMessage,
+                        environmentId = provenance.environmentId,
+                        principalId = provenance.principalId,
+                        serverId = provenance.serverId,
+                        routeInstanceKey = row.routeInstanceKey,
+                        localId = localId,
+                    ) == 1L
+                }.getOrDefault(false)
+            }
+        if (updated) bumpChangeVersion()
+        return updated
     }
 
     fun markFailedForSendOwner(
@@ -958,30 +1031,35 @@ internal class ThreadPendingSendJournal private constructor(
         randomId: String,
         errorCode: String?,
         errorMessage: String?,
-    ): Boolean = synchronized(lock) {
-        val cleanLocalId = localId.trim().takeIf { it.isNotBlank() } ?: return@synchronized false
-        val cleanRandomId = randomId.trim().takeIf { it.isNotBlank() } ?: return@synchronized false
-        runCatching {
-            val row =
-                stableIdentityRows(provenance)
-                    .filter { candidate ->
-                        candidate.localId == cleanLocalId &&
-                            candidate.randomId == cleanRandomId &&
-                            candidate.matchesRoute(route)
-                    }
-                    .singleOrNull()
-                    ?: return@runCatching false
-            backend.updateThreadPendingSendFailureForSendOwner(
-                lastErrorCode = errorCode,
-                lastErrorMessage = errorMessage,
-                environmentId = provenance.environmentId,
-                principalId = provenance.principalId,
-                serverId = provenance.serverId,
-                routeInstanceKey = row.routeInstanceKey,
-                localId = cleanLocalId,
-                randomId = cleanRandomId,
-            ) == 1L
-        }.getOrDefault(false)
+    ): Boolean {
+        val updated =
+            synchronized(lock) {
+                val cleanLocalId = localId.trim().takeIf { it.isNotBlank() } ?: return@synchronized false
+                val cleanRandomId = randomId.trim().takeIf { it.isNotBlank() } ?: return@synchronized false
+                runCatching {
+                    val row =
+                        stableIdentityRows(provenance)
+                            .filter { candidate ->
+                                candidate.localId == cleanLocalId &&
+                                    candidate.randomId == cleanRandomId &&
+                                    candidate.matchesRoute(route)
+                            }
+                            .singleOrNull()
+                            ?: return@runCatching false
+                    backend.updateThreadPendingSendFailureForSendOwner(
+                        lastErrorCode = errorCode,
+                        lastErrorMessage = errorMessage,
+                        environmentId = provenance.environmentId,
+                        principalId = provenance.principalId,
+                        serverId = provenance.serverId,
+                        routeInstanceKey = row.routeInstanceKey,
+                        localId = cleanLocalId,
+                        randomId = cleanRandomId,
+                    ) == 1L
+                }.getOrDefault(false)
+            }
+        if (updated) bumpChangeVersion()
+        return updated
     }
 
     fun markFailed(
@@ -990,110 +1068,130 @@ internal class ThreadPendingSendJournal private constructor(
         localId: String,
         errorCode: String?,
         errorMessage: String?,
-    ): Boolean = synchronized(lock) {
-        val ownerScopeId = provenance.threadPendingSendOwnerScopeId ?: return@synchronized false
-        runCatching {
-            val row =
-                candidateRows(provenance, ownerScopeId)
-                    .filter { candidate -> candidate.localId == localId && candidate.matchesRoute(route) }
-                    .singleOrNull()
-                    ?: return@runCatching false
-            backend.updateThreadPendingSendFailure(
-                lastErrorCode = errorCode,
-                lastErrorMessage = errorMessage,
-                environmentId = provenance.environmentId,
-                principalId = provenance.principalId,
-                serverId = provenance.serverId,
-                ownerScopeId = ownerScopeId,
-                authGeneration = provenance.authGeneration,
-                selectionGeneration = provenance.selectionGeneration,
-                routeInstanceKey = row.routeInstanceKey,
-                localId = localId,
-            ) == 1L
-        }.getOrDefault(false)
+    ): Boolean {
+        val updated =
+            synchronized(lock) {
+                val ownerScopeId = provenance.threadPendingSendOwnerScopeId ?: return@synchronized false
+                runCatching {
+                    val row =
+                        candidateRows(provenance, ownerScopeId)
+                            .filter { candidate -> candidate.localId == localId && candidate.matchesRoute(route) }
+                            .singleOrNull()
+                            ?: return@runCatching false
+                    backend.updateThreadPendingSendFailure(
+                        lastErrorCode = errorCode,
+                        lastErrorMessage = errorMessage,
+                        environmentId = provenance.environmentId,
+                        principalId = provenance.principalId,
+                        serverId = provenance.serverId,
+                        ownerScopeId = ownerScopeId,
+                        authGeneration = provenance.authGeneration,
+                        selectionGeneration = provenance.selectionGeneration,
+                        routeInstanceKey = row.routeInstanceKey,
+                        localId = localId,
+                    ) == 1L
+                }.getOrDefault(false)
+            }
+        if (updated) bumpChangeVersion()
+        return updated
     }
 
     fun consume(
         provenance: ReplyCacheProvenance,
         route: ThreadRouteIdentity,
         localId: String,
-    ): ConsumeResult = synchronized(lock) {
-        val ownerScopeId = provenance.threadPendingSendOwnerScopeId ?: return@synchronized ConsumeResult.Failed
-        if (failureInjector?.rejectDeleteSafely() == true) return@synchronized ConsumeResult.Failed
-        var result = ConsumeResult.NotFound
-        runCatching {
-            backend.transactionBlocking {
-                val row =
-                    candidateRows(provenance, ownerScopeId)
-                        .filter { candidate -> candidate.localId == localId && candidate.matchesRoute(route) }
-                        .singleOrNull()
-                        ?: return@transactionBlocking
-                val deleted = backend.deleteThreadPendingSend(
-                    environmentId = provenance.environmentId,
-                    principalId = provenance.principalId,
-                    serverId = provenance.serverId,
-                    ownerScopeId = ownerScopeId,
-                    authGeneration = provenance.authGeneration,
-                    selectionGeneration = provenance.selectionGeneration,
-                    routeInstanceKey = row.routeInstanceKey,
-                    localId = localId,
-                )
-                check(deleted == 1L) { "pending-send delete affected $deleted rows" }
-                result = ConsumeResult.Deleted
+    ): ConsumeResult {
+        val result =
+            synchronized(lock) {
+                val ownerScopeId = provenance.threadPendingSendOwnerScopeId ?: return@synchronized ConsumeResult.Failed
+                if (failureInjector?.rejectDeleteSafely() == true) return@synchronized ConsumeResult.Failed
+                var result = ConsumeResult.NotFound
+                runCatching {
+                    backend.transactionBlocking {
+                        val row =
+                            candidateRows(provenance, ownerScopeId)
+                                .filter { candidate -> candidate.localId == localId && candidate.matchesRoute(route) }
+                                .singleOrNull()
+                                ?: return@transactionBlocking
+                        val deleted = backend.deleteThreadPendingSend(
+                            environmentId = provenance.environmentId,
+                            principalId = provenance.principalId,
+                            serverId = provenance.serverId,
+                            ownerScopeId = ownerScopeId,
+                            authGeneration = provenance.authGeneration,
+                            selectionGeneration = provenance.selectionGeneration,
+                            routeInstanceKey = row.routeInstanceKey,
+                            localId = localId,
+                        )
+                        check(deleted == 1L) { "pending-send delete affected $deleted rows" }
+                        result = ConsumeResult.Deleted
+                    }
+                }.onFailure { result = ConsumeResult.Failed }
+                result
             }
-        }.onFailure { result = ConsumeResult.Failed }
-        result
+        if (result == ConsumeResult.Deleted) bumpChangeVersion()
+        return result
     }
 
     fun consumeCanonicalRandomId(
         provenance: ReplyCacheProvenance,
         route: ThreadRouteIdentity,
         randomId: String,
-    ): ConsumeResult = synchronized(lock) {
-        val cleanRandomId =
-            randomId.trim().takeIf { it.isNotBlank() }
-                ?: return@synchronized ConsumeResult.NotFound
-        if (!provenance.hasCompleteStableIdentity()) return@synchronized ConsumeResult.Failed
-        if (failureInjector?.rejectDeleteSafely() == true) return@synchronized ConsumeResult.Failed
-        var result = ConsumeResult.NotFound
-        runCatching {
-            backend.transactionBlocking {
-                val row =
-                    stableIdentityRows(provenance)
-                        .filter { candidate ->
-                            candidate.randomId == cleanRandomId && candidate.matchesRoute(route)
-                        }
-                        .singleOrNull()
-                        ?: return@transactionBlocking
-                val deleted = backend.deleteThreadPendingSendByRandomIdForStableIdentity(
-                    environmentId = provenance.environmentId,
-                    principalId = provenance.principalId,
-                    serverId = provenance.serverId,
-                    routeInstanceKey = row.routeInstanceKey,
-                    randomId = cleanRandomId,
-                )
-                check(deleted == 1L) { "pending-send randomId delete affected $deleted rows" }
-                result = ConsumeResult.Deleted
+    ): ConsumeResult {
+        val result =
+            synchronized(lock) {
+                val cleanRandomId =
+                    randomId.trim().takeIf { it.isNotBlank() }
+                        ?: return@synchronized ConsumeResult.NotFound
+                if (!provenance.hasCompleteStableIdentity()) return@synchronized ConsumeResult.Failed
+                if (failureInjector?.rejectDeleteSafely() == true) return@synchronized ConsumeResult.Failed
+                var result = ConsumeResult.NotFound
+                runCatching {
+                    backend.transactionBlocking {
+                        val row =
+                            stableIdentityRows(provenance)
+                                .filter { candidate ->
+                                    candidate.randomId == cleanRandomId && candidate.matchesRoute(route)
+                                }
+                                .singleOrNull()
+                                ?: return@transactionBlocking
+                        val deleted = backend.deleteThreadPendingSendByRandomIdForStableIdentity(
+                            environmentId = provenance.environmentId,
+                            principalId = provenance.principalId,
+                            serverId = provenance.serverId,
+                            routeInstanceKey = row.routeInstanceKey,
+                            randomId = cleanRandomId,
+                        )
+                        check(deleted == 1L) { "pending-send randomId delete affected $deleted rows" }
+                        result = ConsumeResult.Deleted
+                    }
+                }.onFailure { result = ConsumeResult.Failed }
+                result
             }
-        }.onFailure { result = ConsumeResult.Failed }
-        result
+        if (result == ConsumeResult.Deleted) bumpChangeVersion()
+        return result
     }
 
     fun clearForAuthRevision(
         environmentId: String,
         principalId: String,
         authGeneration: Long,
-    ): Boolean = synchronized(lock) {
-        if (environmentId.isBlank() || principalId.isBlank() || authGeneration < 0L) {
-            return@synchronized false
-        }
-        runCatching {
-            backend.deleteThreadPendingSendsForAuthRevision(
-                environmentId = environmentId,
-                principalId = principalId,
-                authGeneration = authGeneration,
-            )
-        }.isSuccess
+    ): Boolean {
+        val cleared =
+            synchronized(lock) {
+                if (environmentId.isBlank() || principalId.isBlank() || authGeneration < 0L) {
+                    return@synchronized false
+                }
+                runCatching {
+                    backend.deleteThreadPendingSendsForAuthRevision(
+                        environmentId = environmentId,
+                        principalId = principalId,
+                        authGeneration = authGeneration,
+                    )
+                }.isSuccess
+            }
+        if (cleared) bumpChangeVersion()
+        return cleared
     }
 
     fun rehomeAuthRevision(
@@ -1101,66 +1199,76 @@ internal class ThreadPendingSendJournal private constructor(
         principalId: String,
         fromAuthGeneration: Long,
         toAuthGeneration: Long,
-    ): Int = synchronized(lock) {
-        if (
-            environmentId.isBlank() || principalId.isBlank() ||
-            fromAuthGeneration <= 0L || toAuthGeneration <= fromAuthGeneration
-        ) {
-            return@synchronized 0
-        }
-        var rehomed = 0
-        val succeeded =
-            runCatching {
-                backend.transactionBlocking {
-                    val rows =
-                        backend.selectThreadPendingSendsForAuthRevision(
-                            environmentId = environmentId,
-                            principalId = principalId,
-                            authGeneration = fromAuthGeneration,
-                        )
-                    rows.forEach { row ->
-                        val newOwnerScopeId =
-                            listOf(
-                                row.environmentId,
-                                row.principalId,
-                                row.serverId,
-                                toAuthGeneration.toString(),
-                                row.selectionGeneration.toString()
-                            ).joinToString("\u001f")
-                        backend.rehomeThreadPendingSendAuthRevision(
-                            newAuthGeneration = toAuthGeneration,
-                            newOwnerScopeId = newOwnerScopeId,
-                            environmentId = row.environmentId,
-                            principalId = row.principalId,
-                            serverId = row.serverId,
-                            oldOwnerScopeId = row.ownerScopeId,
-                            oldAuthGeneration = fromAuthGeneration,
-                            selectionGeneration = row.selectionGeneration,
-                            routeInstanceKey = row.routeInstanceKey,
-                            localId = row.localId,
-                        )
-                        rehomed += 1
-                    }
+    ): Int {
+        val rehomedCount =
+            synchronized(lock) {
+                if (
+                    environmentId.isBlank() || principalId.isBlank() ||
+                    fromAuthGeneration <= 0L || toAuthGeneration <= fromAuthGeneration
+                ) {
+                    return@synchronized 0
                 }
-            }.isSuccess
-        if (succeeded) rehomed else 0
+                var rehomed = 0
+                val succeeded =
+                    runCatching {
+                        backend.transactionBlocking {
+                            val rows =
+                                backend.selectThreadPendingSendsForAuthRevision(
+                                    environmentId = environmentId,
+                                    principalId = principalId,
+                                    authGeneration = fromAuthGeneration,
+                                )
+                            rows.forEach { row ->
+                                val newOwnerScopeId =
+                                    listOf(
+                                        row.environmentId,
+                                        row.principalId,
+                                        row.serverId,
+                                        toAuthGeneration.toString(),
+                                        row.selectionGeneration.toString()
+                                    ).joinToString("\u001f")
+                                backend.rehomeThreadPendingSendAuthRevision(
+                                    newAuthGeneration = toAuthGeneration,
+                                    newOwnerScopeId = newOwnerScopeId,
+                                    environmentId = row.environmentId,
+                                    principalId = row.principalId,
+                                    serverId = row.serverId,
+                                    oldOwnerScopeId = row.ownerScopeId,
+                                    oldAuthGeneration = fromAuthGeneration,
+                                    selectionGeneration = row.selectionGeneration,
+                                    routeInstanceKey = row.routeInstanceKey,
+                                    localId = row.localId,
+                                )
+                                rehomed += 1
+                            }
+                        }
+                    }.isSuccess
+                if (succeeded) rehomed else 0
+            }
+        if (rehomedCount > 0) bumpChangeVersion()
+        return rehomedCount
     }
 
     fun clearForPrincipalBeforeAuthRevision(
         environmentId: String,
         principalId: String,
         authGeneration: Long,
-    ): Boolean = synchronized(lock) {
-        if (environmentId.isBlank() || principalId.isBlank() || authGeneration < 0L) {
-            return@synchronized false
-        }
-        runCatching {
-            backend.deleteThreadPendingSendsForPrincipalBeforeAuthRevision(
-                environmentId = environmentId,
-                principalId = principalId,
-                authGeneration = authGeneration,
-            )
-        }.isSuccess
+    ): Boolean {
+        val cleared =
+            synchronized(lock) {
+                if (environmentId.isBlank() || principalId.isBlank() || authGeneration < 0L) {
+                    return@synchronized false
+                }
+                runCatching {
+                    backend.deleteThreadPendingSendsForPrincipalBeforeAuthRevision(
+                        environmentId = environmentId,
+                        principalId = principalId,
+                        authGeneration = authGeneration,
+                    )
+                }.isSuccess
+            }
+        if (cleared) bumpChangeVersion()
+        return cleared
     }
 
     /**
@@ -1172,15 +1280,20 @@ internal class ThreadPendingSendJournal private constructor(
         environmentId: String,
         principalId: String,
         authGeneration: Long,
-    ): Int = synchronized(lock) {
-        if (environmentId.isBlank() || principalId.isBlank() || authGeneration < 0L) return@synchronized 0
-        runCatching {
-            backend.markPendingSendsAwaitingReLoginConfirmation(
-                environmentId = environmentId,
-                principalId = principalId,
-                authGeneration = authGeneration,
-            )
-        }.getOrDefault(0)
+    ): Int {
+        val preserved =
+            synchronized(lock) {
+                if (environmentId.isBlank() || principalId.isBlank() || authGeneration < 0L) return@synchronized 0
+                runCatching {
+                    backend.markPendingSendsAwaitingReLoginConfirmation(
+                        environmentId = environmentId,
+                        principalId = principalId,
+                        authGeneration = authGeneration,
+                    )
+                }.getOrDefault(0)
+            }
+        if (preserved > 0) bumpChangeVersion()
+        return preserved
     }
 
     /** Lists preserved MMKV `slockPendingOutbox` entries requiring user Send/Discard confirmation on re-login. */
@@ -1210,83 +1323,98 @@ internal class ThreadPendingSendJournal private constructor(
         principalId: String,
         currentAuthGeneration: Long,
         selectionGeneration: Long = 1L,
-    ): Int = synchronized(lock) {
-        if (environmentId.isBlank() || principalId.isBlank() || currentAuthGeneration <= 0L) {
-            return@synchronized 0
-        }
-        runCatching {
-            backend.confirmSendPreservedPendingSends(
-                environmentId = environmentId,
-                principalId = principalId,
-                targetAuthGeneration = currentAuthGeneration,
-                ownerScopeIdForServer = { serverId ->
-                    listOf(
-                        environmentId,
-                        principalId,
-                        serverId,
-                        currentAuthGeneration.toString(),
-                        selectionGeneration.toString(),
-                    ).joinToString("\u001f")
-                },
-            )
-        }.getOrDefault(0)
+    ): Int {
+        val confirmed =
+            synchronized(lock) {
+                if (environmentId.isBlank() || principalId.isBlank() || currentAuthGeneration <= 0L) {
+                    return@synchronized 0
+                }
+                runCatching {
+                    backend.confirmSendPreservedPendingSends(
+                        environmentId = environmentId,
+                        principalId = principalId,
+                        targetAuthGeneration = currentAuthGeneration,
+                        ownerScopeIdForServer = { serverId ->
+                            listOf(
+                                environmentId,
+                                principalId,
+                                serverId,
+                                currentAuthGeneration.toString(),
+                                selectionGeneration.toString(),
+                            ).joinToString("\u001f")
+                        },
+                    )
+                }.getOrDefault(0)
+            }
+        if (confirmed > 0) bumpChangeVersion()
+        return confirmed
     }
 
     /** Discards all preserved outbox entries for `(environmentId, principalId)`. */
     fun discardPreservedForReLogin(
         environmentId: String,
         principalId: String,
-    ): Int = synchronized(lock) {
-        if (environmentId.isBlank() || principalId.isBlank()) return@synchronized 0
-        runCatching { backend.clearPartition(environmentId, principalId) }.getOrDefault(0)
+    ): Int {
+        val discarded =
+            synchronized(lock) {
+                if (environmentId.isBlank() || principalId.isBlank()) return@synchronized 0
+                runCatching { backend.clearPartition(environmentId, principalId) }.getOrDefault(0)
+            }
+        if (discarded > 0) bumpChangeVersion()
+        return discarded
     }
 
     fun recoverAfterUnreadableSession(
         environmentId: String,
         principalId: String,
         authGeneration: Long,
-    ): Int = synchronized(lock) {
-        if (environmentId.isBlank() || principalId.isBlank() || authGeneration <= 0L) {
-            return@synchronized -1
-        }
-        var rehomed = 0
-        val succeeded =
-            runCatching {
-                backend.transactionBlocking {
-                    backend.selectThreadPendingSendsForPrincipalBeforeAuthRevision(
-                        environmentId = environmentId,
-                        principalId = principalId,
-                        authGeneration = authGeneration,
-                    ).forEach { row ->
-                        val newOwnerScopeId =
-                            listOf(
-                                row.environmentId,
-                                row.principalId,
-                                row.serverId,
-                                authGeneration.toString(),
-                                row.selectionGeneration.toString()
-                            ).joinToString("\u001f")
-                        backend.rehomeThreadPendingSendAuthRevision(
-                            newAuthGeneration = authGeneration,
-                            newOwnerScopeId = newOwnerScopeId,
-                            environmentId = row.environmentId,
-                            principalId = row.principalId,
-                            serverId = row.serverId,
-                            oldOwnerScopeId = row.ownerScopeId,
-                            oldAuthGeneration = row.authGeneration,
-                            selectionGeneration = row.selectionGeneration,
-                            routeInstanceKey = row.routeInstanceKey,
-                            localId = row.localId,
-                        )
-                        rehomed += 1
-                    }
-                    backend.deleteThreadPendingSendsForOtherPrincipals(
-                        environmentId = environmentId,
-                        principalId = principalId,
-                    )
+    ): Int {
+        val recovered =
+            synchronized(lock) {
+                if (environmentId.isBlank() || principalId.isBlank() || authGeneration <= 0L) {
+                    return@synchronized -1
                 }
-            }.isSuccess
-        if (succeeded) rehomed else -1
+                var rehomed = 0
+                val succeeded =
+                    runCatching {
+                        backend.transactionBlocking {
+                            backend.selectThreadPendingSendsForPrincipalBeforeAuthRevision(
+                                environmentId = environmentId,
+                                principalId = principalId,
+                                authGeneration = authGeneration,
+                            ).forEach { row ->
+                                val newOwnerScopeId =
+                                    listOf(
+                                        row.environmentId,
+                                        row.principalId,
+                                        row.serverId,
+                                        authGeneration.toString(),
+                                        row.selectionGeneration.toString()
+                                    ).joinToString("\u001f")
+                                backend.rehomeThreadPendingSendAuthRevision(
+                                    newAuthGeneration = authGeneration,
+                                    newOwnerScopeId = newOwnerScopeId,
+                                    environmentId = row.environmentId,
+                                    principalId = row.principalId,
+                                    serverId = row.serverId,
+                                    oldOwnerScopeId = row.ownerScopeId,
+                                    oldAuthGeneration = row.authGeneration,
+                                    selectionGeneration = row.selectionGeneration,
+                                    routeInstanceKey = row.routeInstanceKey,
+                                    localId = row.localId,
+                                )
+                                rehomed += 1
+                            }
+                            backend.deleteThreadPendingSendsForOtherPrincipals(
+                                environmentId = environmentId,
+                                principalId = principalId,
+                            )
+                        }
+                    }.isSuccess
+                if (succeeded) rehomed else -1
+            }
+        if (recovered >= 0) bumpChangeVersion()
+        return recovered
     }
 
     private fun candidateRows(
@@ -1335,6 +1463,38 @@ internal class ThreadPendingSendJournal private constructor(
             canRenderTimelineCandidates = !routeTimelineKey.isNullOrBlank(),
         )
         return route.takeIf { it.isValidPendingSendRoute() }
+    }
+
+    private fun decodeFailedListing(row: ThreadPendingSendRow): ThreadPendingSendFailedListing? {
+        if (row.status != "failed") return null
+        val localId = row.localId.trim().takeIf { it.isNotBlank() } ?: return null
+        val serverId = row.serverId.trim().takeIf { it.isNotBlank() } ?: return null
+        return runCatching {
+            val context = json.decodeFromString<RaftThreadPendingSendContext>(row.pendingContextJson)
+            val sendChannelId =
+                context.streamChannelId?.trim()?.takeIf { it.isNotBlank() }
+                    ?: context.channelId.trim().takeIf { it.isNotBlank() }
+                    ?: return@runCatching null
+            val parentMessageId = context.parentMessageId?.trim()?.takeIf { it.isNotBlank() }
+            val mentionChannelId =
+                context.mentionChannelId?.trim()?.takeIf { it.isNotBlank() }
+                    ?: row.routeParentKey?.trim()?.takeIf { it.isNotBlank() }
+                    ?: context.channelId.trim().takeIf { it.isNotBlank() }
+            val attachmentCount = maxOf(context.attachments.size, context.attachmentIds.size)
+            if (context.body.isBlank() && attachmentCount <= 0) return@runCatching null
+            ThreadPendingSendFailedListing(
+                localId = localId,
+                serverId = serverId,
+                sendChannelId = sendChannelId,
+                parentMessageId = parentMessageId,
+                mentionChannelId = mentionChannelId,
+                text = context.body,
+                attachmentCount = attachmentCount,
+                createdAtEpochMillis = row.createdAtMs,
+                errorCode = row.lastErrorCode,
+                errorMessage = row.lastErrorMessage,
+            )
+        }.getOrNull()
     }
 
     private fun decodeAndValidate(
