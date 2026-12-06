@@ -568,7 +568,13 @@ private fun RaftSettingsComputersScreen(pager: Pager, pageVisible: Boolean) {
     var actionConfirm by remember { mutableStateOf<RaftComputerActionConfirm?>(null) }
     val latestUsageKeys by rememberUpdatedState(usageKeys)
     val latestPageVisible by rememberUpdatedState(pageVisible)
-    val usageFreshnessGate = remember(usageServerId) { build.raft.app.data.RaftFreshnessGate(trackOutcome = true) }
+    val usageFreshnessGate =
+        remember(usageServerId) {
+            build.raft.app.data.RaftFreshnessGate(
+                nowMillis = { build.raft.app.data.raftForegroundGateNowMillis() },
+                trackOutcome = true,
+            )
+        }
     fun launchUsageSilentCatchUp() {
         val keys = latestUsageKeys
         if (keys.isEmpty()) {
@@ -3421,7 +3427,13 @@ private fun RaftSettingsComputerDetailScreen(pager: Pager, target: RaftComputerP
             NetworkComputerOthersAgentsRepository(sharedStores.networkClient(environment.storeScope))
         }
     val phonePullWorkspaces = raftPlatformPullToRefreshStyle() != RaftPullToRefreshStyle.None && !raftWindowWide()
-    val detailAuxiliaryFreshnessGate = remember(rescanServerId, target.machineId) { build.raft.app.data.RaftFreshnessGate(trackOutcome = true) }
+    val detailAuxiliaryFreshnessGate =
+        remember(rescanServerId, target.machineId) {
+            build.raft.app.data.RaftFreshnessGate(
+                nowMillis = { build.raft.app.data.raftForegroundGateNowMillis() },
+                trackOutcome = true,
+            )
+        }
     val latestDetailPageVisible by rememberUpdatedState(pageVisible)
     val latestDetailOnline by rememberUpdatedState(computerOnline)
     fun runDetailAuxiliaryCatchUp(serverId: String) {
@@ -3435,7 +3447,7 @@ private fun RaftSettingsComputerDetailScreen(pager: Pager, target: RaftComputerP
                 val result =
                     environment.serverMembersStore.refreshMembers(
                         serverId = ServerId(serverId),
-                        priority = DataRequestPriority.Background,
+                        priority = build.raft.app.data.DataRequestPriority.Background,
                         force = false,
                     )
                 succeeded = result is DataResult.Content

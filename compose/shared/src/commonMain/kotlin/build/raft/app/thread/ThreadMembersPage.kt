@@ -839,7 +839,13 @@ private fun ThreadMembersPageScreen() {
     val externalInviteJoint = externalInviteChannel?.type == "joint"
     val externalInviteGated = externalInviteAccessOn && externalInviteEntryGated(serverPlan, externalInviteChannel)
     val externalSlotKey = remember(homeChannels, route.serverId) { externalSlotChannelsKey(homeChannels, route.serverId.value) }
-    val externalInvitesFreshnessGate = remember(routeOwner) { build.raft.app.data.RaftFreshnessGate(trackOutcome = true) }
+    val externalInvitesFreshnessGate =
+        remember(routeOwner) {
+            build.raft.app.data.RaftFreshnessGate(
+                nowMillis = { build.raft.app.data.raftForegroundGateNowMillis() },
+                trackOutcome = true,
+            )
+        }
     val latestExternalInviteManagementOn by rememberUpdatedState(externalInviteManagementOn)
     fun dispatchExternalInvitesCatchUp() {
         externalInvitesStore.dispatch(ExternalInvitesIntent.Load)
