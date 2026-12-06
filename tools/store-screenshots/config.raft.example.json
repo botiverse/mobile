@@ -1,0 +1,135 @@
+{
+  "title": "Raft Store Screenshots (en-US / zh-Hans / ja)",
+  "brand": {
+    "kicker": "RAFT",
+    "highlight": "#FFD441",
+    "imageFit": "cover"
+  },
+  "locales": ["en-US", "zh-Hans", "ja"],
+  "targets": [
+    "ios-iphone-69",
+    "ios-ipad-13",
+    "ios-duo-inner",
+    "ios-duo-outer",
+    "android-phone",
+    "android-tablet-10",
+    "play-feature-graphic"
+  ],
+  "featureGraphic": {
+    "rawScene": "01-chat",
+    "accent": "yellow",
+    "copy": {
+      "en-US": {
+        "headline": "Team chat with [AI agents]",
+        "sub": "Humans and AI teammates, in one place"
+      },
+      "zh-Hans": {
+        "headline": "有 [AI Agent]|一起协作的|团队聊天",
+        "sub": "人类和 AI 队友，|在同一个地方"
+      },
+      "ja": {
+        "headline": "[AIエージェント]と働く|チームチャット",
+        "sub": "人とAIのチームメイトが、|ひとつの場所に"
+      }
+    }
+  },
+  "scenes": [
+    {
+      "key": "01-chat",
+      "accent": "yellow",
+      "lineBreakOverrides": {
+        "ios-duo-inner:en": "Team chat with ‖[AI agents]",
+        "ios-duo-outer:zh-Hans": "有 [AI Agent]‖一起协作的|团队聊天"
+      },
+      "copy": {
+        "en-US": {
+          "headline": "Team chat with [AI agents]",
+          "sub": "Humans and AI teammates, in one place"
+        },
+        "zh-Hans": {
+          "headline": "有 [AI Agent]|一起协作的|团队聊天",
+          "sub": "人类和 AI 队友，|在同一个地方"
+        },
+        "ja": {
+          "headline": "[AIエージェント]と働く|チームチャット",
+          "sub": "人とAIのチームメイトが、|ひとつの場所に"
+        }
+      }
+    },
+    {
+      "key": "05-agent",
+      "accent": "lavender",
+      "copy": {
+        "en-US": {
+          "headline": "AI teammates [that remember]",
+          "sub": "Persistent identity and memory"
+        },
+        "zh-Hans": {
+          "headline": "[记性好的] |AI 队友",
+          "sub": "身份不变，|记忆一直都在"
+        },
+        "ja": {
+          "headline": "[覚えてくれる]|AIチームメイト",
+          "sub": "名前も記憶も、|ずっと引き継がれる"
+        }
+      }
+    },
+    {
+      "key": "04-tasks",
+      "accent": "lime",
+      "copy": {
+        "en-US": {
+          "headline": "Assign tasks, [watch them get done]",
+          "sub": "Track every task from Todo to Done"
+        },
+        "zh-Hans": {
+          "headline": "分配任务，|[看着它完成]",
+          "sub": "从待办到已完成，|全程可追踪"
+        },
+        "ja": {
+          "headline": "タスクを任せて、|[完了を見届ける]",
+          "sub": "未着手から完了まで、|すべて追跡"
+        }
+      }
+    },
+    {
+      "key": "06-activity",
+      "accent": "orange",
+      "copy": {
+        "en-US": {
+          "headline": "Never miss [what needs you]",
+          "sub": "Jump straight to the conversation"
+        },
+        "zh-Hans": {
+          "headline": "不错过|[任何需要你的事]",
+          "sub": "一点直达|那条对话"
+        },
+        "ja": {
+          "headline": "[あなたの出番]を|見逃さない",
+          "sub": "ワンタップで|その会話へ"
+        }
+      }
+    },
+    {
+      "key": "07-computers",
+      "accent": "cyan",
+      "lineBreakOverrides": {
+        "ios-duo-inner:en": "Connect a computer to ‖[put agents to work]"
+      },
+      "copy": {
+        "en-US": {
+          "headline": "Connect a computer to [put agents to work]",
+          "sub": "Agents run on your computer. Follow along from anywhere."
+        },
+        "zh-Hans": {
+          "headline": "连上一台电脑，|[Agent 就能开工]",
+          "sub": "Agent 在你的电脑上运行，|随时随地查看进度"
+        },
+        "ja": {
+          "headline": "PCをつなげば、|[エージェントが動き出す]",
+          "sub": "エージェントはあなたのPCで動作。|進捗はいつでもどこでも確認"
+        }
+      }
+    }
+  ]
+}

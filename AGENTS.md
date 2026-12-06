@@ -45,6 +45,7 @@ summarizes.
 - `mobile-use`, `slock-android-adb-audit` — driving devices/emulators from
   the command line.
 - `slock-launch-contract` — route/launch/pageData and store-boundary audits.
+- `store-screenshots` — framing, resizing, validating, previewing, and packaging App Store & Google Play screenshots (`tools/store-screenshots/cli.py`).
 
 ## Code Naming: Raft, not Slock
 
