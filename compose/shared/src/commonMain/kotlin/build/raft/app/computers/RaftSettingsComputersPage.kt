@@ -566,6 +566,49 @@ private fun RaftSettingsComputersScreen(pager: Pager, pageVisible: Boolean) {
     var openUsage by remember { mutableStateOf<RaftComputersOpenUsage?>(null) }
     var deleteComputerId by remember { mutableStateOf<String?>(null) }
     var actionConfirm by remember { mutableStateOf<RaftComputerActionConfirm?>(null) }
+    val latestUsageKeys by rememberUpdatedState(usageKeys)
+    val latestPageVisible by rememberUpdatedState(pageVisible)
+    val usageFreshnessGate =
+        remember(usageServerId) {
+            build.raft.app.data.RaftFreshnessGate(
+                nowMillis = { build.raft.app.data.raftForegroundGateNowMillis() },
+                trackOutcome = true,
+            )
+        }
+    fun launchUsageSilentCatchUp() {
+        val keys = latestUsageKeys
+        if (keys.isEmpty()) {
+            usageFreshnessGate.onCatchUpCompleted(succeeded = true, visible = latestPageVisible)
+            return
+        }
+        usageScope.launch {
+            var succeeded = false
+            try {
+                usageSession.silentRefresh(keys, onUsageResult)
+                succeeded = true
+            } finally {
+                val followUp = usageFreshnessGate.onCatchUpCompleted(succeeded = succeeded, visible = latestPageVisible)
+                if (followUp != null) {
+                    launchUsageSilentCatchUp()
+                }
+            }
+        }
+    }
+    LaunchedEffect(usageServerId) {
+        if (usageServerId == null) return@LaunchedEffect
+        build.raft.app.data.RaftFreshnessSignal.events.collect { event ->
+            if (usageFreshnessGate.onEvent(event, serverId = usageServerId, visible = latestPageVisible) != null) {
+                launchUsageSilentCatchUp()
+            }
+        }
+    }
+    LaunchedEffect(pageVisible, usageServerId) {
+        if (pageVisible && usageServerId != null) {
+            if (usageFreshnessGate.onVisibilityChanged(visible = true, serverId = usageServerId) != null) {
+                launchUsageSilentCatchUp()
+            }
+        }
+    }
     fun refresh() {
         settingsViewModel.dispatch(SharedSettingsIntent.RefreshComputers)
         if (usageKeys.isNotEmpty()) usageScope.launch { usageSession.pullToRefresh(usageKeys, onUsageResult) }
@@ -631,7 +674,12 @@ private fun RaftSettingsComputersScreen(pager: Pager, pageVisible: Boolean) {
             onRefresh = ::refresh,
             enabled = pullMode.enabled,
             silent = pullMode.silent,
-            onSilentRefresh = { currentServerId?.let(sharedStores::requestComputersSilentPull) },
+            onSilentRefresh = {
+                currentServerId?.let(sharedStores::requestComputersSilentPull)
+                if (usageKeys.isNotEmpty() && usageFreshnessGate.tryStartSilentPull(usageServerId)) {
+                    launchUsageSilentCatchUp()
+                }
+            },
             modifier = Modifier.fillMaxSize(),
         ) {
         // A usage line's card (web rack `UsageCardTrigger` → RuntimeUsageHoverCard): on a mouse's
@@ -3222,11 +3270,21 @@ private fun RaftSettingsComputerDetailScreen(pager: Pager, target: RaftComputerP
         procJobsRefreshTick += 1
     }
     // Transfer owner offers the server's people: the members store's roster, no new API.
+    // Also project live agents for this computer from SharedServerMembersStore so agent creates,
+    // edits, deletes, and migrations appear live without manual reload (dm:@artin:#193).
     val ownerMembersServerId = currentServerId?.let(::ServerId)
     val ownerMembersEntry by
         remember(environment.serverMembersStore, ownerMembersServerId) {
             ownerMembersServerId?.let { environment.serverMembersStore.serverMembersEntryFlow(it) } ?: kotlinx.coroutines.flow.flowOf(null)
         }.collectAsState(ownerMembersServerId?.let { environment.serverMembersStore.currentServerMembersEntry(it) })
+    val deletedAgentIds by
+        remember(environment.serverMembersStore, ownerMembersServerId) {
+            ownerMembersServerId?.let { environment.serverMembersStore.deletedAgentIdsFlow(it) } ?: kotlinx.coroutines.flow.flowOf(emptySet())
+        }.collectAsState(emptySet())
+    val liveModel =
+        remember(model, target.machineId, ownerMembersEntry?.members, deletedAgentIds) {
+            resolveLiveComputerDetailModel(model, target.machineId, ownerMembersEntry?.members, deletedAgentIds)
+        }
     val agentStatusResolver =
         rememberRaftScopedAgentStatusResolver(environment.serverMembersStore, currentServerId)
     // The runtime chips name the runtimes of this computer's own server: its cached catalog on a
@@ -3369,36 +3427,89 @@ private fun RaftSettingsComputerDetailScreen(pager: Pager, target: RaftComputerP
             NetworkComputerOthersAgentsRepository(sharedStores.networkClient(environment.storeScope))
         }
     val phonePullWorkspaces = raftPlatformPullToRefreshStyle() != RaftPullToRefreshStyle.None && !raftWindowWide()
+    val detailAuxiliaryFreshnessGate =
+        remember(rescanServerId, target.machineId) {
+            build.raft.app.data.RaftFreshnessGate(
+                nowMillis = { build.raft.app.data.raftForegroundGateNowMillis() },
+                trackOutcome = true,
+            )
+        }
+    val latestDetailPageVisible by rememberUpdatedState(pageVisible)
+    val latestDetailOnline by rememberUpdatedState(computerOnline)
+    fun runDetailAuxiliaryCatchUp(serverId: String) {
+        procJobsRefreshTick += 1
+        if (phonePullWorkspaces && latestDetailOnline) {
+            settingsViewModel.dispatch(SharedSettingsIntent.ScanComputerWorkspaces(target.machineId))
+        }
+        procJobsScope.launch {
+            var succeeded = false
+            try {
+                val result =
+                    environment.serverMembersStore.refreshMembers(
+                        serverId = ServerId(serverId),
+                        priority = build.raft.app.data.DataRequestPriority.Background,
+                        force = false,
+                    )
+                succeeded = result is DataResult.Content
+            } finally {
+                val followUp = detailAuxiliaryFreshnessGate.onCatchUpCompleted(succeeded = succeeded, visible = latestDetailPageVisible)
+                if (followUp != null) {
+                    runDetailAuxiliaryCatchUp(serverId)
+                }
+            }
+        }
+    }
+    LaunchedEffect(rescanServerId, target.machineId) {
+        val serverId = rescanServerId ?: return@LaunchedEffect
+        build.raft.app.data.RaftFreshnessSignal.events.collect { event ->
+            if (detailAuxiliaryFreshnessGate.onEvent(event, serverId = serverId, visible = latestDetailPageVisible) != null) {
+                runDetailAuxiliaryCatchUp(serverId)
+            }
+        }
+    }
+    LaunchedEffect(pageVisible, rescanServerId, target.machineId) {
+        val serverId = rescanServerId ?: return@LaunchedEffect
+        if (pageVisible && detailAuxiliaryFreshnessGate.onVisibilityChanged(visible = true, serverId = serverId) != null) {
+            runDetailAuxiliaryCatchUp(serverId)
+        }
+    }
     val workspacesScanning =
         settingsState.actionState?.let {
             it.action == COMPUTER_ACTION_SCAN_WORKSPACES && it.itemId == target.machineId && it.inProgress
         } == true
     SettingsDetailShell(
-        title = (model as? RaftComputerDetailModel.Content)?.computer?.name
+        title = (liveModel as? RaftComputerDetailModel.Content)?.computer?.name
             ?: stringResource(Res.string.settings_computers_detail_computer),
         subtitle = "",
         onBack = ::closePage,
     ) {
         val detailPullMode =
-            rememberRaftRealtimePagePullToRefreshMode(pageEnabled = model !is RaftComputerDetailModel.Loading)
+            rememberRaftRealtimePagePullToRefreshMode(pageEnabled = liveModel !is RaftComputerDetailModel.Loading)
         RaftStorePullToRefreshBox(
             refreshing = refreshing || (phonePullWorkspaces && workspacesScanning),
             onRefresh = {
                 refresh()
                 // #587 site 7 (slock #16502): on a phone, pulling the Computer page also reads
                 // Agent workspaces when the Computer is online; in-flight scans dedupe in the store.
-                if (phonePullWorkspaces && (model as? RaftComputerDetailModel.Content)?.snapshot?.computer?.online == true) {
+                if (phonePullWorkspaces && (liveModel as? RaftComputerDetailModel.Content)?.snapshot?.computer?.online == true) {
                     settingsViewModel.dispatch(SharedSettingsIntent.ScanComputerWorkspaces(target.machineId))
                 }
             },
             enabled = detailPullMode.enabled,
             silent = detailPullMode.silent,
-            onSilentRefresh = { rescanServerId?.let(sharedStores::requestComputersSilentPull) },
+            onSilentRefresh = {
+                rescanServerId?.let { serverId ->
+                    sharedStores.requestComputersSilentPull(serverId)
+                    if (detailAuxiliaryFreshnessGate.tryStartSilentPull(serverId)) {
+                        runDetailAuxiliaryCatchUp(serverId)
+                    }
+                }
+            },
             modifier = Modifier.fillMaxSize(),
         ) {
         RaftComputersTheme {
             RaftSettingsComputerDetailContent(
-                model = model,
+                model = liveModel,
                 actionState = settingsState.actionState,
                 refreshErrorCode = refreshErrorCode,
                 bottomContentPadding = raftBottomSafeAreaPadding() + RaftAppSpacing.Lg,

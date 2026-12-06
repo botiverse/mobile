@@ -973,6 +973,90 @@ internal fun raftComputersCounts(
         attentionSummarized = rows.any { it.attention != null },
     )
 
+/**
+ * Projects live agents for [machineId] from [SharedServerMembersStore] onto a Computer Detail
+ * snapshot so agent creation, updates, deletion, and migration appear live without a manual reload.
+ */
+internal fun resolveLiveComputerDetailAgents(
+    existingAgents: List<SettingsComputerAgentSnapshot>,
+    machineId: String,
+    liveMembers: List<MemberProfile>?,
+    deletedAgentIds: Set<String> = emptySet(),
+): List<SettingsComputerAgentSnapshot> {
+    val cleanMachineId = machineId.trim()
+    if (liveMembers.isNullOrEmpty()) {
+        return if (deletedAgentIds.isEmpty()) {
+            existingAgents
+        } else {
+            existingAgents.filterNot { it.id in deletedAgentIds }
+        }
+    }
+    val existingById = existingAgents.associateBy { it.id }
+    val seen = HashSet<String>()
+    val result = mutableListOf<SettingsComputerAgentSnapshot>()
+    liveMembers.forEach { member ->
+        if (member.kind != MemberKind.Agent) return@forEach
+        val id = member.id.value
+        if (id in deletedAgentIds) return@forEach
+        if (!member.agentDeletedAt.isNullOrBlank() || member.membershipStatus == "deleted") return@forEach
+        if (member.raftComputerMachineId() != cleanMachineId) return@forEach
+        if (!seen.add(id)) return@forEach
+        val existing = existingById[id]
+        val liveName = member.displayName.trim().ifBlank { member.handle }
+        val liveRuntime = member.agentReasoning?.runtime?.takeIf { it.isNotBlank() }
+            ?: member.roleDescription?.takeIf { it.isNotBlank() }
+        result +=
+            if (existing != null) {
+                existing.copy(
+                    name = liveName.ifBlank { existing.name },
+                    statusLabel = member.agentLifecycleStatus ?: existing.statusLabel,
+                    runtime = liveRuntime ?: existing.runtime,
+                    model = member.model?.takeIf { it.isNotBlank() } ?: existing.model,
+                    avatarUrl = member.avatar?.wireValue ?: existing.avatarUrl,
+                    description = member.description ?: existing.description,
+                    memberProfile = member,
+                    reasoningEffort = member.agentReasoning?.reasoningEffort ?: existing.reasoningEffort,
+                    external = member.isExternal || existing.external,
+                    creatorUserId = member.agentCreatorUserId ?: existing.creatorUserId,
+                    assistantOwnerUserId = member.assistantOwnerUserId ?: existing.assistantOwnerUserId,
+                )
+            } else {
+                SettingsComputerAgentSnapshot(
+                    id = id,
+                    name = liveName.ifBlank { id },
+                    statusLabel = member.agentLifecycleStatus,
+                    ownerLabel = member.agentCreatorId,
+                    runtime = liveRuntime,
+                    model = member.model?.takeIf { it.isNotBlank() },
+                    avatarUrl = member.avatar?.wireValue,
+                    description = member.description,
+                    memberProfile = member,
+                    reasoningEffort = member.agentReasoning?.reasoningEffort,
+                    external = member.isExternal,
+                    creatorUserId = member.agentCreatorUserId,
+                    assistantOwnerUserId = member.assistantOwnerUserId,
+                )
+            }
+    }
+    return result
+}
+
+internal fun resolveLiveComputerDetailModel(
+    model: RaftComputerDetailModel,
+    machineId: String,
+    liveMembers: List<MemberProfile>?,
+    deletedAgentIds: Set<String> = emptySet(),
+): RaftComputerDetailModel {
+    if (model !is RaftComputerDetailModel.Content) return model
+    val liveAgents = resolveLiveComputerDetailAgents(model.snapshot.agents, machineId, liveMembers, deletedAgentIds)
+    if (liveAgents == model.snapshot.agents) return model
+    val updatedSnapshot = model.snapshot.copy(agents = liveAgents)
+    return model.copy(
+        snapshot = updatedSnapshot,
+        assignedAgentCount = raftComputerAssignedAgentCount(updatedSnapshot),
+    )
+}
+
 internal sealed interface RaftComputerDetailModel {
     data object Loading : RaftComputerDetailModel
 

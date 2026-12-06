@@ -839,6 +839,26 @@ private fun ThreadMembersPageScreen() {
     val externalInviteJoint = externalInviteChannel?.type == "joint"
     val externalInviteGated = externalInviteAccessOn && externalInviteEntryGated(serverPlan, externalInviteChannel)
     val externalSlotKey = remember(homeChannels, route.serverId) { externalSlotChannelsKey(homeChannels, route.serverId.value) }
+    val externalInvitesFreshnessGate =
+        remember(routeOwner) {
+            build.raft.app.data.RaftFreshnessGate(
+                nowMillis = { build.raft.app.data.raftForegroundGateNowMillis() },
+                trackOutcome = true,
+            )
+        }
+    val latestExternalInviteManagementOn by rememberUpdatedState(externalInviteManagementOn)
+    fun dispatchExternalInvitesCatchUp() {
+        externalInvitesStore.dispatch(ExternalInvitesIntent.Load)
+        externalInvitesFreshnessGate.onCatchUpCompleted(succeeded = true, visible = true)
+    }
+    LaunchedEffect(routeOwner) {
+        build.raft.app.data.RaftFreshnessSignal.events.collect { event ->
+            if (!latestExternalInviteManagementOn) return@collect
+            if (externalInvitesFreshnessGate.onEvent(event, serverId = route.serverId.value, visible = true) != null) {
+                dispatchExternalInvitesCatchUp()
+            }
+        }
+    }
     LaunchedEffect(externalInvitesStore, externalInviteManagementOn) {
         if (externalInviteManagementOn) externalInvitesStore.dispatch(ExternalInvitesIntent.Load)
     }
@@ -1239,6 +1259,19 @@ private fun ThreadMembersPageScreen() {
             },
             onSilentRefresh = {
                 serverMembersStore.requestChannelMembersSilentPull(route.serverId.value, route.channelId.value)
+                if (liveOwner == routeOwner) {
+                    memberScope.launch {
+                        serverMembersStore.refreshMembers(
+                            owner = routeOwner,
+                            priority = DataRequestPriority.Background,
+                            force = false,
+                            reason = "thread_members_silent_pull",
+                        )
+                    }
+                    if (externalInviteManagementOn && externalInvitesFreshnessGate.tryStartSilentPull(route.serverId.value)) {
+                        dispatchExternalInvitesCatchUp()
+                    }
+                }
             },
             onOpenMember = ::openMember, onRemoveMember = ::requestRemoveMember,
             roleChange = roleChange, onRoleAction = ::requestRoleAction,

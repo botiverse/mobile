@@ -118,6 +118,12 @@ import kotlinx.coroutines.launch
         read(keys, force = true, onResult)
     }
 
+    /** Background / silent catch-up read: respects the store's 60 s cache while refreshing expired entries. */
+    suspend fun silentRefresh(keys: List<RuntimeAccountUsageKey>, onResult: (RuntimeAccountUsageKey, RuntimeAccountUsageLoad) -> Unit) {
+        requested.addAll(keys)
+        read(keys, force = false, onResult)
+    }
+
     /** What the store holds for [key] now (after a usage sheet refreshed it); never a request. */
     suspend fun cached(key: RuntimeAccountUsageKey): RuntimeAccountUsageLoad? = store.peek(key)
 
