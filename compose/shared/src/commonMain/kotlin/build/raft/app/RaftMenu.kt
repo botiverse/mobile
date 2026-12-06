@@ -52,6 +52,14 @@ import build.raft.designsystem.components.rememberRaftInteractionSource
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.input.ImeAction
 import build.raft.app.data.TasksUnassignedAssigneeFilterId
 import build.raft.app.data.tasksIdentityFilterId
 import build.raft.app.model.MemberKind
@@ -402,16 +410,38 @@ internal fun RaftTaskAssigneeMenuOverlay(
     RaftUnifiedDialog(
         title = modalTitle,
         onDismiss = onDismiss,
+        keyboardAvoidanceEnabled = true,
         minWidth = 356.dp,
         maxWidth = 356.dp,
         contentPadding = 24.dp,
     ) {
+        val focusManager = LocalFocusManager.current
+        val keyboardController = LocalSoftwareKeyboardController.current
+        val searchFocused = remember { BooleanArray(1) }
+        fun dismissKeyboard() {
+            searchFocused[0] = false
+            focusManager.clearFocus(force = true)
+            keyboardController?.hide()
+        }
+        val dismissKeyboardOnDrag =
+            remember(focusManager, keyboardController, searchFocused) {
+                object : NestedScrollConnection {
+                    override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                        if (source == NestedScrollSource.UserInput && available.y != 0f && searchFocused[0]) {
+                            searchFocused[0] = false
+                            focusManager.clearFocus(force = true)
+                            keyboardController?.hide()
+                        }
+                        return Offset.Zero
+                    }
+                }
+            }
         Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             // Same search field as the channel add-member dialog.
             val searchEditor =
                 rememberRaftDesignSystemEditor(
-                    keyboardOptions = KeyboardOptions.Default,
-                    keyboardActions = KeyboardActions.Default,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { dismissKeyboard() }),
                     keyboardHeightChange = {},
                     focusRequester = remember { FocusRequester() },
                     autoFocus = false,
@@ -421,12 +451,20 @@ internal fun RaftTaskAssigneeMenuOverlay(
             RaftTextField(
                 value = searchValue,
                 onValueChange = onSearchValueChange,
-                modifier = Modifier.fillMaxWidth().then(searchEditor.modifier),
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .onFocusChanged { searchFocused[0] = it.hasFocus }
+                        .then(searchEditor.modifier),
                 placeholder = searchPlaceholder.ifEmpty { null },
                 leading = { RaftSlotIcon(RaftLucideIconName.Search) },
-                keyboardOptions = searchEditor.keyboardOptions
+                keyboardOptions = searchEditor.keyboardOptions,
+                keyboardActions = searchEditor.keyboardActions,
             )
-            RaftModalListShell(height = listHeight) {
+            RaftModalListShell(
+                height = listHeight,
+                listModifier = Modifier.nestedScroll(dismissKeyboardOnDrag),
+            ) {
                 if (memberRows.isEmpty()) {
                     item(key = "no-match") {
                         Text(
@@ -444,7 +482,10 @@ internal fun RaftTaskAssigneeMenuOverlay(
                         item(key = TasksUnassignedAssigneeFilterId) {
                             RaftTaskAssigneeMemberButton(
                                 selected = selectedId == TasksUnassignedAssigneeFilterId,
-                                onClick = { onSelect(TasksUnassignedAssigneeFilterId) }
+                                onClick = {
+                                    dismissKeyboard()
+                                    onSelect(TasksUnassignedAssigneeFilterId)
+                                }
                             ) {
                                 Box(
                                     modifier = Modifier.size(26.dp),
@@ -511,7 +552,10 @@ internal fun RaftTaskAssigneeMenuOverlay(
                             }
                         RaftTaskAssigneeMemberButton(
                             selected = selected,
-                            onClick = { onSelect(member.tasksIdentityFilterId()) }
+                            onClick = {
+                                dismissKeyboard()
+                                onSelect(member.tasksIdentityFilterId())
+                            }
                         ) {
                             RaftModalCompactMemberRowContent(
                                 title = member.displayName,

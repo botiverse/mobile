@@ -657,7 +657,7 @@ internal fun RaftDialogFooter(
 }
 
 @Composable
-private fun RaftUnifiedDialogSurface(
+internal fun RaftUnifiedDialogSurface(
     title: String,
     overline: String?,
     titleCopyText: String?,
@@ -744,6 +744,21 @@ private fun RaftUnifiedDialogSurface(
             // web ConfirmDialog narrow="top": while the keyboard is up the card leaves the centre for
             // a fixed place under the status bar, so it doesn't jump as the keyboard animates.
             val topAnchored = raftUnifiedDialogTopAnchored(presentation, windowWidth, keyboardHeightDp)
+            Box(
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .then(
+                            if (tracksKeyboard) {
+                                // Track the keyboard at the modal container level just like
+                                // RaftUnifiedDialogPhoneSheet does, so centered/top/tablet dialogs
+                                // lift even when inner editors are plain RaftTextField / RaftTextarea.
+                                Modifier.keyboardHeightChange(onKeyboardHeightChange)
+                            } else {
+                                Modifier
+                            }
+                        )
+            ) {
             RaftModalDismissBarrier(
                 overlayAlpha = overlayAlpha,
                 onDismiss = onDismiss,
@@ -823,6 +838,7 @@ private fun RaftUnifiedDialogSurface(
                         this@Column.content()
                     }
                 }
+            }
             }
         }
     }

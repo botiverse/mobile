@@ -64,16 +64,6 @@ internal fun TaskHandoffReasonDialog(
             onConfirm(reason.trim().takeIf { it.isNotEmpty() })
         }
     }
-    val editor =
-        rememberRaftDesignSystemEditor(
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-            keyboardActions = KeyboardActions(onDone = { submit() }),
-            keyboardHeightChange = {},
-            focusRequester = remember { FocusRequester() },
-            autoFocus = true,
-            onFocus = {},
-            onBlur = {},
-        )
     RaftUnifiedDialog(
         title = confirmLabel,
         onDismiss = { if (!busy) onDismiss() },
@@ -86,6 +76,18 @@ internal fun TaskHandoffReasonDialog(
         contentSpacing = RaftAppSpacing.Sm,
         modifier = Modifier.testTag(TaskHandoffReasonDialogTestTag),
     ) {
+        // Composed inside RaftUnifiedDialog so it binds to the dialog's keyboard avoidance and
+        // Modal focus-dismiss host.
+        val editor =
+            rememberRaftDesignSystemEditor(
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { submit() }),
+                keyboardHeightChange = {},
+                focusRequester = remember { FocusRequester() },
+                autoFocus = true,
+                onFocus = {},
+                onBlur = {},
+            )
         RaftField(
             label = stringResource(Res.string.task_handoff_reason_input_label, assigneeName),
             error = if (failed) stringResource(Res.string.task_handoff_reason_failed) else null,

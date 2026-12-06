@@ -171,7 +171,11 @@ internal fun RaftAnchoredPickerTrigger(
     }
 }
 
-internal class RaftDesignSystemEditor(val modifier: Modifier, val keyboardOptions: KeyboardOptions)
+internal class RaftDesignSystemEditor(
+    val modifier: Modifier,
+    val keyboardOptions: KeyboardOptions,
+    val keyboardActions: KeyboardActions = KeyboardActions.Default,
+)
 
 /**
  * The app editor behaviour ([raftAppEditorBehavior]: IME enter action, keyboard-height
@@ -224,7 +228,7 @@ internal fun rememberRaftDesignSystemEditor(
             )
         }
     }
-    return RaftDesignSystemEditor(modifier, resolvedKeyboardOptions)
+    return RaftDesignSystemEditor(modifier, resolvedKeyboardOptions, keyboardActions)
 }
 
 /**

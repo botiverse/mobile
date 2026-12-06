@@ -10,6 +10,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -89,13 +92,23 @@ internal fun RaftHomeSectionDialog(
         title = title,
         onDismiss = onDismiss,
         dismissOnOutsideTap = false,
+        keyboardAvoidanceEnabled = true,
         maxWidth = 384.dp
     ) {
+        val focusManager = LocalFocusManager.current
+        val keyboardController = LocalSoftwareKeyboardController.current
+        val submitSection = {
+            state.submission()?.let { (name, emoji) ->
+                focusManager.clearFocus(force = true)
+                keyboardController?.hide()
+                onSubmit(name, emoji)
+            }
+        }
         RaftField(label = nameLabel) {
             val editor =
                 rememberRaftDesignSystemEditor(
-                    keyboardOptions = RaftTextFieldDefaults.NoAutoCorrectKeyboardOptions,
-                    keyboardActions = KeyboardActions.Default,
+                    keyboardOptions = RaftTextFieldDefaults.NoAutoCorrectKeyboardOptions.copy(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { submitSection() }),
                     keyboardHeightChange = {},
                     focusRequester = remember { FocusRequester() },
                     autoFocus = autoFocus,
@@ -108,8 +121,16 @@ internal fun RaftHomeSectionDialog(
                 modifier = editor.modifier,
                 placeholder = namePlaceholder,
                 keyboardOptions = editor.keyboardOptions,
+                keyboardActions = editor.keyboardActions,
                 leadingAction = {
-                    RaftTextFieldAction(onClick = { state.pickerOpen = true }, label = triggerLabel) {
+                    RaftTextFieldAction(
+                        onClick = {
+                            focusManager.clearFocus(force = true)
+                            keyboardController?.hide()
+                            state.pickerOpen = true
+                        },
+                        label = triggerLabel,
+                    ) {
                         if (state.emoji.isEmpty()) {
                             RaftSlotIcon(RaftLucideIconName.SmilePlus)
                         } else {
@@ -134,7 +155,7 @@ internal fun RaftHomeSectionDialog(
             )
             RaftButton(
                 text = submitLabel ?: stringResource(Res.string.common_save),
-                onClick = { state.submission()?.let { (name, emoji) -> onSubmit(name, emoji) } },
+                onClick = { submitSection() },
                 enabled = state.trimmedName.isNotEmpty(),
                 variant = RaftButtonVariant.Primary,
                 size = RaftButtonSize.Lg

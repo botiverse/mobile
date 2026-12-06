@@ -56,17 +56,6 @@ internal fun TaskBacklogReasonDialog(
     var reason by remember { mutableStateOf("") }
     val confirmLabel = stringResource(Res.string.tasks_backlog_reason_confirm)
     val submit = { onConfirm(reason.trim().takeIf { it.isNotEmpty() }) }
-    // The field has focus when it opens (web `initialFocus`); the keyboard's Done moves it, as Enter submits on web.
-    val editor =
-        rememberRaftDesignSystemEditor(
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-            keyboardActions = KeyboardActions(onDone = { submit() }),
-            keyboardHeightChange = {},
-            focusRequester = remember { FocusRequester() },
-            autoFocus = true,
-            onFocus = {},
-            onBlur = {},
-        )
     RaftUnifiedDialog(
         // Web aria-label "Move #25 to Backlog"; a task without its number yet reads as the button.
         title = taskNumber?.let { stringResource(Res.string.tasks_backlog_reason_title, it) } ?: confirmLabel,
@@ -80,6 +69,18 @@ internal fun TaskBacklogReasonDialog(
         contentSpacing = RaftAppSpacing.Sm,
         modifier = Modifier.testTag(TaskBacklogReasonDialogTestTag),
     ) {
+        // The field has focus when it opens (web `initialFocus`); composed inside RaftUnifiedDialog
+        // so it binds to the dialog's LocalRaftDialogKeyboardHeightChange and focus-dismiss host.
+        val editor =
+            rememberRaftDesignSystemEditor(
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { submit() }),
+                keyboardHeightChange = {},
+                focusRequester = remember { FocusRequester() },
+                autoFocus = true,
+                onFocus = {},
+                onBlur = {},
+            )
         RaftField(label = stringResource(Res.string.tasks_backlog_reason_label)) {
             RaftTextField(
                 value = reason,

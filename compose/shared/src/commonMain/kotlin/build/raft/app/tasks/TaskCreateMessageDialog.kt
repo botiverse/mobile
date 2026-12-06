@@ -440,7 +440,6 @@ internal fun TaskCreateMessageDialog(
             }
         }
     }
-    val messageInputModifier = rememberRaftTextareaEditorModifier(autoFocus = true)
     RaftUnifiedDialog(
         title = stringResource(Res.string.tasks_create_title_one),
         onDismiss = { if (!submitting) onDismiss() },
@@ -456,6 +455,9 @@ internal fun TaskCreateMessageDialog(
         commitLoading = submitting,
         modifier = Modifier.testTag(TaskCreateMessageDialogTestTag),
     ) {
+        // Composed inside RaftUnifiedDialog so it registers with the Modal's focus-dismiss host
+        // and the dialog's LocalRaftDialogKeyboardHeightChange (important on tablet centered mode).
+        val messageInputModifier = rememberRaftTextareaEditorModifier(autoFocus = true)
         Column(
             modifier = Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(RaftAppSpacing.Md),

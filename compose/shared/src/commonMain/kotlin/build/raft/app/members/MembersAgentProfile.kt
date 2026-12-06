@@ -85,6 +85,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import build.raft.app.components.rememberRaftDesignSystemEditor
@@ -1645,6 +1646,7 @@ private fun MembersAgentProfileFieldsSection(
             title = stringResource(Res.string.member_action_edit_display_name).raftDisplayUppercase(),
             dismissEnabled = !savingDisplayName,
             dismissOnOutsideTap = false,
+            keyboardAvoidanceEnabled = true,
             onDismiss = { cancelEditDisplayName() }
         ) {
             Column(
@@ -1659,8 +1661,8 @@ private fun MembersAgentProfileFieldsSection(
                     // The app editor behaviour (IME action, focus dismiss) plus the open-on-edit focus.
                     val displayNameEditor =
                         rememberRaftDesignSystemEditor(
-                            keyboardOptions = MembersAgentDisplayNameKeyboardOptions,
-                            keyboardActions = KeyboardActions.Default,
+                            keyboardOptions = MembersAgentDisplayNameKeyboardOptions.copy(imeAction = ImeAction.Done),
+                            keyboardActions = KeyboardActions(onDone = { if (!savingDisplayName) saveDisplayName() }),
                             keyboardHeightChange = {},
                             focusRequester = remember { FocusRequester() },
                             autoFocus = !savingDisplayName,
@@ -1672,6 +1674,7 @@ private fun MembersAgentProfileFieldsSection(
                         placeholder = stringResource(Res.string.member_label_display_name),
                         modifier = Modifier.fillMaxWidth().then(displayNameEditor.modifier),
                         keyboardOptions = displayNameEditor.keyboardOptions,
+                        keyboardActions = displayNameEditor.keyboardActions,
                         onValueChange = {
                             if (storeBackedProfileEdit) {
                                 profileStore.dispatch(
