@@ -176,6 +176,66 @@ class SharedArtifactSummaryStore @RaftCoreInternalApi constructor(
         }
     }
 
+    /**
+     * Hydrates display-only disk-cached Artifact summaries for [targets] into in-memory state
+     * before a thread's durable first frame is published, so cached artifact cards render on
+     * Frame 1 instead of popping in after composition. Entries enter expired (`Long.MIN_VALUE`)
+     * so mounted rows still revalidate over the network.
+     */
+    suspend fun prewarmFromDisk(serverId: String, targets: List<ArtifactLinkTarget>) {
+        val resource = offlineResource ?: return
+        if (serverId.isBlank() || targets.isEmpty()) return
+        val pending = ArrayList<Pair<String, ArtifactLinkTarget>>(targets.size)
+        val seenKeys = HashSet<String>(targets.size)
+        val snapshotTokens =
+            synchronized(lock) {
+                val accountId = currentAccountId()?.trim()?.takeIf { it.isNotEmpty() } ?: return@synchronized null
+                val stateSnapshot = mutableState.value
+                val entries = stateSnapshot.entries
+                val gen = stateSnapshot.generation
+                val serverGen = serverGenerations[serverId] ?: 0L
+                for (target in targets) {
+                    val key = artifactSummaryKey(serverId, target)
+                    if (key in entries || key in diskHydrationAttempted || !seenKeys.add(key)) continue
+                    pending += key to target
+                }
+                Triple(accountId, gen, serverGen)
+            } ?: return
+        if (pending.isEmpty()) return
+        val (accountId, generation, serverGeneration) = snapshotTokens
+        val attempted = ArrayList<String>(pending.size)
+        val hydrated = LinkedHashMap<String, ArtifactSummaryAnswer>()
+        for ((key, target) in pending) {
+            val diskKey = resource.key(accountId, serverId, target.key) ?: continue
+            val record = runCatchingPreservingCancellation { resource.read(diskKey) }.getOrNull()
+            attempted += key
+            if (record == null) continue
+            val parsed = parsePersistedArtifactSummaryEntry(record.rawEntryJson) ?: continue
+            hydrated[key] = parsed
+        }
+        synchronized(lock) {
+            if (currentAccountId()?.trim() != accountId) return
+            if ((serverGenerations[serverId] ?: 0L) != serverGeneration) return
+            if (mutableState.value.generation != generation) return
+            diskHydrationAttempted.addAll(attempted)
+            if (hydrated.isEmpty()) return
+            mutableState.update { state ->
+                if (state.generation != generation) return@update state
+                var changed = false
+                val entries = LinkedHashMap(state.entries)
+                hydrated.forEach { (key, answer) ->
+                    if (key !in entries) {
+                        entries[key] = ArtifactSummaryEntry(answer = answer, expiresAtMillis = Long.MIN_VALUE)
+                        changed = true
+                    }
+                }
+                if (!changed) return@update state
+                while (entries.size > maxEntries) entries.remove(entries.keys.first())
+                state.copy(entries = entries)
+            }
+        }
+    }
+
     private suspend fun hydrateFromDisk(
         serverId: String,
         accountId: String,

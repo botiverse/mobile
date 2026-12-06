@@ -100,6 +100,7 @@ import build.raft.app.MemberDetailIdentity
 import build.raft.app.RAFT_ADAPTIVE_DETAIL_GENERATION
 import build.raft.app.compat.json.JSONObject
 import build.raft.app.compat.pager.Pager
+import build.raft.designsystem.theme.RaftTheme
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
@@ -1158,15 +1159,6 @@ private fun ThreadMessagesListContent(
     }
     val longMessageItemHeights = remember(threadInstanceKey) { mutableMapOf<String, Int>() }
     val longMessageToggleRowPx = with(LocalDensity.current) { RaftLongMessageCollapseToggleRowDp.dp.roundToPx() }
-    val recordMessageItemHeight: (String, Int) -> Unit = { messageId, height ->
-        val previousHeight = longMessageItemHeights.put(messageId, height)
-        if (previousHeight != null && previousHeight != height) {
-            viewportLayoutGeneration += 1L
-            dispatchViewportEvent(
-                LazyViewportEvent.ContentMutated(LazyViewportMutation.HeightChange)
-            )
-        }
-    }
     // Direct user action (docs/programmatic-scroll-ownership-contract.md): the toggled message's
     // top stays put and the change grows/shrinks downward. On the reversed list the message
     // becomes the reading anchor (`keepTappedRowForToggle` -> `keepReadingAnchorFor`, set below:
@@ -1987,6 +1979,67 @@ private fun ThreadMessagesListContent(
     val currentThreadInstanceKeyState = rememberUpdatedState(threadInstanceKey)
     val currentViewportControllerState = rememberUpdatedState(viewportControllerState)
     val currentViewportLayoutGenerationState = rememberUpdatedState(viewportLayoutGeneration)
+    val recordMessageItemHeight: (String, Int) -> Unit = { messageId, height ->
+        val previousHeight = longMessageItemHeights.put(messageId, height)
+        if (previousHeight != null && previousHeight != height) {
+            viewportLayoutGeneration += 1L
+            val activeIntent = currentViewportControllerState.value.intent
+            val atRenderedBottom =
+                listState.isLatestItemAtRenderedBottom(
+                    latestItemIndex = currentLatestItemIndexState.value,
+                    allowSparseTopFit = currentSparseTopAnchoredState.value,
+                )
+            val readingAnchorOwns =
+                threadReadingAnchorOwns(
+                    reverseLayout = listState.reverse,
+                    followingLatest = activeIntent == LazyViewportIntent.FollowingLatest,
+                    scrollInProgress = listState.isScrollInProgress,
+                    ownerLive = !listState.isRetired && !stackPageLeavingRef.value,
+                    placementSettled = readingAnchorPlacementSettledState.value,
+                )
+            val readingAnchorHoldsTarget =
+                if (!readingAnchorOwns) {
+                    false
+                } else {
+                    val targetIndex =
+                        when (activeIntent) {
+                            LazyViewportIntent.PinnedTop -> 0
+                            is LazyViewportIntent.Anchored -> {
+                                val targetMessageId = (activeIntent.target as? LazyViewportAnchorTarget.Message)?.messageId
+                                if (targetMessageId != null) {
+                                    currentPayloadState.value.threadMessageListItemIndex(targetMessageId)
+                                } else {
+                                    -1
+                                }
+                            }
+                            else -> -1
+                        }
+                    val targetKey =
+                        if (targetIndex >= 0) {
+                            listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == targetIndex }?.key
+                        } else {
+                            null
+                        }
+                    targetKey != null &&
+                        readingAnchorOwner.canHoldTarget(targetKey) { index ->
+                            readingAnchorPayloadState.value.threadMessageIdAtListItemIndex(index)
+                        }
+                }
+            if (
+                shouldDispatchMessageItemHeightChange(
+                    reverseLayout = listState.reverse,
+                    intent = activeIntent,
+                    atRenderedBottom = atRenderedBottom,
+                    readingAnchorOwns = readingAnchorOwns,
+                    readingAnchorHoldsTarget = readingAnchorHoldsTarget,
+                )
+            ) {
+                dispatchViewportEvent(
+                    LazyViewportEvent.ContentMutated(LazyViewportMutation.HeightChange)
+                )
+            }
+        }
+    }
     val previousViewportMessageIdsState = remember(threadInstanceKey) {
         mutableStateOf(renderPayload.messages.map { message -> message.id })
     }
@@ -2657,7 +2710,31 @@ private fun ThreadMessagesListContent(
                         // The thread timeline's rail keeps clear of message content (web `--message-rail-inset`).
                         end =
                             threadTimelineOuterInset() +
-                                if (LocalThreadOutlineState.current?.railShown == true) ThreadOutlineRailInset else 0.dp,
+                                run {
+                                    val outlineState = LocalThreadOutlineState.current
+                                    val outlineHostActive =
+                                        renderPayload.replyThreadSurface &&
+                                            !shareSelectionActive &&
+                                            !shareSelectionCaptureActive
+                                    val outlineListWidth = with(LocalDensity.current) { lazyWindowViewportWidthPxState.intValue.toDp() }
+                                    val reserveRail =
+                                        outlineHostActive &&
+                                            outlineState != null &&
+                                            if (outlineListWidth > 0.dp) {
+                                                threadOutlineReserveRailInset(
+                                                    scale = RaftTheme.scale,
+                                                    listWidth = outlineListWidth,
+                                                    serverItems = outlineState.serverItems,
+                                                    serverLoaded = outlineState.loaded,
+                                                    leadingMessageId = renderPayload.parentMessageId ?: renderPayload.originMessage?.id,
+                                                    origin = renderPayload.originMessage,
+                                                    loadedMessages = renderPayload.messages,
+                                                )
+                                            } else {
+                                                outlineState.railShown
+                                            }
+                                    if (reserveRail) ThreadOutlineRailInset else 0.dp
+                                },
                     ),
             ) {
             threadMessageItems(

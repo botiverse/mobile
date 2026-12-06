@@ -577,6 +577,90 @@ class SharedAppLinkPreviewStore @RaftCoreInternalApi constructor(
         scope.launch { readOnStore(viewerKey, serverId, messageId, content, conversationId, batch, presence) }
     }
 
+    /**
+     * Hydrates display-only disk-cached link cards for [messages] (`messageId to content`) into
+     * in-memory state before a thread's durable first frame is published, so cached block cards and
+     * chips render on Frame 1 instead of popping in after composition. Entries enter with
+     * `staleFromDisk = true` so mounted rows still revalidate over the network.
+     */
+    suspend fun prewarmFromDisk(
+        viewerKey: String,
+        serverId: String,
+        messages: List<Pair<String, String>>,
+        mode: String = APP_LINK_READ_MODE_V1,
+    ) {
+        val resource = offlineResource ?: return
+        if (viewerKey.isBlank() || serverId.isBlank() || messages.isEmpty()) return
+        val accountId = resolveDiskAccountId(viewerKey) ?: return
+        val pending = ArrayList<Triple<String, String, String>>(messages.size)
+        val seenScopes = HashSet<String>(messages.size)
+        val (generation, serverGeneration) =
+            synchronized(stateGuardLock) {
+                val snapshot = _state.value
+                val gen = snapshot.generation
+                val serverGen = serverGenerations[serverId] ?: 0L
+                for ((messageId, content) in messages) {
+                    if (messageId.isBlank() || !appLinkPreviewsApply(content)) continue
+                    val readScope = appLinkReadScope(viewerKey, messageId, content, mode)
+                    if (readScope in snapshot.entries || readScope in diskHydrationAttempted || !seenScopes.add(readScope)) {
+                        continue
+                    }
+                    pending += Triple(messageId, content, readScope)
+                }
+                gen to serverGen
+            }
+        if (pending.isEmpty()) return
+        val attempted = ArrayList<String>(pending.size)
+        val hydrated = LinkedHashMap<String, Map<String, AppLinkResult>>()
+        for ((messageId, content, readScope) in pending) {
+            val diskKey = resource.key(accountId, serverId, diskScopeParam(messageId, content, mode)) ?: continue
+            val record = runCatchingPreservingCancellation { resource.read(diskKey) }.getOrNull()
+            attempted += readScope
+            if (record == null) continue
+            val parsed =
+                when (record.kind) {
+                    PERSISTED_APP_LINK_KIND_BATCH -> parseAppLinkCardReadAnswer(record.rawBodyJson, resolveIcon)?.results
+                    PERSISTED_APP_LINK_KIND_GET -> parseAppLinkPreviewAnswer(record.rawBodyJson, resolveIcon)
+                    else -> null
+                } ?: continue
+            val cardsOnly = LinkedHashMap<String, AppLinkResult>()
+            parsed.forEach { (url, result) ->
+                if (result is AppLinkResult.Card && result.connectUrl == null) {
+                    cardsOnly[url] = result.copy(handles = emptyMap(), readAtMillis = null)
+                }
+            }
+            if (cardsOnly.isNotEmpty()) {
+                hydrated[readScope] = cardsOnly
+            }
+        }
+        synchronized(stateGuardLock) {
+            if ((serverGenerations[serverId] ?: 0L) != serverGeneration) return
+            if (_state.value.generation != generation) return
+            diskHydrationAttempted.addAll(attempted)
+            if (hydrated.isEmpty()) return
+            _state.update { state ->
+                if (state.generation != generation) return@update state
+                var changed = false
+                val entries = LinkedHashMap(state.entries)
+                hydrated.forEach { (readScope, cardsOnly) ->
+                    if (readScope !in entries) {
+                        entries[readScope] =
+                            AppLinkLoaded(
+                                results = cardsOnly,
+                                epochs = state.epoch,
+                                serverId = serverId,
+                                staleFromDisk = true,
+                            )
+                        changed = true
+                    }
+                }
+                if (!changed) return@update state
+                while (entries.size > APP_LINK_RESULT_CACHE_MAX) entries.remove(entries.keys.first())
+                state.copy(entries = entries)
+            }
+        }
+    }
+
     private fun resolveDiskAccountId(viewerKey: String): String? =
         currentAccountId()?.trim()?.takeIf { it.isNotEmpty() }
             ?: viewerKey.substringBefore(':').trim().takeIf { ':' in viewerKey && it.isNotEmpty() }

@@ -74,6 +74,7 @@ internal class ThreadDurableCacheGateway(
     private val isDurableReadBlockedByReLoginReconcile: (environmentId: String, serverId: String, principalId: String) -> Boolean = { _, _, _ -> false },
     private val onIngestChannelSummaries: ((ReplyCacheProvenance, Collection<ThreadRepliesAcceptedProjection>) -> Unit)? = null,
     private val resolveLocalMemberProfile: (serverId: String, memberId: String) -> UnifiedLocalMemberProfile? = { _, _ -> null },
+    private val prewarmDurableMessageCards: (suspend (ReplyCacheProvenance, RaftThreadScreenPayload) -> Unit)? = null,
 ) {
     private val replyCacheProvenanceLock: SynchronizedObject get() = provenanceOwner.replyCacheProvenanceLock
     private val replyCacheProvenance: StateFlow<ReplyCacheProvenance?> get() = provenanceOwner.replyCacheProvenanceState
@@ -507,6 +508,22 @@ internal class ThreadDurableCacheGateway(
             }
         if (!isCurrentReplyCacheProvenance(context.provenance)) return payload
         return enriched
+    }
+
+    /**
+     * Pre-warms disk-cached App-link cards and Artifact summaries into memory before publishing a
+     * durable first frame, fenced on provenance currency.
+     */
+    internal suspend fun prewarmDurableMessageCardsIfCurrent(
+        payload: RaftThreadScreenPayload,
+        context: ReplyCacheProducerContext,
+    ) {
+        val prewarm = prewarmDurableMessageCards ?: return
+        if (!isCurrentReplyCacheProvenance(context.provenance)) return
+        withContext(durableDbDispatcher) {
+            if (!isCurrentReplyCacheProvenance(context.provenance)) return@withContext
+            prewarm(context.provenance, payload)
+        }
     }
 
     /** Persists accepted reply-preview windows for the next cold start. */
