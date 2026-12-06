@@ -1,6 +1,8 @@
 package build.raft.app.data
 
 import build.raft.app.RaftCoreInternalApi
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
 
 /**
  * Web `rack/rackUsageLines.ts` (botiverse/slock #14650, #14662): whether a Computers usage line
@@ -11,14 +13,25 @@ import build.raft.app.RaftCoreInternalApi
  * `computers:rackUsageLines:{serverId}:{machineId}:{provider}` = "2" | "1".
  */
 @RaftCoreInternalApi class RaftRackUsageLinesMemory(private val store: SharedPreferenceStore) {
+    private val cacheLock = SynchronizedObject()
+    private val cache = mutableMapOf<String, Boolean>()
+
     /** Whether the line last showed two lines; false when never seen on this device (or unreadable). */
-    fun twoLines(serverId: String, machineId: String, provider: RuntimeAccountUsageProvider): Boolean =
-        runCatching { store.getString(key(serverId, machineId, provider)) == "2" }.getOrDefault(false)
+    fun twoLines(serverId: String, machineId: String, provider: RuntimeAccountUsageProvider): Boolean {
+        val k = key(serverId, machineId, provider)
+        synchronized(cacheLock) { cache[k]?.let { return it } }
+        val loaded = runCatching { store.getString(k) == "2" }.getOrDefault(false)
+        return synchronized(cacheLock) { cache.getOrPut(k) { loaded } }
+    }
 
     fun remember(serverId: String, machineId: String, provider: RuntimeAccountUsageProvider, twoLines: Boolean) {
-        val key = key(serverId, machineId, provider)
+        val k = key(serverId, machineId, provider)
+        synchronized(cacheLock) {
+            if (cache[k] == twoLines) return
+        }
         val value = if (twoLines) "2" else "1"
-        runCatching { if (store.getString(key) != value) store.putString(key, value) }
+        runCatching { if (store.getString(k) != value) store.putString(k, value) }
+        synchronized(cacheLock) { cache[k] = twoLines }
     }
 
     companion object {
