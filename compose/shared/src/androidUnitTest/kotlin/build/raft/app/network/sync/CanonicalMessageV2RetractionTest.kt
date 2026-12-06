@@ -1,6 +1,7 @@
 package build.raft.app.network.sync
 
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
+import build.raft.app.data.RaftImageCacheHooks
 import build.raft.app.data.RaftSqlDatabase
 import build.raft.app.thread.isRetracted
 import kotlinx.coroutines.runBlocking
@@ -100,6 +101,83 @@ class CanonicalMessageV2RetractionTest {
                 CanonicalMessageV2IncrementalFrame(scope, listOf(envelope(fact(1).copy(deletedAt = retractedAt))), cursor(1)),
             )
             assertEquals(retractedAt, assertNotNull(reader.read(partitionA, "channel-a")).envelopes.single().fact.deletedAt)
+        }
+    }
+
+    @Test
+    fun retractingMessageAndRevokingSingleAttachmentEvictExactAttachmentIds() = withFreshDatabase { database ->
+        val store = SqlDelightCanonicalMessageV2Store(database = database, now = { 1L })
+        val previousEvict = RaftImageCacheHooks.evictAttachmentImageCaches
+        val evictedBatches = mutableListOf<Set<String>>()
+        RaftImageCacheHooks.evictAttachmentImageCaches = { ids -> evictedBatches += ids.toSet() }
+        try {
+            val att1 = CanonicalAttachmentV2("att-1", "a.png", "image/png", 10, hasThumbnail = true)
+            val att2 = CanonicalAttachmentV2("att-2", "b.png", "image/png", 20, hasThumbnail = true)
+            val att3 = CanonicalAttachmentV2("att-3", "c.png", "image/png", 30, hasThumbnail = true)
+            runBlocking {
+                store.applySnapshot(
+                    CanonicalMessageV2SnapshotFrame(
+                        scope,
+                        listOf(
+                            envelope(fact(1).copy(attachments = listOf(att1, att2))),
+                            envelope(fact(2).copy(attachments = listOf(att3))),
+                        ),
+                        cursor(2),
+                    ),
+                )
+                assertTrue(evictedBatches.isEmpty())
+
+                // Single-attachment revocation while message remains live: evict ONLY att-1.
+                store.applyIncremental(
+                    CanonicalMessageV2IncrementalFrame(
+                        scope,
+                        listOf(envelope(fact(1).copy(attachments = listOf(att2)))),
+                        cursor(2),
+                    ),
+                )
+                assertEquals(listOf(setOf("att-1")), evictedBatches)
+
+                // Retracting message-2 evicts its remaining attachment att-3.
+                store.applyIncremental(
+                    CanonicalMessageV2IncrementalFrame(
+                        scope,
+                        listOf(envelope(fact(2).copy(deletedAt = retractedAt, attachments = emptyList()))),
+                        cursor(2),
+                    ),
+                )
+                assertEquals(listOf(setOf("att-1"), setOf("att-3")), evictedBatches)
+            }
+        } finally {
+            RaftImageCacheHooks.evictAttachmentImageCaches = previousEvict
+        }
+    }
+
+    @Test
+    fun losingChannelOrServerAccessClearsAttachmentImageCaches() = withFreshDatabase { database ->
+        val store = SqlDelightCanonicalMessageV2Store(database = database, now = { 1L })
+        val previousClear = RaftImageCacheHooks.clearAttachmentImageCaches
+        var clearCalls = 0
+        RaftImageCacheHooks.clearAttachmentImageCaches = { clearCalls += 1 }
+        try {
+            val att = CanonicalAttachmentV2("att-scope", "secret.png", "image/png", 10, hasThumbnail = true)
+            runBlocking {
+                store.applySnapshot(
+                    CanonicalMessageV2SnapshotFrame(scope, listOf(envelope(fact(1).copy(attachments = listOf(att)))), cursor(1)),
+                )
+                store.clearScope(scope)
+                assertEquals(1, clearCalls, "clearScope must clear attachment image caches")
+
+                store.applySnapshot(
+                    CanonicalMessageV2SnapshotFrame(scope, listOf(envelope(fact(1).copy(attachments = listOf(att)))), cursor(1)),
+                )
+                store.reconcileServerVisibleScopes(partitionA, emptySet())
+                assertEquals(2, clearCalls, "reconcileServerVisibleScopes must clear attachment image caches on scope eviction")
+
+                store.clearPartition(partitionA)
+                assertEquals(3, clearCalls, "clearPartition must clear attachment image caches")
+            }
+        } finally {
+            RaftImageCacheHooks.clearAttachmentImageCaches = previousClear
         }
     }
 

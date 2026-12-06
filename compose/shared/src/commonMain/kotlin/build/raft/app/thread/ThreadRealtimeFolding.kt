@@ -220,6 +220,7 @@ internal class ThreadRealtimeFolding(
         val dropped: Boolean = false,
         /** An id-only `channel:updated` named this page's channel: re-read it (archive state included). */
         val reloadForChannelUpdate: Boolean = false,
+        val evictedAttachmentIds: List<String> = emptyList(),
     )
 
     suspend fun applyRealtimeEvent(
@@ -535,6 +536,28 @@ internal class ThreadRealtimeFolding(
                     )
                 }
 
+                val evictedAttachmentIds =
+                    when (event) {
+                        is MessageUpdated -> {
+                            val priorIds = currentPayload.attachmentIdsForMessage(event.message.id.value).toSet()
+                            if (priorIds.isEmpty()) {
+                                emptyList()
+                            } else {
+                                val nextIds =
+                                    if (!event.message.deletedAt.isNullOrBlank()) {
+                                        emptySet()
+                                    } else {
+                                        event.message.attachments
+                                            .mapNotNull { it.id.value.trim().takeIf(String::isNotEmpty) }
+                                            .toSet()
+                                    }
+                                (priorIds - nextIds).toList()
+                            }
+                        }
+                        is build.raft.app.model.MessageHidden ->
+                            currentPayload.attachmentIdsForMessage(event.messageId.value)
+                        else -> emptyList()
+                    }
                 val merged =
                     currentPayload.applyRealtimeEvent(
                         event = storeEvent,
@@ -599,10 +622,16 @@ internal class ThreadRealtimeFolding(
                     emitted = emitted,
                     messageCount = stableSelected.messages.size,
                     replyCountGap = replyCountGap,
+                    evictedAttachmentIds = evictedAttachmentIds,
                 )
             }
 
         if (decision.dropped) return
+        if (decision.evictedAttachmentIds.isNotEmpty()) {
+            build.raft.app.data.runCatchingPreservingCancellation {
+                build.raft.app.data.RaftImageCacheHooks.evictAttachmentImageCaches(decision.evictedAttachmentIds)
+            }
+        }
         when (event) {
             is MessageUpdated ->
                 refreshQuotesOfChangedMessage(

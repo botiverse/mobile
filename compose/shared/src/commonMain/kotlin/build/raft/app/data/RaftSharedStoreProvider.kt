@@ -5,7 +5,9 @@ import build.raft.app.network.RaftProcessNetworkRequestLifetime
 import build.raft.app.network.raftDeviceMonotonicClockSnapshotOrNull
 import build.raft.app.shell.RaftBesideMemoryRepository
 import build.raft.app.RaftComputersRackToolbarStore
+import build.raft.app.image.raftClearAttachmentImageCaches
 import build.raft.app.image.raftClearImageCaches
+import build.raft.app.image.raftEvictAttachmentImageCaches
 import build.raft.app.resources.raftSystemPreferredLanguageTagsOrEmpty
 import build.raft.app.toJointConnectionsDurableRecord
 import build.raft.app.toJointConnectionsSnapshot
@@ -6865,6 +6867,8 @@ internal object RaftSharedStoreRegistry {
     init {
         RaftDataStoreRegistry.bindCurrentProvider(::currentOrNull)
         RaftImageCacheHooks.clearImageCaches = ::raftClearImageCaches
+        RaftImageCacheHooks.evictAttachmentImageCaches = ::raftEvictAttachmentImageCaches
+        RaftImageCacheHooks.clearAttachmentImageCaches = ::raftClearAttachmentImageCaches
         RaftWebViewAuthStorageHooks.clearAuthStorage = { build.raft.app.raftClearWebViewAuthStorage() }
     }
 

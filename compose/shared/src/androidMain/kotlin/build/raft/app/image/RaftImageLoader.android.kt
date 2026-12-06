@@ -1,5 +1,6 @@
 package build.raft.app.image
 
+import build.raft.app.data.RaftAndroidSqlDatabaseContext
 import coil3.ImageLoader
 import coil3.PlatformContext
 import coil3.decode.Decoder
@@ -18,6 +19,12 @@ internal actual suspend fun raftReadBundledImageAsset(context: PlatformContext, 
 
 internal actual fun raftImageDiskCacheDirectory(context: PlatformContext): Path? =
     context.cacheDir?.resolve("raft_image_cache")?.toOkioPath()
+
+internal actual fun raftDeleteUnbuiltImageDiskCacheDirectory() {
+    runCatching {
+        RaftAndroidSqlDatabaseContext.require().cacheDir?.resolve("raft_image_cache")?.deleteRecursively()
+    }
+}
 
 /**
  * Software bitmaps only: see the expect declaration (hardware bitmaps crash software canvases).

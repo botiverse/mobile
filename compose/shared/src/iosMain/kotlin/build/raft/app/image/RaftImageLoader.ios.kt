@@ -43,6 +43,12 @@ internal actual fun raftImageDiskCacheDirectory(context: PlatformContext): Path?
     return caches.firstOrNull()?.let { "$it/raft_image_cache".toPath() }
 }
 
+@OptIn(ExperimentalForeignApi::class)
+internal actual fun raftDeleteUnbuiltImageDiskCacheDirectory() {
+    val path = raftImageDiskCacheDirectory(PlatformContext.INSTANCE)?.toString() ?: return
+    NSFileManager.defaultManager.removeItemAtPath(path, error = null)
+}
+
 @OptIn(BetaInteropApi::class)
 private fun readRaftFile(path: String): ByteArray? = NSData.dataWithContentsOfFile(path)?.toRaftByteArray()
 

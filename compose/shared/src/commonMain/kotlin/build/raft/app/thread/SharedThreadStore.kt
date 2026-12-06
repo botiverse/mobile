@@ -739,9 +739,21 @@ internal class SharedThreadStore(
             is SharedThreadIntent.ApplyActionCard -> applyActionCard(intent.messageId, intent.card)
             is SharedThreadIntent.ApplyMessageSaved -> applyMessageSaved(intent.messageId, intent.saved)
             is SharedThreadIntent.ApplyLocalMessageMutation -> {
+                val evictedAttachmentIds =
+                    when (intent.mutation) {
+                        is ThreadLocalMessageMutation.Deleted,
+                        is ThreadLocalMessageMutation.Hidden ->
+                            _state.value.payload.attachmentIdsForMessage(intent.mutation.messageId)
+                        else -> emptyList()
+                    }
                 reducePayloadPatchAndCache(cachePayload = true) { payload -> payload.withLocalMessageMutation(intent.mutation) }
                 refreshQuotesOfLocallyMutatedMessage(intent.mutation.messageId)
                 publishLocalMessageMutationToSyncCore(intent.mutation)
+                if (evictedAttachmentIds.isNotEmpty()) {
+                    build.raft.app.data.runCatchingPreservingCancellation {
+                        build.raft.app.data.RaftImageCacheHooks.evictAttachmentImageCaches(evictedAttachmentIds)
+                    }
+                }
             }
             is SharedThreadIntent.ApplyChannelJoined -> applyChannelJoined(intent.channelId)
             is SharedThreadIntent.ApplyChannelLeft -> applyChannelLeft(intent.channelId)

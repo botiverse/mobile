@@ -3,8 +3,10 @@ package build.raft.app.network.sync
 import build.raft.app.RaftCoreInternalApi
 
 import build.raft.app.canonical.message.MessageAggregateField
+import build.raft.app.data.RaftImageCacheHooks
 import build.raft.app.data.RaftSqlDatabase
 import build.raft.app.data.RaftStoreThreading
+import build.raft.app.data.runCatchingPreservingCancellation
 import build.raft.app.shared.data.local.MessageEntity
 import build.raft.app.shared.data.local.MessagePreviewEntity
 import build.raft.app.shared.data.local.SelectCanonicalFactInScope
@@ -1190,6 +1192,7 @@ fun CanonicalMessageV2ScopePoisoned.diagnosticsLabel(): String = "fact=${factId.
         envelopes.forEach { envelope -> requireEnvelopeMatchesScope(scope, envelope) }
         requireUnknownFieldsInFrame(envelopes, unknownFieldsByFactId)
         val evictedScopes = mutableSetOf<SyncScopeKey>()
+        val evictedAttachmentIds = LinkedHashSet<String>()
         var committedCursor: PersistedCursor? = null
         database.transaction {
             val header = selectHeader(scope)
@@ -1235,6 +1238,7 @@ fun CanonicalMessageV2ScopePoisoned.diagnosticsLabel(): String = "fact=${factId.
                     insertOnly = insertOnly,
                     incomingUnknown = unknownFieldsByFactId[incoming.fact.id].orEmpty(),
                     localRev = localRev,
+                    evictedAttachmentIds = evictedAttachmentIds,
                 )
             }
             // 2. Claims, 3. scope retention.
@@ -1301,6 +1305,11 @@ fun CanonicalMessageV2ScopePoisoned.diagnosticsLabel(): String = "fact=${factId.
                 reason = MessageSyncScopeChangeReason.ScopeEvicted,
             )
         }
+        if (evictedAttachmentIds.isNotEmpty()) {
+            runCatchingPreservingCancellation {
+                RaftImageCacheHooks.evictAttachmentImageCaches(evictedAttachmentIds)
+            }
+        }
         return CanonicalMessageV2StoreWriteResult(evictedScopes, committedCursor)
     }
 
@@ -1319,6 +1328,7 @@ fun CanonicalMessageV2ScopePoisoned.diagnosticsLabel(): String = "fact=${factId.
         requireCursorMatchesScope(scope, cursor, envelopes)
         requireUnknownFieldsInFrame(envelopes, unknownFieldsByFactId)
         val evictedScopes = mutableSetOf<SyncScopeKey>()
+        val evictedAttachmentIds = LinkedHashSet<String>()
         var committedCursor: PersistedCursor? = null
         database.transaction {
             // Read before anything is written in this transaction (task #168 retention rank + v12 knownReplyCount).
@@ -1346,6 +1356,7 @@ fun CanonicalMessageV2ScopePoisoned.diagnosticsLabel(): String = "fact=${factId.
                     insertOnly = insertOnly,
                     incomingUnknown = unknownFieldsByFactId[incoming.fact.id].orEmpty(),
                     localRev = localRev,
+                    evictedAttachmentIds = evictedAttachmentIds,
                 )
             }
             // Phase 2c: islands make room first, so they never cost the window users see its oldest facts.
@@ -1404,6 +1415,11 @@ fun CanonicalMessageV2ScopePoisoned.diagnosticsLabel(): String = "fact=${factId.
                 reason = MessageSyncScopeChangeReason.ScopeEvicted,
             )
         }
+        if (evictedAttachmentIds.isNotEmpty()) {
+            runCatchingPreservingCancellation {
+                RaftImageCacheHooks.evictAttachmentImageCaches(evictedAttachmentIds)
+            }
+        }
         return CanonicalMessageV2StoreWriteResult(evictedScopes, committedCursor)
     }
 
@@ -1419,6 +1435,7 @@ fun CanonicalMessageV2ScopePoisoned.diagnosticsLabel(): String = "fact=${factId.
         insertOnly: Boolean,
         incomingUnknown: Set<MessageAggregateField>,
         localRev: Long,
+        evictedAttachmentIds: MutableSet<String> = LinkedHashSet(),
     ) {
         val storedUnknown = storedRow?.let { decodeUnknownFields(scope, incoming.fact.id, it.unknownFields) }.orEmpty()
         // Decode the stored envelope when either side is partial OR carries version-first metadata
@@ -1511,6 +1528,24 @@ fun CanonicalMessageV2ScopePoisoned.diagnosticsLabel(): String = "fact=${factId.
             .withStoredSystemSubtype(storedSystemSubtype)
             .withStoredActionCardKeys(storedCard)
         val bytes = encodeCanonicalMessageV2(envelope, scope.serverId)
+        // #raft-architecture:#56: evict cached attachment bytes whenever a stored message is
+        // retracted (`deletedAt != null`) or has one or more attachments removed while staying live.
+        if (storedRow != null && !storedRow.canonicalFactJson.contains(EMPTY_ATTACHMENTS_BYTES_MARKER)) {
+            val priorEnvelope = stored?.envelope ?: decodeStoredFact(scope, incoming.fact.id, storedRow.canonicalFactJson)
+            val priorIds = priorEnvelope.fact.attachments.mapNotNull { it.id.trim().takeIf(String::isNotEmpty) }.toSet()
+            if (priorIds.isNotEmpty()) {
+                val nextIds =
+                    if (envelope.fact.deletedAt != null) {
+                        emptySet()
+                    } else {
+                        envelope.fact.attachments.mapNotNull { it.id.trim().takeIf(String::isNotEmpty) }.toSet()
+                    }
+                val removedIds = priorIds - nextIds
+                if (removedIds.isNotEmpty()) {
+                    evictedAttachmentIds.addAll(removedIds)
+                }
+            }
+        }
         database.queries.insertCanonicalFactIfAbsent(
             environmentId = scope.environmentId,
             serverId = scope.serverId,
@@ -2068,6 +2103,9 @@ fun CanonicalMessageV2ScopePoisoned.diagnosticsLabel(): String = "fact=${factId.
                 reason = MessageSyncScopeChangeReason.ScopeEvicted,
             )
         }
+        if (clearedScopes.isNotEmpty()) {
+            runCatchingPreservingCancellation { RaftImageCacheHooks.clearAttachmentImageCaches() }
+        }
         return clearedScopes
     }
 
@@ -2113,6 +2151,7 @@ fun CanonicalMessageV2ScopePoisoned.diagnosticsLabel(): String = "fact=${factId.
             scopeId = null,
             reason = MessageSyncScopeChangeReason.PartitionCleared,
         )
+        runCatchingPreservingCancellation { RaftImageCacheHooks.clearAttachmentImageCaches() }
     }
 
     override suspend fun clearHeadVerification(partition: DurablePartitionKey) {
@@ -2425,6 +2464,9 @@ fun CanonicalMessageV2ScopePoisoned.diagnosticsLabel(): String = "fact=${factId.
                 scopeId = evicted.scopeId,
                 reason = MessageSyncScopeChangeReason.ScopeEvicted,
             )
+        }
+        if (evictedScopes.isNotEmpty()) {
+            runCatchingPreservingCancellation { RaftImageCacheHooks.clearAttachmentImageCaches() }
         }
         return evictedScopes
     }
@@ -3146,6 +3188,9 @@ private fun encodeUnknownFields(fields: Set<MessageAggregateField>): String? =
 /** This envelope with [fields] (allowed-unknown aggregates only) taken from [source]. */
 /** The `$.fact.deletedAt` key as it appears in canonical bytes (pre-filter only; the decode decides). */
 private const val RETRACTION_BYTES_MARKER = "\"deletedAt\":"
+
+/** Empty attachments array in canonical bytes (pre-filter to avoid decoding attachmentless messages on update). */
+private const val EMPTY_ATTACHMENTS_BYTES_MARKER = "\"attachments\":[]"
 
 /** The `$.fact.systemSubtype` key as it appears in canonical bytes (pre-filter only; the decode decides). */
 private const val SYSTEM_SUBTYPE_BYTES_MARKER = "\"systemSubtype\":"

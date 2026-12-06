@@ -180,6 +180,7 @@ internal class AccountLocalData(
      */
     suspend fun onServerAccessLost(serverId: String, accountId: String?, messagePartition: DurablePartitionKey) {
         build.raft.app.raftFilePreviewAttachmentUrlCache().clearServer(serverId, accountId)
+        runCatchingPreservingCancellation { RaftImageCacheHooks.clearAttachmentImageCaches() }
         offlineResourceCache.wipeServer(serverId, accountId)
         jointActorRefStore?.forgetServer(serverId)
         RaftAgentLounges.forgetServer(serverId)

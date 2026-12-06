@@ -154,6 +154,14 @@ internal fun raftAttachmentRasterPreviewImageCacheKey(attachmentId: String?): St
     return RaftAttachmentRasterPreviewImageCacheKeyPrefix + clean
 }
 
+/** All immutable Coil memory/disk cache keys belonging to [attachmentId] (original, thumb, raster). */
+internal fun raftAttachmentAllImageCacheKeys(attachmentId: String?): List<String> =
+    listOfNotNull(
+        raftAttachmentOriginalImageCacheKey(attachmentId),
+        raftAttachmentThumbnailImageCacheKey(attachmentId),
+        raftAttachmentRasterPreviewImageCacheKey(attachmentId),
+    )
+
 internal fun raftImageDiskKeyIsImmutable(diskKey: String): Boolean =
     diskKey.startsWith(RaftAttachmentImageCacheKeyPrefix) ||
         diskKey.startsWith(RaftAttachmentThumbnailImageCacheKeyPrefix) ||
