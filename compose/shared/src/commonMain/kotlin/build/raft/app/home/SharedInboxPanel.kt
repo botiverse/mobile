@@ -228,6 +228,7 @@ import build.raft.designsystem.components.RaftEmptyState
 import build.raft.designsystem.components.RaftEmptyStateDefaults
 import build.raft.designsystem.components.RaftButtonSize
 import build.raft.designsystem.theme.raftComponentTokens
+import build.raft.designsystem.theme.raftControlMetrics
 
 
 @Composable
@@ -1902,12 +1903,19 @@ private fun SharedActivityMarkAllReadButton(iconOnly: Boolean, onClick: () -> Un
 }
 
 /**
- * The Activity toolbar's height, its seam included: raft-design's list toolbar line (web
- * ThreadsInbox `h-[calc(--spacing(12)+1px)] md:pointer-fine:h-(--header-height)`), 49 on a phone
- * and on the wide layout with a finger, 44 only on the wide layout under a mouse or trackpad.
+ * The Activity toolbar's height, its seam included (web ActivityFilterRow, `PaneRow phone="list"`,
+ * botiverse/slock #18377, #triage:#781): on a phone, where nothing sits beside it, raft-design's
+ * list toolbar line (49); on the wide layout, where the list sits beside the conversation it
+ * opens, the head height every pane shares ([build.raft.designsystem.theme.RaftControlMetrics.headHeight]:
+ * 48 by touch, 44 with a mouse), as the strips under a conversation's head
+ * ([build.raft.app.channel.channelPaneRowHeight]), so their seams join.
  */
 internal fun activityFilterBarHeight(scale: RaftScale, pointerInput: RaftPointerInput): Dp =
-    raftComponentTokens(scale, pointerInput).listToolbarHeight
+    if (scale == RaftScale.Wide) {
+        raftControlMetrics(scale, pointerInput).headHeight
+    } else {
+        raftComponentTokens(scale, pointerInput).listToolbarHeight
+    }
 
 /**
  * The Activity column's margin, where its toolbar and its rows start (raft-design lists.md, One
@@ -1945,10 +1953,9 @@ internal fun SharedActivityFilterBar(
     toAnswerCount: Int = 0,
     onToAnswerSelected: (() -> Unit)? = null,
 ) {
-    // web inbox toolbar: a 1dp seam inside it, its controls centred. raft-design's list toolbar
-    // line (spacing.md): 49 with a finger, on a phone too (web `h-[calc(--spacing(12)+1px)]`: a
-    // 32dp button 8dp from the top and from the seam), the 44 head height on the wide layout
-    // under a mouse or trackpad (`md:pointer-fine:h-(--header-height)`).
+    // web inbox toolbar: a 1dp seam inside it, its controls centred. On a phone raft-design's
+    // list toolbar line (49: a 32dp button 8dp from the top and from the seam); on the wide layout
+    // the pane head height (48 by touch, 44 under a mouse), its seam on the conversation's strips.
     val toolbarHeight = activityFilterBarHeight(RaftTheme.scale, RaftTheme.pointerInput)
     // Its sides are the list column's margin (web `px-(--column-margin)`): 20, and 16 only on the
     // wide layout under a mouse or trackpad.

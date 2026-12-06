@@ -26,6 +26,7 @@ import build.raft.app.compat.pager.PageData
 import build.raft.app.compat.pager.Pager
 import build.raft.app.compat.pager.RaftPageActivity
 import build.raft.app.components.RaftDesignSystemTheme
+import build.raft.app.data.InboxFilter
 import build.raft.designsystem.components.LocalRaftSpinnerStillStep
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
@@ -110,6 +111,41 @@ class ChannelPaneRowHeightUiTest {
         assertEquals(40f, announcement, 0.5f)
         assertEquals(40f, conversion, 0.5f)
     }
+
+    /**
+     * Activity's filter bar on the wide layout (web ActivityFilterRow, botiverse/slock #18377,
+     * #triage:#781): the list sits beside the conversation it opens, so the bar is the pane head
+     * height, seam included, as the strips under that conversation's head.
+     */
+    @Test
+    fun wideActivityFilterBarTakesThePaneHeadHeight() {
+        var head = 0.dp
+        var bar = 0f
+        runRobolectricComposeUiTest {
+            setContent { Host { head = RaftTheme.controls.headHeight; ActivityFilterBar() } }
+            bar = onNodeWithTag("inbox-toolbar", useUnmergedTree = true).getBoundsInRoot().let { (it.bottom - it.top).value }
+        }
+        assertEquals(48f, head.value, "a wide window by touch has the 48dp head")
+        assertEquals(head.value, bar, 0.5f, "Activity's filter bar, seam included, is the pane head's height")
+    }
+
+    @Composable
+    private fun ActivityFilterBar() =
+        SharedActivityFilterBar(selectedFilter = InboxFilter.All, totalUnreadCount = 3, onFilterSelected = {}, onMarkAllRead = {})
+
+    /** Activity's list beside a conversation: its filter bar's seam joins the conversation's strips. */
+    @Test
+    fun wideActivityBesideConversation() =
+        RaftRobolectricScreenshot.capture("activity.filter.pane-row.wide", RaftAppAppearance.Light, reportDir = "build/reports/home-screenshots", activities = activities) {
+            Host {
+                val colors = RaftTheme.colors
+                Row(Modifier.fillMaxWidth().background(colors.layerCanvas)) {
+                    Box(Modifier.width(380.dp)) { ActivityFilterBar() }
+                    Box(Modifier.width(1.dp).height(160.dp).background(colors.lineSeam))
+                    Box(Modifier.weight(1f)) { Strips() }
+                }
+            }
+        }
 
     /** Beside a pane head (an Artifact's version row), the strips' seams join it. */
     @Test
