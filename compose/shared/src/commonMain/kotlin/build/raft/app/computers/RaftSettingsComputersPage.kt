@@ -568,20 +568,38 @@ private fun RaftSettingsComputersScreen(pager: Pager, pageVisible: Boolean) {
     var actionConfirm by remember { mutableStateOf<RaftComputerActionConfirm?>(null) }
     val latestUsageKeys by rememberUpdatedState(usageKeys)
     val latestPageVisible by rememberUpdatedState(pageVisible)
-    val usageFreshnessGate = remember(usageServerId) { build.raft.app.data.RaftFreshnessGate() }
+    val usageFreshnessGate = remember(usageServerId) { build.raft.app.data.RaftFreshnessGate(trackOutcome = true) }
+    fun launchUsageSilentCatchUp() {
+        val keys = latestUsageKeys
+        if (keys.isEmpty()) {
+            usageFreshnessGate.onCatchUpCompleted(succeeded = true, visible = latestPageVisible)
+            return
+        }
+        usageScope.launch {
+            var succeeded = false
+            try {
+                usageSession.silentRefresh(keys, onUsageResult)
+                succeeded = true
+            } finally {
+                val followUp = usageFreshnessGate.onCatchUpCompleted(succeeded = succeeded, visible = latestPageVisible)
+                if (followUp != null) {
+                    launchUsageSilentCatchUp()
+                }
+            }
+        }
+    }
     LaunchedEffect(usageServerId) {
         if (usageServerId == null) return@LaunchedEffect
         build.raft.app.data.RaftFreshnessSignal.events.collect { event ->
-            val trigger = usageFreshnessGate.onEvent(event, serverId = usageServerId, visible = latestPageVisible)
-            if (trigger != null && latestUsageKeys.isNotEmpty()) {
-                usageScope.launch { usageSession.silentRefresh(latestUsageKeys, onUsageResult) }
+            if (usageFreshnessGate.onEvent(event, serverId = usageServerId, visible = latestPageVisible) != null) {
+                launchUsageSilentCatchUp()
             }
         }
     }
     LaunchedEffect(pageVisible, usageServerId) {
         if (pageVisible && usageServerId != null) {
-            if (usageFreshnessGate.onVisibilityChanged(visible = true, serverId = usageServerId) != null && latestUsageKeys.isNotEmpty()) {
-                usageScope.launch { usageSession.silentRefresh(latestUsageKeys, onUsageResult) }
+            if (usageFreshnessGate.onVisibilityChanged(visible = true, serverId = usageServerId) != null) {
+                launchUsageSilentCatchUp()
             }
         }
     }
@@ -653,7 +671,7 @@ private fun RaftSettingsComputersScreen(pager: Pager, pageVisible: Boolean) {
             onSilentRefresh = {
                 currentServerId?.let(sharedStores::requestComputersSilentPull)
                 if (usageKeys.isNotEmpty() && usageFreshnessGate.tryStartSilentPull(usageServerId)) {
-                    usageScope.launch { usageSession.silentRefresh(usageKeys, onUsageResult) }
+                    launchUsageSilentCatchUp()
                 }
             },
             modifier = Modifier.fillMaxSize(),
@@ -3403,20 +3421,30 @@ private fun RaftSettingsComputerDetailScreen(pager: Pager, target: RaftComputerP
             NetworkComputerOthersAgentsRepository(sharedStores.networkClient(environment.storeScope))
         }
     val phonePullWorkspaces = raftPlatformPullToRefreshStyle() != RaftPullToRefreshStyle.None && !raftWindowWide()
-    val detailAuxiliaryFreshnessGate = remember(rescanServerId, target.machineId) { build.raft.app.data.RaftFreshnessGate() }
+    val detailAuxiliaryFreshnessGate = remember(rescanServerId, target.machineId) { build.raft.app.data.RaftFreshnessGate(trackOutcome = true) }
     val latestDetailPageVisible by rememberUpdatedState(pageVisible)
     val latestDetailOnline by rememberUpdatedState(computerOnline)
     fun runDetailAuxiliaryCatchUp(serverId: String) {
         procJobsRefreshTick += 1
-        procJobsScope.launch {
-            environment.serverMembersStore.refreshMembers(
-                serverId = ServerId(serverId),
-                priority = DataRequestPriority.Background,
-                force = false,
-            )
-        }
         if (phonePullWorkspaces && latestDetailOnline) {
             settingsViewModel.dispatch(SharedSettingsIntent.ScanComputerWorkspaces(target.machineId))
+        }
+        procJobsScope.launch {
+            var succeeded = false
+            try {
+                val result =
+                    environment.serverMembersStore.refreshMembers(
+                        serverId = ServerId(serverId),
+                        priority = DataRequestPriority.Background,
+                        force = false,
+                    )
+                succeeded = result is DataResult.Content
+            } finally {
+                val followUp = detailAuxiliaryFreshnessGate.onCatchUpCompleted(succeeded = succeeded, visible = latestDetailPageVisible)
+                if (followUp != null) {
+                    runDetailAuxiliaryCatchUp(serverId)
+                }
+            }
         }
     }
     LaunchedEffect(rescanServerId, target.machineId) {

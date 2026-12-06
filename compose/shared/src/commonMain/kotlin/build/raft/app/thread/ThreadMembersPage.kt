@@ -839,13 +839,17 @@ private fun ThreadMembersPageScreen() {
     val externalInviteJoint = externalInviteChannel?.type == "joint"
     val externalInviteGated = externalInviteAccessOn && externalInviteEntryGated(serverPlan, externalInviteChannel)
     val externalSlotKey = remember(homeChannels, route.serverId) { externalSlotChannelsKey(homeChannels, route.serverId.value) }
-    val externalInvitesFreshnessGate = remember(routeOwner) { build.raft.app.data.RaftFreshnessGate() }
+    val externalInvitesFreshnessGate = remember(routeOwner) { build.raft.app.data.RaftFreshnessGate(trackOutcome = true) }
     val latestExternalInviteManagementOn by rememberUpdatedState(externalInviteManagementOn)
+    fun dispatchExternalInvitesCatchUp() {
+        externalInvitesStore.dispatch(ExternalInvitesIntent.Load)
+        externalInvitesFreshnessGate.onCatchUpCompleted(succeeded = true, visible = true)
+    }
     LaunchedEffect(routeOwner) {
         build.raft.app.data.RaftFreshnessSignal.events.collect { event ->
             if (!latestExternalInviteManagementOn) return@collect
             if (externalInvitesFreshnessGate.onEvent(event, serverId = route.serverId.value, visible = true) != null) {
-                externalInvitesStore.dispatch(ExternalInvitesIntent.Load)
+                dispatchExternalInvitesCatchUp()
             }
         }
     }
@@ -1259,7 +1263,7 @@ private fun ThreadMembersPageScreen() {
                         )
                     }
                     if (externalInviteManagementOn && externalInvitesFreshnessGate.tryStartSilentPull(route.serverId.value)) {
-                        externalInvitesStore.dispatch(ExternalInvitesIntent.Load)
+                        dispatchExternalInvitesCatchUp()
                     }
                 }
             },
