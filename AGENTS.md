@@ -40,8 +40,6 @@ summarizes.
   The four release skills point into `docs/mobile-release-sop.md`, the one
   release procedure; each release is tracked in one GitHub issue
   (`Release X.Y.Z`, template `mobile-release`).
-- `blacksmith-testbox` / `blacksmith-visual-testbox` — warm CI VM for focused
-  Gradle work or single visual cases.
 - `mobile-use`, `slock-android-adb-audit` — driving devices/emulators from
   the command line.
 - `slock-launch-contract` — route/launch/pageData and store-boundary audits.

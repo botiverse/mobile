@@ -1,6 +1,6 @@
 ---
 name: raft-visual-parity
-description: Use when checking or fixing React-web vs Android/iOS visual parity — dispatching visual-testing.yml with case_filter, adding a visual case/fixture, harvesting and reading diff artifacts, measuring a fix, and deciding whether a residual (text anti-aliasing, sub-pixel) is a bug. For a single-case dev loop on a warm VM see blacksmith-visual-testbox.
+description: Use when checking or fixing React-web vs Android/iOS visual parity — dispatching visual-testing.yml with case_filter, adding a visual case/fixture, harvesting and reading diff artifacts, measuring a fix, and deciding whether a residual (text anti-aliasing, sub-pixel) is a bug.
 ---
 
 # Raft visual parity
