@@ -293,7 +293,8 @@ jobs:
           model="$(sysctl -n hw.model 2>/dev/null || echo '?')"
           cpu="$(sysctl -n machdep.cpu.brand_string 2>/dev/null || echo '?')"
           echo "RAM $(( mem / 1073741824 )) GiB (${mem} bytes), ${ncpu} CPUs, ${model}, ${cpu}"
-          echo "== sysctl vm.swapusage"; sysctl vm.swapusage || true
+          echo "== sysctl vm.swapusage vm.compressor_mode"; sysctl vm.swapusage vm.compressor_mode || true
+          echo "== /System/Volumes/VM"; ls -lh /System/Volumes/VM 2>/dev/null || true
           echo "== vm_stat"; vm_stat
           echo "== sw_vers"; sw_vers || true
           echo "== df -h"; df -h "${GITHUB_WORKSPACE}" "${RUNNER_TEMP}" || true
@@ -348,11 +349,18 @@ jobs:
           mv "${props}.tmp" "$props"
           {
             echo "org.gradle.java.home=${JAVA_HOME}"
-            echo "org.gradle.jvmargs=-Xmx2g -Xss4m -XX:MaxMetaspaceSize=1g -XX:+UseParallelGC -XX:+UseCompactObjectHeaders -Dfile.encoding=UTF-8"
+            echo "org.gradle.jvmargs=-Xmx1536m -Xss4m -XX:MaxMetaspaceSize=1g -XX:+UseParallelGC -XX:+UseCompactObjectHeaders -Dfile.encoding=UTF-8"
             echo "kotlin.native.disableCompilerDaemon=true"
-            echo "kotlin.native.jvmArgs=-Xmx12g -Xss4m -XX:MaxMetaspaceSize=1g -XX:+UseParallelGC -XX:+UseCompactObjectHeaders -XX:MaxNewSize=1g -XX:MaxHeapFreeRatio=30 -XX:MinHeapFreeRatio=15 -Xlog:gc*:file=${PROBE_DIR}/gc-konan.log:time,uptime,level,tags:filecount=0"
+            echo "kotlin.native.jvmArgs=-Xmx16g -Xss4m -XX:MaxMetaspaceSize=1g -XX:+UseParallelGC -XX:+UseCompactObjectHeaders -XX:MaxNewSize=1g -Xlog:gc*:file=${PROBE_DIR}/gc-konan.log:time,uptime,level,tags:filecount=0"
           } >> "$props"
           echo "== $props"; cat "$props"
+          KONANC_BIN="$(find "$HOME/.konan" -maxdepth 3 -path '*/bin/konanc' -type f 2>/dev/null | head -n 1 || true)"
+          if [ -n "${KONANC_BIN}" ]; then
+            echo "== konanc -X (memory/lto/devirt/binary/thread/cache options) =="
+            "${KONANC_BIN}" -X 2>&1 | grep -iE "binary|phase|thread|memory|devirt|lto|cache|inline|llvm|small|gc|opt|partial|alloc|strip|export" || true
+            echo "== konanc -Xlist-phases =="
+            "${KONANC_BIN}" -Xlist-phases 2>&1 | head -n 120 || true
+          fi
 
       # Same guard as qa-acceptance-ios.yml: stale KSP incremental caches on a
       # reused runner produce the FIR RAW_FIR->STATUS cast failure.
@@ -411,14 +419,14 @@ jobs:
               printf 'epoch\tgradle_kb\tkonan_kb\tall_java_kb\tswap_used\tfree_pages\tcompressor_pages\tswapouts\n'
               while :; do
                 procs="$(ps -axww -o rss= -o command= 2>/dev/null)"
-                gradle_kb="$(printf '%s\n' "${procs}" | awk '/org\.gradle\.launcher\.daemon\.bootstrap\.GradleDaemon/ { s += $1 } END { print s + 0 }')"
-                konan_kb="$(printf '%s\n' "${procs}" | awk '$2 ~ /\/java$/ && !/org\.gradle\.launcher\.daemon\.bootstrap\.GradleDaemon/ && !/gradle-wrapper\.jar/ { s += $1 } END { print s + 0 }')"
+                gradle_kb="$(printf '%s\n' "${procs}" | awk '/GradleDaemon/ && !/kotlin\.native|konan|MainKt/ { s += $1 } END { print s + 0 }')"
+                konan_kb="$(printf '%s\n' "${procs}" | awk '/kotlin-native-compiler-embeddable|org\.jetbrains\.kotlin\.cli\.utilities\.MainKt/ && !/awk/ { s += $1 } END { print s + 0 }')"
                 all_java_kb="$(printf '%s\n' "${procs}" | awk '$2 ~ /\/java$/ { s += $1 } END { print s + 0 }')"
                 if [ ! -s "${PROBE_DIR}/gradle-cmdline.txt" ]; then
-                  printf '%s\n' "${procs}" | awk '/org\.gradle\.launcher\.daemon\.bootstrap\.GradleDaemon/ { sub(/^[ \t]*[0-9]+[ \t]+/, ""); print; exit }' > "${PROBE_DIR}/gradle-cmdline.txt"
+                  printf '%s\n' "${procs}" | awk '/GradleDaemon/ && !/kotlin-native-compiler-embeddable/ { sub(/^[ \t]*[0-9]+[ \t]+/, ""); print; exit }' > "${PROBE_DIR}/gradle-cmdline.txt"
                 fi
                 if [ ! -s "${PROBE_DIR}/konan-cmdline.txt" ]; then
-                  printf '%s\n' "${procs}" | awk '$2 ~ /\/java$/ && !/org\.gradle\.launcher\.daemon\.bootstrap\.GradleDaemon/ && !/gradle-wrapper\.jar/ { sub(/^[ \t]*[0-9]+[ \t]+/, ""); print; exit }' > "${PROBE_DIR}/konan-cmdline.txt"
+                  printf '%s\n' "${procs}" | awk '/kotlin-native-compiler-embeddable|org\.jetbrains\.kotlin\.cli\.utilities\.MainKt/ && !/awk/ { sub(/^[ \t]*[0-9]+[ \t]+/, ""); print; exit }' > "${PROBE_DIR}/konan-cmdline.txt"
                 fi
                 swap="$(sysctl -n vm.swapusage 2>/dev/null | awk '{ for (i = 1; i < NF; i++) if ($i == "used") { print $(i + 2); exit } }')"
                 pages="$(vm_stat 2>/dev/null | awk -F: '
