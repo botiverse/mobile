@@ -219,7 +219,7 @@ fun RaftSideDrawer(
                     modifier =
                         modifier
                             .graphicsLayer { translationX = size.width * slide.value * direction }
-                            .pointerInput(Unit) { detectTapGestures { } },
+                            .raftCardTapDismissesKeyboard(),
                     titleTrailing = titleTrailing,
                     closeLabel = closeLabel,
                     closeEnabled = closeEnabled,

@@ -32,6 +32,8 @@ import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
@@ -408,12 +410,15 @@ fun RaftMenuSearchField(
     modifier: Modifier = Modifier,
     placeholder: String? = null,
     interactionSource: MutableInteractionSource? = null,
-) = RaftSearchRow(value, onValueChange, modifier, placeholder, interactionSource)
+    onSearch: (() -> Unit)? = null,
+) = RaftSearchRow(value, onValueChange, modifier, placeholder, interactionSource, onSearch = onSearch)
 
 /**
  * [RaftMenuSearchField] with the room before the glyph and after the text as [inset]
  * (12dp in a popup; 16dp in a sheet, on the page margin) and an optional
- * [focusRequester] on the input itself (a sheet focuses its search row when it opens).
+ * [focusRequester] on the input itself (a sheet focuses its search row when it opens). The
+ * keyboard shows a Search key: [onSearch], or by default it hides the keyboard and clears focus
+ * (the options already follow the text).
  */
 @Composable
 internal fun RaftSearchRow(
@@ -424,6 +429,7 @@ internal fun RaftSearchRow(
     interactionSource: MutableInteractionSource? = null,
     inset: Dp = 12.dp,
     focusRequester: FocusRequester? = null,
+    onSearch: (() -> Unit)? = null,
 ) {
     val colors = RaftTheme.colors
     val source = interactionSource ?: remember { RaftDirectInteractionSource() }
@@ -434,6 +440,8 @@ internal fun RaftSearchRow(
             state = state,
             lineLimits = TextFieldLineLimits.SingleLine,
             inputTransformation = rememberRaftTextInputTraceTransformation("RaftSearchRow"),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            onKeyboardAction = rememberRaftSearchKeyboardActionHandler(onSearch),
             textStyle = style,
             cursorBrush = SolidColor(colors.foreground),
             interactionSource = source,
