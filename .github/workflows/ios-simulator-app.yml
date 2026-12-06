@@ -27,7 +27,7 @@ on:
         type: string
         default: ""
       configuration:
-        description: "Xcode / Kotlin/Native build configuration: Debug (default; QA bootstrap & UI-test friendly) | Release (optimized K/N LTO + Swift -O for 60Hz iOS perf rc-gate; pair with macos_runner=xcode-27-xlarge so Release LTO does not OOM on 7GB xcode-27)"
+        description: "Xcode / Kotlin/Native build configuration: Debug (default; QA bootstrap & UI-test friendly) | Release (optimized K/N LTO + Swift -O for 60Hz iOS perf rc-gate; pair with macos_runner=instabox-macos-large or xcode-27-xlarge so Release LTO does not OOM on 7GB xcode-27)"
         required: false
         type: choice
         default: "Debug"
@@ -40,12 +40,12 @@ on:
         type: string
         default: "arm64"
       xcode_app_path:
-        description: "Xcode for this run. Empty = runner default (/Applications/Xcode_27.2.app on instabox-macos-large, /Applications/Xcode_27.1.app on xcode-27*, /Applications/Xcode_26.6.app on macos-latest). Must be an installed, non-symlink /Applications/Xcode*.app."
+        description: "Xcode for this run. Empty or auto = runner default (/Applications/Xcode_27.2.app on instabox-macos-large, /Applications/Xcode_27.1.app on xcode-27*, /Applications/Xcode_26.6.app on macos-latest). Must be an installed, non-symlink /Applications/Xcode*.app."
         required: false
         type: string
         default: ""
       macos_runner:
-        description: "xcode-27 (default; free GitHub Xcode 27 image on public repo, 7GB; Debug only) | instabox-macos-large (opt-in paid, 12-core Apple Silicon, 16GB RAM, Xcode 27.2; for Release LTO) | xcode-27-xlarge (GitHub paid, ~30GB, Xcode 27.1) | macos-latest (free, Xcode <= 26.6 only)"
+        description: "xcode-27 (default; free GitHub Xcode 27 image on public repo, 7GB; Debug only) | instabox-macos-large (opt-in paid, 12-core Apple Silicon, 16GB RAM, Xcode 27.2 GA; for Release LTO) | xcode-27-xlarge (GitHub paid, 14GB RAM, Xcode 27.1) | macos-latest (free, Xcode <= 26.6 only)"
         required: false
         type: choice
         default: "xcode-27"
@@ -154,15 +154,25 @@ jobs:
             xcode-27*)            DEFAULT_XCODE_APP="/Applications/Xcode_27.1.app" ;;
             *)                    DEFAULT_XCODE_APP="/Applications/Xcode_26.6.app" ;;
           esac
-          XCODE_APP="${REQUESTED_XCODE_APP:-$DEFAULT_XCODE_APP}"
+          if [ -z "${REQUESTED_XCODE_APP}" ] || [ "${REQUESTED_XCODE_APP}" = "auto" ]; then
+            XCODE_APP="${DEFAULT_XCODE_APP}"
+          else
+            XCODE_APP="${REQUESTED_XCODE_APP}"
+          fi
+          case "${XCODE_APP}" in
+            /Applications/Xcode*.app) ;;
+            *)
+              echo "::error::Unsupported xcode_app_path '${XCODE_APP}'; expected empty, auto, or /Applications/Xcode*.app."
+              exit 1 ;;
+          esac
           case "${RUNNER}:${XCODE_APP}" in
             instabox-macos-large:/Applications/Xcode_27.2*) ;;
             instabox-macos-large:*)
-              echo "::error::macos_runner=${RUNNER} has Xcode 27.2 only; ${XCODE_APP##*/} is not installed there. Leave xcode_app_path empty (Xcode 27.2), or use macos_runner=xcode-27/xcode-27-xlarge (Xcode 27.1) or macos-latest (Xcode 26.6)."
+              echo "::error::macos_runner=${RUNNER} has Xcode 27.2 only; ${XCODE_APP##*/} is not installed there. Leave xcode_app_path empty/auto (Xcode 27.2), or use macos_runner=xcode-27/xcode-27-xlarge (Xcode 27.1) or macos-latest (Xcode 26.6)."
               exit 1 ;;
-            xcode-27*:/Applications/Xcode_27*) ;;
+            xcode-27*:/Applications/Xcode_27.0*|xcode-27*:/Applications/Xcode_27.1*) ;;
             xcode-27*:*)
-              echo "::error::macos_runner=${RUNNER} has Xcode 27.x only; ${XCODE_APP##*/} is not installed there. Leave xcode_app_path empty (Xcode 27.1), or use macos_runner=macos-latest for the Xcode 26.6 fallback."
+              echo "::error::macos_runner=${RUNNER} has Xcode 27.0/27.1 only; ${XCODE_APP##*/} is not installed there. Leave xcode_app_path empty/auto (Xcode 27.1), or use macos_runner=instabox-macos-large (Xcode 27.2) or macos-latest (Xcode 26.6)."
               exit 1 ;;
             *:/Applications/Xcode_27*)
               echo "::error::${XCODE_APP##*/} is not installed on ${RUNNER}. Xcode 27 needs macos_runner=instabox-macos-large (Xcode 27.2), xcode-27, or xcode-27-xlarge (Xcode 27.1); on ${RUNNER} pass xcode_app_path=/Applications/Xcode_26.6.app."
@@ -180,13 +190,11 @@ jobs:
           fi
           if [ "${BUILD_CONFIG}" = "Release" ]; then
             KONAN_FLAVOR="sim-release"
-            if [ "${RUNNER}" = "xcode-27-xlarge" ]; then
-              KN_HEAP="24g"
-            elif [ "${RUNNER}" = "instabox-macos-large" ]; then
-              KN_HEAP="10g"
+            if [ "${RUNNER}" = "instabox-macos-large" ] || [ "${RUNNER}" = "xcode-27-xlarge" ]; then
+              KN_HEAP="28g"
             else
               KN_HEAP="5g"
-              echo "::warning::${RUNNER} has ~7GB RAM; Kotlin/Native Release LTO link runs with a 5g heap and may OOM. Prefer macos_runner=instabox-macos-large or xcode-27-xlarge for configuration=Release."
+              echo "::warning::${RUNNER} has ~7GB RAM; Kotlin/Native Release LTO link runs with a 5g konanc heap and may OOM. Prefer macos_runner=instabox-macos-large or xcode-27-xlarge for configuration=Release."
             fi
           else
             KONAN_FLAVOR="sim-debug"
@@ -289,7 +297,7 @@ jobs:
         uses: actions/setup-java@v6
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: ${{ steps.config.outputs.configuration == 'Release' && '25' || '17' }}
 
       - name: Apply Gradle cache policy
         uses: ./.github/actions/gradle-cache-policy
@@ -300,11 +308,48 @@ jobs:
       - name: Shared Kotlin/Native Gradle settings
         uses: ./.github/actions/ios-kn-gradle
         with:
-          # Debug keeps this job's consistently green 12g value; Release gets 24g on
-          # xcode-27-xlarge (~30GB, matching ios-release.yml's K/N LTO headroom) or 5g
-          # on 7GB runners so macOS does not swap-kill the JVM.
+          # Debug keeps this job's consistently green 12g value; Release overrides
+          # org.gradle.jvmargs + kotlin.native.jvmArgs in the isolated-konanc step below.
           heap: ${{ steps.config.outputs.heap }}
           konan-cache-flavor: ${{ steps.config.outputs.konan_cache_flavor }}
+
+      - name: Configure isolated Kotlin/Native Release JVM (JDK 25 + G1GC 32m)
+        if: ${{ steps.config.outputs.configuration == 'Release' }}
+        shell: bash
+        env:
+          KONAN_HEAP: ${{ steps.config.outputs.heap }}
+        run: |
+          set -euo pipefail
+          # #proj-mobile:#582: isolate konanc into a dedicated JDK 25 JVM with Compact Object
+          # Headers (JEP 519), G1GC 32m regions, and periodic heap uncommit (JEP 346) so full
+          # Release LTO fits cleanly on 16 GiB instabox-macos-large with zero runtime regression.
+          # Stash gradle-daemon-jvm.properties (JBR 21) for the CI Release steps and restore
+          # right after xcodebuild so the checkout stays clean.
+          [ -n "${JAVA_HOME:-}" ] || { echo "::error::JAVA_HOME is empty"; exit 1; }
+          if [ -f compose/gradle/gradle-daemon-jvm.properties ]; then
+            mv compose/gradle/gradle-daemon-jvm.properties "${RUNNER_TEMP}/gradle-daemon-jvm.properties.bak"
+          fi
+          GRADLE_HEAP=1536m
+          if [ "${KONAN_HEAP}" = "5g" ]; then
+            GRADLE_HEAP=1024m
+          fi
+          GUH="${GRADLE_USER_HOME:-$HOME/.gradle}"
+          mkdir -p "$GUH"
+          props="$GUH/gradle.properties"
+          if [ -f "$props" ]; then
+            rc=0
+            grep -v -E '^(org\.gradle\.jvmargs|org\.gradle\.java\.home|kotlin\.native\.disableCompilerDaemon|kotlin\.native\.jvmArgs)=' "$props" > "${props}.tmp" || rc=$?
+            [ "$rc" -le 1 ] || exit "$rc"
+            mv "${props}.tmp" "$props"
+            [ -s "$props" ] && printf '\n' >> "$props"
+          fi
+          {
+            printf 'org.gradle.java.home=%s\n' "${JAVA_HOME}"
+            printf 'org.gradle.jvmargs=-Xmx%s -Xss4m -XX:MaxMetaspaceSize=1g -XX:+UseParallelGC -XX:+UseCompactObjectHeaders -Dfile.encoding=UTF-8\n' "${GRADLE_HEAP}"
+            printf 'kotlin.native.disableCompilerDaemon=true\n'
+            printf 'kotlin.native.jvmArgs=-Xmx%s -Xss4m -XX:MaxMetaspaceSize=1g -XX:+UseG1GC -XX:G1HeapRegionSize=32m -XX:+UseCompactObjectHeaders -XX:G1PeriodicGCInterval=30000 -XX:G1PeriodicGCSystemLoadThreshold=0 -XX:MaxHeapFreeRatio=25 -XX:MinHeapFreeRatio=10\n' "${KONAN_HEAP}"
+          } >> "$props"
+          echo "Release JVM: Gradle=${GRADLE_HEAP}, konanc=${KONAN_HEAP} (JDK 25 + CompactObjectHeaders + G1GC 32m)"
 
       # Same guard as qa-acceptance-ios.yml: stale KSP incremental caches on a
       # reused runner produce the FIR RAW_FIR->STATUS cast failure.
@@ -490,6 +535,15 @@ jobs:
           path: xcodebuild-ios.log
           if-no-files-found: ignore
           retention-days: 7
+
+      - name: Restore Gradle daemon JVM criteria
+        if: ${{ always() && steps.config.outputs.configuration == 'Release' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -f "${RUNNER_TEMP}/gradle-daemon-jvm.properties.bak" ]; then
+            mv "${RUNNER_TEMP}/gradle-daemon-jvm.properties.bak" compose/gradle/gradle-daemon-jvm.properties
+          fi
 
       # task #247: the artifact must carry the metadata.json shape that
       # qa-acceptance-ios.yml's `app_run_id` consumer validates

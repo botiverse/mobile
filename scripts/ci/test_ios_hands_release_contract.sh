@@ -182,3 +182,39 @@ with tempfile.TemporaryDirectory() as tmp:
 
 print("iOS Simulator Debug/Release configuration contract guard: PASS")
 PY
+
+# #proj-mobile:#582: iOS Release defaults to instabox-macos-large + xcode_app_path=auto
+# with isolated JDK 25 konanc JVM (CompactObjectHeaders + G1GC 32m + periodic heap uncommit)
+# and always-on restoration of compose/gradle/gradle-daemon-jvm.properties; zero Blacksmith
+# runner references remain in ios-release.yml.
+python3 - <<'PY'
+import re
+from pathlib import Path
+
+rel_text = Path(".github/workflows/ios-release.yml").read_text()
+sim_text = Path(".github/workflows/ios-simulator-app.yml").read_text()
+
+if "blacksmith" in rel_text.lower():
+    raise SystemExit("ios-release.yml must not reference Blacksmith runners")
+
+runner_block = re.search(r'^      macos_runner:\n(.*?)(?=^      \w+:|\Z)', rel_text, re.M | re.S)
+if not runner_block or 'default: "instabox-macos-large"' not in runner_block.group(1):
+    raise SystemExit("ios-release.yml macos_runner default must be instabox-macos-large")
+
+xcode_block = re.search(r'^      xcode_app_path:\n(.*?)(?=^      \w+:|\Z)', rel_text, re.M | re.S)
+if not xcode_block or 'default: "auto"' not in xcode_block.group(1):
+    raise SystemExit("ios-release.yml xcode_app_path default must be auto")
+
+for name, text in (("ios-release.yml", rel_text), ("ios-simulator-app.yml", sim_text)):
+    for token in (
+        "kotlin.native.disableCompilerDaemon=true",
+        "-XX:+UseG1GC -XX:G1HeapRegionSize=32m -XX:+UseCompactObjectHeaders",
+        "-XX:G1PeriodicGCInterval=30000",
+        "gradle-daemon-jvm.properties.bak",
+        "Restore Gradle daemon JVM criteria",
+    ):
+        if token not in text:
+            raise SystemExit(f"{name} missing isolated JDK 25 Release JVM contract token: {token!r}")
+
+print("iOS Release instabox-macos-large & isolated JDK 25 JVM contract guard: PASS")
+PY

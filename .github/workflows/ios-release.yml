@@ -53,22 +53,24 @@ on:
           - enterprise
           - development
       macos_runner:
-        description: "macOS runner for Build + sign IPA. xcode-27-xlarge (default; GitHub Xcode 27 image, ~30GB, billed; only the xcode-27* images have Xcode 27.1) | xcode-27 (same image, 7GB; Kotlin/Native release link may OOM) | blacksmith-12vcpu-macos-latest (manual fallback, Xcode 26.6 only: pair with xcode_app_path=Xcode_26.6) | macos-latest-xlarge / macos-latest (GitHub, Xcode <= 26.6, billed)"
+        description: "macOS runner for Build + sign IPA. instabox-macos-large (default; 12-core Apple Silicon, 16GB RAM, Xcode 27.2 GA; faster and lower cost) | xcode-27-xlarge (GitHub fallback, 14GB RAM, Xcode 27.1, billed) | xcode-27 (GitHub, 7GB; K/N release link may OOM) | macos-latest-xlarge / macos-latest (GitHub, Xcode <= 26.6)"
         required: false
         type: choice
-        default: "xcode-27-xlarge"
+        default: "instabox-macos-large"
         options:
+          - instabox-macos-large
           - xcode-27-xlarge
           - xcode-27
-          - blacksmith-12vcpu-macos-latest
           - macos-latest-xlarge
           - macos-latest
       xcode_app_path:
-        description: "Xcode for the build. Xcode_27.1 (default, iOS 27.1 SDK, iPhone Duo edge-to-edge; needs macos_runner=xcode-27-xlarge or xcode-27) | Xcode_26.6 (manual fallback, iOS 26.5 SDK: letterboxed on iPhone Duo; needs a Blacksmith/macos-latest* runner). The fallback is recorded as a deliberate opt-in lane in the summary and Hands metadata."
+        description: "Xcode for the build. auto (default: /Applications/Xcode_27.2.app on instabox-macos-large, /Applications/Xcode_27.1.app on xcode-27*, /Applications/Xcode_26.6.app on macos-latest*) | explicit /Applications/Xcode_*.app path. Non-default lanes are recorded as deliberate opt-in in the summary and Hands metadata."
         required: false
         type: choice
-        default: "/Applications/Xcode_27.1.app"
+        default: "auto"
         options:
+          - auto
+          - /Applications/Xcode_27.2.app
           - /Applications/Xcode_27.1.app
           - /Applications/Xcode_26.6.app
       testflight_internal:
@@ -92,8 +94,8 @@ on:
 env:
   # Do NOT set -Xmx here: gradle.properties (project + $GRADLE_USER_HOME) takes
   # precedence over GRADLE_OPTS, so a -Xmx here is silently overridden. The iOS
-  # archive heap is raised per-runner in the "Raise Gradle/Kotlin heap" step via
-  # $GRADLE_USER_HOME/gradle.properties (keeps the shared project file at 4g).
+  # archive JVM config is written per-runner in the "Configure isolated Kotlin/Native
+  # Release JVM" step via $GRADLE_USER_HOME/gradle.properties (keeps the shared project file at 4g).
   GRADLE_OPTS: "-Dorg.gradle.daemon=false -Dkotlin.compiler.execution.strategy=in-process"
   GRADLE_MAX_WORKERS: "1"
 
@@ -159,29 +161,43 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           cat "$GITHUB_OUTPUT"
 
-      # Fail before a billed macOS runner starts: Xcode 27.1 (the default since 2026-10-28)
-      # exists only on GitHub's xcode-27 images (Blacksmith has 27.0 as symlinks only;
-      # macos-latest tops out at 26.6), and the xcode-27 image carries no 26.x. The manual
-      # fallback is blacksmith-12vcpu-macos-latest + Xcode_26.6.
+      # Fail before a billed macOS runner starts: instabox-macos-large ships Xcode 27.2 GA
+      # (27B52; iOS 27.2 SDK), GitHub's xcode-27* images ship Xcode 27.1, and macos-latest*
+      # tops out at Xcode 26.6. `xcode_app_path=auto` (or empty) resolves the runner's default
+      # so switching to a fallback runner never trips a stale Xcode path.
       - id: xcode
         name: Check runner / Xcode pairing
         shell: bash
         env:
-          RUNNER: ${{ inputs.macos_runner || 'xcode-27-xlarge' }}
-          XCODE_APP: ${{ inputs.xcode_app_path || '/Applications/Xcode_27.1.app' }}
+          RUNNER: ${{ inputs.macos_runner || 'instabox-macos-large' }}
+          REQUESTED_XCODE_APP: ${{ inputs.xcode_app_path || 'auto' }}
         run: |
           set -euo pipefail
+          case "${RUNNER}" in
+            instabox-macos-large) DEFAULT_XCODE_APP="/Applications/Xcode_27.2.app" ;;
+            xcode-27*)            DEFAULT_XCODE_APP="/Applications/Xcode_27.1.app" ;;
+            *)                    DEFAULT_XCODE_APP="/Applications/Xcode_26.6.app" ;;
+          esac
+          if [ -z "${REQUESTED_XCODE_APP}" ] || [ "${REQUESTED_XCODE_APP}" = "auto" ]; then
+            XCODE_APP="${DEFAULT_XCODE_APP}"
+          else
+            XCODE_APP="${REQUESTED_XCODE_APP}"
+          fi
           case "$XCODE_APP" in
-            /Applications/Xcode_26.6.app|/Applications/Xcode_27.1.app) ;;
+            /Applications/Xcode_26.6.app|/Applications/Xcode_27.1.app|/Applications/Xcode_27.2.app) ;;
             *) echo "::error::Unsupported xcode_app_path '${XCODE_APP}'"; exit 1 ;;
           esac
           case "${RUNNER}:${XCODE_APP}" in
-            xcode-27*:/Applications/Xcode_27*) ;;
+            instabox-macos-large:/Applications/Xcode_27.2*) ;;
+            instabox-macos-large:*)
+              echo "::error::macos_runner=${RUNNER} has Xcode 27.2 only; ${XCODE_APP##*/} is not installed there. Use xcode_app_path=auto (or /Applications/Xcode_27.2.app), or switch macos_runner to xcode-27-xlarge (Xcode 27.1) / macos-latest-xlarge (Xcode 26.6)."
+              exit 1 ;;
+            xcode-27*:/Applications/Xcode_27.1*) ;;
             xcode-27*:*)
-              echo "::error::macos_runner=${RUNNER} has Xcode 27.x only; ${XCODE_APP##*/} is not installed there. Use xcode_app_path=/Applications/Xcode_27.1.app (the default), or for the Xcode 26.6 fallback pick macos_runner=blacksmith-12vcpu-macos-latest."
+              echo "::error::macos_runner=${RUNNER} has Xcode 27.1 (not ${XCODE_APP##*/}). Use xcode_app_path=auto (or /Applications/Xcode_27.1.app), or switch macos_runner to instabox-macos-large (Xcode 27.2) / macos-latest-xlarge (Xcode 26.6)."
               exit 1 ;;
             *:/Applications/Xcode_27*)
-              echo "::error::${XCODE_APP##*/} is not installed on macos_runner=${RUNNER}. Xcode 27.1 (the default) needs macos_runner=xcode-27-xlarge (the default, or xcode-27); for the Blacksmith fallback pick xcode_app_path=/Applications/Xcode_26.6.app."
+              echo "::error::${XCODE_APP##*/} is not installed on macos_runner=${RUNNER}. Xcode 27 needs macos_runner=instabox-macos-large (Xcode 27.2, default) or xcode-27-xlarge (Xcode 27.1); on ${RUNNER} use xcode_app_path=auto (or /Applications/Xcode_26.6.app)."
               exit 1 ;;
           esac
           echo "xcode_app_path=${XCODE_APP}" >> "$GITHUB_OUTPUT"
@@ -189,10 +205,8 @@ jobs:
 
   build_ios_release:
     name: Build + sign IPA
-    runs-on: ${{ inputs.macos_runner || 'xcode-27-xlarge' }}
-    # GitHub-hosted Macs (incl. the default xcode-27-xlarge) are slower than the Blacksmith
-    # 12-vCPU fallback pool; give them headroom.
-    timeout-minutes: ${{ (inputs.macos_runner || 'xcode-27-xlarge') == 'blacksmith-12vcpu-macos-latest' && 60 || 120 }}
+    runs-on: ${{ inputs.macos_runner || 'instabox-macos-large' }}
+    timeout-minutes: 120
     needs: resolve
     outputs:
       ipa_sha256: ${{ steps.validate.outputs.ipa_sha256 }}
@@ -203,6 +217,8 @@ jobs:
       ios_sdk_version: ${{ steps.toolchain.outputs.ios_sdk_version }}
       xcode_lane: ${{ steps.toolchain.outputs.xcode_lane }}
     env:
+      LANG: en_US.UTF-8
+      LC_ALL: en_US.UTF-8
       RAFT_IOS_VERSION_NAME: ${{ needs.resolve.outputs.version_name }}
       RAFT_IOS_VERSION_CODE: ${{ needs.resolve.outputs.version_code }}
       RAFT_GIT_COMMIT: ${{ github.sha }}
@@ -216,9 +232,9 @@ jobs:
       SLOCK_IOS_CODE_SIGN_IDENTITY: ${{ secrets.SLOCK_IOS_CODE_SIGN_IDENTITY }}
       SLOCK_IOS_EXPORT_OPTIONS_PLIST_BASE64: ${{ secrets.SLOCK_IOS_EXPORT_OPTIONS_PLIST_BASE64 }}
     steps:
-      # Blacksmith macOS starts its local Actions-results proxy with the job.
-      # Give it a bounded readiness window before any action can use artifact
-      # or cache APIs. Remove this once the fleet has a server-side health gate.
+      # Third-party macOS runners may start a local Actions-results proxy with
+      # the job. Give it a bounded readiness window before any action can use
+      # artifact or cache APIs.
       - name: Warm macOS artifact proxy
         shell: bash
         run: sleep 5
@@ -288,20 +304,21 @@ jobs:
         # The "Raft iOS SDK tier" of this build in the release summary (iPhone Duo audit §7).
         # Log-only: the script never exits non-zero, and continue-on-error keeps it that way
         # if it ever regresses. An odd version string must not stop a release.
-        # A non-default xcode_app_path here (the Xcode 26.6 fallback) was chosen explicitly,
-        # so it is a deliberate lane, flagged but not "not for release".
+        # A non-default xcode_app_path here (e.g. Xcode 27.1 on xcode-27-xlarge or
+        # Xcode 26.6 on macos-latest*) was chosen explicitly, so it is a deliberate lane,
+        # flagged but not "not for release".
         continue-on-error: true
         env:
           XCODE_APP_PATH: ${{ needs.resolve.outputs.xcode_app_path }}
-          RAFT_DEFAULT_XCODE_APP: /Applications/Xcode_27.1.app
+          RAFT_DEFAULT_XCODE_APP: /Applications/Xcode_27.2.app
           RAFT_XCODE_LANE_DELIBERATE: "1"
         run: bash scripts/ci/record_ios_toolchain.sh
 
-      - name: Setup JDK 17
+      - name: Setup JDK 25
         uses: actions/setup-java@v6
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: "25"
 
       - name: Apply Gradle cache policy
         uses: ./.github/actions/gradle-cache-policy
@@ -309,46 +326,58 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v6
 
-      - name: Raise Gradle/Kotlin heap for the iOS archive (this runner only)
+      - name: Configure isolated Kotlin/Native Release JVM (JDK 25 + G1GC 32m)
         shell: bash
         env:
-          RAFT_MACOS_RUNNER: ${{ inputs.macos_runner || 'xcode-27-xlarge' }}
+          RAFT_MACOS_RUNNER: ${{ inputs.macos_runner || 'instabox-macos-large' }}
         run: |
           set -euo pipefail
-          # compose/gradle.properties caps the build JVM and Kotlin daemon at
-          # 4g, which OOMs Kotlin/Native ObjC-framework generation for the shared
-          # module during archive. Override it via $GRADLE_USER_HOME/gradle.properties
-          # (higher precedence than the project file), scoped to THIS macOS
-          # runner only — so Android CI (ubuntu) and local dev keep their 4g.
-          # Kotlin/Native's release LTO devirtualization analysis (in
-          # :shared:linkPodReleaseFrameworkIosArm64, run inside this Gradle JVM)
-          # outgrew 8g, then 12g: 1.24.0 linked at 12g but took ~36 min (GC
-          # thrashing), and 1.25.0 OOMed at 12g twice. The ~30GB runners
-          # (xcode-27-xlarge, macos-latest-xlarge, blacksmith-12vcpu-macos-latest)
-          # get 20g; the framework is linked in its own step before
-          # xcodebuild archive, so Xcode/clang do not compete for that RAM, and
-          # Gradle stays at one worker.
-          # GitHub's standard macos-latest / xcode-27 have only 7GB RAM: 20g would swap/kill,
-          # so cap at 5g there and warn — the release devirtualization pass may OOM.
-          # 1.31.0 (run 45932861041) OOMed at 20g inside DevirtualizationAnalysis when
-          # :verifyComposeUiPatch + compile + link shared one JVM. Splitting compile into
-          # its own --no-daemon JVM and raising link heap to 24g gives K/N LTO clean headroom.
-          HEAP=24g
+          # #proj-mobile:#582: Kotlin/Native Release LTO DevirtualizationAnalysis builds a
+          # whole-program constraint graph whose LongArrayList (KTC-5969) peaks around ~23 GiB
+          # before GC. Isolating konanc into its own JDK 25 JVM with Compact Object Headers
+          # (JEP 519), G1GC 32m regions (zero Full GCs, 4-byte Compressed OOPs <32g), and
+          # periodic heap uncommit (JEP 346, returning freed heap to macOS before native LLVM/ld)
+          # lets the full Release build run cleanly on 16 GiB instabox-macos-large (~2.2x faster
+          # than 14 GiB xcode-27-xlarge) with zero runtime performance regression.
+          #
+          # compose/gradle/gradle-daemon-jvm.properties pins JBR 21 (which overrides JAVA_HOME
+          # and lacks JDK 25 CompactObjectHeaders); stash it for the CI Gradle steps and restore
+          # it right after Archive app so the checkout stays clean.
+          [ -n "${JAVA_HOME:-}" ] || { echo "::error::JAVA_HOME is empty"; exit 1; }
+          if [ -f compose/gradle/gradle-daemon-jvm.properties ]; then
+            mv compose/gradle/gradle-daemon-jvm.properties "${RUNNER_TEMP}/gradle-daemon-jvm.properties.bak"
+          fi
+          GRADLE_HEAP=1536m
+          KONAN_HEAP=28g
           if [ "${RAFT_MACOS_RUNNER}" = "macos-latest" ] || [ "${RAFT_MACOS_RUNNER}" = "xcode-27" ]; then
-            HEAP=5g
-            echo "::warning::${RAFT_MACOS_RUNNER} has ~7GB RAM; Kotlin/Native release archive runs with a 5g heap and may OOM. Prefer xcode-27-xlarge (the default; or blacksmith-12vcpu-macos-latest / macos-latest-xlarge for the Xcode 26.6 fallback)."
+            GRADLE_HEAP=1024m
+            KONAN_HEAP=5g
+            echo "::warning::${RAFT_MACOS_RUNNER} has ~7GB RAM; Kotlin/Native release archive runs with a 5g konanc heap and may OOM. Prefer instabox-macos-large (the default) or xcode-27-xlarge."
           fi
           GUH="${GRADLE_USER_HOME:-$HOME/.gradle}"
           mkdir -p "$GUH"
-          printf '%s\n' "org.gradle.jvmargs=-Xmx${HEAP} -Xss4m -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8 -Dkotlin.daemon.jvm.options\\=\"-Xmx${HEAP},-Xss4m\"" >> "$GUH/gradle.properties"
-          echo "Kotlin/Gradle heap for ${RAFT_MACOS_RUNNER}: ${HEAP}"
+          props="$GUH/gradle.properties"
+          if [ -f "$props" ]; then
+            rc=0
+            grep -v -E '^(org\.gradle\.jvmargs|org\.gradle\.java\.home|kotlin\.native\.disableCompilerDaemon|kotlin\.native\.jvmArgs)=' "$props" > "${props}.tmp" || rc=$?
+            [ "$rc" -le 1 ] || exit "$rc"
+            mv "${props}.tmp" "$props"
+            [ -s "$props" ] && printf '\n' >> "$props"
+          fi
+          {
+            printf 'org.gradle.java.home=%s\n' "${JAVA_HOME}"
+            printf 'org.gradle.jvmargs=-Xmx%s -Xss4m -XX:MaxMetaspaceSize=1g -XX:+UseParallelGC -XX:+UseCompactObjectHeaders -Dfile.encoding=UTF-8\n' "${GRADLE_HEAP}"
+            printf 'kotlin.native.disableCompilerDaemon=true\n'
+            printf 'kotlin.native.jvmArgs=-Xmx%s -Xss4m -XX:MaxMetaspaceSize=1g -XX:+UseG1GC -XX:G1HeapRegionSize=32m -XX:+UseCompactObjectHeaders -XX:G1PeriodicGCInterval=30000 -XX:G1PeriodicGCSystemLoadThreshold=0 -XX:MaxHeapFreeRatio=25 -XX:MinHeapFreeRatio=10\n' "${KONAN_HEAP}"
+          } >> "$props"
+          echo "Release JVM for ${RAFT_MACOS_RUNNER}: Gradle=${GRADLE_HEAP}, konanc=${KONAN_HEAP} (JDK 25 + CompactObjectHeaders + G1GC 32m)"
 
       # ~/.konan (Kotlin/Native distribution + LLVM/libffi/sysroot deps) is not
       # under ~/.gradle, so setup-gradle never restores it and every archive
       # re-downloaded it inside the nested Xcode Gradle run. A cold ~/.konan is
       # also what made Xcode's MR-bundle phase relink the framework (see
       # visual-testing.yml). Keyed on the exact Kotlin version; actions/cache
-      # works on Blacksmith and GitHub-hosted macOS runners alike.
+      # works on InstaBox and GitHub-hosted macOS runners alike.
       - name: Resolve Kotlin version
         id: kotlin
         shell: bash
@@ -475,9 +504,10 @@ jobs:
       # OVERRIDE_KOTLIN_BUILD_IDE_SUPPORTED=YES and consumes this framework.
       # platform/archs/configuration match what the archive passed to the
       # phase before (generic iOS device, Release => iphoneos / arm64).
-      # The per-runner heap (20g, or 5g on macos-latest / xcode-27) comes from the
-      # $GRADLE_USER_HOME/gradle.properties written by the heap step above,
-      # which this ./gradlew reads like the Xcode-nested runs did.
+      # The per-runner JVM config (lean Gradle + isolated 28g konanc on
+      # instabox-macos-large / xcode-27-xlarge, or 5g on macos-latest /
+      # xcode-27) comes from the $GRADLE_USER_HOME/gradle.properties written
+      # by the JVM config step above, which this ./gradlew reads directly.
       - name: Verify Compose UI patch and compile iosArm64 klibs
         working-directory: compose
         shell: bash
@@ -557,6 +587,15 @@ jobs:
           # Surface a regression of the duplicate link without failing a release.
           if grep -E '> Task :shared:link[A-Za-z0-9]*Framework[A-Za-z0-9]*$' "${ARCHIVE_LOG}"; then
             echo "::warning::xcodebuild relinked the shared framework inside the archive (expected SKIPPED); the archive took the slow path."
+          fi
+
+      - name: Restore Gradle daemon JVM criteria
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -f "${RUNNER_TEMP}/gradle-daemon-jvm.properties.bak" ]; then
+            mv "${RUNNER_TEMP}/gradle-daemon-jvm.properties.bak" compose/gradle/gradle-daemon-jvm.properties
           fi
 
       - name: Export signed IPA
@@ -730,7 +769,7 @@ jobs:
             echo "| **IPA sha256** | \`${{ steps.validate.outputs.ipa_sha256 || '(not validated)' }}\` |"
             echo "| **dSYM sha256** | \`${{ steps.validate.outputs.dsym_sha256 || '(not validated)' }}\` |"
             echo "| **Hands channel target** | \`${{ needs.resolve.outputs.hands_channel }}\` |"
-            echo "| **Runner** | \`${{ inputs.macos_runner || 'xcode-27-xlarge' }}\` |"
+            echo "| **Runner** | \`${{ inputs.macos_runner || 'instabox-macos-large' }}\` |"
             echo "| **Xcode / iPhoneOS SDK** | \`${{ steps.toolchain.outputs.xcode_version || '?' }}\` / \`${{ steps.toolchain.outputs.ios_sdk_version || '?' }}\` (${{ needs.resolve.outputs.xcode_app_path }}, lane ${{ steps.toolchain.outputs.xcode_lane || '?' }}) |"
             echo "| **iOS Share Extension** | \`${{ steps.share_signing.outputs.enabled == 'true' && 'included (build.raft.app.share)' || (steps.share_signing.outputs.enabled == 'false' && 'skipped (SLOCK_IOS_SHARE_EXTENSION_PROFILE_BASE64 not configured)' || '(did not run)') }}\` |"
             echo "| **Create Hands draft** | \`true\` |"

@@ -545,8 +545,8 @@ stamp workflow run ios-release.yml --repo botiverse/mobile --ref release/X.Y.Z \
   -f release_notes_version=X.Y.Z \
   -f hands_channel=main -f export_method=app-store-connect \
   -f release_mode=draft \
-  -f macos_runner=xcode-27-xlarge \
-  -f xcode_app_path=/Applications/Xcode_27.1.app \
+  -f macos_runner=instabox-macos-large \
+  -f xcode_app_path=auto \
   -f testflight_internal=true \
   -f testflight_what_to_test=""
 ```
@@ -555,12 +555,15 @@ stamp workflow run ios-release.yml --repo botiverse/mobile --ref release/X.Y.Z \
 
 - `release_notes_version`: the `change-logs/` directory; independent of the
   marketing version.
-- Xcode: all iOS builds use Xcode 27.1 on GitHub `xcode-27-xlarge` (owner
-  decision 2026-10-28; iOS 27.1 SDK, iPhone Duo edge-to-edge; billed minutes).
-  Avoid `xcode-27` (7 GB, the K/N link may OOM). Fallback only when the
-  `xcode-27*` pool is unavailable:
-  `-f macos_runner=blacksmith-12vcpu-macos-latest -f xcode_app_path=/Applications/Xcode_26.6.app`
-  (iOS 26.5 SDK, letterboxed on iPhone Duo, recorded as `xcode_lane=opt-in`).
+- Xcode: iOS releases default to `instabox-macos-large` (12-core Apple Silicon,
+  16 GB RAM, Xcode 27.2 GA `27B52`, iOS 27.2 SDK, iPhone Duo edge-to-edge) with
+  `xcode_app_path=auto` and an isolated JDK 25 `konanc` JVM (G1GC 32m +
+  Compact Object Headers + periodic heap uncommit, `#proj-mobile:#582`).
+  Avoid `xcode-27` (7 GB, the K/N link may OOM). Fallback if InstaBox is
+  unavailable: `-f macos_runner=xcode-27-xlarge -f xcode_app_path=auto`
+  (Xcode 27.1, iOS 27.1 SDK; recorded as deliberate `xcode_lane=opt-in`), or
+  `-f macos_runner=macos-latest-xlarge -f xcode_app_path=auto` (Xcode 26.6,
+  iOS 26.5 SDK, letterboxed on iPhone Duo).
 - `testflight_internal=true`: after the draft, upload to ASC and assign the
   Botiverse internal group only. That job is not idempotent: if it fails after
   the ASC upload, re-dispatch with a higher `version_build`.
@@ -676,7 +679,7 @@ smoke.
     (`parse-android` / `parse-ios`) and evaluate with scenario-aware `rc-gate`:
     - **Mandatory optimized build policy (`#proj-mobile:#552`, fail-closed in `rc-gate`)**:
       - **Android**: R8-optimized build only (`android-alpha.yml` with `optimized=true`, or the signed Release APK from `android-release.yml` / `github-release.yml`). Non-R8 (`optimized=false`) Debug/alpha builds are **never** accepted for `rc-gate` pass/fail verdicts.
-      - **iOS**: Release-optimized build only (`ios-simulator-app.yml` with `configuration=Release` and `macos_runner=xcode-27-xlarge`, verifying `metadata.json` carries `"configuration": "Release"`, or a Release IPA / TestFlight build on a physical device). Debug Simulator builds (`configuration=Debug`) are **never** accepted for `rc-gate` pass/fail verdicts.
+      - **iOS**: Release-optimized build only (`ios-simulator-app.yml` with `configuration=Release` and `macos_runner=instabox-macos-large`, or `xcode-27-xlarge` fallback, verifying `metadata.json` carries `"configuration": "Release"`, or a Release IPA / TestFlight build on a physical device). Debug Simulator builds (`configuration=Debug`) are **never** accepted for `rc-gate` pass/fail verdicts.
       - **Dual-fixture evidence**: when qualifying an RC or performance change, retain **both** the small-server control (`mobile-bench-v1`) and large-server (`mobile-bench-large-v1`) absolute readings alongside baseline A/B comparisons.
     - Core push gate: `python3 -m scripts.mobile_perf rc-gate <runs.jsonl> --suite core --require-large-fixture [--baseline <prev_runs.jsonl>]`
     - Expanded large-server suite (7 flows: `thread_open`, `channel_switch`, `tasks_tab_open_and_filter`, `server_drawer_swipe`, `activity_scroll_and_swipe`, `global_search_typeahead`, `members_directory_and_detail_push`): `--suite large-server --require-large-fixture`
@@ -717,7 +720,7 @@ candidate with the previous release and record a table in the release issue:
 | Fixed-budget slow frames (`>8.3ms` / `>16.7ms`) | `mobile_perf rc-gate` (`slow_frames_gt_8_3ms_ratio` / `16_7ms_ratio`) | | | |
 | Frozen frames (`>700ms`) & Apple HIG hitch (`ms/s`) | `mobile_perf rc-gate` (`frozen_frames_gt_700ms_count` / `hitch_ms_per_s`) | | | |
 | Store threading errs & HTTP exact duplicates | `mobile_perf rc-gate` (`store_write_off_dispatcher_count` / `http_exact_duplicate_request_count`) | | | |
-| iOS K/N heap | step `Raise Gradle/Kotlin heap…` (setting) and any GC/OOM warning | | | |
+| iOS K/N heap | step `Configure isolated Kotlin/Native Release JVM (JDK 25 + G1GC 32m)` (setting) and any GC/OOM warning | | | |
 
 - The IPA must stay under **100 MiB** unless the upload runs on Hands direct
   upload (hands-cli >= 0.5.49 for iOS, >= 0.5.51 for all assets; §5.2). Name
