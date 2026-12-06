@@ -3,7 +3,9 @@ package build.raft.dictation.core
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.add
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
@@ -119,16 +121,52 @@ sealed interface DictationV2ServerFrame {
 private val dictationStreamJson = Json { ignoreUnknownKeys = true }
 
 /**
- * Encodes the strict v2 client `start` frame:
- * `{ "deck": "start", "v": 2, "sample_rate": <sampleRateHz>, "mode": "tap" | "hold" }`, plus
- * `"codec": "opus"` only when [codec] is [DictationAudioCodec.Opus] (PCM16 omits the key so servers
- * without codec support keep accepting the frame).
- * Carries none of the forbidden fields (`permit`, `context`, `hotwords`, `language`, `refine`).
+ * Per-utterance composer context attached to a dictation v3 reusable `{ "deck": "start" }` frame
+ * (`holt-live#50` / `#wg-live:#62`). Strictly omitted on single-use `v: 2` streams.
+ */
+data class DictationStartContext(
+    val draftBefore: String? = null,
+    val draftAfter: String? = null,
+    val contactHints: List<String>? = null,
+) {
+    fun isEmpty(): Boolean =
+        draftBefore.isNullOrEmpty() &&
+            draftAfter.isNullOrEmpty() &&
+            contactHints.isNullOrEmpty()
+}
+
+/** Max allowed millisecond value for client timing fields in `{ "deck": "metrics" }` (`holt-live#50`). */
+const val DICTATION_CLIENT_METRICS_MAX_MS: Long = 600_000L
+
+/**
+ * Whitelisted client timing fields sent on a dictation v3 reusable WebSocket via `{ "deck": "metrics" }`
+ * (`holt-live#50`). Strictly no-op on single-use `v: 2` streams.
+ */
+data class DictationClientMetricsPayload(
+    val clientPermitMs: Long? = null,
+    val clientConnectMs: Long? = null,
+    val clientMicStartMs: Long? = null,
+    val clientFirstPartialMs: Long? = null,
+    val clientFinishingMs: Long? = null,
+)
+
+private val dictationStartLanguagePattern = Regex("^[a-z]{2}(?:-[a-zA-Z0-9]{2,8})?$")
+
+/**
+ * Encodes the v2/v3 client `start` frame:
+ * - Single-use `v: 2`: `{ "deck": "start", "v": 2, "sample_rate": <sampleRateHz>, "mode": "tap" | "hold" }`
+ *   plus `"codec": "opus"` only when [codec] is [DictationAudioCodec.Opus]. Strictly omits `language`
+ *   and `context` when [reusable] is `false`.
+ * - Reusable v3 (`reusable == true`): additionally carries normalized `language` (primary subtag, e.g. `"zh"`)
+ *   and `context` (`draft_before`, `draft_after`, `contact_hints`) when provided.
  */
 fun buildDictationV2StartFrame(
     sampleRateHz: Int,
     mode: DictationSessionMode = DictationSessionMode.Tap,
     codec: DictationAudioCodec = DictationAudioCodec.Pcm16,
+    reusable: Boolean = false,
+    language: String? = null,
+    context: DictationStartContext? = null,
 ): String {
     require(sampleRateHz in DICTATION_MIN_SAMPLE_RATE_HZ..DICTATION_MAX_SAMPLE_RATE_HZ) {
         "Voice dictation sampleRateHz must be in $DICTATION_MIN_SAMPLE_RATE_HZ..$DICTATION_MAX_SAMPLE_RATE_HZ, got $sampleRateHz"
@@ -138,6 +176,17 @@ fun buildDictationV2StartFrame(
             "Opus voice dictation sampleRateHz must be one of $DICTATION_OPUS_SAMPLE_RATES_HZ, got $sampleRateHz"
         }
     }
+    val normalizedLanguage =
+        if (reusable) {
+            language
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() && dictationStartLanguagePattern.matches(it) }
+                ?.substringBefore('-')
+                ?.lowercase()
+        } else {
+            null
+        }
+    val normalizedContext = if (reusable && context != null && !context.isEmpty()) context else null
     return buildJsonObject {
         put("deck", "start")
         put("v", DICTATION_PROTOCOL_VERSION)
@@ -146,6 +195,53 @@ fun buildDictationV2StartFrame(
         if (codec == DictationAudioCodec.Opus) {
             put("codec", codec.wire)
         }
+        if (normalizedLanguage != null) {
+            put("language", normalizedLanguage)
+        }
+        if (normalizedContext != null) {
+            put(
+                "context",
+                buildJsonObject {
+                    normalizedContext.draftBefore?.takeIf { it.isNotEmpty() }?.let { put("draft_before", it) }
+                    normalizedContext.draftAfter?.takeIf { it.isNotEmpty() }?.let { put("draft_after", it) }
+                    normalizedContext.contactHints
+                        ?.filter { it.isNotEmpty() }
+                        ?.takeIf { it.isNotEmpty() }
+                        ?.let { hints ->
+                            put(
+                                "contact_hints",
+                                buildJsonArray {
+                                    hints.forEach { add(it) }
+                                },
+                            )
+                        }
+                },
+            )
+        }
+    }.toString()
+}
+
+/**
+ * Encodes `{ "deck": "metrics", ... }` with whitelisted client timing fields clamped to `0..600000`
+ * whole ms (`holt-live#50`), or returns `null` if no timing field is present.
+ */
+fun buildDictationV2MetricsFrame(payload: DictationClientMetricsPayload): String? {
+    fun clamp(value: Long?): Long? = value?.coerceIn(0L, DICTATION_CLIENT_METRICS_MAX_MS)
+    val permitMs = clamp(payload.clientPermitMs)
+    val connectMs = clamp(payload.clientConnectMs)
+    val micStartMs = clamp(payload.clientMicStartMs)
+    val firstPartialMs = clamp(payload.clientFirstPartialMs)
+    val finishingMs = clamp(payload.clientFinishingMs)
+    if (permitMs == null && connectMs == null && micStartMs == null && firstPartialMs == null && finishingMs == null) {
+        return null
+    }
+    return buildJsonObject {
+        put("deck", "metrics")
+        permitMs?.let { put("client_permit_ms", it) }
+        connectMs?.let { put("client_connect_ms", it) }
+        micStartMs?.let { put("client_mic_start_ms", it) }
+        firstPartialMs?.let { put("client_first_partial_ms", it) }
+        finishingMs?.let { put("client_finishing_ms", it) }
     }.toString()
 }
 

@@ -30,7 +30,9 @@ import build.raft.dictation.core.DictationEngine
 import build.raft.dictation.core.DictationEvent
 import build.raft.dictation.core.DictationOpusEncoderFactory
 import build.raft.dictation.core.DictationPhase
+import build.raft.dictation.core.DictationReusablePool
 import build.raft.dictation.core.DictationSessionKey
+import build.raft.dictation.core.DictationStartContext
 import build.raft.dictation.core.DictationStartRequest
 import build.raft.dictation.core.DictationTranscript
 import build.raft.dictation.core.DictationTranscriptSink
@@ -636,6 +638,8 @@ class VoiceDictationV2Controller(
     private val isMicWarmed: () -> Boolean? = { null },
     /** Optional callback notified with the issued dictation stream URL for idle DNS/TLS prewarm. */
     private val onStreamUrlObserved: ((String) -> Unit)? = null,
+    /** Memory-only pool for v3 1-hour reusable permits and warm streams (`#wg-live:#63`). */
+    private val reusablePool: DictationReusablePool? = VoiceDictationReusablePoolRegistry.pool,
 ) {
     private val resolvedAudioSourceProvider: () -> DictationAudioSource? =
         audioSourceProvider ?: { audioRecorderProvider()?.let(::RaftDictationAudioSource) }
@@ -741,6 +745,7 @@ class VoiceDictationV2Controller(
                         nextSessionSeq = nextSessionSeq,
                         isEnginePreloaded = isEnginePreloaded,
                         isMicWarmed = isMicWarmed,
+                        reusablePool = reusablePool,
                     ),
                 config =
                     DictationConfig(
@@ -819,6 +824,10 @@ class VoiceDictationV2Controller(
         deferStartMode: Boolean = false,
         /** The segmented quote block id the dictation writes into; `null` for the plain composer. */
         targetKey: String? = null,
+        /** True when `dictation_reusable_permit_v0` is enabled for this server. */
+        reusablePermitEnabled: Boolean = false,
+        /** Memory-only reusable pool scope key (`serverId:userId`), null when reusable is disabled. */
+        reusableScopeKey: String? = null,
         onComposerUpdate: (VoiceDictationComposerUpdate) -> Unit,
     ) {
         legacy?.let {
@@ -897,12 +906,29 @@ class VoiceDictationV2Controller(
         synchronized(appLock) {
             pendingStartTag = tag
         }
+        val startContext =
+            if (
+                normalizedDraftBefore != null ||
+                normalizedDraftAfter != null ||
+                !normalizedContactHints.isNullOrEmpty()
+            ) {
+                DictationStartContext(
+                    draftBefore = normalizedDraftBefore,
+                    draftAfter = normalizedDraftAfter,
+                    contactHints = normalizedContactHints,
+                )
+            } else {
+                null
+            }
         engine!!.start(
             request =
                 DictationStartRequest(
                     scopeKey = cleanServerId,
+                    reusableScopeKey = reusableScopeKey?.trim()?.takeIf { it.isNotEmpty() },
+                    reusablePermitEnabled = reusablePermitEnabled,
                     conversationKey = owner.toConversationKey(),
                     language = language,
+                    startContext = startContext,
                     mode = mode,
                     deferStartMode = deferStartMode,
                     sessionTag = tag,
@@ -1188,6 +1214,33 @@ class VoiceDictationV2Controller(
     fun prewarm(streamUrl: String? = null) {
         if (legacy != null) return
         engine?.prewarm(streamUrl = streamUrl)
+    }
+
+    /**
+     * Prewarms a memory-only v3 1-hour reusable permit and optional warm idle WebSocket for
+     * `(serverId, userId)` (`#wg-live:#63`). Callers must only invoke this when both
+     * `voice_dictation_v1` and `dictation_reusable_permit_v0` are enabled for [serverId].
+     */
+    suspend fun prewarmReusable(
+        serverId: String,
+        userId: String,
+        openWarmStream: Boolean = true,
+    ): Boolean {
+        if (legacy != null) return false
+        val cleanServer = serverId.trim()
+        val cleanUser = userId.trim()
+        if (cleanServer.isEmpty() || cleanUser.isEmpty()) return false
+        val scopeKey =
+            if (reusablePool === VoiceDictationReusablePoolRegistry.pool) {
+                VoiceDictationReusablePoolRegistry.trackScope(cleanServer, cleanUser)
+            } else {
+                buildVoiceDictationReusableScopeKey(cleanServer, cleanUser)
+            } ?: return false
+        return engine?.prewarmReusable(
+            reusableScopeKey = scopeKey,
+            serverScopeKey = cleanServer,
+            openWarmStream = openWarmStream,
+        ) == true
     }
 
     fun clearError() {

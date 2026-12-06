@@ -1423,9 +1423,11 @@ class SharedSettingsDataSource(
             ?: DataResult.Empty(EmptyReason.NoSettingsAvailable)
 
     suspend fun deleteServer(request: SettingsServerDeleteRequest): DataResult<SettingsServerActionResult> {
+        val serverId = sessionStore.readSession()?.currentServerId?.trim()?.takeIf { it.isNotEmpty() }
         val capture = captureCurrentAvatarOwnerRetirement()
         val result = settingsRepository?.deleteServer(request) ?: return DataResult.Empty(EmptyReason.NoSettingsAvailable)
         if (result is DataResult.Content && result.data.success) {
+            VoiceDictationReusablePoolRegistry.invalidateServer(serverId, "server_deleted")
             retireCapturedAvatarOwners(capture, "delete_server")
         }
         return result
@@ -1511,11 +1513,13 @@ class SharedSettingsDataSource(
             ?: DataResult.Empty(EmptyReason.NoSettingsAvailable)
 
     suspend fun leaveServer(): DataResult<SettingsServerActionResult> {
+        val serverId = sessionStore.readSession()?.currentServerId?.trim()?.takeIf { it.isNotEmpty() }
         val capture = captureCurrentAvatarOwnerRetirement()
         val result =
             (settingsRepository as? SettingsServerManagementRepository)?.leaveServer()
                 ?: return DataResult.Empty(EmptyReason.NoSettingsAvailable)
         if (result is DataResult.Content && result.data.success) {
+            VoiceDictationReusablePoolRegistry.invalidateServer(serverId, "server_left")
             retireCapturedAvatarOwners(capture, "leave_server")
         }
         return result

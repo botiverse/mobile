@@ -63,20 +63,24 @@ typealias ResolvedVoiceDictationClientPolicy = DictationClientPolicy
 fun resolveVoiceDictationClientPolicy(
     dto: VoiceDictationClientPolicyDto?,
     hasFallbackUrl: Boolean = false,
+    reusablePermit: Boolean? = null,
 ): ResolvedVoiceDictationClientPolicy =
     resolveDictationClientPolicy(
         input =
-            dto?.let {
+            if (dto != null || reusablePermit != null) {
                 DictationClientPolicyInput(
-                    connectTimeoutMs = it.connectTimeoutMs,
-                    fallbackAfterMs = it.fallbackAfterMs,
-                    stopDrainTimeoutMs = it.stopDrainTimeoutMs,
-                    stopPostRollMs = it.stopPostRollMs,
-                    preReadyBufferMs = it.preReadyBufferMs,
-                    quotaWarning = it.quotaWarning,
-                    audioCodecs = it.audioCodecs,
-                    httpFallback = it.httpFallback,
+                    connectTimeoutMs = dto?.connectTimeoutMs,
+                    fallbackAfterMs = dto?.fallbackAfterMs,
+                    stopDrainTimeoutMs = dto?.stopDrainTimeoutMs,
+                    stopPostRollMs = dto?.stopPostRollMs,
+                    preReadyBufferMs = dto?.preReadyBufferMs,
+                    quotaWarning = dto?.quotaWarning,
+                    audioCodecs = dto?.audioCodecs,
+                    httpFallback = dto?.httpFallback,
+                    reusablePermit = reusablePermit,
                 )
+            } else {
+                null
             },
         hasFallbackUrl = hasFallbackUrl,
     )

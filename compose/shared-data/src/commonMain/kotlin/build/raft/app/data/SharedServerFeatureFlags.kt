@@ -435,6 +435,17 @@ const val PRIVATE_MENTION_ADD_FEATURE_FLAG_KEY: String = "private_mention_add_v0
 @RaftCoreInternalApi const val VOICE_DICTATION_V1_FEATURE_FLAG_KEY: String = "voice_dictation_v1"
 
 /**
+ * Reusable 1-hour dictation WebSocket token & warm-stream pool (`#wg-live:#62`, `#wg-live:#63`,
+ * botiverse/slock `#18437` / `#18447` `DICTATION_REUSABLE_PERMIT_FLAG_KEY`): per server, default
+ * OFF (unresolved or missing evaluates false; not client-default-on and not persisted in
+ * `SERVER_FEATURE_FLAG_LAST_KNOWN_KEYS`). When ON (alongside [VOICE_DICTATION_V1_FEATURE_FLAG_KEY]),
+ * mobile requests memory-only 1-hour reusable permits (`{"v": 2, "reusable": true}`) and keeps a
+ * warm idle WebSocket ready so tap-to-first-text skips permit + TLS + WS handshake latency. When
+ * flipped OFF, any cached reusable token and warm stream for that server are evicted immediately.
+ */
+@RaftCoreInternalApi const val VOICE_DICTATION_REUSABLE_PERMIT_FEATURE_FLAG_KEY: String = "dictation_reusable_permit_v0"
+
+/**
  * Temporary one-release rollback switch for `:dictation-core` (`#wg-live:#54`): per server,
  * default OFF (uses `:dictation-core`'s [build.raft.dictation.core.DictationEngine]). When
  * explicitly enabled by the server, [VoiceDictationV2Controller] falls back to the frozen pre-PR2
@@ -628,6 +639,8 @@ val REGISTERED_SERVER_FEATURE_FLAG_KEYS: List<String> = listOf(
     MCP_ACCOUNT_MODEL_FEATURE_FLAG_KEY,
     // Composer streaming voice dictation (#wg-mobile-sync:#334, default OFF).
     VOICE_DICTATION_V1_FEATURE_FLAG_KEY,
+    // Reusable 1-hour dictation WebSocket token & warm-stream pool (#wg-live:#62, #wg-live:#63, default OFF).
+    VOICE_DICTATION_REUSABLE_PERMIT_FEATURE_FLAG_KEY,
     // Live Markdown editor in the expanded composer (#wg-mobile-sync:#371, slock #17243, default OFF).
     COMPOSER_LIVE_MARKDOWN_FEATURE_FLAG_KEY,
     // Internal-only voice dictation bad-case sample opt-in (#wg-call:#7, slock #17246, default OFF).
@@ -1148,6 +1161,26 @@ class SharedServerFeatureFlags(
         bumpSnapshotRevision()
         traceSampleStore?.bumpSnapshotRevision()
         dictationCoreLegacyStore?.bumpSnapshotRevision()
+        if (tracksVoiceDictationReusablePool()) {
+            VoiceDictationReusablePoolRegistry.clearAll("feature_flags_cleared")
+        }
+    }
+
+    private fun tracksVoiceDictationReusablePool(): Boolean =
+        VOICE_DICTATION_REUSABLE_PERMIT_FEATURE_FLAG_KEY in keys || VOICE_DICTATION_V1_FEATURE_FLAG_KEY in keys
+
+    private fun syncVoiceDictationReusablePoolForAcceptedSnapshot(serverId: ServerId) {
+        if (!tracksVoiceDictationReusablePool()) return
+        val dictationDisabled =
+            VOICE_DICTATION_V1_FEATURE_FLAG_KEY in keys && !isVoiceDictationEnabled(serverId)
+        val reusableDisabled =
+            VOICE_DICTATION_REUSABLE_PERMIT_FEATURE_FLAG_KEY in keys && !isVoiceDictationReusablePermitEnabled(serverId)
+        if (dictationDisabled || reusableDisabled) {
+            VoiceDictationReusablePoolRegistry.invalidateServer(
+                serverId = serverId.value,
+                reason = if (dictationDisabled) "dictation_flag_disabled" else "reusable_flag_disabled",
+            )
+        }
     }
 
     private fun markAttemptSettledWithoutSnapshot(serverId: ServerId, expectedClearEpoch: Long) {
@@ -1384,6 +1417,14 @@ class SharedServerFeatureFlags(
      */
     @RaftCoreInternalApi fun isVoiceDictationEnabled(serverId: ServerId?): Boolean =
         isEnabled(serverId, VOICE_DICTATION_V1_FEATURE_FLAG_KEY)
+
+    /**
+     * Reusable 1-hour dictation WebSocket token & warm-stream pool gate (`#wg-live:#62`,
+     * `#wg-live:#63`, botiverse/slock `dictation_reusable_permit_v0`): per server, default OFF
+     * (unresolved or missing evaluates false).
+     */
+    @RaftCoreInternalApi fun isVoiceDictationReusablePermitEnabled(serverId: ServerId?): Boolean =
+        isEnabled(serverId, VOICE_DICTATION_REUSABLE_PERMIT_FEATURE_FLAG_KEY)
 
     /**
      * Evaluates [MOBILE_DICTATION_CORE_LEGACY_FEATURE_FLAG_KEY]. When the server already answered
@@ -1943,6 +1984,9 @@ class SharedServerFeatureFlags(
                         }
                     } ?: return ClientConfigFetchOutcome.Fenced
                 if (synchronized(stateLock) { clearEpoch != requestClearEpoch }) return ClientConfigFetchOutcome.Fenced
+                if (accepted) {
+                    syncVoiceDictationReusablePoolForAcceptedSnapshot(serverId)
+                }
                 if (accepted && lastKnown != null && lastKnownScope != null) {
                     lastKnown.writeIfCurrent(lastKnownScope, hydrated.values, hydrated.variants)
                     if (responseEtag != null && responseEtag != persisted.etag) {
@@ -2033,6 +2077,9 @@ class SharedServerFeatureFlags(
                 }
             } ?: return ClientConfigFetchOutcome.Fenced
         if (synchronized(stateLock) { clearEpoch != requestClearEpoch }) return ClientConfigFetchOutcome.Fenced
+        if (accepted) {
+            syncVoiceDictationReusablePoolForAcceptedSnapshot(serverId)
+        }
         if (accepted && lastKnown != null) {
             val stored =
                 lastKnownScope?.let { scope ->
@@ -2334,6 +2381,9 @@ class SharedServerFeatureFlags(
         // with the global request generation and performs its own ordering/active-selection checks.
         if (accepted == null) return snapshotFor(serverId)
         if (synchronized(stateLock) { clearEpoch != requestClearEpoch }) return snapshotFor(serverId)
+        if (accepted) {
+            syncVoiceDictationReusablePoolForAcceptedSnapshot(serverId)
+        }
         if (accepted && lastKnown != null) {
             val stored =
                 lastKnownScope?.let { scope ->

@@ -6,6 +6,7 @@ import build.raft.app.network.raftValidTraceIdOrNull
 import build.raft.dictation.core.DICTATION_DEFAULT_SAMPLE_RATE_HZ
 import build.raft.dictation.core.DICTATION_MAX_SAMPLE_RATE_HZ
 import build.raft.dictation.core.DICTATION_MIN_SAMPLE_RATE_HZ
+import build.raft.dictation.core.DictationSocketEvent
 import build.raft.dictation.core.DictationV2ErrorCode
 import build.raft.dictation.core.DictationV2ServerFrame
 import build.raft.dictation.core.buildDictationV2StartFrame
@@ -216,6 +217,25 @@ interface VoiceDictationV2StreamConnection {
      */
     suspend fun sendAudio(pcm16LeMonoBytes: ByteArray): Boolean
 
+    /**
+     * Optional raw socket event stream preserving full JSON server frames (including `ready`'s
+     * `session_id` and `trace_id` on dictation v3 reusable streams). `null` on legacy test fakes.
+     */
+    val rawSocketEvents: Flow<DictationSocketEvent>?
+        get() = null
+
+    /**
+     * Sends a pre-encoded v3 reusable `{ "deck": "start", ... }` JSON frame (carrying optional
+     * `language` and `context`). Returns `false` on legacy fakes that do not override it.
+     */
+    suspend fun sendRawStart(frameJson: String): Boolean = false
+
+    /**
+     * Sends a `{ "deck": "metrics", ... }` JSON frame on a v3 reusable stream (`holt-live#50`).
+     * Returns `false` on legacy fakes that do not override it.
+     */
+    suspend fun sendMetrics(frameJson: String): Boolean = false
+
     /** Sends `{ "deck": "stop" }` once (only if [sendStart] already succeeded). */
     suspend fun sendStop(): Boolean
 
@@ -347,6 +367,72 @@ private class RaftVoiceDictationV2StreamConnection(
                     closeCode = session.closeCode,
                 ),
             )
+        }
+
+    override val rawSocketEvents: Flow<DictationSocketEvent> =
+        flow {
+            var closeCause: Throwable? = null
+            val iterator = session.incoming.iterator()
+            while (true) {
+                val hasNext =
+                    try {
+                        iterator.hasNext()
+                    } catch (cancellation: CancellationException) {
+                        currentCoroutineContext().ensureActive()
+                        closeCause = cancellation
+                        false
+                    } catch (error: Throwable) {
+                        closeCause = error
+                        false
+                    }
+                if (!hasNext) break
+                when (val rawFrame = iterator.next()) {
+                    is RaftWebSocketFrame.Text -> {
+                        val parsed = parseDictationV2ServerFrame(rawFrame.text)
+                        if (parsed is DictationV2ServerFrame.Done || parsed is DictationV2ServerFrame.Error) {
+                            synchronized(flagLock) { sawTerminalFrame = true }
+                        }
+                        emit(DictationSocketEvent.Text(rawFrame.text))
+                    }
+                    is RaftWebSocketFrame.Binary -> Unit
+                }
+            }
+            val expected = synchronized(flagLock) { localClosed || sawTerminalFrame }
+            emit(
+                DictationSocketEvent.Closed(
+                    code = session.closeCode,
+                    reason = null,
+                    causeMessage = closeCause?.message,
+                    unexpected = !expected,
+                ),
+            )
+        }
+
+    override suspend fun sendRawStart(frameJson: String): Boolean =
+        sendMutex.withLock {
+            if (started || stopped || isClosed()) return@withLock false
+            try {
+                session.send(frameJson)
+                started = true
+                true
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (_: Throwable) {
+                false
+            }
+        }
+
+    override suspend fun sendMetrics(frameJson: String): Boolean =
+        sendMutex.withLock {
+            if (!started || isClosed()) return@withLock false
+            try {
+                session.send(frameJson)
+                true
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (_: Throwable) {
+                false
+            }
         }
 
     override suspend fun sendStart(
