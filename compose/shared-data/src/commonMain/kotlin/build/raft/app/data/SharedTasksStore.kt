@@ -487,8 +487,10 @@ sealed interface TasksPresentationIntent {
         queryProjectionObserveJob?.cancel()
         queryProjectionObserveJob =
             runtimeScope.launch {
+                var sawNonEmptyProjection = false
                 sharedStore.projectionFlow(normalizedServerId, SharedTasksScope.Server).collect { slice ->
-                    if (slice.tasks.isEmpty() && slice.status != SharedTasksDataStoreStatus.Loaded) return@collect
+                    if (slice.tasks.isEmpty() && !sawNonEmptyProjection && slice.status != SharedTasksDataStoreStatus.Loaded) return@collect
+                    if (slice.tasks.isNotEmpty()) sawNonEmptyProjection = true
                     val tasksState = store.state.value
                     query.onProjection(slice.tasks, bulk = tasksState.refreshing || tasksState.loadingMore)
                 }
@@ -1091,7 +1093,9 @@ sealed interface TasksPresentationIntent {
             )
             loadJob?.cancel()
         }
-        store.accept(SharedTasksIntent.StartLoading(selectedFilter))
+        if (!(intent == SharedTasksRouteIntent.CatchUp && hasSnapshot)) {
+            store.accept(SharedTasksIntent.StartLoading(selectedFilter))
+        }
         loadJobPriority = request.priority
         lateinit var launched: Job
         launched =

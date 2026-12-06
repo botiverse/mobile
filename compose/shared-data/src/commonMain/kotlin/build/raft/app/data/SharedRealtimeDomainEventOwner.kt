@@ -316,6 +316,12 @@ private class RealtimeGuardedSinkRegistration(
         taskConversationIdResolver = resolver
     }
 
+    private var viewerAccountIdProvider: (() -> String?)? = null
+
+    fun installViewerAccountIdProvider(provider: () -> String?) {
+        viewerAccountIdProvider = provider
+    }
+
     // `notification_prefs:updated` with a server mode is emitted to the viewer's own user room. Process entry
     // only, like the appearance sink: it refreshes the viewer's last-known workspace notification preference
     // under the grant's account whether or not a Settings page is mounted.
@@ -1074,24 +1080,47 @@ private class RealtimeGuardedSinkRegistration(
         when (this) {
             is MessageNew -> {
                 // Task v2: a reply in a task's own conversation moves its reply count (web
-                // socketBridge `applyTaskConversationReply`); lifecycle lines do not count.
+                // socketBridge `applyTaskConversationReply`) and unread count for followed tasks;
+                // lifecycle lines do not count.
                 val context = message.conversationContext
                 val taskId = context?.taskId
                 if (context?.channelKind == ConversationKind.Task && taskId != null && message.messageType != MessageType.System) {
-                    store.bumpTaskConversationReplyCount(serverId, taskId, message.id)
+                    val viewerId = viewerAccountIdProvider?.invoke()?.trim()?.takeIf(String::isNotEmpty)
+                    val incrementUnread = message.countsUnread && (viewerId == null || message.author.id.value != viewerId)
+                    store.bumpTaskConversationReplyCount(
+                        serverId = serverId,
+                        taskId = taskId,
+                        messageId = message.id,
+                        incrementUnread = incrementUnread,
+                    )
                 }
             }
             is TaskCreated -> tasks.forEach { task -> patch(task) }
             is TaskUpdated -> patch(task, notifyUpdated = true)
             is PerReceiverReadStateChanged -> {
-                // The reader's read cursor moved (here or on another device): a task conversation
-                // now read to its end loses the board's unread pixel (slock #17919, #proj-mobile:#576).
-                scopes
-                    .filter { scope -> scope.unreadCount == 0 && !scope.markedUnread }
-                    .forEach { scope ->
-                        val resolvedTaskId = taskConversationIdResolver?.invoke(serverId, scope.scopeId)
-                        store.markTaskConversationRead(serverId, scope.scopeId, resolvedTaskId)
+                // The reader's read cursor moved (here or on another device): update the board's
+                // unread indicator both when cleared (slock #17919) and when marked unread remotely.
+                scopes.forEach { scope ->
+                    val resolvedTaskId = taskConversationIdResolver?.invoke(serverId, scope.scopeId)
+                    when {
+                        scope.unreadCount == 0 && !scope.markedUnread ->
+                            store.markTaskConversationRead(serverId, scope.scopeId, resolvedTaskId)
+                        scope.markedUnread || (scope.unreadCount != null && scope.unreadCount > 0) -> {
+                            val nextUnread =
+                                if (scope.markedUnread) {
+                                    maxOf(scope.unreadCount ?: 0, 1)
+                                } else {
+                                    scope.unreadCount ?: 0
+                                }
+                            store.updateTaskConversationUnread(
+                                serverId = serverId,
+                                conversationChannelId = scope.scopeId,
+                                taskId = resolvedTaskId,
+                                unreadCount = nextUnread,
+                            )
+                        }
                     }
+                }
             }
             is TaskDeleted -> {
                 if (!store.removeTaskForCurrentOwner(serverId, taskId)) {

@@ -1,6 +1,7 @@
 package build.raft.app.data
 
 import build.raft.app.model.ChannelId
+import build.raft.app.model.MessageId
 import build.raft.app.model.TaskId
 import build.raft.app.model.showsConversationUnread
 import kotlinx.coroutines.test.runTest
@@ -80,6 +81,73 @@ class TaskConversationUnreadTest {
         assertEquals(0, updated.conversationUnreadCount)
         assertTrue(updated.conversationUnreadReported)
         assertFalse(updated.showsConversationUnread)
+    }
+
+    @Test
+    fun bumpTaskConversationReplyCountIncrementsUnreadForFollowedTasksOnly() = runTest {
+        val store = SharedTasksDataStore()
+        val page = parseSharedServerTasksPagePayload(boardPage)!!.tasks
+        store.upsertTasksForCurrentServer("server-1", page)
+
+        // Followed task with 0 unread gets unread bumped to 1 on another participant's reply.
+        assertTrue(
+            store.bumpTaskConversationReplyCount(
+                serverId = "server-1",
+                taskId = TaskId(ReadId),
+                messageId = MessageId("msg-reply-1"),
+                incrementUnread = true,
+            )
+        )
+        val readRow = store.projection("server-1", SharedTasksScope.Server).tasks.single { it.id.value == ReadId }
+        assertEquals(5, readRow.conversationReplyCount)
+        assertEquals(1, readRow.conversationUnreadCount)
+        assertTrue(readRow.showsConversationUnread)
+
+        // Own reply (`incrementUnread = false`) bumps reply count without bumping unread.
+        assertTrue(
+            store.bumpTaskConversationReplyCount(
+                serverId = "server-1",
+                taskId = TaskId(ReadId),
+                messageId = MessageId("msg-reply-2"),
+                incrementUnread = false,
+            )
+        )
+        val afterOwn = store.projection("server-1", SharedTasksScope.Server).tasks.single { it.id.value == ReadId }
+        assertEquals(6, afterOwn.conversationReplyCount)
+        assertEquals(1, afterOwn.conversationUnreadCount)
+
+        // Unfollowed task (`conversationUnreadCount == null`) never turns on unread dot.
+        assertTrue(
+            store.bumpTaskConversationReplyCount(
+                serverId = "server-1",
+                taskId = TaskId(NotFollowedId),
+                messageId = MessageId("msg-reply-3"),
+                incrementUnread = true,
+            )
+        )
+        val notFollowedRow = store.projection("server-1", SharedTasksScope.Server).tasks.single { it.id.value == NotFollowedId }
+        assertEquals(5, notFollowedRow.conversationReplyCount)
+        assertNull(notFollowedRow.conversationUnreadCount)
+        assertFalse(notFollowedRow.showsConversationUnread)
+    }
+
+    @Test
+    fun updateTaskConversationUnreadTurnsUnreadOnRemotely() = runTest {
+        val store = SharedTasksDataStore()
+        val page = parseSharedServerTasksPagePayload(boardPage)!!.tasks
+        store.upsertTasksForCurrentServer("server-1", page)
+
+        assertTrue(
+            store.updateTaskConversationUnread(
+                serverId = "server-1",
+                conversationChannelId = ChannelId(UnreadConversationId),
+                taskId = TaskId(ReadId),
+                unreadCount = 1,
+            )
+        )
+        val updated = store.projection("server-1", SharedTasksScope.Server).tasks.single { it.id.value == ReadId }
+        assertEquals(1, updated.conversationUnreadCount)
+        assertTrue(updated.showsConversationUnread)
     }
 
     private companion object {
