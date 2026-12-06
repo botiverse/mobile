@@ -334,7 +334,7 @@ class SharedHomeShellStoreFreshnessTest {
         store.requestSilentPull()
         runCurrent()
         assertEquals(1, homeRefreshAttempts)
-        assertEquals(listOf("server-1" to "silent_home_pull"), badgeSummaryCalls)
+        assertEquals(listOf<Pair<String?, String>>("server-1" to "silent_home_pull"), badgeSummaryCalls)
         assertEquals(listOf<SharedHomeSearchSavedIntent>(SharedHomeSearchSavedIntent.RefreshSaved), searchSavedIntents)
 
         // A Home-affecting realtime event does count as a recent sync within 10 s.
