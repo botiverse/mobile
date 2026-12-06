@@ -40,16 +40,17 @@ on:
         type: string
         default: "arm64"
       xcode_app_path:
-        description: "Xcode for this run. Empty = the pinned default /Applications/Xcode_27.1.app (iOS 27.1 SDK, iPhone Duo edge-to-edge; needs macos_runner=xcode-27*). Fallback: /Applications/Xcode_26.6.app with macos_runner=macos-latest (opt-in lane, letterboxed on iPhone Duo). Must be an installed, non-symlink /Applications/Xcode*.app."
+        description: "Xcode for this run. Empty = runner default (/Applications/Xcode_27.2.app on instabox-macos-large, /Applications/Xcode_27.1.app on xcode-27*, /Applications/Xcode_26.6.app on macos-latest). Must be an installed, non-symlink /Applications/Xcode*.app."
         required: false
         type: string
         default: ""
       macos_runner:
-        description: "xcode-27 (default; GitHub Xcode 27 image, 7GB, billed; enough for Debug Simulator builds, Release K/N LTO may OOM) | xcode-27-xlarge (same image, ~30GB RAM/CPU, billed; recommended for configuration=Release) | macos-latest (Xcode <= 26.6 only: pair with xcode_app_path=/Applications/Xcode_26.6.app)"
+        description: "instabox-macos-large (default; 12-core Apple Silicon, 16GB RAM, Xcode 27.2) | xcode-27 (GitHub Xcode 27 image, 7GB; Debug only) | xcode-27-xlarge (GitHub, ~30GB, Xcode 27.1) | macos-latest (Xcode <= 26.6 only)"
         required: false
         type: choice
-        default: "xcode-27"
+        default: "instabox-macos-large"
         options:
+          - instabox-macos-large
           - xcode-27
           - xcode-27-xlarge
           - macos-latest
@@ -104,7 +105,7 @@ on:
       macos_runner:
         type: string
         required: false
-        default: "xcode-27"
+        default: "instabox-macos-large"
       # Concurrency scope for callers. github.ref is the caller's (a tag, or the branch a
       # release was dispatched from), so without it a call would share, and could hold or
       # replace a pending run in, the on-demand group of that ref. Empty for dispatch/push.
@@ -129,30 +130,42 @@ concurrency:
 jobs:
   build-app:
     name: Build installable Simulator app
-    # push has no inputs: xcode-27 + the pinned Xcode 27.1 + Debug. workflow_call passes the same inputs.
-    runs-on: ${{ inputs.macos_runner || 'xcode-27' }}
+    # push has no inputs: instabox-macos-large + Xcode 27.2 + Debug. workflow_call passes the same inputs.
+    runs-on: ${{ inputs.macos_runner || 'instabox-macos-large' }}
+    env:
+      LANG: en_US.UTF-8
+      LC_ALL: en_US.UTF-8
     # Home screenshot adds a simulator boot/download + UI test; Release runs Kotlin/Native LTO.
     timeout-minutes: ${{ (inputs.home_screenshot || (inputs.configuration || 'Debug') == 'Release') && 120 || 60 }}
     steps:
-      # Xcode 27 is only on the xcode-27 images, which carry no Xcode 26.x; the 26.6 fallback
-      # needs macos-latest. Also validate build configuration and resolve K/N heap/cache flavor.
+      # Validate runner / Xcode pairing, build configuration, and K/N heap/cache flavor.
       - name: Check runner / Xcode pairing
         id: config
         shell: bash
         env:
-          RUNNER: ${{ inputs.macos_runner || 'xcode-27' }}
-          XCODE_APP: ${{ inputs.xcode_app_path || '/Applications/Xcode_27.1.app' }}
+          RUNNER: ${{ inputs.macos_runner || 'instabox-macos-large' }}
+          REQUESTED_XCODE_APP: ${{ inputs.xcode_app_path }}
           BUILD_CONFIG: ${{ inputs.configuration || 'Debug' }}
           HOME_SCREENSHOT: ${{ inputs.home_screenshot && 'true' || 'false' }}
         run: |
           set -euo pipefail
+          case "${RUNNER}" in
+            instabox-macos-large) DEFAULT_XCODE_APP="/Applications/Xcode_27.2.app" ;;
+            xcode-27*)            DEFAULT_XCODE_APP="/Applications/Xcode_27.1.app" ;;
+            *)                    DEFAULT_XCODE_APP="/Applications/Xcode_26.6.app" ;;
+          esac
+          XCODE_APP="${REQUESTED_XCODE_APP:-$DEFAULT_XCODE_APP}"
           case "${RUNNER}:${XCODE_APP}" in
+            instabox-macos-large:/Applications/Xcode_27.2*) ;;
+            instabox-macos-large:*)
+              echo "::error::macos_runner=${RUNNER} has Xcode 27.2 only; ${XCODE_APP##*/} is not installed there. Leave xcode_app_path empty (Xcode 27.2), or use macos_runner=xcode-27/xcode-27-xlarge (Xcode 27.1) or macos-latest (Xcode 26.6)."
+              exit 1 ;;
             xcode-27*:/Applications/Xcode_27*) ;;
             xcode-27*:*)
               echo "::error::macos_runner=${RUNNER} has Xcode 27.x only; ${XCODE_APP##*/} is not installed there. Leave xcode_app_path empty (Xcode 27.1), or use macos_runner=macos-latest for the Xcode 26.6 fallback."
               exit 1 ;;
             *:/Applications/Xcode_27*)
-              echo "::error::${XCODE_APP##*/} is not installed on ${RUNNER}. Xcode 27 needs macos_runner=xcode-27 (the default) or xcode-27-xlarge; on ${RUNNER} pass xcode_app_path=/Applications/Xcode_26.6.app."
+              echo "::error::${XCODE_APP##*/} is not installed on ${RUNNER}. Xcode 27 needs macos_runner=instabox-macos-large (Xcode 27.2), xcode-27, or xcode-27-xlarge (Xcode 27.1); on ${RUNNER} pass xcode_app_path=/Applications/Xcode_26.6.app."
               exit 1 ;;
           esac
           case "${BUILD_CONFIG}" in
@@ -169,9 +182,11 @@ jobs:
             KONAN_FLAVOR="sim-release"
             if [ "${RUNNER}" = "xcode-27-xlarge" ]; then
               KN_HEAP="24g"
+            elif [ "${RUNNER}" = "instabox-macos-large" ]; then
+              KN_HEAP="10g"
             else
               KN_HEAP="5g"
-              echo "::warning::${RUNNER} has ~7GB RAM; Kotlin/Native Release LTO link runs with a 5g heap and may OOM. Prefer macos_runner=xcode-27-xlarge for configuration=Release."
+              echo "::warning::${RUNNER} has ~7GB RAM; Kotlin/Native Release LTO link runs with a 5g heap and may OOM. Prefer macos_runner=instabox-macos-large or xcode-27-xlarge for configuration=Release."
             fi
           else
             KONAN_FLAVOR="sim-debug"
@@ -181,8 +196,10 @@ jobs:
             echo "configuration=${BUILD_CONFIG}"
             echo "heap=${KN_HEAP}"
             echo "konan_cache_flavor=${KONAN_FLAVOR}"
+            echo "xcode_app_path=${XCODE_APP}"
+            echo "default_xcode_app=${DEFAULT_XCODE_APP}"
           } >> "$GITHUB_OUTPUT"
-          echo "Build configuration=${BUILD_CONFIG}, runner=${RUNNER}, heap=${KN_HEAP}, konan_cache_flavor=${KONAN_FLAVOR}"
+          echo "Build configuration=${BUILD_CONFIG}, runner=${RUNNER}, xcode=${XCODE_APP}, heap=${KN_HEAP}, konan_cache_flavor=${KONAN_FLAVOR}"
 
       - name: Checkout
         uses: actions/checkout@v7
@@ -232,7 +249,7 @@ jobs:
         # `xcode_app_path` (workflow_dispatch / workflow_call only) runs a deliberate other-Xcode lane, e.g. the
         # /Applications/Xcode_26.6.app fallback on macos-latest; empty keeps the pinned 27.1.
         env:
-          XCODE_APP_PATH: ${{ inputs.xcode_app_path || '/Applications/Xcode_27.1.app' }}
+          XCODE_APP_PATH: ${{ steps.config.outputs.xcode_app_path }}
         shell: bash
         run: |
           bash scripts/ci/select_ios_xcode.sh || {
@@ -243,8 +260,8 @@ jobs:
 
       - name: Record Xcode and iOS SDK
         env:
-          XCODE_APP_PATH: ${{ inputs.xcode_app_path || '/Applications/Xcode_27.1.app' }}
-          RAFT_DEFAULT_XCODE_APP: /Applications/Xcode_27.1.app
+          XCODE_APP_PATH: ${{ steps.config.outputs.xcode_app_path }}
+          RAFT_DEFAULT_XCODE_APP: ${{ steps.config.outputs.default_xcode_app }}
         shell: bash
         # source_sha can predate the script; then log the bare versions.
         run: |
@@ -486,8 +503,8 @@ jobs:
       - name: Package app with source identity
         shell: bash
         env:
-          XCODE_APP_PATH: ${{ inputs.xcode_app_path || '/Applications/Xcode_27.1.app' }}
-          RAFT_DEFAULT_XCODE_APP: /Applications/Xcode_27.1.app
+          XCODE_APP_PATH: ${{ steps.config.outputs.xcode_app_path }}
+          RAFT_DEFAULT_XCODE_APP: ${{ steps.config.outputs.default_xcode_app }}
           BUILD_CONFIG: ${{ steps.config.outputs.configuration }}
           RAFT_BUILD_CONFIGURATION: ${{ steps.config.outputs.configuration }}
         run: |
