@@ -134,14 +134,33 @@ private fun RaftFitToolbarWidths.has(step: RaftFitToolbarStep, wrap: Boolean): B
  * starts from nothing taken every time, so the outcome depends on the width alone (no flicker
  * between two forms while the width holds).
  */
-internal fun raftFitToolbarStep(widths: RaftFitToolbarWidths, available: Int, wrap: Boolean): RaftFitToolbarStep {
+internal fun raftFitToolbarStep(widths: RaftFitToolbarWidths, available: Int, wrap: Boolean): RaftFitToolbarStep =
+    raftFitToolbarStepMeasuring(widths, available, wrap) { measured, _ -> measured }.first
+
+/**
+ * [raftFitToolbarStep], measuring a part's given-way form only once a step needs it: [widths] has
+ * each part's full form (and the search and More buttons); [giveWay] returns them with the form
+ * [step] brings in (DisplayIcons: [RaftFitToolbarWidths.displayIcons], FilterIcons, SecondaryIcons,
+ * PrimaryPlus, ScopeSelect), called for each step the toolbar has, in order, until one fits. A
+ * toolbar whose words fit never measures its icon forms. The same step as measuring every form
+ * first: a step's first line reads only the forms of the steps up to it. Returns the step and the
+ * widths measured so far (every form the step's parts take).
+ */
+internal fun raftFitToolbarStepMeasuring(
+    widths: RaftFitToolbarWidths,
+    available: Int,
+    wrap: Boolean,
+    giveWay: (measured: RaftFitToolbarWidths, step: RaftFitToolbarStep) -> RaftFitToolbarWidths,
+): Pair<RaftFitToolbarStep, RaftFitToolbarWidths> {
+    var measured = widths
     var last = RaftFitToolbarStep.None
     for (step in RaftFitToolbarStep.entries) {
-        if (!widths.has(step, wrap)) continue
+        if (!measured.has(step, wrap)) continue
+        measured = giveWay(measured, step)
         last = step
-        if (raftFitToolbarFirstLineWidth(widths, raftFitToolbarForms(step, wrap)) <= available) return step
+        if (raftFitToolbarFirstLineWidth(measured, raftFitToolbarForms(step, wrap)) <= available) return step to measured
     }
-    return last
+    return last to measured
 }
 
 /**

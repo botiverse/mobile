@@ -356,11 +356,6 @@ fun RaftFitToolbar(
         fun shown(key: String, within: Constraints = free, content: @Composable () -> Unit): Placeable =
             subcompose(key) { Box(propagateMinConstraints = true) { content() } }.first().measure(within)
 
-        val scopeWidths =
-            scope?.let {
-                natural("measure-scope") { RaftFitToolbarScopeSegmented(it) } to
-                    natural("measure-scope-select") { RaftFitToolbarScopeSelect(it, controlHeight) }
-            }
         val searchMin =
             if (search == null) {
                 0
@@ -369,50 +364,61 @@ fun RaftFitToolbar(
                 val hintWidth = measurer.measure(hint, placeholderStyle, softWrap = false, maxLines = 1).size.width
                 minOf(hintWidth + searchChrome, RaftFitToolbarDefaults.SearchMaxLeast.roundToPx())
             }
-        val endWidths =
-            shownFiltersEnd?.let { end ->
-                natural("measure-filters-end") { RaftFitToolbarFiltersEnd(end, false) } to
-                    natural("measure-filters-end-icon") { RaftFitToolbarFiltersEnd(end, true) }
-            }
-        val viewWidths =
-            view?.let { v ->
-                natural("measure-view") { RaftFitToolbarViewSwitch(v, false) } to
-                    natural("measure-view-icon") { RaftFitToolbarViewSwitch(v, true) }
-            }
-        val widths =
+        // Each part's full form now; a given-way form (icons, +, the scope's Select) only once a
+        // step needs it, so a toolbar whose words fit composes half the measuring slots.
+        val fullWidths =
             RaftFitToolbarWidths(
                 gap = gap,
-                scope = scopeWidths?.first ?: 0,
-                scopeSelect = scopeWidths?.second ?: 0,
+                scope = scope?.let { natural("measure-scope") { RaftFitToolbarScopeSegmented(it) } } ?: 0,
                 searchMin = searchMin,
                 searchButton = if (search == null) 0 else lineHeight,
                 filters =
                     group(
                         shownFilters.mapIndexed { i, c -> natural("measure-filter-$i") { RaftFitToolbarPicker(c, false, controlHeight) } } +
-                            listOfNotNull(endWidths?.first),
-                    ),
-                filterIcons =
-                    group(
-                        shownFilters.mapIndexed { i, c -> natural("measure-filter-icon-$i") { RaftFitToolbarPicker(c, true, controlHeight) } } +
-                            listOfNotNull(endWidths?.second),
+                            listOfNotNull(shownFiltersEnd?.let { end -> natural("measure-filters-end") { RaftFitToolbarFiltersEnd(end, false) } }),
                     ),
                 display =
                     group(
                         display.mapIndexed { i, c -> natural("measure-display-$i") { RaftFitToolbarPicker(c, false, controlHeight, display = true) } } +
-                            listOfNotNull(viewWidths?.first),
-                    ),
-                displayIcons =
-                    group(
-                        display.mapIndexed { i, c -> natural("measure-display-icon-$i") { RaftFitToolbarPicker(c, true, controlHeight, display = true) } } +
-                            listOfNotNull(viewWidths?.second),
+                            listOfNotNull(view?.let { v -> natural("measure-view") { RaftFitToolbarViewSwitch(v, false) } }),
                     ),
                 secondary = group(secondary.mapIndexed { i, a -> natural("measure-secondary-$i") { RaftFitToolbarActionButton(a, false) } }),
-                secondaryIcons = group(secondary.mapIndexed { i, a -> natural("measure-secondary-icon-$i") { RaftFitToolbarActionButton(a, true) } }),
                 more = lineHeight,
                 primary = primary?.let { p -> natural("measure-primary") { RaftFitToolbarPrimaryButton(p, false) } } ?: 0,
-                primaryPlus = primary?.let { p -> natural("measure-primary-plus") { RaftFitToolbarPrimaryButton(p, true) } } ?: 0,
             )
-        val forms = raftFitToolbarForms(raftFitToolbarStep(widths, available, wrap), wrap)
+        val (step, widths) =
+            raftFitToolbarStepMeasuring(fullWidths, available, wrap) { measured, giving ->
+                when (giving) {
+                    RaftFitToolbarStep.DisplayIcons ->
+                        measured.copy(
+                            displayIcons =
+                                group(
+                                    display.mapIndexed { i, c ->
+                                        natural("measure-display-icon-$i") { RaftFitToolbarPicker(c, true, controlHeight, display = true) }
+                                    } + listOfNotNull(view?.let { v -> natural("measure-view-icon") { RaftFitToolbarViewSwitch(v, true) } }),
+                                ),
+                        )
+                    RaftFitToolbarStep.FilterIcons ->
+                        measured.copy(
+                            filterIcons =
+                                group(
+                                    shownFilters.mapIndexed { i, c -> natural("measure-filter-icon-$i") { RaftFitToolbarPicker(c, true, controlHeight) } } +
+                                        listOfNotNull(shownFiltersEnd?.let { end -> natural("measure-filters-end-icon") { RaftFitToolbarFiltersEnd(end, true) } }),
+                                ),
+                        )
+                    RaftFitToolbarStep.SecondaryIcons ->
+                        measured.copy(
+                            secondaryIcons =
+                                group(secondary.mapIndexed { i, a -> natural("measure-secondary-icon-$i") { RaftFitToolbarActionButton(a, true) } }),
+                        )
+                    RaftFitToolbarStep.PrimaryPlus ->
+                        measured.copy(primaryPlus = primary?.let { p -> natural("measure-primary-plus") { RaftFitToolbarPrimaryButton(p, true) } } ?: 0)
+                    RaftFitToolbarStep.ScopeSelect ->
+                        measured.copy(scopeSelect = scope?.let { natural("measure-scope-select") { RaftFitToolbarScopeSelect(it, controlHeight) } } ?: 0)
+                    else -> measured
+                }
+            }
+        val forms = raftFitToolbarForms(step, wrap)
         val searchCollapsed = search != null && forms.searchButton
         val searchOverScope = searchCollapsed && (searchOpen || search?.value?.isNotEmpty() == true)
         if (measuredCollapsed.value != searchCollapsed) measuredCollapsed.value = searchCollapsed
