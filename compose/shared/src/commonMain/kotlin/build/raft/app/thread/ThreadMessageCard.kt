@@ -2199,12 +2199,11 @@ private fun ThreadMessageCardContent(
                                             seedRefreshLoadingEligible && data.activityPreviewRefreshRevealDelayMs <= 0L
                                         )
                                     }
-                                    LaunchedEffect(
-                                        message.id,
-                                        seedRefreshLoadingEligible,
-                                        data.activityPreviewRefreshRevealDelayMs,
-                                    ) {
-                                        if (seedRefreshLoadingEligible && !seedRefreshLoadingRevealed) {
+                                    if (seedRefreshLoadingEligible && !seedRefreshLoadingRevealed) {
+                                        LaunchedEffect(
+                                            message.id,
+                                            data.activityPreviewRefreshRevealDelayMs,
+                                        ) {
                                             kotlinx.coroutines.delay(data.activityPreviewRefreshRevealDelayMs)
                                             seedRefreshLoadingRevealed = true
                                         }

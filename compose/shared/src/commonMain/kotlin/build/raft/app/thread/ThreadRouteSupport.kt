@@ -149,10 +149,14 @@ internal fun ThreadCreateAgentActionDialogHost(
     onDismiss: () -> Unit,
     onSubmit: (SharedCreateAgentDialogSubmit) -> Unit
 ) {
-    val emptyComputerPickerSliceFlow = remember { MutableStateFlow(SharedComputersPickerSlice()) }
-    val computerPickerSlice by remember(computersStore, computerServerId) {
-        computersStore?.computerPickerSliceFlow(computerServerId) ?: emptyComputerPickerSliceFlow
-    }.collectAsState(SharedComputersPickerSlice())
+    val computerPickerSlice =
+        if (computersStore != null) {
+            remember(computersStore, computerServerId) {
+                computersStore.computerPickerSliceFlow(computerServerId)
+            }.collectAsState(SharedComputersPickerSlice()).value
+        } else {
+            SharedComputersPickerSlice()
+        }
 
     LaunchedEffect(
         computersStore,

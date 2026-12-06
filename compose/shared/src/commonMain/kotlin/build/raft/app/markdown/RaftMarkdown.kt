@@ -675,8 +675,10 @@ internal fun String.threadEscapedLineBreakLiteralRanges(): List<IntRange> {
     return ranges.sortedBy { it.first }
 }
 
-private fun threadEscapedMarkdownLineBreakRegex(): Regex =
+private val ThreadEscapedMarkdownLineBreakRegex: Regex =
     Regex("""\\r?\\n(?:\\r?\\n|[-*+] |\d+\. |> |#|```|~~~)""")
+
+private fun threadEscapedMarkdownLineBreakRegex(): Regex = ThreadEscapedMarkdownLineBreakRegex
 
 private data class MarkdownInlineTokenInputs(
     val inlineCodeMatches: List<ThreadInlineCodeMatch>,

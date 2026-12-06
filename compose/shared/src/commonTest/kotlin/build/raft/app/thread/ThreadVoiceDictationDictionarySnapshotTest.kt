@@ -88,6 +88,29 @@ class ThreadVoiceDictationDictionarySnapshotTest {
         snapshot.onDictationBusyChanged(busy = false, composerText = "scope db", target = channelB)
         assertEquals("scope db", snapshot.takeForSend(channelB))
     }
+
+    @Test
+    fun hasDictatedTracksWhetherBlankComposerWatcherIsNeeded() {
+        val snapshot = ThreadVoiceDictationDictionarySnapshot()
+        kotlin.test.assertFalse(snapshot.hasDictated)
+        snapshot.onDictationBusyChanged(busy = true, composerText = "", target = channelA)
+        kotlin.test.assertFalse(snapshot.hasDictated)
+        snapshot.onDictationBusyChanged(busy = false, composerText = "scope db", target = channelA)
+        kotlin.test.assertTrue(snapshot.hasDictated)
+
+        snapshot.onComposerBlank()
+        kotlin.test.assertFalse(snapshot.hasDictated)
+
+        val taken = dictatedOn(channelA, "scope db")
+        kotlin.test.assertTrue(taken.hasDictated)
+        assertEquals("scope db", taken.takeForSend(channelA))
+        kotlin.test.assertFalse(taken.hasDictated)
+
+        val switched = dictatedOn(channelA, "scope db")
+        kotlin.test.assertTrue(switched.hasDictated)
+        switched.onTargetChanged(channelB)
+        kotlin.test.assertFalse(switched.hasDictated)
+    }
 }
 
 /** Where the one-time learning notice ranks among the composer's voice banners (web, Kate/Kirby 12-02). */

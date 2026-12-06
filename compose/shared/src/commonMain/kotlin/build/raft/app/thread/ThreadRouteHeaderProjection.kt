@@ -32,8 +32,11 @@ import build.raft.app.members.rememberRaftMemberAvatarResolver
 import build.raft.app.rememberAgentLounge
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.emptyFlow
+
+private val EmptyConversationDirectoryProjectionFlow: Flow<Map<String, SharedConversationDirectoryProjection>> =
+    emptyFlow()
 
 /**
  * What the page's header projection hands back to it: the projection input and server, the member
@@ -104,8 +107,6 @@ internal fun rememberThreadRouteHeaderProjection(
             headerProjectionRoutePayload.threadHeaderProjectionInput()
         }
     val conversationDirectoryLookupIds = headerProjectionInput.lookupIds
-    val emptyConversationDirectoryProjectionFlow =
-        remember { MutableStateFlow(emptyMap<String, SharedConversationDirectoryProjection>()) }
     val headerProjectionServerId =
         remember(replyCacheProvenance?.serverId, currentSession?.currentServerId, storeScope.initialServerId) {
             threadHeaderProjectionServerId(
@@ -163,18 +164,22 @@ internal fun rememberThreadRouteHeaderProjection(
         }
     // Offline-first header: the stored channel detail (offline resource) stands in on a cold start or an
     // offline open until the network's detail arrives; it never replaces a detail already there.
-    ThreadAfterMotionEffect(sharedStores, storeScope, headerProjectionServerId, conversationDirectoryLookupIds) {
-        val serverId = headerProjectionServerId?.value ?: return@ThreadAfterMotionEffect
-        if (conversationDirectoryLookupIds.isEmpty()) return@ThreadAfterMotionEffect
-        try {
-            sharedStores.restoreStoredConversationIdentities(storeScope, serverId, conversationDirectoryLookupIds)
-        } catch (cancellation: CancellationException) {
-            throw cancellation
-        } catch (_: Throwable) {
-            // Best effort: the header falls back to its candidates.
+    if (headerProjectionServerId != null && conversationDirectoryLookupIds.isNotEmpty()) {
+        ThreadAfterMotionEffect(sharedStores, storeScope, headerProjectionServerId, conversationDirectoryLookupIds) {
+            try {
+                sharedStores.restoreStoredConversationIdentities(
+                    storeScope,
+                    headerProjectionServerId.value,
+                    conversationDirectoryLookupIds
+                )
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (_: Throwable) {
+                // Best effort: the header falls back to its candidates.
+            }
         }
     }
-    val directoryConversationProjectionFlow = remember(
+    val activeDirectoryConversationProjectionFlow = remember(
         conversationIdentityProvider,
         headerProjectionServerId,
         headerProjectionInput.surfaceKind,
@@ -188,9 +193,11 @@ internal fun rememberThreadRouteHeaderProjection(
             conversationIdentityProvider
                 .projectionFlow(headerProjectionServerId, conversationDirectoryLookupIds)
         } else {
-            emptyConversationDirectoryProjectionFlow
+            null
         }
     }
+    val directoryConversationProjectionFlow =
+        activeDirectoryConversationProjectionFlow ?: EmptyConversationDirectoryProjectionFlow
     val headerProjectionStateOwner =
         remember(headerProjectionInput, initialDirectoryConversationProjections) {
             ThreadHeaderProjectionStateOwner(
@@ -198,21 +205,30 @@ internal fun rememberThreadRouteHeaderProjection(
                 initialProjections = initialDirectoryConversationProjections
             )
         }
-    LaunchedEffect(headerProjectionStateOwner, directoryConversationProjectionFlow) {
-        directoryConversationProjectionFlow.collect { projections ->
-            val outcome = headerProjectionStateOwner.accept(projections)
-            if (
-                outcome != null &&
-                headerProjectionInput.surfaceKind == RaftThreadSurfaceKind.ReplyThread
-            ) {
-                bridge.log(
-                    "thread_header_reply_diag stage=owner_accept " +
-                        "serverId=${headerProjectionServerId?.value ?: "null"} " +
-                        "input=${headerProjectionInput.headerProjectionDiagnostics()} " +
-                        "incoming=${projections.headerProjectionMapDiagnostics()} " +
-                        "outcome=${outcome.name} " +
-                        "selected=${headerProjectionStateOwner.selectedProjection().headerProjectionDiagnostics()}"
-                )
+    // Unfiltered directory projections (header owner drops non-display rows, but a
+    // reply thread's joint billing state lives on its parent channel projection).
+    val billingDirectoryProjectionsState =
+        remember(headerProjectionInput, initialDirectoryConversationProjections) {
+            mutableStateOf(initialDirectoryConversationProjections)
+        }
+    if (activeDirectoryConversationProjectionFlow != null) {
+        LaunchedEffect(headerProjectionStateOwner, activeDirectoryConversationProjectionFlow) {
+            activeDirectoryConversationProjectionFlow.collect { projections ->
+                billingDirectoryProjectionsState.value = projections
+                val outcome = headerProjectionStateOwner.accept(projections)
+                if (
+                    outcome != null &&
+                    headerProjectionInput.surfaceKind == RaftThreadSurfaceKind.ReplyThread
+                ) {
+                    bridge.log(
+                        "thread_header_reply_diag stage=owner_accept " +
+                            "serverId=${headerProjectionServerId?.value ?: "null"} " +
+                            "input=${headerProjectionInput.headerProjectionDiagnostics()} " +
+                            "incoming=${projections.headerProjectionMapDiagnostics()} " +
+                            "outcome=${outcome.name} " +
+                            "selected=${headerProjectionStateOwner.selectedProjection().headerProjectionDiagnostics()}"
+                    )
+                }
             }
         }
     }
@@ -227,11 +243,6 @@ internal fun rememberThreadRouteHeaderProjection(
                     }
                 }
         }
-    // Unfiltered directory projections (header owner drops non-display rows, but a
-    // reply thread's joint billing state lives on its parent channel projection).
-    val billingDirectoryProjectionsState = directoryConversationProjectionFlow.collectAsStateWhileStarted(
-        initialDirectoryConversationProjections
-    )
     val billingDirectoryProjections by billingDirectoryProjectionsState
     // Joint channel (or a reply thread in one): message rows may resolve senders from the other
     // server, who are in neither of this server's rosters, through `POST /api/actors/resolve`.

@@ -27,7 +27,6 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -545,16 +544,17 @@ internal fun rememberComposerVoiceDictationHost(
     audioSourceProvider: (() -> DictationAudioSource?)? = null,
     opusEncoderFactoryProvider: (() -> DictationOpusEncoderFactory?)? = null,
 ): ThreadVoiceDictationHost {
-    val flagRevision by key(serverFeatureFlags) { serverFeatureFlags.snapshotRevision.collectAsState() }
+    val flagRevision = rememberServerFeatureFlagRevision(serverFeatureFlags)
     val effectiveServerId = serverId?.trim()?.takeIf { it.isNotEmpty() }
     val serverIdObj = remember(effectiveServerId) { effectiveServerId?.let(::ServerId) }
     val signedInUserId = currentSession?.user?.id?.trim()?.takeIf { it.isNotEmpty() }
 
-    ThreadAfterMotionEffect(serverFeatureFlags, serverIdObj, signedInUserId, prefetchIfUnresolved) {
-        if (!prefetchIfUnresolved || signedInUserId == null || serverIdObj == null) return@ThreadAfterMotionEffect
-        if (!serverFeatureFlags.snapshotFor(serverIdObj).resolved) {
-            runCatchingPreservingCancellation {
-                serverFeatureFlags.prefetch(serverIdObj)
+    if (prefetchIfUnresolved && signedInUserId != null && serverIdObj != null) {
+        ThreadAfterMotionEffect(serverFeatureFlags, serverIdObj, signedInUserId) {
+            if (!serverFeatureFlags.snapshotFor(serverIdObj).resolved) {
+                runCatchingPreservingCancellation {
+                    serverFeatureFlags.prefetch(serverIdObj)
+                }
             }
         }
     }
@@ -563,10 +563,11 @@ internal fun rememberComposerVoiceDictationHost(
         remember(serverFeatureFlags, serverIdObj, flagRevision) {
             serverFeatureFlags.isVoiceDictationEnabled(serverIdObj)
         }
-    ThreadAfterMotionEffect(serverFeatureFlags, serverIdObj, signedInUserId, flagEnabled) {
-        if (!flagEnabled || signedInUserId == null || serverIdObj == null) return@ThreadAfterMotionEffect
-        runCatchingPreservingCancellation {
-            serverFeatureFlags.prefetchVoiceDictationCoreLegacy(serverIdObj)
+    if (flagEnabled && signedInUserId != null && serverIdObj != null) {
+        ThreadAfterMotionEffect(serverFeatureFlags, serverIdObj, signedInUserId) {
+            runCatchingPreservingCancellation {
+                serverFeatureFlags.prefetchVoiceDictationCoreLegacy(serverIdObj)
+            }
         }
     }
     val useLegacyDictationController =
@@ -960,12 +961,12 @@ internal fun ThreadVoiceDictationFeedbackOverlaySlot(
 ) {
     if (host == null) return
     val onSubmitFeedback = host.onSubmitFeedback ?: return
-    val state by host.controller.state.collectAsState()
-    val privacyMode by RaftTelemetryPrivacy.state.collectAsState()
     if (!host.canShow(composerEditable)) return
+    val state by host.controller.state.collectAsState()
+    val recentFeedbackTarget = state.recentFeedbackTarget ?: return
+    val privacyMode by RaftTelemetryPrivacy.state.collectAsState()
 
     val showLowQuota = host.lowQuotaDismissState.shouldShowLowQuota(state, serverId = host.serverId)
-    val recentFeedbackTarget = state.recentFeedbackTarget
     if (
         !canShowVoiceDictationFeedbackStrip(
             recentFeedbackTarget = recentFeedbackTarget,
@@ -978,9 +979,8 @@ internal fun ThreadVoiceDictationFeedbackOverlaySlot(
     ) {
         return
     }
-    val target = recentFeedbackTarget ?: return
     ThreadVoiceDictationFeedbackOverlay(
-        target = target,
+        target = recentFeedbackTarget,
         composerWidthPx = composerWidthPx,
         stackedAbovePx = stackedAbovePx,
         onDismiss = host.controller::dismissFeedbackTarget,

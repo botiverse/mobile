@@ -21,7 +21,6 @@ import build.raft.app.messages
 import build.raft.app.model.ChannelId
 import build.raft.app.model.ServerId
 import build.raft.app.resources.*
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collect
 
 /** What the page's jump pills hand back to it: their inputs and the inline reply metadata. */
@@ -164,58 +163,50 @@ internal fun rememberThreadRouteMembers(
     val sideCardsState by sideCardsStateHolder
     val selectedThreadTab by selectedThreadTabState
     val threadMembersChannelId = baseRenderedPayload.sourceThreadId?.trim()?.takeIf { it.isNotBlank() }?.let(::ChannelId)
-    val threadServerMembersEntryState = remember(serverMembersStore, threadMembersServerId) {
+    val threadServerMembersEntryState =
         if (serverMembersStore != null && threadMembersServerId != null) {
-            serverMembersStore.serverMembersEntryFlow(threadMembersServerId)
+            remember(serverMembersStore, threadMembersServerId) {
+                serverMembersStore.serverMembersEntryFlow(threadMembersServerId)
+            }.collectAsState(
+                // First frame: the directory already in memory, so @mentions paint names, not handles.
+                serverMembersStore.currentServerMembersEntry(threadMembersServerId)
+            )
         } else {
-            MutableStateFlow(SharedServerMembersEntry(serverId = threadMembersServerId?.value.orEmpty()))
+            rememberUpdatedState(SharedServerMembersEntry(serverId = threadMembersServerId?.value.orEmpty()))
         }
-    }.collectAsState(
-        // First frame: the directory already in memory, so @mentions paint names, not handles.
-        threadMembersServerId?.let { serverId -> serverMembersStore?.currentServerMembersEntry(serverId) }
-            ?: SharedServerMembersEntry(serverId = threadMembersServerId?.value.orEmpty())
-    )
     val threadServerMembersEntry by threadServerMembersEntryState
-    LaunchedEffect(selectedThreadTab, serverMembersStore, threadMembersServerId, sideCardsEnabled && sideCardsState.tasks) {
-        val store = serverMembersStore ?: return@LaunchedEffect
-        val serverId = threadMembersServerId ?: return@LaunchedEffect
-        if (selectedThreadTab == RaftThreadTab.Tasks || (sideCardsEnabled && sideCardsState.tasks)) {
-            store.refreshMembers(serverId, DataRequestPriority.Visible)
+    if (
+        serverMembersStore != null &&
+        threadMembersServerId != null &&
+        (selectedThreadTab == RaftThreadTab.Tasks || (sideCardsEnabled && sideCardsState.tasks))
+    ) {
+        LaunchedEffect(serverMembersStore, threadMembersServerId) {
+            serverMembersStore.refreshMembers(threadMembersServerId, DataRequestPriority.Visible)
         }
     }
     // Keep channelMemberSliceFlow keyed independently of `active` so covering this thread during
     // a push never tears down and recreates its member flow on Frame 1; gate only the refresh.
-    val threadChannelMembersSliceState = remember(
-        serverMembersStore,
-        threadMembersServerId,
-        threadMembersChannelId,
-    ) {
+    val threadChannelMembersSliceState =
         if (serverMembersStore != null && threadMembersServerId != null && threadMembersChannelId != null) {
-            serverMembersStore.channelMemberSliceFlow(
-                serverId = threadMembersServerId,
-                channelId = threadMembersChannelId
+            remember(serverMembersStore, threadMembersServerId, threadMembersChannelId) {
+                serverMembersStore.channelMemberSliceFlow(
+                    serverId = threadMembersServerId,
+                    channelId = threadMembersChannelId
+                )
+            }.collectAsStateWhileStarted(
+                serverMembersStore.currentChannelMemberSlice(threadMembersServerId, threadMembersChannelId)
             )
         } else {
-            MutableStateFlow(
+            rememberUpdatedState(
                 SharedServerChannelMembersSlice(
                     serverId = threadMembersServerId?.value,
                     channelId = threadMembersChannelId?.value.orEmpty()
                 )
             )
         }
-    }.collectAsStateWhileStarted(
-        if (serverMembersStore != null && threadMembersServerId != null && threadMembersChannelId != null) {
-            serverMembersStore.currentChannelMemberSlice(threadMembersServerId, threadMembersChannelId)
-        } else {
-            SharedServerChannelMembersSlice(
-                serverId = threadMembersServerId?.value,
-                channelId = threadMembersChannelId?.value.orEmpty()
-            )
-        }
-    )
     val threadChannelMembersSlice by threadChannelMembersSliceState
-    LaunchedEffect(serverMembersStore, threadMembersServerId, threadMembersChannelId, active) {
-        if (active && serverMembersStore != null && threadMembersServerId != null && threadMembersChannelId != null) {
+    if (active && serverMembersStore != null && threadMembersServerId != null && threadMembersChannelId != null) {
+        LaunchedEffect(serverMembersStore, threadMembersServerId, threadMembersChannelId) {
             serverMembersStore.loadChannelMembers(
                 serverId = threadMembersServerId,
                 channelId = threadMembersChannelId,

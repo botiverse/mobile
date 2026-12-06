@@ -1675,6 +1675,31 @@ private data class SharedThreadRouteContentCallbacks(
     val onOpenPendingTask: ((TaskSummary, String?, Boolean?, Boolean?) -> Boolean)? = null,
 )
 
+/**
+ * Single route-scoped `SharedServerFeatureFlags.snapshotRevision` subscription shared across all
+ * flag-reading composables on a ThreadPage (`#wg-mobile-sync:#474` Wave 2), avoiding 8 duplicate
+ * `StateFlow.collect` coroutines (and 8 main-thread cancellation throws on route switch/leave).
+ */
+internal val LocalSharedServerFeatureFlagRevision =
+    compositionLocalOf<Pair<build.raft.app.data.SharedServerFeatureFlags, Long>?> { null }
+
+@Composable
+internal fun rememberServerFeatureFlagRevision(
+    flags: build.raft.app.data.SharedServerFeatureFlags,
+): Long {
+    val provided = LocalSharedServerFeatureFlagRevision.current
+    if (provided != null && provided.first === flags) {
+        return provided.second
+    }
+    return key(flags) { flags.snapshotRevision.collectAsState().value }
+}
+
+@Composable
+private fun rememberPendingLocalDeletes(
+    host: ThreadMessageMutationHost?,
+): ThreadPendingLocalDeletes =
+    host?.pendingLocalDeletes?.collectAsState()?.value ?: remember { ThreadPendingLocalDeletes() }
+
 @Composable
 internal fun SharedThreadRouteContent(
     initialPayload: RaftThreadScreenPayload,
@@ -1708,43 +1733,51 @@ internal fun SharedThreadRouteContent(
     onOpenChannelSettings: (ServerId, ChannelId, RaftShellStoreScope, String) -> Unit = { _, _, _, _ -> },
     onOpenPendingTask: ((TaskSummary, String?, Boolean?, Boolean?) -> Boolean)? = null,
 ) {
-    SharedThreadRouteContentContent(
-        data =
-            SharedThreadRouteContentData(
-                initialPayload = initialPayload,
-                timeContextProvider = timeContextProvider,
-                bridge = bridge,
-                dataSource = dataSource,
-                forwardTargetRepository = forwardTargetRepository,
-                threadSendScope = threadSendScope,
-                authStore = authStore,
-                tasksDataSource = tasksDataSource,
-                tasksDataStore = tasksDataStore,
-                computersStore = computersStore,
-                membersStore = membersStore,
-                serverMembersStore = serverMembersStore,
-                conversationIdentityProvider = conversationIdentityProvider,
-                storeScope = storeScope,
-                composerDraftPersistSlice = composerDraftPersistSlice,
-                eventBus = eventBus,
-                active = active,
-                adaptiveCloseRequest = adaptiveCloseRequest,
-            ),
-        callbacks =
-            SharedThreadRouteContentCallbacks(
-                onBack = onBack,
-                onOpenThreadPayload = onOpenThreadPayload,
-                onReplaceThreadPayload = onReplaceThreadPayload,
-                onOpenThreadPayloadWithoutAnimation = onOpenThreadPayloadWithoutAnimation,
-                onOpenParentThread = onOpenParentThread,
-                onAuthRequired = onAuthRequired,
-                onResolvedAuxiliaryThreadIdChanged = onResolvedAuxiliaryThreadIdChanged,
-                onOpenMemberProfile = onOpenMemberProfile,
-                onOpenMembersPager = onOpenMembersPager,
-                onOpenChannelSettings = onOpenChannelSettings,
-                onOpenPendingTask = onOpenPendingTask,
-            ),
-    )
+    val routeSharedStores = remember(bridge) { RaftSharedStoreRegistry.get(bridge) }
+    val routeFeatureFlagRevision by key(routeSharedStores.serverFeatureFlags) {
+        routeSharedStores.serverFeatureFlags.snapshotRevision.collectAsState()
+    }
+    CompositionLocalProvider(
+        LocalSharedServerFeatureFlagRevision provides (routeSharedStores.serverFeatureFlags to routeFeatureFlagRevision)
+    ) {
+        SharedThreadRouteContentContent(
+            data =
+                SharedThreadRouteContentData(
+                    initialPayload = initialPayload,
+                    timeContextProvider = timeContextProvider,
+                    bridge = bridge,
+                    dataSource = dataSource,
+                    forwardTargetRepository = forwardTargetRepository,
+                    threadSendScope = threadSendScope,
+                    authStore = authStore,
+                    tasksDataSource = tasksDataSource,
+                    tasksDataStore = tasksDataStore,
+                    computersStore = computersStore,
+                    membersStore = membersStore,
+                    serverMembersStore = serverMembersStore,
+                    conversationIdentityProvider = conversationIdentityProvider,
+                    storeScope = storeScope,
+                    composerDraftPersistSlice = composerDraftPersistSlice,
+                    eventBus = eventBus,
+                    active = active,
+                    adaptiveCloseRequest = adaptiveCloseRequest,
+                ),
+            callbacks =
+                SharedThreadRouteContentCallbacks(
+                    onBack = onBack,
+                    onOpenThreadPayload = onOpenThreadPayload,
+                    onReplaceThreadPayload = onReplaceThreadPayload,
+                    onOpenThreadPayloadWithoutAnimation = onOpenThreadPayloadWithoutAnimation,
+                    onOpenParentThread = onOpenParentThread,
+                    onAuthRequired = onAuthRequired,
+                    onResolvedAuxiliaryThreadIdChanged = onResolvedAuxiliaryThreadIdChanged,
+                    onOpenMemberProfile = onOpenMemberProfile,
+                    onOpenMembersPager = onOpenMembersPager,
+                    onOpenChannelSettings = onOpenChannelSettings,
+                    onOpenPendingTask = onOpenPendingTask,
+                ),
+        )
+    }
 }
 
 /**
@@ -1766,10 +1799,10 @@ private fun ThreadConversationAccessLostEffect(
     val conversationAccessLost by remember(threadViewModel) {
         threadViewModel.conversationAccessLostFlow()
     }.collectAsState(threadViewModel.state.value.conversationAccessLost)
+    if (!conversationAccessLost) return
     val channelAccessLostLabel = stringResource(Res.string.thread_channel_access_lost)
     val conversationUnavailableLabel = stringResource(Res.string.home_error_conversation_unavailable)
     LaunchedEffect(conversationAccessLost) {
-        if (!conversationAccessLost) return@LaunchedEffect
         val lostState = threadViewModel.state.value
         // Only web's channel denial says the person left this channel (#12696 isChannelAccessDenial).
         val lostChannelId = lostState.payload.accessLostChannelIdOrNull()?.takeIf { lostState.channelAccessDenied }
@@ -3400,10 +3433,7 @@ private fun SharedThreadRouteContentContent(
     // local deletes during the 5s Undo window project directly onto the timeline.
     val messageMutationHost =
         rememberThreadMessageMutationHost(sharedStores, storeScope, currentServerId, data.bridge, composerDraftViewModel, threadViewModel)
-    val pendingLocalDeletes by
-        remember(messageMutationHost) {
-            messageMutationHost?.pendingLocalDeletes ?: MutableStateFlow(ThreadPendingLocalDeletes())
-        }.collectAsState()
+    val pendingLocalDeletes = rememberPendingLocalDeletes(messageMutationHost)
     val renderedTimelineSlice =
         timelineSlice
             .withPendingLocalDeletes(pendingLocalDeletes)
@@ -4323,15 +4353,16 @@ private fun SharedThreadRouteContentContent(
     @Composable
     fun ThreadTaskOpenSurfaceSection() {
         if (taskOpenSurfaceFlow.surface == null) return
-        val taskOpenDirectory by remember(conversationIdentityProvider, currentServerId) {
-            val provider = conversationIdentityProvider
-            val server = currentServerId?.takeIf { it.isNotBlank() }?.let(::ServerId)
-            if (provider == null || server == null) {
-                MutableStateFlow(SharedConversationDirectoryState())
+        val provider = conversationIdentityProvider
+        val server = currentServerId?.takeIf { it.isNotBlank() }?.let(::ServerId)
+        val taskOpenDirectory =
+            if (provider != null && server != null) {
+                remember(provider, server) { provider.observeServer(server) }
+                    .collectAsState(SharedConversationDirectoryState())
+                    .value
             } else {
-                provider.observeServer(server)
+                SharedConversationDirectoryState()
             }
-        }.collectAsState(SharedConversationDirectoryState())
         TaskOpenSurfaceHost(
             flow = taskOpenSurfaceFlow,
             detailsRepository = taskConversation.detailsRepository,
@@ -5557,7 +5588,7 @@ private fun rememberDmMainTimelineLabHidden(
     payload: RaftThreadScreenPayload,
     headerDmPeerIdentity: MemberDetailIdentity?,
 ): Boolean {
-    val flagRevision by serverFeatureFlags.snapshotRevision.collectAsState()
+    val flagRevision = rememberServerFeatureFlagRevision(serverFeatureFlags)
     return remember(
         serverFeatureFlags,
         serverId,
@@ -5588,7 +5619,7 @@ private fun rememberThreadComposerMentionScope(
     channelArchived: Boolean,
     channelAuthorityStore: build.raft.app.data.SharedChannelAuthorityStore? = null,
 ): ThreadComposerMentionScope {
-    val flagRevision by serverFeatureFlags.snapshotRevision.collectAsState()
+    val flagRevision = rememberServerFeatureFlagRevision(serverFeatureFlags)
     val privateMentionAddEnabled =
         remember(serverFeatureFlags, serverId, flagRevision) {
             serverFeatureFlags.isPrivateMentionAddEnabled(serverId)
@@ -5600,27 +5631,24 @@ private fun rememberThreadComposerMentionScope(
             serverId != null &&
             scopeChannelId != null &&
             channelAuthorityStore != null
-    val viewerAuthority by
-        remember(channelAuthorityStore, serverId, scopeChannelId, usesAuthorityStore) {
-            if (usesAuthorityStore) {
-                channelAuthorityStore!!.observe(serverId!!.value, scopeChannelId!!)
-            } else {
-                MutableStateFlow<build.raft.app.model.ChannelViewerAuthorityView>(
-                    build.raft.app.model.ChannelViewerAuthorityView.Loading
-                )
+    val viewerAuthority =
+        if (usesAuthorityStore) {
+            val authorityStore = channelAuthorityStore!!
+            val authorityServerId = serverId!!.value
+            val authorityChannelId = scopeChannelId!!
+            val observed by
+                remember(authorityStore, authorityServerId, authorityChannelId) {
+                    authorityStore.observe(authorityServerId, authorityChannelId)
+                }.collectAsState(authorityStore.viewOf(authorityServerId, authorityChannelId))
+            if (observed is build.raft.app.model.ChannelViewerAuthorityView.Loading) {
+                ThreadAfterMotionEffect(authorityStore, authorityServerId, authorityChannelId) {
+                    authorityStore.requestChannelAuthority(authorityServerId, authorityChannelId)
+                }
             }
-        }.collectAsState(
-            if (usesAuthorityStore) {
-                channelAuthorityStore!!.viewOf(serverId!!.value, scopeChannelId!!)
-            } else {
-                build.raft.app.model.ChannelViewerAuthorityView.Loading
-            }
-        )
-    ThreadAfterMotionEffect(usesAuthorityStore, channelAuthorityStore, serverId, scopeChannelId, viewerAuthority) {
-        if (usesAuthorityStore && viewerAuthority is build.raft.app.model.ChannelViewerAuthorityView.Loading) {
-            channelAuthorityStore!!.requestChannelAuthority(serverId!!.value, scopeChannelId!!)
+            observed
+        } else {
+            build.raft.app.model.ChannelViewerAuthorityView.Loading
         }
-    }
     val needsSeparateScopeSlice =
         !usesAuthorityStore &&
             baseMemberScopedMentions &&
@@ -5629,29 +5657,25 @@ private fun rememberThreadComposerMentionScope(
             scopeChannelId != null &&
             scopeChannelId != threadMembersChannelId?.value
     val scopeChannelIdObj = remember(scopeChannelId) { scopeChannelId?.let(::ChannelId) }
-    val separateScopeSlice by
-        remember(serverMembersStore, serverId, scopeChannelIdObj, needsSeparateScopeSlice) {
-            if (needsSeparateScopeSlice && serverMembersStore != null && serverId != null && scopeChannelIdObj != null) {
-                serverMembersStore.channelMemberSliceFlow(serverId, scopeChannelIdObj)
-            } else {
-                MutableStateFlow(SharedServerChannelMembersSlice(serverId = serverId?.value, channelId = scopeChannelId.orEmpty()))
+    val separateScopeSlice =
+        if (needsSeparateScopeSlice && serverMembersStore != null && serverId != null && scopeChannelIdObj != null) {
+            val observed by
+                remember(serverMembersStore, serverId, scopeChannelIdObj) {
+                    serverMembersStore.channelMemberSliceFlow(serverId, scopeChannelIdObj)
+                }.collectAsState(serverMembersStore.currentChannelMemberSlice(serverId, scopeChannelIdObj))
+            ThreadAfterMotionEffect(serverMembersStore, serverId, scopeChannelIdObj) {
+                serverMembersStore.loadChannelMembers(
+                    serverId = serverId,
+                    channelId = scopeChannelIdObj,
+                    priority = DataRequestPriority.Visible,
+                )
             }
-        }.collectAsState(
-            if (needsSeparateScopeSlice && serverMembersStore != null && serverId != null && scopeChannelIdObj != null) {
-                serverMembersStore.currentChannelMemberSlice(serverId, scopeChannelIdObj)
-            } else {
+            observed
+        } else {
+            remember(serverId?.value, scopeChannelId) {
                 SharedServerChannelMembersSlice(serverId = serverId?.value, channelId = scopeChannelId.orEmpty())
             }
-        )
-    ThreadAfterMotionEffect(needsSeparateScopeSlice, serverMembersStore, serverId, scopeChannelIdObj) {
-        if (needsSeparateScopeSlice && serverMembersStore != null && serverId != null && scopeChannelIdObj != null) {
-            serverMembersStore.loadChannelMembers(
-                serverId = serverId,
-                channelId = scopeChannelIdObj,
-                priority = DataRequestPriority.Visible,
-            )
         }
-    }
     val effectiveSlice =
         if (scopeChannelId != null && scopeChannelId == threadMembersChannelId?.value) {
             threadChannelMembersSlice

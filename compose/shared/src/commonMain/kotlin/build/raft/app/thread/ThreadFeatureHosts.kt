@@ -213,7 +213,7 @@ internal fun rememberThreadFeatureHosts(
             },
         )
     // worker_v1: per-server feature gate for the conversation Worker status line and worker.ended record rows.
-    val workerV1FlagRevision by sharedStores.serverFeatureFlags.snapshotRevision.collectAsState()
+    val workerV1FlagRevision = rememberServerFeatureFlagRevision(sharedStores.serverFeatureFlags)
     val workerV1ServerId = currentServerId?.trim()?.takeIf { it.isNotEmpty() }?.let(::ServerId)
     val workerV1Enabled =
         remember(sharedStores.serverFeatureFlags, workerV1ServerId, workerV1FlagRevision) {

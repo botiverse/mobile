@@ -43,7 +43,6 @@ import build.raft.app.taskConversationHeaderChrome
 import build.raft.app.taskViewInChannelAnchor
 import build.raft.app.thread.toRaftTimeCapabilities
 import build.raft.app.toRaftTimeCapabilities
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.onStart
 
 /**
@@ -94,26 +93,45 @@ internal fun rememberThreadTaskConversationHead(
     // Task v2: the task channel's people and agents for the assignee picker (web
     // `useChannelMembers(task.channelId)`); a task conversation has no members of its own.
     val taskConversationMembersServerId = currentServerId?.let(::ServerId)
-    val taskConversationMembersSlice by remember(serverMembersStore, taskConversationMembersServerId, taskConversationParentChannelId) {
-        val store = serverMembersStore
-        if (store != null && taskConversationMembersServerId != null && taskConversationParentChannelId != null) {
-            store.channelMemberSliceFlow(taskConversationMembersServerId, taskConversationParentChannelId)
-                .onStart {
-                    store.loadChannelMembers(taskConversationMembersServerId, taskConversationParentChannelId, DataRequestPriority.Visible)
-                }
+    val isTaskConversation = taskConversationId != null
+    val taskConversationMembersSlice =
+        if (
+            isTaskConversation &&
+            serverMembersStore != null &&
+            taskConversationMembersServerId != null &&
+            taskConversationParentChannelId != null
+        ) {
+            remember(serverMembersStore, taskConversationMembersServerId, taskConversationParentChannelId) {
+                serverMembersStore.channelMemberSliceFlow(taskConversationMembersServerId, taskConversationParentChannelId)
+                    .onStart {
+                        serverMembersStore.loadChannelMembers(
+                            taskConversationMembersServerId,
+                            taskConversationParentChannelId,
+                            DataRequestPriority.Visible,
+                        )
+                    }
+            }.collectAsState(
+                SharedServerChannelMembersSlice(
+                    serverId = currentServerId,
+                    channelId = taskConversationParentChannelId.value,
+                )
+            ).value
         } else {
-            MutableStateFlow(SharedServerChannelMembersSlice(serverId = currentServerId, channelId = taskConversationParentChannelId?.value.orEmpty()))
+            remember(currentServerId, taskConversationParentChannelId?.value) {
+                SharedServerChannelMembersSlice(
+                    serverId = currentServerId,
+                    channelId = taskConversationParentChannelId?.value.orEmpty(),
+                )
+            }
         }
-    }.collectAsState(SharedServerChannelMembersSlice(serverId = currentServerId, channelId = taskConversationParentChannelId?.value.orEmpty()))
-    val taskConversationDirectory by remember(conversationIdentityProvider, taskConversationMembersServerId) {
-        val provider = conversationIdentityProvider
-        val server = taskConversationMembersServerId
-        if (provider == null || server == null) {
-            MutableStateFlow(SharedConversationDirectoryState())
+    val taskConversationDirectory =
+        if (isTaskConversation && conversationIdentityProvider != null && taskConversationMembersServerId != null) {
+            remember(conversationIdentityProvider, taskConversationMembersServerId) {
+                conversationIdentityProvider.observeServer(taskConversationMembersServerId)
+            }.collectAsState(SharedConversationDirectoryState()).value
         } else {
-            provider.observeServer(server)
+            remember { SharedConversationDirectoryState() }
         }
-    }.collectAsState(SharedConversationDirectoryState())
     // Web canWriteTasksInChannel (slock #15155): status, assignee, title / description edit and
     // Delete only where the reader may write the task's channel (joined, not archived). A channel
     // this page does not know stays writable; the server refuses with its sentence and trace id.
