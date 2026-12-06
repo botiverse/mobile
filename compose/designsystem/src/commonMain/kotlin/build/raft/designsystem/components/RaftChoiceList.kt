@@ -31,6 +31,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -493,6 +498,9 @@ private fun ChoiceListHeading(text: String) {
     }
 }
 
+/** The keys that choose a focused row (selectable/toggleable's own: Enter, NumPad Enter, Space). */
+private val RaftChoiceListActivationKeys = setOf(Key.Enter, Key.NumPadEnter, Key.Spacebar, Key.DirectionCenter)
+
 @Composable
 private fun <T> ChoiceListRow(
     item: RaftChoiceListItem<T>,
@@ -512,9 +520,12 @@ private fun <T> ChoiceListRow(
     val hovered = enabled && isHovered
     val focused = enabled && isFocused
     val dismissKeyboard = rememberRaftKeyboardDismiss()
-    // A tap ends typing; a row chosen from a hardware keyboard (it holds focus) keeps its focus.
+    // A tap (finger, mouse, screen reader) ends typing; a row chosen with Enter or Space from a
+    // hardware keyboard keeps its focus, so keyboard navigation goes on from it.
+    val keyActivated = remember { BooleanArray(1) }
     val choose = {
-        if (!isFocused) dismissKeyboard()
+        if (!keyActivated[0]) dismissKeyboard()
+        keyActivated[0] = false
         onClick()
     }
     val labelStyle = typography.subhead.copy(fontWeight = FontWeight.SemiBold)
@@ -535,6 +546,10 @@ private fun <T> ChoiceListRow(
                     .then(if (hovered) Modifier.background(colors.brandSoft, chipShape) else Modifier)
                     .raftPressOverlay(pressed, raftPressOverlayColor(RaftPressSurface.Paper, colors), RaftRadius.Chip)
                     .raftPointerHover(source)
+                    .onPreviewKeyEvent { event ->
+                        if (event.type == KeyEventType.KeyDown && event.key in RaftChoiceListActivationKeys) keyActivated[0] = true
+                        false
+                    }
                     .then(
                         if (multiple) {
                             Modifier.toggleable(selected, source, indication = null, enabled = enabled, role = Role.Checkbox, onValueChange = { choose() })
