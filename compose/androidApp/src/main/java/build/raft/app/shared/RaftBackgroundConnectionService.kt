@@ -75,6 +75,8 @@ class RaftBackgroundConnectionService : Service() {
             if (!promoteToForeground()) {
                 // Residual risk: if startForeground itself threw, the system may still raise the foreground
                 // timeout crash for this start; nothing else can satisfy it.
+                running = false
+                AndroidAppScopeRealtimeOwner.disableBackgroundKeepAlive("background_connection_service_promote_failed")
                 stopSelf(startId)
                 return START_NOT_STICKY
             }
@@ -103,6 +105,9 @@ class RaftBackgroundConnectionService : Service() {
                 // promoteToForeground and running=true so concurrent stop() never sees both
                 // startPending and running false during the onStartCommand transition window.
                 pendingStarts.updateAndGet { (it - 1).coerceAtLeast(0) }
+            }
+            if (!active) {
+                AndroidAppScopeRealtimeOwner.syncDefaultNetworkCallback("background_connection_service_inactive")
             }
         }
     }
@@ -145,11 +150,23 @@ class RaftBackgroundConnectionService : Service() {
         }
     }
 
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        running = false
+        RaftAppLog.w(LOG_TAG, "background_connection_service_timeout startId=$startId fgsType=$fgsType")
+        stopSelf(startId)
+        if (!active) {
+            AndroidAppScopeRealtimeOwner.disableBackgroundKeepAlive("background_connection_service_timeout")
+            AndroidAppScopeRealtimeOwner.syncDefaultNetworkCallback("background_connection_service_timeout")
+        }
+    }
+
     override fun onDestroy() {
         running = false
         pendingStarts.set(0)
         stopQueued = false
         RaftAppLog.w(LOG_TAG, "background_connection_service_destroyed")
+        AndroidAppScopeRealtimeOwner.disableBackgroundKeepAlive("background_connection_service_destroyed")
+        AndroidAppScopeRealtimeOwner.syncDefaultNetworkCallback("background_connection_service_destroyed")
         super.onDestroy()
     }
 
@@ -212,6 +229,14 @@ class RaftBackgroundConnectionService : Service() {
                 )
             }.onFailure { error ->
                 pendingStarts.updateAndGet { (it - 1).coerceAtLeast(0) }
+                if (!active) {
+                    AndroidAppScopeRealtimeOwner.disableBackgroundKeepAlive(
+                        "background_connection_service_start_request_failed"
+                    )
+                    AndroidAppScopeRealtimeOwner.syncDefaultNetworkCallback(
+                        "background_connection_service_start_request_failed"
+                    )
+                }
                 RaftAppLog.w(
                     LOG_TAG,
                     "background_connection_service_start_request_failed source=$source " +

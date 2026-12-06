@@ -234,7 +234,12 @@ internal class AndroidFcmReachabilityStateMachine(
                     effects += FcmProbeEffect.CancelRetryProbe
                 }
                 if (autoFallbackActive && state is FcmReachabilityState.Reachable) {
-                    maybeCompleteDwellLocked(now, reason = "fcm_dwell_elapsed", effects = effects)
+                    maybeCompleteDwellLocked(
+                        now = now,
+                        reason = "fcm_dwell_elapsed",
+                        effects = effects,
+                        allowSchedule = false,
+                    )
                 }
                 return@synchronized effects
             }
@@ -459,7 +464,41 @@ internal class AndroidFcmReachabilityStateMachine(
         maybeCompleteDwellLocked(now, reason = reason, effects = effects)
     }
 
-    private fun maybeCompleteDwellLocked(now: Long, reason: String, effects: MutableList<FcmProbeEffect>) {
+    /**
+     * Synchronous transition when the app leaves the foreground: aborts any in-flight probe without
+     * counting a miss and cancels background timers without scheduling new ones. Returning to the
+     * foreground re-evaluates and re-arms dwell/probe timers if still needed.
+     */
+    fun onAppBackgrounded(): List<FcmProbeEffect> =
+        synchronized(lock) {
+            val now = clockMillis()
+            val effects = mutableListOf<FcmProbeEffect>()
+            if (state is FcmReachabilityState.Probing) {
+                effects += FcmProbeEffect.CancelMissTimeout
+                state = previousStateBeforeProbe
+            }
+            if (nextRetryAllowedAtMillis != null) {
+                effects += FcmProbeEffect.CancelRetryProbe
+            }
+            if (autoFallbackActive && state is FcmReachabilityState.Reachable) {
+                maybeCompleteDwellLocked(
+                    now = now,
+                    reason = "fcm_dwell_elapsed",
+                    effects = effects,
+                    allowSchedule = false,
+                )
+            } else {
+                effects += FcmProbeEffect.CancelDwellExpiry
+            }
+            effects
+        }
+
+    private fun maybeCompleteDwellLocked(
+        now: Long,
+        reason: String,
+        effects: MutableList<FcmProbeEffect>,
+        allowSchedule: Boolean = true,
+    ) {
         if (!autoFallbackActive) {
             effects += FcmProbeEffect.CancelDwellExpiry
             return
@@ -471,8 +510,10 @@ internal class AndroidFcmReachabilityStateMachine(
             autoFallbackActivatedAtMillis = null
             effects += FcmProbeEffect.CancelDwellExpiry
             effects += FcmProbeEffect.AutoFallbackChanged(active = false, reason = reason)
-        } else {
+        } else if (allowSchedule) {
             effects += FcmProbeEffect.ScheduleDwellExpiry(delayMillis = minFallbackDwellMillis - elapsed)
+        } else {
+            effects += FcmProbeEffect.CancelDwellExpiry
         }
     }
 

@@ -17,6 +17,7 @@ import build.raft.app.data.InboxFilter
 import build.raft.app.data.InMemoryRaftAuthSessionStore
 import build.raft.app.data.KeyValueAuthSessionStore
 import build.raft.app.data.ProcessActivityUnreadProjectionCache
+import build.raft.app.data.RaftProcessForegroundGate
 import build.raft.app.data.RealChannelRepository
 import build.raft.app.data.RealInboxRepository
 import build.raft.app.data.RealMemberRepository
@@ -112,29 +113,28 @@ class SlockActivityWidgetProvider : AppWidgetProvider() {
         fun refreshAllWidgets(context: Context) {
             val appContext = context.applicationContext
             scope.launch {
+                if (!RaftProcessForegroundGate.foreground.value) return@launch
                 val appWidgetManager = AppWidgetManager.getInstance(appContext)
                 val appWidgetIds =
                     appWidgetManager.getAppWidgetIds(
                         ComponentName(appContext, SlockActivityWidgetProvider::class.java)
                     )
                 if (appWidgetIds.isEmpty()) return@launch
-                val cache = RaftWidgetCache(appContext)
-                appWidgetIds.forEach { widgetId ->
-                    val views = buildRemoteViews(appContext, widgetId, cache.read(widgetId, refreshing = true))
-                    appWidgetManager.updateAppWidget(widgetId, views)
-                }
-                refreshWidgetsOnIo(appContext, appWidgetManager, appWidgetIds)
+                refreshWidgetsOnIo(appContext, appWidgetManager, appWidgetIds, requireForeground = true)
             }
         }
 
         private suspend fun refreshWidgetsOnIo(
             context: Context,
             appWidgetManager: AppWidgetManager,
-            appWidgetIds: IntArray
+            appWidgetIds: IntArray,
+            requireForeground: Boolean = false,
         ) {
             val cache = RaftWidgetCache(context)
             appWidgetIds.forEach { appWidgetId ->
-                val state = loadWidgetState(context, appWidgetId, cache.read(appWidgetId))
+                if (requireForeground && !RaftProcessForegroundGate.foreground.value) return
+                val state = loadWidgetState(context, appWidgetId, cache.read(appWidgetId), requireForeground)
+                if (requireForeground && !RaftProcessForegroundGate.foreground.value) return
                 cache.write(appWidgetId, state)
                 val views = buildRemoteViews(context, appWidgetId, state)
                 appWidgetManager.updateAppWidget(appWidgetId, views)
@@ -144,7 +144,8 @@ class SlockActivityWidgetProvider : AppWidgetProvider() {
         private suspend fun loadWidgetState(
             context: Context,
             appWidgetId: Int,
-            previous: RaftWidgetState
+            previous: RaftWidgetState,
+            requireForeground: Boolean = false,
         ): RaftWidgetState {
             val storedSessionStore = KeyValueAuthSessionStore(androidMMKVAuthKeyValueStore(context))
             val session = storedSessionStore.readSession()
@@ -178,12 +179,14 @@ class SlockActivityWidgetProvider : AppWidgetProvider() {
             var homeResult = fetchHome() ?: return previous.asStale(RaftWidgetStaleReason.CouldNotRefresh)
             var attempt = 1
             while (attempt < WIDGET_HOME_ATTEMPTS) {
+                if (requireForeground && !RaftProcessForegroundGate.foreground.value) break
                 val errorCode = (homeResult as? DataResult.Error)?.error?.code ?: break
                 if (!isWidgetTransientCancel(errorCode)) break
                 // The first refresh after the configure screen closes races the app's background edge, which
                 // retires in-flight reads (status 0, "lifecycle_retired"); a read is safe to repeat.
                 RaftAppLog.d(TAG, "home refresh cancelled code=$errorCode attempt=$attempt; retrying")
                 delay(WIDGET_HOME_RETRY_DELAY_MS)
+                if (requireForeground && !RaftProcessForegroundGate.foreground.value) break
                 attempt++
                 homeResult = fetchHome() ?: return previous.asStale(RaftWidgetStaleReason.CouldNotRefresh)
             }

@@ -23,6 +23,7 @@ import build.raft.app.core.data.auth.androidMMKVLocalPreferenceKeyValueStore
 import build.raft.app.core.data.diagnostics.RaftAppLog
 import build.raft.app.data.RaftDesktopShortcutContract
 import build.raft.app.data.RaftDesktopShortcutItem
+import build.raft.app.data.RaftProcessForegroundGate
 import build.raft.app.data.RaftShareSuggestion
 import build.raft.app.data.RaftShareSuggestionContract
 import build.raft.app.data.RaftShareSuggestionKind
@@ -107,6 +108,7 @@ internal class AndroidDynamicShortcutCoordinatorEngine(
     },
     private val launchIdClock: () -> Long = System::currentTimeMillis,
     private val iconFactory: (Context, RaftShareSuggestion) -> IconCompat = ::buildAndroidShareSuggestionIcon,
+    private val isProcessForeground: () -> Boolean = { RaftProcessForegroundGate.foreground.value },
     private val logDebug: (String) -> Unit = { message -> RaftAppLog.d(TAG, message) },
     private val logWarn: (String) -> Unit = { message -> RaftAppLog.w(TAG, message) }
 ) : RaftShareSuggestionsHost {
@@ -118,10 +120,12 @@ internal class AndroidDynamicShortcutCoordinatorEngine(
     private var shareSuggestions: List<RaftShareSuggestion> = emptyList()
     private var shareSuggestionsPublished: Boolean = false
     private var requestedPurgeGeneration: Long = 0L
+    private var deferredSnapshot: Snapshot? = null
     private var requestedPurgeReason: String? = null
     private var pendingGeneration: Long = 0L
 
-    // Guarded by [applyLock].
+    // Written under [applyLock]; volatile for lock-free read in [shouldDeferWhenBackground].
+    @Volatile
     private var appliedPurgeGeneration: Long = 0L
     private var lastAppliedSignature: String? = null
 
@@ -215,11 +219,36 @@ internal class AndroidDynamicShortcutCoordinatorEngine(
     private fun isCurrentGeneration(generation: Long): Boolean =
         synchronized(stateLock) { generation == pendingGeneration }
 
+    private fun shouldDeferWhenBackground(snapshot: Snapshot): Boolean =
+        !snapshot.clearAll && appliedPurgeGeneration >= snapshot.requestedPurgeGeneration
+
+    private fun deferIfBackground(snapshot: Snapshot): Boolean {
+        if (!shouldDeferWhenBackground(snapshot)) return false
+        return synchronized(stateLock) {
+            if (!isProcessForeground()) {
+                if (snapshot.generation == pendingGeneration) {
+                    deferredSnapshot = snapshot
+                }
+                true
+            } else {
+                false
+            }
+        }
+    }
+
     private fun schedule(snapshot: Snapshot) {
+        if (deferIfBackground(snapshot)) return
+        synchronized(stateLock) {
+            if (snapshot.generation == pendingGeneration) {
+                deferredSnapshot = null
+            }
+        }
         executor("sync-dynamic-shortcuts") {
             if (isCurrentGeneration(snapshot.generation)) {
+                if (deferIfBackground(snapshot)) return@executor
                 synchronized(applyLock) {
                     if (isCurrentGeneration(snapshot.generation)) {
+                        if (deferIfBackground(snapshot)) return@synchronized
                         try {
                             applySnapshotLocked(snapshot)
                         } catch (e: Throwable) {
@@ -229,6 +258,16 @@ internal class AndroidDynamicShortcutCoordinatorEngine(
                 }
             }
         }
+    }
+
+    internal fun onAppForegrounded() {
+        val pending =
+            synchronized(stateLock) {
+                val candidate = deferredSnapshot
+                deferredSnapshot = null
+                candidate?.takeIf { it.generation == pendingGeneration }
+            } ?: return
+        schedule(pending)
     }
 
     private fun applySnapshotLocked(snapshot: Snapshot) {
@@ -585,6 +624,10 @@ object AndroidDynamicShortcutCoordinator {
 
     internal fun clear(reason: String) {
         engine?.clear(reason)
+    }
+
+    internal fun onAppForegrounded() {
+        engine?.onAppForegrounded()
     }
 
     internal fun resetForTests() {

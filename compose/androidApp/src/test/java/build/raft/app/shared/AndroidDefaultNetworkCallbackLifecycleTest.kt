@@ -23,9 +23,13 @@ class AndroidDefaultNetworkCallbackLifecycleTest {
             AndroidDefaultNetworkCallbackPolicy.shouldBeRegistered(foreground, keepAlive, service)
 
         assertTrue(wanted(foreground = true, keepAlive = false, service = false))
-        assertFalse("hidden, no background connection", wanted(foreground = false, keepAlive = false, service = false))
-        assertTrue("hidden with keep-alive", wanted(foreground = false, keepAlive = true, service = false))
+        assertFalse("hidden, no background service", wanted(foreground = false, keepAlive = false, service = false))
+        assertFalse(
+            "hidden with stale keep-alive but no active foreground service must unregister",
+            wanted(foreground = false, keepAlive = true, service = false),
+        )
         assertTrue("hidden while the service runs or starts", wanted(foreground = false, keepAlive = false, service = true))
+        assertTrue("hidden with keep-alive backed by active service", wanted(foreground = false, keepAlive = true, service = true))
     }
 
     @Test

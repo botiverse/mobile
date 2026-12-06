@@ -70,6 +70,7 @@ internal object AndroidAppScopeRealtimeOwner {
     private val connectivityScope = CoroutineScope(SupervisorJob() + connectivityIoDispatcher)
 
     private var realtimeClient: SocketIoRealtimeClient? = null
+    private var realtimeHostContext: AndroidAppScopeRealtimeHostContext? = null
     private var realtimeRuntime: RaftRealtimeAppScopeRuntime? = null
     private var realtimeConnectionWitness: RealtimeConnectionWitnessToken? = null
     private var realtimeConnectJob: Job? = null
@@ -141,6 +142,8 @@ internal object AndroidAppScopeRealtimeOwner {
                     RaftRatingPrompt.onAppForeground()
                 }
                 RaftResumeFrameProbe.onAppShown()
+                RaftAndroidWebViewWarmup.onAppShown()
+                AndroidDynamicShortcutCoordinator.onAppForegrounded()
                 flushHiddenNetworkCallbackSummary()
                 installedApplicationContext?.let { context ->
                     onAppShown(context, source = "process_activity_started")
@@ -171,6 +174,7 @@ internal object AndroidAppScopeRealtimeOwner {
                 RaftProductEvents.onAppBackground()
                 RaftRatingPrompt.onAppBackground()
                 RaftResumeFrameProbe.onAppHidden()
+                RaftAndroidWebViewWarmup.onAppHidden()
                 onAppHidden(source = "process_activity_stopped")
                 installedApplicationContext?.let { context ->
                     AndroidFcmReachabilityController.onAppBackgrounded(context)
@@ -335,7 +339,7 @@ internal object AndroidAppScopeRealtimeOwner {
      * front, or hidden with a background connection) and unregisters it otherwise, serialized off
      * the main thread.
      */
-    private fun syncDefaultNetworkCallback(source: String) {
+    internal fun syncDefaultNetworkCallback(source: String) {
         networkCallbackCoordinator?.sync(source = source)
     }
 
@@ -1139,6 +1143,7 @@ internal object AndroidAppScopeRealtimeOwner {
         if (!disconnected) return
         if (shouldDisposeRuntimeForSessionEnd(cleanReason)) {
             realtimeClient = null
+            realtimeHostContext = null
             realtimeRuntime = null
         }
         realtimeConnectionWitness = null
@@ -1267,7 +1272,7 @@ internal object AndroidAppScopeRealtimeOwner {
                 hostContext.client.setReconnectAllowed(realtimeReconnectAllowedFor(serverId))
                 val runtime = bootstrapRealtime(hostContext)
                 syncRuntimeVisibility(runtime, appVisibility)
-                MultiSessionRuntime(serverId, hostContext.client, runtime)
+                MultiSessionRuntime(serverId, hostContext.client, hostContext, runtime)
             },
             disconnectRuntime = { serverId, holder, reason ->
                 holder.connectJob?.cancel()
@@ -1373,6 +1378,7 @@ internal object AndroidAppScopeRealtimeOwner {
         val runtime = bootstrapRealtime(hostContext)
         syncRuntimeVisibility(runtime, appVisibility)
         realtimeClient = hostContext.client
+        realtimeHostContext = hostContext
         realtimeRuntime = runtime
         return runtime
     }
@@ -1508,17 +1514,42 @@ internal object AndroidAppScopeRealtimeOwner {
         }
 
     private fun syncRealtimeReconnectPolicy() {
+        val reconnectAllowed = realtimeReconnectAllowed()
+        if (reconnectAllowed) {
+            realtimeHostContext?.ensurePushDeliveryStatusRefresh()
+        } else {
+            realtimeHostContext?.stopPushDeliveryStatusRefresh()
+        }
         if (multiSessionReconcile) {
-            realtimeClient?.setReconnectAllowed(realtimeReconnectAllowed())
+            realtimeClient?.setReconnectAllowed(reconnectAllowed)
             // Every runtime the registry holds, the ones in their release grace too: hidden, they must not
             // reconnect on their own unless they are the primary one.
+            val runtimes = multiSessionRegistry?.runtimes().orEmpty()
+            runtimes.forEach { holder ->
+                val holderAllowed =
+                    when {
+                        appVisibility == AppVisibility.Foreground -> true
+                        backgroundKeepAliveEnabled && holder.serverId == multiSessionPrimaryServerId -> true
+                        else -> false
+                    }
+                if (holderAllowed) {
+                    holder.hostContext.ensurePushDeliveryStatusRefresh()
+                } else {
+                    holder.hostContext.stopPushDeliveryStatusRefresh()
+                }
+            }
             applyMultiSessionReconnectPolicy(
-                clients = multiSessionRegistry?.runtimes().orEmpty().map { holder -> holder.serverId to holder.client },
+                clients = runtimes.map { holder -> holder.serverId to holder.client },
                 primaryServerId = multiSessionPrimaryServerId,
                 visibility = appVisibility,
                 backgroundKeepAliveEnabled = backgroundKeepAliveEnabled,
             )
             return
+        }
+        if (reconnectAllowed) {
+            currentMultiSessionRuntimes().forEach { it.hostContext.ensurePushDeliveryStatusRefresh() }
+        } else {
+            currentMultiSessionRuntimes().forEach { it.hostContext.stopPushDeliveryStatusRefresh() }
         }
         applyRealtimeReconnectPolicy(
             clients =
@@ -1591,6 +1622,7 @@ internal object AndroidAppScopeRealtimeOwner {
     private data class MultiSessionRuntime(
         val serverId: ServerId,
         val client: SocketIoRealtimeClient,
+        val hostContext: AndroidAppScopeRealtimeHostContext,
         val runtime: RaftRealtimeAppScopeRuntime,
         var connectJob: Job? = null,
         var witness: RealtimeConnectionWitnessToken? = null,
