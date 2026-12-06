@@ -803,8 +803,9 @@ private fun ThreadMessagesListContent(
             epoch != commandId.epoch || pendingId == null
         }
     }
-    LaunchedEffect(closeReq, renderPayload.status, renderPayload.messages.size) {
-        val request = closeReq ?: return@LaunchedEffect
+    if (closeReq != null) {
+        LaunchedEffect(closeReq, renderPayload.status, renderPayload.messages.size) {
+            val request = closeReq
         val posted = adaptiveReadyPosted?.value ?: localAdaptiveReadyPosted
         if (posted) return@LaunchedEffect
         if (
@@ -1041,6 +1042,7 @@ private fun ThreadMessagesListContent(
             crossProcess = true,
             source = "adaptive_detail_ready",
         )
+        }
     }
     // task #990 kill-switch: the kill-switch gates run inside long-lived
     // coroutines (the focused session's watch loop, the origin correction's
@@ -1934,17 +1936,16 @@ private fun ThreadMessagesListContent(
         !initialBottomAnchorReady && latestItemIndex >= 0 &&
             !revealLatestLocalSendBeforeInitialAnchor &&
             !adaptiveAnchorRestoreInFlight
-    LaunchedEffect(
-        threadInstanceKey,
-        renderPayload.status,
-        renderPayload.messages.size,
-        renderConfig.backgroundRefreshing,
-        initialBottomAnchorReady,
-        latestItemIndex,
-        revealLatestLocalSendBeforeInitialAnchor,
-        initialBottomAnchorPending
-    ) {
-        if (initialBottomAnchorPending) {
+    if (initialBottomAnchorPending) {
+        LaunchedEffect(
+            threadInstanceKey,
+            renderPayload.status,
+            renderPayload.messages.size,
+            renderConfig.backgroundRefreshing,
+            initialBottomAnchorReady,
+            latestItemIndex,
+            revealLatestLocalSendBeforeInitialAnchor,
+        ) {
             diagnosticsLogger(
                 "thread_messages_visible_state instance=$threadInstanceKey " +
                     "status=${renderPayload.status} messages=${renderPayload.messages.size} " +

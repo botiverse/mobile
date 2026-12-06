@@ -18,7 +18,6 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -114,7 +113,7 @@ internal fun rememberTaskWaitingOnYouEnabled(
     flags: SharedServerFeatureFlags?,
     serverId: ServerId?,
 ): Boolean {
-    val revision = flags?.snapshotRevision?.collectAsState()?.value
+    val revision = flags?.let { rememberServerFeatureFlagRevision(it) }
     return remember(flags, serverId?.value, revision) {
         flags?.isTaskWaitingOnYouEnabled(serverId) == true
     }

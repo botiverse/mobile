@@ -17,7 +17,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -80,7 +79,7 @@ internal val LocalThreadMessageMutationHost = compositionLocalOf<ThreadMessageMu
 /** Whether `message_edit_delete_v0` is on for [serverId] (follows the flag snapshot). */
 @Composable
 internal fun rememberMessageEditDeleteEnabled(flags: SharedServerFeatureFlags, serverId: ServerId?): Boolean {
-    val revision by key(flags) { flags.snapshotRevision.collectAsState() }
+    val revision = rememberServerFeatureFlagRevision(flags)
     return remember(flags, serverId, revision) { flags.isMessageEditDeleteEnabled(serverId) }
 }
 

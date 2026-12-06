@@ -1,7 +1,6 @@
 package build.raft.app.thread
 
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import build.raft.app.shell.RaftNativeNavBarAction
@@ -181,7 +180,7 @@ internal fun rememberPhoneConversationHeaderPrimaryConfig(
     flags: SharedServerFeatureFlags?,
     serverId: ServerId?,
 ): PhoneConversationHeaderPrimaryConfig {
-    val revision = flags?.snapshotRevision?.collectAsState()?.value
+    val revision = flags?.let { rememberServerFeatureFlagRevision(it) }
     return remember(flags, serverId?.value, revision) {
         flags?.snapshotFor(serverId)?.phoneConversationHeaderPrimaryConfig()
             ?: PhoneConversationHeaderPrimaryConfig.Default

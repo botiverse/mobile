@@ -240,7 +240,7 @@ internal fun rememberThreadRouteActionCards(
         rememberThreadActionCardMigrateAccess(currentSession, currentServerId, threadServerMembersEntry)
     val evaluateInviteExternalAccess =
         rememberThreadActionCardInviteExternalAccess(currentSession, currentServerId, sharedHomeState)
-    val featureFlagRevision by sharedStores.serverFeatureFlags.snapshotRevision.collectAsState()
+    val featureFlagRevision = rememberServerFeatureFlagRevision(sharedStores.serverFeatureFlags)
     val mcpAccountModelEnabled =
         remember(sharedStores, currentServerId, featureFlagRevision) {
             sharedStores.serverFeatureFlags.isMcpAccountModelEnabled(currentServerId?.takeIf { it.isNotBlank() }?.let(::ServerId))

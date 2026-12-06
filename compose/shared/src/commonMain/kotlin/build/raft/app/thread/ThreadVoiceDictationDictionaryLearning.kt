@@ -2,10 +2,13 @@ package build.raft.app.thread
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -15,6 +18,7 @@ import build.raft.app.data.RaftPrivacyMode
 import build.raft.app.data.RaftSharedStoreRegistry
 import build.raft.app.data.RaftShellStoreScope
 import build.raft.app.data.RaftTelemetryPrivacy
+import build.raft.app.data.VoiceDictationDictionaryNotice
 import build.raft.app.data.VoiceDictationDictionaryTarget
 import build.raft.app.data.VoiceDictationV2Controller
 import build.raft.app.resources.*
@@ -50,6 +54,8 @@ internal class ThreadVoiceDictationDictionarySnapshot internal constructor() {
     internal var dictatedTarget: VoiceDictationDictionaryTarget? = null
     /** A dictation is running or draining: its end has not been seen yet. */
     internal var dictating: Boolean = false
+    internal var hasDictated: Boolean by mutableStateOf(false)
+        private set
 
     /**
      * The conversation the running dictation started in; null once the composer moved to another
@@ -65,6 +71,7 @@ internal class ThreadVoiceDictationDictionarySnapshot internal constructor() {
             val startedHere = target != null && dictationTarget == target
             dictated = composerText.takeIf { startedHere && it.isNotBlank() }
             dictatedTarget = target.takeIf { dictated != null }
+            hasDictated = dictated != null
             dictationTarget = null
         }
         dictating = busy
@@ -97,6 +104,7 @@ internal class ThreadVoiceDictationDictionarySnapshot internal constructor() {
     private fun drop() {
         dictated = null
         dictatedTarget = null
+        hasDictated = false
     }
 }
 
@@ -122,22 +130,25 @@ internal fun rememberThreadVoiceDictationDictionarySnapshot(
     val currentTarget by rememberUpdatedState(target)
     val store = remember { RaftSharedStoreRegistry.currentOrNull()?.voiceDictationDictionaryStore }
     val controller: VoiceDictationV2Controller? = host?.controller
-    LaunchedEffect(snapshot, target) { snapshot.onTargetChanged(target) }
-    LaunchedEffect(snapshot, controller) {
-        controller ?: return@LaunchedEffect
-        controller.state
-            // A whole-utterance HTTP fallback (#6281) still has to land its text: not ended yet.
-            .map { it.isActive || it.hasBackgroundDrain || it.fallbackUploading }
-            .distinctUntilChanged()
-            .collect { busy ->
-                if (busy && !snapshot.dictating) store?.onVoiceButtonPressed(currentTarget?.serverId)
-                snapshot.onDictationBusyChanged(busy, currentRead(), currentTarget)
+    SideEffect { snapshot.onTargetChanged(target) }
+    if (controller != null) {
+        LaunchedEffect(snapshot, controller) {
+            controller.state
+                // A whole-utterance HTTP fallback (#6281) still has to land its text: not ended yet.
+                .map { it.isActive || it.hasBackgroundDrain || it.fallbackUploading }
+                .distinctUntilChanged()
+                .collect { busy ->
+                    if (busy && !snapshot.dictating) store?.onVoiceButtonPressed(currentTarget?.serverId)
+                    snapshot.onDictationBusyChanged(busy, currentRead(), currentTarget)
+                }
+        }
+        if (snapshot.hasDictated) {
+            LaunchedEffect(snapshot) {
+                snapshotFlow { currentRead().isBlank() }
+                    .distinctUntilChanged()
+                    .collect { blank -> if (blank) snapshot.onComposerBlank() }
             }
-    }
-    LaunchedEffect(snapshot) {
-        snapshotFlow { currentRead().isBlank() }
-            .distinctUntilChanged()
-            .collect { blank -> if (blank) snapshot.onComposerBlank() }
+        }
     }
     return snapshot
 }
@@ -166,21 +177,27 @@ internal fun voiceDictationDictionaryNoticeVisible(
 ): Boolean = hasNotice && flagOn && learningOn && canShowSurface && !hasError && !fallbackActive && !showLowQuota
 
 @Composable
-private fun rememberVoiceDictationDictionaryNoticeVisible(host: ThreadVoiceDictationHost, composerEditable: Boolean): Boolean {
-    val store = remember { RaftSharedStoreRegistry.currentOrNull()?.voiceDictationDictionaryStore } ?: return false
-    val notice by store.notice.collectAsState()
+private fun rememberVoiceDictationDictionaryVisibleNotice(
+    host: ThreadVoiceDictationHost,
+    composerEditable: Boolean,
+): VoiceDictationDictionaryNotice? {
+    if (!host.canShow(composerEditable)) return null
+    val store = remember { RaftSharedStoreRegistry.currentOrNull()?.voiceDictationDictionaryStore } ?: return null
+    val notice = store.notice.collectAsState().value ?: return null
     val dictionaryState by store.state.collectAsState()
     val state by host.controller.state.collectAsState()
     val privacyMode by RaftTelemetryPrivacy.state.collectAsState()
-    return voiceDictationDictionaryNoticeVisible(
-        hasNotice = notice != null && notice?.userId == dictionaryState.userId,
-        flagOn = store.flagEnabled(host.serverId),
-        learningOn = privacyMode == RaftPrivacyMode.Off && dictionaryState.snapshot?.settings?.autoLearnEnabled == true,
-        canShowSurface = host.canShow(composerEditable),
-        hasError = state.error != null,
-        fallbackActive = state.fallbackUploading || state.fallbackRetry != null,
-        showLowQuota = host.lowQuotaDismissState.shouldShowLowQuota(state, serverId = host.serverId),
-    )
+    val visible =
+        voiceDictationDictionaryNoticeVisible(
+            hasNotice = notice.userId == dictionaryState.userId,
+            flagOn = store.flagEnabled(host.serverId),
+            learningOn = privacyMode == RaftPrivacyMode.Off && dictionaryState.snapshot?.settings?.autoLearnEnabled == true,
+            canShowSurface = true,
+            hasError = state.error != null,
+            fallbackActive = state.fallbackUploading || state.fallbackRetry != null,
+            showLowQuota = host.lowQuotaDismissState.shouldShowLowQuota(state, serverId = host.serverId),
+        )
+    return if (visible) notice else null
 }
 
 /**
@@ -195,9 +212,8 @@ internal fun ThreadVoiceDictationDictionaryNoticeSlot(
     modifier: Modifier = Modifier,
 ) {
     if (host == null) return
-    if (!rememberVoiceDictationDictionaryNoticeVisible(host, composerEditable)) return
+    val notice = rememberVoiceDictationDictionaryVisibleNotice(host, composerEditable) ?: return
     val store = remember { RaftSharedStoreRegistry.currentOrNull()?.voiceDictationDictionaryStore } ?: return
-    val notice = store.notice.collectAsState().value ?: return
     val pager = LocalActivity.current.getPager() as Pager
     val storeScope =
         remember(pager.pageData.params.toString(), pager.pagerId) {
@@ -245,7 +261,7 @@ internal fun ThreadVoiceDictationPostDictationSlot(
     stackedAbovePx: Int = 0,
 ) {
     if (host == null) return
-    if (rememberVoiceDictationDictionaryNoticeVisible(host, composerEditable)) return
+    if (rememberVoiceDictationDictionaryVisibleNotice(host, composerEditable) != null) return
     ThreadVoiceDictationFeedbackOverlaySlot(
         host = host,
         composerEditable = composerEditable,

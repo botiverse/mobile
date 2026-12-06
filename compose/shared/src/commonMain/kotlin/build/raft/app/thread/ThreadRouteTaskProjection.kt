@@ -5,6 +5,7 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import build.raft.app.RaftTaskConversationChannelKind
 import build.raft.app.RaftThreadSurfaceKind
@@ -20,8 +21,6 @@ import build.raft.app.data.StoredAuthSession
 import build.raft.app.model.ChannelId
 import build.raft.app.model.ServerId
 import build.raft.app.model.TaskStatus
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 
@@ -83,21 +82,23 @@ internal fun rememberThreadRouteTaskProjection(
                 null
             } ?: SharedTasksProjectionSlice()
         }
-    val taskProjectionSliceState = remember(
-        tasksDataStore,
-        currentServerId,
-        taskChannelId?.value,
-        baseRenderedPayload.title
-    ) {
-        tasksDataStore
-            ?.channelProjectionFlow(
-                serverId = currentServerId,
-                channelId = taskChannelId?.value,
-                channelName = baseRenderedPayload.title
-            )
-            ?.distinctUntilChanged()
-            ?: MutableStateFlow(SharedTasksProjectionSlice())
-    }.collectAsStateWhileStarted(initialTaskProjectionSlice)
+    val taskProjectionSliceState =
+        if (tasksDataStore != null && taskChannelId != null) {
+            remember(
+                tasksDataStore,
+                currentServerId,
+                taskChannelId.value,
+                baseRenderedPayload.title
+            ) {
+                tasksDataStore.channelProjectionFlow(
+                    serverId = currentServerId,
+                    channelId = taskChannelId.value,
+                    channelName = baseRenderedPayload.title
+                )
+            }.collectAsStateWhileStarted(initialTaskProjectionSlice)
+        } else {
+            rememberUpdatedState(initialTaskProjectionSlice)
+        }
     val taskProjectionSlice by taskProjectionSliceState
     val initialServerTaskProjectionSlice =
         remember(tasksDataStore, taskProjectionOwnerIdentity, currentServerId) {
@@ -107,95 +108,102 @@ internal fun rememberThreadRouteTaskProjection(
                 scope = SharedTasksScope.Server
             ) ?: SharedTasksProjectionSlice()
         }
-    val serverTaskProjectionSliceState = remember(tasksDataStore, currentServerId) {
-        tasksDataStore
-            ?.projectionFlow(
-                serverId = currentServerId,
-                scope = SharedTasksScope.Server
-            )
-            ?.distinctUntilChanged()
-            ?: MutableStateFlow(SharedTasksProjectionSlice())
-    }.collectAsStateWhileStarted(initialServerTaskProjectionSlice)
+    val serverTaskProjectionSliceState =
+        if (tasksDataStore != null) {
+            remember(tasksDataStore, currentServerId) {
+                tasksDataStore.projectionFlow(
+                    serverId = currentServerId,
+                    scope = SharedTasksScope.Server
+                )
+            }.collectAsStateWhileStarted(initialServerTaskProjectionSlice)
+        } else {
+            rememberUpdatedState(initialServerTaskProjectionSlice)
+        }
     val serverTaskProjectionSlice by serverTaskProjectionSliceState
     var refreshedTaskProjectionChannelId by remember(threadInstanceKey, currentServerId) {
         mutableStateOf<String?>(null)
     }
-    ThreadAfterMotionEffect(
-        currentServerId,
-        taskChannelId?.value,
-        selectedThreadTab,
-        payload.status,
-        refreshedTaskProjectionChannelId
+    if (
+        currentServerId != null &&
+        taskChannelId != null &&
+        tasksDataStore != null &&
+        selectedThreadTab == RaftThreadTab.Chat &&
+        shouldStartThreadTasksLoad(payload, taskChannelId)
     ) {
-        val serverId = currentServerId ?: return@ThreadAfterMotionEffect
-        val resolvedTaskChannelId = taskChannelId ?: return@ThreadAfterMotionEffect
-        val sharedStore = tasksDataStore ?: return@ThreadAfterMotionEffect
-        val currentPayload = payload.copy(selectedTab = selectedThreadTab.wireValue)
-        if (
-            !shouldRefreshThreadTasksProjection(
-                payload = currentPayload,
-                taskChannelId = resolvedTaskChannelId,
-                refreshStarted = refreshedTaskProjectionChannelId == resolvedTaskChannelId.value
-            )
+        ThreadAfterMotionEffect(
+            currentServerId,
+            taskChannelId.value,
+            selectedThreadTab,
+            payload.status,
+            refreshedTaskProjectionChannelId
         ) {
-            return@ThreadAfterMotionEffect
-        }
-        refreshedTaskProjectionChannelId = resolvedTaskChannelId.value
-        if (
-            sharedStore.isExactChannelSnapshotFresh(
-                serverId = serverId,
-                channelId = resolvedTaskChannelId,
-                maxAge = THREAD_TASKS_PROJECTION_FRESH_WINDOW,
-                expectedOwnerIdentity = taskProjectionOwnerIdentity,
-            )
-        ) {
+            val currentPayload = payload.copy(selectedTab = selectedThreadTab.wireValue)
+            if (
+                !shouldRefreshThreadTasksProjection(
+                    payload = currentPayload,
+                    taskChannelId = taskChannelId,
+                    refreshStarted = refreshedTaskProjectionChannelId == taskChannelId.value
+                )
+            ) {
+                return@ThreadAfterMotionEffect
+            }
+            refreshedTaskProjectionChannelId = taskChannelId.value
+            if (
+                tasksDataStore.isExactChannelSnapshotFresh(
+                    serverId = currentServerId,
+                    channelId = taskChannelId,
+                    maxAge = THREAD_TASKS_PROJECTION_FRESH_WINDOW,
+                    expectedOwnerIdentity = taskProjectionOwnerIdentity,
+                )
+            ) {
+                bridge.log(
+                    "thread_tasks_projection_refresh_skipped_fresh threadId=${payload.sourceThreadId.orEmpty()} " +
+                        "channelId=${taskChannelId.value} tasks=${taskProjectionSlice.tasks.size}"
+                )
+                return@ThreadAfterMotionEffect
+            }
             bridge.log(
-                "thread_tasks_projection_refresh_skipped_fresh threadId=${payload.sourceThreadId.orEmpty()} " +
-                    "channelId=${resolvedTaskChannelId.value} tasks=${taskProjectionSlice.tasks.size}"
+                "thread_tasks_projection_refresh_start threadId=${payload.sourceThreadId.orEmpty()} " +
+                    "channelId=${taskChannelId.value} status=${taskProjectionSlice.status.name} " +
+                    "exactLoaded=${taskProjectionSlice.isExactScopeLoaded}"
             )
-            return@ThreadAfterMotionEffect
-        }
-        bridge.log(
-            "thread_tasks_projection_refresh_start threadId=${payload.sourceThreadId.orEmpty()} " +
-                "channelId=${resolvedTaskChannelId.value} status=${taskProjectionSlice.status.name} " +
-                "exactLoaded=${taskProjectionSlice.isExactScopeLoaded}"
-        )
-        when (
-            val result =
-                sharedStore.loadSnapshot(
-                    serverId = serverId,
-                    scope = SharedTasksScope.Channel(resolvedTaskChannelId),
-                    forceRefresh = true
-                ) {
-                    tasksDataSource.loadChannelTasks(
-                        serverId = ServerId(serverId),
-                        channelId = resolvedTaskChannelId,
-                        priority = DataRequestPriority.Background
+            when (
+                val result =
+                    tasksDataStore.loadSnapshot(
+                        serverId = currentServerId,
+                        scope = SharedTasksScope.Channel(taskChannelId),
+                        forceRefresh = true
+                    ) {
+                        tasksDataSource.loadChannelTasks(
+                            serverId = ServerId(currentServerId),
+                            channelId = taskChannelId,
+                            priority = DataRequestPriority.Background
+                        )
+                    }
+            ) {
+                is DataResult.Content -> {
+                    bridge.log(
+                        "thread_tasks_projection_refresh_result result=content " +
+                            "channelId=${taskChannelId.value} tasks=${result.data.tasks.size}"
                     )
                 }
-        ) {
-            is DataResult.Content -> {
-                bridge.log(
-                    "thread_tasks_projection_refresh_result result=content " +
-                        "channelId=${resolvedTaskChannelId.value} tasks=${result.data.tasks.size}"
-                )
+                is DataResult.Empty -> {
+                    bridge.log(
+                        "thread_tasks_projection_refresh_result result=empty " +
+                            "channelId=${taskChannelId.value}"
+                    )
+                }
+                is DataResult.Error ->
+                    bridge.log(
+                        "thread_tasks_projection_refresh_result result=error " +
+                            "channelId=${taskChannelId.value} code=${result.error.code}"
+                    )
+                is DataResult.NoPermission ->
+                    bridge.log(
+                        "thread_tasks_projection_refresh_result result=no_permission " +
+                            "channelId=${taskChannelId.value} code=${result.blocker.code}"
+                    )
             }
-            is DataResult.Empty -> {
-                bridge.log(
-                    "thread_tasks_projection_refresh_result result=empty " +
-                        "channelId=${resolvedTaskChannelId.value}"
-                )
-            }
-            is DataResult.Error ->
-                bridge.log(
-                    "thread_tasks_projection_refresh_result result=error " +
-                        "channelId=${resolvedTaskChannelId.value} code=${result.error.code}"
-                )
-            is DataResult.NoPermission ->
-                bridge.log(
-                    "thread_tasks_projection_refresh_result result=no_permission " +
-                        "channelId=${resolvedTaskChannelId.value} code=${result.blocker.code}"
-                )
         }
     }
     // The task context channel's tasks (Web `taskByChannelNumber` for `taskContextChannelId`). In a
@@ -231,56 +239,55 @@ internal fun rememberThreadRouteTaskProjection(
                         null
                     } ?: SharedTasksProjectionSlice()
                 }
-            remember(
-                tasksDataStore,
-                currentServerId,
-                markdownTaskContextChannelId?.value,
-                markdownTaskContextChannelName
-            ) {
-                markdownTaskContextChannelId?.let { channelId ->
-                    tasksDataStore
-                        ?.channelProjectionFlow(
-                            serverId = currentServerId,
-                            channelId = channelId.value,
-                            channelName = markdownTaskContextChannelName
-                        )
-                        ?.distinctUntilChanged()
-                } ?: MutableStateFlow(SharedTasksProjectionSlice())
-            }.collectAsStateWhileStarted(initialMarkdownTaskContextProjectionSlice)
+            if (tasksDataStore != null && markdownTaskContextChannelId != null) {
+                remember(
+                    tasksDataStore,
+                    currentServerId,
+                    markdownTaskContextChannelId.value,
+                    markdownTaskContextChannelName
+                ) {
+                    tasksDataStore.channelProjectionFlow(
+                        serverId = currentServerId,
+                        channelId = markdownTaskContextChannelId.value,
+                        channelName = markdownTaskContextChannelName
+                    )
+                }.collectAsStateWhileStarted(initialMarkdownTaskContextProjectionSlice)
+            } else {
+                rememberUpdatedState(initialMarkdownTaskContextProjectionSlice)
+            }
         }
     val markdownTaskContextProjectionSlice by markdownTaskContextProjectionSliceState
     // A reader without write access (or whose access is still resolving) has no [taskChannelId], so
     // nothing above loads the context channel's tasks; load them for its task refs once the push
     // slide settles so Frame 1 and transition frames stay free of background task-load churn.
-    ThreadAfterMotionEffect(currentServerId, markdownTaskContextChannelId?.value, taskChannelId?.value, payload.status) {
-        val serverId = currentServerId ?: return@ThreadAfterMotionEffect
-        val contextChannelId = markdownTaskContextChannelId ?: return@ThreadAfterMotionEffect
-        val sharedStore = tasksDataStore ?: return@ThreadAfterMotionEffect
-        if (
-            !shouldLoadMarkdownTaskContextTasks(
-                payload = payload,
-                contextChannelId = contextChannelId,
-                taskChannelId = taskChannelId
-            )
-        ) {
-            return@ThreadAfterMotionEffect
-        }
-        val result =
-            sharedStore.loadSnapshot(
-                serverId = serverId,
-                scope = SharedTasksScope.Channel(contextChannelId),
-                forceRefresh = false
-            ) {
-                tasksDataSource.loadChannelTasks(
-                    serverId = ServerId(serverId),
-                    channelId = contextChannelId,
-                    priority = DataRequestPriority.Background
-                )
-            }
-        bridge.log(
-            "thread_markdown_task_context_load channelId=${contextChannelId.value} " +
-                "result=${result::class.simpleName}"
+    if (
+        currentServerId != null &&
+        markdownTaskContextChannelId != null &&
+        tasksDataStore != null &&
+        shouldLoadMarkdownTaskContextTasks(
+            payload = payload,
+            contextChannelId = markdownTaskContextChannelId,
+            taskChannelId = taskChannelId
         )
+    ) {
+        ThreadAfterMotionEffect(currentServerId, markdownTaskContextChannelId.value, taskChannelId?.value, payload.status) {
+            val result =
+                tasksDataStore.loadSnapshot(
+                    serverId = currentServerId,
+                    scope = SharedTasksScope.Channel(markdownTaskContextChannelId),
+                    forceRefresh = false
+                ) {
+                    tasksDataSource.loadChannelTasks(
+                        serverId = ServerId(currentServerId),
+                        channelId = markdownTaskContextChannelId,
+                        priority = DataRequestPriority.Background
+                    )
+                }
+            bridge.log(
+                "thread_markdown_task_context_load channelId=${markdownTaskContextChannelId.value} " +
+                    "result=${result::class.simpleName}"
+            )
+        }
     }
     val markdownTaskStatuses =
         remember(markdownTaskContextProjectionSlice, serverTaskProjectionSlice, markdownTaskContextChannelId) {
