@@ -5,6 +5,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.unit.dp
 import build.raft.app.data.TaskConversationHeaderState
+import build.raft.app.data.TaskHistoryEvent
 import build.raft.app.data.TaskStatusOption
 import build.raft.app.data.canEditAssignee
 import build.raft.app.data.canEditStatus
@@ -17,6 +18,8 @@ import build.raft.app.resources.*
 import build.raft.designsystem.components.RaftComboboxOption
 import build.raft.designsystem.components.RaftComboboxPicker
 import build.raft.designsystem.components.RaftTaskStatus
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 /** The app's task status as the design system's (same order). An Unknown status is drawn neutral, as Backlog (no hue). */
 internal fun TaskStatus.raftTaskStatus(): RaftTaskStatus =
@@ -67,20 +70,142 @@ internal fun TaskSummary.taskConversationHeaderBarModel(
     )
 
 /**
- * Web TaskProperties' assignee candidates (`useChannelMembers` + `dedupeTaskAssigneeMembers`): the
- * task channel's people first, then its agents, each by display name; "Unassigned" comes first in
- * the picker as its own option.
+ * Web `taskAssigneeCandidates.ts` (`slock#18376`): people who recently owned this task, most
+ * recent first, as wire option keys (`user:<id>` / `agent:<id>`).
+ *
+ * [history] is in server order (oldest first). Each `assignee_changed` event, newest first,
+ * contributes its new assignee and then the one it moved from; [current] leads when there is any
+ * assignee history at all. Keys not in [candidateKeys] (no longer channel members) are dropped:
+ * this only reorders the picker, never adds anyone to it. With no assignee history the result is
+ * empty so the picker keeps its usual Humans-then-Agents order.
  */
-internal fun taskConversationAssigneeCandidates(members: List<MemberProfile>): List<MemberProfile> =
-    members
-        .filter { it.kind == MemberKind.Human || it.kind == MemberKind.Agent }
-        .distinctBy { it.kind to it.id }
-        .sortedWith(compareBy<MemberProfile>({ if (it.kind == MemberKind.Human) 0 else 1 }, { it.displayName.lowercase() }))
+internal fun recentTaskAssigneeHistoryKeys(
+    history: List<TaskHistoryEvent>,
+    current: MemberProfile?,
+    candidateKeys: Set<String>,
+): List<String> {
+    val fromHistory = mutableListOf<String>()
+    for (index in history.lastIndex downTo 0) {
+        val event = history[index]
+        if (event.eventType != "assignee_changed") continue
+        val payload = event.payload
+        taskAssigneeHistoryKey(
+            payload.strictHistoryStringOrNull("assigneeType"),
+            payload.strictHistoryStringOrNull("assigneeId"),
+        )?.let(fromHistory::add)
+        taskAssigneeHistoryKey(
+            payload.strictHistoryStringOrNull("previousAssigneeType"),
+            payload.strictHistoryStringOrNull("previousAssigneeId"),
+        )?.let(fromHistory::add)
+    }
+    if (fromHistory.isEmpty()) return emptyList()
+    val ordered = buildList(fromHistory.size + 1) {
+        current?.taskAssigneeHistoryKey()?.let(::add)
+        addAll(fromHistory)
+    }
+    val seen = HashSet<String>(ordered.size)
+    return buildList {
+        for (key in ordered) {
+            if (key in candidateKeys && seen.add(key)) {
+                add(key)
+            }
+        }
+    }
+}
+
+/**
+ * Web `orderRecentAssigneesFirst` (`slock#18376`): moves the members named in [recentKeys] to the
+ * front in that order; everyone else keeps their relative order.
+ */
+internal fun orderRecentTaskAssigneesFirst(
+    candidates: List<MemberProfile>,
+    recentKeys: List<String>,
+): List<MemberProfile> {
+    if (recentKeys.isEmpty()) return candidates
+    val rank = recentKeys.withIndex().associate { (index, key) -> key to index }
+    val recent = mutableListOf<Pair<Int, MemberProfile>>()
+    val rest = ArrayList<MemberProfile>(candidates.size)
+    for (member in candidates) {
+        val memberRank = member.taskAssigneeHistoryKey()?.let(rank::get)
+        if (memberRank != null) {
+            recent += memberRank to member
+        } else {
+            rest += member
+        }
+    }
+    if (recent.isEmpty()) return candidates
+    recent.sortBy { it.first }
+    return buildList(candidates.size) {
+        for ((_, member) in recent) add(member)
+        addAll(rest)
+    }
+}
+
+private fun taskAssigneeHistoryKey(type: String?, id: String?): String? {
+    if ((type != "user" && type != "agent") || id.isNullOrEmpty()) return null
+    return "$type:$id"
+}
+
+private fun MemberProfile.taskAssigneeHistoryKey(): String? {
+    val type =
+        when (kind) {
+            MemberKind.Human -> "user"
+            MemberKind.Agent -> "agent"
+            else -> return null
+        }
+    return taskAssigneeHistoryKey(type, id.value)
+}
+
+private fun JsonObject.strictHistoryStringOrNull(key: String): String? =
+    (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotEmpty() }
+
+/**
+ * Web TaskProperties' assignee candidates (`useChannelMembers` + `dedupeTaskAssigneeMembers` +
+ * `recentTaskAssigneeOptionIds` / `orderRecentAssigneesFirst`, `slock#18376`): people who recently
+ * owned this task first (newest first, when [history] has assignee changes), then the task
+ * channel's people, then its agents, each by display name; "Unassigned" comes first in the picker
+ * as its own option.
+ */
+internal fun taskConversationAssigneeCandidates(
+    members: List<MemberProfile>,
+    history: List<TaskHistoryEvent> = emptyList(),
+    current: MemberProfile? = null,
+): List<MemberProfile> {
+    val base =
+        members
+            .filter { it.kind == MemberKind.Human || it.kind == MemberKind.Agent }
+            .distinctBy { it.kind to it.id }
+            .sortedWith(compareBy<MemberProfile>({ if (it.kind == MemberKind.Human) 0 else 1 }, { it.displayName.lowercase() }))
+    if (history.isEmpty()) return base
+    val candidateKeys = base.mapNotNullTo(HashSet()) { it.taskAssigneeHistoryKey() }
+    val recentKeys = recentTaskAssigneeHistoryKeys(history, current, candidateKeys)
+    return orderRecentTaskAssigneesFirst(base, recentKeys)
+}
 
 /** The assignee picker's value for "no assignee" (its first option). */
 internal const val TaskConversationUnassignedOptionId = "unassigned"
 
 internal fun MemberProfile.taskConversationAssigneeOptionId(): String = "${kind.name}:${id.value}"
+
+/**
+ * Builds the combobox options for [TaskConversationAssigneePicker]: "Unassigned" always leads and
+ * always survives search filtering (matching web `TaskProperties.tsx`: clearing an assignee never
+ * requires emptying the search box first), followed by [candidates] in their caller-supplied order.
+ */
+internal fun taskConversationAssigneeOptions(
+    candidates: List<MemberProfile>,
+    unassignedLabel: String,
+    query: String = "",
+): List<RaftComboboxOption<String>> {
+    val trimmedQuery = query.trim()
+    return listOf(
+        RaftComboboxOption(
+            value = TaskConversationUnassignedOptionId,
+            label = unassignedLabel,
+            keywords = if (trimmedQuery.isNotEmpty()) listOf(trimmedQuery) else emptyList(),
+        ),
+    ) + candidates.map { member -> RaftComboboxOption(member.taskConversationAssigneeOptionId(), member.displayName) }
+}
 
 /**
  * The assignee picker (web TaskProperties' searchable InlineBadgeEditor), shown while composed:
@@ -100,9 +225,8 @@ internal fun TaskConversationAssigneePicker(
 ) {
     val unassigned = stringResource(Res.string.tasks_assignee_unassigned)
     val options =
-        remember(candidates, unassigned) {
-            listOf(RaftComboboxOption(TaskConversationUnassignedOptionId, unassigned)) +
-                candidates.map { member -> RaftComboboxOption(member.taskConversationAssigneeOptionId(), member.displayName) }
+        remember(candidates, unassigned, query) {
+            taskConversationAssigneeOptions(candidates = candidates, unassignedLabel = unassigned, query = query)
         }
     val noMatches = stringResource(Res.string.common_no_matches)
     RaftComboboxPicker(
