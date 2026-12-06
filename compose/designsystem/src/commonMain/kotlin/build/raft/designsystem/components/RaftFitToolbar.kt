@@ -105,6 +105,11 @@ class RaftFitToolbarSearch(
      * while given way): the state a page's Back handler closes, as Esc does (text first).
      */
     val onShownOverScopeChange: ((Boolean) -> Unit)? = null,
+    /**
+     * The keyboard's Search key; null (the default) hides the keyboard and clears focus, since
+     * the page already filters as people type.
+     */
+    val onSearch: (() -> Unit)? = null,
 )
 
 /**
@@ -648,7 +653,7 @@ private fun RaftFitToolbarSearchButton(search: RaftFitToolbarSearch, onOpen: () 
  * The search field (raft-ui FitToolbarSearch): an `md` input group with the search icon, the
  * cut [placeholder], and × once it has text. Esc empties it, then (opened from its button,
  * [collapsed]) closes it; opened from its button it takes focus, and closes once it is empty
- * and loses focus.
+ * and loses focus. The Search key calls [RaftFitToolbarSearch.onSearch], or hides the keyboard.
  */
 @Composable
 private fun RaftFitToolbarSearchField(
@@ -706,6 +711,7 @@ private fun RaftFitToolbarSearchField(
                 null
             },
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        keyboardActions = rememberRaftSearchKeyboardActions(search.onSearch),
         size = RaftTextFieldSize.Md,
     )
 }

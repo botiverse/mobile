@@ -31,6 +31,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -149,6 +154,10 @@ class RaftChoiceListGroup(val value: String, val label: String)
  *   (raft-ui Field "Invalid"; the web's question card passes `border-danger-strong` to its
  *   ChoiceList). Disabled wins over invalid.
  *
+ * - The keyboard: the search field's Search key calls [onSearch], or by default hides the
+ *   keyboard (the rows already follow the text); choosing a row or dragging the rows hides it too
+ *   and clears focus ([rememberRaftKeyboardDismiss]).
+ *
  * raft-ui holds no copy: every word is the caller's. Deviation: the touch sizes always apply
  * (a phone app). Several choices, a footer and `fill`: [RaftMultiChoiceList].
  */
@@ -168,6 +177,7 @@ fun <T> RaftChoiceList(
     groups: List<RaftChoiceListGroup> = emptyList(),
     onItemClick: ((T) -> Unit)? = null,
     invalid: Boolean = false,
+    onSearch: (() -> Unit)? = null,
 ) {
     val colors = RaftTheme.colors
     val searchable = items.size > RaftChoiceListDefaults.SearchAbove
@@ -196,6 +206,7 @@ fun <T> RaftChoiceList(
                 enabled = enabled,
                 leading = { RaftGlyphIcon(RaftGlyph.Search, size = 18.dp) },
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = rememberRaftSearchKeyboardActions(onSearch),
                 trailingAction =
                     if (query.isNotEmpty()) {
                         { RaftTextFieldClearAction(onClear = { query = "" }, label = clearSearchLabel, enabled = enabled) }
@@ -209,6 +220,7 @@ fun <T> RaftChoiceList(
                 .fillMaxWidth()
                 .background(colors.layerCard, frameShape)
                 .border(RaftStroke.Hairline, raftChoiceListFrameBorder(invalid, enabled), frameShape)
+                .raftDismissKeyboardOnDrag()
                 .then(if (searchable) Modifier.heightIn(max = RaftChoiceListDefaults.ScrollMaxHeight) else Modifier)
                 .then(if (searchable) Modifier.verticalScroll(rememberScrollState()) else Modifier)
                 .padding(4.dp),
@@ -271,6 +283,8 @@ fun <T> RaftChoiceList(
  * - [invalid]: the frame's border turns `danger-strong` (see [RaftChoiceList]).
  * - No items: [emptyLabel] in the frame and no rows; nothing matching: [noMatchLabel] under the
  *   chosen rows.
+ * - The keyboard, as [RaftChoiceList]: the Search key calls [onSearch] or hides it; ticking a
+ *   row or dragging the rows hides it and clears focus.
  */
 @Composable
 fun <T> RaftMultiChoiceList(
@@ -292,6 +306,7 @@ fun <T> RaftMultiChoiceList(
     search: RaftChoiceListSearch = RaftChoiceListSearch.Always,
     lazy: Boolean = true,
     invalid: Boolean = false,
+    onSearch: (() -> Unit)? = null,
 ) {
     val colors = RaftTheme.colors
     val searchable = search == RaftChoiceListSearch.Always || items.size > RaftChoiceListDefaults.SearchAbove
@@ -313,6 +328,7 @@ fun <T> RaftMultiChoiceList(
                 enabled = enabled,
                 leading = { RaftGlyphIcon(RaftGlyph.Search, size = 18.dp) },
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = rememberRaftSearchKeyboardActions(onSearch),
                 trailingAction =
                     if (query.isNotEmpty()) {
                         { RaftTextFieldClearAction(onClear = { onQueryChange("") }, label = clearSearchLabel, enabled = enabled) }
@@ -326,7 +342,8 @@ fun <T> RaftMultiChoiceList(
                 .fillMaxWidth()
                 .then(if (fill) Modifier.weight(1f) else Modifier)
                 .background(colors.layerCard, frameShape)
-                .border(RaftStroke.Hairline, raftChoiceListFrameBorder(invalid, enabled), frameShape),
+                .border(RaftStroke.Hairline, raftChoiceListFrameBorder(invalid, enabled), frameShape)
+                .raftDismissKeyboardOnDrag(),
         ) {
             val toggle: (RaftChoiceListItem<T>) -> Unit = { row ->
                 onValuesChange(if (row.value in values) values - row.value else values + row.value)
@@ -481,6 +498,9 @@ private fun ChoiceListHeading(text: String) {
     }
 }
 
+/** The keys that choose a focused row (selectable/toggleable's own: Enter, NumPad Enter, Space). */
+private val RaftChoiceListActivationKeys = setOf(Key.Enter, Key.NumPadEnter, Key.Spacebar, Key.DirectionCenter)
+
 @Composable
 private fun <T> ChoiceListRow(
     item: RaftChoiceListItem<T>,
@@ -499,6 +519,15 @@ private fun <T> ChoiceListRow(
     val pressed = enabled && isPressed
     val hovered = enabled && isHovered
     val focused = enabled && isFocused
+    val dismissKeyboard = rememberRaftKeyboardDismiss()
+    // A tap (finger, mouse, screen reader) ends typing; a row chosen with Enter or Space from a
+    // hardware keyboard keeps its focus, so keyboard navigation goes on from it.
+    val keyActivated = remember { BooleanArray(1) }
+    val choose = {
+        if (!keyActivated[0]) dismissKeyboard()
+        keyActivated[0] = false
+        onClick()
+    }
     val labelStyle = typography.subhead.copy(fontWeight = FontWeight.SemiBold)
     val lineHeight = raftLineHeightDp(labelStyle.lineHeight, labelStyle.fontSize, LocalDensity.current)
     // (44 - 1lh) / 2: one line makes a 44dp row.
@@ -517,11 +546,15 @@ private fun <T> ChoiceListRow(
                     .then(if (hovered) Modifier.background(colors.brandSoft, chipShape) else Modifier)
                     .raftPressOverlay(pressed, raftPressOverlayColor(RaftPressSurface.Paper, colors), RaftRadius.Chip)
                     .raftPointerHover(source)
+                    .onPreviewKeyEvent { event ->
+                        if (event.type == KeyEventType.KeyDown && event.key in RaftChoiceListActivationKeys) keyActivated[0] = true
+                        false
+                    }
                     .then(
                         if (multiple) {
-                            Modifier.toggleable(selected, source, indication = null, enabled = enabled, role = Role.Checkbox, onValueChange = { onClick() })
+                            Modifier.toggleable(selected, source, indication = null, enabled = enabled, role = Role.Checkbox, onValueChange = { choose() })
                         } else {
-                            Modifier.selectable(selected, source, indication = null, enabled = enabled, role = Role.RadioButton, onClick = onClick)
+                            Modifier.selectable(selected, source, indication = null, enabled = enabled, role = Role.RadioButton, onClick = choose)
                         }
                     )
                     .heightIn(min = RaftChoiceListDefaults.RowMinHeight)

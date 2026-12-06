@@ -240,6 +240,7 @@ fun RaftDialogHeader(
  * unless [dismissOnClickOutside] is false (pass false for a long form, so a stray tap
  * doesn't lose it). To confirm an action, use the same surface with a coloured confirm
  * button (AlertDialog).
+ * A tap on the card's blank part (one no child takes) hides the keyboard and clears focus.
  *
  * It opens in a [RaftWindowDialog]: the scrim is [RaftTheme.scrim] (raft `layer-backdrop`,
  * 65% black in light, 60% in dark) and the system bars follow the theme.
@@ -271,7 +272,7 @@ fun RaftDialog(
         ) {
             RaftDialogSurface(
                 title = title,
-                modifier = modifier.pointerInput(Unit) { detectTapGestures { } },
+                modifier = modifier.raftCardTapDismissesKeyboard(),
                 size = size,
                 description = description,
                 onClose = if (showClose) onDismissRequest else null,
@@ -446,6 +447,7 @@ internal fun RaftSheetSurfaceImpl(
  * from the bottom (240ms, `ease-slide`), the one overlay that moves; it closes without
  * the slide. Back, a tap on the scrim and, with [showClose], the header's × call
  * [onDismissRequest]; keep a button in the sheet too, never only the gesture. Swipe to dismiss and snap points are not ported.
+ * A tap on the sheet's blank part (one no child takes) hides the keyboard and clears focus.
  * [actions] and [rowActions] are as on [RaftSheetSurface]: one or the other, never both (throws).
  */
 @Composable
@@ -576,7 +578,7 @@ internal fun RaftSheetWindow(
                 surface(
                     modifier
                         .graphicsLayer { translationY = size.height * slide.value }
-                        .pointerInput(Unit) { detectTapGestures { } }
+                        .raftCardTapDismissesKeyboard()
                         .layout { measurable, constraints ->
                             val placeable = measurable.measure(if (capHeight) raftSheetConstraints(constraints) else constraints)
                             layout(placeable.width, placeable.height) { placeable.place(0, 0) }
