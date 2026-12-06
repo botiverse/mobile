@@ -226,7 +226,7 @@ class ThreadMarkdownTaskStatusesTest {
         val sliceOverriddenRefs = threadMarkdownTaskRefStatuses(overriddenSlice, serverSlice)
         assertEquals(overriddenRefs, sliceOverriddenRefs)
         assertEquals(TaskStatus.Done, sliceOverriddenRefs["#proj-chat:#1"])
-        assertEquals(TaskStatus.Todo, sliceOverriddenRefs["#proj-other:#2"])
+        assertEquals(TaskStatus.Done, sliceOverriddenRefs["#general:#2"])
         assertEquals(TaskStatus.InProgress, serverSlice.projectionIndex.nonDmRefStatuses["#proj-chat:#1"])
 
         val dmSlice = channelSlice.copy(tasks = listOf(dmTask))
