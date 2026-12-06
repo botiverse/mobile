@@ -839,6 +839,16 @@ private fun ThreadMembersPageScreen() {
     val externalInviteJoint = externalInviteChannel?.type == "joint"
     val externalInviteGated = externalInviteAccessOn && externalInviteEntryGated(serverPlan, externalInviteChannel)
     val externalSlotKey = remember(homeChannels, route.serverId) { externalSlotChannelsKey(homeChannels, route.serverId.value) }
+    val externalInvitesFreshnessGate = remember(routeOwner) { build.raft.app.data.RaftFreshnessGate() }
+    val latestExternalInviteManagementOn by rememberUpdatedState(externalInviteManagementOn)
+    LaunchedEffect(routeOwner) {
+        build.raft.app.data.RaftFreshnessSignal.events.collect { event ->
+            if (!latestExternalInviteManagementOn) return@collect
+            if (externalInvitesFreshnessGate.onEvent(event, serverId = route.serverId.value, visible = true) != null) {
+                externalInvitesStore.dispatch(ExternalInvitesIntent.Load)
+            }
+        }
+    }
     LaunchedEffect(externalInvitesStore, externalInviteManagementOn) {
         if (externalInviteManagementOn) externalInvitesStore.dispatch(ExternalInvitesIntent.Load)
     }
@@ -1239,6 +1249,19 @@ private fun ThreadMembersPageScreen() {
             },
             onSilentRefresh = {
                 serverMembersStore.requestChannelMembersSilentPull(route.serverId.value, route.channelId.value)
+                if (liveOwner == routeOwner) {
+                    memberScope.launch {
+                        serverMembersStore.refreshMembers(
+                            owner = routeOwner,
+                            priority = DataRequestPriority.Background,
+                            force = false,
+                            reason = "thread_members_silent_pull",
+                        )
+                    }
+                    if (externalInviteManagementOn && externalInvitesFreshnessGate.tryStartSilentPull(route.serverId.value)) {
+                        externalInvitesStore.dispatch(ExternalInvitesIntent.Load)
+                    }
+                }
             },
             onOpenMember = ::openMember, onRemoveMember = ::requestRemoveMember,
             roleChange = roleChange, onRoleAction = ::requestRoleAction,

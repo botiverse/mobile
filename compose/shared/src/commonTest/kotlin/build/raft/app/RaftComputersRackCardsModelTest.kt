@@ -1,6 +1,8 @@
 package build.raft.app
 
 import build.raft.app.data.ScreenLoadState
+import build.raft.app.data.SettingsComputerAgentSnapshot
+import build.raft.app.data.SettingsComputerDetailSnapshot
 import build.raft.app.data.SettingsComputerSizeStatusSnapshot
 import build.raft.app.data.SettingsComputerSnapshot
 import build.raft.app.data.SettingsComputerUpgradeRequestSnapshot
@@ -192,6 +194,79 @@ class RaftComputersRackCardsModelTest {
                 osInlineStepFloor = inlineFloor,
             ),
         )
+    }
+
+    @Test
+    fun liveComputerDetailModelOverlaysCreatedEditedMigratedAndDeletedAgents() {
+        val baseSnapshot =
+            SettingsComputerDetailSnapshot(
+                computer = computer("m-1"),
+                workspaces = emptyList(),
+                agents =
+                    listOf(
+                        SettingsComputerAgentSnapshot(
+                            id = "a-1",
+                            name = "Old Name",
+                            runtime = "claude",
+                            model = "claude-sonnet-4-5",
+                            envVars = mapOf("FOO" to "1"),
+                        ),
+                        SettingsComputerAgentSnapshot(
+                            id = "a-2",
+                            name = "Migrated Away",
+                            runtime = "codex",
+                        ),
+                    ),
+                sections = emptyList(),
+            )
+        val baseModel =
+            assertIs<RaftComputerDetailModel.Content>(
+                raftComputerDetailModel(
+                    state = ScreenLoadState.Content(baseSnapshot),
+                    machineId = "m-1",
+                    targetServerId = "s-1",
+                    currentServerId = "s-1",
+                ),
+            )
+        assertEquals(2, baseModel.assignedAgentCount)
+
+        // Live members update: a-1 renamed + model updated, a-2 migrated to m-2, a-3 created on m-1, a-4 deleted.
+        val liveMembers =
+            listOf(
+                agent("a-1", "New Name", "m-1").copy(model = "claude-opus-4-6"),
+                agent("a-2", "Migrated Away", "m-2"),
+                agent("a-3", "Fresh Agent", "m-1").copy(roleDescription = "codex", model = "gpt-5.3-codex"),
+                agent("a-4", "Deleted Agent", "m-1"),
+            )
+        val updated =
+            assertIs<RaftComputerDetailModel.Content>(
+                resolveLiveComputerDetailModel(
+                    model = baseModel,
+                    machineId = "m-1",
+                    liveMembers = liveMembers,
+                    deletedAgentIds = setOf("a-4"),
+                ),
+            )
+        assertEquals(listOf("a-1", "a-3"), updated.snapshot.agents.map { it.id })
+        assertEquals("New Name", updated.snapshot.agents[0].name)
+        assertEquals("claude-opus-4-6", updated.snapshot.agents[0].model)
+        assertEquals(mapOf("FOO" to "1"), updated.snapshot.agents[0].envVars, "detail-only fields preserved")
+        assertEquals("Fresh Agent", updated.snapshot.agents[1].name)
+        assertEquals("codex", updated.snapshot.agents[1].runtime)
+        assertEquals(2, updated.assignedAgentCount)
+
+        // When live members is empty, deletedAgentIds still removes deleted agents immediately.
+        val fallbackDeleted =
+            assertIs<RaftComputerDetailModel.Content>(
+                resolveLiveComputerDetailModel(
+                    model = baseModel,
+                    machineId = "m-1",
+                    liveMembers = emptyList(),
+                    deletedAgentIds = setOf("a-2"),
+                ),
+            )
+        assertEquals(listOf("a-1"), fallbackDeleted.snapshot.agents.map { it.id })
+        assertEquals(1, fallbackDeleted.assignedAgentCount)
     }
 
     private fun agent(id: String, name: String, machineId: String?) =
