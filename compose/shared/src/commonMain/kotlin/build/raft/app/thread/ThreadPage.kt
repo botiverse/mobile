@@ -1723,8 +1723,8 @@ private fun ThreadTaskUiEventsEffect(
     unableToUpdateTaskLabel: String,
     unableToUpdateAssigneeLabel: String,
     routeHaptics: build.raft.designsystem.haptics.RaftHaptics,
-    bridge: BridgeModule,
-    routeAuthRequired: (DataResult.NoPermission) -> Boolean,
+    bridge: build.raft.app.base.BridgeModule,
+    routeAuthRequired: (String?) -> Boolean,
 ) {
     if (viewModel == null) return
     val currentRouteAuthRequired by rememberUpdatedState(routeAuthRequired)
@@ -3614,7 +3614,7 @@ private fun SharedThreadRouteContentContent(
         unableToUpdateAssigneeLabel = unableToUpdateAssigneeLabel,
         routeHaptics = routeHaptics,
         bridge = bridge,
-        routeAuthRequired = ::routeAuthRequired,
+        routeAuthRequired = { routeAuthRequired(it) },
     )
     ThreadTaskUiEventsEffect(
         viewModel = tasksViewModel,
@@ -3622,7 +3622,7 @@ private fun SharedThreadRouteContentContent(
         unableToUpdateAssigneeLabel = unableToUpdateAssigneeLabel,
         routeHaptics = routeHaptics,
         bridge = bridge,
-        routeAuthRequired = ::routeAuthRequired,
+        routeAuthRequired = { routeAuthRequired(it) },
     )
 
     val latestThreadFeatureRealtimeEventHandler by rememberUpdatedState<suspend (String, RealtimeEvent) -> Unit>(
