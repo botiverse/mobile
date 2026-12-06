@@ -245,16 +245,52 @@ internal fun SharedTasksProjectionSlice.threadLinkedTasksProjection(
         SharedTasksDataStoreStatus.Loaded ->
             ThreadLinkedTasksProjection(
                 authoritative = true,
-                lookup = tasks.threadLinkedTasksByMessageLookup(references)
+                lookup = threadLinkedTasksByMessageLookupIndexed(references)
             )
         SharedTasksDataStoreStatus.Partial ->
             ThreadLinkedTasksProjection(
                 authoritative = false,
-                lookup = tasks.threadLinkedTasksByMessageLookup(references)
+                lookup = threadLinkedTasksByMessageLookupIndexed(references)
             )
         SharedTasksDataStoreStatus.Idle ->
             ThreadLinkedTasksProjection(authoritative = false, lookup = emptyMap())
     }
+
+private fun SharedTasksProjectionSlice.threadLinkedTasksByMessageLookupIndexed(
+    references: ThreadLinkedTaskReferences
+): Map<String, TaskSummary> {
+    if (references.isEmpty || tasks.isEmpty()) return emptyMap()
+    val index = threadLookup
+    var matchedIndices: MutableSet<Int>? = null
+    fun addAll(indices: List<Int>?) {
+        if (indices.isNullOrEmpty()) return
+        val set = matchedIndices ?: HashSet<Int>(indices.size).also { matchedIndices = it }
+        set.addAll(indices)
+    }
+    if (references.messageIds.isNotEmpty()) {
+        for (mid in references.messageIds) {
+            addAll(index.indicesByMessageId[mid])
+            addAll(index.indicesByTaskId[mid])
+        }
+    }
+    if (references.taskIds.isNotEmpty()) {
+        for (tid in references.taskIds) {
+            addAll(index.indicesByTaskId[tid])
+        }
+    }
+    if (references.taskNumbers.isNotEmpty()) {
+        for (num in references.taskNumbers) {
+            addAll(index.indicesByTaskNumber[num])
+        }
+    }
+    val indices = matchedIndices ?: return emptyMap()
+    val sorted = if (indices.size <= 1) indices else indices.sorted()
+    val matched = LinkedHashMap<String, TaskSummary>(sorted.size * 3)
+    for (i in sorted) {
+        matched.putLinkedTaskEntries(tasks[i])
+    }
+    return matched
+}
 
 internal fun threadLinkedTasksProjection(
     channelProjectionSlice: SharedTasksProjectionSlice,
@@ -439,6 +475,31 @@ internal fun Map<String, TaskSummary>.threadLinkedTaskForMessage(message: RaftTh
  * Returns `null` until the channel or the server task slice has loaded.
  */
 internal fun threadMarkdownTaskStatusesByNumber(
+    channelProjectionSlice: SharedTasksProjectionSlice,
+    serverProjectionSlice: SharedTasksProjectionSlice,
+    loaded: Boolean,
+    currentChannelId: String? = null,
+): Map<Int, TaskStatus>? {
+    if (!loaded) return null
+    val channelStatuses = channelProjectionSlice.threadLookup.statusesByNumber
+    val serverTasks = serverProjectionSlice.projectionIndex.tasksForChannelId(currentChannelId)
+    if (
+        serverTasks.isEmpty() ||
+        currentChannelId == null ||
+        channelProjectionSlice.sharesOriginServerIndex(serverProjectionSlice)
+    ) {
+        return channelStatuses
+    }
+    val statuses = LinkedHashMap<Int, TaskStatus>(serverTasks.size + channelStatuses.size)
+    serverTasks.forEach { task ->
+        if (task.channelId?.value != currentChannelId) return@forEach
+        task.taskNumber?.takeIf { it > 0 }?.let { statuses[it] = task.status }
+    }
+    statuses.putAll(channelStatuses)
+    return statuses
+}
+
+internal fun threadMarkdownTaskStatusesByNumber(
     channelTasks: List<TaskSummary>,
     serverProjectionSlice: SharedTasksProjectionSlice,
     loaded: Boolean,
@@ -521,6 +582,40 @@ internal fun threadTaskTitlesByNumber(
  * tasks are keyed only for the DM being read ([currentDirectMessagePeerName], its channel tasks).
  */
 internal fun threadMarkdownTaskRefStatuses(
+    channelProjectionSlice: SharedTasksProjectionSlice,
+    serverProjectionSlice: SharedTasksProjectionSlice,
+    currentDirectMessagePeerName: String? = null,
+): Map<String, TaskStatus> {
+    val serverRefStatuses = serverProjectionSlice.projectionIndex.nonDmRefStatuses
+    val peer = currentDirectMessagePeerName?.trim()?.removePrefix("@")?.takeIf { it.isNotEmpty() }
+    if (peer == null && channelProjectionSlice.sharesOriginServerIndex(serverProjectionSlice)) {
+        return serverRefStatuses
+    }
+    var overrides: LinkedHashMap<String, TaskStatus>? = null
+    if (!channelProjectionSlice.sharesOriginServerIndex(serverProjectionSlice)) {
+        val channelRefStatuses = channelProjectionSlice.projectionIndex.nonDmRefStatuses
+        channelRefStatuses.forEach { (key, status) ->
+            if (serverRefStatuses[key] != status) {
+                val map = overrides ?: LinkedHashMap<String, TaskStatus>().also { overrides = it }
+                map[key] = status
+            }
+        }
+    }
+    if (peer != null) {
+        channelProjectionSlice.threadLookup.statusesByNumber.forEach { (number, status) ->
+            val key = raftMarkdownTaskRefStatusKey(number, directMessagePeerName = peer) ?: return@forEach
+            if (serverRefStatuses[key] != status) {
+                val map = overrides ?: LinkedHashMap<String, TaskStatus>().also { overrides = it }
+                map[key] = status
+            }
+        }
+    }
+    val delta = overrides ?: return serverRefStatuses
+    if (serverRefStatuses.isEmpty()) return delta
+    return OverlayTaskStatusMap(base = serverRefStatuses, overrides = delta)
+}
+
+internal fun threadMarkdownTaskRefStatuses(
     channelTasks: List<TaskSummary>,
     serverProjectionSlice: SharedTasksProjectionSlice,
     currentDirectMessagePeerName: String? = null,
@@ -533,8 +628,8 @@ internal fun threadMarkdownTaskRefStatuses(
         if (task.channelType == "dm") return@forEach
         val name = task.channelName?.trim()?.removePrefix("#")?.takeIf { it.isNotEmpty() } ?: return@forEach
         val key = raftMarkdownTaskRefStatusKey(number, channelName = name) ?: return@forEach
-        if (overrides != null || serverRefStatuses[key] != task.status) {
-            val map = overrides ?: LinkedHashMap(serverRefStatuses).also { overrides = it }
+        if (serverRefStatuses[key] != task.status) {
+            val map = overrides ?: LinkedHashMap<String, TaskStatus>().also { overrides = it }
             map[key] = task.status
         }
     }
@@ -542,13 +637,35 @@ internal fun threadMarkdownTaskRefStatuses(
         channelTasks.forEach { task ->
             val number = task.taskNumber?.takeIf { it > 0 } ?: return@forEach
             val key = raftMarkdownTaskRefStatusKey(number, directMessagePeerName = peer) ?: return@forEach
-            if (overrides != null || serverRefStatuses[key] != task.status) {
-                val map = overrides ?: LinkedHashMap(serverRefStatuses).also { overrides = it }
+            if (serverRefStatuses[key] != task.status) {
+                val map = overrides ?: LinkedHashMap<String, TaskStatus>().also { overrides = it }
                 map[key] = task.status
             }
         }
     }
-    return overrides ?: serverRefStatuses
+    val delta = overrides ?: return serverRefStatuses
+    if (serverRefStatuses.isEmpty()) return delta
+    return OverlayTaskStatusMap(base = serverRefStatuses, overrides = delta)
+}
+
+/**
+ * Zero-copy read-only overlay over a large server-wide [base] task-ref map so per-channel/DM
+ * overrides do not clone thousands of entries on the main thread during thread/channel open.
+ */
+private class OverlayTaskStatusMap(
+    private val base: Map<String, TaskStatus>,
+    private val overrides: Map<String, TaskStatus>,
+) : AbstractMap<String, TaskStatus>() {
+    override fun get(key: String): TaskStatus? = overrides[key] ?: base[key]
+
+    override fun containsKey(key: String): Boolean = overrides.containsKey(key) || base.containsKey(key)
+
+    override val entries: Set<Map.Entry<String, TaskStatus>> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        val merged = LinkedHashMap<String, TaskStatus>(base.size + overrides.size)
+        merged.putAll(base)
+        merged.putAll(overrides)
+        merged.entries
+    }
 }
 
 internal fun threadMarkdownTaskRefStatuses(

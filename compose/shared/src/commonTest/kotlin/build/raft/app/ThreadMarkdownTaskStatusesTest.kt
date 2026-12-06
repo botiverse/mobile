@@ -14,9 +14,11 @@ import build.raft.app.thread.ThreadLinkedTaskReferences
 import build.raft.app.thread.isKnownThreadMarkdownTag
 import build.raft.app.thread.markdownTaskContextChannelId
 import build.raft.app.thread.shouldLoadMarkdownTaskContextTasks
+import build.raft.app.thread.threadLinkedTasksByMessageLookup
 import build.raft.app.thread.threadLinkedTasksProjection
 import build.raft.app.thread.threadMarkdownTaskRefStatuses
 import build.raft.app.thread.threadMarkdownTaskStatusesByNumber
+import build.raft.app.thread.threadSourceTaskLists
 import build.raft.app.thread.threadTaskTitlesByNumber
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -214,5 +216,57 @@ class ThreadMarkdownTaskStatusesTest {
                     ),
             )
         assertEquals(unscoped, linked.lookup["msg-unscoped"])
+
+        // Slice-indexed overloads (#wg-mobile-sync:#474) must match linear scans bit-for-bit.
+        assertEquals(
+            threadMarkdownTaskStatusesByNumber(listOf(t1), serverSlice.tasks, loaded = true, currentChannelId = "ch-a"),
+            threadMarkdownTaskStatusesByNumber(channelSlice, serverSlice, loaded = true, currentChannelId = "ch-a"),
+        )
+        val overriddenSlice = channelSlice.copy(tasks = listOf(overridden))
+        val sliceOverriddenRefs = threadMarkdownTaskRefStatuses(overriddenSlice, serverSlice)
+        assertEquals(overriddenRefs, sliceOverriddenRefs)
+        assertEquals(TaskStatus.Done, sliceOverriddenRefs["#proj-chat:#1"])
+        assertEquals(TaskStatus.Todo, sliceOverriddenRefs["#proj-other:#2"])
+        assertEquals(TaskStatus.InProgress, serverSlice.projectionIndex.nonDmRefStatuses["#proj-chat:#1"])
+
+        val dmSlice = channelSlice.copy(tasks = listOf(dmTask))
+        assertEquals(
+            dmRefs,
+            threadMarkdownTaskRefStatuses(
+                channelProjectionSlice = dmSlice,
+                serverProjectionSlice = serverSlice,
+                currentDirectMessagePeerName = "@Artea",
+            ),
+        )
+        val multiTasks =
+            listOf(
+                t1.copy(sourceMessageReported = true, sourceMessageId = MessageId("msg-root"), taskNumber = 3),
+                t2.copy(
+                    id = TaskId("t1-b"),
+                    sourceMessageReported = true,
+                    sourceMessageId = MessageId("msg-root"),
+                    taskNumber = 1,
+                    messageId = MessageId("msg-dup"),
+                ),
+                t2.copy(
+                    id = TaskId("t1-c"),
+                    sourceMessageReported = true,
+                    sourceMessageId = MessageId("msg-root"),
+                    taskNumber = 2,
+                    messageId = MessageId("msg-dup"),
+                ),
+            )
+        val multiSlice = SharedTasksProjectionSlice(status = SharedTasksDataStoreStatus.Loaded, tasks = multiTasks)
+        assertEquals(multiTasks.threadSourceTaskLists(), multiSlice.threadLookup.sourceTaskListsByMessageId)
+        val refs =
+            ThreadLinkedTaskReferences(
+                messageIds = setOf("msg-dup", "t1-b"),
+                taskIds = setOf("t1"),
+                taskNumbers = setOf(2, 3),
+            )
+        assertEquals(
+            multiTasks.threadLinkedTasksByMessageLookup(refs),
+            multiSlice.threadLinkedTasksProjection(refs).lookup,
+        )
     }
 }

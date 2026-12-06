@@ -61,6 +61,7 @@ import build.raft.app.markdown.ThreadMarkdownTag
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
@@ -68,6 +69,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -1413,8 +1415,11 @@ private fun ThreadMessageCardContent(
                 }
             }
         }
-    val openThreadAccessibilityLabel = stringResource(Res.string.thread_message_a11y_open_thread)
-    val addReactionAccessibilityLabel = stringResource(Res.string.thread_message_a11y_add_reaction)
+    val hoistedRowStrings = LocalThreadMessageRowStrings.current
+    val openThreadAccessibilityLabel =
+        hoistedRowStrings?.openThreadAccessibilityLabel ?: stringResource(Res.string.thread_message_a11y_open_thread)
+    val addReactionAccessibilityLabel =
+        hoistedRowStrings?.addReactionAccessibilityLabel ?: stringResource(Res.string.thread_message_a11y_add_reaction)
     // Screen readers: the row's tap and double tap as named actions (a retracted/hidden row has neither).
     val rowAccessibilityActions: List<CustomAccessibilityAction> =
         if (rowRetracted) {
@@ -2609,3 +2614,34 @@ private fun Modifier.threadMessageHoverToolbarOverlay(): Modifier =
         val placeable = measurable.measure(constraints.copy(minHeight = 0, maxHeight = Constraints.Infinity))
         layout(placeable.width, 0) { placeable.place(0, 0) }
     }
+
+/**
+ * Constant per-row localized strings hoisted once per [ThreadMessagesListContent] so Compose
+ * Multiplatform iOS does not execute `stringResource(...)` (`runBlocking` + `Mutex` + event loop)
+ * inside every message row on Frame 1 (`#wg-mobile-sync:#474`).
+ */
+@Immutable
+internal data class ThreadMessageRowStrings(
+    val openThreadAccessibilityLabel: String,
+    val addReactionAccessibilityLabel: String,
+    val longMessageShowMore: String,
+    val longMessageShowLess: String,
+)
+
+internal val LocalThreadMessageRowStrings = staticCompositionLocalOf<ThreadMessageRowStrings?> { null }
+
+@Composable
+internal fun rememberThreadMessageRowStrings(): ThreadMessageRowStrings {
+    val openThread = stringResource(Res.string.thread_message_a11y_open_thread)
+    val addReaction = stringResource(Res.string.thread_message_a11y_add_reaction)
+    val showMore = stringResource(Res.string.thread_long_message_show_more)
+    val showLess = stringResource(Res.string.thread_long_message_show_less)
+    return remember(openThread, addReaction, showMore, showLess) {
+        ThreadMessageRowStrings(
+            openThreadAccessibilityLabel = openThread,
+            addReactionAccessibilityLabel = addReaction,
+            longMessageShowMore = showMore,
+            longMessageShowLess = showLess,
+        )
+    }
+}

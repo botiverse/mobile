@@ -496,15 +496,19 @@ private fun RaftLongMessageToggle(
     alignEnd: Boolean,
     onClick: () -> Unit
 ) {
+    val hoistedRowStrings = LocalThreadMessageRowStrings.current
+    val label =
+        if (expanded) {
+            hoistedRowStrings?.longMessageShowLess ?: stringResource(Res.string.thread_long_message_show_less)
+        } else {
+            hoistedRowStrings?.longMessageShowMore ?: stringResource(Res.string.thread_long_message_show_more)
+        }
     Box(
         modifier = Modifier.height(RaftLongMessageCollapseToggleRowDp.dp),
         contentAlignment = if (alignEnd) Alignment.CenterEnd else Alignment.CenterStart
     ) {
         RaftTextLink(
-            text =
-                stringResource(
-                    if (expanded) Res.string.thread_long_message_show_less else Res.string.thread_long_message_show_more
-                ),
+            text = label,
             onClick = onClick,
             // #498: a finger just beside "Show more" toggles it instead of opening the thread.
             modifier = Modifier.threadMessageInlineControl(role = "long_message_toggle", onNearTap = onClick),

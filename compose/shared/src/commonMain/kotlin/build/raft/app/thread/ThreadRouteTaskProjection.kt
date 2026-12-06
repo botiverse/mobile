@@ -200,44 +200,54 @@ internal fun rememberThreadRouteTaskProjection(
     }
     // The task context channel's tasks (Web `taskByChannelNumber` for `taskContextChannelId`). In a
     // task conversation that is the host channel, whose tasks [taskConversationTasksViewModel] loads.
+    // On channels and reply threads `markdownTaskContextChannelId == taskChannelId`, so reuse
+    // `taskProjectionSliceState` directly to avoid a duplicate flow collector and projection lookup.
     val markdownTaskContextChannelName =
         baseRenderedPayload.title.takeUnless { payload.channelKind == RaftTaskConversationChannelKind }
-    val initialMarkdownTaskContextProjectionSlice =
-        remember(
-            tasksDataStore,
-            taskProjectionOwnerIdentity,
-            currentServerId,
-            markdownTaskContextChannelId?.value,
-            markdownTaskContextChannelName
-        ) {
-            val channelId = markdownTaskContextChannelId
-            if (tasksDataStore != null && channelId != null) {
-                tasksDataStore.projectionForOwner(
-                    expectedOwnerIdentity = taskProjectionOwnerIdentity,
-                    serverId = currentServerId,
-                    scope = SharedTasksScope.Channel(channelId),
-                    channelName = markdownTaskContextChannelName
-                )
-            } else {
-                null
-            } ?: SharedTasksProjectionSlice()
+    val shareMarkdownTaskContextSlice =
+        markdownTaskContextChannelId == taskChannelId &&
+            markdownTaskContextChannelName == baseRenderedPayload.title
+    val markdownTaskContextProjectionSliceState =
+        if (shareMarkdownTaskContextSlice) {
+            taskProjectionSliceState
+        } else {
+            val initialMarkdownTaskContextProjectionSlice =
+                remember(
+                    tasksDataStore,
+                    taskProjectionOwnerIdentity,
+                    currentServerId,
+                    markdownTaskContextChannelId?.value,
+                    markdownTaskContextChannelName
+                ) {
+                    val channelId = markdownTaskContextChannelId
+                    if (tasksDataStore != null && channelId != null) {
+                        tasksDataStore.projectionForOwner(
+                            expectedOwnerIdentity = taskProjectionOwnerIdentity,
+                            serverId = currentServerId,
+                            scope = SharedTasksScope.Channel(channelId),
+                            channelName = markdownTaskContextChannelName
+                        )
+                    } else {
+                        null
+                    } ?: SharedTasksProjectionSlice()
+                }
+            remember(
+                tasksDataStore,
+                currentServerId,
+                markdownTaskContextChannelId?.value,
+                markdownTaskContextChannelName
+            ) {
+                markdownTaskContextChannelId?.let { channelId ->
+                    tasksDataStore
+                        ?.channelProjectionFlow(
+                            serverId = currentServerId,
+                            channelId = channelId.value,
+                            channelName = markdownTaskContextChannelName
+                        )
+                        ?.distinctUntilChanged()
+                } ?: MutableStateFlow(SharedTasksProjectionSlice())
+            }.collectAsStateWhileStarted(initialMarkdownTaskContextProjectionSlice)
         }
-    val markdownTaskContextProjectionSliceState = remember(
-        tasksDataStore,
-        currentServerId,
-        markdownTaskContextChannelId?.value,
-        markdownTaskContextChannelName
-    ) {
-        markdownTaskContextChannelId?.let { channelId ->
-            tasksDataStore
-                ?.channelProjectionFlow(
-                    serverId = currentServerId,
-                    channelId = channelId.value,
-                    channelName = markdownTaskContextChannelName
-                )
-                ?.distinctUntilChanged()
-        } ?: MutableStateFlow(SharedTasksProjectionSlice())
-    }.collectAsStateWhileStarted(initialMarkdownTaskContextProjectionSlice)
     val markdownTaskContextProjectionSlice by markdownTaskContextProjectionSliceState
     // A reader without write access (or whose access is still resolving) has no [taskChannelId], so
     // nothing above loads the context channel's tasks; load them for its task refs once the push
@@ -275,7 +285,7 @@ internal fun rememberThreadRouteTaskProjection(
     val markdownTaskStatuses =
         remember(markdownTaskContextProjectionSlice, serverTaskProjectionSlice, markdownTaskContextChannelId) {
             threadMarkdownTaskStatusesByNumber(
-                channelTasks = markdownTaskContextProjectionSlice.tasks,
+                channelProjectionSlice = markdownTaskContextProjectionSlice,
                 serverProjectionSlice = serverTaskProjectionSlice,
                 currentChannelId = markdownTaskContextChannelId?.value,
                 loaded = threadMarkdownTaskSourceLoaded(markdownTaskContextProjectionSlice, serverTaskProjectionSlice)
@@ -284,7 +294,7 @@ internal fun rememberThreadRouteTaskProjection(
     val markdownTaskRefStatuses =
         remember(taskProjectionSlice, serverTaskProjectionSlice, payload.dmPeerName, payload.surfaceKind, payload.channelKind) {
             threadMarkdownTaskRefStatuses(
-                channelTasks = taskProjectionSlice.tasks,
+                channelProjectionSlice = taskProjectionSlice,
                 serverProjectionSlice = serverTaskProjectionSlice,
                 currentDirectMessagePeerName =
                     payload.dmPeerName.takeIf {
@@ -296,7 +306,7 @@ internal fun rememberThreadRouteTaskProjection(
     val sourceTaskLists =
         remember(taskProjectionSlice, sourceTaskListsEnabled) {
             if (sourceTaskListsEnabled) {
-                taskProjectionSlice.tasks.threadSourceTaskLists()
+                taskProjectionSlice.threadLookup.sourceTaskListsByMessageId
             } else {
                 emptyMap()
             }

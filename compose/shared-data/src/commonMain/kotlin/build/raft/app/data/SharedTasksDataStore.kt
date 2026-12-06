@@ -62,6 +62,49 @@ import kotlin.time.TimeSource
         }
     }
 
+    private data class DerivedChannelSliceKey(
+        val normalizedChannelId: String?,
+        val normalizedChannelName: String?,
+        val status: SharedTasksDataStoreStatus,
+        val needsCanonicalRefetch: Boolean,
+    )
+
+    private val derivedChannelSliceLock = SynchronizedObject()
+    private val derivedChannelSlices = HashMap<DerivedChannelSliceKey, SharedTasksProjectionSlice>()
+
+    internal fun derivedChannelSlice(
+        normalizedChannelId: String?,
+        normalizedChannelName: String?,
+        status: SharedTasksDataStoreStatus,
+        needsCanonicalRefetch: Boolean,
+    ): SharedTasksProjectionSlice {
+        val key =
+            DerivedChannelSliceKey(
+                normalizedChannelId = normalizedChannelId,
+                normalizedChannelName = normalizedChannelName,
+                status = status,
+                needsCanonicalRefetch = needsCanonicalRefetch,
+            )
+        synchronized(derivedChannelSliceLock) {
+            derivedChannelSlices[key]?.let { return it }
+        }
+        val channelTasks =
+            tasksForChannel(
+                normalizedChannelId = normalizedChannelId,
+                normalizedChannelName = normalizedChannelName,
+            )
+        val created =
+            SharedTasksProjectionSlice(
+                status = status,
+                isExactScopeLoaded = false,
+                tasks = channelTasks,
+                needsCanonicalRefetch = needsCanonicalRefetch,
+            ).markDerivedFromServerIndex(this)
+        synchronized(derivedChannelSliceLock) {
+            return derivedChannelSlices.getOrPut(key) { created }
+        }
+    }
+
     fun tasksForChannelId(channelId: String?): List<TaskSummary> {
         val raw = channelId ?: return emptyList()
         val normalized = raw.normalizedTasksStoreId() ?: return emptyList()
@@ -141,6 +184,77 @@ import kotlin.time.TimeSource
     }
 }
 
+/**
+ * Lazily-built per-[SharedTasksProjectionSlice] lookup index for thread/channel rendering
+ * (`#wg-mobile-sync:#474`): built in a single pass the first time a slice is projected on a route
+ * and reused in O(1) / O(|references|) across subsequent thread opens and channel switches instead
+ * of rescanning thousands of tasks on the main thread.
+ */
+@RaftCoreInternalApi class SharedTasksSliceThreadLookup private constructor(
+    val sourceTaskListsByMessageId: Map<String, List<TaskSummary>>,
+    val statusesByNumber: Map<Int, TaskStatus>,
+    val indicesByMessageId: Map<String, List<Int>>,
+    val indicesByTaskId: Map<String, List<Int>>,
+    val indicesByTaskNumber: Map<Int, List<Int>>,
+) {
+    companion object {
+        val Empty =
+            SharedTasksSliceThreadLookup(
+                sourceTaskListsByMessageId = emptyMap(),
+                statusesByNumber = emptyMap(),
+                indicesByMessageId = emptyMap(),
+                indicesByTaskId = emptyMap(),
+                indicesByTaskNumber = emptyMap(),
+            )
+
+        fun build(tasks: List<TaskSummary>): SharedTasksSliceThreadLookup {
+            if (tasks.isEmpty()) return Empty
+            val sourceListsRaw = LinkedHashMap<String, MutableList<TaskSummary>>()
+            val statuses = LinkedHashMap<Int, TaskStatus>()
+            val byMessageId = HashMap<String, MutableList<Int>>()
+            val byTaskId = HashMap<String, MutableList<Int>>(tasks.size)
+            val byTaskNumber = HashMap<Int, MutableList<Int>>(tasks.size)
+            tasks.forEachIndexed { index, task ->
+                val rawAnchor = if (task.sourceMessageReported) task.sourceMessageId?.value else task.messageId?.value
+                val anchor = rawAnchor?.trim()?.takeIf { it.isNotBlank() && it != task.id.value }
+                if (anchor != null) {
+                    sourceListsRaw.getOrPut(anchor) { ArrayList(2) }.add(task)
+                }
+                val num = task.taskNumber
+                if (num != null) {
+                    if (num > 0) {
+                        statuses[num] = task.status
+                    }
+                    byTaskNumber.getOrPut(num) { ArrayList(1) }.add(index)
+                }
+                val mid = task.messageId?.value?.trim()?.takeIf { it.isNotBlank() }
+                if (mid != null) {
+                    byMessageId.getOrPut(mid) { ArrayList(1) }.add(index)
+                }
+                val tid = task.id.value.trim().takeIf { it.isNotBlank() }
+                if (tid != null) {
+                    byTaskId.getOrPut(tid) { ArrayList(1) }.add(index)
+                }
+            }
+            val sourceLists =
+                if (sourceListsRaw.isEmpty()) {
+                    emptyMap()
+                } else {
+                    sourceListsRaw.mapValues { (_, list) ->
+                        if (list.size <= 1) list else list.distinctBy { it.id }.sortedBy { it.taskNumber ?: Int.MAX_VALUE }
+                    }
+                }
+            return SharedTasksSliceThreadLookup(
+                sourceTaskListsByMessageId = sourceLists,
+                statusesByNumber = statuses,
+                indicesByMessageId = byMessageId,
+                indicesByTaskId = byTaskId,
+                indicesByTaskNumber = byTaskNumber,
+            )
+        }
+    }
+}
+
 @RaftCoreInternalApi data class SharedTasksProjectionSlice(
     val status: SharedTasksDataStoreStatus = SharedTasksDataStoreStatus.Idle,
     val isExactScopeLoaded: Boolean = false,
@@ -149,16 +263,34 @@ import kotlin.time.TimeSource
 ) {
     @Volatile
     private var attachedIndexProvider: (() -> SharedTasksProjectionIndex)? = null
+    @Volatile
+    private var serverOriginIndex: SharedTasksProjectionIndex? = null
     private val fallbackIndex: SharedTasksProjectionIndex by lazy(LazyThreadSafetyMode.PUBLICATION) {
         SharedTasksProjectionIndex.build(tasks)
+    }
+
+    @RaftCoreInternalApi
+    val threadLookup: SharedTasksSliceThreadLookup by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        SharedTasksSliceThreadLookup.build(tasks)
     }
 
     @RaftCoreInternalApi
     val projectionIndex: SharedTasksProjectionIndex
         get() = attachedIndexProvider?.invoke() ?: fallbackIndex
 
+    @RaftCoreInternalApi
+    fun sharesOriginServerIndex(serverSlice: SharedTasksProjectionSlice): Boolean {
+        val origin = serverOriginIndex ?: return false
+        return origin === serverSlice.projectionIndex
+    }
+
     internal fun attachIndexProvider(provider: () -> SharedTasksProjectionIndex): SharedTasksProjectionSlice {
         attachedIndexProvider = provider
+        return this
+    }
+
+    internal fun markDerivedFromServerIndex(index: SharedTasksProjectionIndex): SharedTasksProjectionSlice {
+        serverOriginIndex = index
         return this
     }
 
@@ -2276,24 +2408,33 @@ private data class ExactChannelSnapshotFreshness(
                 )
             }
         }
+        val resolvedStatus = serverStatus ?: SharedTasksDataStoreStatus.Partial
+        val conflict = hasCanonicalConflictForServer(normalizedServerId)
+        val partialOverlay =
+            if (exactChannelStatus == SharedTasksDataStoreStatus.Partial) {
+                exactChannelSnapshot?.tasks
+            } else {
+                null
+            }
+        if (partialOverlay == null) {
+            return serverSnapshot.projectionIndex.derivedChannelSlice(
+                normalizedChannelId = normalizedChannelId,
+                normalizedChannelName = normalizedChannelName,
+                status = resolvedStatus,
+                needsCanonicalRefetch = conflict,
+            )
+        }
         val channelTasks =
             serverSnapshot.projectionIndex.tasksForChannel(
                 normalizedChannelId = normalizedChannelId,
                 normalizedChannelName = normalizedChannelName
             )
-        val projectedTasks =
-            if (exactChannelStatus == SharedTasksDataStoreStatus.Partial) {
-                exactChannelSnapshot?.tasks?.let { overlay ->
-                    mergeChannelTasksUpsert(channelTasks, overlay)
-                } ?: channelTasks
-            } else {
-                channelTasks
-            }
+        val projectedTasks = mergeChannelTasksUpsert(channelTasks, partialOverlay)
         return SharedTasksProjectionSlice(
-            status = serverStatus ?: SharedTasksDataStoreStatus.Partial,
+            status = resolvedStatus,
             isExactScopeLoaded = false,
             tasks = projectedTasks,
-            needsCanonicalRefetch = hasCanonicalConflictForServer(normalizedServerId)
+            needsCanonicalRefetch = conflict
         )
     }
 
