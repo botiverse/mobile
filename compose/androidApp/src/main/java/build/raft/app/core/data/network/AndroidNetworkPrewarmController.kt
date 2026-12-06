@@ -5,9 +5,10 @@ import build.raft.app.core.data.auth.AndroidAuthApiFactory
 import build.raft.app.core.data.auth.androidMMKVAuthKeyValueStore
 import build.raft.app.core.data.diagnostics.RaftAppLog
 import build.raft.app.data.DataRequestPriority
+import build.raft.app.data.HomeNetworkResponse
 import build.raft.app.data.KeyValueAuthSessionStore
-import build.raft.app.network.HEADER_AUTHORIZATION
-import build.raft.app.network.HEADER_SERVER_ID
+import build.raft.app.data.RaftNetworkClient
+import build.raft.app.model.ServerId
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -82,21 +83,13 @@ internal object AndroidNetworkPrewarmController {
         }
 
         val baseUrl = AndroidAuthApiFactory.currentBaseUrl(context)
-        val url = "${baseUrl.trimEnd('/')}/auth/me"
         RaftAppLog.d(LOG_TAG, "network_prewarm_start source=$source path=auth/me")
         try {
             val response =
-                RealRaftNetworkClientFactory
-                    .create(sessionStore, baseUrl = baseUrl)
-                    .requestRawAbsoluteUrl(
-                        priority = DataRequestPriority.Background,
-                        url = url,
-                        headers =
-                            mapOf(
-                                HEADER_AUTHORIZATION to "Bearer $accessToken",
-                                HEADER_SERVER_ID to serverId
-                            )
-                    )
+                executeForegroundPrewarm(
+                    networkClient = RealRaftNetworkClientFactory.create(sessionStore, baseUrl = baseUrl),
+                    serverId = serverId,
+                )
             RaftAppLog.w(
                 LOG_TAG,
                 "endpoint category=network_prewarm path=auth/me method=GET " +
@@ -120,6 +113,23 @@ internal object AndroidNetworkPrewarmController {
             )
         }
     }
+
+    /**
+     * Route foreground connection prewarm through authenticated [RaftNetworkClient.request] rather
+     * than raw `requestRawAbsoluteUrl`: when the stored access JWT expired while backgrounded,
+     * [build.raft.app.data.RaftNetworkAuthMiddleware] proactively refreshes once via the process
+     * single-flight coordinator before touching `GET /api/auth/me` (avoiding guaranteed 401s and
+     * allowing coalescing with startup `auth/me` in `RaftAuthMeSingleFlight`).
+     */
+    internal suspend fun executeForegroundPrewarm(
+        networkClient: RaftNetworkClient,
+        serverId: String,
+    ): HomeNetworkResponse =
+        networkClient.request(
+            priority = DataRequestPriority.Background,
+            path = "auth/me",
+            serverIdOverride = ServerId(serverId),
+        )
 
     internal fun shouldStartPrewarm(
         nowMillis: Long,
