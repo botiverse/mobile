@@ -3,7 +3,7 @@ type: fixed
 area: keyboard
 platforms: [ios, android]
 rollout: full
-pull_request: TBD
+pull_request: 6539
 ---
 
 ## zh-CN
