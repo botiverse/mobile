@@ -585,10 +585,13 @@ class SocketIoRealtimeClient(
                 if (shouldFanOutRaw) {
                     rawListeners.toList().forEach { it(capturedContext, eventName, payload) }
                 }
-                if (event is SyncResumeResponse && event.horizonReset) {
-                    // Too many late messages to send: the rows above were applied, the late ones were not.
-                    // Home/Activity re-fetch and the open thread re-reads its latest page.
-                    requestCatchUp(capturedContext, reason = RealtimeSyncHorizon.ResetReason)
+                if (event is SyncResumeResponse && (event.horizonReset || event.hasMore)) {
+                    // Too many late messages (`horizonReset`) or bounded/paged backlog (`hasMore`,
+                    // slock#18449): the rows above were applied, the rest were not. Home/Activity
+                    // re-fetch and the open thread re-reads its latest page.
+                    val reason =
+                        if (event.horizonReset) RealtimeSyncHorizon.ResetReason else RealtimeSyncHorizon.HasMoreReason
+                    requestCatchUp(capturedContext, reason = reason)
                 }
                 successDiagnostics.record(
                     eventName = eventName,

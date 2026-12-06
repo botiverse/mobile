@@ -70,8 +70,8 @@ class SocketIoRealtimeClientSyncHorizonTest {
         }
 
         /** The wire shape of `sync:resume:response` (socket/syncResume.ts); [horizon] null = an older server. */
-        fun receiveResume(currentSeq: Long, horizon: String?, horizonReset: Boolean = false) {
-            val payload = JSONObject().put("messages", org.json.JSONArray()).put("currentSeq", currentSeq).put("hasMore", false)
+        fun receiveResume(currentSeq: Long, horizon: String?, horizonReset: Boolean = false, hasMore: Boolean = false) {
+            val payload = JSONObject().put("messages", org.json.JSONArray()).put("currentSeq", currentSeq).put("hasMore", hasMore)
             if (horizon != null) payload.put("horizon", horizon).put("horizonReset", horizonReset)
             transport.receive(RealtimeSocketEvents.SyncResumeResponse, payload)
         }
@@ -97,7 +97,7 @@ class SocketIoRealtimeClientSyncHorizonTest {
 
         harness.reconnect()
 
-        assertEquals(listOf(mapOf<String, Any>("lastSeq" to 89L, "sinceHorizon" to "752")), harness.resumes())
+        assertEquals(listOf(mapOf<String, Any>("lastSeq" to 89L, "sinceHorizon" to "752", "catchUp" to "refresh")), harness.resumes())
     }
 
     @Test
@@ -110,7 +110,7 @@ class SocketIoRealtimeClientSyncHorizonTest {
 
         harness.reconnect()
 
-        assertEquals(listOf(mapOf<String, Any>("lastSeq" to 89L)), harness.resumes())
+        assertEquals(listOf(mapOf<String, Any>("lastSeq" to 89L, "catchUp" to "refresh")), harness.resumes())
     }
 
     @Test
@@ -140,6 +140,33 @@ class SocketIoRealtimeClientSyncHorizonTest {
     }
 
     @Test
+    fun hasMoreWithoutHorizonResetStillRequestsHomeAndActivityRefetchAfterApplyingResponse() {
+        val harness = Harness()
+        harness.connect()
+        harness.receiveMessage(seq = 89L)
+        harness.reconnect()
+
+        harness.receiveResume(currentSeq = 500_000L, horizon = "900", horizonReset = false, hasMore = true)
+
+        val refresh = harness.events.filterIsInstance<RealtimeRefreshRequired>().single()
+        assertEquals(RealtimeRefreshScope.Home, refresh.scope)
+        assertEquals(RealtimeSyncHorizon.HasMoreReason, refresh.reason)
+        assertEquals(ServerId("server-1"), refresh.serverId)
+        val rawNames = harness.raw.map { it.first }
+        assertEquals(
+            "the resume rows reach the stores before the re-fetch request",
+            listOf(RealtimeSocketEvents.SyncResumeResponse, RealtimeLocalEvents.CatchUpRequired),
+            rawNames.filter { it == RealtimeSocketEvents.SyncResumeResponse || it == RealtimeLocalEvents.CatchUpRequired },
+        )
+        val rawCatchUp = JSONObject(harness.raw.single { it.first == RealtimeLocalEvents.CatchUpRequired }.second as String)
+        assertEquals(RealtimeSyncHorizon.HasMoreReason, rawCatchUp.getString("reason"))
+        harness.reconnect()
+        assertEquals(500_000L, harness.resumes().last()["lastSeq"])
+        assertEquals("900", harness.resumes().last()["sinceHorizon"])
+        assertEquals("refresh", harness.resumes().last()["catchUp"])
+    }
+
+    @Test
     fun olderServerWithoutHorizonBehavesExactlyAsBefore() {
         val harness = Harness()
         harness.connect()
@@ -150,7 +177,10 @@ class SocketIoRealtimeClientSyncHorizonTest {
         harness.reconnect()
 
         assertEquals(
-            listOf(mapOf<String, Any>("lastSeq" to 89L), mapOf<String, Any>("lastSeq" to 95L)),
+            listOf(
+                mapOf<String, Any>("lastSeq" to 89L, "catchUp" to "refresh"),
+                mapOf<String, Any>("lastSeq" to 95L, "catchUp" to "refresh"),
+            ),
             harness.resumes(),
         )
         assertTrue(harness.events.filterIsInstance<RealtimeRefreshRequired>().isEmpty())
@@ -170,7 +200,7 @@ class SocketIoRealtimeClientSyncHorizonTest {
         harness.transport.answerAck(RealtimeSocketEvents.SyncHorizon, JSONObject().put("horizon", "999"))
         harness.reconnect()
 
-        assertEquals(mapOf<String, Any>("lastSeq" to 10L, "sinceHorizon" to "999"), harness.resumes().last())
+        assertEquals(mapOf<String, Any>("lastSeq" to 10L, "sinceHorizon" to "999", "catchUp" to "refresh"), harness.resumes().last())
         assertFalse(harness.resumes().any { it["sinceHorizon"] == "800" || it["sinceHorizon"] == "752" })
     }
 
@@ -222,7 +252,7 @@ class SocketIoRealtimeClientSyncHorizonTest {
         harness.transport.receive(RealtimeSocketEvents.Connect)
         harness.transport.receive(RealtimeSocketEvents.RoomsJoined)
         assertEquals(
-            listOf(mapOf<String, Any>("lastSeq" to 89L, "sinceHorizon" to "800")),
+            listOf(mapOf<String, Any>("lastSeq" to 89L, "sinceHorizon" to "800", "catchUp" to "refresh")),
             harness.resumes(),
         )
 

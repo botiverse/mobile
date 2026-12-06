@@ -531,12 +531,15 @@ final class RaftIosRealtimeHost: NSObject {
             // Task #168: shared learns this socket is subscribed to all of its rooms, with the socket's epoch.
             postTransportSignal(runtime: runtime, action: "realtimeRoomsJoined")
             if runtime.resumeLastSeq > 0 {
-                var payload: [String: Any] = ["lastSeq": runtime.resumeLastSeq]
+                var payload: [String: Any] = [
+                    "lastSeq": runtime.resumeLastSeq,
+                    Self.syncCatchUpKey: Self.syncCatchUpRefreshValue,
+                ]
                 // See Runtime.horizon for the invariant; the response's horizon starts the next round.
                 if let horizon = runtime.horizon {
                     payload[Self.syncSinceHorizonKey] = horizon
                 }
-                record("info", "sync_resume_emit serverId=\(runtime.serverId) lastSeq=\(runtime.resumeLastSeq) sinceHorizon=\(runtime.horizon != nil)")
+                record("info", "sync_resume_emit serverId=\(runtime.serverId) lastSeq=\(runtime.resumeLastSeq) sinceHorizon=\(runtime.horizon != nil) catchUp=\(Self.syncCatchUpRefreshValue)")
                 emit(
                     runtime: runtime,
                     eventName: GeneratedRealtimeContract.SocketEvent.syncResume,
@@ -614,15 +617,17 @@ final class RaftIosRealtimeHost: NSObject {
             runtime.horizon = horizon
         }
         let reset = (payload["horizonReset"] as? Bool) ?? false
-        record("info", "sync_resume_response serverId=\(runtime.serverId) horizon=\(runtime.horizon != nil) horizonReset=\(reset)")
-        guard reset else { return }
+        let hasMore = (payload[Self.syncHasMoreKey] as? Bool) ?? false
+        record("info", "sync_resume_response serverId=\(runtime.serverId) horizon=\(runtime.horizon != nil) horizonReset=\(reset) hasMore=\(hasMore)")
+        guard reset || hasMore else { return }
+        let reason = reset ? Self.syncHorizonResetReason : Self.syncHasMoreReason
         postRawEvent(
             runtime: runtime,
             params: params,
             eventName: Self.catchUpRequiredEvent,
             rawPayload: jsonString([
                 GeneratedRealtimeContract.PayloadKey.serverId: params.serverId,
-                "reason": Self.syncHorizonResetReason,
+                "reason": reason,
             ])
         )
     }
@@ -1066,11 +1071,16 @@ final class RaftIosRealtimeHost: NSObject {
         "api_environment_changed",
     ]
 
-    // Shared `RealtimeSyncHorizon.HorizonKey` / `SinceHorizonKey` / `ResetReason` and
-    // `RealtimeLocalEvents.CatchUpRequired` (mobile-local frame mapped to `RealtimeRefreshRequired(Home)`).
+    // Shared `RealtimeSyncHorizon.HorizonKey` / `SinceHorizonKey` / `CatchUpKey` / `ResetReason` /
+    // `HasMoreReason` and `RealtimeLocalEvents.CatchUpRequired` (mobile-local frame mapped to
+    // `RealtimeRefreshRequired(Home)`).
     private static let syncHorizonKey = "horizon"
     private static let syncSinceHorizonKey = "sinceHorizon"
+    private static let syncCatchUpKey = "catchUp"
+    private static let syncCatchUpRefreshValue = "refresh"
+    private static let syncHasMoreKey = "hasMore"
     private static let syncHorizonResetReason = "sync_resume_horizon_reset"
+    private static let syncHasMoreReason = "sync_resume_has_more"
     private static let catchUpRequiredEvent = "raft:realtime:catch_up_required"
 
     /// Connection signals this host handles itself (`handleSocketEvent`); not domain events, so they

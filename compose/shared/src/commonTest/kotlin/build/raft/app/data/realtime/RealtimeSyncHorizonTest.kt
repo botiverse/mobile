@@ -70,10 +70,14 @@ class RealtimeSyncHorizonTest {
 
     @Test
     fun resumeRequestSendsSinceHorizonAsTextOnlyWhenHeld() {
-        assertEquals(mapOf<String, Any>("lastSeq" to 89L), RealtimeResumeRequest(89L).toWireMap())
+        assertEquals(
+            mapOf<String, Any>("lastSeq" to 89L, "catchUp" to "refresh"),
+            RealtimeResumeRequest(89L).toWireMap(),
+        )
         val withHorizon = RealtimeResumeRequest(89L, sinceHorizon = "752").toWireMap()
         assertEquals(89L, withHorizon["lastSeq"])
         assertEquals("752", withHorizon["sinceHorizon"])
+        assertEquals("refresh", withHorizon["catchUp"])
     }
 
     @Test
@@ -195,5 +199,18 @@ class RealtimeSyncHorizonTest {
                 """{"serverId":"server-1","reason":"${RealtimeSyncHorizon.ResetReason}"}""",
             )
         assertTrue(assertIs<RealtimeRefreshRequired>(mapped).isSyncHorizonReset(), "the raw path the iOS host posts")
+        assertTrue(assertIs<RealtimeRefreshRequired>(mapped).isSyncResumeRefetch())
+
+        val hasMoreMapped =
+            RealtimeEventMapper().map(
+                RealtimeLocalEvents.CatchUpRequired,
+                """{"serverId":"server-1","reason":"${RealtimeSyncHorizon.HasMoreReason}"}""",
+            )
+        assertFalse(assertIs<RealtimeRefreshRequired>(hasMoreMapped).isSyncHorizonReset())
+        assertTrue(assertIs<RealtimeRefreshRequired>(hasMoreMapped).isSyncResumeRefetch(), "the iOS raw path for hasMore")
+        assertFalse(
+            RealtimeRefreshRequired(scope = RealtimeRefreshScope.Home, reason = "transport_reconnect_resume_unavailable")
+                .isSyncResumeRefetch()
+        )
     }
 }
