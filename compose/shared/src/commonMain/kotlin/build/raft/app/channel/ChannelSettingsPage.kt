@@ -35,11 +35,18 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.withStyle
 import build.raft.app.base.Utils
+import build.raft.app.compat.ui.raftImeExtraBottomPadding
 import build.raft.app.components.RaftDesignSystemTheme
+import build.raft.app.components.rememberRaftDesignSystemEditor
+import build.raft.app.components.rememberRaftTextareaEditorModifier
+import build.raft.designsystem.components.rememberRaftKeyboardDismiss
 import build.raft.app.data.ARCHIVED_NAME_COLLISION
 import build.raft.app.data.ArchivedNameCollision
 import build.raft.app.data.DataRequestPriority
@@ -1522,7 +1529,12 @@ internal fun ChannelSettingsContent(
     val showVisitorVisibleRow =
         channelSettingsShowsVisitorVisible(channel, model.permissions) && (offersVisitorVisible || visitorVisibleLatched)
     LazyColumn(
-        modifier = Modifier.fillMaxSize().raftSafeAreaHorizontalPadding(),
+        modifier =
+            Modifier
+                .fillMaxSize()
+                .raftSafeAreaHorizontalPadding()
+                .raftImeExtraBottomPadding(bottomSafeArea = bottomSafeArea)
+                .raftDismissKeyboardOnScroll(),
         contentPadding = PaddingValues(start = inset, top = 16.dp, end = inset, bottom = 16.dp + bottomSafeArea),
         verticalArrangement = Arrangement.spacedBy(ChannelDetailsSectionGap),
     ) {
@@ -2092,6 +2104,17 @@ internal fun ChannelInfoForm(
                 onChangeName = null,
             )
         }
+        val dismissKeyboard = rememberRaftKeyboardDismiss()
+        val nameEditor =
+            rememberRaftDesignSystemEditor(
+                keyboardOptions = RaftTextFieldDefaults.NoAutoCorrectKeyboardOptions.copy(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { dismissKeyboard() }),
+                keyboardHeightChange = {},
+                focusRequester = remember { FocusRequester() },
+                autoFocus = false,
+                onFocus = {},
+                onBlur = {},
+            )
         RaftField(
             label = stringResource(Res.string.thread_settings_name),
             required = true,
@@ -2100,7 +2123,9 @@ internal fun ChannelInfoForm(
         ) {
             RaftTextField(
                 value = name,
-                keyboardOptions = RaftTextFieldDefaults.NoAutoCorrectKeyboardOptions,
+                modifier = Modifier.fillMaxWidth().then(nameEditor.modifier),
+                keyboardOptions = nameEditor.keyboardOptions,
+                keyboardActions = nameEditor.keyboardActions,
                 onValueChange = {
                     name = it
                     clearStatusOnEdit()
@@ -2123,6 +2148,7 @@ internal fun ChannelInfoForm(
                     clearStatusOnEdit()
                 },
                 placeholder = stringResource(Res.string.thread_settings_description_placeholder),
+                inputModifier = rememberRaftTextareaEditorModifier(),
             )
         }
         if (slackBridge != null) {

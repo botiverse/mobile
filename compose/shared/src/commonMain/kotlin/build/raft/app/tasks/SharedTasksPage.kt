@@ -1629,7 +1629,7 @@ private fun SharedTasksLoadedBodyContent(
                             LazyColumn(
                                 state = listModeListState,
                                 // Grouped compact rows inside `COMPACT_LIST_PAGE` containers, aligned to web TasksListView.
-                                modifier = Modifier.fillMaxSize().raftSafeAreaHorizontalPadding(),
+                                modifier = Modifier.fillMaxSize().raftSafeAreaHorizontalPadding().raftDismissKeyboardOnScroll(),
                                 contentPadding =
                                     PaddingValues(
                                         start = RaftTheme.sizes.pageInset,
@@ -1696,7 +1696,7 @@ private fun SharedTasksLoadedBodyContent(
                             // Channel Tasks side panel (web ChannelTasksPanel): edge-to-edge plain compact rows.
                             LazyColumn(
                                 state = listModeListState,
-                                modifier = Modifier.fillMaxSize().raftSafeAreaHorizontalPadding(),
+                                modifier = Modifier.fillMaxSize().raftSafeAreaHorizontalPadding().raftDismissKeyboardOnScroll(),
                                 contentPadding = PaddingValues(top = 4.dp, bottom = bottomContentPadding),
                             ) {
                                 listColumns.forEachIndexed { columnIndex, column ->
@@ -2252,7 +2252,7 @@ private fun SharedTasksBoardColumn(
                 // own cards independently — mirrors the React board's per-column overflow.
                 LazyColumn(
                     state = columnListState,
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxSize().raftDismissKeyboardOnScroll(),
                     contentPadding = PaddingValues(bottom = bottomContentPadding),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {

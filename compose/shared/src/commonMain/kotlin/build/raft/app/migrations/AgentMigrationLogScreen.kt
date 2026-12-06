@@ -19,6 +19,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -28,6 +30,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -35,11 +38,14 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import build.raft.app.components.RaftDesignSystemTheme
 import build.raft.app.components.RaftSlotIcon
+import build.raft.app.components.rememberRaftDesignSystemEditor
+import build.raft.designsystem.components.rememberRaftKeyboardDismiss
 import build.raft.app.data.AgentMigrationLogEntry
 import build.raft.app.data.AgentMigrationLogFilters
 import build.raft.app.data.AgentMigrationLogLoad
@@ -152,7 +158,13 @@ internal fun AgentMigrationLogScreen(
                 AgentMigrationLogToolbar(state, entries, nodes, names, wide, margin, onIntent)
                 BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
                     val room = maxWidth - margin * 2
-                    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = margin)) {
+                    Column(
+                        Modifier
+                            .fillMaxSize()
+                            .raftDismissKeyboardOnScroll()
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = margin)
+                    ) {
                         AgentMigrationLogStatsRow(shown, filteredOf = entries.size.takeIf { log != null && state.filters.isFiltered }, wide = wide)
                         if (log?.truncated == true) {
                             RaftText(
@@ -245,6 +257,17 @@ private fun AgentMigrationLogToolbar(
     val controls: @Composable () -> Unit = {
         if (state.view == AgentMigrationLogView.Table) {
             val searchLabel = stringResource(Res.string.agent_migration_log_table_search)
+            val dismissKeyboard = rememberRaftKeyboardDismiss()
+            val searchEditor =
+                rememberRaftDesignSystemEditor(
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { dismissKeyboard() }),
+                    keyboardHeightChange = {},
+                    focusRequester = remember { FocusRequester() },
+                    autoFocus = false,
+                    onFocus = {},
+                    onBlur = {},
+                )
             RaftTextField(
                 value = state.query,
                 onValueChange = { onIntent(AgentMigrationLogIntent.Search(it)) },
@@ -252,9 +275,12 @@ private fun AgentMigrationLogToolbar(
                     Modifier
                         .width(if (wide) 256.dp else 192.dp)
                         .testTag(AgentMigrationLogTags.Search)
-                        .semantics { contentDescription = searchLabel },
+                        .semantics { contentDescription = searchLabel }
+                        .then(searchEditor.modifier),
                 placeholder = searchLabel,
                 leading = { RaftSlotIcon(RaftLucideIconName.Search) },
+                keyboardOptions = searchEditor.keyboardOptions,
+                keyboardActions = searchEditor.keyboardActions,
                 trailingAction =
                     if (state.query.isNotEmpty()) {
                         {

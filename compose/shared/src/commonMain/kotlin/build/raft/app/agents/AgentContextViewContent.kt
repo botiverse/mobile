@@ -20,6 +20,8 @@ import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -31,14 +33,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import build.raft.app.components.RaftSlotIcon
+import build.raft.app.components.rememberRaftDesignSystemEditor
+import build.raft.designsystem.components.rememberRaftKeyboardDismiss
 import build.raft.app.data.AgentContextView
 import build.raft.app.data.AgentContextViewCompaction
 import build.raft.app.data.AgentContextViewDisplayRow
@@ -790,6 +796,17 @@ private fun AgentContextMessagesToolbar(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            val dismissKeyboard = rememberRaftKeyboardDismiss()
+            val searchEditor =
+                rememberRaftDesignSystemEditor(
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { dismissKeyboard() }),
+                    keyboardHeightChange = {},
+                    focusRequester = remember { FocusRequester() },
+                    autoFocus = false,
+                    onFocus = {},
+                    onBlur = {},
+                )
             RaftTextField(
                 value = searchQuery,
                 onValueChange = onSearchQueryChange,
@@ -807,7 +824,9 @@ private fun AgentContextMessagesToolbar(
                         null
                     },
                 size = RaftTextFieldSize.Md,
-                modifier = Modifier.weight(1f).testTag(AGENT_CONTEXT_SEARCH_FIELD_TAG),
+                keyboardOptions = searchEditor.keyboardOptions,
+                keyboardActions = searchEditor.keyboardActions,
+                modifier = Modifier.weight(1f).testTag(AGENT_CONTEXT_SEARCH_FIELD_TAG).then(searchEditor.modifier),
             )
             if (searchQuery.isNotBlank()) {
                 val countLabel =

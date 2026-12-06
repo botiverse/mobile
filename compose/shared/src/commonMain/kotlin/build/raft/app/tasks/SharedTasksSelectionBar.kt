@@ -19,6 +19,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import build.raft.app.compat.ui.raftImeExtraBottomPadding
 import build.raft.app.components.RaftUiControlledMenu
 import build.raft.app.components.RaftUiMenuItem
 import build.raft.app.data.ScreenError
@@ -396,7 +397,7 @@ internal fun SharedTasksSelectionBar(
             }
         }
 
-    Box(modifier = modifier) {
+    Box(modifier = modifier.raftImeExtraBottomPadding(bottomSafeArea = bottomSafeArea)) {
         RaftSelectionToolbarDock(bottomSafeArea = bottomSafeArea) {
             RaftSelectionToolbar(
                 count =

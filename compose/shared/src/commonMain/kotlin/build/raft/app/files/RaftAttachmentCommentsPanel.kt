@@ -30,15 +30,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.compositeOver
-import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
-import androidx.compose.ui.input.nestedscroll.NestedScrollSource
-import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -72,6 +66,7 @@ import build.raft.designsystem.theme.RaftTheme
 import build.raft.designsystem.tokens.RaftRadius
 import build.raft.designsystem.tokens.RaftStroke
 import build.raft.designsystem.components.raftClickable
+import build.raft.designsystem.components.rememberRaftKeyboardDismiss
 import androidx.compose.foundation.shape.CircleShape
 
 // web AttachmentCommentsPanel (packages/web/src/components/message/AttachmentCommentsPanel.tsx):
@@ -120,22 +115,8 @@ internal fun RaftAttachmentCommentsPanel(
 ) {
     RaftDesignSystemTheme {
         val colors = RaftTheme.colors
-        val focusManager = LocalFocusManager.current
-        val keyboardController = LocalSoftwareKeyboardController.current
+        val dismissKeyboard = rememberRaftKeyboardDismiss()
         val composerFocused = remember { BooleanArray(1) }
-        val dismissKeyboardOnDrag =
-            remember(focusManager, keyboardController, composerFocused) {
-                object : NestedScrollConnection {
-                    override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                        if (composerFocused[0] && source == NestedScrollSource.UserInput && available.y != 0f) {
-                            composerFocused[0] = false
-                            focusManager.clearFocus(force = true)
-                            keyboardController?.hide()
-                        }
-                        return Offset.Zero
-                    }
-                }
-            }
         Column(
             modifier =
                 modifier
@@ -147,13 +128,18 @@ internal fun RaftAttachmentCommentsPanel(
                 onClose =
                     onClose?.let { close ->
                         {
-                            focusManager.clearFocus(force = true)
-                            keyboardController?.hide()
+                            dismissKeyboard()
                             close()
                         }
                     },
             )
-            Box(modifier = Modifier.fillMaxWidth().weight(1f).nestedScroll(dismissKeyboardOnDrag)) {
+            Box(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .raftDismissKeyboardOnScroll(isFocused = { composerFocused[0] })
+            ) {
                 AttachmentCommentsList(state = state, onRetry = onRetry, onAnchorJump = onAnchorJump)
             }
             AttachmentCommentsDock(

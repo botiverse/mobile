@@ -55,25 +55,21 @@ import androidx.compose.material3.Text
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
-import androidx.compose.ui.input.nestedscroll.NestedScrollSource
-import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onVisibilityChanged
-import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import build.raft.app.compat.ui.LocalRaftPageActive
 import build.raft.app.compat.ui.keyboardHeightChange
 import build.raft.app.compat.ui.raftKeyboardHeightExcludesNavigationBars
 import build.raft.app.image.raftImageMayBeAnimated
 import build.raft.app.messages
 import build.raft.app.raftArgbHex
+import build.raft.app.raftDialogCardPointerBarrier
+import build.raft.app.raftDismissKeyboardOnScroll
 import build.raft.app.shell.raftBottomSafeAreaPadding
 import build.raft.app.shell.raftWindowTopSafeAreaPadding
-import build.raft.app.raftDialogContentPointerBarrier
 import build.raft.app.raftUnifiedDialogSheetKeyboardOffset
+import build.raft.designsystem.components.rememberRaftKeyboardDismiss
 import build.raft.app.raftFilePreviewAttachmentSupportsViewerComments
 import build.raft.app.raftFilePreviewIsAudioAttachment
 import build.raft.app.raftFilePreviewIsImageAttachment
@@ -657,20 +653,16 @@ internal fun ThreadAttachmentCommentsSheet(
     // iOS turns the whole window into one accessibility leaf and hides the comment editor
     // (see raftWindowDialogPlatformProperties). Modal + RaftModalDismissBarrier is the established
     // bottom-sheet pattern for content with text fields.
-    val hostFocusManager = LocalFocusManager.current
-    val hostKeyboardController = LocalSoftwareKeyboardController.current
+    val hostDismissKeyboard = rememberRaftKeyboardDismiss()
     Modal(
         onWillDismiss = {
-            hostFocusManager.clearFocus(force = true)
-            hostKeyboardController?.hide()
+            hostDismissKeyboard()
             onDismiss()
         }
     ) {
-        val focusManager = LocalFocusManager.current
-        val keyboardController = LocalSoftwareKeyboardController.current
+        val modalDismissKeyboard = rememberRaftKeyboardDismiss()
         val dismissSheet: () -> Unit = {
-            focusManager.clearFocus(force = true)
-            keyboardController?.hide()
+            modalDismissKeyboard()
             onDismiss()
         }
         var keyboardHeightDp by remember { mutableStateOf(0f) }
@@ -699,7 +691,7 @@ internal fun ThreadAttachmentCommentsSheet(
                             end = 12.dp,
                             bottom = sheetBottomPadding,
                         )
-                        .raftDialogContentPointerBarrier()
+                        .raftDialogCardPointerBarrier()
             ) {
                 // raft-ui dialog surface: dialog radius, popover layer, seam ring, float shadow.
                 Column(
@@ -777,22 +769,7 @@ internal fun ThreadAttachmentCommentsContent(
         } else {
             threadAttachmentCommentsListHeight(comments.size)
         }
-    val focusManager = LocalFocusManager.current
-    val keyboardController = LocalSoftwareKeyboardController.current
     val composerFocused = remember { BooleanArray(1) }
-    val dismissKeyboardOnDrag =
-        remember(focusManager, keyboardController, composerFocused) {
-            object : NestedScrollConnection {
-                override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                    if (composerFocused[0] && source == NestedScrollSource.UserInput && available.y != 0f) {
-                        composerFocused[0] = false
-                        focusManager.clearFocus(force = true)
-                        keyboardController?.hide()
-                    }
-                    return Offset.Zero
-                }
-            }
-        }
     Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         ThreadAttachmentCommentsHeader(state.attachment)
         // All / Unresolved: two views of the same comments, one always picked (raft-ui SegmentedControl).
@@ -829,7 +806,7 @@ internal fun ThreadAttachmentCommentsContent(
                 RaftModalListShell(
                     height = commentsListHeight,
                     modifier = Modifier.weight(1f, fill = false),
-                    listModifier = Modifier.nestedScroll(dismissKeyboardOnDrag),
+                    listModifier = Modifier.raftDismissKeyboardOnScroll(isFocused = { composerFocused[0] }),
                 ) {
                     if (comments.isEmpty()) {
                         item {

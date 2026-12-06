@@ -546,7 +546,12 @@ private fun SendPromptDmWindow(
                 // Desktop / tablet: Create-task frame (960 wide, min(86vh, 900) tall), no outside-tap dismiss.
                 val dialogHeight = minOf(maxHeight * 0.86f, SendPromptDesktopMaxHeight)
                 Box(
-                    modifier = Modifier.fillMaxSize().background(scrim).padding(16.dp),
+                    modifier =
+                        Modifier
+                            .fillMaxSize()
+                            .background(scrim)
+                            .windowInsetsPadding(rememberRaftStableWindowInsets(WindowInsets.safeDrawing))
+                            .padding(16.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Box(
