@@ -7,6 +7,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -220,7 +221,15 @@ internal fun ThreadTimelinePlacementResizeEffect(
     awaitViewportCommandSettlement: suspend (LazyViewportCommandId) -> Unit,
     diagnosticsLogger: (String) -> Unit,
 ) {
-    if (!tracker.hasPlacement) return
+    // Sticky latch per route/tracker: normal opens never arm a focused placement and skip both the
+    // SharedFlow drag collector and snapshotFlow; once armed, keep ThreadListScrollOwnerEffect
+    // mounted until route disposal so clearing the placement (e.g. Back to Bottom) never fires
+    // ThreadListViewportRetireOnDispose prematurely.
+    var everPlaced by remember(threadInstanceKey, tracker) { mutableStateOf(tracker.hasPlacement) }
+    if (tracker.hasPlacement && !everPlaced) {
+        everPlaced = true
+    }
+    if (!everPlaced) return
     // Direct drag clears placement (catches Robolectric swipeDown() as well as touch drags;
     // ignores programmatic scrolls).
     ThreadUserScrollEffect(listState.raw) {
