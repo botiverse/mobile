@@ -50,11 +50,14 @@ data class RealtimeResumeRequest(
     val channelGaps: List<RealtimeChannelGap> = emptyList(),
     /** The held sync horizon, as text ([RealtimeSyncHorizon]); omitted when none is held. */
     val sinceHorizon: String? = null,
+    /** Promises the server that `hasMore: true` triggers a visible-scope refresh instead of paging (`slock#18449`). */
+    val catchUp: String? = RealtimeSyncHorizon.CatchUpRefreshValue,
 ) {
     fun toWireMap(): Map<String, Any> =
         buildMap {
             put("lastSeq", lastSeq)
             sinceHorizon?.let { put(RealtimeSyncHorizon.SinceHorizonKey, it) }
+            catchUp?.let { put(RealtimeSyncHorizon.CatchUpKey, it) }
             if (channelGaps.isNotEmpty()) {
                 put(
                     "channelGaps",

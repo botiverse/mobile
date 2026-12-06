@@ -10,7 +10,7 @@ import build.raft.app.data.MessageMutationSummary
 import build.raft.app.data.MviStaleToken
 import build.raft.app.data.SharedResolvedQuotesStore
 import build.raft.app.data.realtime.RealtimeVisibleStreamGapRequest
-import build.raft.app.data.realtime.isSyncHorizonReset
+import build.raft.app.data.realtime.isSyncResumeRefetch
 import build.raft.app.get
 import build.raft.app.messages
 import build.raft.app.model.ChannelId
@@ -227,10 +227,11 @@ internal class ThreadRealtimeFolding(
         event: RealtimeEvent,
         activeReplyParentMessageId: MessageId? = null
     ) {
-        if (event.isSyncHorizonReset()) {
+        if (event.isSyncResumeRefetch()) {
             recordInFlightRealtime(routeStaleToken, event = null)
-            // A resume had too many late messages to send (slock #10982): re-read the latest page through
-            // the existing gap catch-up, as on a foreground resume.
+            // A resume had too many late messages (`horizonReset`, slock #10982) or a bounded/paged
+            // backlog (`hasMore`, slock #18449): re-read the latest page through the existing gap
+            // catch-up, as on a foreground resume.
             diagnosticsLogger?.invoke("thread_sync_horizon_reset threadId=${currentState().payload.sourceThreadId.orEmpty()}")
             refreshLatestAfterVisibleMaxSeq()
             return

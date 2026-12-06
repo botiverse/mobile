@@ -63,6 +63,11 @@ class SharedThreadStoreSyncHorizonResetTest {
         assertEquals(0, reset.messageSyncCalls, "never the per-channel /messages/sync delta")
         assertEquals(listOf("m9", "m10"), reset.messageIds, "the late message is on screen")
 
+        val hasMore = outcomeAfter(RealtimeRefreshRequired(scope = RealtimeRefreshScope.Home, reason = RealtimeSyncHorizon.HasMoreReason))
+        assertEquals(1, hasMore.catchUpCalls, "hasMore catch-up also re-reads the open thread's latest page")
+        assertEquals(0, hasMore.messageSyncCalls)
+        assertEquals(listOf("m9", "m10"), hasMore.messageIds)
+
         val otherRefresh =
             outcomeAfter(
                 RealtimeRefreshRequired(scope = RealtimeRefreshScope.Home, reason = "transport_reconnect_resume_unavailable")

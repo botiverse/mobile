@@ -570,9 +570,9 @@ import kotlinx.serialization.json.booleanOrNull
                 sink.onEventReceived(serverId)
                 if (event.name == RealtimeSocketEvents.SyncResumeResponse && !resumeAnswered) {
                     resumeAnswered = true
-                    // botiverse/slock packages/server/src/socket/syncResume.ts: `horizonReset: true` sends no
-                    // rows and asks the client to refetch its visible scope.
-                    sink.onResumeOutcome(serverId, ok = !event.horizonReset())
+                    // botiverse/slock packages/server/src/socket/syncResume.ts: `horizonReset: true` or
+                    // `hasMore: true` (slock#18449) asks the client to refetch its visible scope.
+                    sink.onResumeOutcome(serverId, ok = !event.horizonReset() && !event.hasMore())
                 }
             }
             delegate.onEvent(connection, event, ack)
@@ -630,6 +630,9 @@ private fun String.isReceivedEventDrop(): Boolean =
 
 private fun RaftSocketEvent.horizonReset(): Boolean =
     ((args.firstOrNull() as? JsonObject)?.get(RealtimeSyncHorizon.HorizonResetKey) as? JsonPrimitive)?.booleanOrNull == true
+
+private fun RaftSocketEvent.hasMore(): Boolean =
+    ((args.firstOrNull() as? JsonObject)?.get(RealtimeSyncHorizon.HasMoreKey) as? JsonPrimitive)?.booleanOrNull == true
 
 /**
  * The process's [RaftRealtimeSessionHealthCollector]: the production clocks, the client-trace

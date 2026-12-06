@@ -39,12 +39,20 @@ object RealtimeSyncHorizon {
     /** `RealtimeRefreshRequired(Home)` reason when a resume answers `horizonReset: true`. */
     const val ResetReason = "sync_resume_horizon_reset"
 
+    /** `RealtimeRefreshRequired(Home)` reason when a resume answers `hasMore: true` (bounded catch-up, slock#18449). */
+    const val HasMoreReason = "sync_resume_has_more"
+
     /** Payload key of `sync:resume` (request) and of `sync:horizon` / `sync:resume:response` (answers). */
     const val SinceHorizonKey = "sinceHorizon"
     const val HorizonKey = "horizon"
 
-    /** `sync:resume:response` key: true when the late messages were too many to send (refetch instead). */
+    /** `sync:resume` capability key telling the server the client refetches on `hasMore: true` (slock#18449). */
+    const val CatchUpKey = "catchUp"
+    const val CatchUpRefreshValue = "refresh"
+
+    /** `sync:resume:response` keys: true when the client must re-read its visible scope instead of paging. */
     const val HorizonResetKey = "horizonReset"
+    const val HasMoreKey = "hasMore"
 
     private const val Xid8Max = "18446744073709551615"
 
@@ -71,6 +79,12 @@ fun RealtimeEvent.isSyncHorizonReset(): Boolean =
     this is RealtimeRefreshRequired &&
         scope == RealtimeRefreshScope.Home &&
         reason == RealtimeSyncHorizon.ResetReason
+
+/** The Home/Activity/open-thread re-fetch a `horizonReset: true` or `hasMore: true` resume asks for (slock#18449). */
+fun RealtimeEvent.isSyncResumeRefetch(): Boolean =
+    this is RealtimeRefreshRequired &&
+        scope == RealtimeRefreshScope.Home &&
+        (reason == RealtimeSyncHorizon.ResetReason || reason == RealtimeSyncHorizon.HasMoreReason)
 
 /**
  * Process-wide record of which servers have had a baseline history request SENT: the reads whose
