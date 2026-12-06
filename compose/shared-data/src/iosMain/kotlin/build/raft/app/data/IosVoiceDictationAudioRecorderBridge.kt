@@ -9,9 +9,10 @@ import build.raft.dictation.core.DictationAudioSource
 import build.raft.dictation.core.DictationAudioStartResult
 import build.raft.dictation.core.DictationOpusEncoder
 import build.raft.dictation.core.DictationOpusEncoderFactory
+import build.raft.dictation.core.DictationOpusPacketClass
 import build.raft.dictation.core.DictationPcmFrameAccumulator
+import build.raft.dictation.core.classifyDictationOpusPacket
 import build.raft.dictation.core.dictationOpusFrameByteSize
-import build.raft.dictation.core.isValidDictationOpusPacket
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlinx.cinterop.BetaInteropApi
@@ -274,7 +275,7 @@ private class IosVoiceDictationOpusEncoderAdapter(
     ) {
         for (raw in rawPackets) {
             val bytes = raw.toVoiceDictationByteArray()
-            if (isValidDictationOpusPacket(bytes)) {
+            if (classifyDictationOpusPacket(bytes) == DictationOpusPacketClass.Valid) {
                 out += bytes
             }
         }
