@@ -113,12 +113,8 @@ on:
         type: string
         required: false
         default: ""
-  # workflow_dispatch only registers once this file reaches the default
-  # branch; until then, pushing an edit of THIS FILE on a branch is the
-  # trigger (scoped so ordinary source pushes never burn a macOS runner).
-  push:
-    paths:
-      - ".github/workflows/ios-simulator-app.yml"
+  # Temporarily omit push trigger on probe branch so pushes never burn a runner;
+  # we dispatch explicitly with workflow_dispatch.
 
 permissions:
   contents: read
@@ -285,11 +281,42 @@ jobs:
           fi
           echo "RAFT_GIT_COMMIT=$actual" >> "$GITHUB_ENV"
 
+      - name: Record runner hardware (probe)
+        shell: bash
+        run: |
+          set -euo pipefail
+          PROBE_DIR="${RUNNER_TEMP}/kn-probe"
+          mkdir -p "${PROBE_DIR}"
+          echo "PROBE_DIR=${PROBE_DIR}" >> "$GITHUB_ENV"
+          mem="$(sysctl -n hw.memsize)"
+          ncpu="$(sysctl -n hw.ncpu)"
+          model="$(sysctl -n hw.model 2>/dev/null || echo '?')"
+          cpu="$(sysctl -n machdep.cpu.brand_string 2>/dev/null || echo '?')"
+          echo "RAM $(( mem / 1073741824 )) GiB (${mem} bytes), ${ncpu} CPUs, ${model}, ${cpu}"
+          echo "== sysctl vm.swapusage"; sysctl vm.swapusage || true
+          echo "== vm_stat"; vm_stat
+          echo "== sw_vers"; sw_vers || true
+          echo "== df -h"; df -h "${GITHUB_WORKSPACE}" "${RUNNER_TEMP}" || true
+          {
+            echo "hw_memsize=${mem}"
+            echo "hw_ncpu=${ncpu}"
+            echo "hw_model=${model}"
+            echo "cpu_brand=${cpu}"
+          } > "${PROBE_DIR}/machine.env"
+
       - name: Set up JDK
         uses: actions/setup-java@v6
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: ${{ steps.config.outputs.configuration == 'Release' && '25' || '17' }}
+
+      - name: Verify JDK & CompactObjectHeaders (Release probe)
+        if: ${{ steps.config.outputs.configuration == 'Release' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          java -version
+          java -XX:+UseCompactObjectHeaders -XX:+PrintFlagsFinal -version 2>&1 | grep -E "UseCompactObjectHeaders|UseCompressedOops|UseCompressedClassPointers" || true
 
       - name: Apply Gradle cache policy
         uses: ./.github/actions/gradle-cache-policy
@@ -300,11 +327,27 @@ jobs:
       - name: Shared Kotlin/Native Gradle settings
         uses: ./.github/actions/ios-kn-gradle
         with:
-          # Debug keeps this job's consistently green 12g value; Release gets 24g on
-          # xcode-27-xlarge (~30GB, matching ios-release.yml's K/N LTO headroom) or 5g
-          # on 7GB runners so macOS does not swap-kill the JVM.
+          # Debug keeps this job's consistently green 12g value; Release overrides
+          # org.gradle.jvmargs + kotlin.native.jvmArgs in the next step.
           heap: ${{ steps.config.outputs.heap }}
           konan-cache-flavor: ${{ steps.config.outputs.konan_cache_flavor }}
+
+      - name: Configure isolated konanc JVM (Release probe)
+        if: ${{ steps.config.outputs.configuration == 'Release' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          props="${GRADLE_USER_HOME:-$HOME/.gradle}/gradle.properties"
+          # Replace org.gradle.jvmargs with a lean 2g Gradle daemon and isolate konanc
+          # into its own clean JVM (JDK 25 + CompactObjectHeaders + ParallelGC + heap shrink).
+          grep -v '^org\.gradle\.jvmargs=' "$props" > "${props}.tmp" || true
+          mv "${props}.tmp" "$props"
+          {
+            echo "org.gradle.jvmargs=-Xmx2g -Xss4m -XX:MaxMetaspaceSize=1g -XX:+UseParallelGC -XX:+UseCompactObjectHeaders -Dfile.encoding=UTF-8"
+            echo "kotlin.native.disableCompilerDaemon=true"
+            echo "kotlin.native.jvmArgs=-Xmx11g -Xss4m -XX:MaxMetaspaceSize=1g -XX:+UseParallelGC -XX:+UseCompactObjectHeaders -XX:MaxHeapFreeRatio=30 -XX:MinHeapFreeRatio=15 -Xlog:gc*:file=${PROBE_DIR}/gc-konan.log:time,uptime,level,tags:filecount=0"
+          } >> "$props"
+          echo "== $props"; cat "$props"
 
       # Same guard as qa-acceptance-ios.yml: stale KSP incremental caches on a
       # reused runner produce the FIR RAW_FIR->STATUS cast failure.
@@ -351,15 +394,66 @@ jobs:
         run: |
           # :verifyComposeUiPatch: the CMP-10674 patched Compose UI klibs (compose/build.gradle.kts).
           if [ "$BUILD_CONFIG" = "Release" ]; then
+            set -euo pipefail
+            if [ -f "${PROBE_DIR}/gc-konan.log" ]; then
+              mv "${PROBE_DIR}/gc-konan.log" "${PROBE_DIR}/gc-compile.log"
+            fi
+            vm_stat > "${PROBE_DIR}/vm_stat-before.txt" || true
+            sysctl vm.swapusage > "${PROBE_DIR}/swap-before.txt" 2>&1 || true
+
+            sample_memory() {
+              set +e +o pipefail
+              printf 'epoch\tgradle_kb\tkonan_kb\tall_java_kb\tswap_used\tfree_pages\tcompressor_pages\tswapouts\n'
+              while :; do
+                procs="$(ps -axww -o rss= -o command= 2>/dev/null)"
+                gradle_kb="$(printf '%s\n' "${procs}" | awk '/GradleDaemon/ { s += $1 } END { print s + 0 }')"
+                konan_kb="$(printf '%s\n' "${procs}" | awk '$2 ~ /\/java$/ && !/GradleDaemon/ && !/GradleWrapperMain/ { s += $1 } END { print s + 0 }')"
+                all_java_kb="$(printf '%s\n' "${procs}" | awk '$2 ~ /\/java$/ { s += $1 } END { print s + 0 }')"
+                if [ ! -s "${PROBE_DIR}/gradle-cmdline.txt" ]; then
+                  printf '%s\n' "${procs}" | awk '/GradleDaemon/ { sub(/^[ \t]*[0-9]+[ \t]+/, ""); print; exit }' > "${PROBE_DIR}/gradle-cmdline.txt"
+                fi
+                if [ ! -s "${PROBE_DIR}/konan-cmdline.txt" ]; then
+                  printf '%s\n' "${procs}" | awk '$2 ~ /\/java$/ && !/GradleDaemon/ && !/GradleWrapperMain/ { sub(/^[ \t]*[0-9]+[ \t]+/, ""); print; exit }' > "${PROBE_DIR}/konan-cmdline.txt"
+                fi
+                swap="$(sysctl -n vm.swapusage 2>/dev/null | awk '{ for (i = 1; i < NF; i++) if ($i == "used") { print $(i + 2); exit } }')"
+                pages="$(vm_stat 2>/dev/null | awk -F: '
+                  /^Pages free/ { gsub(/[ .]/, "", $2); f = $2 }
+                  /^Pages occupied by compressor/ { gsub(/[ .]/, "", $2); c = $2 }
+                  /^Swapouts/ { gsub(/[ .]/, "", $2); s = $2 }
+                  END { printf "%s\t%s\t%s", f, c, s }')"
+                printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(date +%s)" "${gradle_kb}" "${konan_kb}" "${all_java_kb}" "${swap:--}" "${pages}"
+                sleep 2
+              done
+            }
+            sample_memory > "${PROBE_DIR}/mem-samples.tsv" 2>/dev/null &
+            sampler=$!
+            trap 'kill "${sampler}" 2>/dev/null || true' EXIT
+
+            date +%s > "${PROBE_DIR}/link.start"
             export GRADLE_OPTS="-Dorg.gradle.daemon=false -Dkotlin.compiler.execution.strategy=in-process"
-            ./gradlew :shared:syncFramework \
+            set +e
+            /usr/bin/time -l ./gradlew :shared:syncFramework \
               -Pkotlin.native.cocoapods.platform=iphonesimulator \
               -Pkotlin.native.cocoapods.archs="${ARCHS_INPUT:-arm64}" \
               -Pkotlin.native.cocoapods.configuration=Release \
+              -Praft.iosLinkProbe.profilePhases=true \
+              -Pkotlin.internal.compiler.arguments.log.level=warning \
+              --no-build-cache \
               --no-daemon \
               --console=plain \
               --max-workers=1 \
-              --stacktrace
+              --stacktrace \
+              2>&1 \
+              | awk -v phases="${PROBE_DIR}/phase-profile.txt" '/: [0-9]+ msec$/ { print > phases; next } { print; fflush() }' \
+              | tee "${PROBE_DIR}/link.log"
+            status=${PIPESTATUS[0]}
+            set -e
+            date +%s > "${PROBE_DIR}/link.end"
+            echo "${status}" > "${PROBE_DIR}/link.status"
+            kill "${sampler}" 2>/dev/null || true
+            vm_stat > "${PROBE_DIR}/vm_stat-after.txt" || true
+            sysctl vm.swapusage > "${PROBE_DIR}/swap-after.txt" 2>&1 || true
+            exit "${status}"
           else
             ./gradlew :verifyComposeUiPatch :shared:syncFramework \
               -Pkotlin.native.cocoapods.platform=iphonesimulator \
@@ -369,6 +463,137 @@ jobs:
               --console=plain \
               --stacktrace
           fi
+
+      - name: Release link memory & phase report (probe)
+        if: ${{ always() && steps.config.outputs.configuration == 'Release' }}
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os, re
+          from pathlib import Path
+
+          pdir = Path(os.environ.get("PROBE_DIR", ""))
+          def rtxt(name):
+              f = pdir / name
+              return f.read_text(errors="replace") if f.is_file() else ""
+
+          print("================ RELEASE LINK MEMORY PROBE REPORT ================")
+          print("-- Machine --")
+          print(rtxt("machine.env").strip())
+          start = int(rtxt("link.start").strip() or "0")
+          end = int(rtxt("link.end").strip() or "0")
+          status = rtxt("link.status").strip()
+          print(f"-- Link status={status}, wall={end-start}s ({(end-start)//60}m {(end-start)%60:02d}s) --")
+          print("-- Gradle daemon cmdline --")
+          print(rtxt("gradle-cmdline.txt").strip()[:400])
+          print("-- konanc subprocess cmdline --")
+          print(rtxt("konan-cmdline.txt").strip()[:400])
+
+          # Memory samples
+          samples = rtxt("mem-samples.tsv").splitlines()
+          if len(samples) > 1:
+              pg = pk = pa = pcomp = 0
+              swap_vals = []
+              first_so = last_so = None
+              page_sz = 16384
+              m_ps = re.search(r"page size of (\d+) bytes", rtxt("vm_stat-before.txt"))
+              if m_ps: page_sz = int(m_ps.group(1))
+              timeline = []
+              t0 = None
+              for line in samples[1:]:
+                  parts = line.split("\t")
+                  if len(parts) < 8: continue
+                  ep, g, k, a, sw, fr, co, so = parts[:8]
+                  ep = int(ep); g = int(g); k = int(k); a = int(a)
+                  co_i = int(co) if co.isdigit() else 0
+                  so_i = int(so) if so.isdigit() else 0
+                  if t0 is None: t0 = ep
+                  if first_so is None: first_so = so_i
+                  last_so = so_i
+                  pg = max(pg, g); pk = max(pk, k); pa = max(pa, a); pcomp = max(pcomp, co_i)
+                  swap_vals.append(sw)
+                  timeline.append((ep - t0, g/1048576, k/1048576, a/1048576, sw, co_i*page_sz/2**30))
+              print(f"-- RSS & Swap ({len(samples)-1} samples @ 2s, page_size={page_sz}) --")
+              print(f"Peak GradleDaemon RSS : {pg/1048576:.2f} GiB")
+              print(f"Peak konanc RSS       : {pk/1048576:.2f} GiB")
+              print(f"Peak all-java RSS     : {pa/1048576:.2f} GiB")
+              print(f"Peak macOS compressor : {pcomp*page_sz/2**30:.2f} GiB")
+              print(f"Swapouts delta        : {((last_so or 0)-(first_so or 0))*page_sz/2**30:.2f} GiB")
+              print(f"Swap before           : {rtxt('swap-before.txt').strip()}")
+              print(f"Swap after            : {rtxt('swap-after.txt').strip()}")
+              # Print ~15 evenly spaced timeline points
+              step = max(1, len(timeline) // 15)
+              print("-- RSS timeline (t_s | gradle_GiB | konan_GiB | all_java_GiB | swap | compressor_GiB) --")
+              for row in timeline[::step] + ([timeline[-1]] if timeline else []):
+                  print(f"  t={row[0]:4d}s | gradle={row[1]:.2f} | konan={row[2]:.2f} | all={row[3]:.2f} | swap={row[4]} | comp={row[5]:.2f}")
+
+          # GC log analysis
+          gc = rtxt("gc-konan.log")
+          if gc:
+              # Match ParallelGC and G1GC pause lines
+              unit_mb = {"K": 1/1024, "M": 1.0, "G": 1024.0}
+              pauses = []
+              full_pauses = []
+              gc_name = "?"
+              m_u = re.search(r"Using (Parallel|G1|Serial|Shenandoah|The Z Garbage Collector)", gc)
+              if m_u: gc_name = m_u.group(1)
+              m_h = re.search(r"Heap Max Capacity:\s*(\S+)", gc)
+              hmax = m_h.group(1) if m_h else "?"
+              for m in re.finditer(r"GC\((\d+)\) Pause (\w+).*?(\d+(?:\.\d+)?)([KMG])->(\d+(?:\.\d+)?)([KMG])\((\d+(?:\.\d+)?)([KMG])\) (\d+(?:\.\d+)?)ms", gc):
+                  gid, kind, b, bu, a, au, c, cu, ms = m.groups()
+                  b_mb = float(b)*unit_mb[bu]; a_mb = float(a)*unit_mb[au]; c_mb = float(c)*unit_mb[cu]; ms_f = float(ms)
+                  pauses.append((int(gid), kind, b_mb, a_mb, c_mb, ms_f))
+                  if kind == "Full":
+                      full_pauses.append((int(gid), kind, b_mb, a_mb, c_mb, ms_f))
+              tot_ms = sum(x[5] for x in pauses)
+              max_b = max((x[2] for x in pauses), default=0)
+              max_a = max((x[3] for x in pauses), default=0)
+              max_c = max((x[4] for x in pauses), default=0)
+              max_fa = max((x[3] for x in full_pauses), default=0)
+              last_c = pauses[-1][4] if pauses else 0
+              print(f"-- konanc GC log ({gc_name}, Heap Max={hmax}) --")
+              print(f"Total pauses: {len(pauses)} (Full: {len(full_pauses)}), total pause time: {tot_ms/1000:.2f}s")
+              print(f"Peak heap BEFORE GC    : {max_b/1024:.2f} GiB")
+              print(f"Peak heap AFTER GC     : {max_a/1024:.2f} GiB")
+              print(f"Peak heap AFTER FULL GC: {max_fa/1024:.2f} GiB  <-- TRUE LIVE SET")
+              print(f"Peak committed heap    : {max_c/1024:.2f} GiB (final committed: {last_c/1024:.2f} GiB)")
+              if full_pauses:
+                  print("Full GCs (id, before->after(cap) GiB, ms):")
+                  for fp in full_pauses[:15]:
+                      print(f"  GC({fp[0]}): {fp[2]/1024:.2f}->{fp[3]/1024:.2f}({fp[4]/1024:.2f}) GiB in {fp[5]:.0f}ms")
+          else:
+              print("-- konanc GC log: MISSING (did konanc run in-process?) --")
+
+          # Phase profile
+          pf = pdir / "phase-profile.txt"
+          if pf.is_file():
+              totals = {}
+              counts = {}
+              for line in pf.read_text(errors="replace").splitlines():
+                  m = re.match(r"^\t*(.*\S): (\d+) msec\s*$", line)
+                  if not m: continue
+                  name, ms = m.group(1), int(m.group(2))
+                  totals[name] = totals.get(name, 0) + ms
+                  counts[name] = counts.get(name, 0) + 1
+              print("-- Top 15 compiler phases (-Xprofile-phases) --")
+              for name, ms in sorted(totals.items(), key=lambda x: -x[1])[:15]:
+                  print(f"  {ms/1000:7.2f}s  ({counts[name]:5d} calls)  {name}")
+
+          # Framework binary size
+          fw = Path("compose/shared/build/bin/iosSimulatorArm64/podReleaseFramework/shared.framework/shared")
+          if fw.is_file():
+              print(f"-- Framework binary: {fw.stat().st_size / 2**20:.2f} MiB ({fw.stat().st_size} B) --")
+          print("==================================================================")
+          PY
+
+      - name: Upload probe telemetry artifact
+        if: ${{ always() && steps.config.outputs.configuration == 'Release' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: ios-release-mem-probe-${{ github.run_id }}
+          path: ${{ env.PROBE_DIR }}
+          if-no-files-found: ignore
+          retention-days: 7
 
       # ARCHS is pinned (default arm64) because the generic Simulator destination
       # alone builds arm64 AND x86_64, and the CocoaPods "Build shared" phase then
