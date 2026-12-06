@@ -532,7 +532,9 @@ class VersionedBadgeEngine(
                         term.readSeq < existing.localReadSeq &&
                         term.count > existing.effectiveCount
                 val guardedWithoutHold =
-                    existing?.hold == null &&
+                    existing != null &&
+                        existing.serverComputedAt > 0L &&
+                        existing.hold == null &&
                         source != RaftVersionedBadgeSource.Http &&
                         laggingLocalReadRaise
                 val (nextCount, nextHold) =
@@ -680,7 +682,9 @@ class VersionedBadgeEngine(
                     term.readSeq < existing.localReadSeq &&
                     term.serverBadge > existing.effectiveCount
             val guardedWithoutHold =
-                existing?.hold == null &&
+                existing != null &&
+                    existing.serverComputedAt > 0L &&
+                    existing.hold == null &&
                     source != RaftVersionedBadgeSource.Http &&
                     laggingLocalReadRaise
             val (nextCount, nextHold) =
