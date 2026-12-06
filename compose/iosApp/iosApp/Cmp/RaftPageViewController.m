@@ -14,6 +14,9 @@ static const NSTimeInterval RaftPageMillisPerMinute = 60000.0;
 static NSString *const RaftAppShellPageName = @"compose_slock_app_shell";
 // Shared RAFT_APP_SHELL_HOST_DID_APPEAR_PAGER_EVENT: the shell is on screen again (a pop).
 static NSString *const RaftAppShellHostDidAppearPagerEvent = @"slockAppShellHostDidAppear";
+// Shared RAFT_HOST_PAGE_DID_REAPPEAR_PAGER_EVENT: any page reappeared after a native pop/dismiss,
+// because Compose pageDidAppear does not reliably follow a UIKit pop (RaftSearchTabHandoff).
+static NSString *const RaftHostPageDidReappearPagerEvent = @"slockHostPageDidReappear";
 static NSString *const RaftAdaptivePanePagerEvent = @"slockAdaptivePaneChanged";
 static NSString *const RaftAdaptiveNativeCommitResultEvent = @"slockAdaptiveNativeCommitResult";
 // Shared contract (RaftAppSafeArea.kt): live window insets in pixels, keyed by pageData slockWindowId.
@@ -121,6 +124,7 @@ static NSString *RaftPageWindowId(NSString *controllerToken) {
     UIViewController *_contentController;
     void (^_sendEvent)(NSString *event, NSDictionary *data);
     BOOL _raftAdaptivePanePublishingActive;
+    BOOL _raftHasHostAppeared;
     BOOL _raftToastPageAppearing;
     RaftStatusBarScrollToTopTrapView *_raftStatusBarScrollToTopTrap;
     BOOL _raftStatusBarScrollToTopAvailable;
@@ -625,8 +629,13 @@ static NSString *RaftPageWindowId(NSString *controllerToken) {
     [RaftIosNativeMenuTouchGuardInstaller installIfNeededInWindow:self.view.window];
     [RaftIosTopBandDiagnostics notePageAppear];
     [RaftIosDisplayLinkJankTracker noteRoute:self.raftPageName operation:@"page_appear"];
+    BOOL reappeared = _raftHasHostAppeared;
+    _raftHasHostAppeared = YES;
     if (self.raftIsAppShellPage) {
         [self raftAppShellDidAppear];
+    }
+    if (reappeared) {
+        [self raftSendEvent:RaftHostPageDidReappearPagerEvent data:@{}];
     }
 }
 

@@ -592,4 +592,37 @@
     XCTAssertFalse(trap.scrollsToTop);
 }
 
+- (void)testHostPageDidReappearEventOnlyEmitsAfterInitialAppearance {
+    for (NSString *pageName in @[@"compose_thread", @"compose_slock_app_shell"]) {
+        RaftPageViewController *page =
+            [[RaftPageViewController alloc] initWithPageName:pageName pageData:@{}];
+        UIViewController *content = [UIViewController new];
+        NSMutableArray<NSString *> *events = [NSMutableArray array];
+        [page raftAttachContentController:content sendEvent:^(NSString *event, __unused NSDictionary *data) {
+            if ([event isEqualToString:@"slockHostPageDidReappear"]) {
+                [events addObject:event];
+            }
+        }];
+        [page loadViewIfNeeded];
+
+        [page viewWillAppear:NO];
+        [page viewDidAppear:NO];
+        XCTAssertEqual(events.count, 0u,
+                       @"Initial viewDidAppear on %@ must not emit slockHostPageDidReappear", pageName);
+
+        [page viewWillDisappear:NO];
+        [page viewDidDisappear:NO];
+
+        [page viewWillAppear:NO];
+        [page viewDidAppear:NO];
+        XCTAssertEqual(events.count, 1u,
+                       @"Reappearing after a pop on %@ must emit slockHostPageDidReappear", pageName);
+
+        [page viewWillAppear:NO];
+        [page viewDidAppear:NO];
+        XCTAssertEqual(events.count, 2u,
+                       @"Subsequent reappearances on %@ must keep emitting slockHostPageDidReappear", pageName);
+    }
+}
+
 @end

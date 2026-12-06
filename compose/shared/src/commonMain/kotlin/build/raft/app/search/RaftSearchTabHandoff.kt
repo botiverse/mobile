@@ -3,6 +3,13 @@ package build.raft.app
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
 
+/**
+ * Host-driven reappear event sent by iOS `RaftPageViewController.viewDidAppear:` on every
+ * appearance after the first. Compose's `pageDidAppear` does not reliably follow a native UIKit
+ * `UINavigationController` pop, so `BasePager` also runs `RaftSearchTabHandoff` on this event.
+ */
+internal const val RAFT_HOST_PAGE_DID_REAPPEAR_PAGER_EVENT = "slockHostPageDidReappear"
+
 /** A query carried from a conversation-scoped search page to the app shell's Search. */
 internal data class RaftSearchTabQueryRequest(val query: String, val nonce: Long)
 
@@ -69,6 +76,8 @@ internal class RaftSearchTabHandoffState(
     }
 
     val hasPending: Boolean get() = fresh() != null
+
+    val pendingNonce: Long? get() = fresh()?.nonce
 
     private fun fresh(): RaftSearchTabQueryRequest? {
         val request = pending ?: return null
