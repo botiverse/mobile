@@ -242,7 +242,7 @@ internal fun rememberThreadPeerReadReceipts(
                 }
             }.collectAsState(initialScope)
         }
-    if (scope == null) return null
+    val currentScope = scope ?: return null
     val dmSurface = payload.isPeerReadReceiptDmSurface()
     val scopedServerId = remember(owner) { owner?.let { ServerId(it.serverId) } }
     val initialServerMembersEntry =
@@ -262,9 +262,9 @@ internal fun rememberThreadPeerReadReceipts(
         threadMentionDirectory(serverMembers, payload.members + payload.memberCandidates)
     }
     val managedAgentIds = remember(serverMembers) { threadManagedAgentIds(serverMembers) }
-    return remember(scope, dmSurface, directory, managedAgentIds) {
+    return remember(currentScope, dmSurface, directory, managedAgentIds) {
         ThreadPeerReadReceiptsUi(
-            scope = scope,
+            scope = currentScope,
             dmSurface = dmSurface,
             directoryMentions = directory,
             managedAgentIds = managedAgentIds,

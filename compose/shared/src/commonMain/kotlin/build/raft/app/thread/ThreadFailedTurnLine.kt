@@ -322,6 +322,8 @@ internal fun rememberThreadFailedTurns(
     }
     if (heldNotices.isEmpty()) return null
 
+    // Only subscribe to retrying/raw-detail updates when this conversation actually has held notices.
+    val storeState by store.state.collectAsState()
     val effectiveNowMs =
         remember(heldNotices, tickNowMs) {
             heldNotices.fold(tickNowMs) { latest, entry -> maxOf(latest, entry.receivedAtMs) }
