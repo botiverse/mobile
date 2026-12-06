@@ -225,9 +225,23 @@ internal class RaftLongMessageCollapseController {
     private val collapsibleKeys = HashMap<String, MutableState<Boolean>>()
     private val contentHeights = HashMap<String, Int>()
     private var viewport: RaftLongMessageViewport? = null
+    private var cachedFadePaint: Paint? = null
 
     var thresholdPx by mutableIntStateOf(0)
         private set
+
+    /**
+     * Single lazily-allocated [Paint] reused across all clipped rows on the UI draw thread so
+     * short messages and unclipped lists never allocate native Skia `SkPaint` objects per row.
+     */
+    internal fun fadePaint(): Paint = cachedFadePaint ?: Paint().also { cachedFadePaint = it }
+
+    /** Non-allocating read of [expandedIds] for measure passes before a row becomes collapsible. */
+    internal fun isExpandedPeek(messageId: String): Boolean = expandedIds[messageId]?.value == true
+
+    internal fun expandedStateCountForTest(): Int = expandedIds.size
+
+    internal fun hasFadePaintAllocatedForTest(): Boolean = cachedFadePaint != null
 
     /**
      * Called from the list container's measure pass, so the first frame already has a threshold.
@@ -314,15 +328,39 @@ private fun raftLongMessageCollapseViewportModifier(
         layout(placeable.width, placeable.height) { placeable.place(0, 0) }
     }
 
-private class RaftLongMessageBodyLayoutState {
+internal class RaftLongMessageBodyLayoutState {
     var collapsible: Boolean = false
-    var clipped by mutableStateOf(false)
+    // Plain Boolean rather than MutableState: Measure runs strictly before Draw in the same frame,
+    // and any clipped transition changes visibleHeight (which already invalidates Draw), avoiding
+    // per-row Snapshot state allocation and Snapshot read tracking on every draw pass.
+    var clipped: Boolean = false
+    private var fadeBrushHeight: Float = -1f
+    private var fadeBrushFade: Float = -1f
+    private var fadeBrush: Brush? = null
+
+    fun fadeBrushFor(height: Float, fade: Float): Brush {
+        val existing = fadeBrush
+        if (existing != null && fadeBrushHeight == height && fadeBrushFade == fade) {
+            return existing
+        }
+        return Brush.verticalGradient(
+            0f to Color.Black, // raft-color: DstIn alpha mask, not a visible colour
+            1f to Color.Transparent,
+            startY = height - fade,
+            endY = height
+        ).also {
+            fadeBrushHeight = height
+            fadeBrushFade = fade
+            fadeBrush = it
+        }
+    }
 }
 
 /**
  * Wraps a message body. [controller] null = collapse off for this row: the content renders
- * unwrapped. [contentKey] identifies the rendered content (message id + rendered body) for the
- * one-way latch, so an edit or a translation toggle is measured afresh.
+ * directly with zero extra LayoutNode, DrawModifierNode, Paint, or MutableState overhead
+ * (#wg-mobile-sync:#468). [contentKey] identifies the rendered content (message id + rendered body)
+ * for the one-way latch, so an edit or a translation toggle is measured afresh.
  */
 @Composable
 internal fun RaftLongMessageCollapsibleBody(
@@ -333,72 +371,96 @@ internal fun RaftLongMessageCollapsibleBody(
     onToggle: () -> Unit,
     content: @Composable () -> Unit
 ) {
-    // The wrapper stays in the tree when collapse is off (controller null) so switching the
-    // setting does not rebuild the message body; it then measures and places the content as is.
+    if (controller == null) {
+        content()
+        return
+    }
     val density = LocalDensity.current
     val minHiddenPx = with(density) { RaftLongMessageCollapseMinHiddenDp.dp.roundToPx() }
     val fadePx = with(density) { RaftLongMessageCollapseFadeDp.dp.toPx() }
     val toggleRowPx = with(density) { RaftLongMessageCollapseToggleRowDp.dp.roundToPx() }
-    val expanded = controller?.isExpanded(messageId) == true
-    val collapsible = controller?.isCollapsible(contentKey) == true
+    val collapsible = controller.isCollapsible(contentKey)
+    // Short messages (~95% of rows) never collapse; skip allocating/subscribing an expanded
+    // MutableState entry until the row actually becomes collapsible. Measure still peeks
+    // `controller.isExpandedPeek(messageId)` so pre-expanded focused/search messages never flash.
+    val expanded = if (collapsible) controller.isExpanded(messageId) else false
     val layoutState = remember(contentKey) { RaftLongMessageBodyLayoutState() }
-    val fadePaint = remember { Paint() }
+    val drawFadeModifier =
+        remember(controller, layoutState, fadePx) {
+            Modifier.drawWithContent {
+                if (!layoutState.clipped) {
+                    drawContent()
+                    return@drawWithContent
+                }
+                val width = size.width
+                val height = size.height
+                clipRect(0f, 0f, width, height) {
+                    val canvas = drawContext.canvas
+                    canvas.saveLayer(Rect(0f, 0f, width, height), controller.fadePaint())
+                    this@drawWithContent.drawContent()
+                    val fade = minOf(fadePx, height)
+                    drawRect(
+                        brush = layoutState.fadeBrushFor(height, fade),
+                        topLeft = Offset(0f, height - fade),
+                        size = Size(width, fade),
+                        blendMode = BlendMode.DstIn
+                    )
+                    canvas.restore()
+                }
+            }
+        }
     Layout(
         content = {
             Layout(
                 content = content,
                 modifier =
-                    Modifier
-                        // Hit testing: content below the visible window must not take taps meant
-                        // for rows underneath. Drawing is clipped in the same frame below.
-                        .then(if (collapsible && !expanded) Modifier.clipToBounds() else Modifier)
-                        .drawWithContent {
-                            if (!layoutState.clipped) {
-                                drawContent()
-                                return@drawWithContent
-                            }
-                            val width = size.width
-                            val height = size.height
-                            clipRect(0f, 0f, width, height) {
-                                val canvas = drawContext.canvas
-                                canvas.saveLayer(Rect(0f, 0f, width, height), fadePaint)
-                                this@drawWithContent.drawContent()
-                                val fade = minOf(fadePx, height)
-                                drawRect(
-                                    brush =
-                                        Brush.verticalGradient(
-                                            0f to Color.Black, // raft-color: DstIn alpha mask, not a visible colour
-                                            1f to Color.Transparent,
-                                            startY = height - fade,
-                                            endY = height
-                                        ),
-                                    topLeft = Offset(0f, height - fade),
-                                    size = Size(width, fade),
-                                    blendMode = BlendMode.DstIn
-                                )
-                                canvas.restore()
-                            }
-                        }
+                    // Hit testing: content below the visible window must not take taps meant
+                    // for rows underneath. Drawing is clipped in the same frame by drawFadeModifier.
+                    if (collapsible && !expanded) {
+                        Modifier.clipToBounds().then(drawFadeModifier)
+                    } else {
+                        drawFadeModifier
+                    }
             ) { measurables, constraints ->
                 val unbounded = constraints.copy(minHeight = 0, maxHeight = Constraints.Infinity)
-                val placeables = measurables.map { it.measure(unbounded) }
-                val width =
-                    (placeables.maxOfOrNull { it.width } ?: 0).coerceIn(constraints.minWidth, constraints.maxWidth)
-                val contentHeight = placeables.maxOfOrNull { it.height } ?: 0
-                val nowCollapsible =
-                    controller?.recordMeasurement(messageId, contentKey, contentHeight, minHiddenPx) == true
-                val visibleHeight =
-                    raftLongMessageVisibleBodyHeight(
-                        contentHeight,
-                        controller?.thresholdPx ?: 0,
-                        nowCollapsible,
-                        expanded
-                    )
-                layoutState.collapsible = nowCollapsible
-                val clipped = visibleHeight < contentHeight
-                if (layoutState.clipped != clipped) layoutState.clipped = clipped
-                layout(width, visibleHeight) {
-                    placeables.forEach { it.place(0, 0) }
+                val effectiveExpanded = expanded || controller.isExpandedPeek(messageId)
+                if (measurables.size == 1) {
+                    val placeable = measurables[0].measure(unbounded)
+                    val width = placeable.width.coerceIn(constraints.minWidth, constraints.maxWidth)
+                    val contentHeight = placeable.height
+                    val nowCollapsible =
+                        controller.recordMeasurement(messageId, contentKey, contentHeight, minHiddenPx)
+                    val visibleHeight =
+                        raftLongMessageVisibleBodyHeight(
+                            contentHeight,
+                            controller.thresholdPx,
+                            nowCollapsible,
+                            effectiveExpanded
+                        )
+                    layoutState.collapsible = nowCollapsible
+                    layoutState.clipped = visibleHeight < contentHeight
+                    layout(width, visibleHeight) {
+                        placeable.place(0, 0)
+                    }
+                } else {
+                    val placeables = measurables.map { it.measure(unbounded) }
+                    val width =
+                        (placeables.maxOfOrNull { it.width } ?: 0).coerceIn(constraints.minWidth, constraints.maxWidth)
+                    val contentHeight = placeables.maxOfOrNull { it.height } ?: 0
+                    val nowCollapsible =
+                        controller.recordMeasurement(messageId, contentKey, contentHeight, minHiddenPx)
+                    val visibleHeight =
+                        raftLongMessageVisibleBodyHeight(
+                            contentHeight,
+                            controller.thresholdPx,
+                            nowCollapsible,
+                            effectiveExpanded
+                        )
+                    layoutState.collapsible = nowCollapsible
+                    layoutState.clipped = visibleHeight < contentHeight
+                    layout(width, visibleHeight) {
+                        placeables.forEach { it.place(0, 0) }
+                    }
                 }
             }
             if (collapsible) {
