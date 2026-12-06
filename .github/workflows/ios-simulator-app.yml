@@ -337,15 +337,20 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # compose/gradle/gradle-daemon-jvm.properties pins JBR 21, which overrides JAVA_HOME
+          # and lacks JDK 25's -XX:+UseCompactObjectHeaders (JEP 519). Stash it for this CI
+          # Release build and bind Gradle + konanc to Temurin JDK 25 explicitly.
+          if [ -f compose/gradle/gradle-daemon-jvm.properties ]; then
+            mv compose/gradle/gradle-daemon-jvm.properties "${PROBE_DIR}/gradle-daemon-jvm.properties.bak"
+          fi
           props="${GRADLE_USER_HOME:-$HOME/.gradle}/gradle.properties"
-          # Replace org.gradle.jvmargs with a lean 2g Gradle daemon and isolate konanc
-          # into its own clean JVM (JDK 25 + CompactObjectHeaders + ParallelGC + heap shrink).
-          grep -v '^org\.gradle\.jvmargs=' "$props" > "${props}.tmp" || true
+          grep -v -E '^(org\.gradle\.jvmargs|org\.gradle\.java\.home|kotlin\.native\.disableCompilerDaemon|kotlin\.native\.jvmArgs)=' "$props" > "${props}.tmp" || true
           mv "${props}.tmp" "$props"
           {
+            echo "org.gradle.java.home=${JAVA_HOME}"
             echo "org.gradle.jvmargs=-Xmx2g -Xss4m -XX:MaxMetaspaceSize=1g -XX:+UseParallelGC -XX:+UseCompactObjectHeaders -Dfile.encoding=UTF-8"
             echo "kotlin.native.disableCompilerDaemon=true"
-            echo "kotlin.native.jvmArgs=-Xmx11g -Xss4m -XX:MaxMetaspaceSize=1g -XX:+UseParallelGC -XX:+UseCompactObjectHeaders -XX:MaxHeapFreeRatio=30 -XX:MinHeapFreeRatio=15 -Xlog:gc*:file=${PROBE_DIR}/gc-konan.log:time,uptime,level,tags:filecount=0"
+            echo "kotlin.native.jvmArgs=-Xmx12g -Xss4m -XX:MaxMetaspaceSize=1g -XX:+UseParallelGC -XX:+UseCompactObjectHeaders -XX:MaxNewSize=1g -XX:MaxHeapFreeRatio=30 -XX:MinHeapFreeRatio=15 -Xlog:gc*:file=${PROBE_DIR}/gc-konan.log:time,uptime,level,tags:filecount=0"
           } >> "$props"
           echo "== $props"; cat "$props"
 
@@ -406,14 +411,14 @@ jobs:
               printf 'epoch\tgradle_kb\tkonan_kb\tall_java_kb\tswap_used\tfree_pages\tcompressor_pages\tswapouts\n'
               while :; do
                 procs="$(ps -axww -o rss= -o command= 2>/dev/null)"
-                gradle_kb="$(printf '%s\n' "${procs}" | awk '/GradleDaemon/ { s += $1 } END { print s + 0 }')"
-                konan_kb="$(printf '%s\n' "${procs}" | awk '$2 ~ /\/java$/ && !/GradleDaemon/ && !/GradleWrapperMain/ { s += $1 } END { print s + 0 }')"
+                gradle_kb="$(printf '%s\n' "${procs}" | awk '/org\.gradle\.launcher\.daemon\.bootstrap\.GradleDaemon/ { s += $1 } END { print s + 0 }')"
+                konan_kb="$(printf '%s\n' "${procs}" | awk '$2 ~ /\/java$/ && !/org\.gradle\.launcher\.daemon\.bootstrap\.GradleDaemon/ && !/gradle-wrapper\.jar/ { s += $1 } END { print s + 0 }')"
                 all_java_kb="$(printf '%s\n' "${procs}" | awk '$2 ~ /\/java$/ { s += $1 } END { print s + 0 }')"
                 if [ ! -s "${PROBE_DIR}/gradle-cmdline.txt" ]; then
-                  printf '%s\n' "${procs}" | awk '/GradleDaemon/ { sub(/^[ \t]*[0-9]+[ \t]+/, ""); print; exit }' > "${PROBE_DIR}/gradle-cmdline.txt"
+                  printf '%s\n' "${procs}" | awk '/org\.gradle\.launcher\.daemon\.bootstrap\.GradleDaemon/ { sub(/^[ \t]*[0-9]+[ \t]+/, ""); print; exit }' > "${PROBE_DIR}/gradle-cmdline.txt"
                 fi
                 if [ ! -s "${PROBE_DIR}/konan-cmdline.txt" ]; then
-                  printf '%s\n' "${procs}" | awk '$2 ~ /\/java$/ && !/GradleDaemon/ && !/GradleWrapperMain/ { sub(/^[ \t]*[0-9]+[ \t]+/, ""); print; exit }' > "${PROBE_DIR}/konan-cmdline.txt"
+                  printf '%s\n' "${procs}" | awk '$2 ~ /\/java$/ && !/org\.gradle\.launcher\.daemon\.bootstrap\.GradleDaemon/ && !/gradle-wrapper\.jar/ { sub(/^[ \t]*[0-9]+[ \t]+/, ""); print; exit }' > "${PROBE_DIR}/konan-cmdline.txt"
                 fi
                 swap="$(sysctl -n vm.swapusage 2>/dev/null | awk '{ for (i = 1; i < NF; i++) if ($i == "used") { print $(i + 2); exit } }')"
                 pages="$(vm_stat 2>/dev/null | awk -F: '
@@ -715,6 +720,14 @@ jobs:
           path: xcodebuild-ios.log
           if-no-files-found: ignore
           retention-days: 7
+
+      - name: Restore gradle-daemon-jvm.properties (probe)
+        if: ${{ always() && steps.config.outputs.configuration == 'Release' }}
+        shell: bash
+        run: |
+          if [ -f "${PROBE_DIR}/gradle-daemon-jvm.properties.bak" ]; then
+            mv "${PROBE_DIR}/gradle-daemon-jvm.properties.bak" compose/gradle/gradle-daemon-jvm.properties
+          fi
 
       # task #247: the artifact must carry the metadata.json shape that
       # qa-acceptance-ios.yml's `app_run_id` consumer validates
