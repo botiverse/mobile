@@ -71,7 +71,7 @@ class RaftAttachmentImageCacheEvictionIosTest {
     }
 
     @Test
-    fun iosEvictAttachmentImageCachesRemovesOriginalThumbRasterFromMemoryDiskAndUrlCache() = runBlocking {
+    fun iosEvictAttachmentImageCachesRemovesOriginalThumbRasterFromMemoryDiskAndUrlCache(): Unit = runBlocking {
         val revokedId = "ios-revoked-1111-2222-3333"
         val keptId = "ios-kept-aaaa-bbbb-cccc"
         val owner = AuthenticatedRouteOwner("env-test", "account-a", "server-a")
@@ -111,6 +111,7 @@ class RaftAttachmentImageCacheEvictionIosTest {
                 assertNotNull(diskCache.openSnapshot(key), "iOS unrelated attachment disk key $key must stay").close()
             }
             assertNotNull(urlCache.get(keptUrlKey))
+            Unit
         } finally {
             urlCache.clear()
             runCatching { loader.memoryCache?.clear() }

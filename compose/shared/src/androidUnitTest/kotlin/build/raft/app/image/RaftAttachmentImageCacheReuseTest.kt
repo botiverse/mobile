@@ -124,7 +124,7 @@ class RaftAttachmentImageCacheReuseTest {
     }
 
     @Test
-    fun evictAttachmentImageCachesRemovesOriginalThumbRasterFromMemoryDiskAndUrlCache() = runBlocking {
+    fun evictAttachmentImageCachesRemovesOriginalThumbRasterFromMemoryDiskAndUrlCache(): Unit = runBlocking {
         val context = RuntimeEnvironment.getApplication()
         val revokedId = "11111111-2222-3333-4444-555555555555"
         val keptId = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
@@ -166,6 +166,7 @@ class RaftAttachmentImageCacheReuseTest {
                 assertNotNull(diskCache.openSnapshot(key), "unrelated attachment disk key $key must stay").close()
             }
             assertNotNull(urlCache.get(keptUrlKey), "unrelated attachment signed URL must stay")
+            Unit
         } finally {
             urlCache.clear()
             runCatching { loader.memoryCache?.clear() }
