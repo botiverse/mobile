@@ -110,7 +110,10 @@ internal fun rememberSettingsOrphanedJointChannels(
 }
 
 @Composable
-internal fun SettingsOrphanedJointChannelsSection(ui: SettingsOrphanedJointChannelsUi) {
+internal fun SettingsOrphanedJointChannelsSection(
+    ui: SettingsOrphanedJointChannelsUi,
+    forceExpanded: Boolean = false,
+) {
     if (!ui.visible) return
     val state = ui.state
     RaftDesignSystemTheme {
@@ -119,7 +122,7 @@ internal fun SettingsOrphanedJointChannelsSection(ui: SettingsOrphanedJointChann
             title = stringResource(Res.string.settings_orphaned_joint_channels_title),
             count = state.orphaned.size,
             collapsible = true,
-            initiallyExpanded = state.orphaned.size <= SettingsArchiveDefaultCollapsedThreshold,
+            initiallyExpanded = forceExpanded || state.orphaned.size <= SettingsArchiveDefaultCollapsedThreshold,
             headerTestTag = SettingsOrphanedJointChannelsToggleTag,
             modifier =
                 Modifier

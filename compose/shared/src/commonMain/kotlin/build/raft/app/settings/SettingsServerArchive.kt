@@ -206,7 +206,10 @@ internal val SettingsServerArchiveUi.agentsVisible: Boolean
     get() = state.agents.isNotEmpty()
 
 @Composable
-internal fun SettingsArchivedChannelsSection(ui: SettingsServerArchiveUi) {
+internal fun SettingsArchivedChannelsSection(
+    ui: SettingsServerArchiveUi,
+    forceExpanded: Boolean = false,
+) {
     if (!ui.channelsVisible) return
     val state = ui.state
     RaftDesignSystemTheme {
@@ -215,7 +218,7 @@ internal fun SettingsArchivedChannelsSection(ui: SettingsServerArchiveUi) {
             title = stringResource(Res.string.settings_archived_channels_title),
             count = state.channels.size,
             collapsible = true,
-            initiallyExpanded = state.channels.size <= SettingsArchiveDefaultCollapsedThreshold,
+            initiallyExpanded = forceExpanded || state.channels.size <= SettingsArchiveDefaultCollapsedThreshold,
             headerTestTag = SettingsArchivedChannelsToggleTag,
             modifier = Modifier.testTag(SettingsArchivedChannelsSectionTag).settingsSearchAnchor("archived-channels"),
         ) {
@@ -306,7 +309,10 @@ private fun SettingsArchivedChannelRow(
 }
 
 @Composable
-internal fun SettingsArchivedAgentsSection(ui: SettingsServerArchiveUi) {
+internal fun SettingsArchivedAgentsSection(
+    ui: SettingsServerArchiveUi,
+    forceExpanded: Boolean = false,
+) {
     if (!ui.agentsVisible) return
     RaftDesignSystemTheme {
         SettingsFormSection(
@@ -314,7 +320,7 @@ internal fun SettingsArchivedAgentsSection(ui: SettingsServerArchiveUi) {
             title = stringResource(Res.string.settings_archived_agents_title),
             count = ui.state.agents.size,
             collapsible = true,
-            initiallyExpanded = ui.state.agents.size <= SettingsArchiveDefaultCollapsedThreshold,
+            initiallyExpanded = forceExpanded || ui.state.agents.size <= SettingsArchiveDefaultCollapsedThreshold,
             headerTestTag = SettingsArchivedAgentsToggleTag,
             modifier = Modifier.testTag(SettingsArchivedAgentsSectionTag).settingsSearchAnchor("archived-agents"),
         ) {

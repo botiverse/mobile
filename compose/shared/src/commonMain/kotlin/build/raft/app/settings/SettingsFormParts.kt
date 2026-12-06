@@ -264,11 +264,19 @@ internal fun SettingsFormSection(
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    val visualFullHeight = settingsVisualFullHeightEnabled()
-    var expanded by rememberSaveable(headerTestTag ?: title, visualFullHeight) {
-        mutableStateOf(if (!collapsible || visualFullHeight) true else initiallyExpanded)
+    if (!collapsible) {
+        Column(
+            modifier = modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            SettingsServerSectionHeader(iconName = iconName, title = title, loading = loading, count = count)
+            content()
+        }
+        return
     }
-    val showContent = !collapsible || expanded
+    var expanded by rememberSaveable(headerTestTag ?: title) {
+        mutableStateOf(initiallyExpanded)
+    }
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -278,11 +286,11 @@ internal fun SettingsFormSection(
             title = title,
             loading = loading,
             count = count,
-            expanded = if (collapsible) expanded else null,
-            onToggleExpanded = if (collapsible) ({ expanded = !expanded }) else null,
+            expanded = expanded,
+            onToggleExpanded = { expanded = !expanded },
             headerTestTag = headerTestTag,
         )
-        if (showContent) {
+        if (expanded) {
             content()
         }
     }
