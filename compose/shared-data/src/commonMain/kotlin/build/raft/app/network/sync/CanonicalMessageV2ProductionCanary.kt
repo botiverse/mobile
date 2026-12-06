@@ -24,6 +24,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.intOrNull
 
 /** Full schema-v6 is a separate apply gate; the V1 persisted envelope remains permanently ineligible. */
 const val CANONICAL_MESSAGE_FULL_V2_SOLE_APPLY_ELIGIBLE: Boolean = true
@@ -1780,22 +1781,40 @@ private data class CanonicalActionMetadataProducer(
     val targetServerName: String? = null,
     val confirmationVersion: Int? = null,
     val presentation: JsonElement? = null,
+    val expiresAt: String? = null,
+    val requesterUserId: String? = null,
+    val requesterAgentId: String? = null,
+    val answererCanClose: JsonElement? = null,
+    val closedAt: String? = null,
+    val closedBy: JsonElement? = null,
+    val handledBy: JsonElement? = null,
+    val seatOutcome: JsonElement? = null,
     val forwardedItems: List<CanonicalForwardedBundleProducerItem> = emptyList(),
 )
 
 @Serializable
 private data class CanonicalForwardedBundleProducerItem(
     val index: Int? = null,
+    val sourceMessageSeq: Long? = null,
+    val sourceIsThreadParent: Boolean? = null,
+    val sourceTargetId: String? = null,
+    val sourceThreadId: String? = null,
+    val parentChannelId: String? = null,
+    val sourceTaskTitle: String? = null,
+    val sourceMessageId: String? = null,
     val sourceAuthorSnapshot: CanonicalForwardedAuthorProducer? = null,
     val sourceCreatedAt: String? = null,
     val sourceTargetSnapshot: CanonicalForwardedTargetProducer? = null,
     val contentSnapshot: String = "",
-    val attachmentSnapshots: List<CanonicalForwardedAttachmentSnapshotV2> = emptyList(),
+    val attachmentSnapshots: List<CanonicalForwardedAttachmentProducer> = emptyList(),
+    val attachmentPolicy: String? = null,
+    val provenanceState: String? = null,
 )
 
 @Serializable
 private data class CanonicalForwardedAuthorProducer(
     val type: String? = null,
+    val id: String? = null,
     val name: String? = null,
     val uniqueName: String? = null,
 )
@@ -1805,6 +1824,15 @@ private data class CanonicalForwardedTargetProducer(
     val type: String? = null,
     val label: String = "",
     val labelVisibility: String? = null,
+)
+
+@Serializable
+private data class CanonicalForwardedAttachmentProducer(
+    val id: String? = null,
+    val filename: String = "",
+    val mimeType: String? = null,
+    val width: Int? = null,
+    val height: Int? = null,
 )
 
 private fun JsonElement?.toCanonicalActionMetadataV2OrNull(): CanonicalActionMetadataV2? {
@@ -1832,22 +1860,74 @@ private fun JsonElement?.toCanonicalActionMetadataV2OrNull(): CanonicalActionMet
                 confirmationVersion = producer.confirmationVersion?.takeIf { it >= 0 },
                 presentation = producer.presentation as? JsonObject,
                 executedByUserId = producer.executedByUserId?.takeIf { it.isCanonicalV2Value() },
+                expiresAt = producer.expiresAt?.trim()?.takeIf { it.isNotEmpty() },
+                requesterUserId = producer.requesterUserId?.takeIf { it.isCanonicalV2Value() },
+                requesterAgentId = producer.requesterAgentId?.takeIf { it.isCanonicalV2Value() },
+                answererCanClose = (producer.answererCanClose as? JsonPrimitive)?.takeIf { !it.isString }?.booleanOrNull,
+                closedAt = producer.closedAt?.trim()?.takeIf { it.isNotEmpty() },
+                closedBy = producer.closedBy as? JsonObject,
+                handledBy = producer.handledBy as? JsonObject,
+                seatOutcome = producer.seatOutcome as? JsonObject,
             )
         }
         "forwarded-bundle" -> CanonicalActionMetadataV2.ForwardedBundle(
             version = producer.version,
             items = producer.forwardedItems.mapIndexed { fallbackIndex, item ->
+                val target = item.sourceTargetSnapshot
+                val isPublicNonDmAvailable =
+                    item.provenanceState == "available" &&
+                        target?.labelVisibility == "public" &&
+                        target.type != "dm"
+                val publicChannelId =
+                    if (!isPublicNonDmAvailable) {
+                        null
+                    } else if (target?.type == "thread") {
+                        item.parentChannelId?.trim()?.takeIf { it.isNotEmpty() && !item.sourceThreadId.isNullOrBlank() }
+                    } else {
+                        item.sourceTargetId?.trim()?.takeIf { it.isNotEmpty() }
+                    }
+                val publicMessageId =
+                    if (isPublicNonDmAvailable && publicChannelId != null) {
+                        item.sourceMessageId?.trim()?.takeIf { it.isNotEmpty() }
+                    } else {
+                        null
+                    }
+                val publicTaskTitle =
+                    if (isPublicNonDmAvailable && target?.type == "task") {
+                        item.sourceTaskTitle?.trim()?.takeIf { it.isNotEmpty() }
+                    } else {
+                        null
+                    }
                 CanonicalForwardedBundleItemV2(
                     index = item.index ?: fallbackIndex,
                     author = item.sourceAuthorSnapshot?.let {
-                        CanonicalForwardedAuthorSnapshotV2(it.type, it.name, it.uniqueName)
+                        CanonicalForwardedAuthorSnapshotV2(
+                            type = it.type,
+                            name = it.name,
+                            uniqueName = it.uniqueName,
+                            id = it.id?.trim()?.takeIf { cleanId -> cleanId.isNotEmpty() },
+                        )
                     },
                     createdAt = item.sourceCreatedAt,
-                    target = item.sourceTargetSnapshot?.let {
+                    target = target?.let {
                         CanonicalForwardedTargetSnapshotV2(it.type, it.label, it.labelVisibility)
                     },
                     content = item.contentSnapshot,
-                    attachments = item.attachmentSnapshots,
+                    attachments = item.attachmentSnapshots.map { attachment ->
+                        CanonicalForwardedAttachmentSnapshotV2(
+                            filename = attachment.filename,
+                            mimeType = attachment.mimeType,
+                            id = attachment.id?.trim()?.takeIf { cleanId -> cleanId.isNotEmpty() },
+                            width = attachment.width?.takeIf { width -> width > 0 },
+                            height = attachment.height?.takeIf { height -> height > 0 },
+                        )
+                    },
+                    sourceMessageSeq = item.sourceMessageSeq?.takeIf { it >= 0L },
+                    sourceIsThreadParent = item.sourceIsThreadParent,
+                    attachmentPolicy = item.attachmentPolicy?.trim()?.takeIf { it.isNotEmpty() },
+                    publicSourceChannelId = publicChannelId?.takeIf { publicMessageId != null },
+                    publicSourceMessageId = publicMessageId,
+                    publicSourceTaskTitle = publicTaskTitle,
                 )
             },
         )
@@ -1967,6 +2047,8 @@ private fun JsonElement?.toCanonicalActionCardResultV2OrNull(): CanonicalActionC
     }
     fun boolean(key: String): Boolean? =
         if (key !in allowed) null else (result[key] as? JsonPrimitive)?.takeIf { !it.isString }?.booleanOrNull
+    fun int(key: String): Int? =
+        if (key !in allowed) null else (result[key] as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull
     return CanonicalActionCardResultV2(
         kind = kind,
         id = string("id"),
@@ -1997,13 +2079,20 @@ private fun JsonElement?.toCanonicalActionCardResultV2OrNull(): CanonicalActionC
         ticketId = string("ticketId"),
         reference = string("reference"),
         source = string("source"),
+        targetMachineId = string("targetMachineId"),
+        addresses = int("addresses"),
+        batchId = string("batchId"),
+        state = string("state"),
+        outcome = string("outcome"),
     )
 }
 
 private val ACTION_CARD_ROOT_KEYS = setOf(
     "kind", "version", "action", "state", "executedAt", "executedByUserName", "result",
-    // Carried into the fact as optional keys (manifest v8; executedByUserId v9).
+    // Carried into the fact as optional keys (manifest v8; executedByUserId v9; lifecycle v10).
     "sourceServerId", "targetServerName", "confirmationVersion", "presentation", "executedByUserId",
+    "expiresAt", "requesterUserId", "requesterAgentId", "answererCanClose", "closedAt", "closedBy",
+    "handledBy", "seatOutcome",
 )
 private val ACTION_CARD_ACTION_KEYS = setOf(
     "type", "name", "description", "visibility", "channel", "suggestedComputer", "requiredComputer",
@@ -2012,9 +2101,10 @@ private val ACTION_CARD_ACTION_KEYS = setOf(
 )
 private val FORWARDED_ROOT_KEYS = setOf("kind", "version", "forwardedItems")
 private val FORWARDED_ITEM_KEYS = setOf(
-    "index", "sourceMessageId", "sourceAuthorSnapshot", "sourceCreatedAt", "sourceTargetSnapshot",
-    "contentSnapshot", "attachmentSnapshots", "provenanceState",
+    "index", "sourceMessageSeq", "sourceIsThreadParent", "sourceTargetId", "sourceThreadId",
+    "parentChannelId", "sourceTaskTitle", "sourceMessageId", "sourceAuthorSnapshot", "sourceCreatedAt",
+    "sourceTargetSnapshot", "contentSnapshot", "attachmentSnapshots", "attachmentPolicy", "provenanceState",
 )
 private val FORWARDED_AUTHOR_KEYS = setOf("type", "id", "name", "uniqueName")
 private val FORWARDED_TARGET_KEYS = setOf("id", "type", "label", "labelVisibility")
-private val FORWARDED_ATTACHMENT_KEYS = setOf("filename", "mimeType")
+private val FORWARDED_ATTACHMENT_KEYS = setOf("id", "filename", "mimeType", "width", "height")

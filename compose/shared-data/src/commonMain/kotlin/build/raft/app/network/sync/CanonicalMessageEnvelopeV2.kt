@@ -255,6 +255,15 @@ data class CanonicalActionCardResultV2(
     @EncodeDefault(EncodeDefault.Mode.NEVER) val reference: String? = null,
     /** `product-feedback`: the Hands app (`web`, `ios`, `android`, `ohos`) the ticket was filed into. */
     @EncodeDefault(EncodeDefault.Mode.NEVER) val source: String? = null,
+    /** Manifest v10: `agent-migration` target computer id. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val targetMachineId: String? = null,
+    /** Manifest v10: `external-invites` recorded address count. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val addresses: Int? = null,
+    /** Manifest v10: `agent-migration-batch` batch id and state (`running`, `completed`, `stopped_on_failure`, `cancelled`). */
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val batchId: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val state: String? = null,
+    /** Manifest v10: `prepared-request` outcome (`approved` / `declined`). */
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val outcome: String? = null,
 )
 
 /** The schema 6 result keys: always in the bytes (`null` / `[]` when the kind does not use them). */
@@ -262,17 +271,18 @@ data class CanonicalActionCardResultV2(
     "kind", "id", "name", "channelId", "channelName", "addedHumanIds", "addedAgentIds",
 )
 
-/** Manifest v9: the optional result keys, present only with a value (never `null`). */
+/** Manifest v10: the optional result keys, present only with a value (never `null`). */
 @RaftCoreInternalApi val CANONICAL_ACTION_CARD_RESULT_OPTIONAL_KEYS: List<String> = listOf(
     "mode", "requestId", "grantId", "mcpServerId", "serverId", "agentId", "agentName", "clientId", "clientKey",
     "clientName", "ownerAgentId", "ownerAgentName", "returnUrl", "homepageUrl", "agentManifestUrl", "setupUrl",
     "setupDescription", "scopes", "unsafeDemoUrlOverride", "ticketId", "reference", "source",
+    "targetMachineId", "addresses", "batchId", "state", "outcome",
 )
 
 /**
- * Manifest v9: the keys each result kind may carry, from slock `packages/shared/src/actionCards.ts`
- * `ActionCardResult` (staging 7cd67301) and the `actionCardsService` builders. A result of a kind not
- * listed here keeps only its `kind`.
+ * Manifest v10: the keys each result kind may carry, from slock `packages/shared/src/actionCards.ts`
+ * `ActionCardResult` and the `actionCardsService` builders. A result of a kind not listed here keeps
+ * only its `kind`.
  */
 @RaftCoreInternalApi val CANONICAL_ACTION_CARD_RESULT_KEYS_BY_KIND: Map<String, Set<String>> = mapOf(
     "channel" to setOf("kind", "id", "name"),
@@ -293,14 +303,19 @@ data class CanonicalActionCardResultV2(
         "kind", "clientId", "clientKey", "clientName", "ownerAgentId", "ownerAgentName",
     ),
     "product-feedback" to setOf("kind", "ticketId", "reference", "source"),
+    "agent-migration" to setOf("kind", "targetMachineId"),
+    "external-invites" to setOf("kind", "addresses"),
+    "agent-migration-batch" to setOf("kind", "batchId", "state"),
+    "prepared-request" to setOf("kind", "outcome"),
 )
 
-/** Privacy-safe forwarded author snapshot. Source/user pointer ids are intentionally absent. */
+/** Forwarded author snapshot (`id` is additive Manifest v10 for unified member-directory avatar projection). */
 @Serializable
 data class CanonicalForwardedAuthorSnapshotV2(
     val type: String? = null,
     val name: String? = null,
     val uniqueName: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val id: String? = null,
 )
 
 /** Privacy-safe forwarded target snapshot. Source target pointer ids are intentionally absent. */
@@ -315,9 +330,16 @@ data class CanonicalForwardedTargetSnapshotV2(
 data class CanonicalForwardedAttachmentSnapshotV2(
     val filename: String,
     val mimeType: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val id: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val width: Int? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val height: Int? = null,
 )
 
-/** Shared forwarded content snapshot. sourceMessageId/provenanceState never enter authoritative bytes. */
+/**
+ * Shared forwarded content snapshot. Receiver-private `sourceMessageId`/`provenanceState` never enter
+ * authoritative bytes (R27); public non-DM navigation pointers (`publicSource*`) are only recorded when
+ * the server served `provenanceState == "available"` with `labelVisibility == "public"` and non-DM target.
+ */
 @Serializable
 data class CanonicalForwardedBundleItemV2(
     val index: Int,
@@ -326,6 +348,12 @@ data class CanonicalForwardedBundleItemV2(
     val target: CanonicalForwardedTargetSnapshotV2? = null,
     val content: String,
     val attachments: List<CanonicalForwardedAttachmentSnapshotV2> = emptyList(),
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val sourceMessageSeq: Long? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val sourceIsThreadParent: Boolean? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val attachmentPolicy: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val publicSourceChannelId: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val publicSourceMessageId: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val publicSourceTaskTitle: String? = null,
 )
 
 /** Closed known action-metadata family. There is no Unknown/raw-json variant. */
@@ -372,6 +400,30 @@ sealed interface CanonicalActionMetadataV2 {
          */
         @EncodeDefault(EncodeDefault.Mode.NEVER)
         val executedByUserId: String? = null,
+        /** Manifest v10: optional card deadline (RFC 3339 UTC). */
+        @EncodeDefault(EncodeDefault.Mode.NEVER)
+        val expiresAt: String? = null,
+        /** Manifest v10: requester user id (human-prepared request). */
+        @EncodeDefault(EncodeDefault.Mode.NEVER)
+        val requesterUserId: String? = null,
+        /** Manifest v10: requester agent id (agent-prepared card). */
+        @EncodeDefault(EncodeDefault.Mode.NEVER)
+        val requesterAgentId: String? = null,
+        /** Manifest v10: whether answerer close is offered on a `question:ask` card. */
+        @EncodeDefault(EncodeDefault.Mode.NEVER)
+        val answererCanClose: Boolean? = null,
+        /** Manifest v10: when a `question:ask` card was closed without answering. */
+        @EncodeDefault(EncodeDefault.Mode.NEVER)
+        val closedAt: String? = null,
+        /** Manifest v10: who closed a `question:ask` card without answering (`{ userId, handle }`). */
+        @EncodeDefault(EncodeDefault.Mode.NEVER)
+        val closedBy: JsonObject? = null,
+        /** Manifest v10: message that handled/withdrew a `question:ask` card (`{ messageId, userId, handle, inCardThread }`). */
+        @EncodeDefault(EncodeDefault.Mode.NEVER)
+        val handledBy: JsonObject? = null,
+        /** Manifest v10: completed `seats:add` outcome (`SeatRequestOutcome`). */
+        @EncodeDefault(EncodeDefault.Mode.NEVER)
+        val seatOutcome: JsonObject? = null,
     ) : CanonicalActionMetadataV2
 
     @Serializable

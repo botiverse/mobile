@@ -110,6 +110,7 @@ import build.raft.app.network.sync.DurablePartitionKey
 import build.raft.app.network.sync.MessagePreviewIngestionCoordinator
 import build.raft.app.network.sync.SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID
 import build.raft.app.network.sync.SyncScopeKey
+import build.raft.app.network.sync.toThreadMessageItem
 import build.raft.app.network.sync.ThreadRepliesAcceptedProjection
 import build.raft.app.network.sync.CanonicalMessageV2SnapshotCommitObserver
 import build.raft.app.network.sync.LegacyRealtimeDedupKey
@@ -1340,6 +1341,48 @@ internal class RaftSharedStoreProvider private constructor(
                 )
             }
         }
+    }
+
+    /**
+     * Reads a stored forwarded-bundle message directly from Sync Core (`dm:@artin:#194`) when
+     * `mobile_unified_message_store_v0` is enabled so Forward Bundle Detail opens without an extra
+     * `messages/context` round-trip.
+     */
+    internal suspend fun readStoredForwardBundle(
+        owner: AuthenticatedRouteOwner,
+        channelId: ChannelId,
+        messageId: MessageId,
+    ): build.raft.app.model.ForwardMessageBundle? {
+        val serverId = owner.serverId.trim()
+        val principalId = owner.accountId.trim()
+        val environmentId = owner.environmentId.trim().trimEnd('/')
+        val cleanChannel = channelId.value.trim()
+        val cleanMessage = messageId.value.trim()
+        if (
+            serverId.isEmpty() ||
+            principalId.isEmpty() ||
+            environmentId.isEmpty() ||
+            cleanChannel.isEmpty() ||
+            cleanMessage.isEmpty()
+        ) {
+            return null
+        }
+        if (!isUnifiedMessageStoreEnabled(serverId)) return null
+        val partition =
+            DurablePartitionKey(
+                environmentId = environmentId,
+                serverId = serverId,
+                principalId = principalId,
+                consumerId = SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID,
+            )
+        val kinds = canonicalMessageV2GenerationEngine.baselinedScopeKinds(partition, cleanChannel)
+        for (kind in kinds) {
+            val scope = SyncScopeKey(partition = partition, scopeId = cleanChannel, scopeKind = kind)
+            val fact = canonicalMessageV2GenerationEngine.readFactById(scope, cleanMessage) ?: continue
+            val item = fact.envelope.toThreadMessageItem(currentUserId = principalId) ?: continue
+            if (item.forwardBundle != null) return item.forwardBundle
+        }
+        return null
     }
 
     /**

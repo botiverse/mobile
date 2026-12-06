@@ -3,12 +3,16 @@ package build.raft.app.network.sync
 import build.raft.app.RaftCoreInternalApi
 import build.raft.app.canonical.message.MessageAggregateField
 import build.raft.app.data.ThreadActionCard
+import build.raft.app.data.ThreadActionCardClosedBy
+import build.raft.app.data.ThreadActionCardHandledBy
+import build.raft.app.data.ThreadActionCardSeatOutcome
 import build.raft.app.model.MemberKind
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
 
 /**
  * Outcome of folding a [SyncCoreLocalMessageWrite] into the durable CanonicalMessageV2 store
@@ -364,6 +368,31 @@ import kotlinx.serialization.json.JsonPrimitive
             ).maxOrNull()
         val nextPresentation = mergeActionCardPresentation(existing.presentation, incoming)
         val nextResult = mergeActionCardResult(existing.result, incoming)
+        val nextExpiresAt = incoming.expiresAt?.trim()?.takeIf { it.isNotEmpty() } ?: existing.expiresAt
+        val nextRequesterUserId =
+            incoming.requesterUserId?.trim()?.takeIf { it.isNotEmpty() } ?: existing.requesterUserId
+        val nextRequesterAgentId =
+            incoming.requesterAgentId?.trim()?.takeIf { it.isNotEmpty() } ?: existing.requesterAgentId
+        val nextAnswererCanClose =
+            if (nextState.equals("prepared", ignoreCase = true)) {
+                incoming.answererCanClose.takeIf { it } ?: existing.answererCanClose
+            } else {
+                null
+            }
+        val nextClosedAt = incoming.closedAt?.trim()?.takeIf { it.isNotEmpty() } ?: existing.closedAt
+        val nextClosedBy =
+            incoming.closedBy?.let { closedBy ->
+                runCatching {
+                    ACTION_CARD_WRITE_JSON.encodeToJsonElement(ThreadActionCardClosedBy.serializer(), closedBy).jsonObject
+                }.getOrNull()
+            } ?: existing.closedBy
+        val nextHandledBy =
+            incoming.handledBy?.let { handledBy ->
+                runCatching {
+                    ACTION_CARD_WRITE_JSON.encodeToJsonElement(ThreadActionCardHandledBy.serializer(), handledBy).jsonObject
+                }.getOrNull()
+            } ?: existing.handledBy
+        val nextSeatOutcome = incoming.seatOutcome?.toWireJsonObject() ?: existing.seatOutcome
         return existing.copy(
             state = nextState,
             executedAt = nextExecutedAt,
@@ -374,6 +403,14 @@ import kotlinx.serialization.json.JsonPrimitive
             targetServerName = nextTargetServerName,
             confirmationVersion = nextConfirmationVersion,
             presentation = nextPresentation,
+            expiresAt = nextExpiresAt,
+            requesterUserId = nextRequesterUserId,
+            requesterAgentId = nextRequesterAgentId,
+            answererCanClose = nextAnswererCanClose,
+            closedAt = nextClosedAt,
+            closedBy = nextClosedBy,
+            handledBy = nextHandledBy,
+            seatOutcome = nextSeatOutcome,
         )
     }
 
@@ -486,7 +523,7 @@ import kotlinx.serialization.json.JsonPrimitive
             returnUrl = optStr("returnUrl", null, sameKind?.returnUrl),
             homepageUrl = optStr("homepageUrl", null, sameKind?.homepageUrl),
             agentManifestUrl = optStr("agentManifestUrl", null, sameKind?.agentManifestUrl),
-            setupUrl = optStr("setupUrl", null, sameKind?.setupUrl),
+            setupUrl = optStr("setupUrl", incoming.resultSetupUrl, sameKind?.setupUrl),
             setupDescription = optStr("setupDescription", null, sameKind?.setupDescription),
             scopes =
                 if ("scopes" in allowed) {
@@ -498,6 +535,11 @@ import kotlinx.serialization.json.JsonPrimitive
             ticketId = optStr("ticketId", incoming.resultTicketId, sameKind?.ticketId),
             reference = optStr("reference", null, sameKind?.reference),
             source = optStr("source", incoming.resultSource, sameKind?.source),
+            targetMachineId = optStr("targetMachineId", incoming.resultTargetMachineId, sameKind?.targetMachineId),
+            addresses = if ("addresses" in allowed) (incoming.resultAddresses ?: sameKind?.addresses) else null,
+            batchId = optStr("batchId", incoming.batchId, sameKind?.batchId),
+            state = optStr("state", incoming.resultBatchState, sameKind?.state),
+            outcome = optStr("outcome", incoming.resultOutcome, sameKind?.outcome),
         )
     }
 
@@ -643,6 +685,69 @@ import kotlinx.serialization.json.JsonPrimitive
             )
     }
 }
+
+private fun ThreadActionCardSeatOutcome.toWireJsonObject(): JsonObject =
+    when (this) {
+        is ThreadActionCardSeatOutcome.Invites ->
+            JsonObject(
+                mapOf(
+                    "kind" to JsonPrimitive("invites"),
+                    "sent" to JsonPrimitive(sent),
+                    "failed" to JsonPrimitive(failed),
+                ),
+            )
+        is ThreadActionCardSeatOutcome.Promoted ->
+            JsonObject(
+                mapOf(
+                    "kind" to JsonPrimitive("promoted"),
+                    "name" to JsonPrimitive(name),
+                    "role" to JsonPrimitive(role),
+                ),
+            )
+        is ThreadActionCardSeatOutcome.ReadyAgentCreate ->
+            JsonObject(
+                mapOf(
+                    "kind" to JsonPrimitive("ready"),
+                    "purpose" to JsonPrimitive("agent:create"),
+                    "name" to JsonPrimitive(name),
+                ),
+            )
+        ThreadActionCardSeatOutcome.ReadyAssistantCreate ->
+            JsonObject(
+                mapOf(
+                    "kind" to JsonPrimitive("ready"),
+                    "purpose" to JsonPrimitive("assistant:create"),
+                ),
+            )
+        is ThreadActionCardSeatOutcome.ReadyInvite ->
+            JsonObject(
+                mapOf(
+                    "kind" to JsonPrimitive("ready"),
+                    "purpose" to JsonPrimitive("invite"),
+                    "count" to JsonPrimitive(count),
+                ),
+            )
+        is ThreadActionCardSeatOutcome.ReadyMemberPromote ->
+            JsonObject(
+                mapOf(
+                    "kind" to JsonPrimitive("ready"),
+                    "purpose" to JsonPrimitive("member:promote"),
+                    "name" to JsonPrimitive(name),
+                    "role" to JsonPrimitive(role),
+                ),
+            )
+        ThreadActionCardSeatOutcome.ReadyJoin ->
+            JsonObject(
+                mapOf(
+                    "kind" to JsonPrimitive("ready"),
+                    "purpose" to JsonPrimitive("join"),
+                ),
+            )
+        ThreadActionCardSeatOutcome.RequesterCannot ->
+            JsonObject(mapOf("kind" to JsonPrimitive("requester_cannot")))
+        ThreadActionCardSeatOutcome.NotNeeded ->
+            JsonObject(mapOf("kind" to JsonPrimitive("not_needed")))
+    }
 
 private fun MemberKind.toCanonicalSenderType(): String =
     when (this) {

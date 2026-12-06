@@ -3,14 +3,20 @@ package build.raft.app.network.sync
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import build.raft.app.V2ActionCardPresentation
 import build.raft.app.assertRestoredActionCardPresentation
+import build.raft.app.canonical.message.CanonicalConversationContextWire
+import build.raft.app.canonical.message.CanonicalMessageRow
+import build.raft.app.canonical.message.MessageAggregateField
 import build.raft.app.data.RaftSqlDatabase
 import build.raft.app.data.ThreadActionCard
+import build.raft.app.data.ThreadActionCardSeatOutcome
+import build.raft.app.data.actionCardFromMessageMetadata
 import build.raft.app.model.ChannelId
 import build.raft.app.model.MessageId
 import build.raft.app.v2ActionCardWithPresentation
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
@@ -170,6 +176,127 @@ class CanonicalMessageV2ActionCardPresentationTest {
                 assertEquals("prepared", it.state)
                 assertEquals(4, it.confirmationVersion)
             }
+        }
+    }
+
+    @Test
+    fun manifestV10ActionCardLifecycleAndResultFieldsSurviveDurableRoundTrip() = withFreshDatabase { database ->
+        val store = SqlDelightCanonicalMessageV2Store(database = database, now = { 1L })
+        val reader = CanonicalMessageV2DurableLastKnownReader(store)
+        runBlocking {
+            val closedByJson = Json.parseToJsonElement("""{"userId":"user-artin","handle":"artin"}""").jsonObject
+            val seatOutcomeJson = Json.parseToJsonElement("""{"kind":"ready","purpose":"invite","count":2}""").jsonObject
+            val richCard = card(confirmationVersion = 5).copy(
+                state = "closed",
+                expiresAt = "2026-10-25T08:00:00.000Z",
+                requesterUserId = "user-req",
+                requesterAgentId = "agent-req",
+                closedAt = "2026-10-20T09:00:00.000Z",
+                closedBy = closedByJson,
+                seatOutcome = seatOutcomeJson,
+                result = CanonicalActionCardResultV2(kind = "prepared-request", outcome = "declined"),
+            )
+            store.applySnapshot(CanonicalMessageV2SnapshotFrame(scope, listOf(envelope(1, richCard)), cursor(1)))
+            val restored = assertNotNull(reader.read(partitionA, "channel-a")).envelopes.single()
+            val projected = assertNotNull(restored.toThreadMessageItem(currentUserId = "user-artin"))
+            val parsedCard = assertNotNull(actionCardFromMessageMetadata(projected.metadata))
+            assertEquals("closed", parsedCard.state)
+            assertEquals("2026-10-25T08:00:00.000Z", parsedCard.expiresAt)
+            assertEquals("user-req", parsedCard.requesterUserId)
+            assertEquals("agent-req", parsedCard.requesterAgentId)
+            assertEquals("2026-10-20T09:00:00.000Z", parsedCard.closedAt)
+            assertEquals("user-artin", parsedCard.closedBy?.userId)
+            assertEquals("artin", parsedCard.closedBy?.handle)
+            assertEquals(ThreadActionCardSeatOutcome.ReadyInvite(count = 2), parsedCard.seatOutcome)
+            assertEquals("declined", parsedCard.resultOutcome)
+        }
+    }
+
+    @Test
+    fun manifestV10ForwardedBundlePreservesAuthorIdAttachmentsAndPublicOnlySourceNav() = withFreshDatabase { database ->
+        val store = SqlDelightCanonicalMessageV2Store(database = database, now = { 1L })
+        val reader = CanonicalMessageV2DurableLastKnownReader(store)
+        val rawPublicAndPrivateBundle =
+            Json.parseToJsonElement(
+                """
+                {
+                  "kind": "forwarded-bundle",
+                  "version": 1,
+                  "forwardedItems": [
+                    {
+                      "index": 0,
+                      "sourceMessageSeq": 42,
+                      "sourceIsThreadParent": true,
+                      "sourceTargetId": "ch-public",
+                      "sourceMessageId": "msg-pub-1",
+                      "sourceAuthorSnapshot": {"type": "user", "id": "user-alice", "name": "Alice", "uniqueName": "alice"},
+                      "sourceCreatedAt": "2026-10-20T08:00:00.000Z",
+                      "sourceTargetSnapshot": {"type": "channel", "label": "#launch", "labelVisibility": "public"},
+                      "contentSnapshot": "Ship it!",
+                      "attachmentPolicy": "projected",
+                      "attachmentSnapshots": [{"id": "att-1", "filename": "shot.png", "mimeType": "image/png", "width": 800, "height": 600}],
+                      "provenanceState": "available"
+                    },
+                    {
+                      "index": 1,
+                      "sourceMessageSeq": 99,
+                      "sourceTargetId": "ch-secret",
+                      "sourceMessageId": "msg-secret-1",
+                      "sourceAuthorSnapshot": {"type": "agent", "id": "agent-bot", "name": "Bot", "uniqueName": "bot"},
+                      "sourceCreatedAt": "2026-10-20T08:01:00.000Z",
+                      "sourceTargetSnapshot": {"type": "private", "label": "Private", "labelVisibility": "private"},
+                      "contentSnapshot": "Secret note",
+                      "attachmentPolicy": "projected",
+                      "attachmentSnapshots": [],
+                      "provenanceState": "available"
+                    }
+                  ]
+                }
+                """.trimIndent(),
+            )
+        val foldInput = CanonicalMessageFoldInput(
+            kind = CanonicalMessageFoldKind.New,
+            row = CanonicalMessageRow(
+                id = "message-fwd-1",
+                channelId = "channel-a",
+                seq = 1L,
+                senderType = "user",
+                senderId = "user-artin",
+                content = "Forwarded 2 messages",
+                messageType = "chat",
+                createdAt = "2026-10-20T08:05:00.000Z",
+                senderName = "Artin",
+                actionMetadata = rawPublicAndPrivateBundle,
+                conversationContext = CanonicalConversationContextWire("channel"),
+            ),
+            presentAggregates = MessageAggregateField.entries.toList(),
+        )
+        runBlocking {
+            val conversion = assertIs<CanonicalMessageV2EnvelopeConversion.Converted>(
+                foldInput.toCanonicalMessageV2Conversion(partitionA, replyCount = 0, allowPartial = false),
+            )
+            val encodedBytes = encodeCanonicalMessageV2(conversion.envelope, partitionA.serverId)
+            assertTrue(!encodedBytes.contains("\"sourceMessageId\""), "R27: raw sourceMessageId must never enter shared bytes")
+            assertTrue(!encodedBytes.contains("\"provenanceState\""), "R27: raw provenanceState must never enter shared bytes")
+            assertTrue(!encodedBytes.contains("msg-secret-1"), "private forwarded source message id must never enter shared bytes")
+            assertTrue(!encodedBytes.contains("ch-secret"), "private forwarded source channel id must never enter shared bytes")
+
+            store.applySnapshot(CanonicalMessageV2SnapshotFrame(scope, listOf(conversion.envelope), cursor(1)))
+            val restored = assertNotNull(reader.read(partitionA, "channel-a")).envelopes.single()
+            val projected = assertNotNull(restored.toThreadMessageItem(currentUserId = "user-artin"))
+            val bundle = assertNotNull(projected.forwardBundle)
+            assertEquals(2, bundle.messages.size)
+            val pubItem = bundle.messages[0]
+            assertEquals("user-alice", pubItem.authorId)
+            assertTrue(pubItem.attachmentsProjected)
+            assertEquals("att-1", pubItem.attachments.single().id)
+            assertEquals(800, pubItem.attachments.single().width)
+            assertEquals(600, pubItem.attachments.single().height)
+            assertEquals("#launch", bundle.visibleSource?.label)
+            assertEquals("ch-public", bundle.visibleSource?.channelId)
+            assertEquals("msg-pub-1", bundle.visibleSource?.messageId)
+            val privItem = bundle.messages[1]
+            assertEquals("agent-bot", privItem.authorId)
         }
     }
 
