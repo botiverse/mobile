@@ -423,6 +423,9 @@ class SharedHomeShellStore(
                     true
                 }
             refreshSavedSummary()
+            if (silentPull) {
+                refreshBadgeSummaries(observedHomeServerId, "silent_home_pull")
+            }
             ok
         }
     }
@@ -454,9 +457,11 @@ class SharedHomeShellStore(
     }
 
     suspend fun acceptRealtimeEvent(serverId: String, event: RealtimeEvent) {
-        synchronized(freshnessLock) {
-            if (freshnessServerId == null || freshnessServerId == serverId) {
-                freshnessGate.noteRealtimeSync()
+        if (event.notesHomeShellRealtimeSync()) {
+            synchronized(freshnessLock) {
+                if (freshnessServerId == null || freshnessServerId == serverId) {
+                    freshnessGate.noteRealtimeSync()
+                }
             }
         }
         acceptHome(SharedHomeIntent.ApplyRealtimeEvent(serverId, event))
@@ -566,9 +571,11 @@ class SharedHomeShellStore(
     }
 
     private fun applyRealtimeEvent(serverId: String, event: RealtimeEvent) {
-        synchronized(freshnessLock) {
-            if (freshnessServerId == null || freshnessServerId == serverId) {
-                freshnessGate.noteRealtimeSync()
+        if (event.notesHomeShellRealtimeSync()) {
+            synchronized(freshnessLock) {
+                if (freshnessServerId == null || freshnessServerId == serverId) {
+                    freshnessGate.noteRealtimeSync()
+                }
             }
         }
         dispatchHome(SharedHomeIntent.ApplyRealtimeEvent(serverId, event))
@@ -624,6 +631,19 @@ private fun isHomeShellFreshnessRouteEligible(selectedTab: String?, destination:
         "dms", "activity" -> true
         else -> false
     }
+
+/**
+ * Only realtime events that actually mutate Home or Activity state count as a recent sync for the
+ * shell's silent-pull debounce gate. High-frequency presence/typing/worker/read-receipt frames must
+ * not continuously reset the 10 s silent-pull window on active servers.
+ */
+private fun RealtimeEvent.notesHomeShellRealtimeSync(): Boolean =
+    updatesHomeSnapshot() ||
+        this is build.raft.app.model.ActivityChanged ||
+        this is build.raft.app.model.ActivityDoneUpdated ||
+        this is build.raft.app.model.NotificationPushReceived ||
+        this is build.raft.app.model.NotificationRetracted ||
+        this is build.raft.app.model.NotificationLevelChanged
 
 private fun SharedHomeShellIntent.shouldLogHomeShellDispatch(): Boolean =
     when (this) {

@@ -6,6 +6,9 @@ import build.raft.app.model.ChannelId
 import build.raft.app.model.MemberId
 import build.raft.app.model.MemberKind
 import build.raft.app.model.MemberProfile
+import build.raft.app.model.Message
+import build.raft.app.model.MessageId
+import build.raft.app.model.MessageNew
 import build.raft.app.model.PerReceiverReadStateChanged
 import build.raft.app.model.PerReceiverReadStateScope
 import build.raft.app.model.Presence
@@ -26,6 +29,7 @@ import kotlinx.coroutines.withTimeout
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 
 class SharedHomeReadStateRealtimeOrderingTest {
     @Test
@@ -108,8 +112,247 @@ class SharedHomeReadStateRealtimeOrderingTest {
         scope.cancel()
     }
 
+    @Test
+    fun perReceiverReadStateImmediatelyUpdatesUnreadAndPreservesMarkedUnread() {
+        val base = sampleHome(ServerId("server-1"), unreadCount = 5, lastMessageSeq = 10L)
+
+        // Authoritative server unreadCount = 0 clears count and mention immediately.
+        val cleared =
+            base.withPerReceiverReadState(
+                PerReceiverReadStateUpdate(
+                    serverId = ServerId("server-1"),
+                    memberId = MemberId("user-1"),
+                    channelId = ChannelId("channel-1"),
+                    version = 2L,
+                    maxReadSeq = 10L,
+                    unreadCount = 0,
+                    markedUnread = false,
+                )
+            )
+        assertEquals(0, cleared.channels.single().unreadCount)
+        assertEquals(0, cleared.unreadTotal)
+        assertFalse(cleared.isConversationMarkedUnread("channel-1"))
+
+        // Count-0 "marked unread" preserves the dot instead of letting withConversationUnread(..., 0) clear it.
+        val marked =
+            base.withPerReceiverReadState(
+                PerReceiverReadStateUpdate(
+                    serverId = ServerId("server-1"),
+                    memberId = MemberId("user-1"),
+                    channelId = ChannelId("channel-1"),
+                    version = 3L,
+                    maxReadSeq = 10L,
+                    unreadCount = 0,
+                    markedUnread = true,
+                )
+            )
+        assertEquals(0, marked.channels.single().unreadCount)
+        assertTrue(marked.isConversationMarkedUnread("channel-1"))
+
+        // When unreadCount is omitted (ReadStateV1 projection), maxReadSeq >= lastMessageSeq clears unread immediately.
+        val clampedToZero =
+            base.withPerReceiverReadState(
+                PerReceiverReadStateUpdate(
+                    serverId = ServerId("server-1"),
+                    memberId = MemberId("user-1"),
+                    channelId = ChannelId("channel-1"),
+                    version = 4L,
+                    maxReadSeq = 10L,
+                    unreadCount = null,
+                    markedUnread = false,
+                )
+            )
+        assertEquals(0, clampedToZero.channels.single().unreadCount)
+        assertEquals(0, clampedToZero.unreadTotal)
+
+        // Partial read clamps unread to messages above maxReadSeq.
+        val clampedPartial =
+            base.withPerReceiverReadState(
+                PerReceiverReadStateUpdate(
+                    serverId = ServerId("server-1"),
+                    memberId = MemberId("user-1"),
+                    channelId = ChannelId("channel-1"),
+                    version = 4L,
+                    maxReadSeq = 8L,
+                    unreadCount = null,
+                    markedUnread = false,
+                )
+            )
+        assertEquals(2, clampedPartial.channels.single().unreadCount)
+        assertEquals(2, clampedPartial.unreadTotal)
+    }
+
+    @Test
+    fun currentSharedCheckpointStillClearsStaleHomeUnreadCount() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val versionStore = PerReceiverStateVersionStore(InMemoryRaftKeyValueStore())
+        // Activity/Thread already recorded the read checkpoint before Home saw the realtime frame.
+        versionStore.writeReadStateCheckpoint(
+            ServerId("server-1"), MemberId("user-1"), ChannelId("channel-1"),
+            PerReceiverReadStateCheckpoint(version = 4L, maxReadSeq = 10L),
+        )
+        val api = ReconcileBlockingHomeApi()
+        val session = sampleSession()
+        val store = SharedHomeStore(
+            authStore = InMemoryRaftAuthSessionStore(session),
+            dataSource = SharedHomeDataSource(
+                sessionStore = InMemoryRaftAuthSessionStore(session),
+                api = api,
+                parseHome = { payload, _ -> DataResult.Content(sampleHome(payload.serverId, unreadCount = 3, lastMessageSeq = 10L)) },
+            ),
+            scope = scope,
+            perReceiverStateVersionStore = versionStore,
+        )
+        store.accept(SharedHomeIntent.Start)
+        assertEquals(3, store.projectedUnreadCount())
+
+        store.accept(
+            SharedHomeIntent.ApplyRealtimeEvent(
+                "server-1",
+                PerReceiverReadStateChanged(
+                    serverId = ServerId("server-1"),
+                    scopes = listOf(
+                        PerReceiverReadStateScope(
+                            scopeId = ChannelId("channel-1"),
+                            maxReadSeq = 10L,
+                            readStateVersion = 4L,
+                            unreadCount = 0,
+                        )
+                    ),
+                ),
+            )
+        )
+        assertEquals(0, store.projectedUnreadCount())
+        scope.cancel()
+    }
+
+    @Test
+    fun selectedReadStateV1ProjectsServerUnreadCountAndMarkedUnreadImmediately() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val durable = TestReadStateV1Store()
+        lateinit var store: SharedHomeStore
+        val canary = ReadStateV1ProductionCanary(
+            isEnabledForServer = { true },
+            store = durable,
+            onProjection = { owner, _, fact -> store.applyReadStateV1Projection(owner, fact) },
+            onRebaseline = { _, _, _ -> },
+        )
+        val api = ReconcileBlockingHomeApi()
+        val session = sampleSession()
+        store = SharedHomeStore(
+            authStore = InMemoryRaftAuthSessionStore(session),
+            dataSource = SharedHomeDataSource(
+                sessionStore = InMemoryRaftAuthSessionStore(session),
+                api = api,
+                parseHome = { payload, _ -> DataResult.Content(sampleHome(payload.serverId, unreadCount = 4, lastMessageSeq = 12L)) },
+            ),
+            scope = scope,
+            readReceiptOwnerFactory = { serverId, accountId ->
+                ReadReceiptOwner("production", accountId, serverId)
+            },
+            readStateV1Canary = canary,
+        )
+        store.accept(SharedHomeIntent.Start)
+        canary.applyHydrate(
+            ReadStateV1ProductionOwner("production", "user-1", "server-1"),
+            "channel-1",
+            1,
+            8,
+        )
+        assertEquals(4, store.projectedUnreadCount())
+
+        // Even while reconcile HTTP is blocked, ReadStateV1 realtime clears unreadCount immediately.
+        val reconcile = api.blockNextChannels()
+        store.accept(
+            SharedHomeIntent.ApplyRealtimeEvent(
+                "server-1",
+                PerReceiverReadStateChanged(
+                    serverId = ServerId("server-1"),
+                    scopes = listOf(
+                        PerReceiverReadStateScope(
+                            scopeId = ChannelId("channel-1"),
+                            maxReadSeq = 12L,
+                            readStateVersion = 2L,
+                            unreadCount = 0,
+                            markedUnread = true,
+                        )
+                    ),
+                ),
+            )
+        )
+        assertEquals(0, store.projectedUnreadCount())
+        assertTrue((store.state.value.content as SharedHomeContentState.Content).snapshot.isConversationMarkedUnread("channel-1"))
+        reconcile.release.complete(Unit)
+        scope.cancel()
+    }
+
+    @Test
+    fun hiddenRealtimeEventSupersedesOlderInFlightLoadWhenHomeBecomesVisible() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val api = ReconcileBlockingHomeApi()
+        val session = sampleSession()
+        var homeLoads = 0
+        val store = SharedHomeStore(
+            authStore = InMemoryRaftAuthSessionStore(session),
+            dataSource = SharedHomeDataSource(
+                sessionStore = InMemoryRaftAuthSessionStore(session),
+                api = api,
+                parseHome = { payload, _ ->
+                    homeLoads += 1
+                    DataResult.Content(sampleHome(payload.serverId, unreadCount = homeLoads, lastMessageSeq = 10L + homeLoads))
+                },
+            ),
+            scope = scope,
+        )
+        store.accept(SharedHomeIntent.Start)
+        assertEquals(1, homeLoads)
+
+        // Hide Home, launch an in-flight load, then receive a hidden realtime message AFTER that load started.
+        store.accept(SharedHomeIntent.SetSurfaceVisible(false))
+        val staleLoad = api.blockNextChannels()
+        store.dispatch(SharedHomeIntent.ForegroundRefresh)
+        withTimeout(1_000) { staleLoad.started.await() }
+
+        store.accept(
+            SharedHomeIntent.ApplyRealtimeEvent(
+                "server-1",
+                MessageNew(
+                    Message(
+                        id = MessageId("m-hidden-1"),
+                        threadId = ThreadId("channel-1"),
+                        channelId = ChannelId("channel-1"),
+                        author = MemberProfile(
+                            id = MemberId("user-2"),
+                            displayName = "Other",
+                            handle = "other",
+                            kind = MemberKind.Human,
+                            presence = Presence.Active,
+                        ),
+                        body = "new while hidden",
+                        timestampLabel = "2026-12-06T07:45:00Z",
+                        seq = 20L,
+                    )
+                ),
+            )
+        )
+
+        // Returning to Home must supersede the stale in-flight load rather than coalescing into it.
+        val freshLoad = api.blockNextChannels()
+        val returnJob = async { store.accept(SharedHomeIntent.SetSurfaceVisible(true)) }
+        withTimeout(1_000) { freshLoad.started.await() }
+        freshLoad.release.complete(Unit)
+        staleLoad.release.complete(Unit)
+        returnJob.await()
+
+        assertEquals(2, homeLoads)
+        scope.cancel()
+    }
+
     private fun SharedHomeStore.projectedMaxReadSeq(): Long? =
         (state.value.content as SharedHomeContentState.Content).snapshot.channels.single().readStateMaxReadSeq
+
+    private fun SharedHomeStore.projectedUnreadCount(): Int =
+        (state.value.content as SharedHomeContentState.Content).snapshot.channels.single().unreadCount
 
     private fun sampleSession() = StoredAuthSession(
         user = StoredAuthUser(id = "user-1", email = "artin@slock.ai"),
@@ -119,8 +362,12 @@ class SharedHomeReadStateRealtimeOrderingTest {
         servers = listOf(StoredAuthServer(id = "server-1", name = "Slock", slug = "slock")),
     )
 
-    private fun sampleHome(serverId: ServerId) = HomeSnapshot(
-        server = ServerSummary(serverId, "Slock"),
+    private fun sampleHome(
+        serverId: ServerId,
+        unreadCount: Int = 0,
+        lastMessageSeq: Long? = null,
+    ) = HomeSnapshot(
+        server = ServerSummary(serverId, "Slock", unreadCount = unreadCount),
         currentMember = MemberProfile(
             id = MemberId("user-1"),
             displayName = "Artin",
@@ -133,10 +380,13 @@ class SharedHomeReadStateRealtimeOrderingTest {
                 threadId = ThreadId("channel-1"),
                 channelId = ChannelId("channel-1"),
                 name = "general",
+                unreadCount = unreadCount,
+                unreadCountKnown = true,
+                lastMessageSeq = lastMessageSeq,
             )
         ),
         directMessages = emptyList(),
-        unreadTotal = 0,
+        unreadTotal = unreadCount,
     )
 
     private class ReconcileBlockingHomeApi : RaftHomeApi {

@@ -1,5 +1,12 @@
 package build.raft.app.data
 
+import build.raft.app.model.ChannelId
+import build.raft.app.model.MemberId
+import build.raft.app.model.MemberPresenceUpdated
+import build.raft.app.model.PerReceiverReadStateChanged
+import build.raft.app.model.PerReceiverReadStateScope
+import build.raft.app.model.Presence
+import build.raft.app.model.ServerId
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -285,6 +292,65 @@ class SharedHomeShellStoreFreshnessTest {
         store.dispatch(SharedHomeShellIntent.Activity(SharedActivityIntent.SilentPull))
         runCurrent()
         assertEquals(2, activitySilentAttempts)
+        store.clear()
+    }
+
+    @Test
+    fun presenceEventsDoNotSuppressSilentPullAndHomeSilentPullRefreshesBadges() = runTest {
+        var nowMs = 1_000L
+        val freshness = MutableSharedFlow<RaftFreshnessEvent>(extraBufferCapacity = 16)
+        var homeRefreshAttempts = 0
+        val badgeSummaryCalls = mutableListOf<Pair<String?, String>>()
+        var hiddenServerRefreshes = 0
+
+        val store =
+            SharedHomeShellStore(
+                homeState = MutableStateFlow(SharedHomeState()),
+                activityState = MutableStateFlow(SharedActivityState()),
+                searchSavedState = MutableStateFlow(SharedHomeSearchSavedState()),
+                dispatchHome = {},
+                dispatchActivity = {},
+                dispatchSearchSaved = {},
+                refreshActivitySummary = { serverId, reason -> badgeSummaryCalls += serverId to reason },
+                refreshHiddenServerActivityUnread = { hiddenServerRefreshes += 1 },
+                scope = backgroundScope,
+                freshness = freshness,
+                freshnessNowMillis = { nowMs },
+                freshnessLiveConnectionToken = { 7L },
+                refreshHomeForFreshness = {
+                    homeRefreshAttempts += 1
+                    true
+                },
+            )
+        store.dispatch(SharedHomeShellIntent.SetSelectedTab("home"))
+        store.setFreshnessScope(serverId = "server-1", visible = true)
+        runCurrent()
+
+        // Presence noise must not reset the 10 s silent-pull window.
+        store.acceptRealtimeEvent(
+            "server-1",
+            MemberPresenceUpdated(memberId = MemberId("agent-1"), presence = Presence.Active),
+        )
+        nowMs = 3_000L
+        store.requestSilentPull()
+        runCurrent()
+        assertEquals(1, homeRefreshAttempts)
+        assertEquals(listOf("silent_home_pull"), badgeSummaryCalls.map { it.second })
+        assertEquals(1, hiddenServerRefreshes)
+
+        // A Home-affecting realtime event does count as a recent sync within 10 s.
+        nowMs = 15_000L
+        store.acceptRealtimeEvent(
+            "server-1",
+            PerReceiverReadStateChanged(
+                serverId = ServerId("server-1"),
+                scopes = listOf(PerReceiverReadStateScope(ChannelId("ch-1"), maxReadSeq = 10L, readStateVersion = 2L)),
+            ),
+        )
+        nowMs = 17_000L
+        store.requestSilentPull()
+        runCurrent()
+        assertEquals(1, homeRefreshAttempts)
         store.clear()
     }
 }

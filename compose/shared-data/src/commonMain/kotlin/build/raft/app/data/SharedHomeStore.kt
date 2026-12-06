@@ -22,6 +22,7 @@ import build.raft.app.network.sync.ReadStateSyncApplyResult
 import build.raft.app.network.sync.ReadStateSyncEvent
 import build.raft.app.network.sync.ReadStateSyncState
 import build.raft.app.network.sync.ReadStateV1Fact
+import build.raft.app.network.sync.ReadStateV1GenerationResult
 import build.raft.app.network.sync.ReadStateV1PreparedPublication
 import build.raft.app.network.sync.ReadStateV1ProductionCanary
 import build.raft.app.network.sync.ReadStateV1ProductionDisposition
@@ -286,9 +287,10 @@ private data class HomeNotificationAuthority(
     private val loadsInFlightLock = SynchronizedObject()
     /** Ends a pending server switch after [serverSwitchTimeoutMillis]. */
     private var serverSwitchWatchdog: Job? = null
-    /** Intent and wall-clock time that launched [loadJob] through [dispatch] (task #60 coalescing). */
+    /** Intent, wall-clock time, and hidden-dirty generation that launched [loadJob] through [dispatch]. */
     private var loadJobLaunchIntent: SharedHomeIntent? = null
     private var loadJobLaunchedAtMillis: Long = 0L
+    private var loadJobLaunchedDirtySeq: Long = 0L
     /**
      * Home loads whose response is still in flight, keyed by token, valued by whether a realtime message
      * raised a local unread count meanwhile. The unread endpoints carry no message seq, so a response read
@@ -346,6 +348,7 @@ private data class HomeNotificationAuthority(
         linkedMapOf<BackgroundUnreadScopeKey, BackgroundUnreadScopeProjection>()
     private var homeSurfaceVisible: Boolean = true
     private var hiddenHomeSnapshotDirty: Boolean = false
+    private var hiddenHomeSnapshotDirtySeq: Long = 0L
 
     /**
      * A sync change ([RealtimeRefreshRequired.supersedesInFlightLoad]) marked the hidden Home dirty:
@@ -583,6 +586,7 @@ private data class HomeNotificationAuthority(
             agentDirectMessageStatusJob = null
             loadJobLaunchIntent = intent
             loadJobLaunchedAtMillis = nowMillis()
+            loadJobLaunchedDirtySeq = hiddenHomeSnapshotDirtySeq
             val outcome = CompletableDeferred<Boolean>()
             loadOutcome = outcome
             loadJob =
@@ -674,6 +678,8 @@ private data class HomeNotificationAuthority(
         serverDrawerRequestGenerations.clear()
         sidebarOrderByServer.clear()
         hiddenHomeSnapshotDirtyBySync = false
+        hiddenHomeSnapshotDirtySeq = 0L
+        loadJobLaunchedDirtySeq = 0L
         contentByServer.clear()
         backgroundUnreadByScope.clear()
         homeConversationIdentityStates.clear()
@@ -1596,6 +1602,44 @@ private data class HomeNotificationAuthority(
                         maxReadSeq = scope.maxReadSeq,
                     )
                 if (disposition != null && disposition !is ReadStateV1ProductionDisposition.Legacy) {
+                    // ReadStateV1 owns the durable (version, maxReadSeq) cursor, but its fact carries
+                    // neither the server's `unreadCount` nor `markedUnread`. Project those authoritative
+                    // hints onto the Home row whenever ReadStateV1 accepted or matched this event.
+                    if (
+                        disposition is ReadStateV1ProductionDisposition.Selected &&
+                            (
+                                disposition.result == ReadStateV1GenerationResult.Committed ||
+                                    disposition.result == ReadStateV1GenerationResult.Current
+                                )
+                    ) {
+                        val effectiveMaxReadSeq =
+                            if (scope.unreadCount == null) disposition.projectedFact?.maxReadSeq ?: scope.maxReadSeq else null
+                        val changed =
+                            synchronized(readProjectionOwnerLock) {
+                                applyHomeSnapshotLocally { snapshot ->
+                                    if (snapshot.server.id != eventServerId || snapshot.currentMember.id != memberId) {
+                                        snapshot
+                                    } else {
+                                        snapshot.withPerReceiverReadState(
+                                            update =
+                                                PerReceiverReadStateUpdate(
+                                                    serverId = eventServerId,
+                                                    memberId = memberId,
+                                                    channelId = scope.scopeId,
+                                                    version = scope.readStateVersion,
+                                                    maxReadSeq = effectiveMaxReadSeq,
+                                                    unreadCount = scope.unreadCount,
+                                                    markedUnread = scope.markedUnread,
+                                                ),
+                                            mutateReadStateMaxReadSeq = false,
+                                        )
+                                    }
+                                }
+                            }
+                        if (changed && scope.unreadCount == null) {
+                            needsReconcile = true
+                        }
+                    }
                     return@forEach
                 }
             }
@@ -1874,6 +1918,7 @@ private data class HomeNotificationAuthority(
                 return
             }
             hiddenHomeSnapshotDirty = true
+            hiddenHomeSnapshotDirtySeq += 1L
             diagnosticsLogger("per_receiver_read_state_reconcile_deferred reason=$reason detail=surface_hidden")
             markHomeRealtimeDirty(serverId, "read_state_reconcile")
             // The launcher badge sums every server's Activity unread from Home's state: keep that part
@@ -1996,6 +2041,7 @@ private data class HomeNotificationAuthority(
                     Unit
                 } else if (event.updatesHomeSnapshot()) {
                     hiddenHomeSnapshotDirty = true
+                    hiddenHomeSnapshotDirtySeq += 1L
                     if (event.supersedesInFlightLoad) hiddenHomeSnapshotDirtyBySync = true
                     markHomeRealtimeDirty(serverId, "refresh:${event.scope}")
                 }
@@ -2004,6 +2050,7 @@ private data class HomeNotificationAuthority(
             else -> {
                 if (event.updatesHomeSnapshot()) {
                     hiddenHomeSnapshotDirty = true
+                    hiddenHomeSnapshotDirtySeq += 1L
                     markHomeRealtimeDirty(serverId, event.homeRealtimeDirtyReason())
                 }
             }
@@ -2027,11 +2074,15 @@ private data class HomeNotificationAuthority(
             val currentContent = current.content as? SharedHomeContentState.Content
             if (hiddenHomeSnapshotDirty) {
                 hiddenHomeSnapshotDirty = false
+                val dirtySeq = hiddenHomeSnapshotDirtySeq
                 val dirtyBySync = hiddenHomeSnapshotDirtyBySync
                 hiddenHomeSnapshotDirtyBySync = false
-                if (dirtyBySync && loadJob?.isActive == true) {
-                    // The in-flight load may predate the sync change: replace it, never join it.
-                    diagnosticsLogger("home_realtime_refresh_supersede scope=Home reason=visible_dirty_sync active=load")
+                val inFlightPredatesDirty = loadJob?.isActive == true && loadJobLaunchedDirtySeq < dirtySeq
+                if ((dirtyBySync || inFlightPredatesDirty) && loadJob?.isActive == true) {
+                    // The in-flight load started before a hidden realtime/sync change arrived: replace
+                    // it rather than joining a response that predates the unread/message change.
+                    val reason = if (dirtyBySync) "visible_dirty_sync" else "visible_dirty_stale_load"
+                    diagnosticsLogger("home_realtime_refresh_supersede scope=Home reason=$reason active=load")
                     loadJob?.cancel()
                     agentDirectMessageStatusJob?.cancel()
                     agentDirectMessageStatusJob = null
@@ -6110,12 +6161,28 @@ private data class HomeNotificationAuthority(
             }
         }
         if (factResult == PerReceiverReadStateFactResult.Current) {
-            // The fact this store (or Activity, which shares the checkpoints) already holds: only its
-            // "marked unread" flag may still be news here (botiverse/slock #11795). No reconcile.
-            applyHomeSnapshotLocally { snapshot ->
-                snapshot.copy(markedUnreadIds = snapshot.markedUnreadIdsWith(update.channelId.value, update.markedUnread))
+            // Activity/Thread share checkpoints with Home, so Home may still hold stale unread counts
+            // or a stale marked-unread flag even when the version/maxReadSeq fact is already Current.
+            // Project the update directly onto Home so unread clears immediately without waiting on a
+            // manual refresh; reconcile only if the row still needs a server count (unreadCount absent).
+            val changed =
+                applyHomeSnapshotLocally { snapshot ->
+                    snapshot.withPerReceiverReadState(
+                        update = update.copy(maxReadSeq = incomingMaxReadSeq)
+                    )
+                }
+            val stillHasUncountedUnread =
+                update.unreadCount == null &&
+                    (_state.value.content as? SharedHomeContentState.Content)
+                        ?.baseSnapshot
+                        ?.findHomeConversation(update.channelId.value)
+                        ?.unreadCount
+                        ?.let { it > 0 } == true
+            return if (changed && stillHasUncountedUnread) {
+                HomeReadStateApplyOutcome.AcceptedNeedsReconcile
+            } else {
+                HomeReadStateApplyOutcome.Skipped
             }
-            return HomeReadStateApplyOutcome.Skipped
         }
         if (factResult != PerReceiverReadStateFactResult.Accepted) {
             return HomeReadStateApplyOutcome.Skipped
@@ -7623,29 +7690,75 @@ private fun <T> List<T>.replaceAt(index: Int, value: T): List<T> {
     return updated
 }
 
-@RaftCoreInternalApi fun HomeSnapshot.withPerReceiverReadState(update: PerReceiverReadStateUpdate): HomeSnapshot {
+@RaftCoreInternalApi fun HomeSnapshot.withPerReceiverReadState(
+    update: PerReceiverReadStateUpdate,
+    mutateReadStateMaxReadSeq: Boolean = true,
+): HomeSnapshot {
     fun HomeChannelRow.updated(): HomeChannelRow {
-        if (!matchesHomeConversation(update.channelId.value)) return this
+        if (!mutateReadStateMaxReadSeq || !matchesHomeConversation(update.channelId.value)) return this
         val nextReadSeq = update.maxReadSeq ?: return this
         return copy(readStateMaxReadSeq = nextReadSeq)
     }
     fun HomeDirectMessageRow.updated(): HomeDirectMessageRow {
-        if (!matchesHomeConversation(update.channelId.value)) return this
+        if (!mutateReadStateMaxReadSeq || !matchesHomeConversation(update.channelId.value)) return this
         val nextReadSeq = update.maxReadSeq ?: return this
         return copy(readStateMaxReadSeq = nextReadSeq)
     }
     val nextChannels = channels.map { it.updated() }
     val nextDirectMessages = directMessages.map { it.updated() }
-    // botiverse/slock #11795: an accepted (newer) read state carries the mark when set; a read's omits
-    // it, which clears the row's dot. Version ordering is the caller's gate.
-    val withRows =
+    val withReadCursor =
         copy(
             channels = nextChannels,
             directMessages = nextDirectMessages,
-            markedUnreadIds = markedUnreadIdsWith(update.channelId.value, marked = update.markedUnread),
+        )
+    // Project channel/DM/Lounge unread counts directly in realtime:
+    // 1. When the server event carries `unreadCount`, apply it immediately to the matching row.
+    // 2. When `unreadCount` is omitted (e.g. ReadStateV1 cursor projection), clamp/clear unread
+    //    against the row's latest known message seq (`lastMessageSeq` / `unreadLatestActivitySeqs`),
+    //    matching `withPendingReadOverlay` so a read clears the badge immediately.
+    val withRowUnread =
+        when {
+            update.unreadCount != null -> {
+                val hasTopLevelRow =
+                    withReadCursor.findHomeConversation(update.channelId.value) != null ||
+                        withReadCursor.directMessages.any { it.lounge?.channelId == update.channelId } ||
+                        withReadCursor.standaloneLounges.any { it.lounge.channelId == update.channelId }
+                if (hasTopLevelRow) {
+                    withReadCursor.withConversationUnread(update.channelId.value, update.unreadCount.coerceAtLeast(0))
+                } else {
+                    withReadCursor
+                }
+            }
+            update.maxReadSeq != null -> {
+                val matchingRow = withReadCursor.findHomeConversation(update.channelId.value)
+                val latestSeq =
+                    listOfNotNull(
+                        matchingRow?.lastMessageSeq,
+                        withReadCursor.unreadLatestActivitySeqs[update.channelId.value],
+                    ).maxOrNull()
+                if (matchingRow != null && latestSeq != null) {
+                    val above = (latestSeq - update.maxReadSeq).coerceAtLeast(0L)
+                    val clamped = minOf(matchingRow.unreadCount.toLong(), above).toInt()
+                    if (above == 0L || clamped < matchingRow.unreadCount) {
+                        withReadCursor.withConversationUnread(update.channelId.value, clamped)
+                    } else {
+                        withReadCursor
+                    }
+                } else {
+                    withReadCursor
+                }
+            }
+            else -> withReadCursor
+        }
+    // botiverse/slock #11795: an accepted (newer) read state carries the mark when set; a read's omits
+    // it, which clears the row's dot. Applied after `withConversationUnread` so a count-0 "marked
+    // unread" dot is preserved rather than cleared by `withConversationUnread(..., 0)`.
+    val withRows =
+        withRowUnread.copy(
+            markedUnreadIds = withRowUnread.markedUnreadIdsWith(update.channelId.value, marked = update.markedUnread),
             // Web clears `newFlags` when a read state projects no unread.
             newMessageIds =
-                if ((update.unreadCount ?: 0) <= 0) newMessageIdsWithout(update.channelId.value) else newMessageIds
+                if ((update.unreadCount ?: 0) <= 0) withRowUnread.newMessageIdsWithout(update.channelId.value) else withRowUnread.newMessageIds
         )
     // Web `applyReadStateUpdate` -> `applyServerThreadUnread`: a thread scope's server count lowers the mark.
     val serverUnread = update.unreadCount ?: return withRows
