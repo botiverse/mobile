@@ -362,11 +362,27 @@ import kotlinx.atomicfu.locks.synchronized
         val foldInput = work.foldInput
         val scope = foldInput.v2ScopeOrNull(partition) ?: return skip(partition, foldInput, "no_v2_scope")
         val row = foldInput.row
-        if (foldInput.kind == CanonicalMessageFoldKind.Updated && row.threadId != null) {
-            return skip(partition, foldInput, "updated_thread")
-        }
+        val preservedReplyCount =
+            if (foldInput.kind == CanonicalMessageFoldKind.Updated && row.threadId != null) {
+                val storedFact =
+                    try {
+                        generationEngine.readFactById(scope, row.id)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Throwable) {
+                        null
+                    }
+                        ?: return skip(partition, foldInput, "updated_thread")
+                storedFact.envelope.fact.replyCount
+            } else {
+                0
+            }
         val converted = when (
-            val conversion = foldInput.toCanonicalMessageV2Conversion(partition, replyCount = 0, allowPartial = true)
+            val conversion = foldInput.toCanonicalMessageV2Conversion(
+                partition = partition,
+                replyCount = preservedReplyCount,
+                allowPartial = true,
+            )
         ) {
             is CanonicalMessageV2EnvelopeConversion.Converted -> conversion
             is CanonicalMessageV2EnvelopeConversion.NotFull -> return skip(partition, foldInput, "not_full_v2 ${conversion.detail}")

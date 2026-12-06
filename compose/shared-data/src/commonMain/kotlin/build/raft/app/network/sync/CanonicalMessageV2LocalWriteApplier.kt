@@ -2,8 +2,13 @@ package build.raft.app.network.sync
 
 import build.raft.app.RaftCoreInternalApi
 import build.raft.app.canonical.message.MessageAggregateField
+import build.raft.app.data.ThreadActionCard
 import build.raft.app.model.MemberKind
 import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 /**
  * Outcome of folding a [SyncCoreLocalMessageWrite] into the durable CanonicalMessageV2 store
@@ -62,6 +67,9 @@ import kotlinx.coroutines.CancellationException
 
                 is SyncCoreLocalMessageWrite.SendConfirmed ->
                     applySendConfirmed(partition, cleanChannel, write)
+
+                is SyncCoreLocalMessageWrite.ActionCardUpdated ->
+                    applyActionCardUpdated(partition, cleanChannel, write)
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -275,6 +283,224 @@ import kotlinx.coroutines.CancellationException
         }
     }
 
+    private suspend fun applyActionCardUpdated(
+        partition: DurablePartitionKey,
+        cleanChannel: String,
+        write: SyncCoreLocalMessageWrite.ActionCardUpdated,
+    ): CanonicalMessageV2LocalWriteResult {
+        val messageId = write.messageId.value.trim().takeIf { it.isNotEmpty() }
+            ?: return CanonicalMessageV2LocalWriteResult.Skipped("blank_message_id")
+        val candidateChannels =
+            listOfNotNull(
+                cleanChannel,
+                write.parentChannelId?.value?.trim()?.takeIf { it.isNotEmpty() },
+            ).distinct()
+        val expectedGen = generationEngine.partitionGeneration(partition)
+        var anyBaselined = false
+        var updated = 0
+        for (channelId in candidateChannels) {
+            val kinds = generationEngine.baselinedScopeKinds(partition, channelId)
+            if (kinds.isEmpty()) continue
+            anyBaselined = true
+            for (kind in kinds) {
+                val scope = SyncScopeKey(partition = partition, scopeId = channelId, scopeKind = kind)
+                val committed =
+                    generationEngine.withScopeWriter(scope) {
+                        val existing = generationEngine.readFactById(scope, messageId) ?: return@withScopeWriter false
+                        if (existing.envelope.fact.deletedAt != null) return@withScopeWriter false
+                        val existingCard =
+                            existing.envelope.fact.actionMetadata as? CanonicalActionMetadataV2.ActionCard
+                                ?: return@withScopeWriter false
+                        val nextCard = mergeThreadActionCard(existingCard, write.card)
+                        if (nextCard == existingCard) return@withScopeWriter false
+                        val nextFact = existing.envelope.fact.copy(actionMetadata = nextCard)
+                        val nextEnvelope = existing.envelope.copy(fact = nextFact)
+                        val result =
+                            generationEngine.applyCoverage(
+                                scope = scope,
+                                envelopes = listOf(nextEnvelope),
+                                coverage = null,
+                                revAtRequest = generationEngine.storedLocalRev(partition),
+                                userDriven = false,
+                                expectedPartitionGeneration = expectedGen,
+                                threadParent = scopeThreadParent(scope, existing.envelope),
+                                insertOnly = false,
+                                unknownFieldsByFactId =
+                                    if (existing.unknownFields.isEmpty()) emptyMap()
+                                    else mapOf(nextFact.id to existing.unknownFields),
+                                runPartitionRetention = false,
+                                countsAsScopeCommit = false,
+                            )
+                        result == CanonicalMessageV2CommitResult.Committed
+                    }
+                if (committed) updated += 1
+            }
+        }
+        return when {
+            updated > 0 -> CanonicalMessageV2LocalWriteResult.Applied(updated)
+            !anyBaselined -> CanonicalMessageV2LocalWriteResult.Skipped("no_baselined_scope")
+            else -> CanonicalMessageV2LocalWriteResult.Skipped("fact_absent_or_unchanged")
+        }
+    }
+
+    private fun mergeThreadActionCard(
+        existing: CanonicalActionMetadataV2.ActionCard,
+        incoming: ThreadActionCard,
+    ): CanonicalActionMetadataV2.ActionCard {
+        val nextState = incoming.state.trim().takeIf { it.isNotEmpty() } ?: existing.state
+        val nextExecutedAt = incoming.executedAt?.trim()?.takeIf { it.isNotEmpty() } ?: existing.executedAt
+        val nextExecutedByUserName =
+            incoming.executedByUserName?.trim()?.takeIf { it.isNotEmpty() } ?: existing.executedByUserName
+        val nextExecutedByUserId =
+            incoming.executedByUserId?.trim()?.takeIf { it.isNotEmpty() } ?: existing.executedByUserId
+        val nextSourceServerId =
+            incoming.sourceServerId?.trim()?.takeIf { it.isNotEmpty() } ?: existing.sourceServerId
+        val nextTargetServerName =
+            incoming.targetServerName?.trim()?.takeIf { it.isNotEmpty() } ?: existing.targetServerName
+        val nextConfirmationVersion =
+            listOfNotNull(
+                incoming.confirmationVersion?.takeIf { it >= 0 },
+                existing.confirmationVersion,
+            ).maxOrNull()
+        val nextPresentation = mergeActionCardPresentation(existing.presentation, incoming)
+        val nextResult = mergeActionCardResult(existing.result, incoming)
+        return existing.copy(
+            state = nextState,
+            executedAt = nextExecutedAt,
+            executedByUserName = nextExecutedByUserName,
+            executedByUserId = nextExecutedByUserId,
+            result = nextResult,
+            sourceServerId = nextSourceServerId,
+            targetServerName = nextTargetServerName,
+            confirmationVersion = nextConfirmationVersion,
+            presentation = nextPresentation,
+        )
+    }
+
+    private fun mergeActionCardPresentation(
+        existing: JsonObject?,
+        incoming: ThreadActionCard,
+    ): JsonObject? {
+        val parsedCard =
+            incoming.presentationCardJson
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?.let { raw -> runCatching { ACTION_CARD_WRITE_JSON.parseToJsonElement(raw) }.getOrNull() }
+        val title = incoming.presentationTitle?.trim()?.takeIf { it.isNotEmpty() }
+        val confirmLabel = incoming.presentationConfirmLabel?.trim()?.takeIf { it.isNotEmpty() }
+        val warning = incoming.presentationWarning?.trim()?.takeIf { it.isNotEmpty() }
+        if (existing == null && parsedCard == null && title == null && confirmLabel == null && warning == null && !incoming.genericApprovalAllowed) {
+            return null
+        }
+        val merged = LinkedHashMap<String, JsonElement>()
+        if (existing != null) merged.putAll(existing)
+        if (title != null) merged["title"] = JsonPrimitive(title)
+        if (confirmLabel != null) merged["confirmLabel"] = JsonPrimitive(confirmLabel)
+        if (warning != null) merged["warning"] = JsonPrimitive(warning)
+        if (incoming.genericApprovalAllowed && !merged.containsKey("genericApprovalAllowed")) {
+            merged["genericApprovalAllowed"] = JsonPrimitive(true)
+        }
+        if (parsedCard != null) merged["card"] = parsedCard
+        return if (merged.isEmpty()) existing else JsonObject(merged)
+    }
+
+    private fun mergeActionCardResult(
+        existing: CanonicalActionCardResultV2?,
+        incoming: ThreadActionCard,
+    ): CanonicalActionCardResultV2? {
+        val kind = incoming.resultKind?.trim()?.takeIf { it.isNotEmpty() } ?: return existing
+        val sameKind = existing?.takeIf { it.kind == kind }
+        val allowed = CANONICAL_ACTION_CARD_RESULT_KEYS_BY_KIND[kind].orEmpty()
+        fun optStr(key: String, incomingVal: String?, existingVal: String?): String? =
+            if (key in allowed) {
+                incomingVal?.trim()?.takeIf { it.isNotEmpty() } ?: existingVal
+            } else {
+                null
+            }
+        val incomingResultId = incoming.resultId?.trim()?.takeIf { it.isNotEmpty() }
+        val incomingResultName = incoming.resultName?.trim()?.takeIf { it.isNotEmpty() }
+        val isEntityKind = kind == "channel" || kind == "agent"
+        val isChannelMembers = kind == "channel-members"
+        val isOwnerRecovery = kind == "integration-app-owner-recovery"
+        val isClientResultKind = !isEntityKind && !isChannelMembers && !isOwnerRecovery && kind != "mcp-connection"
+        return CanonicalActionCardResultV2(
+            kind = kind,
+            id = if (isEntityKind) (incomingResultId ?: sameKind?.id) else sameKind?.id,
+            name = if (isEntityKind) (incomingResultName ?: sameKind?.name) else sameKind?.name,
+            channelId = if (isChannelMembers) (incomingResultId ?: sameKind?.channelId) else sameKind?.channelId,
+            channelName =
+                if (isChannelMembers) {
+                    incoming.resultChannelName?.trim()?.takeIf { it.isNotEmpty() } ?: sameKind?.channelName
+                } else {
+                    sameKind?.channelName
+                },
+            addedHumanIds =
+                if (isChannelMembers) {
+                    incoming.resultAddedHumanIds.ifEmpty { sameKind?.addedHumanIds.orEmpty() }
+                } else {
+                    sameKind?.addedHumanIds.orEmpty()
+                },
+            addedAgentIds =
+                if (isChannelMembers) {
+                    incoming.resultAddedAgentIds.ifEmpty { sameKind?.addedAgentIds.orEmpty() }
+                } else {
+                    sameKind?.addedAgentIds.orEmpty()
+                },
+            mode = optStr("mode", null, sameKind?.mode),
+            requestId = optStr("requestId", incoming.requestId, sameKind?.requestId),
+            grantId = optStr("grantId", null, sameKind?.grantId),
+            mcpServerId = optStr("mcpServerId", incoming.mcpServerId, sameKind?.mcpServerId),
+            serverId = optStr("serverId", null, sameKind?.serverId),
+            agentId =
+                optStr(
+                    "agentId",
+                    incoming.agentId ?: if (kind == "mcp-connection") incomingResultId else null,
+                    sameKind?.agentId,
+                ),
+            agentName = optStr("agentName", incoming.agentName, sameKind?.agentName),
+            clientId =
+                optStr(
+                    "clientId",
+                    incoming.clientId ?: if (isClientResultKind) incomingResultId else null,
+                    sameKind?.clientId,
+                ),
+            clientKey = optStr("clientKey", incoming.clientKey, sameKind?.clientKey),
+            clientName =
+                optStr(
+                    "clientName",
+                    incoming.clientName ?: if (isClientResultKind) incomingResultName else null,
+                    sameKind?.clientName,
+                ),
+            ownerAgentId =
+                optStr(
+                    "ownerAgentId",
+                    if (isOwnerRecovery) incomingResultId else null,
+                    sameKind?.ownerAgentId,
+                ),
+            ownerAgentName =
+                optStr(
+                    "ownerAgentName",
+                    if (isOwnerRecovery) incomingResultName else null,
+                    sameKind?.ownerAgentName,
+                ),
+            returnUrl = optStr("returnUrl", null, sameKind?.returnUrl),
+            homepageUrl = optStr("homepageUrl", null, sameKind?.homepageUrl),
+            agentManifestUrl = optStr("agentManifestUrl", null, sameKind?.agentManifestUrl),
+            setupUrl = optStr("setupUrl", null, sameKind?.setupUrl),
+            setupDescription = optStr("setupDescription", null, sameKind?.setupDescription),
+            scopes =
+                if ("scopes" in allowed) {
+                    incoming.scopes.takeIf { it.isNotEmpty() } ?: sameKind?.scopes
+                } else {
+                    null
+                },
+            unsafeDemoUrlOverride = if ("unsafeDemoUrlOverride" in allowed) sameKind?.unsafeDemoUrlOverride else null,
+            ticketId = optStr("ticketId", incoming.resultTicketId, sameKind?.ticketId),
+            reference = optStr("reference", null, sameKind?.reference),
+            source = optStr("source", incoming.resultSource, sameKind?.source),
+        )
+    }
+
     private suspend fun buildContextAndParent(
         partition: DurablePartitionKey,
         scope: SyncScopeKey,
@@ -401,6 +627,8 @@ import kotlinx.coroutines.CancellationException
     )
 
     private companion object {
+        val ACTION_CARD_WRITE_JSON: Json = Json { ignoreUnknownKeys = true }
+
         // Confirmed local HTTP send returns core message text/id/seq/author, while optional
         // aggregates (attachments/reactions/mentions/sender profile metadata/action metadata)
         // are marked unknown so a richer WS echo or HTTP snapshot fills them in cleanly.

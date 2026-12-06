@@ -4,6 +4,9 @@ import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import build.raft.app.V2ActionCardPresentation
 import build.raft.app.assertRestoredActionCardPresentation
 import build.raft.app.data.RaftSqlDatabase
+import build.raft.app.data.ThreadActionCard
+import build.raft.app.model.ChannelId
+import build.raft.app.model.MessageId
 import build.raft.app.v2ActionCardWithPresentation
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
@@ -79,6 +82,94 @@ class CanonicalMessageV2ActionCardPresentationTest {
             assertEquals("action-card", metadata["actionCard.kind"])
             assertNull(metadata["actionCard.presentationTitle"])
             assertTrue(metadata["actionCard.genericApprovalAllowed"] != "true")
+        }
+    }
+
+    @Test
+    fun localActionCardUpdatedFoldsIntoDurableStoreAndResistsStalePreparedFrames() = withFreshDatabase { database ->
+        val store = SqlDelightCanonicalMessageV2Store(database = database, now = { 1L })
+        val engine = CanonicalMessageV2GenerationEngine(
+            coordinator = CanonicalMessageV2BaselineCoordinator(),
+            store = store,
+            snapshotCommitObserver = CanonicalMessageV2SnapshotCommitObserver {},
+        )
+        val applier = CanonicalMessageV2LocalWriteApplier(generationEngine = engine)
+        val reader = CanonicalMessageV2DurableLastKnownReader(store)
+        val owner = SyncCoreLocalWriteOwner(
+            environmentId = "env-test",
+            serverId = "server-a",
+            principalId = "principal-a",
+        )
+        suspend fun storedCard() = assertIs<CanonicalActionMetadataV2.ActionCard>(
+            assertNotNull(reader.read(partitionA, "channel-a")).envelopes.single().fact.actionMetadata,
+        )
+        runBlocking {
+            engine.withScopeWriter(scope) {
+                assertEquals(
+                    CanonicalMessageV2CommitResult.Committed,
+                    engine.applySnapshot(
+                        CanonicalMessageV2SnapshotFrame(scope, listOf(envelope(1, card(confirmationVersion = 3))), cursor(1)),
+                    ),
+                )
+            }
+            val updatedPresentationCardJson = """{"schema":"action-card.v1","version":1,"state":"executed"}"""
+            val applyResult = applier.apply(
+                write = SyncCoreLocalMessageWrite.ActionCardUpdated(
+                    owner = owner,
+                    streamChannelId = ChannelId("thread-1"),
+                    parentChannelId = ChannelId("channel-a"),
+                    messageId = MessageId("message-1"),
+                    card = ThreadActionCard(
+                        type = "channel:create",
+                        state = "executed",
+                        name = "launch",
+                        executedAt = "2026-10-20T08:05:00.000Z",
+                        executedByUserName = "Artin",
+                        executedByUserId = "user-artin",
+                        resultKind = "channel",
+                        resultId = "channel-launch",
+                        resultName = "launch",
+                        sourceServerId = "server-a",
+                        targetServerName = "Raft HQ",
+                        confirmationVersion = 3,
+                        presentationCardJson = updatedPresentationCardJson,
+                    ),
+                ),
+                unifiedMessageStoreEnabled = true,
+            )
+            assertEquals(CanonicalMessageV2LocalWriteResult.Applied(1), applyResult)
+            storedCard().let {
+                assertEquals("executed", it.state)
+                assertEquals("2026-10-20T08:05:00.000Z", it.executedAt)
+                assertEquals("Artin", it.executedByUserName)
+                assertEquals("user-artin", it.executedByUserId)
+                assertEquals("channel", it.result?.kind)
+                assertEquals("channel-launch", it.result?.id)
+                assertEquals("launch", it.result?.name)
+                assertEquals(Json.parseToJsonElement(updatedPresentationCardJson), it.presentation?.get("card"))
+            }
+
+            // A stale `prepared` frame at the same or older confirmationVersion cannot regress a stored terminal card.
+            store.applyIncremental(
+                CanonicalMessageV2IncrementalFrame(scope, listOf(envelope(1, card(confirmationVersion = 3))), cursor(1)),
+            )
+            store.applySnapshot(
+                CanonicalMessageV2SnapshotFrame(scope, listOf(envelope(1, card(confirmationVersion = null))), cursor(1)),
+            )
+            storedCard().let {
+                assertEquals("executed", it.state, "stale prepared frame must not overwrite terminal state")
+                assertEquals("2026-10-20T08:05:00.000Z", it.executedAt)
+                assertEquals("channel-launch", it.result?.id)
+            }
+
+            // Reconfirming with a strictly higher confirmationVersion IS allowed to transition back to prepared.
+            store.applyIncremental(
+                CanonicalMessageV2IncrementalFrame(scope, listOf(envelope(1, card(confirmationVersion = 4))), cursor(1)),
+            )
+            storedCard().let {
+                assertEquals("prepared", it.state)
+                assertEquals(4, it.confirmationVersion)
+            }
         }
     }
 

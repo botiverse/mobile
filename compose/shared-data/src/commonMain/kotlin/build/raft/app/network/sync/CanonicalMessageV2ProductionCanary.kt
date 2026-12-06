@@ -747,12 +747,33 @@ private const val THREAD_JOIN_CONFIRMATION_BUFFER = 16
             )
             return CanonicalMessageV2CanaryOutcome.NotSelected
         }
+        val preservedReplyCount: Int
+        val stored: Boolean
         if (row.threadId != null) {
-            markDiscontinuous(scope, state, "updated_thread")
-            return CanonicalMessageV2CanaryOutcome.NotSelected
+            val storedFact = try {
+                generationEngine.readFactById(scope, row.id)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (throwable: Throwable) {
+                markDiscontinuous(scope, state, "read_failed")
+                return CanonicalMessageV2CanaryOutcome.Held("canonical_v2_read_failed")
+            }
+            if (storedFact == null) {
+                markDiscontinuous(scope, state, "updated_thread")
+                return CanonicalMessageV2CanaryOutcome.NotSelected
+            }
+            preservedReplyCount = storedFact.envelope.fact.replyCount
+            stored = true
+        } else {
+            preservedReplyCount = 0
+            stored = false
         }
         val converted = when (
-            val conversion = delivery.foldInput.toCanonicalMessageV2Conversion(scope.partition, replyCount = 0, allowPartial = true)
+            val conversion = delivery.foldInput.toCanonicalMessageV2Conversion(
+                partition = scope.partition,
+                replyCount = preservedReplyCount,
+                allowPartial = true,
+            )
         ) {
             is CanonicalMessageV2EnvelopeConversion.Converted -> conversion
             is CanonicalMessageV2EnvelopeConversion.NotFull -> {
@@ -764,17 +785,19 @@ private const val THREAD_JOIN_CONFIRMATION_BUFFER = 16
                 return CanonicalMessageV2CanaryOutcome.NotSelected
             }
         }
-        val stored = try {
-            generationEngine.storedFactExists(scope, row.id)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (throwable: Throwable) {
-            markDiscontinuous(scope, state, "read_failed")
-            return CanonicalMessageV2CanaryOutcome.Held("canonical_v2_read_failed")
-        }
         if (!stored) {
-            markDiscontinuous(scope, state, "updated_missing")
-            return CanonicalMessageV2CanaryOutcome.NotSelected
+            val exists = try {
+                generationEngine.storedFactExists(scope, row.id)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (throwable: Throwable) {
+                markDiscontinuous(scope, state, "read_failed")
+                return CanonicalMessageV2CanaryOutcome.Held("canonical_v2_read_failed")
+            }
+            if (!exists) {
+                markDiscontinuous(scope, state, "updated_missing")
+                return CanonicalMessageV2CanaryOutcome.NotSelected
+            }
         }
         val result = commitIncremental(
             CanonicalMessageV2IncrementalFrame(

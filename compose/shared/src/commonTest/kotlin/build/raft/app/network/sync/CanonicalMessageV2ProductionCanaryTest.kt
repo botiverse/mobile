@@ -27,6 +27,39 @@ class CanonicalMessageV2ProductionCanaryTest {
     private val threadScope = SyncScopeKey(partition, "thread-1", "thread")
 
     @Test
+    fun threadedUpdatedMessagePreservesReplyCountAndCommitsInPlace() = runBlocking {
+        val fixture = Fixture()
+        fixture.connect(1L)
+        val initialEnvelope =
+            requireNotNull(fixture.input("m1", 1L).toCanonicalMessageV2Envelope(partition, replyCount = 4))
+        val initialFrame = CanonicalMessageV2SnapshotFrame(scope, listOf(initialEnvelope), cursor(1L))
+        val baseline = requireNotNull(fixture.canary.beginEnterBaseline(partition, "channel-1", nonMember = false))
+        fixture.engine.withScopeWriter(scope) {
+            assertEquals(CanonicalMessageV2CommitResult.Committed, fixture.engine.applySnapshot(initialFrame))
+            fixture.canary.onEnterCommitted(baseline, initialFrame)
+        }
+
+        val updatedRow =
+            fixture.input("m1", 1L, kind = CanonicalMessageFoldKind.Updated).row.copy(
+                content = "updated-card-message",
+                threadId = "thread-m1",
+            )
+        val outcome =
+            fixture.accept(
+                CanonicalMessageFoldInput(
+                    kind = CanonicalMessageFoldKind.Updated,
+                    row = updatedRow,
+                    presentAggregates = MessageAggregateField.entries.toList(),
+                ),
+                transportEpoch = 1L,
+            )
+        assertEquals(CanonicalMessageV2CanaryOutcome.Committed, outcome)
+        val stored = requireNotNull(fixture.store.readFactById(scope, "m1")).envelope.fact
+        assertEquals("updated-card-message", stored.content)
+        assertEquals(4, stored.replyCount, "threaded message:updated must preserve stored replyCount")
+    }
+
+    @Test
     fun aScopeWithoutAWindowIsDisplayOnlyWithoutTouchingTheStore() = runBlocking {
         val fixture = Fixture()
         assertEquals(CanonicalMessageV2CanaryOutcome.NotSelected, fixture.accept(fixture.input("m1", 1L)))
@@ -375,7 +408,7 @@ class CanonicalMessageV2ProductionCanaryTest {
     }
 
     private inner class Fixture(val store: FakeStore = FakeStore()) {
-        private val engine = CanonicalMessageV2GenerationEngine(
+        val engine = CanonicalMessageV2GenerationEngine(
             coordinator = CanonicalMessageV2BaselineCoordinator(),
             store = store,
             snapshotCommitObserver = CanonicalMessageV2SnapshotCommitObserver {},
@@ -594,6 +627,13 @@ class CanonicalMessageV2ProductionCanaryTest {
         override suspend fun containsFact(scope: SyncScopeKey, factId: String): Boolean {
             reads += 1
             return restored[scope]?.envelopes.orEmpty().any { it.fact.id == factId }
+        }
+
+        override suspend fun readFactById(scope: SyncScopeKey, factId: String): CanonicalMessageV2SingleFact? {
+            reads += 1
+            return restored[scope]?.envelopes.orEmpty()
+                .firstOrNull { it.fact.id == factId }
+                ?.let { CanonicalMessageV2SingleFact(scope, it) }
         }
 
         override suspend fun clearScope(scope: SyncScopeKey): Set<SyncScopeKey> {

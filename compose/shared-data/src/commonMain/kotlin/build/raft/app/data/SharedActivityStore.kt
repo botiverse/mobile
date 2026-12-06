@@ -2899,6 +2899,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 applyHiddenForMeMessagePatch(write.messageId, intent)
                 scheduleRealtimeBackgroundReconcileLocked(InboxRefreshTrigger.Other)
             }
+            is SyncCoreLocalMessageWrite.ActionCardUpdated -> null
         }
     }
 

@@ -5450,6 +5450,8 @@ private data class HomeNotificationAuthority(
                     }
                     hideTransform
                 }
+
+                is SyncCoreLocalMessageWrite.ActionCardUpdated -> return
             }
 
         fun transformContent(content: SharedHomeContentState.Content): SharedHomeContentState.Content? {
