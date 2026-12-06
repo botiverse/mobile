@@ -1518,10 +1518,23 @@ internal fun TaskConversationHeadRoute(
         // tapped; on a phone it is the bottom sheet, held here rather than in the head, so it stays
         // when the keyboard of its search puts a pulled-down head back up.
         val assigneeInPlace = raftComboboxPickerInPlace()
+        val loadedHistory =
+            (details.history as? TaskDetailLoad.Loaded)
+                ?.value
+                ?.takeIf { details.taskId == null || details.taskId == task.id }
+                .orEmpty()
+        val orderedAssigneeCandidates =
+            remember(assigneeCandidates, loadedHistory, task.assignee) {
+                taskConversationAssigneeCandidates(
+                    members = assigneeCandidates,
+                    history = loadedHistory,
+                    current = task.assignee,
+                )
+            }
         val assigneePicker: @Composable () -> Unit = {
             TaskConversationAssigneePicker(
                 current = task.assignee,
-                candidates = taskConversationAssigneeCandidates(assigneeCandidates),
+                candidates = orderedAssigneeCandidates,
                 query = assigneeQuery,
                 onQueryChange = { assigneeQuery = it },
                 onSelect = { member ->
