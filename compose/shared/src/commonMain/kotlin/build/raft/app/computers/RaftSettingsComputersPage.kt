@@ -4,7 +4,9 @@ import build.raft.app.components.enabled
 import build.raft.app.components.rememberRaftRealtimePagePullToRefreshMode
 import build.raft.app.components.silent
 import build.raft.app.data.raftSelectedServerIdFlow
+import build.raft.app.nav.LocalRaftStackPageInMotion
 import build.raft.designsystem.components.raftSafeAreaHorizontalPadding
+import build.raft.designsystem.theme.RaftPointerInput
 import build.raft.app.resources.*
 import build.raft.app.settings.LocalRaftPhoneTabRootBottomInset
 import build.raft.app.settings.LocalRaftSettingsWideDetail
@@ -92,6 +94,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -437,7 +440,7 @@ private fun RaftSettingsComputersScreen(pager: Pager, pageVisible: Boolean) {
             storeScope = environment.storeScope,
             openSetupGuide = { agent -> openAgentProfile(agent.id.value) },
         )
-    LaunchedEffect(createAgentOwner) {
+    RaftComputersAfterMotionEffect(createAgentOwner) {
         if (createAgentOwner == null) createAgentMachineId = null
         createAgentServerPlan =
             createAgentOwner?.let { owner ->
@@ -511,15 +514,34 @@ private fun RaftSettingsComputersScreen(pager: Pager, pageVisible: Boolean) {
         }
     // How many lines each usage line drew last time, for its placeholder while it is read again (web rackUsageLines).
     val usageLinesMemory = remember { RaftRackUsageLinesMemory(raftSharedPreferenceStore()) }
+    // Coalesce bursty usage read completions (up to 4 in flight across many computers) into a
+    // single state commit per short frame window instead of recomposing the whole page per line.
+    val usageBatch = remember(usageAccess.owner, usageServerId) { RaftRackPendingUsageBatch() }
+    DisposableEffect(usageBatch) {
+        onDispose { usageBatch.dispose() }
+    }
     val onUsageResult: (RuntimeAccountUsageKey, RuntimeAccountUsageLoad) -> Unit = { key, load ->
         if (load == RuntimeAccountUsageLoad.Superseded) {
             usageAccess.onIdentityChanged()
         } else {
-            usageReads = usageReads + (key to load)
             raftRackUsageTwoLines(key.provider, load)?.let { usageLinesMemory.remember(key.serverId, key.machineId, key.provider, it) }
+            if (!usageBatch.disposed) {
+                usageBatch.pending[key] = load
+                if (usageBatch.flushJob?.isActive != true) {
+                    usageBatch.flushJob =
+                        usageScope.launch {
+                            kotlinx.coroutines.delay(RAFT_COMPUTERS_USAGE_BATCH_WINDOW_MS)
+                            if (!usageBatch.disposed && usageBatch.pending.isNotEmpty()) {
+                                val flushed = HashMap(usageBatch.pending)
+                                usageBatch.pending.clear()
+                                usageReads = usageReads + flushed
+                            }
+                        }
+                }
+            }
         }
     }
-    LaunchedEffect(usageKeys) {
+    RaftComputersAfterMotionEffect(usageKeys) {
         // Outside this effect's scope: a list update must not cancel a read already counted as made.
         if (usageKeys.isNotEmpty()) usageScope.launch { usageSession.open(usageKeys, onUsageResult) }
     }
@@ -614,31 +636,43 @@ private fun RaftSettingsComputersScreen(pager: Pager, pageVisible: Boolean) {
         ) {
         // A usage line's card (web rack `UsageCardTrigger` → RuntimeUsageHoverCard): on a mouse's
         // hover and click; a finger's tap is the line's own (the page's usage sheet, below).
+        // Skip instantiating hover-card controllers on touch devices so opening Settings › Computers
+        // on phones does not allocate per-cell usage/auth controllers and realtime sinks on Frame 1.
+        val supportsUsageHoverCard = RaftTheme.pointerInput == RaftPointerInput.Fine
+        val latestComputers by rememberUpdatedState(
+            (settingsState.computers as? ScreenLoadState.Content)?.data?.computers
+        )
+        val latestUsageAccess by rememberUpdatedState(usageAccess)
+        val latestRuntimeCatalog by rememberUpdatedState(runtimeCatalog)
         val usageCard: RaftRackUsageCard? =
-            usageAccess.owner?.let { owner ->
-                usageServerId?.let { serverId ->
-                    RaftRackUsageCard { machineId: String, column: RaftRackUsageColumn, label: String, onTap: () -> Unit, trigger: @Composable (onClick: (() -> Unit)?) -> Unit ->
-                        val key = remember(owner, serverId, machineId, column.provider) {
-                            RuntimeAccountUsageKey(owner, serverId, machineId, column.provider)
+            remember(supportsUsageHoverCard, usageAccess.owner, usageServerId) {
+                if (!supportsUsageHoverCard) {
+                    null
+                } else {
+                    usageAccess.owner?.let { owner ->
+                        usageServerId?.let { serverId ->
+                            RaftRackUsageCard { machineId: String, column: RaftRackUsageColumn, label: String, onTap: () -> Unit, trigger: @Composable (onClick: (() -> Unit)?) -> Unit ->
+                                val key = remember(owner, serverId, machineId, column.provider) {
+                                    RuntimeAccountUsageKey(owner, serverId, machineId, column.provider)
+                                }
+                                val computer = latestComputers?.firstOrNull { it.id == machineId }
+                                val runtimeVersion = computer?.runtimeVersions?.get(column.runtimeId)
+                                val computerName = computer?.name
+                                val runtimeReadiness = computer?.readiness?.runtimes?.get(column.runtimeId)
+                                RaftRackUsagePreviewCard(
+                                    label = label,
+                                    key = key,
+                                    access = latestUsageAccess,
+                                    runtimeVersion = runtimeVersion,
+                                    runtimeId = column.runtimeId,
+                                    computerName = computerName,
+                                    runtimeReadiness = runtimeReadiness,
+                                    runtimeCatalog = latestRuntimeCatalog,
+                                    onTap = onTap,
+                                    trigger = trigger,
+                                )
+                            }
                         }
-                        val computer =
-                            (settingsState.computers as? ScreenLoadState.Content)?.data?.computers
-                                ?.firstOrNull { it.id == machineId }
-                        val runtimeVersion = computer?.runtimeVersions?.get(column.runtimeId)
-                        val computerName = computer?.name
-                        val runtimeReadiness = computer?.readiness?.runtimes?.get(column.runtimeId)
-                        RaftRackUsagePreviewCard(
-                            label = label,
-                            key = key,
-                            access = usageAccess,
-                            runtimeVersion = runtimeVersion,
-                            runtimeId = column.runtimeId,
-                            computerName = computerName,
-                            runtimeReadiness = runtimeReadiness,
-                            runtimeCatalog = runtimeCatalog,
-                            onTap = onTap,
-                            trigger = trigger,
-                        )
                     }
                 }
             }
@@ -723,8 +757,14 @@ private fun RaftSettingsComputersScreen(pager: Pager, pageVisible: Boolean) {
                 runtimeCatalog = runtimeCatalog,
                 onDismiss = {
                     openUsage = null
-                    // The sheet may have refreshed it: show the store's value (no request).
-                    usageScope.launch { usageSession.cached(usage.key)?.let { load -> usageReads = usageReads + (usage.key to load) } }
+                    // The sheet may have refreshed it: show the store's value (no request) and
+                    // drop any older queued batch entry for the same key.
+                    usageScope.launch {
+                        usageSession.cached(usage.key)?.let { load ->
+                            usageBatch.pending.remove(usage.key)
+                            usageReads = usageReads + (usage.key to load)
+                        }
+                    }
                 },
             )
         }
@@ -1763,56 +1803,112 @@ private fun Modifier.raftRackBottomLine(color: Color): Modifier =
     }
 
 /**
+ * Pure single-pass [Layout] replacing per-row [BoxWithConstraints] (`SubcomposeLayout`) in the
+ * phone list header and every computer row. Measures the first [usageCount] children at
+ * [raftRackPhoneUsageCellWidth] and the optional trailing "Other" child at [RaftRackPhoneOtherCell],
+ * separated by [RaftRackPhoneCellGap].
+ */
+@Composable
+private fun RaftRackPhoneCellsLayout(
+    usageCount: Int,
+    hasOther: Boolean,
+    verticalAlignment: Alignment.Vertical,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    Layout(content = content, modifier = modifier) { measurables, constraints ->
+        val bounded = constraints.hasBoundedWidth
+        val cellWidthPx =
+            if (bounded) {
+                raftRackPhoneUsageCellWidth(constraints.maxWidth.toDp(), usageCount, hasOther).roundToPx()
+            } else {
+                RaftRackPhoneUsageCellMax.roundToPx()
+            }
+        val otherWidthPx = RaftRackPhoneOtherCell.roundToPx()
+        val gapPx = RaftRackPhoneCellGap.roundToPx()
+        var usedWidth = 0
+        val placeables =
+            measurables.mapIndexed { index, measurable ->
+                val desiredWidth = if (index < usageCount) cellWidthPx else otherWidthPx
+                val gapBefore = if (index > 0) gapPx else 0
+                val targetWidth =
+                    if (bounded) {
+                        desiredWidth.coerceAtMost((constraints.maxWidth - usedWidth - gapBefore).coerceAtLeast(0))
+                    } else {
+                        desiredWidth
+                    }
+                val placeable =
+                    measurable.measure(
+                        Constraints(
+                            minWidth = targetWidth,
+                            maxWidth = targetWidth,
+                            minHeight = 0,
+                            maxHeight = constraints.maxHeight,
+                        )
+                    )
+                usedWidth += gapBefore + placeable.width
+                placeable
+            }
+        val layoutWidth = if (bounded) constraints.maxWidth else usedWidth.coerceIn(constraints.minWidth, constraints.maxWidth)
+        val contentHeight = placeables.maxOfOrNull { it.height } ?: 0
+        val layoutHeight = contentHeight.coerceIn(constraints.minHeight, constraints.maxHeight)
+        layout(layoutWidth, layoutHeight) {
+            var x = 0
+            placeables.forEachIndexed { index, placeable ->
+                val y = verticalAlignment.align(placeable.height, layoutHeight)
+                placeable.placeRelative(x = x, y = y)
+                x += placeable.width + if (index < placeables.lastIndex) gapPx else 0
+            }
+        }
+    }
+}
+
+/**
  * Web `RackListHeader` on a phone: sticky over the list, the usage columns (each runtime's mark
  * and short name) and Other, on the blocks' grid. Not sortable (the toolbar's Sort is).
  */
 @Composable
 private fun RaftComputersRackListHeader(columns: RaftRackRuntimeColumns, catalog: ServerRuntimeCatalog) {
-    BoxWithConstraints(
-        Modifier
-            .fillMaxWidth()
-            .background(RaftTheme.colors.layerCard)
-            .raftRackBottomLine(RaftTheme.colors.lineSeam)
-            .raftSafeAreaHorizontalPadding()
-            .padding(horizontal = RaftComputerBlockEdge)
-            .height(28.dp)
-            .testTag(RaftComputersRackTags.ListHeader),
-        contentAlignment = Alignment.CenterStart,
+    RaftRackPhoneCellsLayout(
+        usageCount = columns.usage.size,
+        hasOther = columns.other.isNotEmpty(),
+        verticalAlignment = Alignment.CenterVertically,
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .background(RaftTheme.colors.layerCard)
+                .raftRackBottomLine(RaftTheme.colors.lineSeam)
+                .raftSafeAreaHorizontalPadding()
+                .padding(horizontal = RaftComputerBlockEdge)
+                .height(28.dp)
+                .testTag(RaftComputersRackTags.ListHeader),
     ) {
-        val cellWidth = raftRackPhoneUsageCellWidth(maxWidth, columns.usage.size, columns.other.isNotEmpty())
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(RaftRackPhoneCellGap),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            val muted = RaftTheme.colors.foregroundMuted
-            columns.usage.forEach { column ->
-                val name = catalog.entry(column.runtimeId)?.displayName ?: raftAgentRuntimeDisplayName(column.runtimeId)
-                Row(
-                    Modifier.width(cellWidth).semantics(mergeDescendants = true) { contentDescription = name },
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    RaftRuntimeMark(column.runtimeId, color = muted)
-                    RaftText(
-                        raftRackRuntimeShortName(column.runtimeId, catalog),
-                        style = RaftTheme.typography.monoMeta,
-                        color = muted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-            if (columns.other.isNotEmpty()) {
+        val muted = RaftTheme.colors.foregroundMuted
+        columns.usage.forEach { column ->
+            val name = catalog.entry(column.runtimeId)?.displayName ?: raftAgentRuntimeDisplayName(column.runtimeId)
+            Row(
+                Modifier.semantics(mergeDescendants = true) { contentDescription = name },
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RaftRuntimeMark(column.runtimeId, color = muted)
                 RaftText(
-                    stringResource(Res.string.settings_computers_rack_col_other),
-                    modifier = Modifier.width(RaftRackPhoneOtherCell),
+                    raftRackRuntimeShortName(column.runtimeId, catalog),
                     style = RaftTheme.typography.monoMeta,
-                    color = RaftTheme.colors.foregroundHint,
+                    color = muted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+        }
+        if (columns.other.isNotEmpty()) {
+            RaftText(
+                stringResource(Res.string.settings_computers_rack_col_other),
+                style = RaftTheme.typography.monoMeta,
+                color = RaftTheme.colors.foregroundHint,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
@@ -1944,29 +2040,31 @@ private fun RaftComputerRackCells(
     modifier: Modifier = Modifier,
 ) {
     val own = remember(row.runtimes, runtimeCatalog) { raftRackRuntimeColumns(row.runtimes, runtimeCatalog.runtimes.map { it.id }) }
-    BoxWithConstraints(modifier.fillMaxWidth()) {
-        val cellWidth = raftRackPhoneUsageCellWidth(maxWidth, fleetColumns.usage.size, fleetColumns.other.isNotEmpty())
-        Row(Modifier.fillMaxWidth().testTag("rack-metrics-${row.id}"), horizontalArrangement = Arrangement.spacedBy(RaftRackPhoneCellGap), verticalAlignment = Alignment.Top) {
-            fleetColumns.usage.forEach { fleetColumn ->
-                val column = own.usage.firstOrNull { it.provider == fleetColumn.provider }
-                Box(Modifier.width(cellWidth)) {
-                    if (column != null && !usageLoads[column.provider].unsupportedRead) {
-                        val line = raftRackUsageLine(raftRackUsageCell(column, usageLoads[column.provider]), runtimeCatalog, row.canViewRuntimeUsage, onOpenUsage, row.id, nowMillis, raftRackLoginStep(row.runtimes, row.loginSteps, column.provider))
-                        val card = line.usageCard
-                        if (card != null) card { click -> RaftRackUsageCellContent(line, click = click) } else RaftRackUsageCellContent(line, click = line.onClick)
-                    }
+    RaftRackPhoneCellsLayout(
+        usageCount = fleetColumns.usage.size,
+        hasOther = fleetColumns.other.isNotEmpty(),
+        verticalAlignment = Alignment.Top,
+        modifier = modifier.fillMaxWidth().testTag("rack-metrics-${row.id}"),
+    ) {
+        fleetColumns.usage.forEach { fleetColumn ->
+            val column = own.usage.firstOrNull { it.provider == fleetColumn.provider }
+            Box {
+                if (column != null && !usageLoads[column.provider].unsupportedRead) {
+                    val line = raftRackUsageLine(raftRackUsageCell(column, usageLoads[column.provider]), runtimeCatalog, row.canViewRuntimeUsage, onOpenUsage, row.id, nowMillis, raftRackLoginStep(row.runtimes, row.loginSteps, column.provider))
+                    val card = line.usageCard
+                    if (card != null) card { click -> RaftRackUsageCellContent(line, click = click) } else RaftRackUsageCellContent(line, click = line.onClick)
                 }
             }
-            if (fleetColumns.other.isNotEmpty()) {
-                val others = fleetColumns.other.filter { it in own.other }
-                val names = others.map { runtimeCatalog.entry(it)?.displayName ?: raftAgentRuntimeDisplayName(it) }.joinToString(", ")
-                Row(
-                    Modifier.width(RaftRackPhoneOtherCell).height(18.dp).clipToBounds().semantics { if (names.isNotEmpty()) contentDescription = names },
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    others.forEach { RaftRuntimeMark(it, color = RaftTheme.colors.foregroundHint) }
-                }
+        }
+        if (fleetColumns.other.isNotEmpty()) {
+            val others = fleetColumns.other.filter { it in own.other }
+            val names = others.map { runtimeCatalog.entry(it)?.displayName ?: raftAgentRuntimeDisplayName(it) }.joinToString(", ")
+            Row(
+                Modifier.height(18.dp).clipToBounds().semantics { if (names.isNotEmpty()) contentDescription = names },
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                others.forEach { RaftRuntimeMark(it, color = RaftTheme.colors.foregroundHint) }
             }
         }
     }
@@ -2161,15 +2259,29 @@ private fun RaftComputerRackMeters(
     val resources = if (sortKey == ComputersRackSortKey.Memory) listOf(memory, disk) else listOf(disk, memory)
     val measurer = rememberTextMeasurer()
     val density = LocalDensity.current
+    val baseValueStyle = RaftTheme.typography.monoMeta
     val lines = resources + usage
+    val measureInputs =
+        lines.map { line ->
+            RaftRackValueMeasureKey(
+                value = line.value,
+                modelValue = line.model?.value,
+                emphasized = line.emphasized,
+                attention = line.attention,
+            )
+        }
     val valueWidth =
-        with(density) {
-            lines.maxOf { line ->
-                val text = measurer.measure(line.value, style = line.valueStyle(), maxLines = 1, softWrap = false).size.width.toDp()
-                val own = text + if (line.attention) RaftStatusSize.Sm.edge + 4.dp else 0.dp
-                val model = line.model?.let { measurer.measure(it.value, style = line.valueStyle(), maxLines = 1, softWrap = false).size.width.toDp() } ?: 0.dp
-                maxOf(own, model)
-            } + 1.dp
+        remember(measureInputs, baseValueStyle, density, measurer) {
+            val boldValueStyle = baseValueStyle.copy(fontWeight = FontWeight.Bold)
+            with(density) {
+                measureInputs.maxOf { entry ->
+                    val style = if (entry.emphasized) boldValueStyle else baseValueStyle
+                    val text = measurer.measure(entry.value, style = style, maxLines = 1, softWrap = false).size.width.toDp()
+                    val own = text + if (entry.attention) RaftStatusSize.Sm.edge + 4.dp else 0.dp
+                    val model = entry.modelValue?.let { measurer.measure(it, style = style, maxLines = 1, softWrap = false).size.width.toDp() } ?: 0.dp
+                    maxOf(own, model)
+                } + 1.dp
+            }
         }
     Column(Modifier.testTag("${RaftComputersRackTags.CardMeters}-${row.id}"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (lead != null) {
@@ -2958,6 +3070,12 @@ private fun RaftComputerAgentStripRow(
         Spacer(modifier.fillMaxWidth().height(slot))
         return
     }
+    val visibleAgents =
+        if (agents.size <= RAFT_COMPUTER_AGENT_STRIP_MOTION_CAP || rememberComputersRackMotionSettled()) {
+            agents
+        } else {
+            agents.take(RAFT_COMPUTER_AGENT_STRIP_MOTION_CAP)
+        }
     val scroll = rememberScrollState()
     Row(
         modifier
@@ -2969,7 +3087,7 @@ private fun RaftComputerAgentStripRow(
         horizontalArrangement = Arrangement.spacedBy(RaftComputerCardAvatarGap),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        agents.forEach { agent ->
+        visibleAgents.forEach { agent ->
             key(agent.id) { RaftComputerCardAgentSlot(agent, dimmed, agentStatusResolver, onClick = { onOpenAgent(agent) }) }
         }
     }
@@ -5175,4 +5293,52 @@ private fun RaftRackUsagePreviewCard(
         onTap = onTap,
         trigger = trigger,
     )
+}
+
+private const val RAFT_COMPUTERS_USAGE_BATCH_WINDOW_MS = 32L
+private const val RAFT_COMPUTER_AGENT_STRIP_MOTION_CAP = 8
+
+private class RaftRackPendingUsageBatch {
+    val pending = LinkedHashMap<RuntimeAccountUsageKey, RuntimeAccountUsageLoad>()
+    var flushJob: kotlinx.coroutines.Job? = null
+    var disposed: Boolean = false
+
+    fun dispose() {
+        disposed = true
+        flushJob?.cancel()
+        flushJob = null
+        pending.clear()
+    }
+}
+
+private data class RaftRackValueMeasureKey(
+    val value: String,
+    val modelValue: String?,
+    val emphasized: Boolean,
+    val attention: Boolean,
+)
+
+/**
+ * One-way motion-settle latch matching [build.raft.app.thread.ThreadAfterMotionEffect]: starts
+ * settled when [LocalRaftStackPageInMotion] is false (tests, goldens, deep links) and flips once
+ * after the push slide completes without re-subscribing the page root.
+ */
+@Composable
+private fun rememberComputersRackMotionSettled(): Boolean {
+    val settledLatch = remember { booleanArrayOf(false) }
+    val settledOnce = settledLatch[0] || !LocalRaftStackPageInMotion.current
+    if (settledOnce && !settledLatch[0]) {
+        SideEffect { settledLatch[0] = true }
+    }
+    return settledOnce
+}
+
+@Composable
+private fun RaftComputersAfterMotionEffect(
+    vararg keys: Any?,
+    block: suspend kotlinx.coroutines.CoroutineScope.() -> Unit,
+) {
+    if (rememberComputersRackMotionSettled()) {
+        LaunchedEffect(*keys, block = block)
+    }
 }

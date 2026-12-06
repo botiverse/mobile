@@ -24,4 +24,34 @@ class RaftRackUsageLinesMemoryTest {
         memory.remember("server-1", "m1", RuntimeAccountUsageProvider.Claude, twoLines = false)
         assertFalse(RaftRackUsageLinesMemory(prefs).twoLines("server-1", "m1", RuntimeAccountUsageProvider.Claude))
     }
+
+    @Test
+    fun cachedReadsAndUnchangedWritesAvoidRedundantStoreIo() {
+        var reads = 0
+        var writes = 0
+        val delegate = SyncTestPreferences()
+        val countingStore =
+            object : SharedPreferenceStore by delegate {
+                override fun getString(key: String): String? {
+                    reads += 1
+                    return delegate.getString(key)
+                }
+
+                override fun putString(key: String, value: String?) {
+                    writes += 1
+                    delegate.putString(key, value)
+                }
+            }
+        val memory = RaftRackUsageLinesMemory(countingStore)
+        memory.remember("server-1", "m1", RuntimeAccountUsageProvider.Claude, twoLines = true)
+        assertEquals(1, reads)
+        assertEquals(1, writes)
+
+        // Repeated reads and unchanged remembers hit the in-memory cache with zero store I/O.
+        assertTrue(memory.twoLines("server-1", "m1", RuntimeAccountUsageProvider.Claude))
+        assertTrue(memory.twoLines("server-1", "m1", RuntimeAccountUsageProvider.Claude))
+        memory.remember("server-1", "m1", RuntimeAccountUsageProvider.Claude, twoLines = true)
+        assertEquals(1, reads)
+        assertEquals(1, writes)
+    }
 }
