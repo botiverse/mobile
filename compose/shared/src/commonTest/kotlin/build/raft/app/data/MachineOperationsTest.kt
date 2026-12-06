@@ -9,6 +9,7 @@ import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -127,6 +128,45 @@ class MachineOperationsTest {
         val read = RaftComputersApiClient(gone).readClaudeLimitResets(ServerId("s1"), "m1", consent = false)
         assertNull(assertIs<RuntimeLimitResetsReadLoad.Failed>(read).refusal.status)
         assertEquals(1, reads(gone), "a 404 is not read again")
+    }
+
+    @Test
+    fun aRefusedPollEndsTheWaitAtOnceWhile408And429ReadAgain() = runTest {
+        for (status in listOf(400, 401, 403, 410, 422)) {
+            val refused =
+                FakeLimitResetApi(
+                    readClaude = { started() },
+                    operation = { HomeNetworkResponse(code = status, bodyText = null, errorBodyText = """{"code":"refused"}""") },
+                )
+            val result = RaftComputersApiClient(refused).readClaudeLimitResets(ServerId("s1"), "m1", consent = false)
+            val refusal = assertIs<RuntimeLimitResetsReadLoad.Failed>(result).refusal
+            assertNull(refusal.status, "outcome never learned after terminal poll status $status")
+            assertEquals(1, reads(refused), "no second poll after $status")
+        }
+
+        val transient =
+            FakeLimitResetApi(
+                readClaude = { started() },
+                operation =
+                    answers(
+                        { HomeNetworkResponse(code = 408, bodyText = null) },
+                        { HomeNetworkResponse(code = 429, bodyText = null) },
+                        { done(200, READ_BODY) },
+                    ),
+            )
+        val result = RaftComputersApiClient(transient).readClaudeLimitResets(ServerId("s1"), "m1", consent = false)
+        assertEquals(RuntimeLimitResetsReadResult.Unsupported("consent_required"), assertIs<RuntimeLimitResetsReadLoad.Done>(result).result)
+        assertEquals(3, reads(transient), "408 and 429 continue polling until done")
+    }
+
+    @Test
+    fun machineOperationPollGivesUpOnEvery4xxExcept408And429() {
+        for (status in listOf(400, 401, 403, 404, 410, 422)) {
+            assertTrue(machineOperationPollGivesUp(status), "status=$status")
+        }
+        for (status in listOf(0, 200, 408, 429, 500, 502, 503, 504)) {
+            assertFalse(machineOperationPollGivesUp(status), "status=$status")
+        }
     }
 
     @Test
