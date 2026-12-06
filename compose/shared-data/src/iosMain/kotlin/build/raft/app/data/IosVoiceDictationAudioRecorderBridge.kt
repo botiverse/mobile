@@ -3,16 +3,26 @@
 package build.raft.app.data
 
 import build.raft.app.RaftCoreInternalApi
+import build.raft.dictation.core.DICTATION_OPUS_SAMPLE_RATES_HZ
+import build.raft.dictation.core.DictationAudioCodec
 import build.raft.dictation.core.DictationAudioSource
 import build.raft.dictation.core.DictationAudioStartResult
+import build.raft.dictation.core.DictationOpusEncoder
+import build.raft.dictation.core.DictationOpusEncoderFactory
+import build.raft.dictation.core.DictationOpusPacketClass
+import build.raft.dictation.core.DictationPcmFrameAccumulator
+import build.raft.dictation.core.classifyDictationOpusPacket
+import build.raft.dictation.core.dictationOpusFrameByteSize
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
+import kotlinx.cinterop.BetaInteropApi
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.usePinned
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import platform.Foundation.NSData
+import platform.Foundation.create
 import platform.posix.memcpy
 
 /** Status tokens reported by the Swift iOS voice dictation audio recorder. */
@@ -40,12 +50,30 @@ interface RaftIosVoiceDictationNativeRecorder {
 }
 
 /**
- * Binds the Swift iOS voice dictation recorder as a direct `:dictation-core` [DictationAudioSource]
- * during app launch (`iOSApp.init`).
+ * Non-suspend ObjC-friendly native Opus encoder seam implemented in Swift using `AVAudioConverter`
+ * (`kAudioFormatOpus`). Receives exact 20 ms PCM16 LE mono frames from Kotlin and returns zero or
+ * more raw RFC 6716 Opus packets.
+ */
+interface RaftIosVoiceDictationNativeOpusEncoder {
+    val wireSampleRateHz: Int
+    fun encodeFrame(pcm16LeMono: NSData): List<NSData>
+    fun flush(): List<NSData>
+    fun releaseEncoder()
+}
+
+/** Creates native iOS Opus encoders; returns `null` when the device cannot encode Opus. */
+interface RaftIosVoiceDictationNativeOpusEncoderFactory {
+    fun createOpusEncoder(inputSampleRateHz: Int): RaftIosVoiceDictationNativeOpusEncoder?
+}
+
+/**
+ * Binds the Swift iOS voice dictation recorder (and optional native Opus encoder factory) as
+ * direct `:dictation-core` ports during app launch (`iOSApp.init`).
  */
 object RaftIosVoiceDictationRecorderHost {
     private val lock = SynchronizedObject()
     private var currentAudioSource: DictationAudioSource? = null
+    private var currentOpusEncoderFactory: DictationOpusEncoderFactory? = null
 
     fun install(recorder: RaftIosVoiceDictationNativeRecorder) {
         val source = IosVoiceDictationAudioRecorderAdapter(recorder)
@@ -54,18 +82,37 @@ object RaftIosVoiceDictationRecorderHost {
         }
     }
 
+    fun installOpusEncoderFactory(factory: RaftIosVoiceDictationNativeOpusEncoderFactory) {
+        val adapter = IosVoiceDictationOpusEncoderFactoryAdapter(factory)
+        synchronized(lock) {
+            currentOpusEncoderFactory = adapter
+        }
+    }
+
     fun isInstalled(): Boolean = synchronized(lock) { currentAudioSource != null }
 
+    fun isOpusEncoderFactoryInstalled(): Boolean = synchronized(lock) { currentOpusEncoderFactory != null }
+
     fun currentSampleRateHz(): Int = synchronized(lock) { currentAudioSource?.sampleRateHz ?: 0 }
+
+    fun unregisterOpusEncoderFactory() {
+        synchronized(lock) {
+            currentOpusEncoderFactory = null
+        }
+    }
 
     fun unregister() {
         synchronized(lock) {
             currentAudioSource = null
+            currentOpusEncoderFactory = null
         }
     }
 
     internal fun currentAudioSourceOrNull(): DictationAudioSource? =
         synchronized(lock) { currentAudioSource }
+
+    internal fun currentOpusEncoderFactoryOrNull(): DictationOpusEncoderFactory? =
+        synchronized(lock) { currentOpusEncoderFactory }
 }
 
 /** Wraps a [RaftIosVoiceDictationNativeRecorder] directly as a `:dictation-core` [DictationAudioSource]. */
@@ -74,10 +121,16 @@ fun createIosVoiceDictationAudioSource(
     recorder: RaftIosVoiceDictationNativeRecorder,
 ): DictationAudioSource = IosVoiceDictationAudioRecorderAdapter(recorder)
 
+/** Wraps a [RaftIosVoiceDictationNativeOpusEncoderFactory] directly as a `:dictation-core` [DictationOpusEncoderFactory]. */
+@RaftCoreInternalApi
+fun createIosVoiceDictationOpusEncoderFactory(
+    factory: RaftIosVoiceDictationNativeOpusEncoderFactory,
+): DictationOpusEncoderFactory = IosVoiceDictationOpusEncoderFactoryAdapter(factory)
+
 actual fun defaultVoiceDictationPlatformPorts(): VoiceDictationPlatformPorts =
     VoiceDictationPlatformPorts(
         audioSourceProvider = RaftIosVoiceDictationRecorderHost::currentAudioSourceOrNull,
-        opusEncoderFactoryProvider = { null },
+        opusEncoderFactoryProvider = RaftIosVoiceDictationRecorderHost::currentOpusEncoderFactoryOrNull,
     )
 
 private class IosVoiceDictationAudioRecorderAdapter(
@@ -162,6 +215,73 @@ private class IosVoiceDictationAudioRecorderAdapter(
     }
 }
 
+private class IosVoiceDictationOpusEncoderFactoryAdapter(
+    private val nativeFactory: RaftIosVoiceDictationNativeOpusEncoderFactory,
+) : DictationOpusEncoderFactory {
+    override fun createOpusEncoder(inputSampleRateHz: Int): DictationOpusEncoder? {
+        if (inputSampleRateHz !in DICTATION_OPUS_SAMPLE_RATES_HZ) return null
+        val nativeEncoder = runCatching { nativeFactory.createOpusEncoder(inputSampleRateHz) }.getOrNull() ?: return null
+        if (nativeEncoder.wireSampleRateHz !in DICTATION_OPUS_SAMPLE_RATES_HZ) {
+            runCatching { nativeEncoder.releaseEncoder() }
+            return null
+        }
+        return IosVoiceDictationOpusEncoderAdapter(
+            nativeEncoder = nativeEncoder,
+            inputSampleRateHz = inputSampleRateHz,
+        )
+    }
+}
+
+private class IosVoiceDictationOpusEncoderAdapter(
+    private val nativeEncoder: RaftIosVoiceDictationNativeOpusEncoder,
+    inputSampleRateHz: Int,
+) : DictationOpusEncoder {
+    override val codec: DictationAudioCodec = DictationAudioCodec.Opus
+    override val wireSampleRateHz: Int = nativeEncoder.wireSampleRateHz
+
+    private val accumulator = DictationPcmFrameAccumulator(dictationOpusFrameByteSize(inputSampleRateHz))
+    private var flushed = false
+    private var released = false
+
+    override fun encode(pcm16LeMono: ByteArray): List<ByteArray> {
+        check(!released && !flushed) { "Opus encoder already finished" }
+        val packets = ArrayList<ByteArray>()
+        for (frame in accumulator.push(pcm16LeMono)) {
+            collectValidPackets(nativeEncoder.encodeFrame(frame.toVoiceDictationNsData()), packets)
+        }
+        return packets
+    }
+
+    override fun flush(): List<ByteArray> {
+        if (released || flushed) return emptyList()
+        flushed = true
+        val packets = ArrayList<ByteArray>()
+        accumulator.drainPadded()?.let { tail ->
+            collectValidPackets(nativeEncoder.encodeFrame(tail.toVoiceDictationNsData()), packets)
+        }
+        collectValidPackets(nativeEncoder.flush(), packets)
+        return packets
+    }
+
+    override fun release() {
+        if (released) return
+        released = true
+        runCatching { nativeEncoder.releaseEncoder() }
+    }
+
+    private fun collectValidPackets(
+        rawPackets: List<NSData>,
+        out: MutableList<ByteArray>,
+    ) {
+        for (raw in rawPackets) {
+            val bytes = raw.toVoiceDictationByteArray()
+            if (classifyDictationOpusPacket(bytes) == DictationOpusPacketClass.Valid) {
+                out += bytes
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalForeignApi::class)
 private fun NSData.toVoiceDictationByteArray(): ByteArray {
     val size = length.toInt()
@@ -172,4 +292,12 @@ private fun NSData.toVoiceDictationByteArray(): ByteArray {
         memcpy(pinned.addressOf(0), source, length)
     }
     return out
+}
+
+@OptIn(ExperimentalForeignApi::class, BetaInteropApi::class)
+private fun ByteArray.toVoiceDictationNsData(): NSData {
+    if (isEmpty()) return NSData()
+    return usePinned { pinned ->
+        NSData.create(bytes = pinned.addressOf(0), length = size.toULong())
+    }
 }

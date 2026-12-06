@@ -1,5 +1,6 @@
 import AVFAudio
 import AVFoundation
+import AudioToolbox
 import Foundation
 #if canImport(LiveKitClient)
 import LiveKitClient
@@ -727,6 +728,7 @@ final class RaftIosVoiceDictationAudioRecorder: NSObject, RaftIosVoiceDictationN
     }
 
     private static let sharedInstance = RaftIosVoiceDictationAudioRecorder()
+    private static let sharedOpusEncoderFactory = RaftIosVoiceDictationOpusEncoderFactory()
 
     private let lock = NSLock()
     private var generationCounter: UInt64 = 0
@@ -734,6 +736,7 @@ final class RaftIosVoiceDictationAudioRecorder: NSObject, RaftIosVoiceDictationN
 
     static func install() {
         RaftIosVoiceDictationRecorderHost.shared.install(recorder: sharedInstance)
+        RaftIosVoiceDictationRecorderHost.shared.installOpusEncoderFactory(factory: sharedOpusEncoderFactory)
     }
 
     var sampleRateHz: Int32 {
@@ -1043,5 +1046,243 @@ final class RaftIosVoiceDictationAudioRecorder: NSObject, RaftIosVoiceDictationN
                 return false
             }
         }
+    }
+}
+
+/// Native iOS Opus encoder (`kAudioFormatOpus` via `AVAudioConverter`) for thin-client v2 composer
+/// voice dictation (`dictation_opus_v0`), matching Android's 20 ms / 24 kbps raw RFC 6716 packet
+/// stream (`AndroidOpusDictationEncoder`).
+final class RaftIosVoiceDictationOpusEncoderFactory: NSObject, RaftIosVoiceDictationNativeOpusEncoderFactory, @unchecked Sendable {
+    private static let supportedSampleRatesHz: Set<Int> = [8_000, 12_000, 16_000, 24_000, 48_000]
+    private static let targetBitRateBps: Int = 24_000
+    private static let frameDurationMs: Int = 20
+
+    func createOpusEncoder(inputSampleRateHz: Int32) -> (any RaftIosVoiceDictationNativeOpusEncoder)? {
+        let inputRate = Int(inputSampleRateHz)
+        guard Self.supportedSampleRatesHz.contains(inputRate) else { return nil }
+
+        // Prefer matching the input rate (16 kHz) to avoid resampling, with 48 kHz fallback if a
+        // device's CoreAudio Opus encoder only accepts 48 kHz.
+        var candidateOutputRates: [Int] = [inputRate]
+        if inputRate != 48_000 {
+            candidateOutputRates.append(48_000)
+        }
+
+        let inputFormats: [AVAudioFormat] = [
+            AVAudioFormat(
+                commonFormat: .pcmFormatInt16,
+                sampleRate: Double(inputRate),
+                channels: 1,
+                interleaved: true
+            ),
+            AVAudioFormat(
+                commonFormat: .pcmFormatFloat32,
+                sampleRate: Double(inputRate),
+                channels: 1,
+                interleaved: false
+            ),
+        ].compactMap { $0 }
+
+        for outputRate in candidateOutputRates {
+            guard let outputFormat = Self.makeOpusOutputFormat(sampleRateHz: outputRate) else { continue }
+            for inputFormat in inputFormats {
+                guard let converter = AVAudioConverter(from: inputFormat, to: outputFormat) else { continue }
+                Self.configureBitRate(converter: converter, targetBitRateBps: Self.targetBitRateBps)
+                return RaftIosVoiceDictationOpusEncoder(
+                    converter: converter,
+                    inputFormat: inputFormat,
+                    outputFormat: outputFormat,
+                    wireSampleRateHz: Int32(outputRate)
+                )
+            }
+        }
+        return nil
+    }
+
+    private static func makeOpusOutputFormat(sampleRateHz: Int) -> AVAudioFormat? {
+        let framesPerPacket = UInt32((sampleRateHz * frameDurationMs) / 1_000)
+        guard framesPerPacket > 0 else { return nil }
+        var asbd = AudioStreamBasicDescription(
+            mSampleRate: Double(sampleRateHz),
+            mFormatID: kAudioFormatOpus,
+            mFormatFlags: 0,
+            mBytesPerPacket: 0,
+            mFramesPerPacket: framesPerPacket,
+            mBytesPerFrame: 0,
+            mChannelsPerFrame: 1,
+            mBitsPerChannel: 0,
+            mReserved: 0
+        )
+        return AVAudioFormat(streamDescription: &asbd)
+    }
+
+    private static func configureBitRate(converter: AVAudioConverter, targetBitRateBps: Int) {
+        if let applicable = converter.applicableEncodeBitRates, !applicable.isEmpty {
+            let best = applicable
+                .map { $0.intValue }
+                .min { abs($0 - targetBitRateBps) < abs($1 - targetBitRateBps) }
+            if let best, best > 0 {
+                converter.bitRate = best
+                return
+            }
+        }
+        converter.bitRate = targetBitRateBps
+    }
+}
+
+private final class RaftIosVoiceDictationOpusEncoder: NSObject, RaftIosVoiceDictationNativeOpusEncoder, @unchecked Sendable {
+    private static let maxPacketCapacity: AVAudioPacketCount = 8
+    private static let minMaximumPacketSize: Int = 4_000
+    private static let maxDrainIterations: Int = 8
+
+    let wireSampleRateHz: Int32
+
+    private let lock = NSLock()
+    private var converter: AVAudioConverter?
+    private let inputFormat: AVAudioFormat
+    private let outputFormat: AVAudioFormat
+    private let maxPacketSize: Int
+
+    init(
+        converter: AVAudioConverter,
+        inputFormat: AVAudioFormat,
+        outputFormat: AVAudioFormat,
+        wireSampleRateHz: Int32
+    ) {
+        self.converter = converter
+        self.inputFormat = inputFormat
+        self.outputFormat = outputFormat
+        self.wireSampleRateHz = wireSampleRateHz
+        self.maxPacketSize = max(Int(converter.maximumOutputPacketSize), Self.minMaximumPacketSize)
+    }
+
+    func encodeFrame(pcm16LeMono: Data) -> [Data] {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let converter else { return [] }
+        let sampleCount = pcm16LeMono.count / MemoryLayout<Int16>.size
+        guard sampleCount > 0,
+              let inputBuffer = makeInputBuffer(pcm16LeMono: pcm16LeMono, sampleCount: sampleCount) else {
+            return []
+        }
+
+        var packets: [Data] = []
+        var providedInput = false
+        for _ in 0..<Self.maxDrainIterations {
+            let compressed = AVAudioCompressedBuffer(
+                format: outputFormat,
+                packetCapacity: Self.maxPacketCapacity,
+                maximumPacketSize: maxPacketSize
+            )
+            var convertError: NSError?
+            let status = converter.convert(to: compressed, error: &convertError) { _, outStatus in
+                if providedInput {
+                    outStatus.pointee = .noDataNow
+                    return nil
+                }
+                providedInput = true
+                outStatus.pointee = .haveData
+                return inputBuffer
+            }
+            if convertError != nil || status == .error {
+                break
+            }
+            let emitted = extractPackets(from: compressed)
+            packets.append(contentsOf: emitted)
+            if status != .haveData || emitted.isEmpty {
+                break
+            }
+        }
+        return packets
+    }
+
+    func flush() -> [Data] {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let converter else { return [] }
+
+        var packets: [Data] = []
+        for _ in 0..<Self.maxDrainIterations {
+            let compressed = AVAudioCompressedBuffer(
+                format: outputFormat,
+                packetCapacity: Self.maxPacketCapacity,
+                maximumPacketSize: maxPacketSize
+            )
+            var convertError: NSError?
+            let status = converter.convert(to: compressed, error: &convertError) { _, outStatus in
+                outStatus.pointee = .endOfStream
+                return nil
+            }
+            if convertError != nil || status == .error {
+                break
+            }
+            let emitted = extractPackets(from: compressed)
+            packets.append(contentsOf: emitted)
+            if status == .endOfStream || emitted.isEmpty {
+                break
+            }
+        }
+        return packets
+    }
+
+    func releaseEncoder() {
+        lock.lock()
+        converter = nil
+        lock.unlock()
+    }
+
+    private func makeInputBuffer(pcm16LeMono: Data, sampleCount: Int) -> AVAudioPCMBuffer? {
+        let frameCount = AVAudioFrameCount(sampleCount)
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: inputFormat, frameCapacity: frameCount) else {
+            return nil
+        }
+        buffer.frameLength = frameCount
+        let byteCount = sampleCount * MemoryLayout<Int16>.size
+
+        if inputFormat.commonFormat == .pcmFormatInt16, let int16Data = buffer.int16ChannelData {
+            pcm16LeMono.withUnsafeBytes { raw in
+                guard let base = raw.baseAddress else { return }
+                memcpy(int16Data[0], base, byteCount)
+            }
+            return buffer
+        }
+
+        if inputFormat.commonFormat == .pcmFormatFloat32, let floatData = buffer.floatChannelData {
+            let dest = floatData[0]
+            pcm16LeMono.withUnsafeBytes { raw in
+                guard let bytes = raw.bindMemory(to: UInt8.self).baseAddress else { return }
+                for i in 0..<sampleCount {
+                    let lo = UInt16(bytes[i * 2])
+                    let hi = UInt16(bytes[i * 2 + 1]) << 8
+                    let sample = Int16(bitPattern: lo | hi)
+                    dest[i] = Float(sample) / 32_768.0
+                }
+            }
+            return buffer
+        }
+
+        return nil
+    }
+
+    private func extractPackets(from compressed: AVAudioCompressedBuffer) -> [Data] {
+        let count = Int(compressed.packetCount)
+        guard count > 0 else { return [] }
+        let capacity = Int(compressed.byteCapacity)
+        guard let descriptions = compressed.packetDescriptions else {
+            let byteLength = Int(compressed.byteLength)
+            guard byteLength > 0, byteLength <= capacity else { return [] }
+            return [Data(bytes: compressed.data, count: byteLength)]
+        }
+
+        var packets: [Data] = []
+        packets.reserveCapacity(count)
+        for i in 0..<count {
+            let desc = descriptions[i]
+            let start = Int(desc.mStartOffset)
+            let size = Int(desc.mDataByteSize)
+            guard size > 0, start >= 0, start + size <= capacity else { continue }
+            packets.append(Data(bytes: compressed.data.advanced(by: start), count: size))
+        }
+        return packets
     }
 }
