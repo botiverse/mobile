@@ -38,6 +38,8 @@ const val DICTATION_CLOSE_REASON_SUPERSEDED: String = "superseded"
 const val DICTATION_CLOSE_REASON_ERROR: String = "error"
 const val DICTATION_CLOSE_REASON_FALLBACK: String = "fallback"
 const val DICTATION_CLOSE_REASON_CONNECT_TIMEOUT: String = "connect_timeout"
+const val DICTATION_CLOSE_REASON_WARM_RECYCLED: String = "warm_recycled"
+const val DICTATION_CLOSE_REASON_WARM_DISPOSED: String = "warm_disposed"
 
 // ---- Injection ports ----
 
@@ -321,6 +323,15 @@ data class DictationStartRequest(
     val deferStartMode: Boolean = false,
     /** Opaque host context forwarded untouched on [DictationPermitRequest.sessionTag]. */
     val sessionTag: Any? = null,
+    /**
+     * Memory-only reusable pool key (`"$serverId:$userId"`) when dictation v3 reusable 1-hour tokens
+     * are enabled for this session (`#wg-live:#62`).
+     */
+    val reusableScopeKey: String? = null,
+    /** True when server feature flag `dictation_reusable_permit_v0` is active for this session. */
+    val reusablePermitEnabled: Boolean = false,
+    /** Per-utterance composer context forwarded on v3 reusable `{ "deck": "start" }` frames. */
+    val startContext: DictationStartContext? = null,
 )
 
 /** Behavioral knobs and overrides for [DictationEngine]. */
@@ -353,6 +364,8 @@ class DictationDeps(
     val opusEncoderFactoryProvider: () -> DictationOpusEncoderFactory? = { null },
     val opusCapabilityCache: DictationOpusCapabilityCache = DictationOpusCapabilityCache.Process,
     val httpFallbackGateCache: DictationHttpFallbackGateCache = DictationHttpFallbackGateCache.Process,
+    /** Optional memory-only dictation v3 reusable 1-hour token & warm WS pool (`#wg-live:#62`). */
+    val reusablePool: DictationReusablePool? = null,
     val encoderDispatcher: CoroutineDispatcher? = Dispatchers.Default,
     val logger: DictationLogger = DictationLogger.NoOp,
     val clock: DictationClock = DictationClock.System,

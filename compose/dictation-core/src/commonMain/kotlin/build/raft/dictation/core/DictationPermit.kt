@@ -49,7 +49,7 @@ data class DictationQuota(
     val resetsAtEpochMs: Long? = null,
 )
 
-/** Host-agnostic single-use v2 dictation permit consumed by [DictationEngine]. */
+/** Host-agnostic v2/v3 dictation permit consumed by [DictationEngine] and [DictationReusablePool]. */
 data class DictationPermit(
     val token: String,
     val url: String,
@@ -64,7 +64,15 @@ data class DictationPermit(
     val traceId: String? = null,
     val streamUrlSource: String? = null,
     val policy: DictationClientPolicy = resolveDictationClientPolicy(input = null, hasFallbackUrl = isValidDictationWssUrl(fallbackUrl)),
-)
+    /** True ONLY when minted as a dictation v3 reusable 1-hour WebSocket token (`reusable: true`). */
+    val reusable: Boolean = false,
+    /** Token lifetime in ms (present on v3 reusable permits, e.g. `3600000`). */
+    val ttlMs: Long? = null,
+) {
+    /** Never expose raw permit tokens in string representations or logs. */
+    override fun toString(): String =
+        "DictationPermit(reusable=$reusable, expiresAtMs=$expiresAtMs, maxDurationSeconds=$maxDurationSeconds, streamUrlSource=$streamUrlSource)"
+}
 
 /** Input to [DictationPermitProvider.requestPermit]. */
 data class DictationPermitRequest(
@@ -74,6 +82,8 @@ data class DictationPermitRequest(
     val language: String?,
     val supersedesSessionId: String? = null,
     val sessionTag: Any? = null,
+    /** True when requesting a dictation v3 reusable 1-hour WebSocket token (`{ v: 2, reusable: true }`). */
+    val reusable: Boolean = false,
 )
 
 /** Result of [DictationPermitProvider.requestPermit]. */
@@ -113,9 +123,13 @@ fun parseDictationPermit(
     bodyText: String,
     mode: DictationPermitMode = DictationPermitMode.Ws,
     allowInsecureLocalhost: Boolean = false,
+    requireReusable: Boolean = false,
 ): DictationPermit? {
     val root = runCatching { dictationPermitJson.parseToJsonElement(bodyText) }.getOrNull() as? JsonObject ?: return null
     val httpMode = mode == DictationPermitMode.Http
+    val reusable = root.strictBoolean("reusable") == true
+    if (requireReusable && (!reusable || httpMode)) return null
+    val ttlMs = root.strictLong("ttlMs")?.takeIf { it > 0L }
     val token = root.strictString("permit")?.takeIf(::isValidDictationPermitToken) ?: return null
     val url =
         root.strictString("url")?.takeIf {
@@ -189,6 +203,8 @@ fun parseDictationPermit(
         traceId = traceId,
         streamUrlSource = streamUrlSource,
         policy = policy,
+        reusable = reusable,
+        ttlMs = ttlMs,
     )
 }
 

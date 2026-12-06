@@ -93,6 +93,11 @@ data class DictationClientPolicy(
      * `dictation_http_fallback_v0`). `false` when missing or not a boolean.
      */
     val httpFallback: Boolean = false,
+    /**
+     * Dictation v3 reusable 1-hour WebSocket tokens allowed (`clientPolicy.reusablePermit`, server
+     * switch `dictation_reusable_permit_v0`, `#wg-live:#62`). `false` when missing or not a boolean.
+     */
+    val reusablePermit: Boolean = false,
 ) {
     /** True when the server permits `codec: "opus"` for this permit. */
     val opusAllowed: Boolean get() = DictationAudioCodec.Opus in audioCodecs
@@ -111,18 +116,24 @@ data class DictationClientPolicyInput(
     val quotaWarning: String? = null,
     val audioCodecs: List<String>? = null,
     val httpFallback: Boolean? = null,
+    val reusablePermit: Boolean? = null,
 )
 
 /**
  * Leniently reads a permit's `clientPolicy` JSON: integer fields only from JSON integers, `quotaWarning`
- * only from a string, `httpFallback` only from a boolean, and `audioCodecs` keeps the string items of
- * an array. Anything else (a non-object, strings, floats, nulls, objects) reads as absent. Same rules
- * as the Raft permit DTO's `VoiceDictationClientPolicyDtoSerializer`.
+ * only from a string, `httpFallback` and `reusablePermit` only from booleans, and `audioCodecs` keeps
+ * the string items of an array. Anything else (a non-object, strings, floats, nulls, objects) reads as
+ * absent. Same rules as the Raft permit DTO's `VoiceDictationClientPolicyDtoSerializer`.
  */
 fun parseDictationClientPolicyInput(element: JsonElement?): DictationClientPolicyInput? {
     val obj = element as? JsonObject ?: return null
     fun long(key: String): Long? =
         (obj[key] as? JsonPrimitive)?.takeIf { !it.isString }?.content?.toLongOrNull()
+    fun strictBool(key: String): Boolean? =
+        (obj[key] as? JsonPrimitive)
+            ?.takeIf { !it.isString }
+            ?.content
+            ?.let { if (it == "true") true else if (it == "false") false else null }
     return DictationClientPolicyInput(
         connectTimeoutMs = long("connectTimeoutMs"),
         fallbackAfterMs = long("fallbackAfterMs"),
@@ -134,11 +145,8 @@ fun parseDictationClientPolicyInput(element: JsonElement?): DictationClientPolic
             (obj["audioCodecs"] as? JsonArray)
                 ?.filter { it is JsonPrimitive && it.isString }
                 ?.map { (it as JsonPrimitive).content },
-        httpFallback =
-            (obj["httpFallback"] as? JsonPrimitive)
-                ?.takeIf { !it.isString }
-                ?.content
-                ?.let { if (it == "true") true else if (it == "false") false else null },
+        httpFallback = strictBool("httpFallback"),
+        reusablePermit = strictBool("reusablePermit"),
     )
 }
 
@@ -191,6 +199,7 @@ fun resolveDictationClientPolicy(
         quotaWarning = DictationQuotaWarningLevel.fromWire(input?.quotaWarning),
         audioCodecs = resolveDictationAudioCodecs(input?.audioCodecs),
         httpFallback = input?.httpFallback == true,
+        reusablePermit = input?.reusablePermit == true,
     )
 }
 

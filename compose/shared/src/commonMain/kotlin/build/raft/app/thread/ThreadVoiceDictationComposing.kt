@@ -467,6 +467,8 @@ internal fun startThreadComposerVoiceDictation(
         contactHints = contactHints,
         deferStartMode = deferStartMode,
         targetKey = targetBlockId,
+        reusablePermitEnabled = host.reusablePermitEnabled,
+        reusableScopeKey = host.reusableScopeKey,
         onComposerUpdate = { update ->
             if (!editorOwner.isActiveSession(startSessionId)) return@start
             if (segmentedAtStart) {

@@ -127,7 +127,10 @@ class SharedVoiceDictationDictionaryStore(
             if (result is VoiceDictationDictionaryResult.Ok) next.withEntry(result.value.entry) else next
         }
         if (result is VoiceDictationDictionaryResult.Ok) {
-            currentUserId()?.let { userId -> candidates.remove(userId, serverId = null, normalizedTerm = normalizeVoiceDictationDictionaryKey(result.value.entry.term)) }
+            currentUserId()?.let { userId ->
+                candidates.remove(userId, serverId = null, normalizedTerm = normalizeVoiceDictationDictionaryKey(result.value.entry.term))
+                VoiceDictationReusablePoolRegistry.invalidateUser(userId, "dictionary_updated")
+            }
         } else if (result is VoiceDictationDictionaryResult.Err) {
             logger("voice_dictionary_add_failed source=$source code=${result.failure.diagnosticCode()}")
         }
@@ -148,6 +151,11 @@ class SharedVoiceDictationDictionaryStore(
         if (gone && term != null) {
             currentUserId()?.trim()?.takeIf { it.isNotEmpty() }?.let { userId ->
                 candidates.suppressDeleted(userId, normalizeVoiceDictationDictionaryKey(term), term)
+                VoiceDictationReusablePoolRegistry.invalidateUser(userId, "dictionary_updated")
+            }
+        } else if (gone) {
+            currentUserId()?.trim()?.takeIf { it.isNotEmpty() }?.let { userId ->
+                VoiceDictationReusablePoolRegistry.invalidateUser(userId, "dictionary_updated")
             }
         }
         if (!gone && result is VoiceDictationDictionaryResult.Err) logger("voice_dictionary_delete_failed code=${result.failure.diagnosticCode()}")
@@ -163,7 +171,10 @@ class SharedVoiceDictationDictionaryStore(
             if (result is VoiceDictationDictionaryResult.Ok) next.copy(snapshot = next.snapshot?.copy(entries = emptyList())) else next
         }
         if (result is VoiceDictationDictionaryResult.Ok) {
-            currentUserId()?.let(candidates::clearUser)
+            currentUserId()?.let { userId ->
+                candidates.clearUser(userId)
+                VoiceDictationReusablePoolRegistry.invalidateUser(userId, "dictionary_updated")
+            }
         } else if (result is VoiceDictationDictionaryResult.Err) {
             logger("voice_dictionary_clear_failed code=${result.failure.diagnosticCode()}")
         }
@@ -182,8 +193,11 @@ class SharedVoiceDictationDictionaryStore(
             val next = state.copy(savingSettings = false)
             if (result is VoiceDictationDictionaryResult.Ok) next.copy(snapshot = next.snapshot?.copy(settings = result.value)) else next
         }
-        if (result is VoiceDictationDictionaryResult.Ok && !result.value.autoLearnEnabled) {
-            currentUserId()?.let(::forgetLearning)
+        if (result is VoiceDictationDictionaryResult.Ok) {
+            currentUserId()?.let { userId ->
+                if (!result.value.autoLearnEnabled) forgetLearning(userId)
+                VoiceDictationReusablePoolRegistry.invalidateUser(userId, "dictionary_updated")
+            }
         } else if (result is VoiceDictationDictionaryResult.Err) {
             logger("voice_dictionary_settings_failed code=${result.failure.diagnosticCode()}")
         }
@@ -235,6 +249,7 @@ class SharedVoiceDictationDictionaryStore(
             is VoiceDictationDictionaryResult.Ok -> {
                 mutableState.update { if (it.userId == userId) it.withEntry(result.value.entry) else it }
                 candidates.remove(userId, serverId = null, normalizedTerm = record.normalizedTerm)
+                VoiceDictationReusablePoolRegistry.invalidateUser(userId, "dictionary_updated")
                 logger("voice_dictionary_learned created=${result.value.created}")
             }
             is VoiceDictationDictionaryResult.Err -> {

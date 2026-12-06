@@ -91,10 +91,19 @@ internal fun VoiceDictationV2Permit.toCorePermit(): DictationPermit =
         traceId = traceId,
         streamUrlSource = streamUrlSource,
         policy = clientPolicy,
+        reusable = reusable,
+        ttlMs = ttlMs,
     )
 
 internal fun VoiceDictationV2PermitFailure.toCoreError(): DictationError =
     when {
+        isVoiceDictationReusableDisabled(this) ->
+            DictationError(
+                code = DictationErrorCode.ReusableDisabled,
+                isNetworkFailure = false,
+                fromPermit = true,
+                opaqueCause = this,
+            )
         isVoiceDictationHttpFallbackDisabled(this) ->
             DictationError(
                 code = DictationErrorCode.HttpFallbackDisabled,
@@ -209,8 +218,10 @@ internal class RaftDictationPermitProvider(
         // tag shape (e.g. "en-US") when allowed so downstream request builders normalize it cleanly.
         val allowedLanguage = request.language?.takeIf { normalizeVoiceDictationLanguage(it) != null }
         val outcome =
-            when (request.mode) {
-                DictationPermitMode.Ws ->
+            when {
+                request.mode == DictationPermitMode.Ws && request.reusable ->
+                    permitApi.requestReusablePermit(serverId = request.scopeKey)
+                request.mode == DictationPermitMode.Ws ->
                     permitApi.requestPermit(
                         serverId = request.scopeKey,
                         language = allowedLanguage,
@@ -219,7 +230,7 @@ internal class RaftDictationPermitProvider(
                         draftAfter = tag?.draftAfter,
                         contactHints = tag?.contactHints,
                     )
-                DictationPermitMode.Http ->
+                else ->
                     permitApi.requestHttpFallbackPermit(
                         serverId = request.scopeKey,
                         language = allowedLanguage,
@@ -265,7 +276,7 @@ private class RaftDictationStreamSocket(
     private val connection: VoiceDictationV2StreamConnection,
 ) : DictationStreamSocket {
     override val events: Flow<DictationSocketEvent> =
-        connection.events.map { event ->
+        connection.rawSocketEvents ?: connection.events.map { event ->
             when (event) {
                 is VoiceDictationV2StreamEvent.Frame ->
                     DictationSocketEvent.Text(encodeV2ServerFrameForEngine(event.frame))
@@ -284,6 +295,9 @@ private class RaftDictationStreamSocket(
         val deck = (root["deck"] as? JsonPrimitive)?.takeIf(JsonPrimitive::isString)?.contentOrNull ?: return false
         return when (deck) {
             "start" -> {
+                if ("language" in root || "context" in root) {
+                    if (connection.sendRawStart(text)) return true
+                }
                 val sampleRate = (root["sample_rate"] as? JsonPrimitive)?.intOrNull ?: return false
                 val modeWire = (root["mode"] as? JsonPrimitive)?.takeIf(JsonPrimitive::isString)?.contentOrNull
                 val mode = DictationSessionMode.entries.firstOrNull { it.wire == modeWire } ?: DictationSessionMode.Tap
@@ -300,6 +314,7 @@ private class RaftDictationStreamSocket(
                     connection.sendStart(sampleRateHz = sampleRate, mode = mode, codec = codec)
                 }
             }
+            "metrics" -> connection.sendMetrics(text)
             "stop" -> connection.sendStop()
             else -> false
         }

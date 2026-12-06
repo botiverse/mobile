@@ -61,6 +61,7 @@ object RaftProductEvents {
     }
 
     fun onAppBackground() {
+        VoiceDictationReusablePoolRegistry.closeWarmStreams("app_background")
         recorder.onAppBackground()
     }
 
@@ -81,6 +82,7 @@ object RaftProductEvents {
     }
 
     fun setSignedOut() {
+        VoiceDictationReusablePoolRegistry.clearAll("signed_out")
         RaftInstallSourceReport.onSignedOut()
         RaftAppSettingsSnapshotReport.onSignedOut()
         recorder.client.setSignedOut()

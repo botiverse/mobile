@@ -82,6 +82,9 @@ class DictationEngine(
         mode: DictationSessionMode,
         deferStartMode: Boolean,
         val sink: DictationTranscriptSink,
+        val reusableScopeKey: String? = null,
+        val reusablePermitEnabled: Boolean = false,
+        val startContext: DictationStartContext? = null,
     ) {
         val liveAudioChannel: Channel<QueuedAudioChunk> = Channel(Channel.UNLIMITED)
         val readyReceived: CompletableDeferred<Unit> = CompletableDeferred()
@@ -135,6 +138,9 @@ class DictationEngine(
         var wsConnectedAtMs: Long? = null
         var parallelPermit: Boolean = false
         var callerContextFallback: Boolean = false
+        var reusableActive: Boolean = false
+        var firstMetricsSent: Boolean = false
+        var finalMetricsSent: Boolean = false
         var closeReason: String = DICTATION_CLOSE_REASON_DONE
         var closeReasonLatched: Boolean = false
         var socket: DictationStreamSocket? = null
@@ -519,6 +525,9 @@ class DictationEngine(
                         mode = request.mode,
                         deferStartMode = request.deferStartMode,
                         sink = sink,
+                        reusableScopeKey = request.reusableScopeKey?.trim()?.takeIf { it.isNotEmpty() },
+                        reusablePermitEnabled = request.reusablePermitEnabled,
+                        startContext = request.startContext,
                     )
                 val prev = stateFlow.value
                 activeSession = created
@@ -544,17 +553,33 @@ class DictationEngine(
         val job =
             scope.launch {
                 var parallelPermitDeferred: Deferred<DictationPermitResult>? = null
+                var takenWarmStream: DictationWarmStream? = null
                 try {
                     previousCleanup?.join()
                     if (!isActiveForeground(session)) return@launch
 
+                    val reusablePool = deps.reusablePool
+                    val reusableScopeKey = session.reusableScopeKey
+                    val useReusable = session.reusablePermitEnabled && reusablePool != null && reusableScopeKey != null
+                    if (useReusable) {
+                        takenWarmStream = reusablePool!!.takeWarmStream(reusableScopeKey!!)
+                        if (takenWarmStream != null) {
+                            val warmNow = nowMillis()
+                            synchronized(stateLock) {
+                                session.reusableActive = true
+                                session.permitStartedAtMs = warmNow
+                                session.permitFinishedAtMs = warmNow
+                            }
+                        }
+                    }
+
                     val preAuthorized =
                         runCatching { session.audioSource.hasPermission() }.getOrDefault(false)
-                    if (preAuthorized) {
+                    if (takenWarmStream == null && preAuthorized) {
                         synchronized(stateLock) {
                             session.parallelPermit = true
                         }
-                        parallelPermitDeferred = async { requestPermitSafely(session) }
+                        parallelPermitDeferred = async { acquireInitialPermitSafely(session) }
                     }
 
                     val audioStart =
@@ -635,8 +660,18 @@ class DictationEngine(
                         }
                     }
 
-                    val permitResult = parallelPermitDeferred?.await() ?: requestPermitSafely(session)
-                    if (!isLive(session)) return@launch
+                    val permitResult =
+                        takenWarmStream?.let { warm -> DictationPermitResult.Issued(warm.permit) }
+                            ?: parallelPermitDeferred?.await()
+                            ?: acquireInitialPermitSafely(session)
+                    if (!isLive(session)) {
+                        takenWarmStream?.socket?.let { warmSocket ->
+                            withContext(NonCancellable) {
+                                runCatching { warmSocket.close(DICTATION_WS_NORMAL_CLOSURE, DICTATION_CLOSE_REASON_WARM_DISPOSED) }
+                            }
+                        }
+                        return@launch
+                    }
 
                     val permit =
                         when (permitResult) {
@@ -741,8 +776,10 @@ class DictationEngine(
                             .coerceAtLeast(1L)
 
                     var currentPermit = permit
-                    var attemptUrl = currentPermit.url
-                    var isFallbackAttempt = false
+                    var pendingWarmSocket: DictationStreamSocket? = takenWarmStream?.socket
+                    var attemptUrl = takenWarmStream?.url ?: currentPermit.url
+                    var isFallbackAttempt = takenWarmStream?.usedFallbackUrl == true
+                    var recoveredReusableInvalidPermit = false
                     while (true) {
                         val attemptId =
                             synchronized(stateLock) {
@@ -750,6 +787,7 @@ class DictationEngine(
                                     -1
                                 } else {
                                     session.activeAttemptId += 1
+                                    session.reusableActive = currentPermit.reusable
                                     if (isFallbackAttempt) {
                                         session.usedFallback = true
                                         session.metrics.usedFallback = true
@@ -757,8 +795,18 @@ class DictationEngine(
                                     session.activeAttemptId
                                 }
                             }
-                        if (attemptId < 0) return@launch
+                        if (attemptId < 0) {
+                            pendingWarmSocket?.let { warmSocket ->
+                                withContext(NonCancellable) {
+                                    runCatching { warmSocket.close(DICTATION_WS_NORMAL_CLOSURE, DICTATION_CLOSE_REASON_WARM_DISPOSED) }
+                                }
+                            }
+                            return@launch
+                        }
 
+                    val warmSocketForAttempt = pendingWarmSocket
+                    pendingWarmSocket = null
+                    takenWarmStream = null
                         val dialTimeoutMs =
                             if (!isFallbackAttempt && hasFallbackUrl) {
                                 fallbackAfterMs
@@ -774,11 +822,16 @@ class DictationEngine(
                                 sampleRateHz = sampleRateHz,
                                 dialTimeoutMs = dialTimeoutMs,
                                 canSwitchOnPreReadyFailure = hasFallbackUrl && !isFallbackAttempt,
+                                preconnectedWarmSocket = warmSocketForAttempt,
                             )
                         when (outcome) {
                             DialAttemptOutcome.Completed -> return@launch
                             DialAttemptOutcome.RetryWithPcm -> {
-                                // D2: the previous WS permit was consumed during the 101 upgrade before Opus
+                                if (currentPermit.reusable) {
+                                    // Reusable 1-hour token can open another stream in PCM16 with 0 extra permit mints (holt-live#50).
+                                    continue
+                                }
+                                // D2: the previous single-use WS permit was consumed during the 101 upgrade before Opus
                                 // was refused; mint a fresh single-use permit before redialing in PCM16.
                                 val freshPermit =
                                     mintFreshWsPermitOrTerminate(
@@ -799,6 +852,27 @@ class DictationEngine(
                                 continue
                             }
                             is DialAttemptOutcome.TerminalError -> {
+                                val reachedReady = synchronized(stateLock) { session.transportReady }
+                                if (
+                                    currentPermit.reusable &&
+                                    !reachedReady &&
+                                    !recoveredReusableInvalidPermit &&
+                                    outcome.error.streamErrorCode == DictationV2ErrorCode.InvalidPermit
+                                ) {
+                                    recoveredReusableInvalidPermit = true
+                                    session.reusableScopeKey?.let { key ->
+                                        deps.reusablePool?.invalidateScope(key, DICTATION_CLOSE_REASON_ERROR)
+                                    }
+                                    val freshPermit =
+                                        mintFreshWsPermitOrTerminate(
+                                            session = session,
+                                            purpose = DictationPermitPurpose.FreshAfterOpen,
+                                        ) ?: return@launch
+                                    currentPermit = freshPermit
+                                    attemptUrl = freshPermit.url
+                                    isFallbackAttempt = false
+                                    continue
+                                }
                                 failSession(
                                     session,
                                     error = outcome.error,
@@ -812,6 +886,11 @@ class DictationEngine(
                                         if (session.aborted || !isLiveLocked(session)) return@launch
                                         session.transportReady to session.usedFallback
                                     }
+                                // Pre-ready warm socket death (e.g. raced with server 60 s idle timeout): redial
+                                // once with the cached reusable 1-hour token before switching to fallbackUrl.
+                                if (warmSocketForAttempt != null && !reachedReady && currentPermit.reusable) {
+                                    continue
+                                }
                                 val decision =
                                     decideDictationFallbackSwitch(
                                         hasFallbackUrl = hasFallbackUrl,
@@ -822,7 +901,7 @@ class DictationEngine(
                                     decision.action == DictationFallbackSwitchAction.SwitchToFallback &&
                                     validFallbackUrl != null
                                 ) {
-                                    if (outcome.wsOpened) {
+                                    if (outcome.wsOpened && !currentPermit.reusable) {
                                         // D1: primary completed HTTP 101 upgrade, consuming the single-use permit;
                                         // mint a fresh v2 permit before dialing fallbackUrl.
                                         val freshPermit =
@@ -863,6 +942,11 @@ class DictationEngine(
                     }
                 } finally {
                     parallelPermitDeferred?.cancel()
+                    takenWarmStream?.socket?.let { unusedWarm ->
+                        withContext(NonCancellable) {
+                            runCatching { unusedWarm.close(DICTATION_WS_NORMAL_CLOSURE, DICTATION_CLOSE_REASON_WARM_DISPOSED) }
+                        }
+                    }
                     if (synchronized(stateLock) { session.localRecording }) {
                         runCatching { session.localRecordingEnded.await() }
                     }
@@ -2219,12 +2303,13 @@ class DictationEngine(
         sampleRateHz: Int,
         dialTimeoutMs: Long,
         canSwitchOnPreReadyFailure: Boolean,
+        preconnectedWarmSocket: DictationStreamSocket? = null,
     ): DialAttemptOutcome =
         coroutineScope {
             var timedOut = false
             var wsOpened = false
             var attemptOutcome: DialAttemptOutcome? = null
-            var attemptSocket: DictationStreamSocket? = null
+            var attemptSocket: DictationStreamSocket? = preconnectedWarmSocket
             var attemptSenderJob: Job? = null
             var dialTimerJob: Job? = null
             var attemptEncoder: DictationOpusEncoder? = null
@@ -2242,50 +2327,64 @@ class DictationEngine(
                     }
 
                     try {
-                        val wsConnectStartedAt = nowMillis()
-                        synchronized(stateLock) {
-                            session.wsConnectStartedAtMs = wsConnectStartedAt
-                            session.wsConnectedAtMs = null
-                        }
                         val socket =
-                            try {
-                                val resolvedUrl =
-                                    buildDictationStreamUrl(
-                                        baseUrl = attemptUrl,
-                                        traceId = permit.traceId,
-                                        allowInsecureLocalhost = config.allowInsecureLocalhost,
-                                    )
-                                deps.streamTransport.open(
-                                    url = resolvedUrl,
-                                    headers = mapOf("Authorization" to "Bearer ${permit.token}"),
-                                )
-                            } catch (cancellation: CancellationException) {
-                                currentCoroutineContext().ensureActive()
-                                settle(
-                                    DialAttemptOutcome.TransportFailure(
-                                        DictationError(
-                                            code = DictationErrorCode.ConnectionLost,
-                                            reason = cancellation.message,
-                                            isNetworkFailure = true,
-                                        ),
-                                    ),
-                                )
-                            } catch (error: Throwable) {
-                                settle(
-                                    DialAttemptOutcome.TransportFailure(
-                                        DictationError(
-                                            code = DictationErrorCode.ConnectionLost,
-                                            reason = error.message,
-                                            isNetworkFailure = true,
-                                        ),
-                                    ),
-                                )
+                            if (preconnectedWarmSocket != null) {
+                                val warmNow = nowMillis()
+                                synchronized(stateLock) {
+                                    session.wsConnectStartedAtMs = warmNow
+                                    session.wsConnectedAtMs = warmNow
+                                }
+                                wsOpened = true
+                                preconnectedWarmSocket
+                            } else {
+                                val wsConnectStartedAt = nowMillis()
+                                synchronized(stateLock) {
+                                    session.wsConnectStartedAtMs = wsConnectStartedAt
+                                    session.wsConnectedAtMs = null
+                                }
+                                val opened =
+                                    try {
+                                        // Omit the 1-hour permit's traceId on reusable streams so holt-live
+                                        // mints a fresh unique trace_id per utterance on `ready` (holt-live#50).
+                                        val resolvedUrl =
+                                            buildDictationStreamUrl(
+                                                baseUrl = attemptUrl,
+                                                traceId = if (permit.reusable) null else permit.traceId,
+                                                allowInsecureLocalhost = config.allowInsecureLocalhost,
+                                            )
+                                        deps.streamTransport.open(
+                                            url = resolvedUrl,
+                                            headers = mapOf("Authorization" to "Bearer ${permit.token}"),
+                                        )
+                                    } catch (cancellation: CancellationException) {
+                                        currentCoroutineContext().ensureActive()
+                                        settle(
+                                            DialAttemptOutcome.TransportFailure(
+                                                DictationError(
+                                                    code = DictationErrorCode.ConnectionLost,
+                                                    reason = cancellation.message,
+                                                    isNetworkFailure = true,
+                                                ),
+                                            ),
+                                        )
+                                    } catch (error: Throwable) {
+                                        settle(
+                                            DialAttemptOutcome.TransportFailure(
+                                                DictationError(
+                                                    code = DictationErrorCode.ConnectionLost,
+                                                    reason = error.message,
+                                                    isNetworkFailure = true,
+                                                ),
+                                            ),
+                                        )
+                                    }
+                                wsOpened = true
+                                val wsConnectedAt = nowMillis()
+                                synchronized(stateLock) {
+                                    session.wsConnectedAtMs = wsConnectedAt
+                                }
+                                opened
                             }
-                        wsOpened = true
-                        val wsConnectedAt = nowMillis()
-                        synchronized(stateLock) {
-                            session.wsConnectedAtMs = wsConnectedAt
-                        }
 
                         attemptSocket = socket
                         if (!session.attachSocket(socket)) {
@@ -2318,6 +2417,9 @@ class DictationEngine(
                                 sampleRateHz = startSampleRateHz,
                                 mode = resolvedMode,
                                 codec = attemptCodec,
+                                reusable = permit.reusable,
+                                language = if (permit.reusable) session.language else null,
+                                context = if (permit.reusable) session.startContext else null,
                             )
                         val startSent =
                             try {
@@ -2357,6 +2459,14 @@ class DictationEngine(
                                     wsOpened = wsOpened,
                                 ),
                             )
+                        }
+                        if (permit.reusable) {
+                            session.reusableScopeKey?.let { rScope ->
+                                deps.reusablePool?.scheduleWarmRefill(
+                                    scopeKey = rScope,
+                                    streamTransport = deps.streamTransport,
+                                )
+                            }
                         }
                         synchronized(stateLock) {
                             session.metrics.audioCodec = attemptCodec
@@ -2875,6 +2985,7 @@ class DictationEngine(
             is DictationV2ServerFrame.Text -> {
                 val textAt = nowMillis()
                 var deliverTranscript: DictationTranscript? = null
+                var firstMetricsToSend: Pair<DictationStreamSocket, String>? = null
                 synchronized(stateLock) {
                     if (session.aborted || !isLiveLocked(session) || session.activeAttemptId != attemptId) {
                         return false
@@ -2893,6 +3004,19 @@ class DictationEngine(
                         timestampMs = textAt,
                         isActiveSession = activeSession === session,
                     )
+                    if (session.reusableActive && !session.firstMetricsSent && frame.text.isNotBlank()) {
+                        val sock = session.socket
+                        val metricsJson =
+                            if (sock != null) {
+                                buildReusableMetricsFrameLocked(session, nowMs = textAt, includeFinishing = false)
+                            } else {
+                                null
+                            }
+                        if (sock != null && metricsJson != null) {
+                            session.firstMetricsSent = true
+                            firstMetricsToSend = sock to metricsJson
+                        }
+                    }
                     if (!session.ignoredFurtherText) {
                         deliverTranscript =
                             DictationTranscript(
@@ -2904,6 +3028,9 @@ class DictationEngine(
                                 background = backgroundSession === session,
                             )
                     }
+                }
+                firstMetricsToSend?.let { (sock, json) ->
+                    scope.launch { runCatching { sock.sendText(json) } }
                 }
                 val transcript = deliverTranscript ?: return false
                 // NEVER hold stateLock while invoking TranscriptSink (Tenny decision #5).
@@ -2929,14 +3056,51 @@ class DictationEngine(
     private suspend fun sendStopAfterSenderDrains(session: Session) {
         val sender = synchronized(stateLock) { session.senderJob }
         runCatching { sender?.join() }
+        val now = nowMillis()
+        var finalMetricsJson: String? = null
         val sock =
             synchronized(stateLock) {
                 if (!isLiveLocked(session)) return
                 val current = session.socket ?: return
+                if (session.reusableActive && !session.finalMetricsSent && session.transportReady) {
+                    finalMetricsJson = buildReusableMetricsFrameLocked(session, nowMs = now, includeFinishing = true)
+                    if (finalMetricsJson != null) {
+                        session.finalMetricsSent = true
+                    }
+                }
                 session.stopFrameSent = true
                 current
             }
+        finalMetricsJson?.let { json ->
+            runCatching { sock.sendText(json) }
+        }
         runCatching { sock.sendText(buildDictationV2StopFrame()) }
+    }
+
+    private fun buildReusableMetricsFrameLocked(
+        session: Session,
+        nowMs: Long,
+        includeFinishing: Boolean,
+    ): String? {
+        val timing = session.timingSnapshotLocked()
+        val micStartMs = session.metrics.micReadyAtMs?.let { (it - session.startedAtMs).coerceAtLeast(0L) }
+        val connectMs = session.metrics.connectedAtMs?.let { (it - session.startedAtMs).coerceAtLeast(0L) }
+        val firstPartialMs = session.firstPartialAtMs?.let { (it - session.startedAtMs).coerceAtLeast(0L) }
+        val finishingMs =
+            if (includeFinishing) {
+                session.metrics.stopRequestedAtMs?.let { (nowMs - it).coerceAtLeast(0L) }
+            } else {
+                null
+            }
+        return buildDictationV2MetricsFrame(
+            DictationClientMetricsPayload(
+                clientPermitMs = timing.permitMs,
+                clientConnectMs = connectMs,
+                clientMicStartMs = micStartMs,
+                clientFirstPartialMs = firstPartialMs,
+                clientFinishingMs = finishingMs,
+            ),
+        )
     }
 
     private fun updateAudioLevel(session: Session, level: Float) {
@@ -3323,6 +3487,52 @@ class DictationEngine(
         return freshPermit
     }
 
+    private suspend fun acquireInitialPermitSafely(session: Session): DictationPermitResult {
+        val pool = deps.reusablePool
+        val rScope = session.reusableScopeKey
+        if (!session.reusablePermitEnabled || pool == null || rScope == null) {
+            return requestPermitSafely(session)
+        }
+        val startedAt = nowMillis()
+        val acquired =
+            pool.acquireReusablePermit(
+                scopeKey = rScope,
+                serverScopeKey = session.scopeKey,
+                permitProvider = deps.permitProvider,
+            )
+        return when (acquired) {
+            is DictationReusablePermitAcquireResult.Ready -> {
+                val finishedAt = nowMillis()
+                synchronized(stateLock) {
+                    session.reusableActive = true
+                    if (acquired.fromCache) {
+                        session.permitStartedAtMs = finishedAt
+                        session.permitFinishedAtMs = finishedAt
+                    } else {
+                        session.permitStartedAtMs = startedAt
+                        session.permitFinishedAtMs = finishedAt
+                    }
+                }
+                DictationPermitResult.Issued(permit = acquired.permit)
+            }
+            is DictationReusablePermitAcquireResult.FallbackToSingleUse -> {
+                synchronized(stateLock) {
+                    session.reusableActive = false
+                }
+                requestPermitSafely(session)
+            }
+            is DictationReusablePermitAcquireResult.Refused -> {
+                val finishedAt = nowMillis()
+                synchronized(stateLock) {
+                    session.reusableActive = false
+                    if (session.permitStartedAtMs == null) session.permitStartedAtMs = startedAt
+                    if (session.permitFinishedAtMs == null) session.permitFinishedAtMs = finishedAt
+                }
+                acquired.result
+            }
+        }
+    }
+
     private suspend fun requestPermitSafely(
         session: Session,
         purpose: DictationPermitPurpose = DictationPermitPurpose.Initial,
@@ -3394,6 +3604,36 @@ class DictationEngine(
         if (isValidDictationStreamUrl(url, allowInsecureLocalhost = config.allowInsecureLocalhost)) {
             ensureCodecProbe(url)
         }
+    }
+
+    /**
+     * Dictation v3 reusable prewarm (#wg-live:#62 Phase 2): warms Opus encoder discovery and mints /
+     * opens a standby warm WebSocket in [DictationDeps.reusablePool] for `(reusableScopeKey, serverScopeKey)`.
+     * Never throws; returns `true` when ready.
+     */
+    suspend fun prewarmReusable(
+        reusableScopeKey: String,
+        serverScopeKey: String,
+        openWarmStream: Boolean = true,
+    ): Boolean {
+        prewarm(streamUrl = null)
+        val pool = deps.reusablePool ?: return false
+        val ready =
+            pool.prewarm(
+                scopeKey = reusableScopeKey,
+                serverScopeKey = serverScopeKey,
+                permitProvider = deps.permitProvider,
+                streamTransport = deps.streamTransport,
+                openWarmStream = openWarmStream,
+            )
+        if (ready) {
+            pool.peekCachedPermit(reusableScopeKey)?.url?.let { url ->
+                if (isValidDictationStreamUrl(url, allowInsecureLocalhost = config.allowInsecureLocalhost)) {
+                    ensureCodecProbe(url)
+                }
+            }
+        }
+        return ready
     }
 
     private fun emitImmediateStartFailureTelemetry(

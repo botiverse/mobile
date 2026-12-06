@@ -134,7 +134,15 @@ data class VoiceDictationV2Permit(
     /** Normalized, clamped session timing and quota-warning policy (`slock#17593` / `#17604`). */
     val clientPolicy: ResolvedVoiceDictationClientPolicy =
         resolveVoiceDictationClientPolicy(dto = null, hasFallbackUrl = isValidVoiceDictationWssUrl(fallbackUrl)),
-)
+    /** True ONLY when a dictation v3 reusable 1-hour WebSocket token was minted (`slock#18437`). */
+    val reusable: Boolean = false,
+    /** Token lifetime in ms (present on reusable v3 permits, e.g. `3600000`). */
+    val ttlMs: Long? = null,
+) {
+    /** Never expose raw permit tokens in string representations or logs. */
+    override fun toString(): String =
+        "VoiceDictationV2Permit(reusable=$reusable, expiresAtEpochMs=$expiresAtEpochMs, maxDurationSeconds=$maxDurationSeconds, streamUrlSource=$streamUrlSource)"
+}
 
 /** Typed refusals and transport/contract failures for `POST /api/voice/dictation/permits` (`v: 2`). */
 @RaftCoreInternalApi
@@ -234,7 +242,20 @@ fun buildVoiceDictationV2PermitRequestBody(
     contactHints: List<String>? = null,
     mode: VoiceDictationPermitModeDto? = null,
     supersedesSessionId: String? = null,
+    reusable: Boolean = false,
 ): String {
+    if (reusable && mode != VoiceDictationPermitModeDto.Http) {
+        // Strict dictation v3 reusable payload (`slock#18437`): MUST omit channelId, language,
+        // draftBefore, draftAfter, contactHints, and mode (per-utterance context travels on `start`).
+        val payload =
+            JsonObject(
+                mapOf(
+                    "v" to JsonPrimitive(VOICE_DICTATION_PROTOCOL_VERSION.toLong()),
+                    "reusable" to JsonPrimitive(true),
+                ),
+            )
+        return voiceDictationJson.encodeToString(JsonObject.serializer(), payload)
+    }
     val dtoObj =
         voiceDictationJson.encodeToJsonElement(
             VoiceDictationPermitRequestDto.serializer(),
@@ -275,9 +296,13 @@ fun buildVoiceDictationV2PermitRequestBody(
 fun parseVoiceDictationV2Permit(
     bodyText: String,
     mode: VoiceDictationPermitModeDto = VoiceDictationPermitModeDto.Ws,
+    requireReusable: Boolean = false,
 ): VoiceDictationV2Permit? {
     val httpMode = mode == VoiceDictationPermitModeDto.Http
     val root = runCatching { voiceDictationJson.parseToJsonElement(bodyText) }.getOrNull() as? JsonObject ?: return null
+    val reusable = root.strictBoolean("reusable") == true
+    if (requireReusable && (!reusable || httpMode)) return null
+    val ttlMs = root.strictLong("ttlMs")?.takeIf { it > 0L }
     // Fail-soft on optional tracking/policy metadata with wrong JSON types (e.g. non-string `fallbackUrl`
     // or `streamUrlSource`) while keeping strict DTO validation on all required permit/quota fields.
     val sanitizedRoot =
@@ -324,7 +349,14 @@ fun parseVoiceDictationV2Permit(
         dto.fallbackUrl?.takeIf {
             if (httpMode) isValidVoiceDictationHttpUrl(it) else isValidVoiceDictationWssUrl(it)
         }
-    val clientPolicy = resolveVoiceDictationClientPolicy(dto = dto.clientPolicy, hasFallbackUrl = fallbackUrl != null)
+    val reusablePermitPolicy =
+        (root["clientPolicy"] as? JsonObject)?.strictBoolean("reusablePermit")
+    val clientPolicy =
+        resolveVoiceDictationClientPolicy(
+            dto = dto.clientPolicy,
+            hasFallbackUrl = fallbackUrl != null,
+            reusablePermit = reusablePermitPolicy,
+        )
 
     return VoiceDictationV2Permit(
         permit = permit,
@@ -346,6 +378,8 @@ fun parseVoiceDictationV2Permit(
         streamUrlSource = streamUrlSource,
         fallbackUrl = fallbackUrl,
         clientPolicy = clientPolicy,
+        reusable = reusable,
+        ttlMs = ttlMs,
     )
 }
 
@@ -378,6 +412,14 @@ fun parseVoiceDictationV2PermitRefusal(response: HomeNetworkResponse): VoiceDict
     val details = root?.get("details") as? JsonObject
 
     return when {
+        code == VOICE_DICTATION_REUSABLE_DISABLED_CODE ->
+            VoiceDictationV2PermitFailure.Failed(
+                statusCode = response.code,
+                code = VOICE_DICTATION_REUSABLE_DISABLED_CODE,
+                traceId = traceId,
+                serverMessage = rawServerMessage,
+            )
+
         code == "voice_dictation_disabled" ||
             (response.code == 404 && (code == null || code == "unsupported_capability")) -> {
             val dto =
@@ -541,16 +583,35 @@ interface VoiceDictationV2PermitApi {
             language = language,
             channelId = channelId,
         )
+
+    /**
+     * Mints a dictation v3 reusable 1-hour WebSocket token (`{ v: 2, reusable: true }`, `#wg-live:#62`).
+     * Defaults to the `voice_dictation_reusable_disabled` refusal so legacy test fakes fall back cleanly
+     * to single-use `v: 2` permits.
+     */
+    suspend fun requestReusablePermit(serverId: String): VoiceDictationV2PermitOutcome =
+        VoiceDictationV2PermitOutcome.Refused(
+            VoiceDictationV2PermitFailure.Failed(statusCode = 404, code = VOICE_DICTATION_REUSABLE_DISABLED_CODE),
+        )
 }
 
 /** `404` refusal code when `dictation_http_fallback_v0` is off: give up the upload only, keep dictation. */
 @RaftCoreInternalApi
 const val VOICE_DICTATION_HTTP_FALLBACK_DISABLED_CODE: String = "voice_dictation_http_fallback_disabled"
 
+/** `404` refusal code when `dictation_reusable_permit_v0` is off: fall back smoothly to single-use v2 permits. */
+@RaftCoreInternalApi
+const val VOICE_DICTATION_REUSABLE_DISABLED_CODE: String = "voice_dictation_reusable_disabled"
+
 /** True when [failure] is the `404 voice_dictation_http_fallback_disabled` refusal. */
 @RaftCoreInternalApi
 fun isVoiceDictationHttpFallbackDisabled(failure: VoiceDictationV2PermitFailure): Boolean =
     failure is VoiceDictationV2PermitFailure.Failed && failure.code == VOICE_DICTATION_HTTP_FALLBACK_DISABLED_CODE
+
+/** True when [failure] is the `404 voice_dictation_reusable_disabled` refusal. */
+@RaftCoreInternalApi
+fun isVoiceDictationReusableDisabled(failure: VoiceDictationV2PermitFailure): Boolean =
+    failure is VoiceDictationV2PermitFailure.Failed && failure.code == VOICE_DICTATION_REUSABLE_DISABLED_CODE
 
 /** True when [failure] reflects a client/transport network error rather than an HTTP server refusal. */
 @RaftCoreInternalApi
@@ -831,10 +892,24 @@ class RaftVoiceDictationV2PermitApi(
         return initialOutcome
     }
 
+    override suspend fun requestReusablePermit(serverId: String): VoiceDictationV2PermitOutcome {
+        val cleanServerId = serverId.trim()
+        if (cleanServerId.isEmpty()) {
+            return VoiceDictationV2PermitOutcome.Refused(VoiceDictationV2PermitFailure.InvalidRequest())
+        }
+        return executePermitRequest(
+            serverId = cleanServerId,
+            bodyText = buildVoiceDictationV2PermitRequestBody(reusable = true),
+            mode = VoiceDictationPermitModeDto.Ws,
+            requireReusable = true,
+        )
+    }
+
     private suspend fun executePermitRequest(
         serverId: String,
         bodyText: String,
         mode: VoiceDictationPermitModeDto = VoiceDictationPermitModeDto.Ws,
+        requireReusable: Boolean = false,
     ): VoiceDictationV2PermitOutcome =
         try {
             val response =
@@ -848,7 +923,12 @@ class RaftVoiceDictationV2PermitApi(
             if (!response.isSuccessful) {
                 VoiceDictationV2PermitOutcome.Refused(parseVoiceDictationV2PermitRefusal(response))
             } else {
-                val parsed = parseVoiceDictationV2Permit(response.bodyText.orEmpty(), mode = mode)
+                val parsed =
+                    parseVoiceDictationV2Permit(
+                        bodyText = response.bodyText.orEmpty(),
+                        mode = mode,
+                        requireReusable = requireReusable,
+                    )
                 if (parsed != null) {
                     VoiceDictationV2PermitOutcome.Issued(permit = parsed, traceId = response.traceId)
                 } else {
@@ -875,6 +955,9 @@ private fun JsonObject.strictString(key: String): String? =
 
 private fun JsonObject.strictInt(key: String): Int? =
     (this[key] as? JsonPrimitive)?.takeUnless(JsonPrimitive::isString)?.intOrNull
+
+private fun JsonObject.strictLong(key: String): Long? =
+    (this[key] as? JsonPrimitive)?.takeUnless(JsonPrimitive::isString)?.contentOrNull?.toLongOrNull()
 
 private fun JsonObject.strictBoolean(key: String): Boolean? =
     (this[key] as? JsonPrimitive)?.takeUnless(JsonPrimitive::isString)?.booleanOrNull

@@ -40,6 +40,7 @@ enum class DictationSessionErrorCode(val wire: String) {
 /** Closed set of dictation engine error codes aligned with the holt-live shared dictation vectors. */
 enum class DictationErrorCode(val wire: String) {
     Disabled("disabled"),
+    ReusableDisabled("reusable_disabled"),
     HttpFallbackDisabled("http_fallback_disabled"),
     InvalidRequest("invalid_request"),
     QuotaExceeded("quota_exceeded"),
@@ -133,6 +134,7 @@ fun dictationSessionErrorCode(error: DictationError): DictationSessionErrorCode 
         DictationErrorCode.MicEnded -> DictationSessionErrorCode.MicEnded
         DictationErrorCode.MicSilent -> DictationSessionErrorCode.MicSilent
         DictationErrorCode.ConnectionLost -> DictationSessionErrorCode.ConnectionLost
+        DictationErrorCode.ReusableDisabled,
         DictationErrorCode.HttpFallbackDisabled,
         DictationErrorCode.DurationExceeded,
         DictationErrorCode.TooLarge,

@@ -86,8 +86,11 @@ import build.raft.app.data.RaftTelemetryPrivacy
 import build.raft.app.data.RaftVoiceDictationAudioRecorder
 import build.raft.app.data.RaftVoiceDictationV2PermitApi
 import build.raft.app.data.defaultVoiceDictationPlatformPorts
+import build.raft.app.data.VoiceDictationReusablePoolRegistry
+import build.raft.app.data.buildVoiceDictationReusableScopeKey
 import build.raft.dictation.core.DictationAudioSource
 import build.raft.dictation.core.DictationOpusEncoderFactory
+import build.raft.dictation.core.DictationReusablePool
 import build.raft.app.data.RaftVoiceFeedbackNetworkApi
 import build.raft.app.data.SharedServerFeatureFlags
 import build.raft.app.data.StoredAuthSession
@@ -375,8 +378,20 @@ private object VoiceDictationProcessWarmup {
     private val sessionSeqCounter = atomic(0)
     private val enginePreloaded = atomic(false)
     private var lastAccountId: String? = null
+    private var lastServerId: String? = null
     private var lastStreamUrl: String? = null
     private var lastHealthPrewarmAtMs: Long = 0L
+
+    fun onActiveServerChanged(serverId: String?): Boolean {
+        val cleanServer = serverId?.trim()?.takeIf { it.isNotEmpty() }
+        return synchronized(lock) {
+            val switched = lastServerId != null && cleanServer != null && lastServerId != cleanServer
+            if (cleanServer != null) {
+                lastServerId = cleanServer
+            }
+            switched
+        }
+    }
 
     fun nextSessionSeq(): Int = sessionSeqCounter.incrementAndGet()
 
@@ -409,6 +424,7 @@ private object VoiceDictationProcessWarmup {
     fun clearAccountState() {
         synchronized(lock) {
             lastAccountId = null
+            lastServerId = null
             lastStreamUrl = null
             lastHealthPrewarmAtMs = 0L
         }
@@ -484,6 +500,8 @@ internal class ThreadVoiceDictationHost(
     val onSubmitFeedback: (suspend (serverId: String, request: VoiceDictationFeedbackRequest) -> VoiceFeedbackSubmitOutcome)? = null,
     val collectContactHints: () -> List<String>? = { null },
     val lowQuotaDismissState: ThreadVoiceDictationLowQuotaDismissState = ThreadVoiceDictationLowQuotaDismissState(),
+    val reusablePermitEnabled: Boolean = false,
+    val reusableScopeKey: String? = null,
 ) {
     fun canShow(composerEditable: Boolean): Boolean =
         canShowComposerVoiceDictation(
@@ -555,6 +573,10 @@ internal fun rememberComposerVoiceDictationHost(
         remember(serverFeatureFlags, serverIdObj, flagRevision) {
             serverFeatureFlags.isVoiceDictationCoreLegacyEnabled(serverIdObj)
         }
+    val reusableFlagEnabled =
+        remember(serverFeatureFlags, serverIdObj, flagRevision, flagEnabled, useLegacyDictationController) {
+            flagEnabled && !useLegacyDictationController && serverFeatureFlags.isVoiceDictationReusablePermitEnabled(serverIdObj)
+        }
     val sampleFeedbackEnabled =
         remember(serverFeatureFlags, serverIdObj, flagRevision) {
             serverFeatureFlags.isVoiceFeedbackSampleEnabled(serverIdObj)
@@ -593,6 +615,8 @@ internal fun rememberComposerVoiceDictationHost(
                 )
         }
     val useProcessWarmup = streamConnector === SharedVoiceDictationStreamConnector
+    val isolatedTestReusablePool = remember(useProcessWarmup) { if (useProcessWarmup) null else DictationReusablePool() }
+    val resolvedReusablePool = if (useProcessWarmup) VoiceDictationReusablePoolRegistry.pool else isolatedTestReusablePool
     val currentSignedInUserId by rememberUpdatedState(signedInUserId)
     val controller =
         remember(
@@ -608,6 +632,7 @@ internal fun rememberComposerVoiceDictationHost(
             httpUploader,
             useLegacyDictationController,
             useProcessWarmup,
+            resolvedReusablePool,
         ) {
             VoiceDictationV2Controller(
                 permitApi = permitApi,
@@ -644,25 +669,44 @@ internal fun rememberComposerVoiceDictationHost(
                     } else {
                         null
                     },
+                reusablePool = resolvedReusablePool,
             )
         }
     val lowQuotaDismissState = remember(controller) { ThreadVoiceDictationLowQuotaDismissState() }
 
     DisposableEffect(controller) {
-        onDispose { controller.cancel() }
+        onDispose {
+            controller.cancel()
+            isolatedTestReusablePool?.clearAll("disposed")
+        }
     }
 
     LaunchedEffect(controller, effectiveServerId, effectiveChannelId, effectiveThreadId, signedInUserId) {
         if (signedInUserId == null || effectiveServerId == null) {
             if (useProcessWarmup && signedInUserId == null) {
                 VoiceDictationProcessWarmup.clearAccountState()
+                VoiceDictationReusablePoolRegistry.clearAll("signed_out")
             }
             controller.onOwnerChanged(serverId = null)
         } else {
+            if (useProcessWarmup && VoiceDictationProcessWarmup.onActiveServerChanged(effectiveServerId)) {
+                VoiceDictationReusablePoolRegistry.closeWarmStreams("server_switched")
+            }
             controller.onOwnerChanged(
                 serverId = effectiveServerId,
                 channelId = effectiveChannelId,
                 threadId = effectiveThreadId,
+            )
+        }
+    }
+
+    LaunchedEffect(useProcessWarmup, effectiveServerId, flagEnabled, reusableFlagEnabled, serverFeatureFlags, serverIdObj, flagRevision) {
+        if (!useProcessWarmup || effectiveServerId == null || serverIdObj == null) return@LaunchedEffect
+        if (!serverFeatureFlags.snapshotFor(serverIdObj).resolved) return@LaunchedEffect
+        if (!flagEnabled || !reusableFlagEnabled) {
+            VoiceDictationReusablePoolRegistry.invalidateServer(
+                serverId = effectiveServerId,
+                reason = if (!flagEnabled) "dictation_flag_disabled" else "reusable_flag_disabled",
             )
         }
     }
@@ -677,32 +721,44 @@ internal fun rememberComposerVoiceDictationHost(
         controller,
         active,
         flagEnabled,
+        reusableFlagEnabled,
         viewerIsGuest,
         recorderAvailable,
         surfaceEditable,
+        effectiveServerId,
         signedInUserId,
         useProcessWarmup,
     ) {
-        if (!useProcessWarmup || !active || !flagEnabled || viewerIsGuest || !recorderAvailable || !surfaceEditable || signedInUserId == null) {
+        if (!active || !flagEnabled || viewerIsGuest || !recorderAvailable || !surfaceEditable || signedInUserId == null) {
             return@ThreadAfterMotionEffect
         }
         runCatchingPreservingCancellation {
-            withContext(Dispatchers.Default) {
-                // Warm lazy OkHttp/Darwin client & SSL context off the critical mic-tap path.
-                sharedVoiceDictationHttpClient
+            if (useProcessWarmup) {
+                withContext(Dispatchers.Default) {
+                    // Warm lazy OkHttp/Darwin client & SSL context off the critical mic-tap path.
+                    sharedVoiceDictationHttpClient
+                }
+                val streamUrlForHealth =
+                    VoiceDictationProcessWarmup.consumeStreamUrlForHealthPrewarm(
+                        accountId = signedInUserId,
+                        nowMs = Clock.System.now().toEpochMilliseconds(),
+                    )
+                controller.prewarm(streamUrl = streamUrlForHealth)
+                VoiceDictationProcessWarmup.markEnginePreloaded()
             }
-            val streamUrlForHealth =
-                VoiceDictationProcessWarmup.consumeStreamUrlForHealthPrewarm(
-                    accountId = signedInUserId,
-                    nowMs = Clock.System.now().toEpochMilliseconds(),
+            if (reusableFlagEnabled && effectiveServerId != null) {
+                controller.prewarmReusable(
+                    serverId = effectiveServerId,
+                    userId = signedInUserId,
+                    openWarmStream = true,
                 )
-            controller.prewarm(streamUrl = streamUrlForHealth)
-            VoiceDictationProcessWarmup.markEnginePreloaded()
+            }
         }
     }
 
     return remember(
         flagEnabled,
+        reusableFlagEnabled,
         sampleFeedbackEnabled,
         viewerIsGuest,
         recorderAvailable,
@@ -716,8 +772,20 @@ internal fun rememberComposerVoiceDictationHost(
         surfaceEditable,
         collectContactHints,
         lowQuotaDismissState,
+        useProcessWarmup,
     ) {
         val dictationEligible = flagEnabled && surfaceEditable && effectiveServerId != null && signedInUserId != null
+        val reusableEligible = dictationEligible && reusableFlagEnabled
+        val reusableScopeKey =
+            if (reusableEligible) {
+                if (useProcessWarmup) {
+                    VoiceDictationReusablePoolRegistry.trackScope(effectiveServerId, signedInUserId)
+                } else {
+                    buildVoiceDictationReusableScopeKey(effectiveServerId, signedInUserId)
+                }
+            } else {
+                null
+            }
         ThreadVoiceDictationHost(
             flagEnabled = dictationEligible,
             viewerIsGuest = viewerIsGuest,
@@ -731,6 +799,8 @@ internal fun rememberComposerVoiceDictationHost(
             onSubmitFeedback = submitFeedbackHandler,
             collectContactHints = collectContactHints,
             lowQuotaDismissState = lowQuotaDismissState,
+            reusablePermitEnabled = reusableEligible,
+            reusableScopeKey = reusableScopeKey,
         )
     }
 }

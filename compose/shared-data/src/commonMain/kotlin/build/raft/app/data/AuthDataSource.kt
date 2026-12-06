@@ -1751,6 +1751,7 @@ class SharedAuthDataSource(
                 clearAccountImageCaches(source = "logout")
                 clearAccountWebViewStorage(source = "logout")
                 RaftShareSuggestionsHostProvider.clear("logout")
+                VoiceDictationReusablePoolRegistry.clearAll("logout")
                 // Tenny / #proj-deploy:#50: Settings > Log out ALWAYS clears this device's session
                 // so the user is never trapped signed-in. On 503 primary_unavailable, keep only the
                 // refresh token in memory to retry POST /auth/logout without an Authorization header
@@ -1770,6 +1771,7 @@ class SharedAuthDataSource(
                 clearAccountImageCaches(source = "logout")
                 clearAccountWebViewStorage(source = "logout")
                 RaftShareSuggestionsHostProvider.clear("logout")
+                VoiceDictationReusablePoolRegistry.clearAll("logout")
             }
             diagnosticsLogger("auth_logout_cleared serverRevocation=$serverRevocation")
             SharedAuthResult.Success(Unit)
@@ -1797,6 +1799,7 @@ class SharedAuthDataSource(
         clearAccountImageCaches(source)
         clearAccountWebViewStorage(source)
         RaftShareSuggestionsHostProvider.clear("session_cleared:$reason")
+        VoiceDictationReusablePoolRegistry.clearAll("session_cleared:$reason")
     }
 
     private suspend fun replaceAuthenticatedSessionAndRetireChangedAccount(
@@ -1828,6 +1831,7 @@ class SharedAuthDataSource(
             // session so async cleanup can never race and wipe the new account's injected token.
             clearAccountWebViewStorage(source)
             RaftShareSuggestionsHostProvider.clear("account_changed:$source")
+            VoiceDictationReusablePoolRegistry.clearAll("account_changed:$source")
         }
         if (!sessionStore.replaceAuthenticatedSessionIfCurrent(session, isCurrent)) return false
         retireCapturedAvatarOwners(capture, source)
