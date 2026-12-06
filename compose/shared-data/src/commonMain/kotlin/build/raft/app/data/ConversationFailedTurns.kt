@@ -46,6 +46,21 @@ import kotlinx.serialization.json.put
 /** Countdown refresh cadence for future `quota_exhausted` reset times (slock `QUOTA_TICK_MS`). */
 const val FAILED_TURN_QUOTA_TICK_MS: Long = 60_000L
 
+/**
+ * Matches web/shared `isFailedTurnQuotaResetElapsed` (botiverse/slock#18396): a `quota_exhausted`
+ * notice with a known `resetsAt` that has not been unblocked early by a manager (`canRetry == false`)
+ * expires automatically once `nowMs >= resetsAt` instead of flipping to Retry.
+ */
+fun isFailedTurnQuotaResetElapsed(
+    notice: AgentFailedTurnNotice,
+    nowMs: Long,
+): Boolean {
+    if (notice.failureClass != AgentFailedTurnFailureClass.QuotaExhausted) return false
+    if (notice.canRetry) return false
+    val resetsAtMs = notice.resetsAt?.let(::parseRaftTimestampEpochMillisOrNull) ?: return false
+    return nowMs >= resetsAtMs
+}
+
 /** Target conversation for failed-turn notices: parent channel plus optional thread root message. */
 data class FailedTurnConversationTarget(
     val channelId: String,
@@ -493,6 +508,7 @@ class SharedConversationFailedTurnStore @RaftCoreInternalApi constructor(
     ): Boolean =
         synchronized(lock) {
             val cleanServer = serverId.trim().takeIf { it.isNotEmpty() } ?: return@synchronized false
+            if (isFailedTurnQuotaResetElapsed(notice, nowMs)) return@synchronized false
             ensureServerLocked(cleanServer)
             val key = notice.conversationKey()
             val agentId = notice.agentId.value
@@ -504,6 +520,36 @@ class SharedConversationFailedTurnStore @RaftCoreInternalApi constructor(
             pushedAtMs.getOrPut(key) { mutableMapOf() }[agentId] = nowMs
             mutableState.value = current.copy(byConversation = current.byConversation + (key to nextEntries))
             true
+        }
+
+    /**
+     * Immediately drops locally held `quota_exhausted` notices whose `resetsAt` has elapsed
+     * (slock#18396), so the notice vanishes at 0 ms when the reset timer fires without waiting
+     * for the companion REST refresh or sweeper broadcast.
+     */
+    fun pruneExpiredQuotaNotices(
+        serverId: String,
+        target: FailedTurnConversationTarget,
+        nowMs: Long = now(),
+    ): Int =
+        synchronized(lock) {
+            val cleanServer = serverId.trim().takeIf { it.isNotEmpty() } ?: return@synchronized 0
+            val current = mutableState.value
+            if (current.serverId != cleanServer) return@synchronized 0
+            val key = target.conversationKey()
+            val previous = current.byConversation[key] ?: return@synchronized 0
+            val expired = previous.filterValues { isFailedTurnQuotaResetElapsed(it.notice, nowMs) }
+            if (expired.isEmpty()) return@synchronized 0
+            val nextEntries = previous - expired.keys
+            val nextByConversation =
+                if (nextEntries.isEmpty()) current.byConversation - key else current.byConversation + (key to nextEntries)
+            val expiredTurnIds = expired.values.mapTo(HashSet()) { it.notice.turnId }
+            mutableState.value =
+                current.copy(
+                    byConversation = nextByConversation,
+                    retryingTurnIds = current.retryingTurnIds - expiredTurnIds,
+                )
+            expired.size
         }
 
     /** Applies one `agent:turn_failed_cleared` push (or optimistic local retry clear) and records its timestamp. */
@@ -701,6 +747,7 @@ class SharedConversationFailedTurnStore @RaftCoreInternalApi constructor(
         fun isNewerPush(agentId: String): Boolean = (pushed[agentId] ?: Long.MIN_VALUE) >= requestStartMs
         val nextEntries = LinkedHashMap<String, HeldFailedTurnNotice>()
         for (incoming in notices) {
+            if (isFailedTurnQuotaResetElapsed(incoming, nowMs)) continue
             val agentId = incoming.agentId.value
             if (isNewerPush(agentId)) continue
             if (isNewerFailedTurnNotice(incoming, nextEntries[agentId]?.notice)) {
@@ -708,7 +755,9 @@ class SharedConversationFailedTurnStore @RaftCoreInternalApi constructor(
             }
         }
         for ((agentId, held) in previous) {
-            if (isNewerPush(agentId)) nextEntries[agentId] = held
+            if (isNewerPush(agentId) && !isFailedTurnQuotaResetElapsed(held.notice, nowMs)) {
+                nextEntries[agentId] = held
+            }
         }
         val nextByConversation =
             if (nextEntries.isEmpty()) current.byConversation - key else current.byConversation + (key to nextEntries)
