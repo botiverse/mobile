@@ -2,7 +2,6 @@ package build.raft.app.data
 
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
@@ -141,7 +140,7 @@ class ArtifactReviewDraftsApiTest {
                     bodyText = """{"drafts":[{"artifactId":"pt_11111111-1111-4111-8111-111111111111","title":"Plan","draftCount":2,"latestBody":[{"type":"text","text":"Check v2"}],"latestHasImages":false,"updatedAt":"2026-12-07T05:00:00.000Z"}],"hasMore":false}""",
                 )
             )
-            advanceUntilIdle()
+            runCurrent()
             assertEquals(1, calls)
             val loaded = store.current("u1", "s1")
             assertTrue(loaded.settled)
@@ -158,7 +157,7 @@ class ArtifactReviewDraftsApiTest {
             now += 20_000L
             nextResponse = HomeNetworkResponse(code = 500, bodyText = "error")
             store.refresh(accountId = "u1", serverId = "s1", minAgeMillis = ARTIFACT_REVIEW_DRAFTS_FOCUS_REFRESH_MS)
-            advanceUntilIdle()
+            runCurrent()
             assertEquals(2, calls)
             assertEquals(1, store.current("u1", "s1").entries.size)
             assertTrue(store.current("u1", "s1").settled)
@@ -170,7 +169,7 @@ class ArtifactReviewDraftsApiTest {
 
             nextResponse = HomeNetworkResponse(code = 200, bodyText = """{"drafts":[],"hasMore":false}""")
             store.refresh(accountId = "u1", serverId = "s1", force = true)
-            advanceUntilIdle()
+            runCurrent()
             assertEquals(3, calls)
             assertEquals(emptyList(), store.current("u1", "s1").entries)
         }
@@ -196,7 +195,7 @@ class ArtifactReviewDraftsApiTest {
             val store = SharedArtifactReviewDraftsStore(api = api, scope = backgroundScope, nowMillis = { now })
 
             store.refresh(accountId = "u1", serverId = "s1")
-            advanceUntilIdle()
+            runCurrent()
             assertEquals(1, calls)
             assertEquals(ArtifactReviewDraftsState.Empty, store.current("u1", "s1"))
             // Definite absence caches fetchedAt so non-forced refresh with minAge=null does not loop.
@@ -216,7 +215,7 @@ class ArtifactReviewDraftsApiTest {
                     bodyText = """{"drafts":[{"artifactId":"pt_11111111-1111-4111-8111-111111111111","title":"Stale","draftCount":1,"latestBody":[],"latestHasImages":false,"updatedAt":"2026-12-07T05:00:00.000Z"}],"hasMore":false}""",
                 )
             )
-            advanceUntilIdle()
+            runCurrent()
             assertEquals(emptyList(), store.current("u1", "s1").entries)
 
             // clearAll drops every scope cleanly.
@@ -249,7 +248,7 @@ class ArtifactReviewDraftsApiTest {
             val store = SharedArtifactReviewDraftsStore(api = api, scope = backgroundScope, nowMillis = { now })
 
             store.refresh(accountId = "u1", serverId = "s1")
-            advanceUntilIdle()
+            runCurrent()
             assertEquals("Initial", store.current("u1", "s1").entries.single().title)
 
             // Start a background refresh (call #2) that is still in-flight when the Artifact viewer closes.
@@ -280,7 +279,7 @@ class ArtifactReviewDraftsApiTest {
                     bodyText = """{"drafts":[{"artifactId":"pt_11111111-1111-4111-8111-111111111111","title":"PostEdit","draftCount":2,"latestBody":[{"type":"text","text":"v2"}],"latestHasImages":false,"updatedAt":"2026-12-07T05:00:00.000Z"}],"hasMore":false}""",
                 )
             )
-            advanceUntilIdle()
+            runCurrent()
             assertEquals(3, calls)
             assertEquals("PostEdit", store.current("u1", "s1").entries.single().title)
             assertEquals(2, store.current("u1", "s1").entries.single().draftCount)
