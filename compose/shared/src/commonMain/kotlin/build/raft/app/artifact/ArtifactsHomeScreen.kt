@@ -53,6 +53,8 @@ import build.raft.app.data.ArtifactsHomeStatus
 import build.raft.app.data.ArtifactsHomeStatusFilter
 import build.raft.app.data.ArtifactsHomeView
 import build.raft.app.data.ARTIFACTS_HOME_SEARCH_MAX_CHARS
+import build.raft.app.data.ArtifactsHomeConversation
+import build.raft.app.data.isAgentLoungeSlug
 import build.raft.app.data.artifactCanonicalId
 import build.raft.app.data.artifactDateTimestamp
 import build.raft.app.data.buildArtifactsHomeGroups
@@ -347,7 +349,7 @@ private fun artifactsHomeConversationChoice(
     val valueLabel =
         when (place) {
             is ArtifactsHomePlace.Home -> homeLabels.getValue(place.scope)
-            is ArtifactsHomePlace.Conversation -> place.conversation.label
+            is ArtifactsHomePlace.Conversation -> artifactsHomeConversationLabel(place.conversation)
             null -> null
         }
     val label = stringResource(Res.string.artifacts_dashboard_conversation_label)
@@ -570,10 +572,18 @@ private fun ArtifactsHomeConversationChoices(
             conversations.map { conversation ->
                 RaftComboboxOption(
                     value = conversation.id,
-                    label = conversation.label,
+                    label = artifactsHomeConversationLabel(conversation),
                     group = groupTitle,
-                    // The server matched it (a DM's peer by handle too): keep it under the same words here.
-                    keywords = listOfNotNull(choices.text, conversation.name, conversation.peerDisplayName),
+                    // The server matched it (a DM's peer by handle too; a lounge by displayName or name):
+                    // keep it under the same words here.
+                    keywords =
+                        listOfNotNull(
+                            choices.text,
+                            conversation.name,
+                            conversation.peerDisplayName,
+                            conversation.loungeAgent?.displayName,
+                            conversation.loungeAgent?.name,
+                        ),
                     description = if (conversation.peer?.type == "agent") stringResource(Res.string.artifacts_dashboard_agent_tag) else null,
                 )
             }
@@ -625,9 +635,10 @@ private fun artifactsHomePlaceIcon(place: ArtifactsHomePlace?): RaftLucideIconNa
         null -> RaftLucideIconName.DirectMessage
         is ArtifactsHomePlace.Home -> if (place.scope == ArtifactsHomeScope.Public) RaftLucideIconName.Globe else RaftLucideIconName.Users
         is ArtifactsHomePlace.Conversation ->
-            when (place.conversation.type) {
-                "private" -> RaftLucideIconName.Private
-                "dm" -> RaftLucideIconName.DirectMessage
+            when {
+                place.conversation.loungeAgent != null || isAgentLoungeSlug(place.conversation.name) -> AgentLoungeIcon
+                place.conversation.type == "private" -> RaftLucideIconName.Private
+                place.conversation.type == "dm" -> RaftLucideIconName.DirectMessage
                 else -> RaftLucideIconName.Hash
             }
     }
@@ -1092,13 +1103,52 @@ private fun ArtifactsHomeMore(state: ArtifactsHomeState, horizontalPadding: Dp, 
 }
 
 /**
+ * Display label for a dashboard conversation filter entry (#triage:#789 / slock #18487):
+ * Lounges render via [formatLoungeTitle] without `#`, never `#_lounge-...`.
+ */
+internal fun artifactsHomeConversationLabelNow(
+    conversation: ArtifactsHomeConversation,
+    formatLoungeTitle: (String?) -> String = ::agentLoungeTitleNow,
+): String =
+    when {
+        conversation.loungeAgent != null -> formatLoungeTitle(conversation.loungeAgent?.preferredName)
+        isAgentLoungeSlug(conversation.name) -> formatLoungeTitle(null)
+        else -> conversation.label
+    }
+
+@Composable
+internal fun artifactsHomeConversationLabel(conversation: ArtifactsHomeConversation): String =
+    when {
+        conversation.loungeAgent != null -> agentLoungeTitle(conversation.loungeAgent?.preferredName)
+        isAgentLoungeSlug(conversation.name) -> agentLoungeTitle(null)
+        else -> conversation.label
+    }
+
+/**
  * A conversation home's label (web `homeConversationLabel`): `#name` for a channel, a shared
- * channel by its bare name, and "Shared channel" for one the reader's server has no copy of; a DM
+ * channel by its bare name, and "Shared channel" for one the reader's server has no copy of;
+ * a Lounge as "{Name}'s Lounge" (or bare "Lounge" if agent gone), with no `#`; a DM
  * by its peer (the caller says "Direct message with"). Null for a deleted conversation (no name).
  */
+internal fun artifactHomeConversationLabelNow(
+    home: ArtifactHome.Conversation,
+    sharedChannelLabel: String,
+    formatLoungeTitle: (String?) -> String = ::agentLoungeTitleNow,
+): String? =
+    when {
+        home.loungeAgent != null -> formatLoungeTitle(home.loungeAgent?.preferredName)
+        !home.dm && !home.joint && isAgentLoungeSlug(home.name) -> formatLoungeTitle(null)
+        home.sharedChannelWithoutCopy -> sharedChannelLabel
+        home.dm -> (home.peerDisplayName ?: home.name).takeIf { it.isNotBlank() }
+        home.joint -> home.name
+        else -> home.name.takeIf { it.isNotBlank() }?.let { "#$it" }
+    }
+
 @Composable
 internal fun artifactHomeConversationLabel(home: ArtifactHome.Conversation): String? =
     when {
+        home.loungeAgent != null -> agentLoungeTitle(home.loungeAgent?.preferredName)
+        !home.dm && !home.joint && isAgentLoungeSlug(home.name) -> agentLoungeTitle(null)
         home.sharedChannelWithoutCopy -> stringResource(Res.string.artifacts_scope_shared_channel)
         home.dm -> (home.peerDisplayName ?: home.name).takeIf { it.isNotBlank() }
         home.joint -> home.name

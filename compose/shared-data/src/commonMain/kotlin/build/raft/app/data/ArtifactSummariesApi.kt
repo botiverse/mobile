@@ -89,6 +89,8 @@ data class ArtifactHomeConversationWireDto(
      * search contract). Absent when it isn't, and from older servers: read absent as not archived.
      */
     val archived: Boolean? = null,
+    /** Present when this channel is an Agent Lounge (slock #18487). */
+    val loungeAgent: ChannelLoungeAgent? = null,
 )
 
 /** `ArtifactFacts`: raw counts for a card's fact line (web `artifactFacts.ts` formats them). */
@@ -309,6 +311,8 @@ sealed interface ArtifactHome {
         val archived: Boolean = false,
         /** A shared (`joint`) channel: named bare, without `#` (web `conversationLabel`). */
         val joint: Boolean = false,
+        /** Present when this channel is an Agent Lounge (slock #18487); all-null fields when agent row is gone. */
+        val loungeAgent: ChannelLoungeAgent? = null,
     ) : ArtifactHome {
         /**
          * A shared channel the reader's server has no copy of (it left the joint): the server sends
@@ -536,6 +540,7 @@ private fun JsonElement.toArtifactSummaryOrNull(): ArtifactSummary? {
                         peerDisplayName = it.peerDisplayName?.takeIf { peer -> peer.isNotBlank() },
                         archived = it.archived == true,
                         joint = it.type == "joint",
+                        loungeAgent = it.loungeAgent?.normalized(),
                     )
                 } ?: run {
                     reportProjectionRowDropped("artifact_summary", "conversation_home_missing")

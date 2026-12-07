@@ -34,6 +34,7 @@ import kotlinx.serialization.json.JsonElement
     val kind: String,
     val label: String? = null,
     val channelId: String? = null,
+    val loungeAgent: ChannelLoungeAgent? = null,
 )
 
 @Serializable
@@ -132,6 +133,8 @@ data class ActivityObjectRow(
     val homeKind: String = "",
     val homeLabel: String? = null,
     val homeChannelId: String? = null,
+    /** Present when the home channel is an Agent Lounge (slock #18487). */
+    val homeLoungeAgent: ChannelLoungeAgent? = null,
     val eventKind: String = "",
     val reason: String = "",
     val actorType: String = "",
@@ -262,6 +265,7 @@ fun activityObjectRowKey(objectKind: String, objectId: String): String = "object
             homeKind = wire.home.kind,
             homeLabel = wire.home.label,
             homeChannelId = wire.home.channelId,
+            homeLoungeAgent = wire.home.loungeAgent?.normalized(),
             eventKind = wire.latestEvent.eventKind,
             reason = wire.latestEvent.reason,
             actorType = wire.latestEvent.actor.type,

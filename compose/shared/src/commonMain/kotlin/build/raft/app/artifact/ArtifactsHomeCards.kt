@@ -63,6 +63,7 @@ import androidx.compose.ui.unit.dp
 import build.raft.app.components.RaftSlotIcon
 import build.raft.app.data.ArtifactHome
 import build.raft.app.data.ArtifactKind
+import build.raft.app.data.isAgentLoungeSlug
 import build.raft.app.data.ArtifactSettled
 import build.raft.app.data.ArtifactsHomeActor
 import build.raft.app.data.ArtifactsHomeDateGroupLabel
@@ -734,6 +735,19 @@ internal fun ArtifactCombinedCommentBadge(
  * `[globe] Anyone with the link`, the icon 12dp in the words' ink. Drawn only in lists that mix places
  * (the Artifacts home page's meta line, [ArtifactMetaLine], and a search hit's line).
  */
+internal fun artifactHomeInlineIcon(home: ArtifactHome): RaftLucideIconName =
+    when (home) {
+        ArtifactHome.Server -> RaftLucideIconName.Users
+        ArtifactHome.Public -> RaftLucideIconName.Globe
+        is ArtifactHome.Conversation ->
+            when {
+                home.loungeAgent != null || (!home.dm && !home.joint && isAgentLoungeSlug(home.name)) -> AgentLoungeIcon
+                home.private -> RaftLucideIconName.Private
+                home.dm -> RaftLucideIconName.DirectMessage
+                else -> RaftLucideIconName.Hash
+            }
+    }
+
 @Composable
 internal fun ArtifactHomeInline(
     home: ArtifactHome,
@@ -743,17 +757,7 @@ internal fun ArtifactHomeInline(
     style: TextStyle = RaftTheme.typography.caption,
     color: Color = RaftTheme.colors.foregroundMuted,
 ) {
-    val icon =
-        when (home) {
-            ArtifactHome.Server -> RaftLucideIconName.Users
-            ArtifactHome.Public -> RaftLucideIconName.Globe
-            is ArtifactHome.Conversation ->
-                when {
-                    home.private -> RaftLucideIconName.Private
-                    home.dm -> RaftLucideIconName.DirectMessage
-                    else -> RaftLucideIconName.Hash
-                }
-        }
+    val icon = artifactHomeInlineIcon(home)
     val text =
         when (home) {
             ArtifactHome.Server -> artifactsHomeScopeLabel(ArtifactsHomeScope.Server, serverName)
@@ -765,6 +769,8 @@ internal fun ArtifactHomeInline(
                 }
             is ArtifactHome.Conversation ->
                 when {
+                    home.loungeAgent != null -> agentLoungeTitle(home.loungeAgent?.preferredName)
+                    !home.dm && !home.joint && isAgentLoungeSlug(home.name) -> agentLoungeTitle(null)
                     home.sharedChannelWithoutCopy -> stringResource(Res.string.artifacts_scope_shared_channel)
                     home.dm -> (home.peerDisplayName ?: home.name).ifBlank { "#" }
                     else -> home.name.ifBlank { "#" }

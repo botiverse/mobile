@@ -605,7 +605,7 @@ private fun MembersAgentChatTabContent(
 }
 
 internal fun membersAgentChannelRowIcon(channel: AgentChannelSummary): RaftLucideIconName =
-    if (!channel.loungeAgentId.isNullOrBlank() || isAgentLoungeSlug(channel.name)) {
+    if (channel.loungeAgent != null || !channel.loungeAgentId.isNullOrBlank() || isAgentLoungeSlug(channel.name)) {
         AgentLoungeIcon
     } else {
         channel.type.threadChannelHeaderIcon()
@@ -618,7 +618,11 @@ internal fun membersAgentChannelRowLoungeAgentName(
     currentServerId: String?,
     serverMembersState: SharedServerMembersState,
 ): String? {
-    val loungeAgentId = channel.loungeAgentId?.trim()?.takeIf(String::isNotEmpty) ?: return null
+    channel.loungeAgent?.preferredName?.let(::loungeAgentDisplayName)?.let { return it }
+    val loungeAgentId =
+        channel.loungeAgent?.id?.trim()?.takeIf(String::isNotEmpty)
+            ?: channel.loungeAgentId?.trim()?.takeIf(String::isNotEmpty)
+            ?: return null
     val memberProfile =
         currentServerId
             ?.trim()
@@ -647,7 +651,9 @@ internal fun membersAgentChannelRowTitleNow(
     serverMembersState: SharedServerMembersState,
     formatLoungeTitle: (String?) -> String = ::agentLoungeTitleNow,
 ): String {
-    if (channel.loungeAgentId.isNullOrBlank() && !isAgentLoungeSlug(channel.name)) return channel.name
+    if (channel.loungeAgent == null && channel.loungeAgentId.isNullOrBlank() && !isAgentLoungeSlug(channel.name)) {
+        return channel.name
+    }
     val agentName = membersAgentChannelRowLoungeAgentName(channel, detail, currentServerId, serverMembersState)
     return formatLoungeTitle(agentName)
 }
@@ -662,7 +668,7 @@ private fun MembersAgentChannelRow(
 ) {
     // raft-ui ListRow (plain): the channel's 20dp icon (sofa for an agent's Lounge, slock #16325),
     // its name, its description (up to 2 lines); a muted channel ends with the bell-off icon and a soft Muted tag.
-    val isLounge = !channel.loungeAgentId.isNullOrBlank() || isAgentLoungeSlug(channel.name)
+    val isLounge = channel.loungeAgent != null || !channel.loungeAgentId.isNullOrBlank() || isAgentLoungeSlug(channel.name)
     val title =
         if (isLounge) {
             agentLoungeTitle(membersAgentChannelRowLoungeAgentName(channel, detail, currentServerId, serverMembersState))

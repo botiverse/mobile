@@ -427,6 +427,7 @@ private data class WireAgentChannelMembership(
     val activityMuted: Boolean = false,
     val muteFromSeq: Long? = null,
     val loungeAgentId: String? = null,
+    val loungeAgent: ChannelLoungeAgent? = null,
 )
 
 private fun WireAgentChannelMembership.toDomain(): AgentChannelSummary =
@@ -440,6 +441,7 @@ private fun WireAgentChannelMembership.toDomain(): AgentChannelSummary =
         activityMuted = activityMuted,
         muteFromSeq = muteFromSeq,
         loungeAgentId = loungeAgentId?.trim()?.takeIf { it.isNotEmpty() },
+        loungeAgent = loungeAgent?.normalized(),
     )
 
 @Serializable

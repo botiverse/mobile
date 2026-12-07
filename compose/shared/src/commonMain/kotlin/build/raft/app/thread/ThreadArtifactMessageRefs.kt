@@ -800,7 +800,7 @@ internal data class ArtifactMetaPlace(
     val serverName: String? = null,
 ) {
     /** web: a deleted conversation's home has no name: no place rather than an icon alone. */
-    val shown: Boolean get() = !(home is ArtifactHome.Conversation && home.name.isBlank())
+    val shown: Boolean get() = !(home is ArtifactHome.Conversation && home.loungeAgent == null && home.name.isBlank())
 }
 
 /**

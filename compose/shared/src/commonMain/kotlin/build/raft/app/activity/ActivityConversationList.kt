@@ -772,6 +772,9 @@ internal fun ActivityObjectRow.displayHomeText(
     formatLoungeTitle: (String?) -> String = ::agentLoungeTitleNow,
 ): String? {
     if (homeKind == "channel") {
+        homeLoungeAgent?.let { loungeAgent ->
+            return formatLoungeTitle(loungeAgent.preferredName)
+        }
         homeChannelId?.let { loungesByChannelId[it] }?.let { lounge ->
             return formatLoungeTitle(lounge.agentName)
         }
