@@ -47,8 +47,9 @@ internal fun actionCardSettledHaptic(
         is DataResult.Content ->
             when (result.data) {
                 is ActionCardExecuteOutcome.Executed -> true
-                // Someone else's earlier run, or the server asking for the form again: not this decision.
+                // Someone else's earlier run, ended card, or server asking for the form again: not this decision.
                 is ActionCardExecuteOutcome.AlreadyExecuted,
+                is ActionCardExecuteOutcome.Ended,
                 is ActionCardExecuteOutcome.FormRequired,
                 is ActionCardExecuteOutcome.FormInvalid -> null
             }

@@ -1216,6 +1216,8 @@
     <string name="thread_action_card_verb_decline_invite">Rechazar</string>
     <string name="thread_action_card_invite_external_handled_by">Gestionado por %1$s</string>
     <string name="thread_action_card_invite_external_declined_by">Rechazado por %1$s</string>
+    <string name="thread_action_card_closed_by">Cerrada por %1$s</string>
+    <string name="thread_action_card_withdrawn_line">Su agente retiró esta tarjeta. No se ejecutó nada.</string>
     <string name="thread_action_card_invite_external_unavailable">Esta tarjeta no se puede abrir ahora. Recarga para ver en qué estado está.</string>
     <string name="thread_action_card_busy_working">Procesando…</string>
     <string name="thread_action_card_field_description">Descripción</string>

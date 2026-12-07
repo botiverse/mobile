@@ -1216,6 +1216,8 @@
     <string name="thread_action_card_verb_decline_invite">拒绝</string>
     <string name="thread_action_card_invite_external_handled_by">由 %1$s 处理</string>
     <string name="thread_action_card_invite_external_declined_by">由 %1$s 拒绝</string>
+    <string name="thread_action_card_closed_by">由 %1$s 关闭</string>
+    <string name="thread_action_card_withdrawn_line">Agent 撤回了这张卡片，未执行任何操作。</string>
     <string name="thread_action_card_invite_external_unavailable">现在无法打开这张卡片，请刷新查看它的状态。</string>
     <string name="thread_action_card_busy_working">处理中…</string>
     <string name="thread_action_card_field_description">描述</string>

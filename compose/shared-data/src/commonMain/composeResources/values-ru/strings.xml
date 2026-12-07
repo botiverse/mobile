@@ -1216,6 +1216,8 @@
     <string name="thread_action_card_verb_decline_invite">Отклонить</string>
     <string name="thread_action_card_invite_external_handled_by">Обработано: %1$s</string>
     <string name="thread_action_card_invite_external_declined_by">Отклонено: %1$s</string>
+    <string name="thread_action_card_closed_by">Закрыто: %1$s</string>
+    <string name="thread_action_card_withdrawn_line">Агент отозвал эту карточку. Ничего не выполнено.</string>
     <string name="thread_action_card_invite_external_unavailable">Сейчас не удаётся открыть эту карточку. Обновите страницу, чтобы узнать её статус.</string>
     <string name="thread_action_card_busy_working">Обработка…</string>
     <string name="thread_action_card_field_description">Описание</string>

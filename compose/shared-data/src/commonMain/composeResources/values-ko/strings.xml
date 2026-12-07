@@ -1216,6 +1216,8 @@
     <string name="thread_action_card_verb_decline_invite">거절</string>
     <string name="thread_action_card_invite_external_handled_by">%1$s 님이 처리함</string>
     <string name="thread_action_card_invite_external_declined_by">%1$s 님이 거절함</string>
+    <string name="thread_action_card_closed_by">%1$s 님이 닫음</string>
+    <string name="thread_action_card_withdrawn_line">에이전트가 이 카드를 철회했어요. 아무것도 실행되지 않았어요.</string>
     <string name="thread_action_card_invite_external_unavailable">지금은 이 카드를 열 수 없어요. 새로고침해서 현재 상태를 확인하세요.</string>
     <string name="thread_action_card_busy_working">처리 중…</string>
     <string name="thread_action_card_field_description">설명</string>

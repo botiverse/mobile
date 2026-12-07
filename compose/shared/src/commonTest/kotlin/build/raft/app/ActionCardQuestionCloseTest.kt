@@ -2,6 +2,7 @@ package build.raft.app
 
 import build.raft.app.data.ActionCardCloseOutcome
 import build.raft.app.data.ActionCardExecuteOutcome
+import build.raft.app.data.ActionCardResult
 import build.raft.app.data.ActionCardFormValue
 import build.raft.app.data.DataRequestPriority
 import build.raft.app.data.DataResult
@@ -203,6 +204,52 @@ class ActionCardQuestionCloseTest {
                 RaftIntegrationsActionsPushNetworkApi(RecordingNetworkClient(HomeNetworkResponse(401, null, """{"error":"Unauthorized"}"""))),
             )
         assertEquals("auth_required", assertIs<DataResult.NoPermission>(unauthClient.closeQuestionActionCard(MessageId("m-1"))).blocker.code)
+
+        // 409 CARD_WITHDRAWN & CARD_CLOSED on execute, close, and mark-executed carry ended metadata (slock #18521).
+        val withdrawnMeta = """{"kind":"action-card","state":"withdrawn","withdrawnAt":"2026-12-07T08:40:00Z","action":{"type":"channel:add_member"}}"""
+        val closedMeta =
+            """{"kind":"action-card","state":"closed","closedAt":"2026-12-07T08:41:00Z","closedBy":{"userId":"u-mei","handle":"mei"},"action":{"type":"channel:add_member"}}"""
+        val execWithdrawnClient =
+            RaftIntegrationsActionsPushApiClient(
+                RaftIntegrationsActionsPushNetworkApi(
+                    RecordingNetworkClient(
+                        HomeNetworkResponse(
+                            code = 409,
+                            bodyText = null,
+                            errorBodyText = """{"error":"The agent withdrew this card","errorCode":"CARD_WITHDRAWN","metadata":$withdrawnMeta}""",
+                        ),
+                    ),
+                ),
+            )
+        val execEnded =
+            assertIs<ActionCardExecuteOutcome.Ended>(
+                assertIs<DataResult.Content<ActionCardExecuteOutcome>>(execWithdrawnClient.executeActionCardSpec(MessageId("m-2"), "{}")).data,
+            )
+        assertTrue(assertNotNull(execEnded.card).isWithdrawn)
+        val markEnded =
+            assertIs<DataResult.Content<ActionCardResult>>(execWithdrawnClient.markActionExecuted(MessageId("m-2"), "{}")).data
+        assertTrue(markEnded.alreadyEnded)
+        assertTrue(assertNotNull(markEnded.actionCard).isWithdrawn)
+
+        val closeClosedClient =
+            RaftIntegrationsActionsPushApiClient(
+                RaftIntegrationsActionsPushNetworkApi(
+                    RecordingNetworkClient(
+                        HomeNetworkResponse(
+                            code = 409,
+                            bodyText = null,
+                            errorBodyText = """{"error":"This card was closed","errorCode":"CARD_CLOSED","metadata":$closedMeta}""",
+                        ),
+                    ),
+                ),
+            )
+        val closeEnded =
+            assertIs<ActionCardCloseOutcome.Closed>(
+                assertIs<DataResult.Content<ActionCardCloseOutcome>>(closeClosedClient.closeQuestionActionCard(MessageId("m-3"))).data,
+            )
+        assertTrue(closeEnded.alreadyEnded)
+        assertTrue(assertNotNull(closeEnded.card).isClosed)
+        assertEquals(ThreadActionCardClosedBy("u-mei", "mei"), closeEnded.card?.closedBy)
     }
 
     @Test

@@ -1147,6 +1147,10 @@ internal class ThreadActionCardSpecStore(
                         outcome.card?.let { applyCard(messageId, it) }
                         null
                     }
+                    is ActionCardExecuteOutcome.Ended -> {
+                        outcome.card?.let { applyCard(messageId, it) }
+                        null
+                    }
                     is ActionCardExecuteOutcome.FormRequired -> ThreadActionCardSpecError.FormRequired
                     is ActionCardExecuteOutcome.FormInvalid -> ThreadActionCardSpecError.Failed(outcome.serverMessage, outcome.traceId)
                 }
@@ -1584,6 +1588,10 @@ internal class ThreadActionCardSpecStore(
                         effectChannel.send(ThreadActionCardSpecEffect.AlreadyExecuted(outcome.card?.executedByUserName?.takeIf { it.isNotBlank() }))
                         null
                     }
+                    is ActionCardExecuteOutcome.Ended -> {
+                        outcome.card?.let { applyCard(messageId, it) }
+                        null
+                    }
                     is ActionCardExecuteOutcome.FormRequired -> ThreadActionCardSpecError.FormRequired
                     is ActionCardExecuteOutcome.FormInvalid -> ThreadActionCardSpecError.Failed(outcome.serverMessage, outcome.traceId)
                 }
@@ -1613,12 +1621,14 @@ internal class ThreadActionCardSpecStore(
                     when {
                         confirmOpen == null -> current.confirm
                         handledElsewhere && !confirmOpen.submitting -> null.also { closed = true }
+                        card.hasEnded && !confirmOpen.submitting -> null
                         else -> confirmOpen.copy(card = card)
                     },
                 form =
                     when {
                         formOpen == null -> current.form
                         handledElsewhere && !formOpen.submitting -> null.also { closed = true }
+                        card.hasEnded && !formOpen.submitting -> null
                         else -> formOpen.copy(card = card)
                     },
                 seatRequest =
