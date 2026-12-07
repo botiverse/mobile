@@ -165,6 +165,7 @@ import kotlinx.serialization.Serializable
     val activityMuted: Boolean = false,
     val muteFromSeq: Long? = null,
     val loungeAgentId: String? = null,
+    val loungeAgent: ChannelLoungeAgent? = null,
 )
 
 @Serializable
@@ -245,7 +246,18 @@ import kotlinx.serialization.Serializable
             },
         channels =
             detail.channels.map {
-                StoredAgentChannel(it.id, it.name, it.description, it.type, it.createdAt, it.archivedAt, it.activityMuted, it.muteFromSeq, it.loungeAgentId)
+                StoredAgentChannel(
+                    it.id,
+                    it.name,
+                    it.description,
+                    it.type,
+                    it.createdAt,
+                    it.archivedAt,
+                    it.activityMuted,
+                    it.muteFromSeq,
+                    it.loungeAgentId,
+                    it.loungeAgent,
+                )
             },
         reminders =
             detail.reminders.map {
@@ -390,7 +402,18 @@ private fun AgentDetailSummary.toStored(): StoredAgentSummary =
                     directMessages.map { AgentDmSummary(id = it.id, peerId = it.peerId, peerName = it.peerName, peerAvatarUrl = it.peerAvatarUrl, lastMessageAt = it.lastMessageAt) },
                 channels =
                     channels.map {
-                        AgentChannelSummary(it.id, it.name, it.description, it.type, it.createdAt, it.archivedAt, it.activityMuted, it.muteFromSeq, it.loungeAgentId)
+                        AgentChannelSummary(
+                            it.id,
+                            it.name,
+                            it.description,
+                            it.type,
+                            it.createdAt,
+                            it.archivedAt,
+                            it.activityMuted,
+                            it.muteFromSeq,
+                            it.loungeAgentId,
+                            it.loungeAgent,
+                        )
                     },
                 reminders =
                     reminders.map {

@@ -4,12 +4,22 @@ import build.raft.app.data.ActivityObjectRow
 import build.raft.app.data.AgentChannelSummary
 import build.raft.app.data.AgentDetailSnapshot
 import build.raft.app.data.AgentDetailSummary
+import build.raft.app.data.ArtifactHome
+import build.raft.app.data.ArtifactsHomeFilters
+import build.raft.app.data.ArtifactsHomePlace
+import build.raft.app.data.ChannelLoungeAgent
 import build.raft.app.data.HomeChannelRow
 import build.raft.app.data.InboxFilter
 import build.raft.app.data.InboxItem
 import build.raft.app.data.RaftAgentLounges
 import build.raft.app.data.SharedServerMembersEntry
 import build.raft.app.data.SharedServerMembersState
+import build.raft.app.data.encodeStoredArtifactsHomeFilters
+import build.raft.app.data.parseActivityObjectInboxItem
+import build.raft.app.data.parseArtifactsHomeConversations
+import build.raft.app.data.parseArtifactsHomePage
+import build.raft.app.data.parseSharedAgentChannels
+import build.raft.app.data.parseStoredArtifactsHomeFilters
 import build.raft.app.members.membersAgentChannelRowIcon
 import build.raft.app.members.membersAgentChannelRowTitleNow
 import build.raft.app.model.ChannelId
@@ -19,10 +29,15 @@ import build.raft.app.model.MemberKind
 import build.raft.app.model.MemberProfile
 import build.raft.app.model.ServerId
 import build.raft.app.model.ThreadId
+import build.raft.app.thread.ArtifactMetaPlace
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlinx.serialization.json.Json
 
 /**
  * #triage:#789 step 1: agent lounges never render their internal `_lounge-...` slug or a `#` prefix
@@ -196,5 +211,249 @@ class MembersAgentAndActivityLoungeTitleTest {
         assertEquals("#general", channelRow.displayHomeText(formatLoungeTitle = ::testLoungeTitle))
         val dmRow = objectRow.copy(homeKind = "dm", homeChannelId = "dm-1", homeLabel = "artin")
         assertEquals("@artin", dmRow.displayHomeText(formatLoungeTitle = ::testLoungeTitle))
+    }
+
+    @Test
+    fun agentChannelsPayloadUsesServerLoungeAgentForLegacySoftDeletedAndGoneAgents() {
+        val raw =
+            """
+            [
+              {
+                "id": "ch-legacy",
+                "name": "tenny-lounge",
+                "type": "channel",
+                "loungeAgentId": "agent-tenny",
+                "loungeAgent": { "id": "agent-tenny", "name": "tenny", "displayName": " Tenny CTO " }
+              },
+              {
+                "id": "ch-handle-only",
+                "name": "_lounge-scout-ab12",
+                "type": "channel",
+                "loungeAgentId": "agent-scout",
+                "loungeAgent": { "id": "agent-scout", "name": "scout", "displayName": "   " }
+              },
+              {
+                "id": "ch-gone",
+                "name": "old-lounge",
+                "type": "channel",
+                "loungeAgentId": null,
+                "loungeAgent": { "id": null, "name": null, "displayName": null }
+              },
+              {
+                "id": "ch-general",
+                "name": "general",
+                "type": "channel"
+              }
+            ]
+            """.trimIndent()
+        val snapshot = assertNotNull(parseSharedAgentChannels(raw, MemberId("agent-tenny")))
+        val emptyMembers = SharedServerMembersState()
+
+        val legacy = snapshot.channels[0]
+        assertEquals(AgentLoungeIcon, membersAgentChannelRowIcon(legacy))
+        assertEquals(
+            "Tenny CTO's Lounge",
+            membersAgentChannelRowTitleNow(legacy, null, "server-a", emptyMembers, ::testLoungeTitle),
+        )
+
+        val handleOnly = snapshot.channels[1]
+        assertEquals(AgentLoungeIcon, membersAgentChannelRowIcon(handleOnly))
+        assertEquals(
+            "scout's Lounge",
+            membersAgentChannelRowTitleNow(handleOnly, null, "server-a", emptyMembers, ::testLoungeTitle),
+        )
+
+        val gone = snapshot.channels[2]
+        assertEquals(AgentLoungeIcon, membersAgentChannelRowIcon(gone))
+        assertEquals(
+            "Lounge",
+            membersAgentChannelRowTitleNow(gone, null, "server-a", emptyMembers, ::testLoungeTitle),
+        )
+
+        val general = snapshot.channels[3]
+        assertNull(general.loungeAgent)
+        assertEquals("general", membersAgentChannelRowTitleNow(general, null, "server-a", emptyMembers, ::testLoungeTitle))
+    }
+
+    @Test
+    fun activityObjectRowParsesAndFormatsServerHomeLoungeAgentWithoutLocalCache() {
+        fun itemJson(homeJson: String): String =
+            """
+            {
+              "kind": "object",
+              "objectKind": "artifact",
+              "objectId": "art-1",
+              "home": $homeJson,
+              "latestEvent": {
+                "eventKind": "version",
+                "reason": "following",
+                "actor": { "type": "agent", "id": "agent-1", "name": "Scout" },
+                "at": "2026-12-07T03:00:00.000Z"
+              },
+              "unreadCount": 1,
+              "hasMention": false,
+              "isFollowing": true,
+              "lastActivityAt": "2026-12-07T03:00:00.000Z",
+              "doneFrontierSeq": "10"
+            }
+            """.trimIndent()
+
+        val liveItem =
+            assertNotNull(
+                parseActivityObjectInboxItem(
+                    Json.parseToJsonElement(
+                        itemJson(
+                            """{ "kind": "channel", "label": "tenny-lounge", "channelId": "ch-legacy", "loungeAgent": { "id": "a-1", "name": "tenny", "displayName": "Tenny" } }"""
+                        )
+                    )
+                )
+            )
+        assertEquals(
+            "Tenny's Lounge",
+            liveItem.activityObject?.displayHomeText(formatLoungeTitle = ::testLoungeTitle),
+        )
+        assertEquals(
+            "Tenny's Lounge",
+            liveItem.activityConversationRowModel(
+                ActivityConversationListContext.Empty,
+                InboxFilter.All,
+                formatLoungeTitle = ::testLoungeTitle,
+            ).objectLine?.home,
+        )
+
+        val goneItem =
+            assertNotNull(
+                parseActivityObjectInboxItem(
+                    Json.parseToJsonElement(
+                        itemJson(
+                            """{ "kind": "channel", "label": "old-lounge", "channelId": "ch-gone", "loungeAgent": { "id": null, "name": null, "displayName": null } }"""
+                        )
+                    )
+                )
+            )
+        assertEquals("Lounge", goneItem.activityObject?.displayHomeText(formatLoungeTitle = ::testLoungeTitle))
+
+        val plainItem =
+            assertNotNull(
+                parseActivityObjectInboxItem(
+                    Json.parseToJsonElement(
+                        itemJson("""{ "kind": "channel", "label": "general", "channelId": "ch-gen" }""")
+                    )
+                )
+            )
+        assertNull(plainItem.activityObject?.homeLoungeAgent)
+        assertEquals("#general", plainItem.activityObject?.displayHomeText(formatLoungeTitle = ::testLoungeTitle))
+    }
+
+    @Test
+    fun artifactHomesAndDashboardConversationsFormatServerLoungeAgentAndPersistInFilters() {
+        val pageJson =
+            """
+            {
+              "rows": [
+                {
+                  "card": {
+                    "id": "pt_live",
+                    "url": "https://app.raft.build/artifacts/pt_live",
+                    "title": "Plan",
+                    "kind": "document",
+                    "version": 1,
+                    "pinned": false,
+                    "latestVersion": 1,
+                    "author": { "type": "agent", "id": "a-1", "name": "tenny", "displayName": "Tenny" },
+                    "createdAt": "2026-12-07T03:00:00.000Z",
+                    "updatedAt": "2026-12-07T03:00:00.000Z",
+                    "commentCount": 0,
+                    "home": {
+                      "kind": "conversation",
+                      "conversation": {
+                        "id": "ch-1",
+                        "name": "tenny-lounge",
+                        "type": "channel",
+                        "loungeAgent": { "id": "a-1", "name": "tenny", "displayName": "Tenny" }
+                      }
+                    }
+                  }
+                },
+                {
+                  "card": {
+                    "id": "pt_gone",
+                    "url": "https://app.raft.build/artifacts/pt_gone",
+                    "title": "Old",
+                    "kind": "document",
+                    "version": 1,
+                    "pinned": false,
+                    "latestVersion": 1,
+                    "author": { "type": "user", "id": "u-1", "name": "artin", "displayName": "Artin" },
+                    "createdAt": "2026-12-07T03:00:00.000Z",
+                    "updatedAt": "2026-12-07T03:00:00.000Z",
+                    "commentCount": 0,
+                    "home": {
+                      "kind": "conversation",
+                      "conversation": {
+                        "id": "ch-2",
+                        "name": "",
+                        "type": "channel",
+                        "loungeAgent": { "id": null, "name": null, "displayName": null }
+                      }
+                    }
+                  }
+                }
+              ],
+              "nextCursor": null
+            }
+            """.trimIndent()
+        val page = assertNotNull(parseArtifactsHomePage(pageJson))
+        val liveHome = page.rows[0].summary.home as ArtifactHome.Conversation
+        assertEquals(ChannelLoungeAgent(id = "a-1", name = "tenny", displayName = "Tenny"), liveHome.loungeAgent)
+        assertEquals(AgentLoungeIcon, artifactHomeInlineIcon(liveHome))
+        assertEquals("Tenny's Lounge", artifactHomeConversationLabelNow(liveHome, "Shared channel", ::testLoungeTitle))
+
+        val goneHome = page.rows[1].summary.home as ArtifactHome.Conversation
+        assertEquals(ChannelLoungeAgent(id = null, name = null, displayName = null), goneHome.loungeAgent)
+        assertTrue(ArtifactMetaPlace(goneHome).shown)
+        assertEquals(AgentLoungeIcon, artifactHomeInlineIcon(goneHome))
+        assertEquals("Lounge", artifactHomeConversationLabelNow(goneHome, "Shared channel", ::testLoungeTitle))
+
+        val conversations =
+            assertNotNull(
+                parseArtifactsHomeConversations(
+                    """
+                    {
+                      "conversations": [
+                        {
+                          "id": "ch-1",
+                          "name": "_lounge-tenny-ab12",
+                          "type": "channel",
+                          "count": 2,
+                          "updatedAt": "2026-12-07T03:00:00.000Z",
+                          "loungeAgent": { "id": "a-1", "name": "tenny", "displayName": "Tenny" }
+                        },
+                        {
+                          "id": "ch-2",
+                          "name": "legacy-lounge",
+                          "type": "channel",
+                          "count": 1,
+                          "updatedAt": "2026-12-07T03:00:00.000Z",
+                          "loungeAgent": { "id": null, "name": null, "displayName": null }
+                        }
+                      ]
+                    }
+                    """.trimIndent()
+                )
+            )
+        assertEquals("Tenny's Lounge", artifactsHomeConversationLabelNow(conversations[0], ::testLoungeTitle))
+        assertEquals("Lounge", artifactsHomeConversationLabelNow(conversations[1], ::testLoungeTitle))
+
+        // Stored Artifacts home filter preserves loungeAgent across restarts.
+        val encoded =
+            encodeStoredArtifactsHomeFilters(
+                ArtifactsHomeFilters(place = ArtifactsHomePlace.Conversation(conversations[0])),
+                atMillis = 1_700_000_000_000L,
+            )
+        val restored = parseStoredArtifactsHomeFilters(encoded)
+        val restoredPlace = restored.place as ArtifactsHomePlace.Conversation
+        assertEquals(conversations[0].loungeAgent, restoredPlace.conversation.loungeAgent)
+        assertEquals("Tenny's Lounge", artifactsHomeConversationLabelNow(restoredPlace.conversation, ::testLoungeTitle))
     }
 }

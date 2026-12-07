@@ -306,6 +306,30 @@ private fun parseStoredPlace(raw: JsonObject?): ArtifactsHomePlace? {
                     is JsonObject -> parseStoredActor(peerElem) ?: return null
                     else -> return null
                 }
+            val loungeAgentElem = c["loungeAgent"]
+            val loungeAgent =
+                when (loungeAgentElem) {
+                    null, JsonNull -> null
+                    is JsonObject -> {
+                        val laId = loungeAgentElem["id"]?.let { elem ->
+                            if (elem is JsonNull) null
+                            else (elem as? JsonPrimitive)?.takeIf { it.isString && it.content.length <= MAX_NAME_LEN }?.content
+                                ?: return null
+                        }
+                        val laName = loungeAgentElem["name"]?.let { elem ->
+                            if (elem is JsonNull) null
+                            else (elem as? JsonPrimitive)?.takeIf { it.isString && it.content.length <= MAX_NAME_LEN }?.content
+                                ?: return null
+                        }
+                        val laDisplayName = loungeAgentElem["displayName"]?.let { elem ->
+                            if (elem is JsonNull) null
+                            else (elem as? JsonPrimitive)?.takeIf { it.isString && it.content.length <= MAX_NAME_LEN }?.content
+                                ?: return null
+                        }
+                        ChannelLoungeAgent(id = laId, name = laName, displayName = laDisplayName).normalized()
+                    }
+                    else -> return null
+                }
             ArtifactsHomePlace.Conversation(
                 ArtifactsHomeConversation(
                     id = id,
@@ -316,6 +340,7 @@ private fun parseStoredPlace(raw: JsonObject?): ArtifactsHomePlace? {
                     count = count,
                     updatedAt = updatedAt,
                     archived = archived,
+                    loungeAgent = loungeAgent,
                 ),
             )
         }
@@ -392,6 +417,16 @@ private fun encodeActorJson(actor: ArtifactsHomeActor): JsonObject =
                         if (c.type == "dm") {
                             c.peerDisplayName?.let { put("peerDisplayName", it) }
                             c.peer?.let { put("peer", encodeActorJson(it)) }
+                        }
+                        c.loungeAgent?.let { la ->
+                            put(
+                                "loungeAgent",
+                                buildJsonObject {
+                                    if (la.id != null) put("id", la.id) else put("id", JsonNull)
+                                    if (la.name != null) put("name", la.name) else put("name", JsonNull)
+                                    if (la.displayName != null) put("displayName", la.displayName) else put("displayName", JsonNull)
+                                },
+                            )
                         }
                     }
                 }

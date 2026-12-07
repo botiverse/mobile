@@ -1609,7 +1609,9 @@ data class AgentChannelSummary(
     val activityMuted: Boolean = false,
     val muteFromSeq: Long? = null,
     /** Set when this row is an agent's Lounge (slock #16325). */
-    val loungeAgentId: String? = null
+    val loungeAgentId: String? = null,
+    /** Present when this row is an agent's Lounge (slock #18487); all-null fields when agent row is gone. */
+    val loungeAgent: ChannelLoungeAgent? = null,
 )
 
 data class AgentReminderSummary(

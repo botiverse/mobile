@@ -117,6 +117,32 @@ fun agentLoungeSlug(agentName: String, agentId: String, idChars: Int = 4): Strin
     return "$AGENT_LOUNGE_SLUG_PREFIX$base-$cleanId"
 }
 
+/**
+ * Channel reference metadata sent by the server (`botiverse/slock#18487`, `ChannelLoungeAgent`)
+ * whenever a referenced channel is an Agent Lounge. Absent for non-lounge channels and older
+ * servers; all fields null when the agent row is gone (clients then render bare "Lounge" / "会客厅").
+ */
+@Serializable
+data class ChannelLoungeAgent(
+    val id: String? = null,
+    val name: String? = null,
+    val displayName: String? = null,
+) {
+    /** Trimmed displayName preferred over handle (`displayName || name`), or null if unknown/gone. */
+    val preferredName: String?
+        get() =
+            displayName?.trim()?.takeIf { it.isNotEmpty() }
+                ?: name?.trim()?.takeIf { it.isNotEmpty() }
+
+    /** Normalizes blank strings to null while preserving the non-null marker object. */
+    fun normalized(): ChannelLoungeAgent =
+        ChannelLoungeAgent(
+            id = id?.trim()?.takeIf { it.isNotEmpty() },
+            name = name?.trim()?.takeIf { it.isNotEmpty() },
+            displayName = displayName?.trim()?.takeIf { it.isNotEmpty() },
+        )
+}
+
 /** Whether [name] is a reserved Lounge channel slug (`_lounge-...`, web `isAgentLoungeSlug`). */
 fun isAgentLoungeSlug(name: String?): Boolean =
     name?.trim()?.lowercase()?.startsWith(AGENT_LOUNGE_SLUG_PREFIX) == true

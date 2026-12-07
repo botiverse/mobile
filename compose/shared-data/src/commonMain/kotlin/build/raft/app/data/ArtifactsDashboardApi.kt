@@ -70,6 +70,7 @@ data class ArtifactDashboardConversationWireDto(
     val updatedAt: String? = null,
     val archived: Boolean? = null,
     val peer: ArtifactActorWireDto? = null,
+    val loungeAgent: ChannelLoungeAgent? = null,
 )
 
 @Serializable
@@ -167,6 +168,8 @@ data class ArtifactsHomeConversation(
     val count: Int = 0,
     val updatedAt: String? = null,
     val archived: Boolean = false,
+    /** Present when this channel is an Agent Lounge (slock #18487). */
+    val loungeAgent: ChannelLoungeAgent? = null,
 ) {
     /** web `conversationName`: a DM by its peer's display name, else the handle. */
     val shownName: String get() = peerDisplayName?.takeIf { it.isNotBlank() } ?: name
@@ -322,6 +325,7 @@ fun parseArtifactsHomeConversations(bodyText: String?): List<ArtifactsHomeConver
                 count = it.count.coerceAtLeast(0),
                 updatedAt = it.updatedAt?.takeIf { ts -> ts.isNotBlank() },
                 archived = it.archived == true,
+                loungeAgent = it.loungeAgent?.normalized(),
             )
         }
 
