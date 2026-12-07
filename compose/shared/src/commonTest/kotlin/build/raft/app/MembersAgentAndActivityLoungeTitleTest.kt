@@ -29,6 +29,9 @@ import kotlin.test.assertFalse
  * in the agent profile's Channels list or in Activity object rows.
  */
 class MembersAgentAndActivityLoungeTitleTest {
+    private fun testLoungeTitle(agentName: String?): String =
+        agentName?.trim()?.takeIf(String::isNotEmpty)?.let { "$it's Lounge" } ?: "Lounge"
+
     @AfterTest
     fun tearDown() {
         RaftAgentLounges.clear()
@@ -79,18 +82,36 @@ class MembersAgentAndActivityLoungeTitleTest {
         val regularChannel = AgentChannelSummary(id = "ch-general", name = "general", loungeAgentId = null)
 
         assertEquals(AgentLoungeIcon, membersAgentChannelRowIcon(ownLounge))
-        assertEquals(agentLoungeTitleNow("Ivy"), membersAgentChannelRowTitleNow(ownLounge, detail, serverId, membersState))
-        assertFalse(membersAgentChannelRowTitleNow(ownLounge, detail, serverId, membersState).contains("_lounge-"))
+        assertEquals(
+            "Ivy's Lounge",
+            membersAgentChannelRowTitleNow(ownLounge, detail, serverId, membersState, ::testLoungeTitle),
+        )
+        assertFalse(
+            membersAgentChannelRowTitleNow(ownLounge, detail, serverId, membersState, ::testLoungeTitle)
+                .contains("_lounge-")
+        )
 
         assertEquals(AgentLoungeIcon, membersAgentChannelRowIcon(otherLounge))
-        assertEquals(agentLoungeTitleNow("Nova"), membersAgentChannelRowTitleNow(otherLounge, detail, serverId, membersState))
+        assertEquals(
+            "Nova's Lounge",
+            membersAgentChannelRowTitleNow(otherLounge, detail, serverId, membersState, ::testLoungeTitle),
+        )
 
         // Unknown agent falls back to bare Lounge, never the internal slug.
-        assertEquals(agentLoungeTitleNow(null), membersAgentChannelRowTitleNow(unknownLounge, detail, serverId, membersState))
-        assertFalse(membersAgentChannelRowTitleNow(unknownLounge, detail, serverId, membersState).contains("_lounge-"))
+        assertEquals(
+            "Lounge",
+            membersAgentChannelRowTitleNow(unknownLounge, detail, serverId, membersState, ::testLoungeTitle),
+        )
+        assertFalse(
+            membersAgentChannelRowTitleNow(unknownLounge, detail, serverId, membersState, ::testLoungeTitle)
+                .contains("_lounge-")
+        )
 
         // Regular channels stay unchanged.
-        assertEquals("general", membersAgentChannelRowTitleNow(regularChannel, detail, serverId, membersState))
+        assertEquals(
+            "general",
+            membersAgentChannelRowTitleNow(regularChannel, detail, serverId, membersState, ::testLoungeTitle),
+        )
     }
 
     @Test
@@ -105,8 +126,8 @@ class MembersAgentAndActivityLoungeTitleTest {
             )
         val ownLounge = AgentChannelSummary(id = "ch-ivy", name = "_lounge-ivy-21a0", loungeAgentId = "agent-ivy")
         assertEquals(
-            agentLoungeTitleNow("Ivy"),
-            membersAgentChannelRowTitleNow(ownLounge, detail, "server-a", SharedServerMembersState()),
+            "Ivy's Lounge",
+            membersAgentChannelRowTitleNow(ownLounge, detail, "server-a", SharedServerMembersState(), ::testLoungeTitle),
         )
     }
 
@@ -141,8 +162,8 @@ class MembersAgentAndActivityLoungeTitleTest {
                         loungeChannelId to ActivityConversationLounge(agentId = "agent-ivy", agentName = "Ivy")
                     )
             )
-        val modelFromContext = item.activityConversationRowModel(context, InboxFilter.All)
-        assertEquals(agentLoungeTitleNow("Ivy"), modelFromContext.objectLine?.home)
+        val modelFromContext = item.activityConversationRowModel(context, InboxFilter.All, formatLoungeTitle = ::testLoungeTitle)
+        assertEquals("Ivy's Lounge", modelFromContext.objectLine?.home)
         assertFalse(modelFromContext.objectLine?.home.orEmpty().startsWith("#"))
 
         // 2. Known via RaftAgentLounges (used by InboxItem.channelLabel too).
@@ -157,18 +178,23 @@ class MembersAgentAndActivityLoungeTitleTest {
                 ),
             agentName = "Ivy",
         )
-        assertEquals(agentLoungeTitleNow("Ivy"), item.channelLabel())
+        assertEquals("Ivy's Lounge", item.channelLabel(formatLoungeTitle = ::testLoungeTitle))
 
         // 3. Unknown lounge with internal slug falls back to bare Lounge, never "#_lounge-ivy-21a0".
         RaftAgentLounges.clear()
-        val unknownModel = item.activityConversationRowModel(ActivityConversationListContext.Empty, InboxFilter.All)
-        assertEquals(agentLoungeTitleNow(null), unknownModel.objectLine?.home)
-        assertEquals(agentLoungeTitleNow(null), item.channelLabel())
+        val unknownModel =
+            item.activityConversationRowModel(
+                ActivityConversationListContext.Empty,
+                InboxFilter.All,
+                formatLoungeTitle = ::testLoungeTitle,
+            )
+        assertEquals("Lounge", unknownModel.objectLine?.home)
+        assertEquals("Lounge", item.channelLabel(formatLoungeTitle = ::testLoungeTitle))
 
         // 4. Ordinary channel and DM object homes keep `#` and `@`.
         val channelRow = objectRow.copy(homeChannelId = "ch-general", homeLabel = "general")
-        assertEquals("#general", channelRow.displayHomeText())
+        assertEquals("#general", channelRow.displayHomeText(formatLoungeTitle = ::testLoungeTitle))
         val dmRow = objectRow.copy(homeKind = "dm", homeChannelId = "dm-1", homeLabel = "artin")
-        assertEquals("@artin", dmRow.displayHomeText())
+        assertEquals("@artin", dmRow.displayHomeText(formatLoungeTitle = ::testLoungeTitle))
     }
 }

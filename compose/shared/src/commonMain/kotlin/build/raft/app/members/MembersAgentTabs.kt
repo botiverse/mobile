@@ -645,10 +645,11 @@ internal fun membersAgentChannelRowTitleNow(
     detail: AgentDetailSnapshot?,
     currentServerId: String?,
     serverMembersState: SharedServerMembersState,
+    formatLoungeTitle: (String?) -> String = ::agentLoungeTitleNow,
 ): String {
     if (channel.loungeAgentId.isNullOrBlank() && !isAgentLoungeSlug(channel.name)) return channel.name
     val agentName = membersAgentChannelRowLoungeAgentName(channel, detail, currentServerId, serverMembersState)
-    return agentLoungeTitleNow(agentName)
+    return formatLoungeTitle(agentName)
 }
 
 @Composable

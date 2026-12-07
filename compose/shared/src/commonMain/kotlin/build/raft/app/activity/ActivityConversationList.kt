@@ -606,6 +606,7 @@ internal fun InboxItem.activityConversationRowModel(
     selectedFilter: InboxFilter,
     senderProfiles: Map<String, SharedActivitySenderProfile> = emptyMap(),
     dmPeerNames: Map<String, String> = emptyMap(),
+    formatLoungeTitle: (String?) -> String = ::agentLoungeTitleNow,
 ): ActivityConversationRowModel {
     if (kind == InboxItemKind.Object) {
         return activityObjectRowModel(
@@ -613,6 +614,7 @@ internal fun InboxItem.activityConversationRowModel(
             senderProfiles = senderProfiles,
             jointChannelIds = context.jointChannelIds,
             loungesByChannelId = context.loungesByChannelId,
+            formatLoungeTitle = formatLoungeTitle,
         )
     }
     val directMessage = isActivityDirectMessageConversation()
@@ -767,14 +769,15 @@ internal fun InboxItem.activityConversationRowModel(
  */
 internal fun ActivityObjectRow.displayHomeText(
     loungesByChannelId: Map<String, ActivityConversationLounge> = emptyMap(),
+    formatLoungeTitle: (String?) -> String = ::agentLoungeTitleNow,
 ): String? {
     if (homeKind == "channel") {
         homeChannelId?.let { loungesByChannelId[it] }?.let { lounge ->
-            return agentLoungeTitleNow(lounge.agentName)
+            return formatLoungeTitle(lounge.agentName)
         }
-        agentLoungeLabelOrNull(homeChannelId)?.let { return it }
+        agentLoungeLabelOrNull(homeChannelId, formatLoungeTitle)?.let { return it }
         if (isAgentLoungeSlug(homeLabel)) {
-            return agentLoungeTitleNow(null)
+            return formatLoungeTitle(null)
         }
     }
     return homeText
@@ -789,6 +792,7 @@ internal fun InboxItem.activityObjectRowModel(
     senderProfiles: Map<String, SharedActivitySenderProfile> = emptyMap(),
     jointChannelIds: Set<String> = emptySet(),
     loungesByChannelId: Map<String, ActivityConversationLounge> = emptyMap(),
+    formatLoungeTitle: (String?) -> String = ::agentLoungeTitleNow,
 ): ActivityConversationRowModel {
     val row = activityObject ?: ActivityObjectRow()
     val unread = unreadCount.coerceAtLeast(0)
@@ -816,7 +820,7 @@ internal fun InboxItem.activityObjectRowModel(
                 actorName = actorName,
                 verb = verb,
                 version = version,
-                home = row.displayHomeText(loungesByChannelId),
+                home = row.displayHomeText(loungesByChannelId, formatLoungeTitle),
                 avatar =
                     ActivitySenderAvatarIdentity(
                         senderKind = actorKind,
