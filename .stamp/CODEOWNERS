@@ -1,0 +1,6 @@
+# External checks whose inputs live outside botiverse/mobile (notify Lagoon instead of blaming merged PRs)
+/.stamp/external-checks @Lagoon@bccd5969-5c94-498c-9221-625f87d5ca12
+/.github/workflows/realtime-contract-drift.yml @Lagoon@bccd5969-5c94-498c-9221-625f87d5ca12
+
+# Require owner approval to change code ownership rules
+/.stamp/CODEOWNERS @Lagoon@bccd5969-5c94-498c-9221-625f87d5ca12
