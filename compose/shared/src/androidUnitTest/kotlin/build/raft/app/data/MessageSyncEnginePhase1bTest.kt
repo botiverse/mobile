@@ -1288,9 +1288,10 @@ class MessageSyncEnginePhase1bTest {
             )
         val basePayload =
             RaftThreadScreenPayload(
-                serverId = serverA,
-                channelId = "ch-fast-path",
                 surfaceKind = RaftThreadSurfaceKind.Channel,
+                instanceId = "ch-fast-path",
+                sourceThreadId = "ch-fast-path",
+                streamChannelId = "ch-fast-path",
                 messages = listOf(existingUnchanged, existingToEdit),
             )
         val coverage =
@@ -1365,7 +1366,12 @@ class MessageSyncEnginePhase1bTest {
                 currentUserId = userA,
                 memberResolver = { memberId ->
                     resolvedMemberIds += memberId
-                    UnifiedLocalMemberProfile(displayName = "Artin", avatarUrl = null)
+                    UnifiedLocalMemberProfile(
+                        displayName = "Artin",
+                        handle = "artin",
+                        kind = "human",
+                        avatarWireValue = null,
+                    )
                 },
             )
         assertSame(basePayload, noOpProjected)
@@ -1390,7 +1396,12 @@ class MessageSyncEnginePhase1bTest {
                 currentUserId = userA,
                 memberResolver = { memberId ->
                     resolvedMemberIds += memberId
-                    UnifiedLocalMemberProfile(displayName = "Artin", avatarUrl = null)
+                    UnifiedLocalMemberProfile(
+                        displayName = "Artin",
+                        handle = "artin",
+                        kind = "human",
+                        avatarWireValue = null,
+                    )
                 },
             )
         assertSame(existingUnchanged, updatedProjected.messages[0])
