@@ -151,6 +151,7 @@ internal fun rememberThreadQuoteReplyHost(
     composerDraftViewModel: SharedThreadComposerDraftViewModel,
     threadViewModel: SharedThreadViewModel,
     bridge: BridgeModule,
+    originMessage: RaftThreadMessageItem? = renderedThread.originMessage,
 ): ThreadQuoteReplyHost {
     val cleanServerId = serverId?.trim()?.takeIf { it.isNotBlank() }?.let(::ServerId)
     val duplicateToastLabel = stringResource(Res.string.thread_quote_reply_duplicate)
@@ -159,10 +160,9 @@ internal fun rememberThreadQuoteReplyHost(
     val currentLimitLabel by rememberUpdatedState(limitToastLabel)
 
     val loadedMessages =
-        remember(timelineMessages, renderedThread.originMessage) {
-            val origin = renderedThread.originMessage
-            if (origin != null && timelineMessages.none { it.id == origin.id }) {
-                listOf(origin) + timelineMessages
+        remember(timelineMessages, originMessage) {
+            if (originMessage != null && timelineMessages.none { it.id == originMessage.id }) {
+                listOf(originMessage) + timelineMessages
             } else {
                 timelineMessages
             }
