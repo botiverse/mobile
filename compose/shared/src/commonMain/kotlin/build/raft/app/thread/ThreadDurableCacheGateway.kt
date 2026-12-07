@@ -1224,6 +1224,10 @@ internal class ThreadDurableCacheGateway(
             historyLimited = historyLimited,
             dbDispatcher = durableDbDispatcher,
             isSessionCurrent = { isCurrentReplyCacheProvenance(context.provenance) },
+            // SharedThreadStore.watchUnifiedScopeProjection drops initial baseline emissions
+            // (`lastChangeReason == null && !evicted`) because startRoute already loaded the
+            // first-frame payload; skip the redundant full SQLite snapshot read on route open.
+            emitInitialSnapshot = false,
         )
     }
 

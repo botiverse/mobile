@@ -3,6 +3,7 @@
 package build.raft.app.thread
 
 import build.raft.app.RaftThreadSurfaceKind
+import build.raft.app.network.sync.CanonicalMessageEnvelopeV2
 import build.raft.app.network.sync.UnifiedScopeProjection
 import build.raft.app.network.sync.toThreadMessageItem
 
@@ -40,18 +41,16 @@ internal fun applyUnifiedScopeProjectionToPayload(
         )
     }
 
-    val canonicalById = LinkedHashMap<String, RaftThreadMessageItem>(projection.canonicalEnvelopes.size)
-    projection.canonicalEnvelopes.forEach { envelope ->
-        val projected =
-            envelope.toThreadMessageItem(
-                currentUserId = currentUserId,
-                diagnostics = diagnostics,
-            )?.withUnifiedLocalMemberFallback(
-                sourceSenderNameBlank = envelope.fact.senderName.isBlank(),
-                memberResolver = memberResolver,
-            ) ?: return@forEach
-        canonicalById[projected.id] = projected
-    }
+    val envelopesById =
+        if (projection.canonicalEnvelopes.isEmpty() || currentPayload.messages.isEmpty()) {
+            emptyMap()
+        } else {
+            LinkedHashMap<String, CanonicalMessageEnvelopeV2>(projection.canonicalEnvelopes.size).also { map ->
+                projection.canonicalEnvelopes.forEach { envelope ->
+                    map[envelope.fact.id] = envelope
+                }
+            }
+        }
 
     var messagesChanged = false
     val nextMessages =
@@ -71,7 +70,19 @@ internal fun applyUnifiedScopeProjectionToPayload(
                     }
                     return@forEach
                 }
-                val incoming = canonicalById[existing.id]
+                val envelope = envelopesById[existing.id]
+                if (envelope == null || canSkipReactiveEnvelopeProjection(existing = existing, envelope = envelope)) {
+                    add(existing)
+                    return@forEach
+                }
+                val incoming =
+                    envelope.toThreadMessageItem(
+                        currentUserId = currentUserId,
+                        diagnostics = diagnostics,
+                    )?.withUnifiedLocalMemberFallback(
+                        sourceSenderNameBlank = envelope.fact.senderName.isBlank(),
+                        memberResolver = memberResolver,
+                    )
                 if (incoming == null) {
                     add(existing)
                     return@forEach
@@ -95,24 +106,24 @@ internal fun applyUnifiedScopeProjectionToPayload(
                 ?: currentPayload.parentMessageId?.trim()?.takeIf { it.isNotEmpty() }
                 ?: currentPayload.originParentMessageId?.trim()?.takeIf { it.isNotEmpty() }
         if (targetParentId != null) {
-            val projectedCanonicalParent =
+            val matchingParentEnvelope =
                 projection.parentCanonicalFact
                     ?.takeIf { it.envelope.fact.id == targetParentId }
                     ?.envelope
-                    ?.let { envelope ->
-                        envelope.toThreadMessageItem(
-                            currentUserId = currentUserId,
-                            diagnostics = diagnostics,
-                        )?.withUnifiedLocalMemberFallback(
-                            sourceSenderNameBlank = envelope.fact.senderName.isBlank(),
-                            memberResolver = memberResolver,
-                        )
-                    }
             val matchingParentPreview =
                 projection.parentPreview?.takeIf { it.preview.id == targetParentId }
             when {
                 projection.parentHiddenForMe -> {
-                    val base = currentPayload.originMessage ?: projectedCanonicalParent
+                    val base =
+                        currentPayload.originMessage ?: matchingParentEnvelope?.let { envelope ->
+                            envelope.toThreadMessageItem(
+                                currentUserId = currentUserId,
+                                diagnostics = diagnostics,
+                            )?.withUnifiedLocalMemberFallback(
+                                sourceSenderNameBlank = envelope.fact.senderName.isBlank(),
+                                memberResolver = memberResolver,
+                            )
+                        }
                     if (base != null) {
                         val placeholder = base.asHiddenForMePlaceholder()
                         if (placeholder != currentPayload.originMessage) {
@@ -124,24 +135,53 @@ internal fun applyUnifiedScopeProjectionToPayload(
                     }
                 }
 
-                projectedCanonicalParent != null -> {
+                matchingParentEnvelope != null -> {
                     val currentOrigin = currentPayload.originMessage
-                    if (currentOrigin == null) {
-                        nextOrigin = projectedCanonicalParent
-                        nextOriginStatus = "loaded"
-                        nextOriginErrorCode = null
-                        nextOriginNeedsHydration = false
+                    if (currentOrigin != null &&
+                        !nextOriginNeedsHydration &&
+                        canSkipReactiveEnvelopeProjection(existing = currentOrigin, envelope = matchingParentEnvelope)
+                    ) {
+                        // Exact match with the rendered origin row; skip full V2 item projection.
                     } else {
-                        val mergedOrigin =
-                            mergeReactiveCanonicalMessage(
-                                existing = currentOrigin,
-                                incoming = projectedCanonicalParent,
+                        val projectedCanonicalParent =
+                            matchingParentEnvelope.toThreadMessageItem(
+                                currentUserId = currentUserId,
+                                diagnostics = diagnostics,
+                            )?.withUnifiedLocalMemberFallback(
+                                sourceSenderNameBlank = matchingParentEnvelope.fact.senderName.isBlank(),
+                                memberResolver = memberResolver,
                             )
-                        if (mergedOrigin !== currentOrigin && mergedOrigin != currentOrigin) {
-                            nextOrigin = mergedOrigin
-                        }
-                        if (nextOriginNeedsHydration) {
-                            nextOriginNeedsHydration = false
+                        if (projectedCanonicalParent != null) {
+                            if (currentOrigin == null) {
+                                nextOrigin = projectedCanonicalParent
+                                nextOriginStatus = "loaded"
+                                nextOriginErrorCode = null
+                                nextOriginNeedsHydration = false
+                            } else {
+                                val mergedOrigin =
+                                    mergeReactiveCanonicalMessage(
+                                        existing = currentOrigin,
+                                        incoming = projectedCanonicalParent,
+                                    )
+                                if (mergedOrigin !== currentOrigin && mergedOrigin != currentOrigin) {
+                                    nextOrigin = mergedOrigin
+                                }
+                                if (nextOriginNeedsHydration) {
+                                    nextOriginNeedsHydration = false
+                                }
+                            }
+                        } else if (currentOrigin == null && matchingParentPreview != null) {
+                            val stub =
+                                matchingParentPreview.preview.toUnifiedPreviewThreadMessageItem(
+                                    currentUserId = currentUserId,
+                                    memberResolver = memberResolver,
+                                )
+                            if (stub != null) {
+                                nextOrigin = stub
+                                nextOriginStatus = "loaded"
+                                nextOriginErrorCode = null
+                                nextOriginNeedsHydration = true
+                            }
                         }
                     }
                 }
@@ -179,6 +219,55 @@ internal fun applyUnifiedScopeProjectionToPayload(
         originErrorCode = nextOriginErrorCode,
         originNeedsSilentHydration = nextOriginNeedsHydration,
     )
+}
+
+/**
+ * Fast-path equivalence check against [mergeReactiveCanonicalMessage] for a
+ * [CanonicalMessageEnvelopeV2] before allocating a full [RaftThreadMessageItem] (timestamp parsing,
+ * action-card metadata shaping, reaction/attachment mapping, and local member lookups).
+ *
+ * Returns `true` only when [mergeReactiveCanonicalMessage] is guaranteed to return [existing]
+ * unchanged. `CanonicalMessageEnvelopeV2.toThreadMessageItem` never populates `hiddenForMe`,
+ * `unreadReplyCount`, `firstUnreadReplyMessageId`, `inlineReplies`, or `isThreadFollowed`.
+ */
+private fun canSkipReactiveEnvelopeProjection(
+    existing: RaftThreadMessageItem,
+    envelope: CanonicalMessageEnvelopeV2,
+): Boolean {
+    if (existing.hiddenForMe) return true
+    val fact = envelope.fact
+    if (!fact.deletedAt.isNullOrBlank()) return false
+    if (existing.isRetracted) return true
+
+    val existingRev = existing.bodyRevision
+    val incomingRev = fact.bodyRevision?.toLongOrNull()
+    val shouldAdoptIncoming =
+        when {
+            existingRev != null && incomingRev != null ->
+                when {
+                    incomingRev < existingRev -> false
+                    incomingRev > existingRev -> true
+                    else ->
+                        existing.activityPreviewSeed ||
+                            fact.content != existing.body ||
+                            fact.editedAt != existing.editedAt
+                }
+            incomingRev != null -> true
+            existing.activityPreviewSeed -> true
+            !fact.editedAt.isNullOrBlank() && fact.editedAt != existing.editedAt ->
+                existing.editedAt.isNullOrBlank() || fact.editedAt > existing.editedAt
+            fact.content != existing.body -> true
+            else -> false
+        }
+    if (shouldAdoptIncoming) return false
+
+    val incomingReplyCount = fact.replyCount.coerceAtLeast(0)
+    val mergedReplyCount = maxOf(existing.replyCount, incomingReplyCount, existing.inlineReplies?.replyCount ?: 0)
+    if (mergedReplyCount != existing.replyCount) return false
+    val incomingThreadChannelId = envelope.childReplyScope?.scopeId?.takeIf { it.isNotBlank() }
+    val mergedThreadChannelId = existing.threadChannelId?.takeIf { it.isNotBlank() } ?: incomingThreadChannelId
+    if (mergedThreadChannelId != existing.threadChannelId) return false
+    return true
 }
 
 private fun mergeReactiveCanonicalMessage(

@@ -30,6 +30,9 @@ import build.raft.app.network.sync.MessagePreviewIngestionCoordinator
 import build.raft.app.network.sync.MessagePreviewRecord
 import build.raft.app.network.sync.MessagePreviewSource
 import build.raft.app.network.sync.MessageRefV2
+import build.raft.app.network.sync.MessageSyncScopeChangeReason
+import build.raft.app.network.sync.MessageSyncScopeInvalidationBus
+import build.raft.app.network.sync.MessageSyncScopeObserver
 import build.raft.app.network.sync.RaftThreadReplyWindowCache
 import build.raft.app.network.sync.ReplyMembershipV2
 import build.raft.app.network.sync.ReplyPreview
@@ -77,16 +80,22 @@ import build.raft.messagesync.core.evaluateThreadIdNonBodyEvolution
 import build.raft.messagesync.core.isMessageBehindServerHistoryCutoff
 import build.raft.messagesync.core.staleThreadPreviewScopeIdToDelete
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 /**
@@ -1240,6 +1249,202 @@ class MessageSyncEnginePhase1bTest {
         assertEquals(4, reactivelyProjected.messages.single().replyCount)
         // Existing inline replies preserved monotonically (never wiped by replyCount-only update).
         assertEquals(listOf("m-r1", "m-r2"), reactivelyProjected.messages.single().inlineReplies?.replies?.map { it.messageId })
+    }
+
+    @Test
+    fun applyUnifiedScopeProjectionToPayloadSkipsUnchangedAndOffPageEnvelopesWithoutProjecting() {
+        val part = partition(principal = userA, server = serverA)
+        val channelScope = SyncScopeKey(partition = part, scopeId = "ch-fast-path", scopeKind = "channel")
+        val existingUnchanged =
+            RaftThreadMessageItem(
+                id = "m-unchanged",
+                authorId = "u-artin",
+                authorName = "Artin",
+                authorKind = "user",
+                isOwn = false,
+                avatarLabel = "A",
+                timestampLabel = "2026-12-06T10:00:00Z",
+                seq = 10L,
+                messageType = "Chat",
+                body = "Same body",
+                replyCount = 2,
+                threadChannelId = "th-existing",
+                bodyRevision = 3L,
+                editedAt = "2026-12-06T10:01:00Z",
+            )
+        val existingToEdit =
+            RaftThreadMessageItem(
+                id = "m-edited",
+                authorId = "u-artin",
+                authorName = "Artin",
+                authorKind = "user",
+                isOwn = false,
+                avatarLabel = "A",
+                timestampLabel = "2026-12-06T10:02:00Z",
+                seq = 11L,
+                messageType = "Chat",
+                body = "Before edit",
+                bodyRevision = 1L,
+            )
+        val basePayload =
+            RaftThreadScreenPayload(
+                serverId = serverA,
+                channelId = "ch-fast-path",
+                surfaceKind = RaftThreadSurfaceKind.Channel,
+                messages = listOf(existingUnchanged, existingToEdit),
+            )
+        val coverage =
+            ScopeCoverageSummary(
+                reachesOldest = true,
+                headAtVerify = true,
+                highestCoveredSeq = 12L,
+                lowestCoveredSeq = 10L,
+                hasOlderGap = false,
+                hasNewerGap = false,
+                segmentCount = 1,
+                hasLocalCoverage = true,
+            )
+        val unchangedEnvelope =
+            CanonicalMessageEnvelopeV2(
+                fact = CanonicalMessageNodeV2(
+                    id = "m-unchanged",
+                    seq = 10L,
+                    senderType = "user",
+                    senderId = "u-artin",
+                    content = "Same body",
+                    messageType = "chat",
+                    createdAt = "2026-12-06T10:00:00Z",
+                    senderName = "",
+                    replyCount = 2,
+                    bodyRevision = "3",
+                    editedAt = "2026-12-06T10:01:00Z",
+                ),
+                context = CanonicalConversationContextV2.TopLevel(TopLevelScopeRefV2.Channel(serverA, "ch-fast-path")),
+                childReplyScope = ReplyScopeRefV2(serverA, "th-existing"),
+            )
+        val unchangedEditEnvelope =
+            CanonicalMessageEnvelopeV2(
+                fact = CanonicalMessageNodeV2(
+                    id = "m-edited",
+                    seq = 11L,
+                    senderType = "user",
+                    senderId = "u-artin",
+                    content = "Before edit",
+                    messageType = "chat",
+                    createdAt = "2026-12-06T10:02:00Z",
+                    senderName = "",
+                    bodyRevision = "1",
+                ),
+                context = CanonicalConversationContextV2.TopLevel(TopLevelScopeRefV2.Channel(serverA, "ch-fast-path")),
+            )
+        val offPageEnvelope =
+            CanonicalMessageEnvelopeV2(
+                fact = CanonicalMessageNodeV2(
+                    id = "m-off-page",
+                    seq = 12L,
+                    senderType = "user",
+                    senderId = "u-other",
+                    content = "Off-page message",
+                    messageType = "chat",
+                    createdAt = "2026-12-06T10:03:00Z",
+                    senderName = "",
+                    bodyRevision = "1",
+                ),
+                context = CanonicalConversationContextV2.TopLevel(TopLevelScopeRefV2.Channel(serverA, "ch-fast-path")),
+            )
+
+        val resolvedMemberIds = mutableListOf<String>()
+        val noOpProjected =
+            applyUnifiedScopeProjectionToPayload(
+                currentPayload = basePayload,
+                projection = UnifiedScopeProjection(
+                    scope = channelScope,
+                    canonicalEnvelopes = listOf(unchangedEnvelope, unchangedEditEnvelope, offPageEnvelope),
+                    coverageSummary = coverage,
+                ),
+                currentUserId = userA,
+                memberResolver = { memberId ->
+                    resolvedMemberIds += memberId
+                    UnifiedLocalMemberProfile(displayName = "Artin", avatarUrl = null)
+                },
+            )
+        assertSame(basePayload, noOpProjected)
+        assertTrue(resolvedMemberIds.isEmpty(), "Expected 0 member lookups for unchanged/off-page envelopes, got $resolvedMemberIds")
+
+        val editedEnvelope =
+            unchangedEditEnvelope.copy(
+                fact = unchangedEditEnvelope.fact.copy(
+                    content = "After edit",
+                    bodyRevision = "2",
+                    editedAt = "2026-12-06T10:04:00Z",
+                ),
+            )
+        val updatedProjected =
+            applyUnifiedScopeProjectionToPayload(
+                currentPayload = basePayload,
+                projection = UnifiedScopeProjection(
+                    scope = channelScope,
+                    canonicalEnvelopes = listOf(unchangedEnvelope, editedEnvelope, offPageEnvelope),
+                    coverageSummary = coverage,
+                ),
+                currentUserId = userA,
+                memberResolver = { memberId ->
+                    resolvedMemberIds += memberId
+                    UnifiedLocalMemberProfile(displayName = "Artin", avatarUrl = null)
+                },
+            )
+        assertSame(existingUnchanged, updatedProjected.messages[0])
+        assertEquals("After edit", updatedProjected.messages[1].body)
+        assertEquals(2L, updatedProjected.messages[1].bodyRevision)
+        assertEquals("Artin", updatedProjected.messages[1].authorName)
+        assertEquals(listOf("u-artin"), resolvedMemberIds)
+    }
+
+    @Test
+    fun scopeObserverSkipsInitialSnapshotWhenDisabledAndStillEmitsInvalidations() = withDatabase { _, db ->
+        val store = SqlDelightCanonicalMessageV2Store(database = db, now = { 90_000L })
+        val bus = MessageSyncScopeInvalidationBus()
+        val observer = MessageSyncScopeObserver(store = store, invalidationBus = bus)
+        val part = partition(principal = userA, server = serverA)
+        val scope = SyncScopeKey(partition = part, scopeId = "ch-no-initial", scopeKind = "channel")
+        store.upsertScopeBaselineForTest(scope = scope, parentScopeId = null)
+
+        coroutineScope {
+            val received = Channel<UnifiedScopeProjection>(Channel.UNLIMITED)
+            val collectJob =
+                launch(start = CoroutineStart.UNDISPATCHED) {
+                    observer.observeConversationProjection(
+                        partition = part,
+                        scopeId = "ch-no-initial",
+                        allowedScopeKinds = setOf("channel"),
+                        fallbackScopeKind = "channel",
+                        unifiedMessageStoreEnabled = true,
+                        emitInitialSnapshot = false,
+                    ).collect { projection ->
+                        received.trySend(projection)
+                    }
+                }
+            try {
+                assertNull(
+                    received.tryReceive().getOrNull(),
+                    "Expected no initial baseline emission when emitInitialSnapshot=false",
+                )
+
+                bus.emit(
+                    partition = part,
+                    scopeKind = "channel",
+                    scopeId = "ch-no-initial",
+                    reason = MessageSyncScopeChangeReason.CanonicalWrite,
+                    touchedMessageIds = setOf("m-1"),
+                )
+                val updated = withTimeout(2_000L) { received.receive() }
+                assertEquals("ch-no-initial", updated.scope.scopeId)
+                assertEquals(MessageSyncScopeChangeReason.CanonicalWrite, updated.lastChangeReason)
+                assertNull(received.tryReceive().getOrNull())
+            } finally {
+                collectJob.cancel()
+            }
+        }
     }
 }
 

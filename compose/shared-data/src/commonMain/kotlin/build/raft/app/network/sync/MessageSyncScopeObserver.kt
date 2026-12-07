@@ -150,6 +150,7 @@ class MessageSyncScopeObserver(
         historyLimited: Boolean = false,
         dbDispatcher: CoroutineDispatcher? = defaultDbDispatcher,
         isSessionCurrent: () -> Boolean = { true },
+        emitInitialSnapshot: Boolean = true,
     ): Flow<UnifiedScopeProjection> {
         if (!unifiedMessageStoreEnabled) return emptyFlow()
         requireV2Scope(scope)
@@ -163,6 +164,7 @@ class MessageSyncScopeObserver(
             historyLimited = historyLimited,
             dbDispatcher = dbDispatcher,
             isSessionCurrent = isSessionCurrent,
+            emitInitialSnapshot = emitInitialSnapshot,
         )
     }
 
@@ -176,6 +178,7 @@ class MessageSyncScopeObserver(
         historyLimited: Boolean = false,
         dbDispatcher: CoroutineDispatcher? = defaultDbDispatcher,
         isSessionCurrent: () -> Boolean = { true },
+        emitInitialSnapshot: Boolean = true,
     ): Flow<UnifiedScopeProjection> {
         if (!unifiedMessageStoreEnabled) return emptyFlow()
         require(partition.consumerId == SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID)
@@ -251,22 +254,24 @@ class MessageSyncScopeObserver(
                 }
 
             try {
-                val initialRevision = invalidationBus.currentRevision()
-                val initialSnapshot =
-                    readProjectionSnapshot(
-                        partition = partition,
-                        scopeId = cleanScopeId,
-                        allowedScopeKinds = allowedScopeKinds,
-                        fallbackScopeKind = fallbackScopeKind,
-                        unifiedMessageStoreEnabled = true,
-                        parentWatch = normalizedParentWatch,
-                        historyLimited = historyLimited,
-                        lastChangeReason = null,
-                        revision = initialRevision,
-                        dbDispatcher = dbDispatcher,
-                    )
-                if (!isSessionCurrent()) return@channelFlow
-                send(initialSnapshot)
+                if (emitInitialSnapshot) {
+                    val initialRevision = invalidationBus.currentRevision()
+                    val initialSnapshot =
+                        readProjectionSnapshot(
+                            partition = partition,
+                            scopeId = cleanScopeId,
+                            allowedScopeKinds = allowedScopeKinds,
+                            fallbackScopeKind = fallbackScopeKind,
+                            unifiedMessageStoreEnabled = true,
+                            parentWatch = normalizedParentWatch,
+                            historyLimited = historyLimited,
+                            lastChangeReason = null,
+                            revision = initialRevision,
+                            dbDispatcher = dbDispatcher,
+                        )
+                    if (!isSessionCurrent()) return@channelFlow
+                    send(initialSnapshot)
+                }
 
                 for (signal in trigger) {
                     @Suppress("UNUSED_EXPRESSION")
