@@ -99,7 +99,7 @@ uiautomator = "2.4.1"
 # screenshot tests (compose/designsystem) and :shared's Robolectric ones (roborazzi-android).
 # Its Compose Desktop module (checked at 1.77.0) is built against CMP 1.10.3, aligned
 # to composePlugin by cmp-ui-test-junit4 below.
-roborazzi = "1.79.0"
+roborazzi = "1.81.0"
 
 [libraries]
 androidx-media3-exoplayer = { group = "androidx.media3", name = "media3-exoplayer", version.ref = "media3" }
