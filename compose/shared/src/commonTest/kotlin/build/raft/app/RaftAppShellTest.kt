@@ -53,6 +53,7 @@ import build.raft.app.shell.AppShellSearchTabKey
 import build.raft.app.shell.AppShellServerLazyListPositions
 import build.raft.app.shell.AppShellServerTabKey
 import build.raft.app.shell.RAFT_SHELL_INSTANCE_ID
+import build.raft.app.shell.RaftAppShellBottomBarCoverState
 import build.raft.app.shell.RaftAppShellScope
 import build.raft.app.shell.RaftForegroundMessageBannerIconKind
 import build.raft.app.shell.RaftMoreAttention
@@ -73,6 +74,7 @@ import build.raft.app.shell.raftConversationDirectoryStateFromProjections
 import build.raft.app.shell.raftForegroundMessageBannerProjection
 import build.raft.app.shell.raftMoreAttention
 import build.raft.app.shell.raftNotificationPushBannerOrNull
+import build.raft.app.shell.resolveRaftAppShellBottomTabsShown
 import build.raft.app.shell.serverMenuEntry
 import build.raft.app.shell.settingsWideAttentionRowKeys
 import build.raft.app.shell.withPosition
@@ -713,6 +715,128 @@ class RaftAppShellTest {
         assertTrue(raftAppShellBottomTabsShown(showBottomTabs = true, imeVisible = false))
         assertFalse(raftAppShellBottomTabsShown(showBottomTabs = true, imeVisible = true))
         assertFalse(raftAppShellBottomTabsShown(showBottomTabs = false, imeVisible = false))
+    }
+
+    @Test
+    fun bottomBarStaysFrozenHiddenWhileCoveredWhenImeDismissesAndRestoresOnReturn() {
+        // Normal keyboard open/close while shell is visible.
+        assertFalse(
+            resolveRaftAppShellBottomTabsShown(
+                previousShown = true,
+                showBottomTabs = true,
+                imeVisible = true,
+                shellVisible = true,
+            )
+        )
+        assertTrue(
+            resolveRaftAppShellBottomTabsShown(
+                previousShown = false,
+                showBottomTabs = true,
+                imeVisible = false,
+                shellVisible = true,
+            )
+        )
+
+        // Search keyboard is up (previousShown = false), shell is covered/departing, and IME drops
+        // true -> false during the push transition: bottom bar must stay frozen hidden.
+        assertFalse(
+            resolveRaftAppShellBottomTabsShown(
+                previousShown = false,
+                showBottomTabs = true,
+                imeVisible = false,
+                shellVisible = false,
+            )
+        )
+
+        // When the shell reappears on pop return with IME closed, bottom bar restores cleanly.
+        assertTrue(
+            resolveRaftAppShellBottomTabsShown(
+                previousShown = false,
+                showBottomTabs = true,
+                imeVisible = false,
+                shellVisible = true,
+            )
+        )
+
+        // Normal push with bar already visible stays visible even if covered page opens IME.
+        assertTrue(
+            resolveRaftAppShellBottomTabsShown(
+                previousShown = true,
+                showBottomTabs = true,
+                imeVisible = true,
+                shellVisible = false,
+            )
+        )
+
+        // Cold start frame before pageDidAppear (pageVisible = false, previousShown = true) keeps
+        // the bar visible with no frame-1 flicker.
+        assertTrue(
+            resolveRaftAppShellBottomTabsShown(
+                previousShown = true,
+                showBottomTabs = true,
+                imeVisible = false,
+                shellVisible = false,
+            )
+        )
+
+        // Disabling bottom tabs (e.g., wide rail) always hides the bar immediately.
+        assertFalse(
+            resolveRaftAppShellBottomTabsShown(
+                previousShown = true,
+                showBottomTabs = false,
+                imeVisible = false,
+                shellVisible = false,
+            )
+        )
+    }
+
+    @Test
+    fun bottomBarCoverStateLatchesOnlyWhenHiddenAndClearsOnReturn() {
+        val initial = RaftAppShellBottomBarCoverState()
+        assertFalse(initial.covering)
+
+        // Normal non-IME push (bar already shown) does not latch cover suppression.
+        assertEquals(
+            initial,
+            initial.onPageCover(bottomTabsShown = true, pageVisibleTick = 2, hostDidAppearTick = 5),
+        )
+
+        // Search-to-Thread push while keyboard hides the bar latches synchronously on coverSignal.
+        val covered = initial.onPageCover(bottomTabsShown = false, pageVisibleTick = 2, hostDidAppearTick = 5)
+        assertTrue(covered.covering)
+        // Duplicate cover signal (Kotlin openPage + iOS viewWillDisappear) is idempotent.
+        assertEquals(
+            covered,
+            covered.onPageCover(bottomTabsShown = false, pageVisibleTick = 2, hostDidAppearTick = 5),
+        )
+
+        // Frame 1 of push: pageVisible may still be true until LaunchedEffect runs; stay covering.
+        val pushFrame1 = covered.onHostState(pageVisible = true, pageVisibleTick = 2, hostDidAppearTick = 5)
+        assertTrue(pushFrame1.covering)
+        assertFalse(pushFrame1.sawHiddenSinceCover)
+
+        // Covered frame (pageVisible = false), then pop return (pageVisible = true) clears cover.
+        val hidden = pushFrame1.onHostState(pageVisible = false, pageVisibleTick = 2, hostDidAppearTick = 5)
+        assertTrue(hidden.covering)
+        assertTrue(hidden.sawHiddenSinceCover)
+        val returnedAfterHidden = hidden.onHostState(pageVisible = true, pageVisibleTick = 2, hostDidAppearTick = 5)
+        assertFalse(returnedAfterHidden.covering)
+
+        // iOS native pop path: hostDidAppearTick advances even if Compose pageVisible stayed true.
+        val returnedViaHostAppear =
+            covered.onHostState(pageVisible = true, pageVisibleTick = 2, hostDidAppearTick = 6)
+        assertFalse(returnedViaHostAppear.covering)
+
+        // Compose resume path: pageVisibleTick advances on reappear.
+        val returnedViaPageTick =
+            covered.onHostState(pageVisible = true, pageVisibleTick = 3, hostDidAppearTick = 5)
+        assertFalse(returnedViaPageTick.covering)
+
+        // Advancing host tick while still hidden must not clear cover early.
+        val tickWhileHidden =
+            covered.onHostState(pageVisible = false, pageVisibleTick = 3, hostDidAppearTick = 6)
+        assertTrue(tickWhileHidden.covering)
+        assertTrue(tickWhileHidden.sawHiddenSinceCover)
     }
 
     @Test
