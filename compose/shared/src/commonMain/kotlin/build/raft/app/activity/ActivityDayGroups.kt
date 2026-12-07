@@ -214,7 +214,8 @@ internal val ActivityMonthResources =
 /**
  * raft-ui `InboxItemListHeading` (`text-footnote` bold `foreground-hint`, 4dp above and below its
  * words, on the rows' content line), sticky over its day on the list's own surface so no row shows
- * through it. Groups after the first sit 6dp under the rows above (`InboxItemListGroup mt-1.5`).
+ * through it. Groups after the first sit 6dp under the rows above (`InboxItemListGroup mt-1.5`);
+ * its `mb-0.5` leaves 2dp under the box before the group's 2dp row gap.
  */
 @Composable
 internal fun ActivityDayHeading(
@@ -230,6 +231,8 @@ internal fun ActivityDayHeading(
         modifier =
             modifier
                 .fillMaxWidth()
+                // `mb-0.5`: a margin, outside the sticky box's surface.
+                .padding(bottom = 2.dp)
                 .background(background)
                 .raftSafeAreaHorizontalPadding()
                 .padding(top = if (first) 0.dp else 6.dp)
