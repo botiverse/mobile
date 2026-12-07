@@ -1436,6 +1436,9 @@ class MessageSyncEnginePhase1bTest {
                     }
                 }
             try {
+                // Let channelFlow's producer coroutine start and subscribe its invalidation listener
+                // before asserting zero initial emission and emitting the first invalidation.
+                repeat(3) { kotlinx.coroutines.yield() }
                 assertNull(
                     received.tryReceive().getOrNull(),
                     "Expected no initial baseline emission when emitInitialSnapshot=false",
