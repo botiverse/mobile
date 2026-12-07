@@ -1147,8 +1147,8 @@ private fun ThreadMessageCardContent(
                 memberId = message.authorId,
                 jointSurface = memberAvatarResolver.jointSurface,
             )
-    if (build.raft.app.RaftVerboseDiagnostics.enabled) {
-        val avatarDiagnostics =
+    val avatarDiagnostics =
+        if (build.raft.app.RaftVerboseDiagnostics.enabled) {
             remember(message.id, message.authorId, diagnosticsLogger) {
                 raftAvatarRowDiagnostics(
                     messageId = message.id,
@@ -1156,6 +1156,10 @@ private fun ThreadMessageCardContent(
                     logger = diagnosticsLogger
                 )
             }
+        } else {
+            null
+        }
+    if (avatarDiagnostics != null) {
         DisposableEffect(avatarDiagnostics, avatarWireValue) {
             avatarDiagnostics.logger(
                 "thread_avatar_row messageHash=${avatarDiagnostics.messageHash} " +
@@ -2001,7 +2005,7 @@ private fun ThreadMessageCardContent(
                                                         raftLongMessageMayExceedCollapseThreshold(
                                                             body = bodyForRender,
                                                             hasBilingualOriginalBody = hasBilingualOriginalBody,
-                                                            hasResolvedQuotes = message.resolvedQuotes.isNotEmpty(),
+                                                            hasResolvedQuotes = !message.resolvedQuotes.isNullOrEmpty(),
                                                             fontScale = LocalDensity.current.fontScale,
                                                         )
                                                 ) {
