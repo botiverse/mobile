@@ -266,10 +266,22 @@ private fun WideActivityList() {
             onFilterSelected = {},
             onMarkAllRead = {},
         )
-        Column(Modifier.fillMaxWidth().padding(top = 4.dp)) {
+        // As SharedInboxPanel's list: listTop above the first entry, rows rowGap apart, and the day
+        // heading at the rows' content edge (the 4dp top, no gap and 16dp heading inset drew the
+        // rows 8dp high and 2dp tighter than the app and the web).
+        val rowLayout = activityRowLayout
+        Column(
+            Modifier.fillMaxWidth().padding(top = rowLayout.listTop),
+            verticalArrangement = Arrangement.spacedBy(rowLayout.rowGap),
+        ) {
             activityConversationListEntries(wideActivity.items, homeVisualFixtureTimeContext).forEach { entry ->
                 if (entry is ActivityConversationListEntry.DayHeading) {
-                    ActivityDayHeading(entry.label, first = entry.first, background = RaftColor.SurfaceWhite)
+                    ActivityDayHeading(
+                        entry.label,
+                        first = entry.first,
+                        background = RaftColor.SurfaceWhite,
+                        horizontalPadding = rowLayout.contentEdge,
+                    )
                     return@forEach
                 }
                 val item = (entry as ActivityConversationListEntry.Row).item
