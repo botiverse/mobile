@@ -1,0 +1,131 @@
+name: Message Sync Core JS Package
+
+# Builds, tests, verifies, and packs `@botiverse/raft-message-sync-core` as a standalone
+# pure-ESM `.tgz` artifact (zero top-level await, native bigint 64-bit seqs, strict .d.mts)
+# for handoff to `botiverse/slock` — zero Gradle ever enters `botiverse/slock`.
+on:
+  pull_request:
+    paths:
+      - "compose/message-sync-core/**"
+      - "compose/kotlin-js-store/**"
+      - "scripts/*message_sync_core*"
+      - ".github/workflows/message-sync-core-js.yml"
+  push:
+    branches:
+      - main
+    paths:
+      - "compose/message-sync-core/**"
+      - "compose/kotlin-js-store/**"
+      - "scripts/*message_sync_core*"
+      - ".github/workflows/message-sync-core-js.yml"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Optional semver version for the packed @botiverse/raft-message-sync-core tarball (defaults to 0.1.0-dev.<short-sha>)."
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: message-sync-core-js-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build-and-verify:
+    name: Build, verify & pack @botiverse/raft-message-sync-core
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GRADLE_USER_HOME: /tmp/message-sync-core-js-gradle-home
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Verify :message-sync-core pure-common boundary
+        run: python3 scripts/ci/check_message_sync_core_boundary.py
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+
+      - name: Apply Gradle cache policy
+        uses: ./.github/actions/gradle-cache-policy
+
+      - name: Start from a clean Gradle home
+        run: rm -rf "$GRADLE_USER_HOME" && mkdir -p "$GRADLE_USER_HOME"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+          gradle-home-cache-excludes: |
+            caches/jars-*
+            caches/transforms-*
+            caches/*/transforms
+
+      - name: Run Kotlin/JS Node tests & build production ESM library
+        working-directory: compose
+        run: |
+          ./gradlew \
+            :message-sync-core:jsNodeTest \
+            :message-sync-core:jsBrowserProductionLibraryDistribution \
+            --no-daemon
+
+      - name: Resolve package version
+        id: pkg_version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          short_sha="$(git rev-parse --short=10 HEAD)"
+          version="${INPUT_VERSION:-0.1.0-dev.${short_sha}}"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "Resolved package version: ${version}"
+
+      - name: Assemble, gate-check & pack pure-ESM npm tarball
+        env:
+          PKG_VERSION: ${{ steps.pkg_version.outputs.version }}
+        run: |
+          node scripts/build_message_sync_core_npm_package.mjs --version "$PKG_VERSION"
+
+      - name: Write package size & gate summary
+        run: |
+          node - <<'NODE' >> "$GITHUB_STEP_SUMMARY"
+          import fs from 'node:fs';
+          const metrics = JSON.parse(
+            fs.readFileSync('compose/message-sync-core/build/npm-package/package-metrics.json', 'utf8'),
+          );
+          const kib = (b) => `${(b / 1024).toFixed(2)} KiB`;
+          console.log(`### \`${metrics.packageName}@${metrics.version}\`\n`);
+          console.log(`- **Tarball:** \`${metrics.tarballFile}\` (${metrics.tarballBytes} B / ${kib(metrics.tarballBytes)})`);
+          console.log(`- **SHA-256:** \`${metrics.tarballSha256}\``);
+          console.log(`- **Source commit:** \`${metrics.sourceCommit}\``);
+          console.log(`- **TypeScript validator:** \`${metrics.typescriptVersion}\`\n`);
+          console.log('| File | Raw | `gzip -9` | `brotli -11` |');
+          console.log('|---|---:|---:|---:|');
+          for (const [name, m] of Object.entries(metrics.files)) {
+            console.log(`| \`${name}\` | ${m.rawBytes} B (${kib(m.rawBytes)}) | ${m.gzipBytes} B (${kib(m.gzipBytes)}) | ${m.brotliBytes} B (${kib(m.brotliBytes)}) |`);
+          }
+          const t = metrics.combinedMjs;
+          console.log(`| **Combined \`.mjs\`** | **${t.rawBytes} B (${kib(t.rawBytes)})** | **${t.gzipBytes} B (${kib(t.gzipBytes)})** | **${t.brotliBytes} B (${kib(t.brotliBytes)})** |`);
+          NODE
+
+      - name: Upload reproducible npm tarball artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: raft-message-sync-core-npm-tarball-${{ steps.pkg_version.outputs.version }}
+          path: |
+            compose/message-sync-core/build/npm-package/*.tgz
+            compose/message-sync-core/build/npm-package/package-metrics.json
+          if-no-files-found: error
+          retention-days: 30
