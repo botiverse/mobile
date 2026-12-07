@@ -31,7 +31,7 @@ import build.raft.designsystem.theme.RaftTheme
 import build.raft.designsystem.tokens.RaftStroke
 import build.raft.designsystem.components.RaftButtonVariant
 import build.raft.designsystem.components.RaftButtonSize
-import build.raft.designsystem.components.RaftCloseButton
+import build.raft.designsystem.components.RaftDialogHeader
 import build.raft.designsystem.components.RaftField
 import build.raft.designsystem.components.RaftFieldLabelSize
 import build.raft.designsystem.components.RaftTextField
@@ -852,95 +852,87 @@ internal fun SettingsServerDeleteConfirmationDialog(
                         Modifier
                             .fillMaxWidth()
                             .raftLookOverlaySurface(RaftAppRadius.Dialog)
-                            .verticalScroll(rememberScrollState())
-                            // raft-ui Dialog: p-5 insets.
-                            .padding(20.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                            .verticalScroll(rememberScrollState()),
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                    // web ConfirmDialog: DialogHeader (`px-5 pt-5`, the 17/22 title, the ghost × pulled
+                    // into the corner so it doesn't make the row taller), then the body 6dp under it.
+                    RaftDialogHeader(
+                        title = stringResource(Res.string.settings_server_action_delete),
+                        onClose = onDismiss,
+                        closeLabel = stringResource(Res.string.common_close),
+                        closeEnabled = !deleteBusy,
+                    )
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 20.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
-                        // raft-ui Dialog title: 17/22 bold in source case (web
-                        // "Delete Server"), with the ghost 32dp close.
-                        Text(
-                            stringResource(Res.string.settings_server_action_delete),
-                            style = RaftType.Headline.copy(color = RaftColor.TextBlack),
-                            color = RaftColor.TextBlack,
-                            modifier = Modifier.weight(1f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        RaftCloseButton(
-                            onClick = onDismiss,
-                            label = stringResource(Res.string.common_close),
-                            enabled = !deleteBusy,
-                        )
-                    }
-                    // web DeleteServerConfirmDialog: the confirmation (its label, then the slug field)
-                    // sits inside the destructive message, under the warning (`stack-y-4`, `mb-2`).
-                    SettingsServerDeleteWarningBanner(serverName = resolvedName) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                stringResource(Res.string.settings_server_delete_type_prefix) + " ",
-                                // Web DeleteServerConfirmDialog: text-footnote font-semibold (13/18 600),
-                                // the slug in <code> font-mono text-mono-code (13/20).
-                                style = RaftType.Footnote.withRaftFontWeight(FontWeight.SemiBold).copy(color = RaftColor.TextBlack),
-                                color = RaftColor.TextBlack
-                            )
-                            Text(
-                                resolvedSlug,
-                                // The slug to type: a long press copies it (not the "server-slug" stand-in).
-                                // `<code class="rounded-sticker bg-fill-muted px-1">`.
-                                modifier =
-                                    Modifier
-                                        .raftCopyable(expectedServerSlug)
-                                        .background(RaftColor.FillMuted, RoundedCornerShape(RaftAppRadius.Sticker))
-                                        .padding(horizontal = 4.dp),
-                                style = RaftTheme.typography.monoCode.copy(color = RaftColor.TextBlack),
-                                color = RaftColor.TextBlack,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                stringResource(Res.string.settings_server_delete_confirm_suffix),
-                                style = RaftType.Footnote.withRaftFontWeight(FontWeight.SemiBold).copy(color = RaftColor.TextBlack),
-                                color = RaftColor.TextBlack
+                        // web DeleteServerConfirmDialog: the confirmation (its label, then the slug field)
+                        // sits inside the destructive message, under the warning (`stack-y-4`, `mb-2`).
+                        SettingsServerDeleteWarningBanner(serverName = resolvedName) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    stringResource(Res.string.settings_server_delete_type_prefix) + " ",
+                                    // Web DeleteServerConfirmDialog: text-footnote font-semibold (13/18 600),
+                                    // the slug in <code> font-mono text-mono-code (13/20).
+                                    style = RaftType.Footnote.withRaftFontWeight(FontWeight.SemiBold).copy(color = RaftColor.TextBlack),
+                                    color = RaftColor.TextBlack
+                                )
+                                Text(
+                                    resolvedSlug,
+                                    // The slug to type: a long press copies it (not the "server-slug" stand-in).
+                                    // `<code class="rounded-sticker bg-fill-muted px-1">`.
+                                    modifier =
+                                        Modifier
+                                            .raftCopyable(expectedServerSlug)
+                                            .background(RaftColor.FillMuted, RoundedCornerShape(RaftAppRadius.Sticker))
+                                            .padding(horizontal = 4.dp),
+                                    style = RaftTheme.typography.monoCode.copy(color = RaftColor.TextBlack),
+                                    color = RaftColor.TextBlack,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    stringResource(Res.string.settings_server_delete_confirm_suffix),
+                                    style = RaftType.Footnote.withRaftFontWeight(FontWeight.SemiBold).copy(color = RaftColor.TextBlack),
+                                    color = RaftColor.TextBlack
+                                )
+                            }
+                            SettingsServerSlugInput(
+                                value = confirmationSlug,
+                                placeholder = resolvedSlug,
+                                enabled = !deleteBusy,
+                                onValueChange = onConfirmationSlugChange,
+                                onDone = {
+                                    focusManager.clearFocus(force = true)
+                                    keyboardController?.hide()
+                                    if (deleteEnabled) onDelete()
+                                },
                             )
                         }
-                        SettingsServerSlugInput(
-                            value = confirmationSlug,
-                            placeholder = resolvedSlug,
-                            enabled = !deleteBusy,
-                            onValueChange = onConfirmationSlugChange,
-                            onDone = {
-                                focusManager.clearFocus(force = true)
-                                keyboardController?.hide()
-                                if (deleteEnabled) onDelete()
-                            },
-                        )
+                        errorMessage?.takeIf { it.isNotBlank() }?.let {
+                            SettingsServerDeleteWarningBanner(serverName = null, text = it)
+                        }
                     }
-                    errorMessage?.takeIf { it.isNotBlank() }?.let {
-                        SettingsServerDeleteWarningBanner(serverName = null, text = it)
-                    }
-                    RaftDialogFooter {
+                    // web ConfirmDialog footer: `px-5 pb-5`, `lg` (44dp) buttons like every app dialog.
+                    RaftDialogFooter(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 20.dp)) {
                         RaftButton(
                             text = stringResource(Res.string.common_cancel),
                             onClick = onCancel,
                             enabled = !deleteBusy,
                             modifier = Modifier.widthIn(min = 72.dp),
-                            variant = RaftButtonVariant.Ghost
+                            variant = RaftButtonVariant.Ghost,
+                            size = RaftButtonSize.Lg
                         )
                         RaftButton(
                             text = if (deleteBusy) stringResource(Res.string.settings_server_action_deleting) else stringResource(Res.string.settings_server_action_delete),
                             onClick = onDelete,
                             enabled = deleteEnabled,
                             modifier = Modifier.widthIn(min = 112.dp),
-                            variant = RaftButtonVariant.Danger
+                            variant = RaftButtonVariant.Danger,
+                            size = RaftButtonSize.Lg
                         )
                     }
                 }
