@@ -99,15 +99,31 @@ internal fun rememberThreadRouteOwners(
 internal fun rememberThreadTaskAssigneeOptions(
     threadChannelMembersSlice: SharedServerChannelMembersSlice,
     threadMembersProjection: ThreadMembersProjection,
+    enabled: Boolean = true,
 ): List<MemberProfile> {
+    val channelMembersLoaded =
+        threadChannelMembersSlice.status == SharedServerMembersLoadStatus.Loaded
     val taskAssigneeOptions =
-        remember(threadChannelMembersSlice, threadMembersProjection) {
-            taskAssigneeIdentityOptions(
-                channelMembers = threadChannelMembersSlice.members,
-                channelMembersLoaded =
-                    threadChannelMembersSlice.status == SharedServerMembersLoadStatus.Loaded,
-                payloadMembers = threadMembersProjection.members.mapNotNull { it.toMemberProfile() }
-            )
+        remember(
+            enabled,
+            channelMembersLoaded,
+            if (enabled && channelMembersLoaded) threadChannelMembersSlice.members else null,
+            if (enabled && !channelMembersLoaded) threadMembersProjection.members else null,
+        ) {
+            if (!enabled) {
+                emptyList()
+            } else {
+                taskAssigneeIdentityOptions(
+                    channelMembers = threadChannelMembersSlice.members,
+                    channelMembersLoaded = channelMembersLoaded,
+                    payloadMembers =
+                        if (channelMembersLoaded) {
+                            emptyList()
+                        } else {
+                            threadMembersProjection.members.mapNotNull { it.toMemberProfile() }
+                        }
+                )
+            }
         }
     return taskAssigneeOptions
 }

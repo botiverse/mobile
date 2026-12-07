@@ -68,6 +68,7 @@ import build.raft.app.canRetainThreadPageFor
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.NonCancellable
@@ -162,6 +163,7 @@ internal class SharedThreadStore(
         RaftRealtimeConnectionCauses::liveConnectionToken,
     private val resolvedQuotesStore: build.raft.app.data.SharedResolvedQuotesStore? = null,
     private val localMessageWriteCoordinator: SyncCoreLocalMessageWriteCoordinator? = null,
+    private val projectionDispatcher: CoroutineDispatcher? = null,
 ) {
     private val freshnessLock = SynchronizedObject()
     private val freshnessGate =
@@ -2984,19 +2986,63 @@ internal class SharedThreadStore(
                         }
                         return@collect
                     }
-                    reducePayloadPatch(cachePayload = !_state.value.payload.durableLastKnown) { currentPayload ->
-                        if (!routeStillCurrent(routePayload, "unified_scope_observer", "apply", currentPayload)) {
-                            return@reducePayloadPatch currentPayload
+                    val memberResolver: (String) -> UnifiedLocalMemberProfile? = { memberId ->
+                        dataSource.resolveLocalMemberProfile(context.provenance.serverId, memberId)
+                    }
+                    val diagnostics: (String) -> Unit = { msg -> diagnosticsLogger?.invoke(msg) }
+                    val offloadedDispatcher = projectionDispatcher
+                    if (offloadedDispatcher != null) {
+                        val snapshotPayload = _state.value.payload
+                        if (!routeStillCurrent(routePayload, "unified_scope_observer", "apply", snapshotPayload)) {
+                            return@collect
                         }
-                        applyUnifiedScopeProjectionToPayload(
-                            currentPayload = currentPayload,
-                            projection = projection,
-                            currentUserId = context.provenance.principalId,
-                            memberResolver = { memberId ->
-                                dataSource.resolveLocalMemberProfile(context.provenance.serverId, memberId)
-                            },
-                            diagnostics = { msg -> diagnosticsLogger?.invoke(msg) },
-                        )
+                        val preProjected =
+                            withContext(offloadedDispatcher) {
+                                applyUnifiedScopeProjectionToPayload(
+                                    currentPayload = snapshotPayload,
+                                    projection = projection,
+                                    currentUserId = context.provenance.principalId,
+                                    memberResolver = memberResolver,
+                                    diagnostics = diagnostics,
+                                )
+                            }
+                        if (!dataSource.isCurrentReplyCacheProvenance(context.provenance)) {
+                            unifiedScopeObserverJob?.cancel()
+                            unifiedScopeObserverJob = null
+                            return@collect
+                        }
+                        if (preProjected === snapshotPayload && _state.value.payload === snapshotPayload) {
+                            return@collect
+                        }
+                        reducePayloadPatch(cachePayload = !_state.value.payload.durableLastKnown) { currentPayload ->
+                            if (!routeStillCurrent(routePayload, "unified_scope_observer", "apply", currentPayload)) {
+                                return@reducePayloadPatch currentPayload
+                            }
+                            if (currentPayload === snapshotPayload) {
+                                preProjected
+                            } else {
+                                applyUnifiedScopeProjectionToPayload(
+                                    currentPayload = currentPayload,
+                                    projection = projection,
+                                    currentUserId = context.provenance.principalId,
+                                    memberResolver = memberResolver,
+                                    diagnostics = diagnostics,
+                                )
+                            }
+                        }
+                    } else {
+                        reducePayloadPatch(cachePayload = !_state.value.payload.durableLastKnown) { currentPayload ->
+                            if (!routeStillCurrent(routePayload, "unified_scope_observer", "apply", currentPayload)) {
+                                return@reducePayloadPatch currentPayload
+                            }
+                            applyUnifiedScopeProjectionToPayload(
+                                currentPayload = currentPayload,
+                                projection = projection,
+                                currentUserId = context.provenance.principalId,
+                                memberResolver = memberResolver,
+                                diagnostics = diagnostics,
+                            )
+                        }
                     }
                 }
             }
@@ -4678,6 +4724,7 @@ internal class SharedThreadViewModel(
     private val scopeOverride: CoroutineScope? = null,
     private val resolvedQuotesStore: build.raft.app.data.SharedResolvedQuotesStore? = null,
     private val localMessageWriteCoordinator: SyncCoreLocalMessageWriteCoordinator? = null,
+    private val projectionDispatcher: CoroutineDispatcher? = null,
 ) : ViewModel() {
     private val storeDelegate =
         lazy {
@@ -4688,6 +4735,7 @@ internal class SharedThreadViewModel(
                 initialPayload = initialPayload,
                 resolvedQuotesStore = resolvedQuotesStore,
                 localMessageWriteCoordinator = localMessageWriteCoordinator,
+                projectionDispatcher = projectionDispatcher,
             )
         }
     private val store: SharedThreadStore by storeDelegate

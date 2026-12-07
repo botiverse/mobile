@@ -235,6 +235,9 @@ internal data class ThreadPageContentData(
     val initialComposerKeyboardInsetDp: Float = 0f,
     /** The window's "something is about to open" signal: an open Tasks / Files cover closes on it. */
     val incomingNavigation: RaftIncomingNavigationSignal? = null,
+    val serverMembers: List<MemberProfile> = emptyList(),
+    val viewerServerId: String? = null,
+    val sideCardsStoreState: ConversationSideCardsState? = null,
 )
 
 /** task #346: callback payload of [rememberThreadPageContentScaffoldSlots]. See ThreadPageContentData. */
@@ -399,6 +402,9 @@ fun rememberThreadPageContentScaffoldSlots(
     onComposerDropFiles: (ThreadComposerFileDrop) -> Unit = { it.release() },
     onToggleFocusMode: (() -> Unit)? = null,
     focusModeActive: Boolean = false,
+    serverMembers: List<MemberProfile> = emptyList(),
+    viewerServerId: String? = null,
+    sideCardsStoreState: ConversationSideCardsState? = null,
 ): ThreadRouteScaffoldSlots =
     rememberThreadPageContentScaffoldSlotsContent(
         providedValues = providedValues,
@@ -481,6 +487,9 @@ fun rememberThreadPageContentScaffoldSlots(
                 onThreadEvent = onThreadEvent,
                 initialComposerKeyboardInsetDp = initialComposerKeyboardInsetDp,
                 incomingNavigation = incomingNavigation,
+                serverMembers = serverMembers,
+                viewerServerId = viewerServerId,
+                sideCardsStoreState = sideCardsStoreState,
             ),
         callbacks =
             ThreadPageContentCallbacks(
@@ -587,9 +596,19 @@ private fun rememberThreadPageContentScaffoldSlotsContent(
     // Task v2: the person's open Tasks / Files cards (app-level, not this conversation's).
     val sideCardsEnabled = data.sideCardsEnabled
     val sideCardsStore = LocalConversationSideCards.current
-    val sideCardsStoreState by sideCardsStore.state.collectAsState()
     val sideCards =
-        if (sideCardsEnabled) sideCardsStoreState.availableIn(RaftThreadTab.Tasks in availableTabs) else ConversationSideCardsState()
+        if (!sideCardsEnabled) {
+            ConversationSideCardsState()
+        } else {
+            val providedSideCards = data.sideCardsStoreState
+            val sideCardsStoreState =
+                if (providedSideCards != null) {
+                    providedSideCards
+                } else {
+                    sideCardsStore.state.collectAsState().value
+                }
+            sideCardsStoreState.availableIn(RaftThreadTab.Tasks in availableTabs)
+        }
     // Task v2 on a wide page: the cards stand in a column beside the conversation instead of
     // covering it ([conversationSideCardsBeside]). In the workspace the column joins the pane grid
     // around the page, right of the reply thread, and always stands beside: the grid's row plan
@@ -682,11 +701,22 @@ private fun rememberThreadPageContentScaffoldSlotsContent(
     val onComposerSendRequest = callbacks.onComposerSendRequest
     val onComposerEvent = callbacks.onComposerEvent
     val onComposerDropFiles = callbacks.onComposerDropFiles
+    val inlineReplySenderIds =
+        remember(timelineSlice.messages, timelineSlice.originMessage) {
+            threadInlineReplySenderIds(timelineSlice.messages, timelineSlice.originMessage)
+        }
     val inlineReplyParticipantsById =
-        remember(payload.members, payload.memberCandidates) {
-            (payload.members + payload.memberCandidates)
-                .distinctBy(RaftThreadMemberItem::id)
-                .associateBy(RaftThreadMemberItem::id)
+        remember(inlineReplySenderIds, payload.members, payload.memberCandidates, data.serverMembers) {
+            if (inlineReplySenderIds.isEmpty()) {
+                emptyMap()
+            } else {
+                threadInlineReplyParticipantsById(
+                    senderIds = inlineReplySenderIds,
+                    members = payload.members,
+                    memberCandidates = payload.memberCandidates,
+                    serverMembers = data.serverMembers,
+                )
+            }
         }
     val renderEarlyLoadingShell =
         payload.shouldRenderThreadLoadingShell(
@@ -787,8 +817,8 @@ private fun rememberThreadPageContentScaffoldSlotsContent(
     var insertMentionRequest by insertMentionRequestState
     val shareSelectionActive = shareState.shareSelectionMode && selectedTab == RaftThreadTab.Chat
     val selectableShareMessageIds =
-        remember(timelineSlice) {
-            timelineSlice.threadSelectableShareMessageIds()
+        remember(shareSelectionActive, if (shareSelectionActive) timelineSlice else null) {
+            if (shareSelectionActive) timelineSlice.threadSelectableShareMessageIds() else emptySet()
         }
     // Every reply is loaded: none older, none newer (web `selectableComplete`).
     val selectableShareComplete = !timelineSlice.canLoadMoreBefore && !timelineSlice.canLoadMoreAfter
@@ -1008,6 +1038,8 @@ private fun rememberThreadPageContentScaffoldSlotsContent(
                     markdownReferencePendingActionId = markdownReferencePendingActionId,
                     onThreadEvent = onThreadEvent,
                     loungeRefsEnabled = data.lounge?.loungesEnabled == true,
+                    serverMembers = data.serverMembers,
+                    viewerServerId = data.viewerServerId,
                 )
             val timelineRenderConfig = rememberThreadTimelineRenderConfig(payload)
             ThreadTabContent(
@@ -1792,6 +1824,8 @@ private fun rememberThreadPageContentScaffoldSlotsContent(
                     markdownReferencePendingActionId = markdownReferencePendingActionId,
                     onThreadEvent = onThreadEvent,
                     loungeRefsEnabled = data.lounge?.loungesEnabled == true,
+                    serverMembers = data.serverMembers,
+                    viewerServerId = data.viewerServerId,
                 )
             val shareImageAuthorSuppression =
                 remember(selectedShareMessages, timelineSlice.messages, timelineSlice.compactConsecutiveMessages, timelineRenderConfig) {
@@ -2279,4 +2313,64 @@ internal fun shouldTriggerAgentReplyRatingPrompt(
     if ((latestMessage.seq ?: 0L) <= 0L) return false
     if (!latestMessage.messageType.equals("Chat", ignoreCase = true)) return false
     return latestMessage.authorKind.equals("agent", ignoreCase = true)
+}
+
+internal fun threadInlineReplySenderIds(
+    timelineMessages: List<RaftThreadMessageItem>,
+    originMessage: RaftThreadMessageItem?,
+): Set<String> {
+    var senderIds: HashSet<String>? = null
+    fun collect(message: RaftThreadMessageItem?) {
+        val replies = message?.inlineReplies?.replies ?: return
+        if (replies.isEmpty()) return
+        val target = senderIds ?: HashSet<String>().also { senderIds = it }
+        for (i in replies.indices) {
+            val senderId = replies[i].senderId
+            if (senderId.isNotEmpty()) target.add(senderId)
+        }
+    }
+    collect(originMessage)
+    for (i in timelineMessages.indices) {
+        collect(timelineMessages[i])
+    }
+    return senderIds ?: emptySet()
+}
+
+internal fun threadInlineReplyParticipantsById(
+    senderIds: Set<String>,
+    members: List<RaftThreadMemberItem>,
+    memberCandidates: List<RaftThreadMemberItem>,
+    serverMembers: List<MemberProfile> = emptyList(),
+): Map<String, RaftThreadMemberItem> {
+    if (senderIds.isEmpty()) return emptyMap()
+    val resolved = HashMap<String, RaftThreadMemberItem>(senderIds.size)
+    for (i in members.indices) {
+        val member = members[i]
+        if (member.id in senderIds && member.id !in resolved) {
+            resolved[member.id] = member
+            if (resolved.size == senderIds.size) return resolved
+        }
+    }
+    for (i in memberCandidates.indices) {
+        val candidate = memberCandidates[i]
+        if (candidate.id in senderIds && candidate.id !in resolved) {
+            resolved[candidate.id] = candidate
+            if (resolved.size == senderIds.size) return resolved
+        }
+    }
+    for (i in serverMembers.indices) {
+        val profile = serverMembers[i]
+        val id = profile.id.value
+        if (id in senderIds && id !in resolved) {
+            resolved[id] =
+                RaftThreadMemberItem(
+                    id = id,
+                    displayName = profile.displayName,
+                    handle = profile.handle,
+                    kind = profile.kind.name.lowercase(),
+                )
+            if (resolved.size == senderIds.size) return resolved
+        }
+    }
+    return resolved
 }

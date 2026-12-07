@@ -215,12 +215,13 @@ internal fun rememberThreadRouteMembers(
         }
     }
     val threadMembersProjection =
-        remember(baseRenderedPayload, threadChannelMembersSlice, threadServerMembersEntry, threadMembersServerId) {
+        remember(baseRenderedPayload, threadChannelMembersSlice, threadMembersServerId) {
             threadMembersProjection(
                 basePayload = baseRenderedPayload,
                 channelMembersSlice = threadChannelMembersSlice,
                 serverMembersEntry = threadServerMembersEntry,
-                serverId = threadMembersServerId
+                serverId = threadMembersServerId,
+                includeMemberCandidates = false,
             )
         }
     return ThreadRouteMembers(

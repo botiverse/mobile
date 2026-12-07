@@ -632,9 +632,14 @@ internal fun resolveMarkdownLoungeConversation(
     currentPayload: RaftThreadScreenPayload? = null
 ): ConversationSummary? {
     val serverId = home.server.id.value
+    val payloadAgents = currentPayload?.toMarkdownLoungeRefAgents().orEmpty()
+    val directoryAgents = knownMemberProfilesById.values.markdownLoungeRefAgents(serverId)
     val agents =
-        currentPayload?.toMarkdownLoungeRefAgents()?.takeIf { it.isNotEmpty() }
-            ?: knownMemberProfilesById.values.markdownLoungeRefAgents(serverId)
+        when {
+            directoryAgents.isEmpty() -> payloadAgents
+            payloadAgents.isEmpty() -> directoryAgents
+            else -> (payloadAgents + directoryAgents).distinctBy { it.id }
+        }
     val agent = resolveRaftLoungeRefAgent(agentName, agents) ?: return null
     val channelId =
         RaftAgentLounges.loungeOfAgent(serverId, agent.id)?.channelId?.value

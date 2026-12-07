@@ -29,6 +29,7 @@ import build.raft.app.thread.RaftThreadScreenPayload
 import build.raft.app.thread.longMessageCollapseConversationId
 import build.raft.app.thread.raftForwardPreviewTruncatedText
 import build.raft.app.thread.raftLongMessageCollapsible
+import build.raft.app.thread.raftLongMessageMayExceedCollapseThreshold
 import build.raft.app.thread.raftLongMessageSearchHitInBody
 import build.raft.app.thread.raftLongMessageToggleScrollPlan
 import kotlinx.coroutines.runBlocking
@@ -490,6 +491,60 @@ class RaftLongMessageCollapseTest {
         val brush3 = layoutState.fadeBrushFor(height = 800f, fade = 144f)
         assertSame(brush1, brush2, "same geometry must reuse cached fade Brush")
         assertNotSame(brush1, brush3, "height change must rebuild fade Brush")
+    }
+
+    @Test
+    fun shortPlainMessagesTakeCollapsiblePassThroughWhileRichOrTallCandidatesMeasure() {
+        assertFalse(
+            raftLongMessageMayExceedCollapseThreshold(
+                body = "Looks good, ship it!",
+                hasBilingualOriginalBody = false,
+            )
+        )
+        assertFalse(
+            raftLongMessageMayExceedCollapseThreshold(
+                body = "line 1\nline 2\nline 3\nline 4",
+                hasBilingualOriginalBody = false,
+            )
+        )
+        assertTrue(
+            raftLongMessageMayExceedCollapseThreshold(
+                body = "line 1\nline 2\nline 3\nline 4\nline 5",
+                hasBilingualOriginalBody = false,
+            )
+        )
+        assertTrue(
+            raftLongMessageMayExceedCollapseThreshold(
+                body = "a".repeat(180),
+                hasBilingualOriginalBody = false,
+            )
+        )
+        assertTrue(
+            raftLongMessageMayExceedCollapseThreshold(
+                body = "short",
+                hasBilingualOriginalBody = true,
+            )
+        )
+        assertTrue(
+            raftLongMessageMayExceedCollapseThreshold(
+                body = "short",
+                hasBilingualOriginalBody = false,
+                hasResolvedQuotes = true,
+            )
+        )
+        assertTrue(
+            raftLongMessageMayExceedCollapseThreshold(
+                body = "![img](https://example.test/a.png)",
+                hasBilingualOriginalBody = false,
+            )
+        )
+        assertTrue(
+            raftLongMessageMayExceedCollapseThreshold(
+                body = "short",
+                hasBilingualOriginalBody = false,
+                fontScale = 1.5f,
+            )
+        )
     }
 
     /** The global switch stored ON (no revision bump), as a person who turned collapsing on has it. */

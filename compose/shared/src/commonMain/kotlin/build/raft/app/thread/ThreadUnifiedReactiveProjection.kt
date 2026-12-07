@@ -41,8 +41,11 @@ internal fun applyUnifiedScopeProjectionToPayload(
         )
     }
 
+    val currentMessages = currentPayload.messages
+    val hasEnvelopeUpdates = projection.canonicalEnvelopes.isNotEmpty()
+    val hasHiddenUpdates = projection.hiddenForMeMessageIds.isNotEmpty()
     val envelopesById =
-        if (projection.canonicalEnvelopes.isEmpty() || currentPayload.messages.isEmpty()) {
+        if (!hasEnvelopeUpdates || currentMessages.isEmpty()) {
             emptyMap()
         } else {
             LinkedHashMap<String, CanonicalMessageEnvelopeV2>(projection.canonicalEnvelopes.size).also { map ->
@@ -52,48 +55,62 @@ internal fun applyUnifiedScopeProjectionToPayload(
             }
         }
 
-    var messagesChanged = false
-    val nextMessages =
-        buildList(currentPayload.messages.size) {
-            currentPayload.messages.forEach { existing ->
-                if (existing.hasLocalSendState()) {
-                    add(existing)
-                    return@forEach
+    var mutableMessages: ArrayList<RaftThreadMessageItem>? = null
+    if (currentMessages.isNotEmpty() && (hasEnvelopeUpdates || hasHiddenUpdates)) {
+        fun ensureMutableCopy(prefixCount: Int): ArrayList<RaftThreadMessageItem> =
+            mutableMessages ?: ArrayList<RaftThreadMessageItem>(currentMessages.size).also { copy ->
+                for (i in 0 until prefixCount) {
+                    copy.add(currentMessages[i])
                 }
-                if (existing.id in projection.hiddenForMeMessageIds) {
-                    if (existing.keepsHiddenForMePlaceholder()) {
-                        val placeholder = existing.asHiddenForMePlaceholder()
-                        if (placeholder != existing) messagesChanged = true
-                        add(placeholder)
+                mutableMessages = copy
+            }
+
+        for (index in currentMessages.indices) {
+            val existing = currentMessages[index]
+            if (existing.hasLocalSendState()) {
+                mutableMessages?.add(existing)
+                continue
+            }
+            if (hasHiddenUpdates && existing.id in projection.hiddenForMeMessageIds) {
+                if (existing.keepsHiddenForMePlaceholder()) {
+                    val placeholder = existing.asHiddenForMePlaceholder()
+                    if (placeholder != existing) {
+                        ensureMutableCopy(index).add(placeholder)
                     } else {
-                        messagesChanged = true
+                        mutableMessages?.add(existing)
                     }
-                    return@forEach
+                } else {
+                    ensureMutableCopy(index)
                 }
-                val envelope = envelopesById[existing.id]
-                if (envelope == null || canSkipReactiveEnvelopeProjection(existing = existing, envelope = envelope)) {
-                    add(existing)
-                    return@forEach
-                }
-                val incoming =
-                    envelope.toThreadMessageItem(
-                        currentUserId = currentUserId,
-                        diagnostics = diagnostics,
-                    )?.withUnifiedLocalMemberFallback(
-                        sourceSenderNameBlank = envelope.fact.senderName.isBlank(),
-                        memberResolver = memberResolver,
-                    )
-                if (incoming == null) {
-                    add(existing)
-                    return@forEach
-                }
-                val merged = mergeReactiveCanonicalMessage(existing = existing, incoming = incoming)
-                if (merged !== existing && merged != existing) {
-                    messagesChanged = true
-                }
-                add(merged)
+                continue
+            }
+            val envelope = if (hasEnvelopeUpdates) envelopesById[existing.id] else null
+            if (envelope == null || canSkipReactiveEnvelopeProjection(existing = existing, envelope = envelope)) {
+                mutableMessages?.add(existing)
+                continue
+            }
+            val incoming =
+                envelope.toThreadMessageItem(
+                    currentUserId = currentUserId,
+                    diagnostics = diagnostics,
+                )?.withUnifiedLocalMemberFallback(
+                    sourceSenderNameBlank = envelope.fact.senderName.isBlank(),
+                    memberResolver = memberResolver,
+                )
+            if (incoming == null) {
+                mutableMessages?.add(existing)
+                continue
+            }
+            val merged = mergeReactiveCanonicalMessage(existing = existing, incoming = incoming)
+            if (merged !== existing && merged != existing) {
+                ensureMutableCopy(index).add(merged)
+            } else {
+                mutableMessages?.add(existing)
             }
         }
+    }
+    val messagesChanged = mutableMessages != null
+    val nextMessages = mutableMessages ?: currentMessages
 
     var nextOrigin = currentPayload.originMessage
     var nextOriginStatus = currentPayload.originStatus

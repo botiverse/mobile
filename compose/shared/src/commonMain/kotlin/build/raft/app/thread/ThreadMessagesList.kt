@@ -554,8 +554,12 @@ private fun ThreadMessagesListContent(
             translationStore.ensureSettingsLoaded(force = false)
         }
         val translationBatchSignature =
-            remember(timelineSlice.messages) {
-                timelineSlice.messages.joinToString("|") { "${it.id}:${it.body.hashCode()}" }
+            remember(translationState.settings.available, timelineSlice.messages) {
+                if (!translationState.settings.available) {
+                    ""
+                } else {
+                    timelineSlice.messages.joinToString("|") { "${it.id}:${it.body.hashCode()}" }
+                }
             }
         ThreadAfterMotionEffect(
             translationStore,
@@ -564,6 +568,7 @@ private fun ThreadMessagesListContent(
             translationState.settings.translationMode,
             translationState.settings.effectiveLanguage
         ) {
+            if (!translationState.settings.available) return@ThreadAfterMotionEffect
             translationStore.requestAutoTranslations(
                 timelineSlice.messages
                     .filter { it.isTranslationEligible(translationState.settings) }

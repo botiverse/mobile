@@ -157,6 +157,32 @@ internal fun raftLongMessageSearchHitInBody(body: String, query: String): Boolea
 }
 
 /**
+ * Cheap pre-check for [RaftLongMessageCollapsibleBody]: returns `false` when a message body
+ * cannot reach the 320dp + 48dp collapse threshold (short text with no bilingual duplicate, no
+ * inline markdown image, no resolved quote cards, and normal font scale), allowing the row to take
+ * the zero-overhead pass-through (`controller = null`).
+ */
+internal fun raftLongMessageMayExceedCollapseThreshold(
+    body: String,
+    hasBilingualOriginalBody: Boolean,
+    hasResolvedQuotes: Boolean = false,
+    fontScale: Float = 1f,
+): Boolean {
+    if (hasBilingualOriginalBody || hasResolvedQuotes) return true
+    if (fontScale > 1.3f) return true
+    if (body.length >= 180) return true
+    var newlines = 0
+    for (i in body.indices) {
+        if (body[i] == '\n') {
+            newlines++
+            if (newlines >= 4) return true
+        }
+    }
+    if ("![" in body) return true
+    return false
+}
+
+/**
  * Where an expand/collapse leaves the list, in the thread's forward terms (offsets from the
  * viewport top, see [ThreadListViewport]).
  *

@@ -2,10 +2,13 @@ package build.raft.app.thread
 
 import build.raft.app.resources.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import build.raft.app.get
 import build.raft.app.localized
 import build.raft.app.members.localized
 import build.raft.app.redactThreadFailureReason
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
 
 private const val ThreadFailureReasonMaxLength = 120
 
@@ -180,60 +183,51 @@ internal fun ThreadUserFacingErrorReason.stringDesc(): StringDesc =
         ThreadUserFacingErrorReason.Generic -> Res.string.thread_error_reason_generic.desc()
     }
 
-internal class ThreadUserFacingErrorLabels(
-    private val labels: Map<ThreadUserFacingErrorReason, String>
+internal class ThreadUserFacingErrorLabels private constructor(
+    private val eagerLabels: Map<ThreadUserFacingErrorReason, String>?,
+    private val lazyResolver: ((ThreadUserFacingErrorReason) -> String)?,
 ) {
-    init {
+    private val cacheLock = if (eagerLabels == null) SynchronizedObject() else null
+    private val resolvedCache: HashMap<ThreadUserFacingErrorReason, String>? =
+        if (eagerLabels == null) HashMap() else null
+
+    constructor(labels: Map<ThreadUserFacingErrorReason, String>) : this(
+        eagerLabels = labels,
+        lazyResolver = null,
+    ) {
         require(labels.keys == ThreadUserFacingErrorReason.entries.toSet())
     }
 
+    internal companion object {
+        fun lazy(resolver: (ThreadUserFacingErrorReason) -> String): ThreadUserFacingErrorLabels =
+            ThreadUserFacingErrorLabels(eagerLabels = null, lazyResolver = resolver)
+    }
+
     fun forErrorCode(errorCode: String?): String? =
-        threadUserFacingErrorCodeReason(errorCode)?.let(labels::get)
+        threadUserFacingErrorCodeReason(errorCode)?.let(::forReason)
 
-    fun forReason(reason: ThreadUserFacingErrorReason): String = checkNotNull(labels[reason])
+    fun forReason(reason: ThreadUserFacingErrorReason): String {
+        eagerLabels?.let { return checkNotNull(it[reason]) }
+        val lock = checkNotNull(cacheLock)
+        val cache = checkNotNull(resolvedCache)
+        synchronized(lock) {
+            cache[reason]?.let { return it }
+        }
+        val resolved = checkNotNull(lazyResolver).invoke(reason)
+        synchronized(lock) {
+            cache[reason] = resolved
+        }
+        return resolved
+    }
 
-    fun generic(): String = checkNotNull(labels[ThreadUserFacingErrorReason.Generic])
+    fun generic(): String = forReason(ThreadUserFacingErrorReason.Generic)
 }
 
+@OptIn(build.raft.app.RaftCoreInternalApi::class)
 @Composable
-internal fun threadUserFacingErrorLabels(): ThreadUserFacingErrorLabels =
-    ThreadUserFacingErrorLabels(
-        mapOf(
-            ThreadUserFacingErrorReason.AuthenticationRequired to
-                ThreadUserFacingErrorReason.AuthenticationRequired.stringDesc().localized(),
-            ThreadUserFacingErrorReason.PermissionDenied to
-                ThreadUserFacingErrorReason.PermissionDenied.stringDesc().localized(),
-            ThreadUserFacingErrorReason.ServerUnreachable to
-                ThreadUserFacingErrorReason.ServerUnreachable.stringDesc().localized(),
-            ThreadUserFacingErrorReason.RequestTimedOut to
-                ThreadUserFacingErrorReason.RequestTimedOut.stringDesc().localized(),
-            ThreadUserFacingErrorReason.NetworkFailed to
-                ThreadUserFacingErrorReason.NetworkFailed.stringDesc().localized(),
-            ThreadUserFacingErrorReason.ServerUnavailable to
-                ThreadUserFacingErrorReason.ServerUnavailable.stringDesc().localized(),
-            ThreadUserFacingErrorReason.WriteUnconfirmed to
-                ThreadUserFacingErrorReason.WriteUnconfirmed.stringDesc().localized(),
-            ThreadUserFacingErrorReason.ItemNotFound to
-                ThreadUserFacingErrorReason.ItemNotFound.stringDesc().localized(),
-            ThreadUserFacingErrorReason.AttachmentTooLarge to
-                ThreadUserFacingErrorReason.AttachmentTooLarge.stringDesc().localized(),
-            ThreadUserFacingErrorReason.AttachmentMonthlyQuotaExceeded to
-                ThreadUserFacingErrorReason.AttachmentMonthlyQuotaExceeded.stringDesc().localized(),
-            ThreadUserFacingErrorReason.AttachmentImageCompressionFailed to
-                ThreadUserFacingErrorReason.AttachmentImageCompressionFailed.stringDesc().localized(),
-            ThreadUserFacingErrorReason.AttachmentNeedsReupload to
-                ThreadUserFacingErrorReason.AttachmentNeedsReupload.stringDesc().localized(),
-            ThreadUserFacingErrorReason.ChannelReadOnly to
-                ThreadUserFacingErrorReason.ChannelReadOnly.stringDesc().localized(),
-            ThreadUserFacingErrorReason.ChannelArchived to
-                ThreadUserFacingErrorReason.ChannelArchived.stringDesc().localized(),
-            ThreadUserFacingErrorReason.RateLimited to
-                ThreadUserFacingErrorReason.RateLimited.stringDesc().localized(),
-            ThreadUserFacingErrorReason.ResponseUnreadable to
-                ThreadUserFacingErrorReason.ResponseUnreadable.stringDesc().localized(),
-            ThreadUserFacingErrorReason.RequestCancelled to
-                ThreadUserFacingErrorReason.RequestCancelled.stringDesc().localized(),
-            ThreadUserFacingErrorReason.Generic to
-                ThreadUserFacingErrorReason.Generic.stringDesc().localized()
-        )
-    )
+internal fun threadUserFacingErrorLabels(): ThreadUserFacingErrorLabels {
+    val localeTag = rememberRaftUiLocaleTag()
+    return remember(localeTag) {
+        ThreadUserFacingErrorLabels.lazy { reason -> reason.stringDesc().resolve() }
+    }
+}

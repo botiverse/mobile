@@ -1,3 +1,5 @@
+@file:OptIn(build.raft.app.RaftCoreInternalApi::class)
+
 package build.raft.app.shell
 
 import build.raft.app.CHANNEL_SETTINGS_PAGE
@@ -28,6 +30,7 @@ import build.raft.app.resources.channel_details_title
 import build.raft.app.resources.conversation_details_open
 import build.raft.app.resources.desc
 import build.raft.app.resources.format
+import build.raft.app.resources.raftCurrentUiLocaleTag
 import build.raft.app.resources.resolve
 import build.raft.app.resources.settings_title
 import build.raft.app.resources.task_conversation_search
@@ -65,6 +68,8 @@ import build.raft.app.thread.threadHeaderProjectionRoutePayload
 import build.raft.app.thread.threadHeaderProjectionServerId
 import build.raft.app.thread.threadHeaderSideCardOwnActions
 import build.raft.app.thread.threadHeaderSideColumnActionsForPayload
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
 
 /**
  * #proj-mobile:#282: populates a pushed iOS native navigation bar synchronously before
@@ -111,31 +116,56 @@ internal data class RaftNativeNavBarPrefillStrings(
     val conversationDetailsOpenLabel: String = settingsLabel,
 )
 
+private object RaftNativeNavBarPrefillStringCache {
+    private val lock = SynchronizedObject()
+    private var cachedLocaleTag: String? = null
+    private var cachedStrings: RaftNativeNavBarPrefillStrings? = null
+
+    fun getOrCreate(
+        localeTag: String,
+        build: () -> RaftNativeNavBarPrefillStrings,
+    ): RaftNativeNavBarPrefillStrings {
+        synchronized(lock) {
+            if (cachedLocaleTag == localeTag) {
+                cachedStrings?.let { return it }
+            }
+        }
+        val built = build()
+        synchronized(lock) {
+            cachedLocaleTag = localeTag
+            cachedStrings = built
+        }
+        return built
+    }
+}
+
 private fun defaultNativeNavBarPrefillStrings(): RaftNativeNavBarPrefillStrings =
-    RaftNativeNavBarPrefillStrings(
-        replyThreadTitle = Res.string.thread_reply_title.desc().resolve(),
-        channelTitle = Res.string.thread_channel_title.desc().resolve(),
-        directMessageTitle = Res.string.thread_direct_message_title.desc().resolve(),
-        searchLabel = Res.string.thread_action_search.desc().resolve(),
-        searchInThreadLabel = Res.string.thread_action_search_in_thread.desc().resolve(),
-        searchInTaskLabel = Res.string.task_conversation_search.desc().resolve(),
-        viewInChannelLabel = Res.string.task_conversation_view_in_channel.desc().resolve(),
-        settingsLabel = Res.string.settings_title.desc().resolve(),
-        openTasksLabel = Res.string.thread_side_card_tasks_open.desc().resolve(),
-        openFilesLabel = Res.string.thread_side_card_files_open.desc().resolve(),
-        loungeLabel = Res.string.agent_lounge_label.desc().resolve(),
-        loungeTitleForAgent = ::agentLoungeTitleNow,
-        loungeAudienceSubtitle = Res.string.agent_lounge_audience_notice.desc().resolve(),
-        privateAudienceSubtitleForAgent = { name ->
-            Res.string.agent_lounge_private_audience_notice.format(name).resolve()
-        },
-        channelDetailsTitle = Res.string.channel_details_title.desc().resolve(),
-        membersTitle = Res.string.thread_members_heading.desc().resolve(),
-        searchChannelLabel = Res.string.thread_action_search_channel.desc().resolve(),
-        searchConversationLabel = Res.string.thread_action_search_conversation.desc().resolve(),
-        channelDetailsOpenLabel = Res.string.channel_details_open.desc().resolve(),
-        conversationDetailsOpenLabel = Res.string.conversation_details_open.desc().resolve(),
-    )
+    RaftNativeNavBarPrefillStringCache.getOrCreate(raftCurrentUiLocaleTag()) {
+        RaftNativeNavBarPrefillStrings(
+            replyThreadTitle = Res.string.thread_reply_title.desc().resolve(),
+            channelTitle = Res.string.thread_channel_title.desc().resolve(),
+            directMessageTitle = Res.string.thread_direct_message_title.desc().resolve(),
+            searchLabel = Res.string.thread_action_search.desc().resolve(),
+            searchInThreadLabel = Res.string.thread_action_search_in_thread.desc().resolve(),
+            searchInTaskLabel = Res.string.task_conversation_search.desc().resolve(),
+            viewInChannelLabel = Res.string.task_conversation_view_in_channel.desc().resolve(),
+            settingsLabel = Res.string.settings_title.desc().resolve(),
+            openTasksLabel = Res.string.thread_side_card_tasks_open.desc().resolve(),
+            openFilesLabel = Res.string.thread_side_card_files_open.desc().resolve(),
+            loungeLabel = Res.string.agent_lounge_label.desc().resolve(),
+            loungeTitleForAgent = ::agentLoungeTitleNow,
+            loungeAudienceSubtitle = Res.string.agent_lounge_audience_notice.desc().resolve(),
+            privateAudienceSubtitleForAgent = { name ->
+                Res.string.agent_lounge_private_audience_notice.format(name).resolve()
+            },
+            channelDetailsTitle = Res.string.channel_details_title.desc().resolve(),
+            membersTitle = Res.string.thread_members_heading.desc().resolve(),
+            searchChannelLabel = Res.string.thread_action_search_channel.desc().resolve(),
+            searchConversationLabel = Res.string.thread_action_search_conversation.desc().resolve(),
+            channelDetailsOpenLabel = Res.string.channel_details_open.desc().resolve(),
+            conversationDetailsOpenLabel = Res.string.conversation_details_open.desc().resolve(),
+        )
+    }
 
 internal fun buildNativeNavBarPrefillHead(
     pageName: String,

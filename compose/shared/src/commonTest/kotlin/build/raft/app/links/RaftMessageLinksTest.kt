@@ -5,7 +5,9 @@ import build.raft.app.model.ConversationKind
 import build.raft.app.model.MessageId
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 /**
  * Ported from slock `packages/shared/src/appLinkPreview.test.ts` (bare links),
@@ -107,5 +109,30 @@ class RaftMessageLinksTest {
         assertEquals(mine, extractFirstQuotedRaftPermalink("$other $mine $second", hosts, "mine")?.rawUrl)
         assertNull(extractFirstQuotedRaftPermalink(other, hosts, "mine"))
         assertNull(extractFirstQuotedRaftPermalink(mine, hosts, null))
+    }
+
+    @Test
+    fun quotedPermalinkPrefilterSkipsExternalUrlsAndMatchesRaftHostsAndScheme() {
+        val external = "See https://github.com/botiverse/mobile/pull/6561 and https://docs.example.com/guide"
+        assertFalse(hasQuotedRaftPermalinkCandidate(external, hosts, "mine"))
+        assertNull(extractFirstQuotedRaftPermalink(external, hosts, "mine"))
+
+        assertFalse(hasQuotedRaftPermalinkCandidate("plain text with no links", hosts, "mine"))
+        assertFalse(hasQuotedRaftPermalinkCandidate("https://app.raft.build/s/mine/channel/$channel?msg=$message", hosts, null))
+
+        val upperHost = "https://APP.RAFT.BUILD/s/mine/channel/$channel?msg=$message"
+        assertTrue(hasQuotedRaftPermalinkCandidate(upperHost, hosts, "mine"))
+        assertEquals(upperHost, extractFirstQuotedRaftPermalink(upperHost, hosts, "mine")?.rawUrl)
+
+        val trailingDot = "https://app.raft.build./s/mine/channel/$channel?msg=$message"
+        assertTrue(hasQuotedRaftPermalinkCandidate(trailingDot, hosts, "mine"))
+        assertEquals(trailingDot, extractFirstQuotedRaftPermalink(trailingDot, hosts, "mine")?.rawUrl)
+
+        val raftScheme = "Check raft://s/mine/channel/$channel?msg=$message"
+        assertTrue(hasQuotedRaftPermalinkCandidate(raftScheme, hosts, "mine"))
+        assertEquals(
+            "https://app.raft.build/s/mine/channel/$channel?msg=$message",
+            extractFirstQuotedRaftPermalink(raftScheme, hosts, "mine")?.rawUrl,
+        )
     }
 }

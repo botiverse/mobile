@@ -85,6 +85,7 @@ import shared
                 hostId: nativeServerSwitcher.hostId
             )
         }
+        let pageDataJson = jsonText(container.raftPageData)
         if let nativeNavBar = nativeNavBar {
             container.raftUsesNativeNavBar = usesNativeNavBar
             let navHost = RaftNativeNavBarHost(
@@ -102,7 +103,7 @@ import shared
                 RaftNativeNavBarPrefillKt.raftPrefillNativeNavBar(
                     bridge: nativeNavBar.bridge,
                     pageName: pageName,
-                    pageDataJson: jsonText(container.raftPageData)
+                    pageDataJson: pageDataJson
                 )
             }
         }
@@ -125,7 +126,7 @@ import shared
         listener.controller = container
         let page = RaftCmpIos.shared.makePage(
             pageName: pageName,
-            pageDataJson: jsonText(container.raftPageData),
+            pageDataJson: pageDataJson,
             bridge: bridge,
             navigator: navigator,
             listener: listener,

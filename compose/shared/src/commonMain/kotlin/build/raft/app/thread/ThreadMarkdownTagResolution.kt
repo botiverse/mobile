@@ -6,6 +6,7 @@ import build.raft.app.markdown.ThreadMarkdownTag
 import build.raft.app.markdown.ThreadMarkdownTagKind
 import build.raft.app.members.LocalRaftMemberPreviewCardSource
 import build.raft.app.messages
+import build.raft.app.model.MemberProfile
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.remember
@@ -39,6 +40,8 @@ internal fun threadMarkdownTagResolution(
     onThreadEvent: ThreadEventHandler,
     /** Lounges are on for this reader (the server's flag, not a Guest): `lounge:@agent…` refs may chip. */
     loungeRefsEnabled: Boolean = false,
+    serverMembers: List<MemberProfile> = emptyList(),
+    viewerServerId: String? = null,
 ): ThreadMarkdownTagResolution {
     val activeMarkdownTagKey = markdownReferencePendingActionId
     val hasPreviewCardSource = LocalRaftMemberPreviewCardSource.current != null
@@ -155,11 +158,15 @@ internal fun threadMarkdownTagResolution(
             payload.knownMarkdownMentionNames,
             payload.members,
             payload.memberCandidates,
+            serverMembers,
             payload.originMessage,
             payload.messages,
             timelineSlice.messages
         ) {
-            payload.toKnownMarkdownMentionNameSet(timelineMessages = timelineSlice.messages)
+            payload.toKnownMarkdownMentionNameSet(
+                timelineMessages = timelineSlice.messages,
+                serverMembers = serverMembers,
+            )
         }
     val knownMarkdownDirectMessagePeerNames =
         remember(
@@ -171,9 +178,10 @@ internal fun threadMarkdownTagResolution(
             payload.channelKind,
             payload.parentChannelKind,
             payload.members,
-            payload.memberCandidates
+            payload.memberCandidates,
+            serverMembers
         ) {
-            payload.toKnownMarkdownDirectMessagePeerNameSet()
+            payload.toKnownMarkdownDirectMessagePeerNameSet(serverMembers = serverMembers)
         }
     // The tasks of the conversation being read (Web `taskByChannelNumber` for `taskContextChannelId`):
     // a bare `#N` chips only for one of them.
@@ -184,8 +192,15 @@ internal fun threadMarkdownTagResolution(
         }
     // The agents a `lounge:@agent…` ref may name; none while Lounges are off for this reader.
     val knownMarkdownLoungeAgents =
-        remember(loungeRefsEnabled, payload.members, payload.memberCandidates) {
-            if (loungeRefsEnabled) payload.toMarkdownLoungeRefAgents() else emptyList()
+        remember(loungeRefsEnabled, payload.members, payload.memberCandidates, serverMembers, viewerServerId) {
+            if (loungeRefsEnabled) {
+                payload.toMarkdownLoungeRefAgents(
+                    serverMembers = serverMembers,
+                    viewerServerId = viewerServerId,
+                )
+            } else {
+                emptyList()
+            }
         }
     val isMarkdownTagValid: (ThreadMarkdownTag) -> Boolean =
         remember(
@@ -226,8 +241,12 @@ internal fun threadMarkdownTagResolution(
     // Keyed on the resolved label index (equality), not on the member lists' identity: a
     // same-content member refresh keeps the lambda, so token plans are not recomputed.
     val markdownMentionLabels =
-        remember(payload.members, payload.memberCandidates) {
-            threadMarkdownMentionDisplayLabels(payload.members, payload.memberCandidates)
+        remember(payload.members, payload.memberCandidates, serverMembers) {
+            threadMarkdownMentionDisplayLabels(
+                members = payload.members,
+                memberCandidates = payload.memberCandidates,
+                serverMembers = serverMembers,
+            )
         }
     val resolveMarkdownTagLabel =
         remember(markdownMentionLabels) {
