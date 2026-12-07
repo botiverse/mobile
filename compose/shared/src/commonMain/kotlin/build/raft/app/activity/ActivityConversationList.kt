@@ -4,6 +4,7 @@ import build.raft.app.data.ActivityObjectRow
 import build.raft.app.data.ActivityObjectEventVerb
 import build.raft.app.data.ArtifactKind
 import build.raft.app.data.eventVerb
+import build.raft.app.data.isAgentLoungeSlug
 import build.raft.app.markdown.lucideIcon
 import build.raft.designsystem.components.raftSafeAreaHorizontalPadding
 import build.raft.designsystem.components.RaftHoverTier
@@ -606,7 +607,14 @@ internal fun InboxItem.activityConversationRowModel(
     senderProfiles: Map<String, SharedActivitySenderProfile> = emptyMap(),
     dmPeerNames: Map<String, String> = emptyMap(),
 ): ActivityConversationRowModel {
-    if (kind == InboxItemKind.Object) return activityObjectRowModel(selectedFilter, senderProfiles, context.jointChannelIds)
+    if (kind == InboxItemKind.Object) {
+        return activityObjectRowModel(
+            selectedFilter = selectedFilter,
+            senderProfiles = senderProfiles,
+            jointChannelIds = context.jointChannelIds,
+            loungesByChannelId = context.loungesByChannelId,
+        )
+    }
     val directMessage = isActivityDirectMessageConversation()
     val leadingKind =
         when {
@@ -753,6 +761,26 @@ internal fun InboxItem.activityConversationRowModel(
 }
 
 /**
+ * Display home label for an Activity object row (#triage:#789): when the home channel is an agent's
+ * Lounge, renders "{Name}'s Lounge" (or bare "Lounge" while the agent is unknown) with no `#`,
+ * never `#_lounge-...`.
+ */
+internal fun ActivityObjectRow.displayHomeText(
+    loungesByChannelId: Map<String, ActivityConversationLounge> = emptyMap(),
+): String? {
+    if (homeKind == "channel") {
+        homeChannelId?.let { loungesByChannelId[it] }?.let { lounge ->
+            return agentLoungeTitleNow(lounge.agentName)
+        }
+        agentLoungeLabelOrNull(homeChannelId)?.let { return it }
+        if (isAgentLoungeSlug(homeLabel)) {
+            return agentLoungeTitleNow(null)
+        }
+    }
+    return homeText
+}
+
+/**
  * An object row (web `ObjectInboxRow`, raft-ui InboxItem compact): the kind's tile, the object's
  * title, "[face] who did what · #home", then the time and the unread / @ marks. Never muted.
  */
@@ -760,6 +788,7 @@ internal fun InboxItem.activityObjectRowModel(
     selectedFilter: InboxFilter,
     senderProfiles: Map<String, SharedActivitySenderProfile> = emptyMap(),
     jointChannelIds: Set<String> = emptySet(),
+    loungesByChannelId: Map<String, ActivityConversationLounge> = emptyMap(),
 ): ActivityConversationRowModel {
     val row = activityObject ?: ActivityObjectRow()
     val unread = unreadCount.coerceAtLeast(0)
@@ -787,7 +816,7 @@ internal fun InboxItem.activityObjectRowModel(
                 actorName = actorName,
                 verb = verb,
                 version = version,
-                home = row.homeText,
+                home = row.displayHomeText(loungesByChannelId),
                 avatar =
                     ActivitySenderAvatarIdentity(
                         senderKind = actorKind,

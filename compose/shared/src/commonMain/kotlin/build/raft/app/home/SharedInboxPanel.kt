@@ -4010,7 +4010,7 @@ internal fun InboxItem.displayTitle(dmPeerNames: Map<String, String> = emptyMap(
 
 internal fun InboxItem.channelLabel(dmPeerNames: Map<String, String> = emptyMap()): String =
     when (kind) {
-        InboxItemKind.Object -> activityObject?.homeText.orEmpty()
+        InboxItemKind.Object -> activityObject?.displayHomeText().orEmpty()
         InboxItemKind.DirectMessage -> "@${channelName.ifBlank { channelId.value }}"
         InboxItemKind.Thread ->
             if (parentChannelKind == ConversationKind.DirectMessage) {
