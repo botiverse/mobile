@@ -6219,6 +6219,9 @@ private fun RaftAppShellReadyContent(
                     },
                 ),
             showBottomTabs = showAppShellBottomTabs,
+            pageVisible = pageVisible,
+            pageVisibleTick = pageVisibleTick,
+            hostDidAppearTick = hostDidAppearTick,
             // artin 2026-10-10 (Hands 79db9fe6): the cached Home is usable at once while the
             // session and server list refresh in the background; a failed restore or an expired
             // session still goes to its prompt / sign-in. No blocking overlay.

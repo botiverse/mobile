@@ -20,11 +20,15 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.staticCompositionLocalOf
 import build.raft.app.compat.ui.LocalRaftHostImeInsets
 import build.raft.app.compat.ui.raftImeBottomPx
+import build.raft.designsystem.components.LocalRaftPageCoverSignal
 import build.raft.designsystem.components.RaftStatusBarBackdropClaim
 import build.raft.designsystem.components.RaftLaidAside
 import build.raft.designsystem.theme.RaftTheme
@@ -187,14 +191,28 @@ internal fun RaftAppShellSurface(
     bottomServerTab: (@Composable (Modifier) -> Unit)? = null,
     /** Android `tab_bar_places_v0`: long-pressing a place tab opens the server popover in Edit mode. */
     onBottomTabLongPress: ((String) -> Unit)? = null,
+    /** Whether the shell page itself is currently visible (not covered by a pushed page). */
+    pageVisible: Boolean = true,
+    /** Advances each time the shell reappears via Compose lifecycle (`BasePager.raftPageVisibleResumeTick`). */
+    pageVisibleTick: Int = 0,
+    /** Advances each time the native host reports the shell reappeared (iOS `slockAppShellHostDidAppear`). */
+    hostDidAppearTick: Int = 0,
     content: @Composable () -> Unit
 ) {
     build.raft.app.thread.LocalThreadImeFrameRecompositionProbe.current?.onAppShellSurfaceComposition()
     val ownedModalHostState = rememberRaftUnifiedDialogHostState()
     // Jasper 2026-10-20: the bottom bar steps aside while the keyboard is open (it would ride
-    // on top of the keyboard or cover the focused field otherwise).
-    val imeVisible = raftImeVisible()
-    val bottomTabsShown = raftAppShellBottomTabsShown(showBottomTabs, imeVisible)
+    // on top of the keyboard or cover the focused field otherwise). Freeze an already-hidden bar
+    // while the shell is departing or covered so dismissing the Search keyboard mid-push neither
+    // relays out the departing shell nor collides iOS UITabBarController.setTabBarHidden with the
+    // push transition (#wg-mobile-sync:#477).
+    val bottomTabsShown =
+        rememberRaftAppShellBottomTabsShown(
+            showBottomTabs = showBottomTabs,
+            pageVisible = pageVisible,
+            pageVisibleTick = pageVisibleTick,
+            hostDidAppearTick = hostDidAppearTick,
+        )
     // #338 (Kirby 11-24): the wide shell's top bar steps aside the same way, back at once when the keyboard closes.
     val wideKeyboardRoom = rememberRaftWideKeyboardRoom(shellScope.topSafeArea)
     val wideKeyboardUp by remember(wideKeyboardRoom) { derivedStateOf { wideKeyboardRoom.value != null } }
@@ -337,8 +355,10 @@ internal fun RaftAppShellSurface(
                     // raft-design #620: gone at once when the keyboard opens, back with a short
                     // slide/fade up when it closes. A page that starts showing the bar (keyboard
                     // closed) gets it at once: AnimatedVisibility starts at its first value.
+                    // Driven by bottomTabsShown (not raw !imeVisible) so a departing/covered shell
+                    // stays frozen hidden until it returns instead of remounting the bar mid-push.
                     AnimatedVisibility(
-                        visible = !imeVisible,
+                        visible = bottomTabsShown,
                         modifier =
                             Modifier
                                 .fillMaxWidth()
@@ -384,6 +404,181 @@ internal fun RaftAppShellSurface(
 /** The shell's bottom bar is drawn only when the page wants it and no keyboard is open. */
 internal fun raftAppShellBottomTabsShown(showBottomTabs: Boolean, imeVisible: Boolean): Boolean =
     showBottomTabs && !imeVisible
+
+/**
+ * Tracks whether the app shell is mid-cover while its bottom tab bar is hidden (for example,
+ * tapping a Search result while the keyboard is open).
+ *
+ * `LocalRaftPageCoverSignal` fires synchronously inside `openPage` (and iOS `viewWillDisappear`)
+ * before `BasePager.raftPageVisible` (`pageVisible`) updates on a later frame. Latching cover
+ * suppression only when the bar is already hidden (`!bottomTabsShown`) keeps normal non-IME pushes
+ * from triggering an extra shell recomposition, while guaranteeing that the synchronous keyboard
+ * dismissal (`searchInputFocus.release()`) on Search-to-Thread push cannot restore the bottom bar
+ * before `pageVisible` flips false (`#wg-mobile-sync:#477`).
+ */
+internal data class RaftAppShellBottomBarCoverState(
+    val covering: Boolean = false,
+    val sawHiddenSinceCover: Boolean = false,
+    val coverPageVisibleTick: Int = 0,
+    val coverHostDidAppearTick: Int = 0,
+) {
+    fun onPageCover(
+        bottomTabsShown: Boolean,
+        pageVisibleTick: Int,
+        hostDidAppearTick: Int,
+    ): RaftAppShellBottomBarCoverState =
+        if (covering || bottomTabsShown) {
+            this
+        } else {
+            RaftAppShellBottomBarCoverState(
+                covering = true,
+                sawHiddenSinceCover = false,
+                coverPageVisibleTick = pageVisibleTick,
+                coverHostDidAppearTick = hostDidAppearTick,
+            )
+        }
+
+    fun onHostState(
+        pageVisible: Boolean,
+        pageVisibleTick: Int,
+        hostDidAppearTick: Int,
+    ): RaftAppShellBottomBarCoverState {
+        if (!covering) return this
+        if (!pageVisible) {
+            return if (sawHiddenSinceCover) this else copy(sawHiddenSinceCover = true)
+        }
+        val returnedToShell =
+            sawHiddenSinceCover ||
+                pageVisibleTick > coverPageVisibleTick ||
+                hostDidAppearTick > coverHostDidAppearTick
+        return if (returnedToShell) RaftAppShellBottomBarCoverState() else this
+    }
+}
+
+/**
+ * Resolves whether the shell's bottom tab bar should be shown on the current frame.
+ *
+ * When [showBottomTabs] is false, the bar is always hidden. While the shell is visible and not
+ * departing ([shellVisible] is true), the bar follows [raftAppShellBottomTabsShown]. While the
+ * shell is departing or covered ([shellVisible] is false), the bar stays frozen at [previousShown]
+ * so IME dismissal during a push (or IME activity on the covering page) never restores or toggles
+ * the shell's bottom bar mid-transition (`#wg-mobile-sync:#477`). Returning to the visible shell
+ * immediately reflects `!imeVisible`.
+ */
+internal fun resolveRaftAppShellBottomTabsShown(
+    previousShown: Boolean,
+    showBottomTabs: Boolean,
+    imeVisible: Boolean,
+    shellVisible: Boolean,
+): Boolean {
+    if (!showBottomTabs) return false
+    if (!shellVisible) return previousShown
+    return !imeVisible
+}
+
+private class RaftAppShellBottomTabsController(
+    initialShown: Boolean,
+    initialShowBottomTabs: Boolean,
+    initialPageVisible: Boolean,
+    initialPageVisibleTick: Int,
+    initialHostDidAppearTick: Int,
+) {
+    var showBottomTabs by mutableStateOf(initialShowBottomTabs)
+    var pageVisible by mutableStateOf(initialPageVisible)
+    var pageVisibleTick by mutableStateOf(initialPageVisibleTick)
+    var hostDidAppearTick by mutableStateOf(initialHostDidAppearTick)
+    var coverState by mutableStateOf(RaftAppShellBottomBarCoverState())
+    var lastResolvedShown: Boolean = initialShown
+
+    fun resolvedCoverState(): RaftAppShellBottomBarCoverState =
+        coverState.onHostState(
+            pageVisible = pageVisible,
+            pageVisibleTick = pageVisibleTick,
+            hostDidAppearTick = hostDidAppearTick,
+        )
+
+    fun onPageCover(currentShown: Boolean) {
+        lastResolvedShown = currentShown
+        coverState =
+            coverState.onPageCover(
+                bottomTabsShown = currentShown,
+                pageVisibleTick = pageVisibleTick,
+                hostDidAppearTick = hostDidAppearTick,
+            )
+    }
+
+    fun commitResolved(shown: Boolean) {
+        lastResolvedShown = shown
+        val resolved = resolvedCoverState()
+        if (resolved != coverState) {
+            coverState = resolved
+        }
+    }
+}
+
+@Composable
+private fun rememberRaftAppShellBottomTabsShown(
+    showBottomTabs: Boolean,
+    pageVisible: Boolean,
+    pageVisibleTick: Int,
+    hostDidAppearTick: Int,
+): Boolean {
+    val ime = WindowInsets.ime
+    val hostIme = LocalRaftHostImeInsets.current
+    val density = LocalDensity.current
+    val controller =
+        remember {
+            val initialImeVisible =
+                Snapshot.withoutReadObservation { raftImeBottomPx(ime, hostIme, density) > 0 }
+            val initialShown =
+                raftAppShellBottomTabsShown(
+                    showBottomTabs = showBottomTabs,
+                    imeVisible = initialImeVisible,
+                )
+            RaftAppShellBottomTabsController(
+                initialShown = initialShown,
+                initialShowBottomTabs = showBottomTabs,
+                initialPageVisible = pageVisible,
+                initialPageVisibleTick = pageVisibleTick,
+                initialHostDidAppearTick = hostDidAppearTick,
+            )
+        }
+    controller.showBottomTabs = showBottomTabs
+    controller.pageVisible = pageVisible
+    controller.pageVisibleTick = pageVisibleTick
+    controller.hostDidAppearTick = hostDidAppearTick
+    val bottomTabsShownState =
+        remember(controller, ime, hostIme, density) {
+            derivedStateOf {
+                val resolvedCover = controller.resolvedCoverState()
+                val shellVisible = controller.pageVisible && !resolvedCover.covering
+                val imeVisible = raftImeBottomPx(ime, hostIme, density) > 0
+                resolveRaftAppShellBottomTabsShown(
+                    previousShown = controller.lastResolvedShown,
+                    showBottomTabs = controller.showBottomTabs,
+                    imeVisible = imeVisible,
+                    shellVisible = shellVisible,
+                )
+            }
+        }
+    val coverSignal = LocalRaftPageCoverSignal.current
+    DisposableEffect(coverSignal, controller, bottomTabsShownState) {
+        if (coverSignal == null) {
+            onDispose { }
+        } else {
+            val registration =
+                coverSignal.register {
+                    controller.onPageCover(currentShown = bottomTabsShownState.value)
+                }
+            onDispose { registration.unregister() }
+        }
+    }
+    val shown = bottomTabsShownState.value
+    SideEffect {
+        controller.commitResolved(shown)
+    }
+    return shown
+}
 
 /**
  * The wide shell's top bar is drawn unless a keyboard is open ([raftWideKeyboardRoom]; #338, Kirby 11-24: it steps

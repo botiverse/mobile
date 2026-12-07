@@ -1,19 +1,23 @@
 package build.raft.app
 
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import build.raft.app.compat.ui.LocalRaftHostImeInsets
+import build.raft.app.compat.ui.raftImeBottomPx
 import build.raft.app.shell.AppShellScrollToTopRequestFence
-import build.raft.app.shell.raftImeVisible
+import kotlinx.coroutines.flow.distinctUntilChanged
 
 /**
  * Focus ownership of the Search page field. The phone Search tab is kept alive (composed, not
@@ -63,13 +67,21 @@ internal fun rememberSharedHomeSearchInputFocus(
     LaunchedEffect(inputActive) {
         if (homeSearchInputReleasesOnInactive(inputActive, focusedState.value)) release()
     }
-    val imeVisible = raftImeVisible()
-    var imeWasVisible by remember { mutableStateOf(imeVisible) }
-    LaunchedEffect(imeVisible) {
-        if (homeSearchInputReleasesOnImeHidden(imeWasVisible, imeVisible, focusedState.value)) {
-            focusManager.clearFocus(force = true)
-        }
-        imeWasVisible = imeVisible
+    // Observe the IME edge off-composition via snapshotFlow so dismissing the keyboard (including
+    // during Search-to-Thread push) clears stale focus without recomposing the entire Search panel.
+    val ime = WindowInsets.ime
+    val hostIme = LocalRaftHostImeInsets.current
+    val density = LocalDensity.current
+    LaunchedEffect(ime, hostIme, density, focusManager) {
+        var imeWasVisible = raftImeBottomPx(ime, hostIme, density) > 0
+        snapshotFlow { raftImeBottomPx(ime, hostIme, density) > 0 }
+            .distinctUntilChanged()
+            .collect { imeVisible ->
+                if (homeSearchInputReleasesOnImeHidden(imeWasVisible, imeVisible, focusedState.value)) {
+                    focusManager.clearFocus(force = true)
+                }
+                imeWasVisible = imeVisible
+            }
     }
     // Re-tapping the selected Search tab focuses the field and selects its text
     // ([onFocusInputRequest]); a request made while the page is hidden is dropped, never replayed
