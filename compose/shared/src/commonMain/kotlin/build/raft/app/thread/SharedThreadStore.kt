@@ -26,8 +26,11 @@ import build.raft.app.data.ThreadPendingSendDrainer
 import build.raft.app.data.ThreadPendingSendJournal
 import build.raft.app.data.ThreadPendingSendJournalDrainStore
 import build.raft.app.data.ThreadMessagesPage
+import build.raft.app.data.hasUnmodeledLocalSendMetadata
 import build.raft.app.data.map
+import build.raft.app.data.toDomainAttachment
 import build.raft.app.data.toMessageDelegatedBy
+import build.raft.app.data.toMessageMentions
 import build.raft.app.data.realtime.RealtimeVisibleStreamGapRequest
 import build.raft.app.get
 import build.raft.app.isConversationAccessLost
@@ -3937,8 +3940,11 @@ internal class SharedThreadStore(
                 author = confirmedAuthor,
                 timestampLabel = wireSent.createdAt?.takeIf { it.isNotBlank() } ?: localItem?.timestampLabel.orEmpty(),
                 body = wireSent.content.ifBlank { localItem?.body.orEmpty() },
+                attachments = wireSent.attachments.map { it.toDomainAttachment() },
+                senderMembershipStatus = wireSent.senderMembershipStatus,
                 parentMessageId = parentMessageId,
                 delegatedBy = wireSent.delegatedBy.toMessageDelegatedBy(),
+                mentions = wireSent.mentions.toMessageMentions(),
             )
         coordinator.publish(
             SyncCoreLocalMessageWrite.SendConfirmed(
@@ -3949,6 +3955,7 @@ internal class SharedThreadStore(
                 message = confirmedMessage,
                 parentChannelId = parentChannelId,
                 parentMessageId = parentMessageId,
+                hasUnmodeledActionMetadata = wireSent.hasUnmodeledLocalSendMetadata(),
             )
         )
     }

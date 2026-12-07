@@ -277,22 +277,61 @@ class SharedVoiceDictationDictionaryStore(
         if (mutableNotice.value != null || !flagEnabled(serverId) || !privacyAllowsLearning()) return
         scope.launch {
             val userId = currentUserId()?.trim()?.takeIf { it.isNotEmpty() } ?: return@launch
-            if (seen.isSeen(userId)) return@launch
+            if (seen.isSeen(userId)) {
+                logger("voice_dictionary_notice_already_seen stage=pre_load")
+                return@launch
+            }
             loadNow(DataRequestPriority.Background, force = false)
+            // Re-check after suspending on loadNow: the person may have dismissed the notice or
+            // opened Settings › Voice dictation while the dictionary load was in flight.
+            if (seen.isSeen(userId)) {
+                logger("voice_dictionary_notice_already_seen stage=post_load")
+                return@launch
+            }
             val state = mutableState.value
             val snapshot = state.snapshot?.takeIf { state.userId == userId } ?: return@launch
             if (!snapshot.settings.autoLearnEnabled) return@launch
-            mutableNotice.update { it ?: VoiceDictationDictionaryNotice(userId) }
+            var raised = false
+            mutableNotice.update { existing ->
+                if (existing == null) {
+                    raised = true
+                    VoiceDictationDictionaryNotice(userId)
+                } else {
+                    existing
+                }
+            }
+            if (raised) logger("voice_dictionary_notice_shown")
         }
     }
 
     /**
-     * The person tapped × or Open settings on a notice they saw: it is not shown again to them on
-     * this device. Being covered by a higher-priority banner never calls this.
+     * The person tapped Dismiss or Open settings on a notice they saw: it is not shown again to
+     * them on this device. Being covered by a higher-priority banner never calls this.
      */
-    fun answerNotice(notice: VoiceDictationDictionaryNotice) {
+    fun answerNotice(notice: VoiceDictationDictionaryNotice, source: String = "dismiss") {
         noticeSeen?.markSeen(notice.userId)
+        val persisted = noticeSeen?.isSeen(notice.userId) == true
+        logger("voice_dictionary_notice_answered source=$source persisted=$persisted")
         mutableNotice.update { if (it == notice) null else it }
+    }
+
+    /**
+     * Opening Settings › Voice dictation shows the person where the personal dictionary lives, so
+     * the one-time composer notice is marked seen (and cleared if currently raised) for [userId].
+     */
+    fun markNoticeSeenFromSettings(userId: String) {
+        val clean = userId.trim().takeIf { it.isNotEmpty() } ?: return
+        val seen = noticeSeen ?: return
+        if (!seen.isSeen(clean)) {
+            seen.markSeen(clean)
+            logger("voice_dictionary_notice_answered source=settings_page persisted=${seen.isSeen(clean)}")
+        }
+        mutableNotice.update { if (it?.userId == clean) null else it }
+    }
+
+    /** Records whether tapping Open settings on the notice opened Settings › Voice dictation. */
+    fun logNoticeOpenSettingsResult(opened: Boolean) {
+        logger("voice_dictionary_notice_open_settings opened=$opened")
     }
 
     /** Auto-learn is off (here, elsewhere, or the server said so): local learning and its notice go. */

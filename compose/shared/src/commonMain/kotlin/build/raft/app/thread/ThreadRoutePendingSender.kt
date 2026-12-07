@@ -14,9 +14,12 @@ import build.raft.app.data.SharedServerMembersStore
 import build.raft.app.data.StoredAuthSession
 import build.raft.app.data.ThreadApiResult
 import build.raft.app.data.ThreadPendingSendInFlightRegistry
+import build.raft.app.data.hasUnmodeledLocalSendMetadata
 import build.raft.app.data.ownSentConversationIds
 import build.raft.app.data.runCatchingPreservingCancellation
+import build.raft.app.data.toDomainAttachment
 import build.raft.app.data.toMessageDelegatedBy
+import build.raft.app.data.toMessageMentions
 import build.raft.app.isPendingSendEquivalentTo
 import build.raft.app.messages
 import build.raft.app.model.AvatarReference
@@ -399,8 +402,11 @@ internal class ThreadRoutePendingSender(
                                 author = confirmedAuthor,
                                 timestampLabel = wireSent.createdAt?.takeIf { it.isNotBlank() } ?: localMessage.timestampLabel,
                                 body = wireSent.content.ifBlank { localMessage.body },
+                                attachments = wireSent.attachments.map { it.toDomainAttachment() },
+                                senderMembershipStatus = wireSent.senderMembershipStatus,
                                 parentMessageId = context.parentMessageId?.takeIf { it.isNotBlank() }?.let(::MessageId),
                                 delegatedBy = wireSent.delegatedBy.toMessageDelegatedBy(),
+                                mentions = wireSent.mentions.toMessageMentions(),
                             )
                         localMessageWriteCoordinator?.publish(
                             SyncCoreLocalMessageWrite.SendConfirmed(
@@ -414,6 +420,7 @@ internal class ThreadRoutePendingSender(
                                         ?.takeIf { it.isNotBlank() && sendRoute.surfaceKind == RaftThreadSurfaceKind.ReplyThread }
                                         ?.let(::ChannelId),
                                 parentMessageId = context.parentMessageId?.takeIf { it.isNotBlank() }?.let(::MessageId),
+                                hasUnmodeledActionMetadata = wireSent.hasUnmodeledLocalSendMetadata(),
                             )
                         )
                     }

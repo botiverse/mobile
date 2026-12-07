@@ -229,7 +229,7 @@ internal fun ThreadVoiceDictationDictionaryNoticeSlot(
         action = {
             RaftButton(
                 text = stringResource(Res.string.thread_voice_dictionary_notice_dismiss),
-                onClick = { store.answerNotice(notice) },
+                onClick = { store.answerNotice(notice, source = "dismiss") },
                 size = RaftButtonSize.Md,
                 variant = RaftButtonVariant.Ghost,
                 modifier = Modifier.testTag(ThreadVoiceDictionaryNoticeDismissTestTag),
@@ -237,8 +237,9 @@ internal fun ThreadVoiceDictationDictionaryNoticeSlot(
             RaftButton(
                 text = stringResource(Res.string.thread_voice_dictionary_notice_open_settings),
                 onClick = {
-                    store.answerNotice(notice)
-                    pager.openSettingsNativeDetailPage(SettingsNativeDetailPage.VoiceDictation, storeScope)
+                    store.answerNotice(notice, source = "open_settings")
+                    val opened = pager.openSettingsNativeDetailPage(SettingsNativeDetailPage.VoiceDictation, storeScope)
+                    store.logNoticeOpenSettingsResult(opened)
                 },
                 size = RaftButtonSize.Md,
                 variant = RaftButtonVariant.Default,
