@@ -192,14 +192,23 @@ internal fun activitySwipeEndUndoCommand(item: InboxItem, action: ActivitySwipeE
         ActivitySwipeEndAction.MuteActivity -> ActivitySwipeEndCommand.ChannelMute(item.channelId.value, muted = false)
     }
 
-/** The conversation the Unfollow / Mute toast names: a channel row's channel, a DM row's peer, or a thread's parent (`#name` / `@peer`). */
-internal fun InboxItem.activitySwipeConversationLabel(resolvedDmPeerName: String? = null): String {
+/** The conversation the Unfollow / Mute toast names: a channel row's channel, a DM row's peer, a Lounge's title, or a thread's parent (`#name` / `@peer`). */
+internal fun InboxItem.activitySwipeConversationLabel(
+    resolvedDmPeerName: String? = null,
+    resolvedLoungeTitle: String? = null,
+    formatLoungeTitle: (String?) -> String = ::agentLoungeTitleNow,
+): String {
     val isDirectMessage =
         if (kind == InboxItemKind.Thread) {
             parentChannelKind == ConversationKind.DirectMessage
         } else {
             kind == InboxItemKind.DirectMessage || channelKind == ConversationKind.DirectMessage
         }
+    if (!isDirectMessage) {
+        resolvedLoungeTitle?.trim()?.takeIf { it.isNotBlank() }?.let { return it }
+        val serverLounge = loungeAgent
+        if (serverLounge != null) return formatLoungeTitle(serverLounge.preferredName)
+    }
     val name =
         if (kind == InboxItemKind.Thread) {
             (if (isDirectMessage) resolvedDmPeerName?.takeIf { it.isNotBlank() } else null)

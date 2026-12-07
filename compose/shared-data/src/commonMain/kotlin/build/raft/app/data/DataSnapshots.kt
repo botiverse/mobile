@@ -181,6 +181,14 @@ data class InboxItem(
      * on open (botiverse/slock #16908).
      */
     val explicitFocusMessageId: MessageId? = null,
+    /**
+     * Agent Lounge ownership from `GET /api/channels/inbox`, `?ids=`, `/inbox/done`,
+     * `/inbox/unfollowed`, and `sync:changes` `inbox_row` upserts (`botiverse/slock#18501`).
+     * Describes [channelId] on channel rows (never on DM rows) and [parentChannelId] on thread
+     * and task rows (never on DM threads/tasks). Non-null even when the agent row is gone
+     * (`id`, `name`, `displayName` all null → bare "Lounge").
+     */
+    val loungeAgent: ChannelLoungeAgent? = null,
 )
 
 /** How a task ended up waiting on the viewer (wire `waiting.via`). */
@@ -270,6 +278,16 @@ val InboxItem.isTaskConversation: Boolean
     } else {
         this
     }
+
+/**
+ * Carries [served]'s `loungeAgent` onto a kept Activity row (`botiverse/slock#18501`): Lounge
+ * ownership and agent renames are channel metadata, not row position, so a kept row adopts any
+ * freshly served `loungeAgent` without losing its own when an older server omits the field.
+ */
+@RaftCoreInternalApi fun InboxItem.withServedLoungeAgent(served: InboxItem): InboxItem {
+    val next = served.loungeAgent ?: return this
+    return if (loungeAgent != next) copy(loungeAgent = next) else this
+}
 
 /**
  * The frontier a Done request names, chosen exactly like web

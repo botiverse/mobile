@@ -19,7 +19,10 @@ import build.raft.app.data.parseActivityObjectInboxItem
 import build.raft.app.data.parseArtifactsHomeConversations
 import build.raft.app.data.parseArtifactsHomePage
 import build.raft.app.data.parseSharedAgentChannels
+import build.raft.app.data.parseSharedInboxRow
+import build.raft.app.data.parseSharedInboxSnapshot
 import build.raft.app.data.parseStoredArtifactsHomeFilters
+import build.raft.app.data.withServedLoungeAgent
 import build.raft.app.members.membersAgentChannelRowIcon
 import build.raft.app.members.membersAgentChannelRowTitleNow
 import build.raft.app.model.ChannelId
@@ -38,6 +41,7 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 
 /**
  * #triage:#789 step 1: agent lounges never render their internal `_lounge-...` slug or a `#` prefix
@@ -455,5 +459,187 @@ class MembersAgentAndActivityLoungeTitleTest {
         val restoredPlace = restored.place as ArtifactsHomePlace.Conversation
         assertEquals(conversations[0].loungeAgent, restoredPlace.conversation.loungeAgent)
         assertEquals("Tenny's Lounge", artifactsHomeConversationLabelNow(restoredPlace.conversation, ::testLoungeTitle))
+    }
+
+    @Test
+    fun inboxRowsAndSyncUpsertsConsumeServerLoungeAgentAcrossChannelsThreadsTasksAndDms() {
+        val pageJson =
+            """
+            {
+              "items": [
+                {
+                  "kind": "channel",
+                  "channelId": "ch-lounge",
+                  "channelName": "tenny-lounge",
+                  "channelType": "channel",
+                  "unreadCount": 1,
+                  "hasMention": false,
+                  "lastMessageAt": "2026-12-07T04:00:00.000Z",
+                  "loungeAgent": { "id": "agent-tenny", "name": "tenny", "displayName": " Tenny CTO " }
+                },
+                {
+                  "kind": "thread",
+                  "threadChannelId": "th-lounge",
+                  "parentChannelId": "ch-lounge",
+                  "parentChannelName": "_lounge-tenny-ab12",
+                  "parentChannelType": "channel",
+                  "parentMessageId": "msg-1",
+                  "parentMessagePreview": "Discuss roadmap",
+                  "unreadCount": 1,
+                  "hasMention": false,
+                  "lastActivityAt": "2026-12-07T04:01:00.000Z",
+                  "loungeAgent": { "id": "agent-tenny", "name": "tenny", "displayName": "Tenny" }
+                },
+                {
+                  "kind": "task",
+                  "threadChannelId": "task-lounge",
+                  "parentChannelId": "ch-lounge",
+                  "parentChannelName": "_lounge-tenny-ab12",
+                  "parentChannelType": "channel",
+                  "taskId": "task-7",
+                  "taskNumber": 7,
+                  "taskTitle": "Ship Step 3",
+                  "taskStatus": "in_progress",
+                  "unreadCount": 0,
+                  "hasMention": false,
+                  "lastActivityAt": "2026-12-07T04:02:00.000Z",
+                  "loungeAgent": { "id": "agent-tenny", "name": "tenny", "displayName": "Tenny" }
+                },
+                {
+                  "kind": "task",
+                  "threadChannelId": "task-gone",
+                  "parentChannelId": "ch-gone",
+                  "parentChannelName": "_lounge-ghost-0001",
+                  "parentChannelType": "channel",
+                  "taskId": "task-9",
+                  "taskNumber": 9,
+                  "taskTitle": "Old task",
+                  "taskStatus": "todo",
+                  "unreadCount": 0,
+                  "hasMention": false,
+                  "lastActivityAt": "2026-12-07T04:02:30.000Z",
+                  "loungeAgent": { "id": null, "name": null, "displayName": null }
+                },
+                {
+                  "kind": "dm",
+                  "channelId": "dm-1",
+                  "channelName": "tenny",
+                  "channelType": "dm",
+                  "unreadCount": 0,
+                  "hasMention": false,
+                  "lastMessageAt": "2026-12-07T04:03:00.000Z",
+                  "loungeAgent": { "id": "agent-tenny", "name": "tenny", "displayName": "Tenny" }
+                },
+                {
+                  "kind": "thread",
+                  "threadChannelId": "th-dm",
+                  "parentChannelId": "dm-1",
+                  "parentChannelName": "tenny",
+                  "parentChannelType": "dm",
+                  "parentMessageId": "msg-2",
+                  "parentMessagePreview": "DM thread",
+                  "unreadCount": 0,
+                  "hasMention": false,
+                  "lastActivityAt": "2026-12-07T04:04:00.000Z",
+                  "loungeAgent": { "id": "agent-tenny", "name": "tenny", "displayName": "Tenny" }
+                }
+              ],
+              "hasMore": false
+            }
+            """.trimIndent()
+        val snapshot = assertNotNull(parseSharedInboxSnapshot(pageJson))
+        assertEquals(6, snapshot.items.size)
+
+        // 1. Channel lounge row: normalized loungeAgent, server name wins over stale local context while keeping avatar.
+        val channelRow = snapshot.items[0]
+        assertEquals(
+            ChannelLoungeAgent(id = "agent-tenny", name = "tenny", displayName = "Tenny CTO"),
+            channelRow.loungeAgent,
+        )
+        val staleContext =
+            ActivityConversationListContext(
+                loungesByChannelId =
+                    mapOf(
+                        "ch-lounge" to
+                            ActivityConversationLounge(
+                                agentId = "agent-tenny",
+                                agentName = "Old Tenny",
+                                avatarWireValue = "https://cdn.example/tenny.png",
+                            )
+                    )
+            )
+        val channelModel = channelRow.activityConversationRowModel(staleContext, InboxFilter.All, formatLoungeTitle = ::testLoungeTitle)
+        assertEquals("Tenny CTO", channelModel.lounge?.agentName)
+        assertEquals("https://cdn.example/tenny.png", channelModel.lounge?.avatarWireValue)
+        assertEquals("Tenny CTO's Lounge", channelRow.channelLabel(formatLoungeTitle = ::testLoungeTitle))
+        assertEquals("Tenny CTO's Lounge", channelRow.activitySwipeConversationLabel(formatLoungeTitle = ::testLoungeTitle))
+
+        // 2. Thread in a Lounge: empty local context still resolves Lounge via server loungeAgent.
+        val threadRow = snapshot.items[1]
+        val threadModel =
+            threadRow.activityConversationRowModel(ActivityConversationListContext.Empty, InboxFilter.All, formatLoungeTitle = ::testLoungeTitle)
+        assertEquals("agent-tenny", threadModel.lounge?.agentId)
+        assertEquals("Tenny", threadModel.lounge?.agentName)
+        assertEquals("Tenny's Lounge", threadRow.channelLabel(formatLoungeTitle = ::testLoungeTitle))
+        assertEquals("Tenny's Lounge", threadRow.activitySwipeConversationLabel(formatLoungeTitle = ::testLoungeTitle))
+
+        // 3. Task conversation in a Lounge uses lounge:@agent:#N instead of #_lounge-...:#N.
+        val taskRow = snapshot.items[2]
+        assertEquals("lounge:@tenny:#7 Ship Step 3", taskRow.parentMessagePreview)
+        val taskModel =
+            taskRow.activityConversationRowModel(ActivityConversationListContext.Empty, InboxFilter.All, formatLoungeTitle = ::testLoungeTitle)
+        assertEquals("lounge:@tenny:#7", taskModel.threadChannelLabel)
+        assertEquals("Tenny", taskModel.lounge?.agentName)
+
+        // 4. Task in a Lounge whose agent row is gone never leaks #_lounge-...:#N.
+        val goneTaskRow = snapshot.items[3]
+        assertEquals("#9 Old task", goneTaskRow.parentMessagePreview)
+        val goneTaskModel =
+            goneTaskRow.activityConversationRowModel(ActivityConversationListContext.Empty, InboxFilter.All, formatLoungeTitle = ::testLoungeTitle)
+        assertEquals("#9", goneTaskModel.threadChannelLabel)
+        assertEquals("", goneTaskModel.lounge?.agentName)
+        assertEquals("", goneTaskModel.lounge?.agentId)
+        assertEquals("Lounge", goneTaskRow.channelLabel(formatLoungeTitle = ::testLoungeTitle))
+
+        // 5. DM rows and DM threads never carry or render loungeAgent.
+        val dmRow = snapshot.items[4]
+        assertNull(dmRow.loungeAgent)
+        assertNull(
+            dmRow.activityConversationRowModel(
+                ActivityConversationListContext.Empty,
+                InboxFilter.All,
+                formatLoungeTitle = ::testLoungeTitle,
+            ).lounge
+        )
+        val dmThreadRow = snapshot.items[5]
+        assertNull(dmThreadRow.loungeAgent)
+        assertNull(
+            dmThreadRow.activityConversationRowModel(
+                ActivityConversationListContext.Empty,
+                InboxFilter.All,
+                formatLoungeTitle = ::testLoungeTitle,
+            ).lounge
+        )
+
+        // 6. sync:changes inbox_row upsert parses identically and updates a kept row on rename without dropping on older server.
+        val syncUpsertJson =
+            """
+            {
+              "kind": "channel",
+              "channelId": "ch-lounge",
+              "channelName": "tenny-lounge",
+              "channelType": "channel",
+              "unreadCount": 2,
+              "hasMention": false,
+              "lastMessageAt": "2026-12-07T04:05:00.000Z",
+              "loungeAgent": { "id": "agent-tenny", "name": "tenny", "displayName": "Tenny Renamed" }
+            }
+            """.trimIndent()
+        val syncRow = assertNotNull(parseSharedInboxRow(Json.parseToJsonElement(syncUpsertJson).jsonObject))
+        assertEquals(ChannelLoungeAgent(id = "agent-tenny", name = "tenny", displayName = "Tenny Renamed"), syncRow.loungeAgent)
+        val updatedKept = channelRow.withServedLoungeAgent(syncRow)
+        assertEquals("Tenny Renamed", updatedKept.loungeAgent?.preferredName)
+        val olderServerRow = syncRow.copy(loungeAgent = null)
+        assertEquals(updatedKept.loungeAgent, updatedKept.withServedLoungeAgent(olderServerRow).loungeAgent)
     }
 }
