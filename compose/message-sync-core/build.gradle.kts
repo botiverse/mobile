@@ -3,21 +3,23 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 /*
  * :message-sync-core — pure-common Unified Message Sync Engine rules in Kotlin, with ZERO
  * Android, iOS, Compose, SQLDelight, MMKV, Ktor, :core, :shared-data, or UI dependencies
- * (RFC v9; prepared for future wasmJs compilation without enabling wasmJs yet).
+ * (RFC v9; compiled to Android, iOS, Desktop JVM, and pure ESM Kotlin/JS with native bigint seqs).
  *
- * Package `build.raft.messagesync.core`.
+ * Package `build.raft.messagesync.core` (plus `@JsExport` facade in `build.raft.messagesync.core.js`).
  * Contains:
- * - Version-First Merge Lattice (tombstone > bodyRevision > updatedAt text-diff guard > completeness;
- *   threadId evolution as non-body update)
+ * - Version-First Merge Lattice & Incoming Message Lattice (`mergeMessageLattice`: tombstone >
+ *   bodyRevision / cardRevision > terminal Action Card guard > updatedAt text-diff guard >
+ *   completeness; sticky/view-private field preservation; non-body `threadId` evolution)
  * - Segment/Gap coverage & knownReplyCount soft-hint calibration (server-returned history cutoff only)
+ * - Whole-window top replacement diff classifier
  * - Unified Single Loading State Arbiter (0 loaders when covered / <= 1 on cold miss)
  * - Per-partition scope eviction diff & stale threadId preview cleanup
- * - Storage & transport port interfaces injected by :shared-data
+ * - Storage & transport port interfaces injected by :shared-data + pure Inbox preview extraction
  *
- * Tests: commonTest replays the language-agnostic JSON vector suite
- * (`src/commonTest/resources/message-sync-vectors/message-sync-phase1b.vectors.json`) on both
- * Android host JVM (:message-sync-core:testAndroidHostTest) and iOS simulator
- * (:message-sync-core:iosSimulatorArm64Test); androidHostTest checks the embedded copy byte for byte.
+ * Tests: commonTest replays the language-agnostic JSON vector suites on Android host JVM
+ * (:message-sync-core:testAndroidHostTest), iOS simulator (:message-sync-core:iosSimulatorArm64Test),
+ * and Node.js V8 (:message-sync-core:jsNodeTest); jsTest covers the `@JsExport` facade and
+ * `bigint > 2^53` round-tripping; androidHostTest checks the embedded JSON copy byte for byte.
  */
 plugins {
     kotlin("multiplatform")
@@ -39,16 +41,25 @@ kotlin {
     iosSimulatorArm64()
     jvm("desktop")
 
-    sourceSets {
-        val commonMain by getting {
-            dependencies {
-                implementation(libs.kotlinx.serialization.json)
-                implementation(libs.kotlinx.coroutines.core)
-            }
+    js {
+        outputModuleName.set("raft-message-sync-core")
+        browser()
+        nodejs()
+        useEsModules()
+        binaries.library()
+        generateTypeScriptDefinitions()
+        compilerOptions {
+            target.set("es2015")
+            freeCompilerArgs.add("-Xes-long-as-bigint")
         }
+    }
+
+    sourceSets {
+        val commonMain by getting
         val commonTest by getting {
             dependencies {
                 implementation(kotlin("test"))
+                implementation(libs.kotlinx.serialization.json)
                 implementation(libs.kotlinx.coroutines.test)
             }
         }
@@ -71,6 +82,8 @@ kotlin {
             iosArm64Test.dependsOn(this)
             iosSimulatorArm64Test.dependsOn(this)
         }
+        val jsMain by getting
+        val jsTest by getting
     }
 }
 
