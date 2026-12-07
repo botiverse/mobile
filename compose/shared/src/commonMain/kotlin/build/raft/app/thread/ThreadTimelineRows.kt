@@ -743,7 +743,6 @@ internal fun ThreadOriginCard(
      */
     suppressOriginLoadingPlaceholder: Boolean = false,
 ) {
-    val userFacingErrorLabels = threadUserFacingErrorLabels()
     Column(
         modifier = modifier.fillMaxWidth()
             .background(RaftColor.SurfaceWhite)
@@ -772,6 +771,7 @@ internal fun ThreadOriginCard(
                         color = RaftColor.TextBlack
                     )
                     renderConfig.originErrorCode?.takeIf { it.isNotBlank() }?.let {
+                        val userFacingErrorLabels = threadUserFacingErrorLabels()
                         Text(
                             text = stringResource(
                                 Res.string.thread_error_refresh_original,

@@ -5,6 +5,7 @@ import build.raft.app.data.RaftAgentLounges
 import build.raft.app.lookupAgentLounge
 import build.raft.app.markdown.raftLoungeConversationAgentName
 import build.raft.app.markdown.resolveRaftLoungeRefAgent
+import build.raft.app.model.ServerId
 
 /**
  * Before a `lounge:@agent…` ref opens (slock #16279): this client knows that agent's Lounge, so the
@@ -20,7 +21,16 @@ import build.raft.app.markdown.resolveRaftLoungeRefAgent
 internal suspend fun ThreadRouteEventHandler.prepareMarkdownRefLounge(conversationLabel: String) {
     val agentName = raftLoungeConversationAgentName(conversationLabel) ?: return
     val serverId = currentServerId?.takeIf { it.isNotBlank() } ?: return
-    val agent = resolveRaftLoungeRefAgent(agentName, renderedThread.toMarkdownLoungeRefAgents()) ?: return
+    val serverMembers =
+        sharedStores.serverMembersStore(storeScope).currentServerMembers(ServerId(serverId))
+    val agent =
+        resolveRaftLoungeRefAgent(
+            agentName,
+            renderedThread.toMarkdownLoungeRefAgents(
+                serverMembers = serverMembers,
+                viewerServerId = serverId,
+            ),
+        ) ?: return
     if (RaftAgentLounges.loungeOfAgent(serverId, agent.id) != null) return
     val looked =
         lookupAgentLounge(

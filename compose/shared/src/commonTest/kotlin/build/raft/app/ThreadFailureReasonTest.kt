@@ -221,4 +221,24 @@ class ThreadFailureReasonTest {
         val blocker = assertIs<build.raft.app.data.DataResult.NoPermission>(forbidden).blocker
         assertEquals("thread_forbidden", blocker.code)
     }
+
+    @Test
+    fun lazyUserFacingErrorLabelsResolveOnlyRequestedReasonsAndCacheThem() {
+        val resolvedReasons = mutableListOf<ThreadUserFacingErrorReason>()
+        val lazyLabels =
+            ThreadUserFacingErrorLabels.lazy { reason ->
+                resolvedReasons += reason
+                "lazy:${reason.name}"
+            }
+
+        assertTrue(resolvedReasons.isEmpty())
+        assertEquals("lazy:RequestTimedOut", lazyLabels.forErrorCode("thread_send_timeout"))
+        assertEquals("lazy:RequestTimedOut", lazyLabels.forReason(ThreadUserFacingErrorReason.RequestTimedOut))
+        assertEquals(listOf(ThreadUserFacingErrorReason.RequestTimedOut), resolvedReasons)
+        assertEquals("lazy:Generic", lazyLabels.generic())
+        assertEquals(
+            listOf(ThreadUserFacingErrorReason.RequestTimedOut, ThreadUserFacingErrorReason.Generic),
+            resolvedReasons,
+        )
+    }
 }

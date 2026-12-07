@@ -21,6 +21,8 @@ import build.raft.app.mentionVisibleLabel
 import build.raft.app.messages
 import build.raft.app.model.ChannelId
 import build.raft.app.model.ExternalMentionSpan
+import build.raft.app.model.MemberKind
+import build.raft.app.model.MemberProfile
 import build.raft.app.model.TaskSummary
 import build.raft.app.nonBlank
 import build.raft.app.origin
@@ -52,19 +54,28 @@ internal fun String.normalizedThreadMentionLookupKey(): String =
  */
 internal fun threadMarkdownMentionDisplayLabels(
     members: List<RaftThreadMemberItem>,
-    memberCandidates: List<RaftThreadMemberItem>
-): ThreadMarkdownMentionDisplayLabels =
-    ThreadMarkdownMentionDisplayLabels(
-        (members + memberCandidates).mapNotNull { member ->
-            val name = member.displayName.trim().removePrefix("@").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+    memberCandidates: List<RaftThreadMemberItem>,
+    serverMembers: List<MemberProfile> = emptyList(),
+): ThreadMarkdownMentionDisplayLabels {
+    val entries =
+        ArrayList<ThreadMarkdownMentionDisplayLabel>(members.size + memberCandidates.size + serverMembers.size)
+    val seenIds = if (serverMembers.isNotEmpty()) HashSet<String>(members.size + memberCandidates.size) else null
+    fun append(id: String, handle: String, displayName: String) {
+        val name = displayName.trim().removePrefix("@").takeIf { it.isNotBlank() } ?: return
+        if (seenIds != null && !seenIds.add(id)) return
+        entries +=
             ThreadMarkdownMentionDisplayLabel(
-                id = member.id,
-                handle = member.handle,
-                displayName = member.displayName,
-                label = mentionVisibleLabel(member.handle, name)
+                id = id,
+                handle = handle,
+                displayName = displayName,
+                label = mentionVisibleLabel(handle, name)
             )
-        }
-    )
+    }
+    members.forEach { member -> append(member.id, member.handle, member.displayName) }
+    memberCandidates.forEach { member -> append(member.id, member.handle, member.displayName) }
+    serverMembers.forEach { profile -> append(profile.id.value, profile.handle, profile.displayName) }
+    return ThreadMarkdownMentionDisplayLabels(entries)
+}
 
 internal data class ThreadMarkdownMentionDisplayLabel(
     val id: String,
@@ -107,7 +118,8 @@ internal fun List<String>.toKnownMarkdownChannelNameSet(): Set<String> =
  * messages, and their authors are known names from that first frame on.
  */
 internal fun RaftThreadScreenPayload.toKnownMarkdownMentionNameSet(
-    timelineMessages: List<RaftThreadMessageItem> = emptyList()
+    timelineMessages: List<RaftThreadMessageItem> = emptyList(),
+    serverMembers: List<MemberProfile> = emptyList(),
 ): Set<String> =
     if (knownMarkdownMentionNames.isNotEmpty()) {
         buildSet {
@@ -117,13 +129,16 @@ internal fun RaftThreadScreenPayload.toKnownMarkdownMentionNameSet(
         buildSet {
             members.forEach { member -> addKnownThreadMentionValues(member) }
             memberCandidates.forEach { member -> addKnownThreadMentionValues(member) }
+            serverMembers.forEach { profile -> addKnownThreadMentionValues(profile) }
             originMessage?.let { message -> addKnownThreadMentionValues(message) }
             messages.forEach { message -> addKnownThreadMentionValues(message) }
             timelineMessages.forEach { message -> addKnownThreadMentionValues(message) }
         }
     }
 
-internal fun RaftThreadScreenPayload.toKnownMarkdownDirectMessagePeerNameSet(): Set<String> {
+internal fun RaftThreadScreenPayload.toKnownMarkdownDirectMessagePeerNameSet(
+    serverMembers: List<MemberProfile> = emptyList(),
+): Set<String> {
     val homeNames = buildSet { knownMarkdownDirectMessagePeerNames.forEach { name -> addKnownThreadMentionValue(name) } }
     val names =
         buildSet {
@@ -140,6 +155,7 @@ internal fun RaftThreadScreenPayload.toKnownMarkdownDirectMessagePeerNameSet(): 
             ) {
                 members.forEach { member -> addKnownThreadMentionValues(member) }
                 memberCandidates.forEach { member -> addKnownThreadMentionValues(member) }
+                serverMembers.forEach { profile -> addKnownThreadMentionValues(profile) }
             }
         }
     return names
@@ -151,14 +167,46 @@ internal fun RaftThreadScreenPayload.toKnownMarkdownDirectMessagePeerNameSet(): 
  * Another server's agent (a joint channel's) is none of them: the server resolves a Lounge ref in its
  * own server only.
  */
-internal fun RaftThreadScreenPayload.toMarkdownLoungeRefAgents(): List<RaftLoungeRefAgent> =
-    (members + memberCandidates)
-        .filter { member -> member.kind.equals("agent", ignoreCase = true) && member.originServers.isEmpty() }
-        .mapNotNull { member ->
-            val name = member.handle.trim().removePrefix("@").takeIf { it.isNotEmpty() } ?: return@mapNotNull null
-            RaftLoungeRefAgent(id = member.id, name = name, displayName = member.displayName.trim().takeIf { it.isNotEmpty() })
+internal fun RaftThreadScreenPayload.toMarkdownLoungeRefAgents(
+    serverMembers: List<MemberProfile> = emptyList(),
+    viewerServerId: String? = null,
+): List<RaftLoungeRefAgent> {
+    val agents = ArrayList<RaftLoungeRefAgent>()
+    val seenIds = HashSet<String>()
+    fun appendItem(member: RaftThreadMemberItem) {
+        if (!member.kind.equals("agent", ignoreCase = true) || member.originServers.isNotEmpty()) return
+        val name = member.handle.trim().removePrefix("@").takeIf { it.isNotEmpty() } ?: return
+        if (seenIds.add(member.id)) {
+            agents +=
+                RaftLoungeRefAgent(
+                    id = member.id,
+                    name = name,
+                    displayName = member.displayName.trim().takeIf { it.isNotEmpty() }
+                )
         }
-        .distinctBy { it.id }
+    }
+    members.forEach(::appendItem)
+    memberCandidates.forEach(::appendItem)
+    if (serverMembers.isNotEmpty()) {
+        val cleanServerId = viewerServerId?.trim()?.takeIf { it.isNotEmpty() }
+        serverMembers.forEach { profile ->
+            if (profile.kind != MemberKind.Agent || !profile.agentDeletedAt.isNullOrBlank()) return@forEach
+            val inLocalServer =
+                profile.inViewerServer ?: (cleanServerId == null || (profile.serverId?.value?.let { it == cleanServerId } ?: true))
+            if (!inLocalServer) return@forEach
+            val name = profile.handle.trim().removePrefix("@").takeIf { it.isNotEmpty() } ?: return@forEach
+            if (seenIds.add(profile.id.value)) {
+                agents +=
+                    RaftLoungeRefAgent(
+                        id = profile.id.value,
+                        name = name,
+                        displayName = profile.displayName.trim().takeIf { it.isNotEmpty() }
+                    )
+            }
+        }
+    }
+    return agents
+}
 
 internal fun RaftThreadScreenPayload.toKnownMarkdownTaskNumberSetOrNull(): Set<Int>? =
     knownMarkdownTaskNumbers.takeIf { it.isNotEmpty() }
@@ -182,6 +230,12 @@ internal fun threadMarkdownTagContextSignature(
 
 private fun MutableSet<String>.addKnownThreadMentionValues(member: RaftThreadMemberItem) {
     addKnownThreadMentionValue(member.id)
+    addKnownThreadMentionValue(member.handle)
+    addKnownThreadMentionValue(member.displayName)
+}
+
+private fun MutableSet<String>.addKnownThreadMentionValues(member: MemberProfile) {
+    addKnownThreadMentionValue(member.id.value)
     addKnownThreadMentionValue(member.handle)
     addKnownThreadMentionValue(member.displayName)
 }

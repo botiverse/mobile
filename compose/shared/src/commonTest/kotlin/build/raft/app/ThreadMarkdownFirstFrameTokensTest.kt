@@ -10,19 +10,26 @@ import build.raft.app.model.MemberKind
 import build.raft.app.model.MemberProfile
 import build.raft.app.model.Presence
 import build.raft.app.model.ServerId
+import build.raft.app.network.sync.ReplyPreview
+import build.raft.app.network.sync.ThreadRepliesReadModel
 import build.raft.app.thread.RaftThreadMemberItem
+import build.raft.app.thread.RaftThreadMessageItem
 import build.raft.app.thread.RaftThreadScreenPayload
 import build.raft.app.thread.isKnownThreadMarkdownTag
 import build.raft.app.thread.resolveThreadMarkdownTagDisplayLabel
+import build.raft.app.thread.threadInlineReplyParticipantsById
+import build.raft.app.thread.threadInlineReplySenderIds
 import build.raft.app.thread.threadMarkdownMentionDisplayLabels
 import build.raft.app.thread.threadMembersProjection
 import build.raft.app.thread.toKnownMarkdownChannelNameSet
 import build.raft.app.thread.toKnownMarkdownDirectMessagePeerNameSet
 import build.raft.app.thread.toKnownMarkdownMentionNameSet
+import build.raft.app.thread.toMarkdownLoungeRefAgents
 import build.raft.app.thread.withThreadMembersProjection
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 /**
  * artin 11-03 (Compose 版, 「at 渲染成真实 at 这些也会影响」): in the recording a task conversation's
@@ -56,6 +63,85 @@ class ThreadMarkdownFirstFrameTokensTest {
         val first = plan(firstFrame)
         assertEquals(1, first.tokens.count { it.kind == MarkdownInlineTokenKind.UserMention }, "the mention is a chip on frame 1")
         assertEquals(first.tokens, plan(resolved).tokens)
+    }
+
+    @Test
+    fun lazyMemberCandidatesSkipServerConversionWhileDirectServerMembersResolveMentionsAndLoungeAgents() {
+        val agent =
+            MemberProfile(
+                id = MemberId("agent-lagoon"),
+                displayName = "Lagoon",
+                handle = "lagoon",
+                kind = MemberKind.Agent,
+                presence = Presence.Active,
+                serverId = serverId,
+            )
+        val entry = SharedServerMembersEntry(serverId = serverId.value, members = listOf(artin, agent))
+        val projection =
+            threadMembersProjection(
+                basePayload = RaftThreadScreenPayload(status = "content"),
+                channelMembersSlice = SharedServerChannelMembersSlice(serverId = serverId.value, channelId = "c1"),
+                serverMembersEntry = entry,
+                serverId = serverId,
+                includeMemberCandidates = false,
+            )
+        assertTrue(projection.memberCandidates.isEmpty())
+
+        val payload = RaftThreadScreenPayload(status = "content").withThreadMembersProjection(projection)
+        val knownMentions = payload.toKnownMarkdownMentionNameSet(serverMembers = entry.members)
+        assertTrue("artin" in knownMentions)
+        val labels = threadMarkdownMentionDisplayLabels(payload.members, payload.memberCandidates, entry.members)
+        val tokenPlan =
+            RaftMarkdownInlineTokenPlanner().plan(
+                content = body,
+                isTagValid = { tag -> tag.isKnownThreadMarkdownTag(emptySet(), knownMentions, emptySet()) },
+                resolveTagLabel = { tag -> resolveThreadMarkdownTagDisplayLabel(tag, labels) },
+            )
+        assertEquals(1, tokenPlan.tokens.count { it.kind == MarkdownInlineTokenKind.UserMention })
+
+        val loungeAgents = payload.toMarkdownLoungeRefAgents(serverMembers = entry.members, viewerServerId = serverId.value)
+        assertEquals(listOf("agent-lagoon"), loungeAgents.map { it.id })
+    }
+
+    @Test
+    fun inlineReplyParticipantsIndexOnlyActiveReplySendersAndSkipWhenNoneExist() {
+        val plainMessage = RaftThreadMessageItem(id = "m-1", authorId = "u-1", authorName = "Alice")
+        assertTrue(threadInlineReplySenderIds(listOf(plainMessage), originMessage = null).isEmpty())
+
+        val messageWithReply =
+            RaftThreadMessageItem(
+                id = "m-2",
+                authorId = "u-1",
+                authorName = "Alice",
+                inlineReplies =
+                    ThreadRepliesReadModel(
+                        replies =
+                            listOf(
+                                ReplyPreview(
+                                    messageId = "r-1",
+                                    seq = 2L,
+                                    content = "hi",
+                                    senderId = artin.id.value,
+                                    senderType = "user",
+                                    senderName = "artin",
+                                    createdAt = "2026-12-07T00:00:00Z",
+                                )
+                            ),
+                        replyCount = 1,
+                        snapshotSeq = 2L,
+                    ),
+            )
+        val senderIds = threadInlineReplySenderIds(listOf(plainMessage, messageWithReply), originMessage = null)
+        assertEquals(setOf(artin.id.value), senderIds)
+        val participants =
+            threadInlineReplyParticipantsById(
+                senderIds = senderIds,
+                members = listOf(RaftThreadMemberItem(id = "u-unused", displayName = "Unused", handle = "unused")),
+                memberCandidates = emptyList(),
+                serverMembers = listOf(artin),
+            )
+        assertEquals(setOf(artin.id.value), participants.keys)
+        assertEquals("artin", participants.getValue(artin.id.value).displayName)
     }
 
     private fun RaftThreadScreenPayload.projected(entry: SharedServerMembersEntry): RaftThreadScreenPayload =

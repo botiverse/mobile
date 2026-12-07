@@ -335,6 +335,7 @@ import build.raft.app.ThreadPageLounge
 import build.raft.app.ThreadRouteIdentity
 import build.raft.app.agentLoungeDmAgentId
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -772,7 +773,7 @@ private fun ThreadPageScreen(
                 "responseBytes=${payloadTrace.responseBytes} durationMs=${payloadTrace.durationMs} dispatcher=caller"
         )
     }
-    val storeScope = remember(params.toString(), pager.pagerId) {
+    val storeScope = remember(params, pager.pagerId) {
         params.raftShellStoreScope(RaftShellStoreScope.Legacy.shellInstanceId)
     }
     val sharedStores = remember { RaftSharedStoreRegistry.get(bridge) }
@@ -2330,6 +2331,7 @@ private fun SharedThreadRouteContentContent(
                 diagnosticsLogger = { bridge.log(it) },
                 resolvedQuotesStore = sharedStores.resolvedQuotesStore,
                 localMessageWriteCoordinator = sharedStores.localMessageWriteCoordinator,
+                projectionDispatcher = Dispatchers.Default,
             )
         }
     // task #387: Start must not run inside SharedThreadViewModel.init — viewModelScope reads the
@@ -3362,6 +3364,7 @@ private fun SharedThreadRouteContentContent(
     val sideCardsStore = LocalConversationSideCards.current
     val sideCardsStateHolder = sideCardsStore.state.collectAsState()
     val sideCardsState by sideCardsStateHolder
+    val sideCardsForContent = if (sideCardsEnabled) sideCardsState else null
     // The person's open cards, kept across restarts (web keeps them across reloads).
     LaunchedEffect(sideCardsStore, messageBodyOwnerKey) { sideCardsStore.bindOwner(messageBodyOwnerKey) }
     // An old Tasks / Files tab link (route `selectedTab`, a `selectTab` event) opens that card over
@@ -3436,10 +3439,15 @@ private fun SharedThreadRouteContentContent(
     val markdownTaskStatuses = threadRouteTaskProjection.markdownTaskStatuses
     val markdownTaskRefStatuses = threadRouteTaskProjection.markdownTaskRefStatuses
     val linkedTasksProjection = threadRouteTaskProjection.linkedTasksProjection
+    val taskAssigneeOptionsNeeded =
+        selectedThreadTab == RaftThreadTab.Tasks ||
+            (sideCardsEnabled && sideCardsState.tasks) ||
+            linkedTasksProjection.lookup.isNotEmpty()
     val taskAssigneeOptions =
         rememberThreadTaskAssigneeOptions(
             threadChannelMembersSlice = threadChannelMembersSlice,
             threadMembersProjection = threadMembersProjection,
+            enabled = taskAssigneeOptionsNeeded,
         )
     // Channel refs (`#name`) are chips only for channels the reader knows. The store adds those names
     // once its Home lookup answers; the Home snapshot already in memory gives them to the first frame.
@@ -5090,7 +5098,15 @@ private fun SharedThreadRouteContentContent(
             channelSuggestionsFlow = channelSuggestionsFlow,
             selectedTab = selectedThreadTab,
             availableTabs = availableThreadTabs,
-            sideCardsEnabled = sideCardsEnabled,
+            sideCardsEnabled = sideCardsForContent != null,
+            sideCardsStoreState = sideCardsForContent,
+            serverMembers =
+                remember(threadServerMembersEntry, threadMembersServerId) {
+                    threadServerMembersEntry.members
+                        .takeIf { threadServerMembersEntry.serverId == threadMembersServerId?.value?.trim() }
+                        .orEmpty()
+                },
+            viewerServerId = threadMembersServerId?.value,
             onSelectedTabChanged = { selectedThreadTab = it },
             onSuggestionDemandChanged = { composerSuggestionDemand = it },
             activityMuteState = activityMuteState?.takeIf { renderSlice.writeActionsEnabled },

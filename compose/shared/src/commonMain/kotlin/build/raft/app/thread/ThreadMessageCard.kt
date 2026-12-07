@@ -95,6 +95,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import build.raft.designsystem.components.RaftHoverTier
@@ -1147,20 +1148,26 @@ private fun ThreadMessageCardContent(
                 jointSurface = memberAvatarResolver.jointSurface,
             )
     val avatarDiagnostics =
-        remember(message.id, message.authorId, diagnosticsLogger) {
-            raftAvatarRowDiagnostics(
-                messageId = message.id,
-                authorId = message.authorId,
-                logger = diagnosticsLogger
-            )
+        if (build.raft.app.RaftVerboseDiagnostics.enabled) {
+            remember(message.id, message.authorId, diagnosticsLogger) {
+                raftAvatarRowDiagnostics(
+                    messageId = message.id,
+                    authorId = message.authorId,
+                    logger = diagnosticsLogger
+                )
+            }
+        } else {
+            null
         }
-    DisposableEffect(avatarDiagnostics, avatarWireValue) {
-        avatarDiagnostics.logger(
-            "thread_avatar_row messageHash=${avatarDiagnostics.messageHash} " +
-                "authorHash=${avatarDiagnostics.authorHash} " +
-                "source=${avatarWireValue.raftAvatarDiagnosticsSource()} authority=member_profile"
-        )
-        onDispose {}
+    if (avatarDiagnostics != null) {
+        DisposableEffect(avatarDiagnostics, avatarWireValue) {
+            avatarDiagnostics.logger(
+                "thread_avatar_row messageHash=${avatarDiagnostics.messageHash} " +
+                    "authorHash=${avatarDiagnostics.authorHash} " +
+                    "source=${avatarWireValue.raftAvatarDiagnosticsSource()} authority=member_profile"
+            )
+            onDispose {}
+        }
     }
     val authorGestureIdentity =
         remember(message.id, message.authorId, message.authorKind) {
@@ -1992,8 +1999,22 @@ private fun ThreadMessageCardContent(
                                             val bilingualOriginalBody =
                                                 translation?.bilingualOriginalBody?.takeIf { !translation.pendingPlaceholder }
                                             val hasBilingualOriginalBody = bilingualOriginalBody != null
+                                            val effectiveLongMessageCollapse =
+                                                if (
+                                                    longMessageCollapse != null &&
+                                                        raftLongMessageMayExceedCollapseThreshold(
+                                                            body = bodyForRender,
+                                                            hasBilingualOriginalBody = hasBilingualOriginalBody,
+                                                            hasResolvedQuotes = !message.resolvedQuotes.isNullOrEmpty(),
+                                                            fontScale = LocalDensity.current.fontScale,
+                                                        )
+                                                ) {
+                                                    longMessageCollapse
+                                                } else {
+                                                    null
+                                                }
                                             val longMessageContentKey =
-                                                if (longMessageCollapse != null) {
+                                                if (effectiveLongMessageCollapse != null) {
                                                     remember(message.id, bodyForRender, hasBilingualOriginalBody) {
                                                         "${message.id}:${bodyForRender.length}:${bodyForRender.hashCode()}:" +
                                                             "$hasBilingualOriginalBody"
@@ -2002,7 +2023,7 @@ private fun ThreadMessageCardContent(
                                                     ""
                                                 }
                                             val onToggleLongMessageGated =
-                                                if (longMessageCollapse != null) {
+                                                if (effectiveLongMessageCollapse != null) {
                                                     remember(tapMovementGate, onToggleLongMessage) {
                                                         {
                                                             tapMovementGate.rejectChildAction("long_message_toggle")
@@ -2013,7 +2034,7 @@ private fun ThreadMessageCardContent(
                                                     onToggleLongMessage
                                                 }
                                             RaftLongMessageCollapsibleBody(
-                                                controller = longMessageCollapse,
+                                                controller = effectiveLongMessageCollapse,
                                                 messageId = message.id,
                                                 contentKey = longMessageContentKey,
                                                 alignEnd = alignOwnMessageRight,

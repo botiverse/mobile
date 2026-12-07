@@ -1375,7 +1375,21 @@ class MessageSyncEnginePhase1bTest {
                 },
             )
         assertSame(basePayload, noOpProjected)
+        assertSame(basePayload.messages, noOpProjected.messages)
         assertTrue(resolvedMemberIds.isEmpty(), "Expected 0 member lookups for unchanged/off-page envelopes, got $resolvedMemberIds")
+
+        val emptyProjection =
+            applyUnifiedScopeProjectionToPayload(
+                currentPayload = basePayload,
+                projection = UnifiedScopeProjection(
+                    scope = channelScope,
+                    canonicalEnvelopes = emptyList(),
+                    coverageSummary = coverage,
+                ),
+                currentUserId = userA,
+            )
+        assertSame(basePayload, emptyProjection)
+        assertSame(basePayload.messages, emptyProjection.messages)
 
         val editedEnvelope =
             unchangedEditEnvelope.copy(

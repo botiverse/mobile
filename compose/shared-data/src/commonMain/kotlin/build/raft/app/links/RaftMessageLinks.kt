@@ -486,6 +486,22 @@ private const val CjkUrlBoundaryPunctuation = "，。、；：！？）》」』
 private val QuotedUrlPattern = Regex("(?:https?|raft)://[^\\s<>\"'$CjkUrlBoundaryPunctuation]+")
 private val TrailingPunctuation = Regex("[),.!?;:，。！？；：]+$")
 
+@RaftCoreInternalApi fun hasQuotedRaftPermalinkCandidate(
+    content: String,
+    hostnames: Set<String>,
+    currentServerSlug: String?,
+): Boolean {
+    if (currentServerSlug == null) return false
+    if (content.contains("raft://", ignoreCase = true)) return true
+    if (!content.contains("http://", ignoreCase = true) && !content.contains("https://", ignoreCase = true)) {
+        return false
+    }
+    return hostnames.any { host ->
+        val comparable = raftComparableHostname(host)
+        comparable.isNotEmpty() && content.contains(comparable, ignoreCase = true)
+    }
+}
+
 /**
  * The first Raft permalink to a message of [currentServerSlug] in [content] (the one the quoted
  * message card shows). The text outside markdown code and math is scanned for `http(s)://` and
@@ -499,7 +515,7 @@ private val TrailingPunctuation = Regex("[),.!?;:，。！？；：]+$")
     /** The web origin a `raft://` link is mapped onto ([raftSchemeLinkToWebLink]); null: production. */
     webBaseUrl: String? = null,
 ): ExtractedQuotedPermalink? {
-    if (currentServerSlug == null || !("http" in content || "raft://" in content)) return null
+    if (!hasQuotedRaftPermalinkCandidate(content, hostnames, currentServerSlug)) return null
     val tree = markdownParser.buildMarkdownTreeOrPlainText(content, source = "quoted_permalink")
     val code = ArrayList<IntRange>()
     fun collect(node: ASTNode) {

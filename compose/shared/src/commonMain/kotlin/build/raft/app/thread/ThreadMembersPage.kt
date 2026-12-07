@@ -2522,7 +2522,8 @@ internal fun threadMembersProjection(
     basePayload: RaftThreadScreenPayload,
     channelMembersSlice: SharedServerChannelMembersSlice,
     serverMembersEntry: SharedServerMembersEntry,
-    serverId: ServerId?
+    serverId: ServerId?,
+    includeMemberCandidates: Boolean = true,
 ): ThreadMembersProjection {
     val loadedMembers =
         channelMembersSlice.members
@@ -2541,17 +2542,21 @@ internal fun threadMembersProjection(
         } else {
             basePayload.members
         }
-    val serverMembers =
-        serverMembersEntry.members.takeIf { serverMembersEntry.serverId == serverId?.value?.trim() }.orEmpty()
     val candidates =
-        if (serverMembers.isEmpty()) {
+        if (!includeMemberCandidates) {
             basePayload.memberCandidates
         } else {
-            threadAddMemberCandidatesExcludingJoined(
-                candidates = serverMembers.map { it.toRaftThreadMemberItem(serverId) },
-                members = members,
-                localServerId = serverId?.value
-            )
+            val serverMembers =
+                serverMembersEntry.members.takeIf { serverMembersEntry.serverId == serverId?.value?.trim() }.orEmpty()
+            if (serverMembers.isEmpty()) {
+                basePayload.memberCandidates
+            } else {
+                threadAddMemberCandidatesExcludingJoined(
+                    candidates = serverMembers.map { it.toRaftThreadMemberItem(serverId) },
+                    members = members,
+                    localServerId = serverId?.value
+                )
+            }
         }
     return ThreadMembersProjection(
         membersCount =
