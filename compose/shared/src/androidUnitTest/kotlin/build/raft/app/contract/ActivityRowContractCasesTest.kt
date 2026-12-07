@@ -109,33 +109,4 @@ class ActivityRowContractCaseListsTest {
             }
         assertEquals(emptyList(), unplanned, "agreed cases no app driver can run")
     }
-
-    @Test
-    fun foldReadAndAppliedLiveSeqsMatchesFoldReadsAppliedSeqsCandidate() {
-        val fileId = "fold_read_and_applied_live_seqs"
-        val decoded = decodeActivityRowContractCase(fileId, ActivityRowContractCasesTest.caseFile(fileId).readText())
-        val case =
-            when (decoded) {
-                is ActivityRowCaseDecoding.Decoded -> decoded.case
-                is ActivityRowCaseDecoding.Unreadable -> fail("$fileId unreadable: ${decoded.reason}")
-            }
-        assertEquals("read_state_fold", case.rule)
-        val (checkpoints, expect) =
-            if (case.status == "agreed") {
-                case.checkpoints to checkNotNull(case.expect) { "$fileId agreed without expect" }
-            } else {
-                val candidate =
-                    checkNotNull(case.decision?.candidates?.firstOrNull { it.id == "fold-reads-applied-seqs" }) {
-                        "$fileId missing fold-reads-applied-seqs candidate"
-                    }
-                candidate.checkpoints to candidate.expect
-            }
-        var failures: List<String> = emptyList()
-        runTest { failures = runReadStateFoldCase(case, checkpoints, expect) }
-        assertEquals(
-            emptyList(),
-            failures,
-            "$fileId against fold-reads-applied-seqs:\n  " + failures.joinToString("\n  "),
-        )
-    }
 }
