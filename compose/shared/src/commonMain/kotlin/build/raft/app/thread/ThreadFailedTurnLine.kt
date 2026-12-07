@@ -53,13 +53,13 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
-import build.raft.app.LocalRaftTimeContextProvider
 import build.raft.app.RaftLiveRootAnchorRef
 import build.raft.app.RaftPopoverAnchorResolver
 import build.raft.app.RaftPopoverLocalPoint
 import build.raft.app.RaftWorkingFaces
 import build.raft.app.RaftWorkingNowPopover
 import build.raft.app.raftCaptureLiveRootAnchor
+import build.raft.app.rememberRaftLocalClockFormatter
 import build.raft.app.resolveCurrentPlacement
 import build.raft.app.workingNowFaces
 import build.raft.app.data.AgentFailedTurnRetryResult
@@ -338,7 +338,7 @@ internal fun rememberThreadFailedTurns(
         remember(heldNotices, tickNowMs) {
             heldNotices.fold(tickNowMs) { latest, entry -> maxOf(latest, entry.receivedAtMs) }
         }
-    val timeContext = LocalRaftTimeContextProvider.current.current()
+    val formatClock = rememberRaftLocalClockFormatter()
     val membersState = serverMembersStore?.state?.collectAsState()?.value
     val serverMembers =
         remember(membersState, server) { serverMembersStore?.currentServerMembers(ServerId(server)).orEmpty() }
@@ -368,7 +368,7 @@ internal fun rememberThreadFailedTurns(
             strings,
             effectiveNowMs,
             quotaResetAutoResumeEnabled,
-            timeContext,
+            formatClock,
         ) {
             val channelMembers = payload.members + payload.memberCandidates
             heldNotices.map { held ->
@@ -391,7 +391,7 @@ internal fun rememberThreadFailedTurns(
                         nowMs = effectiveNowMs,
                         retrying = retrying,
                         autoResumeEnabled = quotaResetAutoResumeEnabled,
-                        formatClock = timeContext::formatClock,
+                        formatClock = formatClock,
                     )
                 ThreadFailedTurnRow(
                     notice = notice,
