@@ -159,44 +159,6 @@ class VoiceFeedbackTest {
         assertFalse("sample" in goodWithSample)
     }
 
-    @Test
-    fun agentVoiceCallFeedbackRequestEncodingMatchesStrictServerSchema() {
-        val minimal =
-            Json.parseToJsonElement(
-                buildAgentVoiceCallFeedbackRequestBody(
-                    AgentVoiceCallFeedbackRequest(rating = VoiceFeedbackRating.Good, note = "   "),
-                ),
-            ).jsonObject
-        assertEquals(setOf("rating"), minimal.keys)
-        assertEquals("good", minimal["rating"]?.jsonPrimitive?.content)
-
-        val detailed =
-            Json.parseToJsonElement(
-                buildAgentVoiceCallFeedbackRequestBody(
-                    AgentVoiceCallFeedbackRequest(
-                        rating = VoiceFeedbackRating.Bad,
-                        tags =
-                            listOf(
-                                VoiceFeedbackTag.WrongAnswer,
-                                VoiceFeedbackTag.TooSlow,
-                                VoiceFeedbackTag.CutOff,
-                                VoiceFeedbackTag.Interrupted,
-                                VoiceFeedbackTag.Other,
-                                VoiceFeedbackTag.TooSlow,
-                            ),
-                        note = "  Agent interrupted mid-sentence  ",
-                    ),
-                ),
-            ).jsonObject
-        assertEquals(setOf("rating", "tags", "note"), detailed.keys)
-        assertEquals("bad", detailed["rating"]?.jsonPrimitive?.content)
-        assertEquals(
-            listOf("wrong_answer", "too_slow", "cut_off", "interrupted", "other"),
-            detailed["tags"]!!.jsonArray.map { it.jsonPrimitive.content },
-        )
-        assertEquals("Agent interrupted mid-sentence", detailed["note"]?.jsonPrimitive?.content)
-    }
-
     // -------------------------------------------------------------------------
     // 2. HTTP proxy routes, refusal handling & fail-closed privacy mode
     // -------------------------------------------------------------------------
@@ -332,86 +294,6 @@ class VoiceFeedbackTest {
     }
 
     @Test
-    fun agentVoiceCallFeedbackApiSubmitsToRaftProxyRouteAndMapsRefusals() = runTest {
-        val client = FakeFeedbackNetworkClient()
-        val api =
-            RaftVoiceFeedbackNetworkApi(
-                networkClient = client,
-                privacyModeProvider = { RaftPrivacyMode.Off },
-            )
-        val callId = "123e4567-e89b-12d3-a456-426614174000"
-
-        client.nextResponse = HomeNetworkResponse(code = 204, bodyText = null)
-        val ok =
-            api.submitAgentVoiceCallFeedback(
-                serverId = "srv-9",
-                agentId = "agent/1",
-                callId = callId,
-                request =
-                    AgentVoiceCallFeedbackRequest(
-                        rating = VoiceFeedbackRating.Bad,
-                        tags = listOf(VoiceFeedbackTag.WrongAnswer),
-                        note = "Missed context",
-                    ),
-            )
-        assertEquals(VoiceFeedbackSubmitOutcome.Submitted, ok)
-        assertEquals(DataRequestPriority.Foreground, client.lastPriority)
-        assertEquals("agents/agent%2F1/voice/calls/$callId/feedback", client.lastPath)
-        assertEquals("POST", client.lastMethod)
-        assertEquals(ServerId("srv-9"), client.lastServerIdOverride)
-
-        // 404 agent_not_found
-        client.nextResponse =
-            HomeNetworkResponse(
-                code = 404,
-                bodyText = null,
-                errorBodyText = """{"code":"agent_not_found","error":"Agent not found."}""",
-            )
-        val notFound =
-            assertIs<VoiceFeedbackSubmitOutcome.Refused>(
-                api.submitAgentVoiceCallFeedback(
-                    serverId = "srv-9",
-                    agentId = "agent-1",
-                    callId = callId,
-                    request = AgentVoiceCallFeedbackRequest(rating = VoiceFeedbackRating.Good),
-                ),
-            )
-        assertEquals("agent_not_found", assertIs<VoiceFeedbackSubmitFailure.NotFound>(notFound.failure).code)
-
-        // 503 voice_feedback_unavailable
-        client.nextResponse =
-            HomeNetworkResponse(
-                code = 503,
-                bodyText = null,
-                errorBodyText = """{"code":"voice_feedback_unavailable","error":"Voice feedback isn't available right now."}""",
-            )
-        val unavailable =
-            assertIs<VoiceFeedbackSubmitOutcome.Refused>(
-                api.submitAgentVoiceCallFeedback(
-                    serverId = "srv-9",
-                    agentId = "agent-1",
-                    callId = callId,
-                    request = AgentVoiceCallFeedbackRequest(rating = VoiceFeedbackRating.Good),
-                ),
-            )
-        assertIs<VoiceFeedbackSubmitFailure.Unavailable>(unavailable.failure)
-
-        // Blank identifiers rejected locally without hitting network
-        val callsBefore = client.requestCount
-        val blankCall =
-            assertIs<VoiceFeedbackSubmitOutcome.Refused>(
-                api.submitAgentVoiceCallFeedback(
-                    serverId = "srv-9",
-                    agentId = "agent-1",
-                    callId = "   ",
-                    request = AgentVoiceCallFeedbackRequest(rating = VoiceFeedbackRating.Good),
-                ),
-            )
-        assertIs<VoiceFeedbackSubmitFailure.InvalidRequest>(blankCall.failure)
-        assertEquals(callsBefore, client.requestCount)
-    }
-
-    @Test
     fun voiceFeedbackApiFailsClosedUnderPrivacyModeUnknownAndOnWithZeroNetworkCalls() = runTest {
         val client = FakeFeedbackNetworkClient()
         client.nextResponse = HomeNetworkResponse(code = 204, bodyText = null)
@@ -431,19 +313,6 @@ class VoiceFeedbackTest {
             VoiceFeedbackSubmitFailure.PrivacyModeBlocked(RaftPrivacyMode.Unknown),
             unknownDictation.failure,
         )
-        val unknownCall =
-            assertIs<VoiceFeedbackSubmitOutcome.Refused>(
-                api.submitAgentVoiceCallFeedback(
-                    serverId = "srv-1",
-                    agentId = "agent-1",
-                    callId = "call-1",
-                    request = AgentVoiceCallFeedbackRequest(rating = VoiceFeedbackRating.Good),
-                ),
-            )
-        assertEquals(
-            VoiceFeedbackSubmitFailure.PrivacyModeBlocked(RaftPrivacyMode.Unknown),
-            unknownCall.failure,
-        )
         assertEquals(0, client.requestCount)
 
         // On -> blocked with zero network requests
@@ -460,19 +329,6 @@ class VoiceFeedbackTest {
             VoiceFeedbackSubmitFailure.PrivacyModeBlocked(RaftPrivacyMode.On),
             onDictation.failure,
         )
-        val onCall =
-            assertIs<VoiceFeedbackSubmitOutcome.Refused>(
-                api.submitAgentVoiceCallFeedback(
-                    serverId = "srv-1",
-                    agentId = "agent-1",
-                    callId = "call-1",
-                    request = AgentVoiceCallFeedbackRequest(rating = VoiceFeedbackRating.Bad),
-                ),
-            )
-        assertEquals(
-            VoiceFeedbackSubmitFailure.PrivacyModeBlocked(RaftPrivacyMode.On),
-            onCall.failure,
-        )
         assertEquals(0, client.requestCount)
 
         // Off -> allowed and forwards to proxy
@@ -485,16 +341,7 @@ class VoiceFeedbackTest {
                 request = VoiceDictationFeedbackRequest(sessionId = "jti_1", rating = VoiceFeedbackRating.Good),
             ),
         )
-        assertEquals(
-            VoiceFeedbackSubmitOutcome.Submitted,
-            api.submitAgentVoiceCallFeedback(
-                serverId = "srv-1",
-                agentId = "agent-1",
-                callId = "call-1",
-                request = AgentVoiceCallFeedbackRequest(rating = VoiceFeedbackRating.Good),
-            ),
-        )
-        assertEquals(2, client.requestCount)
+        assertEquals(1, client.requestCount)
     }
 
     // -------------------------------------------------------------------------

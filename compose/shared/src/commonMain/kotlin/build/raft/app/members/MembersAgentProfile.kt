@@ -4,7 +4,6 @@ import androidx.compose.ui.platform.testTag
 import build.raft.designsystem.components.raftTouchTarget
 import build.raft.designsystem.components.RaftTextFieldDefaults
 import build.raft.app.data.AgentBlockedState
-import build.raft.app.agents.AgentVoiceSection
 import build.raft.app.assistant.AssistantProfilePausedNotice
 import build.raft.app.assistant.AssistantOwnerSection
 import build.raft.app.badgeVariant
@@ -2355,21 +2354,6 @@ private fun MembersAgentSkillsSectionHost(
         skillsRetrying = skillsRetrying,
         onRetrySkills = onRetrySkills,
     )
-}
-
-/**
- * Raft Agent Voice settings & Who asked (web AgentDetailPanel `AgentVoiceSection`), framed as the
- * profile's other sections: a full-bleed separator, then the section's own padding. Nothing when
- * `agent_voice_v1` is off, viewer cannot manage, or `voice-settings` returns 404.
- */
-@Composable
-internal fun MembersAgentVoiceSectionHost(agentId: MemberId) {
-    AgentVoiceSection(agentId = agentId.value) { content ->
-        Column(modifier = Modifier.fillMaxWidth()) {
-            MembersProfileFullBleedDivider()
-            Column(modifier = Modifier.fillMaxWidth().padding(top = MembersProfileSectionPaddingY), content = content)
-        }
-    }
 }
 
 /**

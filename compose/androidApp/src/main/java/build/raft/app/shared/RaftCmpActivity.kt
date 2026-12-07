@@ -966,7 +966,7 @@ internal open class RaftCmpActivity :
                 handleThreadAttachmentPickerResult(uris, persistable = true)
             }
     private val threadCameraAttachmentLauncher: ActivityResultLauncher<Uri> =
-            registerForActivityResult(ActivityResultContracts.TakePicture()) { captured ->
+            registerForActivityResult(RaftTakePictureContract()) { captured ->
                 handleThreadCameraCaptureResult(captured)
             }
     private val attachmentSaveAsLauncher: ActivityResultLauncher<Intent> =
@@ -2678,9 +2678,24 @@ internal open class RaftCmpActivity :
                     }
                 }
                 .onFailure { throwable ->
+                    val imageCaptureHandlers =
+                            runCatching {
+                                @Suppress("DEPRECATION")
+                                packageManager.queryIntentActivities(Intent(MediaStore.ACTION_IMAGE_CAPTURE), 0).size
+                            }.getOrDefault(-1)
+                    val cameraPerm =
+                            runCatching {
+                                ContextCompat.checkSelfPermission(applicationContext, Manifest.permission.CAMERA)
+                            }.getOrDefault(-2)
+                    val sanitizedMsg = sanitizeCameraCaptureDiagnosticMessage(throwable.message)
                     RaftAppLog.w(
                             "SlockCameraCapture",
-                            "attachment_picker_launch_failed capture=$capture imageOnly=$imageOnly error=${throwable::class.simpleName}"
+                            "attachment_picker_launch_failed capture=$capture imageOnly=$imageOnly " +
+                                    "error=${throwable::class.simpleName} " +
+                                    "cause=${throwable.cause?.let { it::class.simpleName }.orEmpty()} " +
+                                    "msg=$sanitizedMsg " +
+                                    "imageCaptureHandlers=$imageCaptureHandlers " +
+                                    "cameraPerm=$cameraPerm"
                     )
                     pendingThreadCameraCapture?.file?.let { runCatching { it.delete() } }
                     pendingThreadCameraCapture = null

@@ -77,8 +77,8 @@ class RaftApplication : Application() {
         }
         RaftPageRegistry.install()
         RaftAndroidHostHooks.install(this)
-        // Native LiveKit audio engine for Agent Voice calls + RECORD_AUDIO permission bridge.
-        AndroidAgentVoiceCallEngine.install(this)
+        // RECORD_AUDIO runtime permission bridge for composer voice dictation and own-origin WebView audio capture.
+        AndroidRecordAudioPermissionBridge.install(this)
         // Native PCM16 microphone recorder + MediaCodec Opus encoder for composer streaming voice dictation (#wg-mobile-sync:#334).
         voiceDictationPlatformPorts = AndroidVoiceDictationAudioRecorder.createPlatformPorts(this)
         // Own-origin Android WebView audio-capture permission hook (#proj-workspace:#463).
