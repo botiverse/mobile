@@ -1111,7 +1111,7 @@ internal fun artifactsHomeConversationLabelNow(
     formatLoungeTitle: (String?) -> String = ::agentLoungeTitleNow,
 ): String =
     when {
-        conversation.loungeAgent != null -> formatLoungeTitle(conversation.loungeAgent.preferredName)
+        conversation.loungeAgent != null -> formatLoungeTitle(conversation.loungeAgent?.preferredName)
         isAgentLoungeSlug(conversation.name) -> formatLoungeTitle(null)
         else -> conversation.label
     }
@@ -1119,7 +1119,7 @@ internal fun artifactsHomeConversationLabelNow(
 @Composable
 internal fun artifactsHomeConversationLabel(conversation: ArtifactsHomeConversation): String =
     when {
-        conversation.loungeAgent != null -> agentLoungeTitle(conversation.loungeAgent.preferredName)
+        conversation.loungeAgent != null -> agentLoungeTitle(conversation.loungeAgent?.preferredName)
         isAgentLoungeSlug(conversation.name) -> agentLoungeTitle(null)
         else -> conversation.label
     }
@@ -1136,7 +1136,7 @@ internal fun artifactHomeConversationLabelNow(
     formatLoungeTitle: (String?) -> String = ::agentLoungeTitleNow,
 ): String? =
     when {
-        home.loungeAgent != null -> formatLoungeTitle(home.loungeAgent.preferredName)
+        home.loungeAgent != null -> formatLoungeTitle(home.loungeAgent?.preferredName)
         !home.dm && !home.joint && isAgentLoungeSlug(home.name) -> formatLoungeTitle(null)
         home.sharedChannelWithoutCopy -> sharedChannelLabel
         home.dm -> (home.peerDisplayName ?: home.name).takeIf { it.isNotBlank() }
@@ -1147,7 +1147,7 @@ internal fun artifactHomeConversationLabelNow(
 @Composable
 internal fun artifactHomeConversationLabel(home: ArtifactHome.Conversation): String? =
     when {
-        home.loungeAgent != null -> agentLoungeTitle(home.loungeAgent.preferredName)
+        home.loungeAgent != null -> agentLoungeTitle(home.loungeAgent?.preferredName)
         !home.dm && !home.joint && isAgentLoungeSlug(home.name) -> agentLoungeTitle(null)
         home.sharedChannelWithoutCopy -> stringResource(Res.string.artifacts_scope_shared_channel)
         home.dm -> (home.peerDisplayName ?: home.name).takeIf { it.isNotBlank() }

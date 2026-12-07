@@ -769,7 +769,7 @@ internal fun ArtifactHomeInline(
                 }
             is ArtifactHome.Conversation ->
                 when {
-                    home.loungeAgent != null -> agentLoungeTitle(home.loungeAgent.preferredName)
+                    home.loungeAgent != null -> agentLoungeTitle(home.loungeAgent?.preferredName)
                     !home.dm && !home.joint && isAgentLoungeSlug(home.name) -> agentLoungeTitle(null)
                     home.sharedChannelWithoutCopy -> stringResource(Res.string.artifacts_scope_shared_channel)
                     home.dm -> (home.peerDisplayName ?: home.name).ifBlank { "#" }
