@@ -77,7 +77,7 @@ internal fun activityStore(
     scope: CoroutineScope,
     inboxRepository: InboxRepository = FakeInboxRepository(initialSnapshots = listOf(snapshot(emptyList()))),
     readReceiptRepository: FakeReadReceiptRepository = FakeReadReceiptRepository(),
-    conversationRepository: FakeConversationRepository = FakeConversationRepository(),
+    conversationRepository: ConversationRepository = FakeConversationRepository(),
     memberRepository: MemberRepository? = null,
     serverMembersStore: SharedServerMembersStore? = null,
     channelRepository: ChannelRepository? = null,

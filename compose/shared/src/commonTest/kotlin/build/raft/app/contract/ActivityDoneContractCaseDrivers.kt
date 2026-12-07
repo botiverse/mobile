@@ -14,8 +14,8 @@ import build.raft.app.data.InboxDoneFrontier
 import build.raft.app.data.InboxDoneResult
 import build.raft.app.data.InboxFilter
 import build.raft.app.data.InboxItem
-import build.raft.app.data.InboxItemKind
 import build.raft.app.data.InboxRepository
+import build.raft.app.model.InboxItemKind
 import build.raft.app.data.InboxSnapshot
 import build.raft.app.data.RaftNetworkClient
 import build.raft.app.data.RaftSyncChannelMembersRefreshResult
