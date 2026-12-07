@@ -122,6 +122,8 @@ import build.raft.app.model.ServerAppearanceUpdated
 import build.raft.app.model.UserProfileUpdated
 import build.raft.app.model.LinkCardChanged
 import build.raft.app.model.LinkCardOperationChanged
+import build.raft.app.model.ActorInvalidated
+import build.raft.app.model.ActorInvalidatedRef
 import build.raft.app.model.ActorUpdated
 import build.raft.app.model.AgentWorkersChanged
 import build.raft.app.model.MessageDisplayPrefsChanged
@@ -472,6 +474,8 @@ class RealtimeEventMapper(
                 decodeOrNull(LinkCardChangedDto.serializer(), element)?.toDomain()
             RealtimeSocketEvents.ActorUpdated ->
                 decodeOrNull(ActorUpdatedDto.serializer(), element)?.toDomain()
+            RealtimeSocketEvents.ActorInvalidated ->
+                element.parseActorInvalidatedOrNull()
             RealtimeSocketEvents.MessageDisplayPrefsUpdated ->
                 decodeOrNull(MessageDisplayPrefsUpdatedDto.serializer(), element)?.toDomain()
             RealtimeSocketEvents.ServerFeaturesChanged ->
@@ -1592,6 +1596,34 @@ private data class ActorUpdatedDto(
         val home = homeServerId.trim().takeIf { it.isNotEmpty() } ?: return null
         return ActorUpdated(MemberKind.Agent, cleanId, home, name, displayName, avatarUrl?.takeIf { it.isNotBlank() })
     }
+}
+
+/**
+ * `actor:invalidated` (slock #18482 `actorInvalidatedEventSchema`): leniently parses
+ * `{ actors: [{ kind, id }] }`, dropping malformed entries and returning null if none remain.
+ */
+private fun JsonElement.parseActorInvalidatedOrNull(): ActorInvalidated? {
+    val obj = this as? JsonObject ?: return null
+    val actors = obj["actors"] as? JsonArray ?: return null
+    val refs =
+        actors.mapNotNull { item ->
+            val entry = item as? JsonObject ?: return@mapNotNull null
+            val kind =
+                when ((entry["kind"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()) {
+                    "agent" -> MemberKind.Agent
+                    "human" -> MemberKind.Human
+                    else -> return@mapNotNull null
+                }
+            val id =
+                (entry["id"] as? JsonPrimitive)
+                    ?.takeIf { it.isString }
+                    ?.content
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+                    ?: return@mapNotNull null
+            ActorInvalidatedRef(kind = kind, id = id)
+        }
+    return refs.takeIf { it.isNotEmpty() }?.let(::ActorInvalidated)
 }
 
 /** `product_feedback:app_unread` (botiverse/slock f0f773995 `ProductFeedbackAppUnreadEvent`): a mobile app's total. */

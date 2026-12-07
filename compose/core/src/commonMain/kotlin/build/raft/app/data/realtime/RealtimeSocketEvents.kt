@@ -240,6 +240,13 @@ object RealtimeSocketEvents {
     const val ActorUpdated = GeneratedRealtimeContract.SocketEvent.ActorUpdated
 
     /**
+     * botiverse/slock #18482 (`ACTOR_INVALIDATED_EVENT`): a joint channel's peer agent was deleted;
+     * carries `{ actors: [{ kind, id }] }` only, so clients drop cached rows and re-resolve via
+     * `POST /api/actors/resolve` to learn `deletedAt`.
+     */
+    const val ActorInvalidated = GeneratedRealtimeContract.SocketEvent.ActorInvalidated
+
+    /**
      * botiverse/slock `routes/channels.ts` `emitMessageDisplayPrefsUpdated`: the person changed a
      * conversation's message display preferences on another device or tab.
      * `{ serverId, scopeId, prefs: { collapseLongMessages }, prefsVersion }` to their `user:<id>` room.

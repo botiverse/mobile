@@ -2169,6 +2169,21 @@ data class ActorUpdated(
     val avatarUrl: String?,
 ) : RealtimeEvent
 
+@Serializable
+data class ActorInvalidatedRef(
+    val kind: MemberKind,
+    val id: String,
+)
+
+/**
+ * `actor:invalidated` (botiverse/slock #18482 `ACTOR_INVALIDATED_EVENT`): refs of peer joint-channel
+ * actors whose cached resolved rows should be dropped and re-resolved via `POST /api/actors/resolve`.
+ */
+@Serializable
+data class ActorInvalidated(
+    val actors: List<ActorInvalidatedRef>,
+) : RealtimeEvent
+
 /**
  * `agent:workers:changed` (botiverse/slock `packages/shared/src/workersSnapshot.ts`
  * `AgentWorkersChangedEvent`, docs/contracts/worker-snapshot.md): a snapshot of [agentId]'s

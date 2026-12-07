@@ -121,6 +121,7 @@
     "linkCardOperationChanged": "link_card.operation_changed",
     "linkCardChanged": "link_card.changed",
     "actorUpdated": "actor:updated",
+    "actorInvalidated": "actor:invalidated",
     "messageDisplayPrefsUpdated": "message_display_prefs:updated"
   },
   "serverWireEvents": [
@@ -199,6 +200,7 @@
     "linkCardOperationChanged",
     "linkCardChanged",
     "actorUpdated",
+    "actorInvalidated",
     "messageDisplayPrefsUpdated"
   ],
   "handshakeErrors": {
@@ -212,6 +214,7 @@
   "slockSharedEvents": {
     "ACTIVITY_CHANGED_EVENT": "activity:changed",
     "ACTIVITY_DONE_UPDATED_EVENT": "activity_done:updated",
+    "ACTOR_INVALIDATED_EVENT": "actor:invalidated",
     "ACTOR_UPDATED_EVENT": "actor:updated",
     "AGENT_ACTIVITY_SUBSCRIBE_EVENT": "agent:activity:subscribe",
     "AGENT_ACTIVITY_SUBSCRIBED_EVENT": "agent:activity:subscribed",

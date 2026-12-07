@@ -53,6 +53,21 @@ class ActorResolveApiTest {
         assertEquals("peer-9f8e7d6c", agent.name)
         assertNull(agent.displayName)
         assertNull(agent.avatarUrl)
+        assertNull(agent.deletedAt)
+    }
+
+    @Test
+    fun parsesOptionalDeletedAtForAgentActorsOnly() {
+        val deletedAt = "2026-12-07T02:27:00.000Z"
+        val body = """
+            {"actors":[
+              {"kind":"agent","id":"$peerAgent","homeServerId":"$peerServer","name":"peer-deleted","displayName":"Peer Deleted","avatarUrl":null,"gravatarHash":null,"deletedAt":"$deletedAt"},
+              {"kind":"human","id":"$peerHuman","homeServerId":"$peerServer","name":"peer","displayName":"Peer","avatarUrl":null,"gravatarHash":null,"deletedAt":"$deletedAt"}
+            ]}
+        """.trimIndent()
+        val actors = checkNotNull(parseSharedActorResolveResponse(body, server))
+        assertEquals(deletedAt, actors[0].deletedAt)
+        assertNull(actors[1].deletedAt)
     }
 
     @Test

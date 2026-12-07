@@ -77,6 +77,35 @@ import kotlinx.serialization.json.Json
         }
     }
 
+    /** Removes [actorIds] for [serverId] under [ownerKey] (e.g. realtime `actor:invalidated`). */
+    fun remove(serverId: String?, ownerKey: String?, actorIds: Collection<String>) {
+        val serverKey = serverId?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        val owner = ownerKey?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        val cleanIds = actorIds.mapNotNull { it.trim().takeIf(String::isNotEmpty) }.toSet()
+        if (cleanIds.isEmpty()) return
+        synchronized(lock) {
+            val currentPage = pageLocked(serverKey)
+            if (currentPage.owner != owner || currentPage.actors.isEmpty()) return@synchronized
+            val next = LinkedHashMap(currentPage.actors)
+            var removed = false
+            cleanIds.forEach { id ->
+                if (next.remove(id) != null) removed = true
+            }
+            if (!removed) return@synchronized
+            val nextPage = if (next.isEmpty()) RaftJointActorRefPage() else RaftJointActorRefPage(owner, next)
+            loadedByServerId[serverKey] = nextPage
+            runCatching {
+                if (next.isEmpty()) {
+                    store.putString(serverKeyFor(serverKey), null)
+                    val index = indexedServerIdsLocked()
+                    if (serverKey in index) writeIndexLocked(index - serverKey)
+                } else {
+                    store.putString(serverKeyFor(serverKey), RefJson.encodeToString(RaftJointActorRefPage.serializer(), nextPage))
+                }
+            }
+        }
+    }
+
     /** Most recently recorded http(s) avatar URLs across persisted servers matching [ownerKey] (for startup disk-to-memory prewarm). */
     fun recentHttpAvatarUrls(maxCount: Int, ownerKey: String? = null): List<String> {
         if (maxCount <= 0) return emptyList()
@@ -146,8 +175,10 @@ import kotlinx.serialization.json.Json
 
     @RaftCoreInternalApi companion object {
         const val DefaultMaxEntriesPerServer = 1000
-        const val KeyPrefix = "raft:joint-actor-refs:v1:server:"
-        const val IndexKey = "raft:joint-actor-refs:v1:index"
+        // v2 (#triage:#785 / slock#18476): carries optional agent `deletedAt`, invalidating v1 rows
+        // cached before the field existed so clients refetch deleted joint-channel agents once.
+        const val KeyPrefix = "raft:joint-actor-refs:v2:server:"
+        const val IndexKey = "raft:joint-actor-refs:v2:index"
 
         fun serverKeyFor(serverId: String): String = KeyPrefix + serverId
 
@@ -171,6 +202,7 @@ private fun String.isHttpOrRelativeAvatarUrl(): Boolean =
     val displayName: String? = null,
     val avatarUrl: String? = null,
     val gravatarHash: String? = null,
+    val deletedAt: String? = null,
 ) {
     fun toResolvedActorOrNull(): ResolvedActor? {
         val memberKind =
@@ -188,6 +220,7 @@ private fun String.isHttpOrRelativeAvatarUrl(): Boolean =
             displayName = displayName,
             avatarUrl = avatarUrl,
             gravatarHash = gravatarHash,
+            deletedAt = deletedAt?.trim()?.takeIf { it.isNotBlank() && memberKind == MemberKind.Agent },
         )
     }
 
@@ -207,6 +240,7 @@ private fun String.isHttpOrRelativeAvatarUrl(): Boolean =
                 displayName = actor.displayName,
                 avatarUrl = actor.avatarUrl,
                 gravatarHash = actor.gravatarHash,
+                deletedAt = actor.deletedAt?.trim()?.takeIf { it.isNotBlank() && actor.kind == MemberKind.Agent },
             )
         }
     }

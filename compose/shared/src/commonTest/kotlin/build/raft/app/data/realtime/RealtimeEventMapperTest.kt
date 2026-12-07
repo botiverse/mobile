@@ -957,6 +957,29 @@ class RealtimeEventMapperTest {
     }
 
     @Test
+    fun actorInvalidatedMapsValidRefsAndDropsMalformedEntries() {
+        // botiverse/slock #18482 actorInvalidatedEventSchema.
+        assertEquals("actor:invalidated", RealtimeSocketEvents.ActorInvalidated)
+        assertTrue(RealtimeSocketEvents.ActorInvalidated in RealtimeSocketEvents.ServerWireEvents)
+        val mapper = RealtimeEventMapper()
+        assertEquals(
+            build.raft.app.model.ActorInvalidated(
+                actors =
+                    listOf(
+                        build.raft.app.model.ActorInvalidatedRef(build.raft.app.model.MemberKind.Agent, "agent-1"),
+                        build.raft.app.model.ActorInvalidatedRef(build.raft.app.model.MemberKind.Human, "user-2"),
+                    ),
+            ),
+            mapper.map(
+                "actor:invalidated",
+                """{"actors":[{"kind":"agent","id":"agent-1","extra":true},{"kind":"system","id":"sys-1"},{"kind":"human","id":"user-2"},{"kind":"agent","id":""}],"unknown":1}""",
+            ),
+        )
+        assertNull(mapper.map("actor:invalidated", """{"actors":[]}"""))
+        assertNull(mapper.map("actor:invalidated", """{"actors":[{"kind":"system","id":"sys-1"}]}"""))
+    }
+
+    @Test
     fun messageDisplayPrefsUpdatedMapsLikeTheWeb() {
         // botiverse/slock routes/channels.ts emitMessageDisplayPrefsUpdated.
         assertTrue(RealtimeSocketEvents.MessageDisplayPrefsUpdated in RealtimeSocketEvents.ServerWireEvents)

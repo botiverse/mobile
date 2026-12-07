@@ -144,6 +144,7 @@ object GeneratedRealtimeContract {
         const val LinkCardOperationChanged = "link_card.operation_changed"
         const val LinkCardChanged = "link_card.changed"
         const val ActorUpdated = "actor:updated"
+        const val ActorInvalidated = "actor:invalidated"
         const val MessageDisplayPrefsUpdated = "message_display_prefs:updated"
 
         val ServerWireEvents: List<String> = listOf(
@@ -222,6 +223,7 @@ object GeneratedRealtimeContract {
             LinkCardOperationChanged,
             LinkCardChanged,
             ActorUpdated,
+            ActorInvalidated,
             MessageDisplayPrefsUpdated,
         )
     }

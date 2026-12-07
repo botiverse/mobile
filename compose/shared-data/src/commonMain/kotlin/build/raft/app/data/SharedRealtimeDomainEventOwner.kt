@@ -247,6 +247,12 @@ private class RealtimeGuardedSinkRegistration(
         actorUpdatedSink = sink
     }
 
+    private var actorInvalidatedSink: ((serverId: String, event: build.raft.app.model.ActorInvalidated) -> Unit)? = null
+
+    fun installActorInvalidatedSink(sink: (serverId: String, event: build.raft.app.model.ActorInvalidated) -> Unit) {
+        actorInvalidatedSink = sink
+    }
+
     // `agent:workers:changed` (Worker v1): a Computer snapshot changed an agent's live Worker rows.
     // Process entry only: open Agent Detail › Workers panels listen and re-read when digest differs.
     private var agentWorkersChangedSink: ((serverId: String, event: build.raft.app.model.AgentWorkersChanged) -> Unit)? = null
@@ -512,6 +518,9 @@ private class RealtimeGuardedSinkRegistration(
             }
             if (acceptedEvent is build.raft.app.model.ActorUpdated) {
                 actorUpdatedSink?.invoke(serverId, acceptedEvent)
+            }
+            if (acceptedEvent is build.raft.app.model.ActorInvalidated) {
+                actorInvalidatedSink?.invoke(serverId, acceptedEvent)
             }
             if (acceptedEvent is build.raft.app.model.AgentWorkersChanged) {
                 agentWorkersChangedSink?.invoke(serverId, acceptedEvent)

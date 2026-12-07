@@ -126,6 +126,7 @@ enum GeneratedRealtimeContract {
         static let linkCardOperationChanged = "link_card.operation_changed"
         static let linkCardChanged = "link_card.changed"
         static let actorUpdated = "actor:updated"
+        static let actorInvalidated = "actor:invalidated"
         static let messageDisplayPrefsUpdated = "message_display_prefs:updated"
 
         static let serverWireEvents: [String] = [
@@ -204,6 +205,7 @@ enum GeneratedRealtimeContract {
             SocketEvent.linkCardOperationChanged,
             SocketEvent.linkCardChanged,
             SocketEvent.actorUpdated,
+            SocketEvent.actorInvalidated,
             SocketEvent.messageDisplayPrefsUpdated,
         ]
     }

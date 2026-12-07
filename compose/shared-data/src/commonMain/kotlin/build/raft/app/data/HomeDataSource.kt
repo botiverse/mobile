@@ -395,8 +395,9 @@ class SharedHomeDataSource(
         // A link card receipt hint: the card following that operation reads its status; no Home row.
         is build.raft.app.model.LinkCardOperationChanged -> false
         is build.raft.app.model.LinkCardChanged -> false
-        // A joint channel's other-server agent: its resolved row (avatar fallback) changes; no Home row.
-        is build.raft.app.model.ActorUpdated -> false
+        // A joint channel's other-server agent: its resolved row (avatar fallback / deletedAt) changes; no Home row.
+        is build.raft.app.model.ActorUpdated,
+        is build.raft.app.model.ActorInvalidated -> false
         // Worker v1 nudge: only an open Agent Detail › Workers panel refreshes on it; no Home row.
         is build.raft.app.model.AgentWorkersChanged -> false
         // Viewer channel authority change: handled by single-channel GET /channels/:id refresh in SharedChannelAuthorityStore.
