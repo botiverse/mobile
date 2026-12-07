@@ -757,7 +757,7 @@ internal fun InboxItem.activityConversationRowModel(
                 taskTitle != null && taskRef != null -> taskRef
                 // The Home DM row names the peer the face shows.
                 threadDmPeer?.displayName != null -> "@${threadDmPeer.displayName.stripActivityTitlePrefix()}"
-                else -> channelLabel(dmPeerNames)
+                else -> channelLabel(dmPeerNames, formatLoungeTitle = formatLoungeTitle)
             },
         threadChannelLabelVisible = kind == InboxItemKind.Thread && (threadDmPeer == null || (taskTitle != null && taskRef != null)),
         threadInDirectMessage = threadInDirectMessage,

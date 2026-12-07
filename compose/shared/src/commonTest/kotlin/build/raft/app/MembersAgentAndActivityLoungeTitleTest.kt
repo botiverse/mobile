@@ -604,10 +604,22 @@ class MembersAgentAndActivityLoungeTitleTest {
         // 5. DM rows and DM threads never carry or render loungeAgent.
         val dmRow = snapshot.items[4]
         assertNull(dmRow.loungeAgent)
-        assertNull(dmRow.activityConversationRowModel(ActivityConversationListContext.Empty, InboxFilter.All).lounge)
+        assertNull(
+            dmRow.activityConversationRowModel(
+                ActivityConversationListContext.Empty,
+                InboxFilter.All,
+                formatLoungeTitle = ::testLoungeTitle,
+            ).lounge
+        )
         val dmThreadRow = snapshot.items[5]
         assertNull(dmThreadRow.loungeAgent)
-        assertNull(dmThreadRow.activityConversationRowModel(ActivityConversationListContext.Empty, InboxFilter.All).lounge)
+        assertNull(
+            dmThreadRow.activityConversationRowModel(
+                ActivityConversationListContext.Empty,
+                InboxFilter.All,
+                formatLoungeTitle = ::testLoungeTitle,
+            ).lounge
+        )
 
         // 6. sync:changes inbox_row upsert parses identically and updates a kept row on rename without dropping on older server.
         val syncUpsertJson =
