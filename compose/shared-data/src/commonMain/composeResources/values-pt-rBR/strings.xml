@@ -8052,6 +8052,8 @@
     <string name="thread_failed_turn_reason_rate_limit">{provider} está limitando as solicitações</string>
     <string name="thread_failed_turn_reason_rate_limit_fallback">o provedor de IA está limitando as solicitações</string>
     <string name="thread_failed_turn_reason_quota_with_reset">o uso acabou · volta em {duration}</string>
+    <string name="thread_failed_turn_reason_quota_auto_resume_at">o limite de uso dele foi atingido · continuará automaticamente às {time}</string>
+    <string name="thread_failed_turn_reason_quota_auto_resume_soon">o limite de uso dele foi atingido · continuará automaticamente em breve</string>
     <string name="thread_failed_turn_reason_quota">o uso acabou</string>
     <string name="thread_failed_turn_reason_auth">está desconectado do {runtime}</string>
     <string name="thread_failed_turn_reason_auth_fallback">está desconectado</string>

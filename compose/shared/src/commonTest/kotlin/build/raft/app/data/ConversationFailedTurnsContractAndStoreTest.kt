@@ -453,4 +453,79 @@ class ConversationFailedTurnsContractAndStoreTest {
         store.consume(server, AgentTurnFailedUpdated(unblockedEarly))
         assertEquals(listOf("turn-unblocked"), store.state.value.heldNoticesFor(server, target).map { it.notice.turnId })
     }
+
+    @Test
+    fun quotaAutoResumeFlagKeepsEligibleRowAlivePastResetsAtWhileExpiringWeeklyLimits() = runTest {
+        val server = "srv-auto"
+        val createdAt = "2026-12-02T10:00:00.000Z"
+        val shortReset = "2026-12-02T12:00:00.000Z"
+        val atShortResetMs = parseRaftTimestampEpochMillisOrNull(shortReset)!!
+        val weeklyReset = "2026-12-05T10:00:00.000Z"
+        val atWeeklyResetMs = parseRaftTimestampEpochMillisOrNull(weeklyReset)!!
+        var clock = atShortResetMs
+
+        val store =
+            SharedConversationFailedTurnStore(
+                scope = this,
+                fetchNotices = { _, _ -> emptyList() },
+                fetchDetail = { _, _, _ -> null },
+                dispatchRetry = { _, _ -> AgentFailedTurnRetryResult.Success },
+                isEnabledForServer = { it == server },
+                isAutoResumeEnabledForServer = { it == server },
+                now = { clock },
+            )
+        val target = FailedTurnConversationTarget(channelId = "ch-1")
+        store.acquire(server, target)
+        runCurrent()
+
+        val eligibleQuota =
+            noticeFixture(
+                turnId = "turn-auto",
+                agentId = "agent-niko",
+                failureClass = AgentFailedTurnFailureClass.QuotaExhausted,
+                resetsAt = shortReset,
+                canRetry = false,
+            ).copy(createdAt = createdAt)
+        assertTrue(isQuotaAutoResumeEligible(eligibleQuota))
+        assertFalse(shouldAutoExpireQuotaLocally(eligibleQuota, atShortResetMs, autoResumeEnabled = true))
+        assertTrue(shouldAutoExpireQuotaLocally(eligibleQuota, atShortResetMs, autoResumeEnabled = false))
+
+        // With auto-resume ON, eligible notice survives past resetsAt and is NOT pruned locally.
+        store.consume(server, AgentTurnFailedUpdated(eligibleQuota))
+        assertEquals(listOf("turn-auto"), store.state.value.heldNoticesFor(server, target).map { it.notice.turnId })
+        assertEquals(0, store.pruneExpiredQuotaNotices(server, target, atShortResetMs))
+        assertEquals(listOf("turn-auto"), store.state.value.heldNoticesFor(server, target).map { it.notice.turnId })
+
+        // Server socket clear removes it once auto-resume dispatches.
+        store.consume(
+            server,
+            AgentTurnFailedCleared(
+                agentId = MemberId("agent-niko"),
+                turnId = "turn-auto",
+                channelId = ChannelId("ch-1"),
+                parentMessageId = null,
+                reason = "retrying",
+            ),
+        )
+        assertTrue(store.state.value.heldNoticesFor(server, target).isEmpty())
+
+        // Weekly limit (>24h TTL) is ineligible and still locally expires at resetsAt even with flag ON.
+        val weeklyQuota =
+            noticeFixture(
+                turnId = "turn-weekly",
+                agentId = "agent-niko",
+                failureClass = AgentFailedTurnFailureClass.QuotaExhausted,
+                resetsAt = weeklyReset,
+                canRetry = false,
+            ).copy(createdAt = createdAt)
+        assertFalse(isQuotaAutoResumeEligible(weeklyQuota))
+        assertTrue(shouldAutoExpireQuotaLocally(weeklyQuota, atWeeklyResetMs, autoResumeEnabled = true))
+
+        clock = atShortResetMs
+        store.consume(server, AgentTurnFailedUpdated(weeklyQuota))
+        assertEquals(listOf("turn-weekly"), store.state.value.heldNoticesFor(server, target).map { it.notice.turnId })
+        clock = atWeeklyResetMs
+        assertEquals(1, store.pruneExpiredQuotaNotices(server, target, atWeeklyResetMs))
+        assertTrue(store.state.value.heldNoticesFor(server, target).isEmpty())
+    }
 }

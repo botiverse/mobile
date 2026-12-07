@@ -223,9 +223,14 @@ internal fun rememberThreadFeatureHosts(
         remember(sharedStores.serverFeatureFlags, workerV1ServerId, workerV1FlagRevision) {
             sharedStores.serverFeatureFlags.isFailedTurnNoticeEnabled(workerV1ServerId)
         }
+    val quotaResetAutoResumeEnabled =
+        remember(sharedStores.serverFeatureFlags, workerV1ServerId, workerV1FlagRevision) {
+            sharedStores.serverFeatureFlags.isQuotaResetAutoResumeEnabled(workerV1ServerId)
+        }
     val failedTurns =
         rememberThreadFailedTurns(
             failedTurnNoticeEnabled = failedTurnNoticeEnabled,
+            quotaResetAutoResumeEnabled = quotaResetAutoResumeEnabled,
             payload = renderedThread,
             sharedStores = sharedStores,
             storeScope = storeScope,

@@ -53,6 +53,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import build.raft.app.LocalRaftTimeContextProvider
 import build.raft.app.RaftLiveRootAnchorRef
 import build.raft.app.RaftPopoverAnchorResolver
 import build.raft.app.RaftPopoverLocalPoint
@@ -82,7 +83,7 @@ import build.raft.app.data.formatAgentTypingSentence
 import build.raft.app.data.formatFailedTurnNotice
 import build.raft.app.data.fullSummaryText
 import build.raft.app.data.heldNoticesFor
-import build.raft.app.data.isFailedTurnQuotaResetElapsed
+import build.raft.app.data.shouldAutoExpireQuotaLocally
 import build.raft.app.data.substituteFailedTurnTemplate
 import build.raft.app.members.RaftMemberAvatar
 import build.raft.app.members.RaftMemberAvatarIdentity
@@ -183,6 +184,8 @@ internal fun rememberAgentFailedTurnStrings(): AgentFailedTurnStrings =
         reasonRateLimit = stringResource(Res.string.thread_failed_turn_reason_rate_limit),
         reasonRateLimitFallback = stringResource(Res.string.thread_failed_turn_reason_rate_limit_fallback),
         reasonQuotaWithReset = stringResource(Res.string.thread_failed_turn_reason_quota_with_reset),
+        reasonQuotaAutoResumeAt = stringResource(Res.string.thread_failed_turn_reason_quota_auto_resume_at),
+        reasonQuotaAutoResumeSoon = stringResource(Res.string.thread_failed_turn_reason_quota_auto_resume_soon),
         reasonQuota = stringResource(Res.string.thread_failed_turn_reason_quota),
         reasonAuth = stringResource(Res.string.thread_failed_turn_reason_auth),
         reasonAuthFallback = stringResource(Res.string.thread_failed_turn_reason_auth_fallback),
@@ -261,6 +264,7 @@ internal fun earliestFutureQuotaResetMs(
 @Composable
 internal fun rememberThreadFailedTurns(
     failedTurnNoticeEnabled: Boolean,
+    quotaResetAutoResumeEnabled: Boolean = false,
     payload: RaftThreadScreenPayload,
     sharedStores: RaftSharedStoreProvider,
     storeScope: RaftShellStoreScope,
@@ -309,11 +313,11 @@ internal fun rememberThreadFailedTurns(
     val lifecycleOwner = LocalLifecycleOwner.current
     var tickNowMs by remember { mutableLongStateOf(defaultNowMillis()) }
     val heldNotices =
-        remember(rawHeldNotices, tickNowMs) {
-            rawHeldNotices.filterNot { isFailedTurnQuotaResetElapsed(it.notice, tickNowMs) }
+        remember(rawHeldNotices, tickNowMs, quotaResetAutoResumeEnabled) {
+            rawHeldNotices.filterNot { shouldAutoExpireQuotaLocally(it.notice, tickNowMs, quotaResetAutoResumeEnabled) }
         }
     val earliestFutureReset = remember(heldNotices, tickNowMs) { earliestFutureQuotaResetMs(heldNotices, tickNowMs) }
-    LaunchedEffect(earliestFutureReset, server, target, lifecycleOwner) {
+    LaunchedEffect(earliestFutureReset, server, target, lifecycleOwner, quotaResetAutoResumeEnabled) {
         val resetAt = earliestFutureReset ?: return@LaunchedEffect
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
             val remaining = (resetAt - defaultNowMillis() + 50L).coerceAtLeast(50L)
@@ -321,7 +325,7 @@ internal fun rememberThreadFailedTurns(
             val now = defaultNowMillis()
             tickNowMs = now
             if (now >= resetAt) {
-                store.pruneExpiredQuotaNotices(server, target, now)
+                store.pruneExpiredQuotaNotices(server, target, now, autoResumeEnabled = quotaResetAutoResumeEnabled)
                 store.refresh(server, target)
             }
         }
@@ -334,6 +338,7 @@ internal fun rememberThreadFailedTurns(
         remember(heldNotices, tickNowMs) {
             heldNotices.fold(tickNowMs) { latest, entry -> maxOf(latest, entry.receivedAtMs) }
         }
+    val timeContext = LocalRaftTimeContextProvider.current.current()
     val membersState = serverMembersStore?.state?.collectAsState()?.value
     val serverMembers =
         remember(membersState, server) { serverMembersStore?.currentServerMembers(ServerId(server)).orEmpty() }
@@ -362,6 +367,8 @@ internal fun rememberThreadFailedTurns(
             fallbackName,
             strings,
             effectiveNowMs,
+            quotaResetAutoResumeEnabled,
+            timeContext,
         ) {
             val channelMembers = payload.members + payload.memberCandidates
             heldNotices.map { held ->
@@ -383,6 +390,8 @@ internal fun rememberThreadFailedTurns(
                         agentName = agentName,
                         nowMs = effectiveNowMs,
                         retrying = retrying,
+                        autoResumeEnabled = quotaResetAutoResumeEnabled,
+                        formatClock = timeContext::formatClock,
                     )
                 ThreadFailedTurnRow(
                     notice = notice,

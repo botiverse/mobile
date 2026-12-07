@@ -8054,6 +8054,8 @@
     <string name="thread_failed_turn_reason_rate_limit">{provider} is limiting requests</string>
     <string name="thread_failed_turn_reason_rate_limit_fallback">its AI provider is limiting requests</string>
     <string name="thread_failed_turn_reason_quota_with_reset">its usage is used up · back in {duration}</string>
+    <string name="thread_failed_turn_reason_quota_auto_resume_at">its usage is used up · continues automatically at {time}</string>
+    <string name="thread_failed_turn_reason_quota_auto_resume_soon">its usage is used up · continuing automatically soon</string>
     <string name="thread_failed_turn_reason_quota">its usage is used up</string>
     <string name="thread_failed_turn_reason_auth">it's signed out of {runtime}</string>
     <string name="thread_failed_turn_reason_auth_fallback">it's signed out</string>
