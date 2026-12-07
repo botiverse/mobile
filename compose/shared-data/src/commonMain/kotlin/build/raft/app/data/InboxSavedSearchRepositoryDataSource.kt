@@ -164,6 +164,9 @@ private suspend fun RaftNetworkClient.unsaveMessage(
 ): HomeNetworkResponse =
     request(priority, "channels/saved/${messageId.value}", method = "DELETE", serverIdOverride = serverId)
 
+/** Server cap on `POST /api/channels/saved/check` (`slock` `routes/channels.ts`: `message_ids_too_many`). */
+const val SAVED_MESSAGE_CHECK_MAX_BATCH_SIZE: Int = 200
+
 private suspend fun RaftNetworkClient.checkSavedMessages(
     priority: DataRequestPriority,
     bodyText: String,
@@ -426,12 +429,32 @@ class RealSavedRepository(
         sessionStore.serverContext(serverId) ?: return authRequired()
         val normalizedIds = messageIds.map { it.value.trim() }.filter { it.isNotBlank() }.distinct()
         if (normalizedIds.isEmpty()) return DataResult.Empty(EmptyReason.NoInboxItems)
-        return executeInboxLike(
+        val batches = normalizedIds.chunked(SAVED_MESSAGE_CHECK_MAX_BATCH_SIZE)
+        if (batches.size == 1) {
+            return checkSavedMessagesBatch(serverId, batches.first())
+        }
+        val mergedSavedIds = LinkedHashSet<MessageId>()
+        for (batch in batches) {
+            when (val result = checkSavedMessagesBatch(serverId, batch)) {
+                is DataResult.Content -> mergedSavedIds.addAll(result.data.savedIds)
+                is DataResult.Empty -> Unit
+                is DataResult.Error -> return result
+                is DataResult.NoPermission -> return result
+            }
+        }
+        return DataResult.Content(SavedMessageStatusSnapshot(mergedSavedIds))
+    }
+
+    private suspend fun checkSavedMessagesBatch(
+        serverId: ServerId,
+        batchIds: List<String>
+    ): DataResult<SavedMessageStatusSnapshot> =
+        executeInboxLike(
             emptyReason = EmptyReason.NoInboxItems,
             block = {
                 networkClient.checkSavedMessages(
                     DataRequestPriority.Visible,
-                    buildSharedSavedMessageCheckBody(normalizedIds),
+                    buildSharedSavedMessageCheckBody(batchIds),
                     serverId
                 )
             },
@@ -443,7 +466,6 @@ class RealSavedRepository(
                     ?: throw IllegalStateException("Saved status response missing savedIds list")
             }
         )
-    }
 
     private suspend fun mutateSavedMessage(
         serverId: ServerId,
