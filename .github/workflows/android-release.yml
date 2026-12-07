@@ -656,6 +656,10 @@ jobs:
             echo "APK must not declare unused LiveKit FOREGROUND_SERVICE_MEDIA_PROJECTION permission" >&2
             exit 1
           fi
+          if grep -Eq "android\.permission\.CAMERA('|$)" aapt-permissions.log; then
+            echo "APK must not declare unused LiveKit CAMERA permission (breaks permissionless TakePicture intent)" >&2
+            exit 1
+          fi
           "${BT}/aapt" dump xmltree "${APK}" AndroidManifest.xml > aapt-manifest.log
           if grep -Fq "io.livekit.android.room.track.screencapture.ScreenCaptureService" aapt-manifest.log; then
             echo "APK must not declare unused LiveKit ScreenCaptureService" >&2

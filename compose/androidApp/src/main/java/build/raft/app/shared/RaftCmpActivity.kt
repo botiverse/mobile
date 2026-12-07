@@ -2678,6 +2678,10 @@ internal open class RaftCmpActivity :
                     }
                 }
                 .onFailure { throwable ->
+                    RaftAppLog.w(
+                            "SlockCameraCapture",
+                            "attachment_picker_launch_failed capture=$capture imageOnly=$imageOnly error=${throwable::class.simpleName}"
+                    )
                     pendingThreadCameraCapture?.file?.let { runCatching { it.delete() } }
                     pendingThreadCameraCapture = null
                     threadAttachmentPickerLatch.consume()

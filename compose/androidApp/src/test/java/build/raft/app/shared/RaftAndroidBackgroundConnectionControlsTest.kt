@@ -188,6 +188,11 @@ class RaftAndroidBackgroundConnectionControlsTest {
         )
         assertTrue(
             Regex(
+                """android:name="android\.permission\.CAMERA"\s+tools:node="remove""""
+            ).containsMatchIn(main)
+        )
+        assertTrue(
+            Regex(
                 """android:name="io\.livekit\.android\.room\.track\.screencapture\.ScreenCaptureService"\s+tools:node="remove""""
             ).containsMatchIn(main)
         )
