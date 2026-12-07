@@ -50,6 +50,8 @@ import build.raft.app.components.rememberRaftDesignSystemEditor
 import build.raft.app.components.rememberRaftTextareaEditorModifier
 import build.raft.app.data.AppLocale
 import build.raft.app.data.TasksBatchViewer
+import build.raft.app.data.ThreadFindIntent
+import build.raft.app.data.ThreadFindState
 import build.raft.app.data.stringDescLocaleType
 import build.raft.app.model.ChannelId
 import build.raft.app.model.MemberId
@@ -62,8 +64,6 @@ import build.raft.app.resources.StringDesc
 import build.raft.app.settings.LocalRaftPhoneTabRootBottomInset
 import build.raft.app.settings.SettingsDetailShell
 import build.raft.app.thread.ThreadFindBar
-import build.raft.app.thread.ThreadFindIntent
-import build.raft.app.thread.ThreadFindState
 import build.raft.designsystem.components.RaftButton
 import build.raft.designsystem.components.RaftButtonVariant
 import build.raft.designsystem.components.RaftTextField
@@ -752,7 +752,7 @@ class FormsAndShellKeyboardImeUiTest {
                                     autoFocus = false,
                                     onIntent = { intent ->
                                         when (intent) {
-                                            is ThreadFindIntent.Query -> query = intent.value
+                                            is ThreadFindIntent.Query -> query = intent.query
                                             ThreadFindIntent.Next -> nextCount += 1
                                             else -> Unit
                                         }
