@@ -371,6 +371,10 @@ class RaftProductEventsRecorder(
         client.track(RaftProductEvent.AgentCreateOpened(RaftAgentCreateOpenedProperties(entry)))
     }
 
+    fun shareActionSelected(properties: RaftShareActionSelectedProperties) {
+        client.track(RaftProductEvent.ShareActionSelected(properties))
+    }
+
     /** The Drafts page opened listing [count] drafts (once per opening; the caller decides when). */
     fun draftsPageViewed(count: Int) {
         client.track(RaftProductEvent.DraftsPageViewed(RaftDraftsPageViewedProperties(raftDraftCountBucket(count))))

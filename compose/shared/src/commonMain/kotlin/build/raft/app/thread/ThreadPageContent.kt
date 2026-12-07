@@ -804,6 +804,22 @@ private fun rememberThreadPageContentScaffoldSlotsContent(
     val sharePngWriter = rememberRaftPngFileWriter()
     val sharePreviewOpen = activeModal == "sharePreview"
     ThreadShareImageEffects(shareState, sharePreviewOpen)
+    // Share loop (share_loop_v0): null while it is off, and then nothing below changes.
+    val shareOutHandle = remember { ThreadShareOutHandle() }
+    val shareOutLoungeTitle =
+        data.lounge?.takeIf { it.lounge != null }?.let { agentLoungeTitle(it.agentName) }
+    val shareOut =
+        rememberThreadShareOut(
+            payload = payload,
+            serverId = data.forwardServerId,
+            serverSlug = currentServerSlug,
+            lounge = conversationLounge != null,
+            title = headerDisplay.title,
+            shareState = shareState,
+            loungeTitle = shareOutLoungeTitle,
+            taskChrome = data.taskConversationChrome,
+            handle = shareOutHandle,
+        )
     // Search in this thread (web ThreadSearchBar): a reply thread's or a task's own bar.
     val threadFind =
         rememberThreadFindController(threadInstanceKey, taskSurface = payload.isTaskConversationSurface())
@@ -1215,6 +1231,7 @@ private fun rememberThreadPageContentScaffoldSlotsContent(
                 LocalThreadFindController provides
                     threadFind.takeIf { payload.threadHeaderSearchAction() == ThreadHeaderSearchAction.InlineThreadSearch },
                 LocalThreadFindHighlightQuery provides threadFindState.query.takeIf { threadFindState.open },
+                LocalThreadShareOut provides shareOutHandle,
             )
     return ThreadRouteScaffoldSlots(
         scaffoldPlan = ThreadRouteMountPlan.FeatureSurfaces.toThreadRouteScaffoldPlan(),
@@ -1269,6 +1286,7 @@ private fun rememberThreadPageContentScaffoldSlotsContent(
                     }
                 }
                 ThreadPageHeader(
+                    shareEntry = shareOut?.headerEntry(data.taskConversationChrome),
                     onOpenTimeline =
                         threadOutline?.openTimelineAction(
                             leadingMessageId = timelineSlice.parentMessageId ?: timelineSlice.originMessage?.id,
@@ -1762,7 +1780,14 @@ private fun rememberThreadPageContentScaffoldSlotsContent(
                             } else if (selectedShareMarkdown.isNotBlank()) {
                                 onThreadEvent("copyShareSelectionMarkdown", selectedShareMarkdown, null, null)
                             }
-                        }
+                        },
+                        onShare =
+                            shareOut?.let { out ->
+                                { out.shareSelection(selectedShareMessages) { shareState.pendingShareImageExport = true } }
+                            },
+                        showCopyLinks = shareOut?.directMessage != true,
+                        pendingExport = shareState.pendingShareImageExport,
+                        onPendingExportConsumed = { shareState.pendingShareImageExport = false },
                     )
                 }
             } else if (
@@ -1963,6 +1988,20 @@ private fun rememberThreadPageContentScaffoldSlotsContent(
                     shareExportScope = shareExportScope,
                     onSaveShareImage = onSaveShareImage,
                     onThreadEvent = onThreadEvent,
+                    // Share loop: the preview's Share button sends the image through the system sheet.
+                    onShareImage =
+                        shareOut?.let { out ->
+                            {
+                                threadSharePreviewShareImage(
+                                    shareOut = out,
+                                    shareState = shareState,
+                                    scope = shareExportScope,
+                                    pngWriter = sharePngWriter,
+                                    messageCount = selectedShareMessages.size,
+                                    onFailed = { onThreadEvent("shareSelectionExportFailed", null, null, null) },
+                                )
+                            }
+                        },
                 )
         }
             }

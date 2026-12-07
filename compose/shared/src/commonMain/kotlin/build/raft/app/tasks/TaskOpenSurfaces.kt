@@ -58,6 +58,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -70,8 +71,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import build.raft.app.components.RaftSlotIcon
 import build.raft.app.data.DataResult
 import build.raft.app.data.SharedServerMembersStore
 import build.raft.app.data.SharedTasksDataSource
@@ -94,18 +99,23 @@ import build.raft.app.shell.raftKeyboardInsetExcludesBottomSafeArea
 import build.raft.app.thread.ThreadChannelJoinsInFlight
 import build.raft.app.thread.ThreadComposerDock
 import build.raft.app.thread.ThreadFooterNoticeDock
+import build.raft.app.thread.ThreadHeaderActionButton
 import build.raft.app.thread.ThreadHeaderContentSpacing
+import build.raft.app.thread.ThreadHeaderShareEntry
 import build.raft.app.thread.ThreadJoinFooter
 import build.raft.app.thread.ThreadSplitDetailEdgeInset
 import build.raft.app.thread.dispatch
 import build.raft.app.thread.localizedLabel
 import build.raft.app.thread.newThreadSendRandomId
 import build.raft.app.thread.raftThreadComposerLiveKeyboardPadding
+import build.raft.app.thread.rememberTaskHeaderShareEntry
 import build.raft.app.thread.rememberThreadComposerKeyboardLiftPx
 import build.raft.designsystem.components.RaftBanner
 import build.raft.designsystem.components.RaftCard
 import build.raft.designsystem.components.RaftBannerStatus
 import build.raft.designsystem.components.RaftDialogSheet
+import build.raft.designsystem.components.RaftDropdownMenu
+import build.raft.designsystem.components.RaftMenuItem
 import build.raft.designsystem.components.RaftTaskStatusBadge
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
@@ -561,7 +571,12 @@ internal fun TaskOpenSurfaceHost(
     viewerUserId: String? = null,
     /** Resolves the peer handle for a DM task so its header shows `dm:@peer:#N`. */
     dmPeerNameFor: (TaskSummary) -> String? = { null },
+    /** True when the page hosting this pending task is itself a DM (enforces the share DM rule). */
+    hostDirectMessage: Boolean = false,
 ) {
+    // Kept outside the Pending branch so a task conversation arriving while the system share sheet
+    // is open does not cancel the share launcher's host-event callback before ACTION_CHOSEN arrives.
+    val shareScope = rememberCoroutineScope()
     when (val surface = flow.surface) {
         is TaskOpenSurface.Pending -> {
             TaskPendingConversationWindow(onDismissRequest = { flow.requestClose() }) {
@@ -583,6 +598,8 @@ internal fun TaskOpenSurfaceHost(
                     dmPeerName = dmPeerNameFor(surface.task),
                     useHostSafeArea = false,
                     onBack = { flow.dismiss() },
+                    hostDirectMessage = hostDirectMessage,
+                    shareScope = shareScope,
                 )
             }
         }
@@ -621,6 +638,8 @@ internal fun TaskPendingSurfaceContent(
     dmPeerName: String? = null,
     useHostSafeArea: Boolean = false,
     onBack: () -> Unit = { flow.dismiss() },
+    hostDirectMessage: Boolean = false,
+    shareScope: CoroutineScope = rememberCoroutineScope(),
 ) {
     val task = surface.task
     key(task.id.value) {
@@ -709,6 +728,13 @@ internal fun TaskPendingSurfaceContent(
             remember(membersStore, serverId) {
                 membersStore?.let { store -> raftScopedAgentStatusResolver(store, serverId) }
             }
+        val shareEntry =
+            rememberTaskHeaderShareEntry(
+                task = task,
+                serverId = serverId,
+                directMessage = hostDirectMessage,
+                scope = shareScope,
+            )
         TaskPendingConversationPage(
             task = task,
             details = rememberTaskConversationDetails(task, detailsRepository, serverId),
@@ -740,6 +766,7 @@ internal fun TaskPendingSurfaceContent(
             agentStatusResolver = agentStatusResolver,
             discussionElsewhere = surface.discussionElsewhere,
             dmPeerName = dmPeerName,
+            shareEntry = shareEntry,
         )
     }
 }
@@ -945,6 +972,8 @@ internal fun TaskPendingConversationPage(
     discussionElsewhere: Boolean = false,
     /** Peer handle for a DM task (`dm:@peer:#N`) when known from the conversation directory. */
     dmPeerName: String? = null,
+    /** Share loop: Share task / Copy link in ⋯; null while the loop is off or for a DM task. */
+    shareEntry: ThreadHeaderShareEntry? = null,
 ) {
     val colors = RaftTheme.colors
     val discussionAccess = taskDiscussionAccess(task.readOnlyReason, discussionElsewhere)
@@ -987,7 +1016,8 @@ internal fun TaskPendingConversationPage(
             backgroundColor = RaftColor.Canvas,
             topSafeAreaOverride = if (useHostSafeArea) null else WindowInsets.safeDrawing.asPaddingValues().calculateTopPadding(),
             contentStartPadding = if (taskColumnHead == null) RaftBackButtonDefaults.EdgeInset else ThreadSplitDetailEdgeInset,
-            contentEndPadding = if (taskColumnHead == null) RaftTopPageHeaderContentEndPadding else RaftBackButtonDefaults.EdgeInset,
+            contentEndPadding =
+                if (taskColumnHead != null || shareEntry != null) RaftBackButtonDefaults.EdgeInset else RaftTopPageHeaderContentEndPadding,
             contentSpacing = ThreadHeaderContentSpacing,
             titleLeadingContent =
                 if (taskColumnHead == null) {
@@ -996,7 +1026,18 @@ internal fun TaskPendingConversationPage(
                     null
                 },
             titleContent = { TaskConversationBarTitle(chrome, Modifier.weight(1f)) },
-            trailingContent = if (taskColumnHead != null) { { RaftTaskColumnHeadEnd(taskColumnHead) } } else null,
+            // ⋯ first, then the column's Expand and Close (raft-ui panelHeadActions: Close last).
+            trailingContent =
+                if (shareEntry == null && taskColumnHead == null) {
+                    null
+                } else {
+                    {
+                        Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
+                            shareEntry?.let { TaskPendingHeaderMoreMenu(it) }
+                            taskColumnHead?.let { RaftTaskColumnHeadEnd(it) }
+                        }
+                    }
+                },
             showBodyTopBanner = taskColumnHead == null,
         )
         // The head, as on the conversation page: the first row of what scrolls here, and pulled down
@@ -1141,6 +1182,52 @@ internal fun TaskPendingConversationPage(
                 )
             }
         }
+        }
+    }
+}
+
+internal const val TaskPendingMoreMenuTestTag = "task-pending-more-menu"
+
+/** The pending task page's ⋯ menu: Share task and Copy link, matching a task conversation's header. */
+@Composable
+private fun TaskPendingHeaderMoreMenu(entry: ThreadHeaderShareEntry) {
+    var menuOpen by remember { mutableStateOf(false) }
+    val moreLabel = stringResource(Res.string.thread_focus_mode_menu_more)
+    Box {
+        ThreadHeaderActionButton(
+            onClick = { menuOpen = true },
+            modifier =
+                Modifier
+                    .testTag(TaskPendingMoreMenuTestTag)
+                    .semantics { contentDescription = moreLabel },
+        ) {
+            RaftLucideIcon(
+                RaftLucideIconName.Ellipsis,
+                Modifier.size(RaftTheme.controls.barIconSize),
+                color = raftArgbHex(RaftTheme.colors.foreground),
+            )
+        }
+        RaftDropdownMenu(
+            expanded = menuOpen,
+            onDismissRequest = { menuOpen = false },
+            alignEnd = true,
+        ) {
+            RaftMenuItem(
+                text = stringResource(entry.shareLabel),
+                leadingIcon = { RaftSlotIcon(RaftLucideIconName.Share) },
+                onClick = {
+                    menuOpen = false
+                    entry.onShare()
+                },
+            )
+            RaftMenuItem(
+                text = stringResource(Res.string.thread_link_menu_copy_link),
+                leadingIcon = { RaftSlotIcon(RaftLucideIconName.Link) },
+                onClick = {
+                    menuOpen = false
+                    entry.onCopyLink()
+                },
+            )
         }
     }
 }
