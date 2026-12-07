@@ -1,5 +1,7 @@
 package build.raft.app.contract
 
+import build.raft.app.data.ActivityLedgerFoldEvent
+import build.raft.app.data.ActivityLedgerFoldOutcome
 import build.raft.app.data.ActivityRealtimeBackgroundRefreshIntervalMillis
 import build.raft.app.data.DataResult
 import build.raft.app.data.FakeInboxRepository
@@ -11,6 +13,8 @@ import build.raft.app.data.InboxItem
 import build.raft.app.data.InboxRepository
 import build.raft.app.data.InboxSnapshot
 import build.raft.app.data.InboxTaskConversation
+import build.raft.app.data.ReadReceiptOwner
+import build.raft.app.data.ReadReceiptRequest
 import build.raft.app.data.SharedActivityIntent
 import build.raft.app.data.SharedActivityStore
 import build.raft.app.data.activityItem
@@ -42,6 +46,7 @@ import build.raft.app.data.RaftSyncChange
 import build.raft.app.data.RaftSyncInboxRowDeleteReason
 import build.raft.app.data.RaftSyncInboxRowSource
 import build.raft.app.data.RaftSyncInboxRowsOutcome
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -88,7 +93,8 @@ internal sealed interface ActivityRowCasePlan {
     data class Misconfigured(val reason: String) : ActivityRowCasePlan
 }
 
-internal val ActivityRowCaseDrivers: List<ActivityRowCaseDriver> = listOf(positionDriver(), syncInboxRowDriver(), predicateDriver())
+internal val ActivityRowCaseDrivers: List<ActivityRowCaseDriver> =
+    listOf(positionDriver(), syncInboxRowDriver(), readStateFoldDriver(), predicateDriver())
 
 internal fun planActivityRowCase(case: ActivityRowContractCase): ActivityRowCasePlan {
     if (case.status == "pending-product-decision") {
@@ -173,7 +179,8 @@ private class ActivityRowHarness(val store: SharedActivityStore, val inbox: Scri
 
     fun observed(): ActivityRowObserved? =
         store.state.value.items.firstOrNull { it.key == rowKey }?.let { row ->
-            ActivityRowObserved(row.unreadCount, row.hasMention, row.latestActivitySeq)
+            val (readSeq, readSeqCeiling) = store.rowPositionReadSeqForTest(PositionChannel)
+            ActivityRowObserved(row.unreadCount, row.hasMention, row.latestActivitySeq, readSeq, readSeqCeiling)
         }
 
     fun row(): InboxItem? = store.state.value.items.firstOrNull { it.key == rowKey }
@@ -405,6 +412,8 @@ private fun TestScope.runPositionCase(case: ActivityRowContractCase): List<Strin
             // Listed in AppActivityRowKnownGaps: a read after it would be a newer read state here, not the
             // case's stale ack, so the harness does not drive it.
             ActivityRowStep.MarkUnread -> return listOf("step ${index + 1}: markUnread is not driven by the store harness")
+            is ActivityRowStep.ReadState,
+            ActivityRowStep.ReadStateGone -> return listOf("step ${index + 1}: read_state_fold act in non-fold case")
         }
         settle()
         case.checkpoints.filter { it.afterStep == index + 1 }.forEach { checkpoint ->
@@ -412,6 +421,135 @@ private fun TestScope.runPositionCase(case: ActivityRowContractCase): List<Strin
         }
     }
     check("at the end", case.expect!!.row, case.expect.reread, case.expect.removed)
+    return failures
+}
+
+// ---- read_state_fold -----------------------------------------------------------------------------
+
+private fun readStateFoldDriver() =
+    ActivityRowCaseDriver(
+        name = "read_state_fold",
+        decline = { case ->
+            when {
+                case.rule != "read_state_fold" -> "not a read_state_fold case"
+                case.given.row == null -> "no given.row"
+                case.expect == null -> "no expected outcome"
+                case.checkpoints.any { it.afterStep !in 1..case.steps.size } -> "a checkpoint is out of range"
+                else -> null
+            }
+        },
+        run = { case -> runReadStateFoldCase(case, case.checkpoints, case.expect!!) },
+    )
+
+private fun ActivityLedgerFoldOutcome.toContractJson(): JsonElement =
+    when (this) {
+        ActivityLedgerFoldOutcome.Forget -> JsonPrimitive("forget")
+        is ActivityLedgerFoldOutcome.Events ->
+            JsonArray(
+                events.map { event ->
+                    JsonPrimitive(
+                        when (event) {
+                            ActivityLedgerFoldEvent.MarkUnread -> "markUnread"
+                            ActivityLedgerFoldEvent.Read -> "read"
+                        }
+                    )
+                }
+            )
+    }
+
+/**
+ * Drives a `read_state_fold` case (agreed or a pending-decision candidate) through the real
+ * [SharedActivityStore] and its [ActivityRowPositionLedger].
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+internal fun TestScope.runReadStateFoldCase(
+    case: ActivityRowContractCase,
+    checkpoints: List<ActivityRowCheckpoint>,
+    expect: ActivityRowExpectation,
+): List<String> {
+    val given = case.given.row ?: return listOf("no given.row")
+    val failures = mutableListOf<String>()
+    val h = loadedHarness(given.toChannelRow())
+    val shown = activityRowMismatches("as served", given.toExpectation(), h.observed())
+    if (shown.isNotEmpty()) return listOf("the harness did not show the given row: $shown")
+
+    val readOwner = ReadReceiptOwner("production", ViewerId, ServerIdValue)
+    case.steps.forEachIndexed { index, step ->
+        h.store.resetRowPositionFoldForTest(PositionChannel)
+        when (step) {
+            is ActivityRowStep.LiveMessage -> {
+                val seq = step.seq.toLongOrNull() ?: return listOf("step ${index + 1}: seq ${step.seq} is not a 64-bit seq")
+                h.store.dispatch(step.toIntent(seq))
+            }
+            is ActivityRowStep.Read -> {
+                // Local read ack (never folded through the read-state ledger, e.g. own send / local read).
+                val seq = step.seq.toLongOrNull() ?: return listOf("step ${index + 1}: seq ${step.seq} is not a 64-bit seq")
+                h.store.dispatch(
+                    SharedActivityIntent.ApplyReadReceiptResult(
+                        request = ReadReceiptRequest.All(ChannelId(PositionChannel), readOwner, revision = index + 1L),
+                        succeeded = true,
+                        maxReadSeq = seq,
+                    )
+                )
+            }
+            is ActivityRowStep.ReadState -> {
+                val seq = step.maxReadSeq.toLongOrNull() ?: return listOf("step ${index + 1}: maxReadSeq ${step.maxReadSeq} is not a 64-bit seq")
+                h.store.dispatch(
+                    SharedActivityIntent.ApplyRealtimeEvent(
+                        PerReceiverReadStateChanged(
+                            serverId = ServerId(ServerIdValue),
+                            scopes =
+                                listOf(
+                                    PerReceiverReadStateScope(
+                                        scopeId = ChannelId(PositionChannel),
+                                        maxReadSeq = seq,
+                                        readStateVersion = step.readStateVersion,
+                                        markedUnread = step.markedUnread,
+                                    )
+                                ),
+                        )
+                    )
+                )
+            }
+            ActivityRowStep.ReadStateGone -> {
+                // A served row with `readStateAbsent = true` clears the persisted checkpoint and folds `null`.
+                if (h.inbox.pending == null) {
+                    h.inbox.harnessAsking = true
+                    h.store.dispatch(SharedActivityIntent.Refresh)
+                    runCurrent()
+                }
+                val pending = h.inbox.pending ?: return listOf("step ${index + 1}: the store started no read for readStateGone")
+                val row = (h.row() ?: given.toChannelRow()).copy(readStateAbsent = true)
+                pending.complete(snapshot(listOf(row), serverId = ServerIdValue))
+            }
+            is ActivityRowStep.Answer -> {
+                if (h.inbox.pending == null) {
+                    h.inbox.harnessAsking = true
+                    h.store.dispatch(SharedActivityIntent.Refresh)
+                    runCurrent()
+                }
+                val pending = h.inbox.pending ?: return listOf("step ${index + 1}: the store started no read to answer")
+                pending.complete(snapshot(listOf(step.row.toChannelRow()), serverId = ServerIdValue))
+            }
+            ActivityRowStep.MarkUnread -> {
+                val row = h.row() ?: return listOf("step ${index + 1}: row is not shown for markUnread")
+                h.store.dispatch(SharedActivityIntent.MarkUnread(row))
+            }
+            is ActivityRowStep.SyncDelete -> return listOf("step ${index + 1}: syncDelete is not a read_state_fold act")
+        }
+        settle()
+        checkpoints.filter { it.afterStep == index + 1 }.forEach { checkpoint ->
+            val where = "after step ${index + 1}"
+            checkpoint.events?.let { expectedEvents ->
+                val actualEvents = h.store.lastRowPositionFoldForTest(PositionChannel).toContractJson()
+                if (actualEvents != expectedEvents) {
+                    failures += "$where: events: expected $expectedEvents, got $actualEvents"
+                }
+            }
+            checkpoint.row?.let { failures += activityRowMismatches(where, it, h.observed()) }
+        }
+    }
+    expect.row?.let { failures += activityRowMismatches("at the end", it, h.observed()) }
     return failures
 }
 

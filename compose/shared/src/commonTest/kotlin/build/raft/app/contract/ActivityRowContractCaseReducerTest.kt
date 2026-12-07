@@ -45,6 +45,10 @@ class ActivityRowContractCaseReducerTest {
                 report(fileId, "skipped: ${case.status}: ${case.decision?.question}")
                 return@forEach
             }
+            if (case.rule == "read_state_fold") {
+                report(fileId, "skipped: read_state_fold is each client's fold (driven by ActivityRowContractCasesTest)")
+                return@forEach
+            }
             ran++
             val mismatches = runActivityRowCaseOnReducer(case)
             report(fileId, if (mismatches.isEmpty()) "ran (reducer)" else "FAILED (reducer)")

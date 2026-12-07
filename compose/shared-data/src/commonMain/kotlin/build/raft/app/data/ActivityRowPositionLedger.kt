@@ -48,6 +48,18 @@ import kotlinx.atomicfu.locks.synchronized
     fun displayPosition(): String? = applied.lastOrNull { it.moves }?.seq ?: position
 }
 
+/** One event produced by folding the read-state ledger into the row's read seq (slock `takeLedgerReadEvents`). */
+@RaftCoreInternalApi enum class ActivityLedgerFoldEvent { MarkUnread, Read }
+
+/** Result of one [ActivityRowPositionLedger.foldLedgerRead] call (contract rule `read_state_fold`). */
+@RaftCoreInternalApi sealed interface ActivityLedgerFoldOutcome {
+    /** Accepted state gone or older version than the last folded one: drop fold, read seq and ceiling. */
+    data object Forget : ActivityLedgerFoldOutcome
+
+    /** Ordered reducer events produced by this fold (`[]` when nothing new). */
+    data class Events(val events: List<ActivityLedgerFoldEvent>) : ActivityLedgerFoldOutcome
+}
+
 /**
  * Per row (by its conversation: the channel, DM, thread or task conversation id) the position its
  * last answer delivered, the seqs applied above it since and whether an inversion was seen. Valid
@@ -65,6 +77,8 @@ import kotlinx.atomicfu.locks.synchronized
     private val readSeqCeilings = LinkedHashMap<String, String>()
     /** Per row, the accepted read state last folded into its read seq ([foldLedgerRead]). Web `folded`. */
     private val folded = LinkedHashMap<String, ActivityLedgerReadState>()
+    /** Last non-empty fold outcome per scope (observed by contract tests). */
+    private val lastFolds = LinkedHashMap<String, ActivityLedgerFoldOutcome>()
     /** The reducer's row: [row] as shown, with the state kept for it while it still shows its position. */
     fun stateOf(row: InboxItem): ActivityRowState {
         val scopeId = row.activityRowScopeId()
@@ -138,22 +152,27 @@ import kotlinx.atomicfu.locks.synchronized
      * - no accepted state any more, or an older version than the one folded (the cursor row deleted, e.g. access
      *   lost, and begun again from v1): the fold, the read seq and its ceiling go, so a new v1 is not ignored.
      */
-    fun foldLedgerRead(scopeId: String, accepted: ActivityLedgerReadState?, markedUnread: Boolean) {
+    fun foldLedgerRead(scopeId: String, accepted: ActivityLedgerReadState?, markedUnread: Boolean): ActivityLedgerFoldOutcome =
         synchronized(lock) {
             val last = folded[scopeId]
             if (last != null && (accepted == null || accepted.readStateVersion < last.readStateVersion)) {
                 folded.remove(scopeId)
                 readSeqs.remove(scopeId)
                 readSeqCeilings.remove(scopeId)
-                return@synchronized
+                return@synchronized recordFoldLocked(scopeId, ActivityLedgerFoldOutcome.Forget)
             }
-            if (accepted == null || (last != null && accepted.readStateVersion <= last.readStateVersion)) return@synchronized
+            if (accepted == null || (last != null && accepted.readStateVersion <= last.readStateVersion)) {
+                return@synchronized ActivityLedgerFoldOutcome.Events(emptyList())
+            }
             folded.remove(scopeId)
             folded[scopeId] = accepted
             while (folded.size > cap) folded.remove(folded.keys.first())
             if (markedUnread) {
                 forgetReadLocked(scopeId)
-                return@synchronized
+                return@synchronized recordFoldLocked(
+                    scopeId,
+                    ActivityLedgerFoldOutcome.Events(listOf(ActivityLedgerFoldEvent.MarkUnread)),
+                )
             }
             val cursor = accepted.maxReadSeq.toString()
             val readSeq = readSeqs[scopeId]
@@ -161,11 +180,24 @@ import kotlinx.atomicfu.locks.synchronized
                 (last != null && accepted.maxReadSeq < last.maxReadSeq) ||
                     (readSeq != null && compareActivityRowSeq(cursor, readSeq) < 0)
             if (rewound) forgetReadLocked(scopeId)
-            if (isCanonicalActivitySeq(cursor)) {
-                readAppliedLocked(scopeId, cursor)
-                raiseReadSeqLocked(scopeId, cursor)
-            }
+            val events =
+                buildList {
+                    if (rewound) add(ActivityLedgerFoldEvent.MarkUnread)
+                    if (isCanonicalActivitySeq(cursor)) {
+                        readAppliedLocked(scopeId, cursor)
+                        raiseReadSeqLocked(scopeId, cursor)
+                        add(ActivityLedgerFoldEvent.Read)
+                    }
+                }
+            val outcome = ActivityLedgerFoldOutcome.Events(events)
+            if (events.isNotEmpty()) recordFoldLocked(scopeId, outcome) else outcome
         }
+
+    private fun recordFoldLocked(scopeId: String, outcome: ActivityLedgerFoldOutcome): ActivityLedgerFoldOutcome {
+        lastFolds.remove(scopeId)
+        lastFolds[scopeId] = outcome
+        while (lastFolds.size > cap) lastFolds.remove(lastFolds.keys.first())
+        return outcome
     }
 
     /**
@@ -230,6 +262,7 @@ import kotlinx.atomicfu.locks.synchronized
             readSeqs.clear()
             readSeqCeilings.clear()
             folded.clear()
+            lastFolds.clear()
         }
     }
 
@@ -238,6 +271,13 @@ import kotlinx.atomicfu.locks.synchronized
     @RaftCoreInternalApi fun readSeqForTest(scopeId: String): String? = synchronized(lock) { readSeqs[scopeId] }
 
     @RaftCoreInternalApi fun readSeqCeilingForTest(scopeId: String): String? = synchronized(lock) { readSeqCeilings[scopeId] }
+
+    @RaftCoreInternalApi fun resetLastFoldForTest(scopeId: String) {
+        synchronized(lock) { lastFolds.remove(scopeId) }
+    }
+
+    @RaftCoreInternalApi fun lastFoldForTest(scopeId: String): ActivityLedgerFoldOutcome =
+        synchronized(lock) { lastFolds[scopeId] ?: ActivityLedgerFoldOutcome.Events(emptyList()) }
 }
 
 /** The conversation id the row's position state and its re-read (`?ids=`) go by: the thread's own channel for a thread row. */
