@@ -6,8 +6,14 @@ import build.raft.app.model.MemberProfile
 import build.raft.app.model.TaskId
 import build.raft.app.model.TaskStatus
 import build.raft.app.model.TaskSummary
+import build.raft.app.shell.handleRaftAppShellHostDidAppear
 import build.raft.app.thread.RaftThreadMessageItem
+import build.raft.app.thread.RaftThreadScreenPayload
+import build.raft.app.thread.SharedThreadState
+import build.raft.app.thread.ThreadRatingPromptReplyCursor
+import build.raft.app.thread.advanceAgentReplyRatingPromptCursor
 import build.raft.app.thread.shouldTriggerAgentReplyRatingPrompt
+import build.raft.app.thread.toRenderSlice
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -372,6 +378,128 @@ class RaftRatingPromptCoordinatorTest {
                 previousLatestMessageId = "m-1",
                 latestMessage = agentReply.copy(deletedAt = "2026-11-30T00:00:00Z"),
             )
+        )
+    }
+
+    @Test
+    fun renderSliceTimelineFeedsAgentReplyTriggerEvenThoughStrippedPayloadHasNoMessages() {
+        val humanPrompt =
+            RaftThreadMessageItem(
+                id = "m-1",
+                authorId = "u-1",
+                authorName = "Artin",
+                authorKind = "human",
+                isOwn = true,
+                seq = 41L,
+                messageType = "Chat",
+                body = "Status?",
+            )
+        val agentReply =
+            RaftThreadMessageItem(
+                id = "m-2",
+                authorId = "agent-1",
+                authorName = "Lagoon",
+                authorKind = "agent",
+                isOwn = false,
+                seq = 42L,
+                messageType = "Chat",
+                body = "All green.",
+            )
+        val initialRenderSlice =
+            SharedThreadState(
+                payload =
+                    RaftThreadScreenPayload(
+                        status = "content",
+                        messages = listOf(humanPrompt),
+                        canLoadMoreAfter = false,
+                    )
+            ).toRenderSlice()
+        val updatedRenderSlice =
+            SharedThreadState(
+                payload =
+                    RaftThreadScreenPayload(
+                        status = "content",
+                        messages = listOf(humanPrompt, agentReply),
+                        canLoadMoreAfter = false,
+                    )
+            ).toRenderSlice()
+        val olderWindowRenderSlice =
+            SharedThreadState(
+                payload =
+                    RaftThreadScreenPayload(
+                        status = "content",
+                        messages = listOf(humanPrompt, agentReply.copy(id = "m-3", seq = 43L)),
+                        canLoadMoreAfter = true,
+                    )
+            ).toRenderSlice()
+
+        // Regression guard: toRenderSlice() strips payload.messages and payload.canLoadMoreAfter;
+        // the trigger must read timelineSlice instead.
+        assertTrue(updatedRenderSlice.payload.messages.isEmpty())
+        assertFalse(olderWindowRenderSlice.payload.canLoadMoreAfter)
+
+        val cursor = ThreadRatingPromptReplyCursor()
+        // First content frame seeds the cursor without triggering.
+        assertFalse(
+            advanceAgentReplyRatingPromptCursor(
+                cursor = cursor,
+                timelineSlice = initialRenderSlice.timelineSlice,
+                routeActive = true,
+                hostForeground = true,
+                composerKeyboardUp = false,
+                composerDraftBlank = true,
+                activeModalOpen = false,
+            )
+        )
+        // New live agent reply at the tail triggers.
+        assertTrue(
+            advanceAgentReplyRatingPromptCursor(
+                cursor = cursor,
+                timelineSlice = updatedRenderSlice.timelineSlice,
+                routeActive = true,
+                hostForeground = true,
+                composerKeyboardUp = false,
+                composerDraftBlank = true,
+                activeModalOpen = false,
+            )
+        )
+        // History jump (timelineSlice.canLoadMoreAfter == true) does not trigger.
+        assertFalse(
+            advanceAgentReplyRatingPromptCursor(
+                cursor = cursor,
+                timelineSlice = olderWindowRenderSlice.timelineSlice,
+                routeActive = true,
+                hostForeground = true,
+                composerKeyboardUp = false,
+                composerDraftBlank = true,
+                activeModalOpen = false,
+            )
+        )
+    }
+
+    @Test
+    fun shellHostDidAppearTriggersTaskListShownOnlyOnReappearanceAndIsIdempotent() = runTest {
+        val h = Harness(this)
+        h.activeThreeDays()
+        h.coordinator.onTaskOpened(task())
+
+        var tick = 0
+        // Initial shell appearance does not count as returning from a pushed task.
+        tick = handleRaftAppShellHostDidAppear(tick) { h.coordinator.onTaskListShown() }
+        runCurrent()
+        assertEquals(1, tick)
+        assertEquals(0, h.hostCalls)
+
+        // Native iOS pop back to the shell sends RAFT_APP_SHELL_HOST_DID_APPEAR_PAGER_EVENT again.
+        tick = handleRaftAppShellHostDidAppear(tick) { h.coordinator.onTaskListShown() }
+        // Even if Compose pageDidAppear also fires right after, openedTask was already consumed.
+        h.coordinator.onTaskListShown()
+        runCurrent()
+        assertEquals(2, tick)
+        assertEquals(1, h.hostCalls)
+        assertEquals(
+            listOf(RaftAppRatingPromptTrigger.TaskResultViewed to RaftAppRatingPromptDistribution.GooglePlay),
+            h.tracked,
         )
     }
 }

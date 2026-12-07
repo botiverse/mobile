@@ -901,29 +901,21 @@ private fun rememberThreadPageContentScaffoldSlotsContent(
     }
     // #proj-seo:#1: trigger in-app store rating evaluation when a live reply from an agent arrives
     // in the active foreground conversation while the person is not typing or viewing a modal.
+    // Must read `timelineSlice` (not `payload`, which `toRenderSlice()` strips via
+    // `withoutThreadTimelineContent()` so `payload.messages` is always empty).
     // Reads draft/keyboard/modal inside LaunchedEffect so IME or typing never recomposes here.
-    val latestThreadMessageForRating = payload.messages.lastOrNull()
+    val latestThreadMessageForRating = timelineSlice.messages.lastOrNull()
     val ratingPromptReplyCursor = remember(threadInstanceKey) { ThreadRatingPromptReplyCursor() }
-    LaunchedEffect(threadInstanceKey, payload.status, payload.canLoadMoreAfter, latestThreadMessageForRating?.id) {
-        if (payload.status != "content") return@LaunchedEffect
-        val latestId = latestThreadMessageForRating?.id.orEmpty()
-        if (!ratingPromptReplyCursor.seeded) {
-            ratingPromptReplyCursor.seeded = true
-            ratingPromptReplyCursor.lastSeenMessageId = latestId
-            return@LaunchedEffect
-        }
-        val previousId = ratingPromptReplyCursor.lastSeenMessageId
-        ratingPromptReplyCursor.lastSeenMessageId = latestId
+    LaunchedEffect(threadInstanceKey, timelineSlice.status, timelineSlice.canLoadMoreAfter, latestThreadMessageForRating?.id) {
         if (
-            shouldTriggerAgentReplyRatingPrompt(
+            advanceAgentReplyRatingPromptCursor(
+                cursor = ratingPromptReplyCursor,
+                timelineSlice = timelineSlice,
                 routeActive = routeActive,
                 hostForeground = hostForeground,
-                canLoadMoreAfter = payload.canLoadMoreAfter,
                 composerKeyboardUp = composerKeyboardInsetDpState.value > 0f,
                 composerDraftBlank = composerDraftViewModel.state.value.seedText.isBlank(),
                 activeModalOpen = activeModalState.value != null,
-                previousLatestMessageId = previousId,
-                latestMessage = latestThreadMessageForRating,
             )
         ) {
             build.raft.app.data.RaftRatingPrompt.onAgentReplyReceived()
@@ -2215,9 +2207,45 @@ private fun localizedThreadJoinLabel(value: String): String =
         value
     }
 
-private class ThreadRatingPromptReplyCursor {
+internal class ThreadRatingPromptReplyCursor {
     var seeded: Boolean = false
     var lastSeenMessageId: String = ""
+}
+
+/**
+ * Advances [cursor] against [timelineSlice] (the live timeline, NOT the stripped `payload` whose
+ * `messages` is always empty after `toRenderSlice()`) and returns whether `agent_reply_received`
+ * should fire.
+ */
+internal fun advanceAgentReplyRatingPromptCursor(
+    cursor: ThreadRatingPromptReplyCursor,
+    timelineSlice: ThreadTimelineSlice,
+    routeActive: Boolean,
+    hostForeground: Boolean,
+    composerKeyboardUp: Boolean,
+    composerDraftBlank: Boolean,
+    activeModalOpen: Boolean,
+): Boolean {
+    if (timelineSlice.status != "content") return false
+    val latestMessage = timelineSlice.messages.lastOrNull()
+    val latestId = latestMessage?.id.orEmpty()
+    if (!cursor.seeded) {
+        cursor.seeded = true
+        cursor.lastSeenMessageId = latestId
+        return false
+    }
+    val previousId = cursor.lastSeenMessageId
+    cursor.lastSeenMessageId = latestId
+    return shouldTriggerAgentReplyRatingPrompt(
+        routeActive = routeActive,
+        hostForeground = hostForeground,
+        canLoadMoreAfter = timelineSlice.canLoadMoreAfter,
+        composerKeyboardUp = composerKeyboardUp,
+        composerDraftBlank = composerDraftBlank,
+        activeModalOpen = activeModalOpen,
+        previousLatestMessageId = previousId,
+        latestMessage = latestMessage,
+    )
 }
 
 /**
