@@ -665,15 +665,16 @@ jobs:
             )
           fi
           # Compile :designsystem's desktopTest source set only when its desktop tests will run
-          # (touches compose/designsystem/, full tier, or record_screenshots); non-designsystem
-          # ordinary PRs skip desktop Skiko/Roborazzi test compilation.
-          if [ "$RECORD_SCREENSHOTS" = true ] || [ "$ANDROID_UNIT_SCOPE" != jvm ] || [ "$RUN_DESIGNSYSTEM_TESTS" != false ]; then
+          # (touches compose/designsystem/ or design tokens, full tier, or record_screenshots);
+          # non-designsystem runs skip desktop Skiko/Roborazzi test compilation.
+          if [ "$RECORD_SCREENSHOTS" = true ] || [ "$RUN_DESIGNSYSTEM_TESTS" != false ]; then
             tasks+=(:designsystem:compileTestKotlinDesktop)
           fi
           # Unit & Roborazzi tier (comment above):
           # - record_screenshots=true: record both golden sets with the full suite.
-          # - run_roborazzi=true: verify both golden sets with the full suite.
-          # - run_roborazzi=false: PR CI never runs Roborazzi/vcase golden verification
+          # - run_roborazzi=true: verify :shared Roborazzi goldens (plus :designsystem vcase
+          #   goldens when RUN_DESIGNSYSTEM_TESTS != false) with the full suite.
+          # - run_roborazzi=false: PR CI and non-UI main pushes skip Roborazzi/vcase golden verification
           #   (-Praft.unitTest.skipScreenshots=true); run :designsystem:desktopTest (unit +
           #   Compose UI logic tests only) when selected. On scope=jvm, skipRobolectric=true
           #   excludes unselected Robolectric classes, and allowSelectedRobolectric=true +
@@ -684,7 +685,10 @@ jobs:
           if [ "$RECORD_SCREENSHOTS" = true ]; then
             test_tasks+=(:designsystem:recordRoborazziDesktop :shared:recordRoborazziDebug)
           elif [ "$RUN_ROBORAZZI" = true ]; then
-            test_tasks+=(:designsystem:verifyRoborazziDesktop :shared:verifyRoborazziDebug)
+            if [ "$RUN_DESIGNSYSTEM_TESTS" != false ]; then
+              test_tasks+=(:designsystem:verifyRoborazziDesktop)
+            fi
+            test_tasks+=(:shared:verifyRoborazziDebug)
           else
             unit_tier+=(-Praft.unitTest.skipScreenshots=true)
             if [ "$ANDROID_UNIT_SCOPE" = jvm ]; then

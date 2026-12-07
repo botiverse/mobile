@@ -98,6 +98,53 @@ change_touches_designsystem() {
   return 1
 }
 
+# Design system + design-token inputs that can affect :designsystem:verifyRoborazziDesktop
+# (7,144 DesignSystemVCases). Used to gate :designsystem tests on routine main pushes while
+# keeping nightly, release-*, merge-queue, full-ci, and scope=full unconditional.
+change_touches_designsystem_or_tokens() {
+  local changed_paths_file="$1"
+  local path
+  while IFS= read -r path || test -n "$path"; do
+    path="${path%$'\r'}"
+    case "$path" in
+      "$UNKNOWN_PATH_SENTINEL"|compose/designsystem/*|tools/design-tokens/*|compose/shared-data/src/commonMain/kotlin/build/raft/app/designtokens/*)
+        return 0
+        ;;
+    esac
+  done < "$changed_paths_file"
+  return 1
+}
+
+# UI / Compose / resource paths that can affect :shared Roborazzi screenshot goldens on routine
+# main pushes. Pure non-UI data/sync/socket/dictation pushes still run the full non-screenshot
+# unit + Robolectric behavioral suite on main, while nightly/release/full-ci keep Roborazzi full.
+change_touches_ui_or_screenshots() {
+  local changed_paths_file="$1"
+  local path
+  while IFS= read -r path || test -n "$path"; do
+    path="${path%$'\r'}"
+    case "$path" in
+      "$UNKNOWN_PATH_SENTINEL"|compose/shared/*|compose/designsystem/*|compose/androidApp/*|compose/ui-cmp/*|compose/web-container/*|tools/design-tokens/*|compose/shared-data/src/commonMain/composeResources/*|compose/shared-data/src/commonMain/kotlin/build/raft/app/designtokens/*)
+        return 0
+        ;;
+    esac
+  done < "$changed_paths_file"
+  return 1
+}
+
+change_has_deterministic_all() {
+  local changed_paths_file="$1"
+  local path
+  while IFS= read -r path || test -n "$path"; do
+    path="${path%$'\r'}"
+    test -n "$path" || continue
+    if is_deterministic_all_path "$path"; then
+      return 0
+    fi
+  done < "$changed_paths_file"
+  return 1
+}
+
 # Build and dependency files (version catalog, Gradle wrapper and properties,
 # build scripts, buildSrc, the patched third_party Compose sources) change how
 # every test runs: an ordinary pull request that touches one keeps the full
@@ -431,6 +478,21 @@ emit_plan() {
             # suite; nightly and explicit manual dispatch keep the readback.
             run_device_suite=false
             attachment_api_levels="[]"
+            # Stamp CI report (14d): DesignSystemVCases (7,144 tests, ~92s/run, 0 failures)
+            # and :shared Roborazzi goldens only need to run on main pushes that touch paths
+            # capable of affecting them; nightly schedule, release-*, merge-queue, full-ci,
+            # and scope=full keep both unconditional.
+            if ! change_touches_designsystem_or_tokens "$changed_paths_file" && \
+               ! change_touches_build_or_deps "$changed_paths_file" && \
+               ! change_has_deterministic_all "$changed_paths_file"; then
+              run_designsystem_tests=false
+            fi
+            if ! change_touches_ui_or_screenshots "$changed_paths_file" && \
+               ! change_touches_shared_visual_resolvers "$changed_paths_file" && \
+               ! change_touches_build_or_deps "$changed_paths_file" && \
+               ! change_has_deterministic_all "$changed_paths_file"; then
+              run_roborazzi=false
+            fi
           fi
           ;;
         release-*)
