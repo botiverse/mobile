@@ -295,7 +295,7 @@ internal fun rememberThreadFeatureHosts(
                 renderedThread.parentMessageId?.takeIf { assistantOtterReplyThread && it.isNotBlank() }
                     ?: renderedThread.originParentMessageId?.takeIf { assistantOtterReplyThread && it.isNotBlank() },
             threadParentText =
-                renderedThread.originMessage
+                renderedTimelineSlice.originMessage
                     ?.takeIf { message ->
                         assistantOtterReplyThread &&
                             message.id == (renderedThread.parentMessageId ?: renderedThread.originParentMessageId)
@@ -477,6 +477,7 @@ internal fun rememberThreadFeatureHosts(
             serverId = currentServerId,
             renderedThread = renderedThread,
             timelineMessages = renderedTimelineSlice.messages,
+            originMessage = renderedTimelineSlice.originMessage,
             serverMembersStore = serverMembersStore,
             currentSession = currentSession,
             memberAvatarResolver = effectiveMessageAvatarResolver,

@@ -71,6 +71,28 @@ internal class ThreadRouteActionCards(
 )
 
 /**
+ * Whether [timelineSlice] (the authoritative message/origin holder after
+ * [SharedThreadState.toRenderSlice] strips `payload.messages` and `payload.originMessage`)
+ * contains at least one action-card message.
+ */
+internal fun threadTimelineHasActionCardMessages(timelineSlice: ThreadTimelineSlice): Boolean =
+    timelineSlice.originMessage?.threadActionCard() != null ||
+        timelineSlice.messages.any { message -> message.threadActionCard() != null }
+
+/**
+ * Resolves the known reply-thread channel id for [cardMessageId] from reply metadata or the
+ * authoritative [timelineSlice] (never `renderedThread.messages`, which is stripped on render slices).
+ */
+internal fun resolveActionCardKnownThreadChannelId(
+    cardMessageId: String,
+    replyMetadataByParentId: Map<String, ThreadReplyMetadata>,
+    timelineSlice: ThreadTimelineSlice,
+): String? =
+    replyMetadataByParentId[cardMessageId]?.threadChannelId?.takeIf { it.isNotBlank() }
+        ?: timelineSlice.messages.firstOrNull { it.id == cardMessageId }?.threadChannelId?.takeIf { it.isNotBlank() }
+        ?: timelineSlice.originMessage?.takeIf { it.id == cardMessageId }?.threadChannelId?.takeIf { it.isNotBlank() }
+
+/**
  * The page's action cards: the step-up, the install dialog store, the spec-card store with its
  * effects, and the spec-card host. Called every composition of the page from where this code stood,
  * so its remembers keep their keys and their place; only the holder is new each time.
@@ -88,6 +110,7 @@ internal fun rememberThreadRouteActionCards(
     genericActionCardSuccessLabel: String,
     routeAuthRequired: (DataResult.NoPermission) -> Boolean,
     renderedThread: RaftThreadScreenPayload,
+    timelineSlice: ThreadTimelineSlice,
     replyMetadataByParentId: Map<String, ThreadReplyMetadata>,
     onOpenThreadPayload: (RaftThreadScreenPayload) -> Unit,
     currentServerSlug: String?,
@@ -100,10 +123,10 @@ internal fun rememberThreadRouteActionCards(
 ): ThreadRouteActionCards {
     // Only mount action-card StateFlow/SharedFlow collectors and localized toast stringResource
     // lookups once this conversation actually contains an action card (sticky latch per route).
+    // Must read [timelineSlice] — `renderedThread` comes from `payload.withoutThreadTimelineContent()`.
     val hasActionCardMessages =
-        remember(renderedThread.messages, renderedThread.originMessage) {
-            renderedThread.originMessage?.threadActionCard() != null ||
-                renderedThread.messages.any { message -> message.threadActionCard() != null }
+        remember(timelineSlice.messages, timelineSlice.originMessage) {
+            threadTimelineHasActionCardMessages(timelineSlice)
         }
     var actionCardEffectsActive by remember(threadInstanceKey) { mutableStateOf(hasActionCardMessages) }
     if (hasActionCardMessages && !actionCardEffectsActive) {
@@ -173,6 +196,7 @@ internal fun rememberThreadRouteActionCards(
         }
 
     val latestActionCardThread by rememberUpdatedState(renderedThread)
+    val latestActionCardTimelineSlice by rememberUpdatedState(timelineSlice)
     val latestReplyMetadataByParentId by rememberUpdatedState(replyMetadataByParentId)
     val latestOnOpenThreadPayload by rememberUpdatedState(onOpenThreadPayload)
     val latestActionCardServerSlug by rememberUpdatedState(currentServerSlug)
@@ -494,8 +518,11 @@ internal fun rememberThreadRouteActionCards(
                 resolveHandledByOpen = { cardMessageId, handledBy ->
                     val thread = latestActionCardThread
                     val knownThreadChannelId =
-                        latestReplyMetadataByParentId[cardMessageId]?.threadChannelId?.takeIf { it.isNotBlank() }
-                            ?: thread.messages.firstOrNull { it.id == cardMessageId }?.threadChannelId?.takeIf { it.isNotBlank() }
+                        resolveActionCardKnownThreadChannelId(
+                            cardMessageId = cardMessageId,
+                            replyMetadataByParentId = latestReplyMetadataByParentId,
+                            timelineSlice = latestActionCardTimelineSlice,
+                        )
                     resolveActionCardHandledByNavigation(
                         renderedThread = thread,
                         cardMessageId = cardMessageId,

@@ -3594,6 +3594,7 @@ private fun SharedThreadRouteContentContent(
             genericActionCardSuccessLabel = genericActionCardSuccessLabel,
             routeAuthRequired = { result -> routeAuthRequired(result) },
             renderedThread = renderedThread,
+            timelineSlice = renderedTimelineSlice,
             replyMetadataByParentId = replyMetadataByParentId,
             onOpenThreadPayload = onOpenThreadPayload,
             currentServerSlug = currentServerSlug,
