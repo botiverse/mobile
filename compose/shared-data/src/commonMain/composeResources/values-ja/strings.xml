@@ -1216,6 +1216,8 @@
     <string name="thread_action_card_verb_decline_invite">拒否</string>
     <string name="thread_action_card_invite_external_handled_by">%1$s が対応</string>
     <string name="thread_action_card_invite_external_declined_by">%1$s が拒否</string>
+    <string name="thread_action_card_closed_by">%1$s がクローズ</string>
+    <string name="thread_action_card_withdrawn_line">エージェントがこのカードを取り下げました。何も実行されていません。</string>
     <string name="thread_action_card_invite_external_unavailable">このカードは現在開けません。再読み込みして状況を確認してください。</string>
     <string name="thread_action_card_busy_working">処理中…</string>
     <string name="thread_action_card_field_description">説明</string>

@@ -376,9 +376,12 @@ private val integrationsActionsPushJson = Json {
     suspend fun closeQuestionActionCard(messageId: MessageId): DataResult<ActionCardCloseOutcome> {
         val response = transport.closeQuestionAction(messageId)
         if (!response.isSuccessful) {
-            val already = response.actionCardFormRefusalOrNull() as? ActionCardExecuteOutcome.AlreadyExecuted
-            if (already != null) {
-                return DataResult.Content(ActionCardCloseOutcome.AlreadyExecuted(already.card, already.serverMessage))
+            when (val refusal = response.actionCardFormRefusalOrNull()) {
+                is ActionCardExecuteOutcome.AlreadyExecuted ->
+                    return DataResult.Content(ActionCardCloseOutcome.AlreadyExecuted(refusal.card, refusal.serverMessage))
+                is ActionCardExecuteOutcome.Ended ->
+                    return DataResult.Content(ActionCardCloseOutcome.Closed(refusal.card, alreadyEnded = true))
+                else -> Unit
             }
         }
         return when (val result = response.mapActionCard("action_close_contract_mismatch")) {
@@ -478,8 +481,23 @@ private val integrationsActionsPushJson = Json {
     suspend fun emitActionEvent(messageId: MessageId, body: String): DataResult<ActionEventResult> =
         transport.emitActionEvent(messageId, body).mapActionEvent("action_event_contract_mismatch")
 
-    suspend fun markActionExecuted(messageId: MessageId, body: String): DataResult<ActionCardResult> =
-        transport.markActionExecuted(messageId, body).mapActionCard("action_mark_executed_contract_mismatch")
+    suspend fun markActionExecuted(messageId: MessageId, body: String): DataResult<ActionCardResult> {
+        val response = transport.markActionExecuted(messageId, body)
+        if (!response.isSuccessful) {
+            val ended = response.actionCardFormRefusalOrNull() as? ActionCardExecuteOutcome.Ended
+            if (ended?.card != null) {
+                return DataResult.Content(
+                    ActionCardResult(
+                        messageId = messageId.value,
+                        metadataPresent = true,
+                        actionCard = ended.card,
+                        alreadyEnded = true,
+                    )
+                )
+            }
+        }
+        return response.mapActionCard("action_mark_executed_contract_mismatch")
+    }
 
     /**
      * POST /api/actions/:messageId/reconfirm (botiverse/slock routes/actions.ts): a
@@ -623,6 +641,12 @@ sealed interface AgentAppGrantRevokeFailure {
 
     /** 409 `ALREADY_EXECUTED`: someone ran the card first; [card] is the card as it now is. */
     data class AlreadyExecuted(val card: ThreadActionCard?, val serverMessage: String?) : ActionCardExecuteOutcome
+
+    /**
+     * 409 `CARD_WITHDRAWN` or `CARD_CLOSED` (slock #18521): the agent withdrew the card or a person
+     * closed it meanwhile; [card] is the ended card to redraw from without showing an error or success.
+     */
+    data class Ended(val card: ThreadActionCard?, val serverMessage: String?) : ActionCardExecuteOutcome
 }
 
 /** What `POST /api/actions/:messageId/close` came to ([RaftIntegrationsActionsPushApiClient.closeQuestionActionCard], slock #16473, #18191). */
@@ -768,6 +792,8 @@ private fun HomeNetworkResponse.actionCardFormRefusalOrNull(): ActionCardExecute
         code == 422 && refusalCode == "FORM_REQUIRED" -> ActionCardExecuteOutcome.FormRequired(message)
         code == 409 && refusalCode == "ALREADY_EXECUTED" ->
             ActionCardExecuteOutcome.AlreadyExecuted(envelope.metadata.toThreadActionCard(), message)
+        code == 409 && (refusalCode == "CARD_WITHDRAWN" || refusalCode == "CARD_CLOSED") ->
+            ActionCardExecuteOutcome.Ended(envelope.metadata.toThreadActionCard(), message)
         else -> null
     }
 }

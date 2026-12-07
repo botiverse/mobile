@@ -81,8 +81,14 @@ class ThreadBusinessHapticsTest {
     @Test
     fun anActionCardBuzzesSuccessOnlyWhenItsOwnRunExecutedAndFailureOnARefusal() {
         assertEquals(true, actionCardSettledHaptic(DataResult.Content(ActionCardExecuteOutcome.Executed(executedCard)), null))
-        // Someone else ran it first, or the server wants the form: not this person's decision.
+        // Someone else ran it first, card ended meanwhile, or the server wants the form: not this person's decision.
         assertNull(actionCardSettledHaptic(DataResult.Content(ActionCardExecuteOutcome.AlreadyExecuted(executedCard, "Already")), null))
+        assertNull(
+            actionCardSettledHaptic(
+                DataResult.Content(ActionCardExecuteOutcome.Ended(executedCard.copy(state = "withdrawn"), "The agent withdrew this card")),
+                null,
+            ),
+        )
         assertNull(
             actionCardSettledHaptic(
                 DataResult.Content(ActionCardExecuteOutcome.FormRequired(null)),

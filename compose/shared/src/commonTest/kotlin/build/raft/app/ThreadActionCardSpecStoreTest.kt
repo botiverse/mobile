@@ -23,6 +23,7 @@ import build.raft.app.data.SecondFactorStepUpCoordinator
 import build.raft.app.data.SecondFactorStepUpIntent
 import build.raft.app.data.SecondFactorStepUpResult
 import build.raft.app.data.ThreadActionCard
+import build.raft.app.data.ThreadActionCardClosedBy
 import build.raft.app.data.actionCardFormIssue
 import build.raft.app.data.expiredAsOf
 import build.raft.app.data.isQuestionCardPastDeadline
@@ -716,5 +717,36 @@ class ThreadActionCardSpecStoreTest {
         } finally {
             forgetActionCardFormDrafts()
         }
+    }
+
+    @Test
+    fun ended409RedrawsCardAndClosesOpenConfirmOrFormWithoutErrorOrApproval() = runTest {
+        val h = Harness(this)
+
+        // Direct execute hits 409 CARD_WITHDRAWN: redraws withdrawn card, no error, no approval.
+        val withdrawn = card(state = "withdrawn")
+        h.answer(DataResult.Content(ActionCardExecuteOutcome.Ended(withdrawn, "The agent withdrew this card")))
+        h.store.dispatch(ThreadActionCardSpecIntent.Press("m-1", "run", card(), spec("run" to execute)))
+        runCurrent()
+        assertEquals(listOf("m-1" to withdrawn), h.applied)
+        assertNull(h.store.state.value.errors["m-1"])
+        assertEquals(0, h.approvals)
+
+        // Form submit hits 409 CARD_CLOSED: applies closed card and closes sheet without error or AlreadyExecuted toast.
+        val closed = card(state = "closed").copy(closedBy = ThreadActionCardClosedBy("u-mei", "mei"))
+        h.store.dispatch(ThreadActionCardSpecIntent.Press("m-2", "fill", card(), spec("fill" to form)))
+        assertNotNull(h.store.state.value.form)
+        h.answer(DataResult.Content(ActionCardExecuteOutcome.Ended(closed, "This card was closed")))
+        h.store.dispatch(ThreadActionCardSpecIntent.SubmitForm(mapOf("title" to ActionCardFormValue.Text("hi"))))
+        runCurrent()
+        assertNull(h.store.state.value.form)
+        assertEquals("m-2" to closed, h.applied.last())
+        assertEquals(0, h.approvals)
+
+        // Live cardUpdated to withdrawn closes open confirm sheet cleanly.
+        h.store.dispatch(ThreadActionCardSpecIntent.Press("m-3", "confirm-run", card(), spec("confirm-run" to confirmed)))
+        assertNotNull(h.store.state.value.confirm)
+        h.store.dispatch(ThreadActionCardSpecIntent.CardUpdated("m-3", withdrawn))
+        assertNull(h.store.state.value.confirm)
     }
 }

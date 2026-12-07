@@ -1216,6 +1216,8 @@
     <string name="thread_action_card_verb_decline_invite">Decline</string>
     <string name="thread_action_card_invite_external_handled_by">Handled by %1$s</string>
     <string name="thread_action_card_invite_external_declined_by">Declined by %1$s</string>
+    <string name="thread_action_card_closed_by">Closed by %1$s</string>
+    <string name="thread_action_card_withdrawn_line">Its agent withdrew this card. Nothing ran.</string>
     <string name="thread_action_card_invite_external_unavailable">This card can’t be opened now. Reload to see where it stands.</string>
     <string name="thread_action_card_busy_working">Working…</string>
     <string name="thread_action_card_field_description">Description</string>

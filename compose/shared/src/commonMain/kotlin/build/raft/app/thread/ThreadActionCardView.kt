@@ -67,7 +67,7 @@ internal fun ThreadActionCardView(
         } else {
             null
         }
-    val endedLine = if (!card.isExecuted && (card.isExpired || card.isClosed)) card.actionCardEndedLine() else null
+    val endedLine = if (!card.isExecuted && (card.isExpired || card.isClosed || card.isWithdrawn)) card.actionCardEndedLine() else null
     val fallbackLine =
         when {
             card.isExecuted -> null

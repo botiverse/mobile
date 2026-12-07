@@ -271,17 +271,26 @@ internal fun ThreadActionCard.actionCardExpiredLine(
  */
 @Composable
 internal fun ThreadActionCard.actionCardEndedLine(): String? {
+    if (type.equals(QuestionAskActionCardType, ignoreCase = true)) return null
     val names = LocalThreadActionCardNames.current
     val context = currentRaftDateTimeContext(null)
-    if (isClosed && isInviteExternalAction()) {
+    if (isClosed) {
         val closer =
             closedBy?.userId?.let { names.name(ThreadActionCardEntityKind.Human, it) }?.takeIf { it.isNotBlank() }
                 ?: closedBy?.handle?.trim()?.removePrefix("@")?.takeIf { it.isNotBlank() }
                 ?: stringResource(Res.string.action_card_question_someone)
-        val declined = stringResource(Res.string.thread_action_card_invite_external_declined_by, closer)
+        val label =
+            if (isInviteExternalAction()) {
+                stringResource(Res.string.thread_action_card_invite_external_declined_by, closer)
+            } else {
+                stringResource(Res.string.thread_action_card_closed_by, closer)
+            }
         val at = closedAt?.trim()?.takeIf { it.isNotBlank() }
         val time = at?.let { raw -> context?.formatTimestampLabel(raw)?.takeIf { it != raw } }
-        return time?.let { "$declined · $it" } ?: declined
+        return time?.let { "$label · $it" } ?: label
+    }
+    if (isWithdrawn && !isPreparedRequestAction) {
+        return stringResource(Res.string.thread_action_card_withdrawn_line)
     }
     if (!isExpired) return null
     val viewerUserId = LocalThreadActionCardSpecHost.current.viewerUserId
