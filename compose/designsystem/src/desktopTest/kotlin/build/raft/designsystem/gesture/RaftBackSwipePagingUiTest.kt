@@ -107,6 +107,7 @@ class RaftBackSwipePagingUiTest {
         onNodeWithTag("gallery").performTouchInput { swipeLeft(startX = 290f, endX = 10f, durationMillis = 150) }
         waitForIdle()
         assertEquals(1, pager.currentPage)
+        assertEquals(1, pager.settledPage)
         assertEquals(0f, pager.currentPageOffsetFraction)
     }
 }

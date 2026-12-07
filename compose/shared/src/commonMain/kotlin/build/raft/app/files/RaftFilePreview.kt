@@ -68,7 +68,7 @@ import build.raft.designsystem.gesture.raftKeepsBackSwipe
 import build.raft.designsystem.gesture.raftBackSwipePaging
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.graphicsLayer
@@ -2077,6 +2077,10 @@ private fun RaftFilePreviewStandalonePageContent() {
     }
     val composerImageEditFlow = rememberRaftFilePreviewComposerImageEditFlow(payload)
     var composerImageEditMode by composerImageEditFlow::editMode
+    val liveGalleryPageIndex =
+        remember(ownerScopedLaunchPayload) {
+            mutableStateOf(ownerScopedLaunchPayload.imageGalleryIndex)
+        }
     val composerImageEditorState =
         remember(payload.composerImageActionId, payload.attachmentId, payload.imageUrl, composerImageEditMode) {
             RaftComposerImageEditorState()
@@ -3631,6 +3635,7 @@ private fun RaftFilePreviewStandalonePageContent() {
             activeExternalOperationJob.value = null
             retiringJob?.cancel()
             payload = nextPayload
+            liveGalleryPageIndex.value = nextPayload.imageGalleryIndex
             downloadStatus = "idle"
             downloadMessage = ""
             externalOperation = null
@@ -4642,6 +4647,7 @@ private fun RaftFilePreviewStandalonePageContent() {
                     onResumeDownload = { requestDownloadControl("resume") },
                     onStopDownload = { requestDownloadControl("stop") },
                     onImageGalleryIndexChange = ::selectImageGalleryIndex,
+                    onImageGalleryVisibleIndexChange = { liveGalleryPageIndex.value = it },
                     imageGalleryPagePayload = { index ->
                         payload.withImageGalleryIndex(index, imageGalleryResolutionState.resolvedPayloadByAttachmentId)
                     },
@@ -4690,7 +4696,17 @@ private fun RaftFilePreviewStandalonePageContent() {
                 // in-flight operation owns the session, in addition to the function-level
                 // duplicate guard.
                 enabled = !downloadActive && !composerImageFinalizing,
-                onEdit = { composerImageEditMode = true },
+                onEdit = {
+                    val targetIndex = liveGalleryPageIndex.value
+                    if (
+                        payload.imageGallery.size > 1 &&
+                        targetIndex in payload.imageGallery.indices &&
+                        targetIndex != payload.imageGalleryIndex
+                    ) {
+                        selectImageGalleryIndex(targetIndex)
+                    }
+                    composerImageEditMode = true
+                },
                 onComplete = ::postComposerImageSelection,
                 onOriginalImageChange = { enabled ->
                     payload = payload.withComposerOriginalImage(enabled)
@@ -5138,7 +5154,11 @@ internal class RaftFilePreviewComposerImageEditFlow(
 internal fun rememberRaftFilePreviewComposerImageEditFlow(
     payload: RaftFilePreviewPayload,
 ): RaftFilePreviewComposerImageEditFlow =
-    remember(payload.composerImageActionId, payload.attachmentId, payload.imageUrl) {
+    remember(
+        payload.composerImageActionId,
+        payload.attachmentId,
+        payload.imageUrl.takeIf { payload.imageGallery.size <= 1 },
+    ) {
         RaftFilePreviewComposerImageEditFlow(
             opensInEditor =
                 payload.composerImageOpensInEditor &&
@@ -9394,6 +9414,7 @@ internal fun RaftFilePreviewPayloadContent(
     onResumeDownload: (() -> Unit)? = null,
     onStopDownload: (() -> Unit)? = null,
     onImageGalleryIndexChange: ((Int) -> Unit)? = null,
+    onImageGalleryVisibleIndexChange: ((Int) -> Unit)? = null,
     /** Share the downloaded file (system share sheet); offered on the file page once downloaded. */
     onShare: (() -> Unit)? = null,
     /**
@@ -9446,6 +9467,7 @@ internal fun RaftFilePreviewPayloadContent(
         RaftFilePreviewImageGallerySurface(
             payload = payload,
             onImageGalleryIndexChange = onImageGalleryIndexChange,
+            onImageGalleryVisibleIndexChange = onImageGalleryVisibleIndexChange,
             pagePayload = imageGalleryPagePayload ?: { index -> payload.withImageGalleryIndex(index) },
             onSwipeDismiss = onImageSwipeDismiss,
             modifier = modifier.fillMaxSize()
@@ -9945,6 +9967,7 @@ internal fun RaftFilePreviewPayloadContent(
 private fun RaftFilePreviewImageGallerySurface(
     payload: RaftFilePreviewPayload,
     onImageGalleryIndexChange: ((Int) -> Unit)?,
+    onImageGalleryVisibleIndexChange: ((Int) -> Unit)? = null,
     pagePayload: (Int) -> RaftFilePreviewPayload?,
     onSwipeDismiss: (() -> Unit)?,
     modifier: Modifier = Modifier,
@@ -9965,24 +9988,48 @@ private fun RaftFilePreviewImageGallerySurface(
             val pagerState = rememberPagerState(initialPage = selectedIndex) { payload.imageGallery.size }
             val currentSelectedIndex by rememberUpdatedState(selectedIndex)
             val currentOnIndexChange by rememberUpdatedState(onImageGalleryIndexChange)
-            // Pager -> selection: a drag that settles on another image selects it (its full-size URL
-            // resolves, the download state resets). Reported on settle, not at the half-way point, so
-            // the selection never changes under a finger that is still down.
-            LaunchedEffect(pagerState) {
-                snapshotFlow { pagerState.settledPage }.collect { page ->
-                    if (page != currentSelectedIndex && page in 0 until pagerState.pageCount) {
-                        currentOnIndexChange(page)
+            val currentOnVisibleIndexChange by rememberUpdatedState(onImageGalleryVisibleIndexChange)
+            val programmaticTarget = remember(pagerState) { mutableStateOf<Int?>(null) }
+            val hasPageSize by remember(pagerState) { derivedStateOf { pagerState.layoutInfo.pageSize > 0 } }
+            // Selection -> pager (programmatic scroll). Keyed on selectedIndex, never on
+            // isScrollInProgress: when a swipe finishes, the pager's currentPage already leads
+            // selectedIndex until currentOnIndexChange recomposes, so keying on scroll completion
+            // can race the swipe and snap the pager back.
+            LaunchedEffect(pagerState, selectedIndex, hasPageSize) {
+                if (
+                    !hasPageSize ||
+                    selectedIndex !in 0 until pagerState.pageCount ||
+                    selectedIndex == pagerState.currentPage
+                ) {
+                    return@LaunchedEffect
+                }
+                programmaticTarget.value = selectedIndex
+                try {
+                    pagerState.scrollToPage(selectedIndex)
+                } finally {
+                    if (programmaticTarget.value == selectedIndex) {
+                        programmaticTarget.value = null
                     }
                 }
             }
-            // Selection -> pager (programmatic scroll). Intent owner: the page's selected image when
-            // it changes without a drag (e.g. the gallery rebuilt around another index). Fence: never
-            // while the pager is dragged or settling; a drag owns the viewport and reports its own
-            // settle above, which then wins. Re-checked when scrolling stops.
-            val scrollInProgress = pagerState.isScrollInProgress
-            LaunchedEffect(pagerState, selectedIndex, scrollInProgress) {
-                if (!scrollInProgress && pagerState.currentPage != selectedIndex) {
-                    pagerState.scrollToPage(selectedIndex)
+            // Pager -> selection: driven by currentPage rather than settledPage. settledPage stays
+            // on the previous image for the entire spring settle tail and can lag or freeze on iOS
+            // (see TabPager), which left Edit opening the first image after swiping to the second.
+            val currentPage = pagerState.currentPage
+            SideEffect {
+                if (hasPageSize && programmaticTarget.value == null && currentPage in 0 until pagerState.pageCount) {
+                    currentOnVisibleIndexChange?.invoke(currentPage)
+                }
+            }
+            LaunchedEffect(pagerState, currentPage, hasPageSize) {
+                val pending = programmaticTarget.value
+                if (pending != null) {
+                    if (currentPage == pending) programmaticTarget.value = null
+                    return@LaunchedEffect
+                }
+                if (!hasPageSize) return@LaunchedEffect
+                if (currentPage != currentSelectedIndex && currentPage in 0 until pagerState.pageCount) {
+                    currentOnIndexChange(currentPage)
                 }
             }
             HorizontalPager(

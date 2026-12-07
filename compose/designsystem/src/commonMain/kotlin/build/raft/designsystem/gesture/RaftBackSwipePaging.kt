@@ -143,9 +143,16 @@ private class RaftPagerSettleFling(
         }
         // Track what the pager took, not what was asked: at the first or last page it cannot go
         // past the end, so a spring's overshoot there is not taken and must not be taken back.
+        // Use a half-pixel threshold instead of Compose's 0.01f float default: a 0.5s spring over
+        // a phone-width page otherwise stays `isScrollInProgress = true` for ~0.7s of invisible
+        // sub-pixel tail, delaying settledPage / post-settle actions, then snap the tiny remainder.
         var applied = 0f
-        animate(0f, distance, initialVelocity, RaftSpring.Default.spec()) { value, _ ->
+        animate(0f, distance, initialVelocity, RaftSpring.Default.spec(visibilityThreshold = 0.5f)) { value, _ ->
             applied += scrollBy(value - applied)
+        }
+        val remaining = distance - applied
+        if (abs(remaining) > 0.001f) {
+            scrollBy(remaining)
         }
         return 0f
     }
