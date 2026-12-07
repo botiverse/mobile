@@ -7,13 +7,13 @@ import build.raft.app.data.AgentDetailSummary
 import build.raft.app.data.HomeChannelRow
 import build.raft.app.data.InboxFilter
 import build.raft.app.data.InboxItem
-import build.raft.app.data.InboxItemKind
 import build.raft.app.data.RaftAgentLounges
 import build.raft.app.data.SharedServerMembersEntry
 import build.raft.app.data.SharedServerMembersState
 import build.raft.app.members.membersAgentChannelRowIcon
 import build.raft.app.members.membersAgentChannelRowTitleNow
 import build.raft.app.model.ChannelId
+import build.raft.app.model.InboxItemKind
 import build.raft.app.model.MemberId
 import build.raft.app.model.MemberKind
 import build.raft.app.model.MemberProfile
@@ -126,10 +126,10 @@ class MembersAgentAndActivityLoungeTitleTest {
             )
         val item =
             InboxItem(
-                threadId = ThreadId("obj-1"),
+                key = "obj-1",
+                kind = InboxItemKind.Object,
                 channelId = ChannelId(loungeChannelId),
                 channelName = "_lounge-ivy-21a0",
-                kind = InboxItemKind.Object,
                 activityObject = objectRow,
             )
 
