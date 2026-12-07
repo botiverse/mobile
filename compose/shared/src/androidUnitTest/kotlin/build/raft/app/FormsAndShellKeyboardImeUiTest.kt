@@ -44,6 +44,7 @@ import build.raft.app.compat.pager.Pager
 import build.raft.app.compat.pager.RaftPageActivity
 import build.raft.app.compat.ui.LocalRaftHostImeInsets
 import build.raft.app.compat.ui.RaftHostImeInsets
+import build.raft.app.compat.ui.rememberRaftImeAwareContentPadding
 import build.raft.app.components.RaftDesignSystemTheme
 import build.raft.app.components.SharedHomeSearchInput
 import build.raft.app.components.rememberRaftDesignSystemEditor
@@ -183,7 +184,10 @@ class FormsAndShellKeyboardImeUiTest {
                             subtitle = "",
                             onBack = {},
                         ) {
-                            LazyColumn(modifier = Modifier.fillMaxSize()) {
+                            LazyColumn(
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = rememberRaftImeAwareContentPadding(bottom = 16.dp),
+                            ) {
                                 item(key = "header-spacer") {
                                     Spacer(Modifier.fillMaxWidth().height(640.dp))
                                 }

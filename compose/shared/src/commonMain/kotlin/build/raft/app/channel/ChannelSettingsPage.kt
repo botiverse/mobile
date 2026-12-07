@@ -42,7 +42,8 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.withStyle
 import build.raft.app.base.Utils
-import build.raft.app.compat.ui.raftImeExtraBottomPadding
+import build.raft.app.compat.ui.ProvideRaftImeViewportCoordinator
+import build.raft.app.compat.ui.rememberRaftImeAwareContentPadding
 import build.raft.app.components.RaftDesignSystemTheme
 import build.raft.app.components.rememberRaftDesignSystemEditor
 import build.raft.app.components.rememberRaftTextareaEditorModifier
@@ -153,7 +154,6 @@ import build.raft.designsystem.components.RaftTextLink
 import build.raft.designsystem.theme.LocalRaftContentColor
 import build.raft.designsystem.theme.RaftPointerInput
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.drawBehind
@@ -1528,16 +1528,16 @@ internal fun ChannelSettingsContent(
     }
     val showVisitorVisibleRow =
         channelSettingsShowsVisitorVisible(channel, model.permissions) && (offersVisitorVisible || visitorVisibleLatched)
-    LazyColumn(
-        modifier =
-            Modifier
-                .fillMaxSize()
-                .raftSafeAreaHorizontalPadding()
-                .raftImeExtraBottomPadding(bottomSafeArea = 0.dp)
-                .raftDismissKeyboardOnScroll(),
-        contentPadding = PaddingValues(start = inset, top = 16.dp, end = inset, bottom = 16.dp + bottomSafeArea),
-        verticalArrangement = Arrangement.spacedBy(ChannelDetailsSectionGap),
-    ) {
+    ProvideRaftImeViewportCoordinator {
+        LazyColumn(
+            modifier =
+                Modifier
+                    .fillMaxSize()
+                    .raftSafeAreaHorizontalPadding()
+                    .raftDismissKeyboardOnScroll(),
+            contentPadding = rememberRaftImeAwareContentPadding(start = inset, top = 16.dp, end = inset, bottom = 16.dp + bottomSafeArea),
+            verticalArrangement = Arrangement.spacedBy(ChannelDetailsSectionGap),
+        ) {
         item(key = "identity") {
             ChannelDetailsIdentitySection(model = model, callbacks = callbacks)
         }
@@ -1595,6 +1595,7 @@ internal fun ChannelSettingsContent(
                     callbacks = callbacks,
                 )
             }
+        }
         }
     }
 }

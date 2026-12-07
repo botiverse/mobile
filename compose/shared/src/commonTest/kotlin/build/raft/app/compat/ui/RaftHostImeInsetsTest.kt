@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -163,5 +164,50 @@ class RaftHostImeInsetsTest {
         assertFalse(shouldYieldSecondaryChromeForIme(imeVisible = false, keepSecondaryVisible = true))
         assertTrue(shouldYieldSecondaryChromeForIme(imeVisible = true))
         assertFalse(shouldYieldSecondaryChromeForIme(imeVisible = true, keepSecondaryVisible = true))
+    }
+
+    @Test
+    fun raftImeViewportCoordinatorTracksMultipleClaimantsAndPaddingValuesTracksLiveIme() {
+        val coordinator = RaftImeViewportCoordinator()
+        val tokenA = Any()
+        val tokenB = Any()
+        assertFalse(coordinator.isContentPaddingClaimed)
+
+        coordinator.claim(tokenA)
+        assertTrue(coordinator.isContentPaddingClaimed)
+
+        coordinator.claim(tokenB)
+        coordinator.release(tokenA)
+        assertTrue(coordinator.isContentPaddingClaimed)
+
+        coordinator.release(tokenB)
+        assertFalse(coordinator.isContentPaddingClaimed)
+
+        val density = Density(2f)
+        val ime = CountingWindowInsets(bottomPx = 0)
+        val host = RaftHostImeInsets().apply { imeBottomPx = 0 }
+        val padding =
+            RaftImeAwarePaddingValues(
+                start = 12.dp,
+                top = 16.dp,
+                end = 14.dp,
+                baseBottom = 48.dp,
+                ime = ime,
+                hostIme = host,
+                density = density,
+            )
+        assertEquals(12.dp, padding.calculateLeftPadding(LayoutDirection.Ltr))
+        assertEquals(14.dp, padding.calculateRightPadding(LayoutDirection.Ltr))
+        assertEquals(14.dp, padding.calculateLeftPadding(LayoutDirection.Rtl))
+        assertEquals(12.dp, padding.calculateRightPadding(LayoutDirection.Rtl))
+        assertEquals(16.dp, padding.calculateTopPadding())
+        assertEquals(48.dp, padding.calculateBottomPadding())
+
+        // Keyboard shorter than baseBottom keeps baseBottom; taller keyboard expands without double-counting.
+        host.imeBottomPx = 60 // 30dp
+        assertEquals(48.dp, padding.calculateBottomPadding())
+
+        host.imeBottomPx = 560 // 280dp
+        assertEquals(280.dp, padding.calculateBottomPadding())
     }
 }

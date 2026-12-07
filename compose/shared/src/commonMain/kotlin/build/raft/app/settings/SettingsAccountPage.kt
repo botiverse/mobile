@@ -108,7 +108,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
+import build.raft.app.compat.ui.rememberRaftImeAwareContentPadding
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -681,7 +681,7 @@ internal fun SettingsAccountContent(
                     .padding(top = topSafeArea)
                     .raftSafeAreaHorizontalPadding()
                     .padding(horizontal = 16.dp),
-            contentPadding = PaddingValues(top = 16.dp, bottom = 16.dp + bottomContentPadding),
+            contentPadding = rememberRaftImeAwareContentPadding(top = 16.dp, bottom = 16.dp + bottomContentPadding),
             // Web: each section is `mb-6`, 24dp apart.
             verticalArrangement = Arrangement.spacedBy(24.dp)
         ) {

@@ -2167,9 +2167,10 @@ internal fun Modifier.raftAppEditorBehavior(
     val fieldSize = remember { arrayOf(IntSize.Zero) }
     val ime = WindowInsets.ime
     val hostIme = LocalRaftHostImeInsets.current
+    val imeViewportCoordinator = build.raft.app.compat.ui.LocalRaftImeViewportCoordinator.current
     val density = LocalDensity.current
     val bringIntoViewBottomClearancePx = with(density) { 16.dp.toPx() }
-    LaunchedEffect(lastFocus, blocksComposerAutofocus, ime, hostIme, density) {
+    LaunchedEffect(lastFocus, blocksComposerAutofocus, ime, hostIme, density, imeViewportCoordinator) {
         if (!lastFocus || !blocksComposerAutofocus) return@LaunchedEffect
         var previousBottomPx = 0
         snapshotFlow { raftImeBottomPx(ime, hostIme, density) }
@@ -2178,17 +2179,23 @@ internal fun Modifier.raftAppEditorBehavior(
                 val shouldBringIntoView = bottomPx > 0 && (previousBottomPx == 0 || bottomPx >= previousBottomPx)
                 previousBottomPx = bottomPx
                 if (shouldBringIntoView) {
-                    // Wait one frame so enclosing IME-avoiding shells (e.g. SettingsDetailShell)
-                    // measure their reduced viewport before bringing the focused field into view.
+                    // Wait one frame so enclosing IME-avoiding shells or LazyColumn contentPadding
+                    // measure their updated bounds before bringing the focused field into view.
                     withFrameNanos { }
                     val size = fieldSize[0]
+                    val unshrunkImePx =
+                        if (imeViewportCoordinator?.isContentPaddingClaimed == true) {
+                            bottomPx.toFloat()
+                        } else {
+                            0f
+                        }
                     val rect =
                         if (size.width > 0 && size.height > 0) {
                             Rect(
                                 left = 0f,
                                 top = 0f,
                                 right = size.width.toFloat(),
-                                bottom = size.height.toFloat() + bringIntoViewBottomClearancePx,
+                                bottom = size.height.toFloat() + unshrunkImePx + bringIntoViewBottomClearancePx,
                             )
                         } else {
                             null
