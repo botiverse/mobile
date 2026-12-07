@@ -219,4 +219,87 @@ class SharedJointActorDirectoryTest {
         assertEquals(uuid(1), emissions.last()?.id)
         row.cancel()
     }
+
+    @Test
+    fun actorInvalidatedDropsCurrentScopeRowAndReResolvesDeletedAt() = runTest {
+        val deletedAt = "2026-12-07T02:30:00.000Z"
+        var phase = 0
+        val h =
+            harness { refs ->
+                ActorResolveOutcome.Resolved(
+                    refs.map { ref ->
+                        resolvedActorOf(ref, "https://cdn.test/a.webp").copy(
+                            deletedAt = if (phase == 0) null else deletedAt,
+                        )
+                    }
+                )
+            }
+        h.directory.request(server, listOf(agent(2)))
+        advanceUntilIdle()
+        assertNull(h.directory.current(server, uuid(2), MemberKind.Agent)?.deletedAt)
+        assertEquals(1, h.calls.size)
+
+        // Agent gets deleted on peer server -> actor:invalidated drops cached row and re-resolves it.
+        phase = 1
+        h.directory.applyActorInvalidated(
+            server,
+            listOf(
+                agent(2),
+                // Untracked peer ref should not trigger an unsolicited resolve batch.
+                agent(9),
+                // Malformed id ignored.
+                ActorResolveRef(MemberKind.Agent, "not-a-uuid"),
+            ),
+        )
+        advanceUntilIdle()
+        assertEquals(2, h.calls.size)
+        assertEquals(listOf(agent(2)), h.calls.last())
+        assertEquals(deletedAt, h.directory.current(server, uuid(2), MemberKind.Agent)?.deletedAt)
+
+        // Signed out: invalidation touches nothing.
+        h.account = null
+        h.directory.applyActorInvalidated(server, listOf(agent(2)))
+        h.account = "user-1"
+        assertEquals(deletedAt, h.directory.current(server, uuid(2), MemberKind.Agent)?.deletedAt)
+    }
+
+    @Test
+    fun socketReconnectMarksExternalActorsForOneBackgroundReResolve() = runTest {
+        val deletedAt = "2026-12-07T02:35:00.000Z"
+        var phase = 0
+        val h =
+            harness { refs ->
+                ActorResolveOutcome.Resolved(
+                    refs.map { ref ->
+                        resolvedActorOf(ref, "https://cdn.test/a.webp").copy(
+                            deletedAt = if (phase == 0) null else deletedAt,
+                        )
+                    }
+                )
+            }
+        h.directory.onRoomsJoined(server, transportEpoch = 1L)
+        h.directory.request(server, listOf(agent(2)))
+        advanceUntilIdle()
+        assertEquals(1, h.calls.size)
+        assertNull(h.directory.current(server, uuid(2), MemberKind.Agent)?.deletedAt)
+
+        // Repeated request in same connection does not re-ask.
+        h.directory.request(server, listOf(agent(2)))
+        advanceUntilIdle()
+        assertEquals(1, h.calls.size)
+
+        // Reconnect after being offline: kept row stays visible (no flash), next show re-resolves once.
+        phase = 1
+        h.directory.onRoomsJoined(server, transportEpoch = 2L)
+        assertEquals("https://cdn.test/a.webp", h.directory.current(server, uuid(2), MemberKind.Agent)?.avatarUrl)
+        h.directory.request(server, listOf(agent(2)))
+        advanceUntilIdle()
+        assertEquals(2, h.calls.size)
+        assertEquals(deletedAt, h.directory.current(server, uuid(2), MemberKind.Agent)?.deletedAt)
+
+        // Still only once per connection.
+        h.directory.request(server, listOf(agent(2)))
+        advanceUntilIdle()
+        assertEquals(2, h.calls.size)
+    }
 }

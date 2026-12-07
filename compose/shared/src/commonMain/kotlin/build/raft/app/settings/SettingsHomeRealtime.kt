@@ -84,6 +84,7 @@ internal fun RealtimeEvent.performanceMarkerName(): String =
         is build.raft.app.model.LinkCardOperationChanged -> "link_card_operation_changed"
         is build.raft.app.model.LinkCardChanged -> "link_card_changed"
         is build.raft.app.model.ActorUpdated -> "actor_updated"
+        is build.raft.app.model.ActorInvalidated -> "actor_invalidated"
         is build.raft.app.model.AgentWorkersChanged -> "agent_workers_changed"
         is build.raft.app.model.MessageDisplayPrefsChanged -> "message_display_prefs_updated"
         is ComputerRestartDone -> "computer_restart_done"
@@ -145,6 +146,7 @@ internal fun RealtimeEvent.performanceMarkerPhase(): String =
         is ServerAppearanceUpdated,
         is build.raft.app.model.UserProfileUpdated,
         is build.raft.app.model.ActorUpdated,
+        is build.raft.app.model.ActorInvalidated,
         is AgentCreated -> "realtime_membership_apply"
         is Heartbeat -> "realtime_heartbeat"
         is PerReceiverReadStateChanged,

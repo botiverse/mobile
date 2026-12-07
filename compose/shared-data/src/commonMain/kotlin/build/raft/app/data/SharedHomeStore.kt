@@ -8576,6 +8576,7 @@ private fun RealtimeEvent.homeRealtimeDirtyReason(): String =
         is build.raft.app.model.LinkCardOperationChanged -> "link_card_operation_changed"
         is build.raft.app.model.LinkCardChanged -> "link_card_changed"
         is build.raft.app.model.ActorUpdated -> "actor_updated"
+        is build.raft.app.model.ActorInvalidated -> "actor_invalidated"
         // Never dirties Home (updatesHomeSnapshot is false); named for the diagnostics only.
         is build.raft.app.model.AgentWorkersChanged -> "agent_workers_changed"
         // Never dirties Home (updatesHomeSnapshot is false); named for the diagnostics only.

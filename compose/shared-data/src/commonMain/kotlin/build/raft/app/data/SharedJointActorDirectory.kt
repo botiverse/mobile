@@ -86,6 +86,7 @@ class SharedJointActorDirectory @RaftCoreInternalApi constructor(
         val pending = LinkedHashMap<String, ActorResolveRef>()
         var flight: Job? = null
         var disabled = false
+        var lastConnectedEpoch: Long? = null
     }
 
     private val lock = SynchronizedObject()
@@ -420,6 +421,108 @@ class SharedJointActorDirectory @RaftCoreInternalApi constructor(
             upsert(scope, listOf(actor))
         }
         logger("actor_updated server=${scope.serverId} kind=${actor.kind.name.lowercase()}")
+    }
+
+    /**
+     * Realtime `actor:invalidated` on [serverId]'s socket (`slock#18482`): a joint-channel peer
+     * agent was deleted. Drop matching cached rows (memory + durable ref store), forget them as
+     * asked, and immediately re-resolve any ref this scope had already shown or asked for so
+     * mounted screens learn `deletedAt` live.
+     */
+    fun applyActorInvalidated(serverId: ServerId, refs: List<ActorResolveRef>) {
+        val scope = scopeOf(serverId) ?: return
+        ensureHydrated(scope)
+        val validRefs =
+            refs.mapNotNull { raw ->
+                if (raw.kind != MemberKind.Human && raw.kind != MemberKind.Agent) return@mapNotNull null
+                val cleanId = raw.id.trim()
+                if (!isActorResolveId(cleanId)) return@mapNotNull null
+                ActorResolveRef(raw.kind, cleanId)
+            }.distinctBy { it.key }
+        if (validRefs.isEmpty()) return
+        val reaskRefs = mutableListOf<ActorResolveRef>()
+        synchronized(lock) {
+            if (scopeOf(ServerId(scope.serverId)) != scope) return
+            val state = requests[scope]
+            val current = _rows.value
+            val existing = current[scope].orEmpty()
+            val seeded = seededFromDurableByScope[scope]
+            val next = existing.toMutableMap()
+            val removedIds = mutableListOf<String>()
+            var changed = false
+            validRefs.forEach { ref ->
+                val stored = next[ref.id]
+                val matchesStored = stored != null && stored.kind == ref.kind
+                val wasTracked =
+                    matchesStored ||
+                        (state != null && (ref.key in state.asked || ref.key in state.completed || ref.key in state.pending)) ||
+                        (seeded != null && ref.id in seeded)
+                if (matchesStored) {
+                    next.remove(ref.id)
+                    removedIds += ref.id
+                    changed = true
+                }
+                if (seeded != null && seeded.remove(ref.id)) {
+                    changed = true
+                }
+                if (state != null) {
+                    if (state.asked.remove(ref.key)) changed = true
+                    if (state.completed.remove(ref.key)) changed = true
+                    if (state.pending.remove(ref.key) != null) changed = true
+                }
+                if (wasTracked) {
+                    reaskRefs += ref
+                }
+            }
+            if (seeded != null && seeded.isEmpty()) {
+                seededFromDurableByScope.remove(scope)
+            }
+            if (removedIds.isNotEmpty()) {
+                _rows.value = if (next.isEmpty()) current - scope else current + (scope to next)
+            }
+            // Always evict invalidated ids from durable storage too, even if this scope hadn't hydrated them.
+            refStore?.remove(scope.serverId, scope.ownerKey, validRefs.map { it.id })
+            if (changed) {
+                bumpSettledLocked()
+            }
+        }
+        if (reaskRefs.isNotEmpty()) {
+            requestIn(scope, reaskRefs)
+        }
+        logger("actor_invalidated server=${scope.serverId} refs=${validRefs.size} reask=${reaskRefs.size}")
+    }
+
+    /**
+     * Reconnect safety net (`slock#18482`): a socket reconnection after being offline forgets prior
+     * `asked` marks and marks kept external rows for one background revalidation when next shown
+     * (without flashing away their cached avatars). The first `rooms_joined` in a scope only records
+     * the epoch so cold-start resolves are not duplicated.
+     */
+    fun onRoomsJoined(serverId: ServerId, transportEpoch: Long) {
+        val scope = scopeOf(serverId) ?: return
+        var forgot = false
+        synchronized(lock) {
+            if (scopeOf(ServerId(scope.serverId)) != scope) return
+            val state = requests.getOrPut(scope) { ScopeRequests() }
+            val previousEpoch = state.lastConnectedEpoch
+            state.lastConnectedEpoch = transportEpoch
+            if (previousEpoch == null || previousEpoch == transportEpoch) return
+            state.asked.clear()
+            state.completed.clear()
+            val externalIds =
+                _rows.value[scope]
+                    .orEmpty()
+                    .values
+                    .filter { it.homeServerId != scope.serverId }
+                    .map { it.id }
+            if (externalIds.isNotEmpty()) {
+                seededFromDurableByScope.getOrPut(scope) { mutableSetOf() }.addAll(externalIds)
+            }
+            forgot = true
+        }
+        if (forgot) {
+            logger("actor_resolve_reconnect_reset server=${scope.serverId} epoch=$transportEpoch")
+        }
     }
 
     /** Forgets every row, asked ref, pending batch and disabled scope (sign-out, account retirement). */

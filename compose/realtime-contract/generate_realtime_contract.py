@@ -163,6 +163,7 @@ def generate_kotlin(contract):
         "linkCardOperationChanged": "LinkCardOperationChanged",
         "linkCardChanged": "LinkCardChanged",
         "actorUpdated": "ActorUpdated",
+        "actorInvalidated": "ActorInvalidated",
         "messageDisplayPrefsUpdated": "MessageDisplayPrefsUpdated",
     }
     require_exact_socket_names(contract, socket_names, "Kotlin")
@@ -328,6 +329,7 @@ def generate_swift(contract):
         "linkCardOperationChanged": "linkCardOperationChanged",
         "linkCardChanged": "linkCardChanged",
         "actorUpdated": "actorUpdated",
+        "actorInvalidated": "actorInvalidated",
         "messageDisplayPrefsUpdated": "messageDisplayPrefsUpdated",
     }
     require_exact_socket_names(contract, socket_names, "Swift")

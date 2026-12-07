@@ -687,6 +687,20 @@ private fun String.threadMentionExplicitAuthorHandle(authorName: String, authorI
 internal fun RaftThreadMessageItem.isDeletedThreadAuthor(): Boolean =
     !authorDeletedAt.isNullOrBlank() || senderMembershipStatus.equals("deleted", ignoreCase = true)
 
+/**
+ * Merges a peer joint-channel agent's resolved `deletedAt` (`slock#18476`) into a message row so
+ * deleted remote agents get the same dimmed avatar, `DELETED` badge, and disabled profile/mention
+ * chrome as local deleted agents.
+ */
+internal fun RaftThreadMessageItem.withJointAuthorDeletedAt(
+    jointAuthor: build.raft.app.data.ResolvedActor?,
+): RaftThreadMessageItem {
+    if (!authorDeletedAt.isNullOrBlank() || jointAuthor == null) return this
+    if (jointAuthor.kind != MemberKind.Agent) return this
+    val resolvedDeletedAt = jointAuthor.deletedAt?.trim()?.takeIf { it.isNotEmpty() } ?: return this
+    return copy(authorDeletedAt = resolvedDeletedAt)
+}
+
 private fun RaftThreadMessageItem.isRemovedThreadHuman(): Boolean =
     !isThreadAgentAuthor() && senderMembershipStatus.equals("removed", ignoreCase = true)
 

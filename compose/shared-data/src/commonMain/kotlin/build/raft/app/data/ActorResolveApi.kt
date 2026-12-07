@@ -55,6 +55,8 @@ data class ResolvedActor(
     val avatarUrl: String?,
     /** Only for a person of the server that was asked; null for everyone else. */
     val gravatarHash: String?,
+    /** ISO timestamp when a peer joint-channel agent was deleted (`slock#18476`); null for live agents and humans. */
+    val deletedAt: String? = null,
 )
 
 @Serializable
@@ -77,6 +79,7 @@ private data class WireResolvedActor(
     val displayName: String? = null,
     val avatarUrl: String? = null,
     val gravatarHash: String? = null,
+    val deletedAt: String? = null,
 )
 
 private fun MemberKind.actorResolveWireKind(): String =
@@ -121,6 +124,10 @@ fun parseSharedActorResolveResponse(bodyText: String, requestedServerId: String)
                 wire.gravatarHash
                     ?.trim()
                     ?.takeIf { it.isNotBlank() && kind == MemberKind.Human && homeServerId == requestedServerId.trim() },
+            deletedAt =
+                wire.deletedAt
+                    ?.trim()
+                    ?.takeIf { it.isNotBlank() && kind == MemberKind.Agent },
         )
     }
 }

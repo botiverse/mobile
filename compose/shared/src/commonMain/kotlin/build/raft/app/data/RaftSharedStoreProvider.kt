@@ -1149,6 +1149,18 @@ internal class RaftSharedStoreProvider private constructor(
         allServerMembersStores().forEach { store -> store.jointActors?.applyActorUpdated(ServerId(serverId), actor) }
     }
 
+    /**
+     * Realtime `actor:invalidated` (slock #18482): a peer joint-channel agent was deleted. Drop
+     * its cached row in every members store's joint-actor directory and re-resolve active refs so
+     * clients learn `deletedAt`.
+     */
+    internal fun applyActorInvalidated(serverId: String, event: build.raft.app.model.ActorInvalidated) {
+        val refs = event.actors.map { ActorResolveRef(it.kind, it.id) }
+        if (refs.isEmpty()) return
+        val targetServer = ServerId(serverId)
+        allServerMembersStores().forEach { store -> store.jointActors?.applyActorInvalidated(targetServer, refs) }
+    }
+
     /** Realtime `agent:deleted` for the current account: its cached detail page (memory and disk) goes. */
     internal suspend fun evictAgentDetail(serverId: String, agentId: String) {
         agentActivityOverviewCache.evictAgent(serverId, MemberId(agentId))
@@ -3738,6 +3750,12 @@ internal class RaftSharedStoreProvider private constructor(
                     versionedBadgeSync.onReconnected()
                     // Catch up any Activity unread summary foreground read skipped while the socket was down.
                     activityUnreadSummaryStore.onRealtimeReconnected(ServerId(grant.serverId))
+                    // Safety net for `actor:invalidated` missed while offline (`slock#18482`):
+                    // allow kept external joint-channel actors to re-resolve once on reconnect.
+                    val reconnectedServer = ServerId(grant.serverId)
+                    allServerMembersStores().forEach { store ->
+                        store.jointActors?.onRoomsJoined(reconnectedServer, transportEpoch)
+                    }
                     // Reads made offline go out now.
                     processReadReceiptCoordinator().replayPendingReads()
                 }
@@ -6585,6 +6603,9 @@ internal class RaftSharedStoreProvider private constructor(
                         }
                         owner.installActorUpdatedSink { serverId, event ->
                             provider.applyActorUpdated(serverId, event)
+                        }
+                        owner.installActorInvalidatedSink { serverId, event ->
+                            provider.applyActorInvalidated(serverId, event)
                         }
                         owner.installAgentWorkersChangedSink { serverId, event ->
                             provider.agentWorkersChangedSignals.publish(serverId, event)

@@ -1027,10 +1027,18 @@ private fun ThreadMessageCardContent(
     // the full width, as before.
     val messageMaxWidthFraction = if (messageAlignmentModeEnabled) 0.82f else 1f
     val geometryTints = LocalThreadMessageGeometryTints.current
+    val jointAuthor =
+        rememberRaftJointActor(
+            memberAvatarResolver = memberAvatarResolver,
+            kind = message.authorKind.projectedMemberKindOrNull(),
+            memberId = message.authorId,
+            enabled = memberAvatarResolver.jointSurface && message.externalAuthor == null
+        )
+    val effectiveAuthorMessage = message.withJointAuthorDeletedAt(jointAuthor)
     val agentStatus =
-        if (message.showsAgentStatusIndicator()) {
+        if (effectiveAuthorMessage.showsAgentStatusIndicator()) {
             resolveThreadAgentStatusIndicatorState(
-                message = message,
+                message = effectiveAuthorMessage,
                 canonicalState = rememberRaftAgentStatusIndicatorState(agentStatusResolver, message.authorId)
             )
         } else {
@@ -1125,13 +1133,6 @@ private fun ThreadMessageCardContent(
                 }
         }
     }
-    val jointAuthor =
-        rememberRaftJointActor(
-            memberAvatarResolver = memberAvatarResolver,
-            kind = message.authorKind.projectedMemberKindOrNull(),
-            memberId = message.authorId,
-            enabled = memberAvatarResolver.jointSurface && message.externalAuthor == null
-        )
     val avatarWireValue =
         resolveThreadRowAvatarWireValue(
             rememberRaftMemberAvatarWireValue(memberAvatarResolver, message.authorId)
@@ -1166,8 +1167,8 @@ private fun ThreadMessageCardContent(
             message.threadAuthorGestureIdentity()
         }
     val authorProfileIdentity =
-        remember(message.id, message.authorId, message.authorKind, jointAuthor?.homeServerId) {
-            message.memberDetailIdentity()?.withJointAuthorHomeServer(jointAuthor)
+        remember(message.id, message.authorId, message.authorKind, jointAuthor?.homeServerId, effectiveAuthorMessage.authorDeletedAt) {
+            effectiveAuthorMessage.memberDetailIdentity()?.withJointAuthorHomeServer(jointAuthor)
         }
     val longPressGestureOwner =
         rememberThreadMessageLongPressGestureOwner(
@@ -1178,14 +1179,14 @@ private fun ThreadMessageCardContent(
     val codeBlockTapObserver: () -> Unit =
         remember(tapMovementGate) { { tapMovementGate.rejectChildAction("code_block") } }
     fun openAuthorProfile(source: String) {
-        if (!message.canOpenThreadAuthorProfile(shareSelectionActive)) return
+        if (!effectiveAuthorMessage.canOpenThreadAuthorProfile(shareSelectionActive)) return
         tapMovementGate.rejectChildAction("author_profile")
         diagnosticsLogger(
             "thread_member_profile_tap source=$source messageId=${message.id} " +
                 "authorId=${message.authorId} authorKind=${message.authorKind} " +
                 "targetMemberId=${authorProfileIdentity?.memberId?.value.orEmpty()}"
         )
-        when (val action = message.threadAuthorTapAction(authorProfileIdentity)) {
+        when (val action = effectiveAuthorMessage.threadAuthorTapAction(authorProfileIdentity)) {
             ThreadAuthorTapAction.ExternalHint -> onExternalAuthor(message)
             is ThreadAuthorTapAction.OpenProfile -> onOpenMember(action.identity)
             ThreadAuthorTapAction.None -> Unit
@@ -1215,7 +1216,7 @@ private fun ThreadMessageCardContent(
         } else {
             null
         }
-    val authorBadgeLabel = message.threadAuthorBadgeLabel()
+    val authorBadgeLabel = effectiveAuthorMessage.threadAuthorBadgeLabel()
     val authorMentionTarget =
         remember(
             message.id,
@@ -1226,13 +1227,13 @@ private fun ThreadMessageCardContent(
             message.externalAuthor,
             authorBadgeLabel,
         ) {
-            message.threadAuthorMentionTarget()
+            effectiveAuthorMessage.threadAuthorMentionTarget()
         }
     val mentionHandleResolver = LocalThreadMentionHandleResolver.current
     val canOpenAuthorProfile =
         interactive && !shareCaptureActive &&
-            message.canOpenThreadAuthorProfile(shareSelectionActive) &&
-            message.threadAuthorTapAction(authorProfileIdentity) != ThreadAuthorTapAction.None
+            effectiveAuthorMessage.canOpenThreadAuthorProfile(shareSelectionActive) &&
+            effectiveAuthorMessage.threadAuthorTapAction(authorProfileIdentity) != ThreadAuthorTapAction.None
     val mentionAuthorAction: (() -> Unit)? =
         if (interactive && !shareCaptureActive && !shareSelectionActive && authorMentionTarget != null && onMentionAuthor != null) {
             { onMentionAuthor(authorMentionTarget) }
@@ -1673,7 +1674,7 @@ private fun ThreadMessageCardContent(
                             status = agentStatus,
                             // web MessageItem: only an archived agent's face is dimmed (`grayscale opacity-dimmed`);
                             // a person who left or was removed keeps theirs.
-                            muted = message.isDeletedThreadAuthor(),
+                            muted = effectiveAuthorMessage.isDeletedThreadAuthor(),
                             delegatedBy = message.delegatedBy,
                             delegatedSurface = rowSurface,
                             originServers = authorOriginServers,
