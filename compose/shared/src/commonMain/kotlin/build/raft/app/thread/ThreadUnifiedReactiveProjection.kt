@@ -241,6 +241,8 @@ private fun canSkipReactiveEnvelopeProjection(
 
     val existingRev = existing.bodyRevision
     val incomingRev = fact.bodyRevision?.toLongOrNull()
+    val existingEditedAt = existing.editedAt
+    val incomingEditedAt = fact.editedAt
     val shouldAdoptIncoming =
         when {
             existingRev != null && incomingRev != null ->
@@ -250,12 +252,12 @@ private fun canSkipReactiveEnvelopeProjection(
                     else ->
                         existing.activityPreviewSeed ||
                             fact.content != existing.body ||
-                            fact.editedAt != existing.editedAt
+                            incomingEditedAt != existingEditedAt
                 }
             incomingRev != null -> true
             existing.activityPreviewSeed -> true
-            !fact.editedAt.isNullOrBlank() && fact.editedAt != existing.editedAt ->
-                existing.editedAt.isNullOrBlank() || fact.editedAt > existing.editedAt
+            !incomingEditedAt.isNullOrBlank() && incomingEditedAt != existingEditedAt ->
+                existingEditedAt.isNullOrBlank() || incomingEditedAt > existingEditedAt
             fact.content != existing.body -> true
             else -> false
         }
