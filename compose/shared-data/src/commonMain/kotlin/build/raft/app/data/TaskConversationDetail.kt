@@ -48,14 +48,20 @@ data class TaskConversationChannelRef(
 }
 
 /**
- * `#channel:#7` / `dm:@peer:#7` (web `formatTaskConversationRef` over shared `formatRaftChannelTaskRef`
- * / `formatRaftDmTaskRef`, separator `:#`); the bare `#7` without a name.
+ * `#channel:#7` / `dm:@peer:#7` / `lounge:@agent:#7` (web `formatTaskConversationRef` over shared
+ * `formatRaftChannelTaskRef` / `formatRaftDmTaskRef` / `formatRaftLoungeTaskRef`, separator `:#`);
+ * the bare `#7` without a name (or for a Lounge whose agent is gone).
  */
 @RaftCoreInternalApi fun formatTaskConversationRef(
     taskNumber: Int,
     channelName: String?,
     parentKind: ConversationKind?,
+    loungeAgentName: String? = null,
+    isLounge: Boolean = false,
 ): String {
+    val loungeName = loungeAgentName?.trim()?.removePrefix("@")?.takeIf { it.isNotBlank() }
+    if (loungeName != null) return "lounge:@$loungeName:#$taskNumber"
+    if (isLounge) return "#$taskNumber"
     val name = channelName?.trim()?.removePrefix("#")?.removePrefix("@")?.takeIf { it.isNotBlank() }
     return when {
         name == null -> "#$taskNumber"

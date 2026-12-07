@@ -627,8 +627,25 @@ internal fun InboxItem.activityConversationRowModel(
     val threadInDirectMessage = kind == InboxItemKind.Thread && parentChannelKind == ConversationKind.DirectMessage
     val threadDmPeer = activityThreadDmPeer(context)
     val dmPeer = if (directMessage) context.dmPeersByChannelId[channelId.value] else threadDmPeer
+    val serverLounge = loungeAgent
+    val resolvedLounge =
+        if (directMessage || threadInDirectMessage) {
+            null
+        } else {
+            val targetChannelId = (if (kind == InboxItemKind.Thread) parentChannelId ?: channelId else channelId).value
+            val fromContext = context.loungesByChannelId[targetChannelId]
+            if (serverLounge != null) {
+                ActivityConversationLounge(
+                    agentId = serverLounge.id ?: fromContext?.agentId.orEmpty(),
+                    agentName = serverLounge.preferredName ?: fromContext?.agentName.orEmpty(),
+                    avatarWireValue = fromContext?.avatarWireValue,
+                )
+            } else {
+                fromContext
+            }
+        }
     // Task v2 (web ThreadsInbox): a task row is titled by the task's own title and its address
-    // (`#channel:#7`) moves to the body line where a thread row names its channel.
+    // (`#channel:#7` / `lounge:@agent:#7`) moves to the body line where a thread row names its channel.
     val taskConversationRow = kind == InboxItemKind.Thread && isTaskConversation
     val taskRef =
         taskNumber?.takeIf { taskConversationRow }?.let { number ->
@@ -638,7 +655,17 @@ internal fun InboxItem.activityConversationRowModel(
                 } else {
                     parentChannelName
                 }
-            formatTaskConversationRef(number, placeName, parentChannelKind)
+            val loungeRefName =
+                resolvedLounge?.let { lounge ->
+                    serverLounge?.name ?: lounge.agentName.takeIf { it.isNotBlank() }
+                }
+            formatTaskConversationRef(
+                taskNumber = number,
+                channelName = placeName,
+                parentKind = parentChannelKind,
+                loungeAgentName = loungeRefName,
+                isLounge = resolvedLounge != null,
+            )
         }
     val taskTitle = taskConversation?.taskTitle?.trim()?.takeIf { taskConversationRow && it.isNotBlank() }
     val parentHidden = kind == InboxItemKind.Thread && !taskConversationRow && hiddenForMe && parentMessagePreview.isNullOrBlank()
@@ -751,12 +778,7 @@ internal fun InboxItem.activityConversationRowModel(
         taskConversation = taskConversationRow,
         taskStatusMark = effectiveTaskStatus,
         taskWaiting = effectiveTaskWaiting,
-        lounge =
-            if (directMessage || threadInDirectMessage) {
-                null
-            } else {
-                context.loungesByChannelId[(if (kind == InboxItemKind.Thread) parentChannelId ?: channelId else channelId).value]
-            },
+        lounge = resolvedLounge,
         parentHiddenForMe = parentHidden,
         latestHiddenForMe = latestHidden,
     )
@@ -1687,7 +1709,7 @@ internal fun ActivityConversationLeading(
         if (lounge != null && !flipped && model.leadingKind == ActivityConversationLeadingKind.Channel) {
             // Agent Lounge v0: a Lounge is drawn as its agent's face with the Lounge mark, not a # tile.
             RaftLoungeAvatar(
-                agentId = lounge.agentId,
+                agentId = lounge.agentId.takeIf { it.isNotBlank() },
                 avatarWireValue = lounge.avatarWireValue,
                 label = lounge.agentName,
                 cacheServerId = null,

@@ -3278,8 +3278,26 @@ internal fun SharedActivityList(
                     when (pending.action) {
                         ActivitySwipeDeferredAction.Done -> stringResource(Res.string.activity_list_marked_done)
                         // raft-design responsive.md › Touch screens: the toast names the conversation.
-                        ActivitySwipeDeferredAction.Unfollow ->
-                            stringResource(Res.string.activity_swipe_unfollowed_thread, pending.item.activitySwipeConversationLabel())
+                        ActivitySwipeDeferredAction.Unfollow -> {
+                            val targetChannelId =
+                                if (pending.item.kind == InboxItemKind.Thread) {
+                                    pending.item.parentChannelId?.value ?: pending.item.channelId.value
+                                } else {
+                                    pending.item.channelId.value
+                                }
+                            val serverLounge = pending.item.loungeAgent
+                            val contextLounge = conversationList.context.loungesByChannelId[targetChannelId]
+                            val resolvedLoungeTitle =
+                                if (serverLounge != null || contextLounge != null) {
+                                    agentLoungeTitle(serverLounge?.preferredName ?: contextLounge?.agentName)
+                                } else {
+                                    null
+                                }
+                            stringResource(
+                                Res.string.activity_swipe_unfollowed_thread,
+                                pending.item.activitySwipeConversationLabel(resolvedLoungeTitle = resolvedLoungeTitle),
+                            )
+                        }
                     },
                 actionLabel = stringResource(Res.string.common_undo),
                 onAction = {
@@ -3328,7 +3346,19 @@ internal fun SharedActivityList(
             val resolvedDmPeerName =
                 conversationList.context.dmPeersByChannelId[dmChannelId]?.displayName?.takeIf { it.isNotBlank() }
                     ?: dmPeerNames[dmChannelId]?.takeIf { it.isNotBlank() }
-            val conversation = pending.item.activitySwipeConversationLabel(resolvedDmPeerName = resolvedDmPeerName)
+            val serverLounge = pending.item.loungeAgent
+            val contextLounge = conversationList.context.loungesByChannelId[dmChannelId]
+            val resolvedLoungeTitle =
+                if (serverLounge != null || contextLounge != null) {
+                    agentLoungeTitle(serverLounge?.preferredName ?: contextLounge?.agentName)
+                } else {
+                    null
+                }
+            val conversation =
+                pending.item.activitySwipeConversationLabel(
+                    resolvedDmPeerName = resolvedDmPeerName,
+                    resolvedLoungeTitle = resolvedLoungeTitle,
+                )
             RaftToast(
                 title =
                     when (pending.action) {
@@ -4011,26 +4041,33 @@ internal fun InboxItem.displayTitle(dmPeerNames: Map<String, String> = emptyMap(
 internal fun InboxItem.channelLabel(
     dmPeerNames: Map<String, String> = emptyMap(),
     formatLoungeTitle: (String?) -> String = ::agentLoungeTitleNow,
-): String =
-    when (kind) {
+): String {
+    val serverLounge = loungeAgent
+    return when (kind) {
         InboxItemKind.Object -> activityObject?.displayHomeText(formatLoungeTitle = formatLoungeTitle).orEmpty()
         InboxItemKind.DirectMessage -> "@${channelName.ifBlank { channelId.value }}"
         InboxItemKind.Thread ->
             if (parentChannelKind == ConversationKind.DirectMessage) {
                 "@${dmPeerLabelOrFallback(dmPeerNames)}"
             } else {
-                agentLoungeLabelOrNull((parentChannelId ?: channelId).value, formatLoungeTitle)
+                serverLounge?.let { formatLoungeTitle(it.preferredName) }
+                    ?: agentLoungeLabelOrNull((parentChannelId ?: channelId).value, formatLoungeTitle)
                     ?: "#${(parentChannelName ?: channelName).ifBlank { channelId.value }}"
             }
         InboxItemKind.MentionAction ->
             if (channelKind == ConversationKind.DirectMessage) {
                 "@${channelName.ifBlank { channelId.value }}"
             } else {
-                agentLoungeLabelOrNull(channelId.value, formatLoungeTitle) ?: "#${channelName.ifBlank { channelId.value }}"
+                serverLounge?.let { formatLoungeTitle(it.preferredName) }
+                    ?: agentLoungeLabelOrNull(channelId.value, formatLoungeTitle)
+                    ?: "#${channelName.ifBlank { channelId.value }}"
             }
         InboxItemKind.Channel, InboxItemKind.System ->
-            agentLoungeLabelOrNull(channelId.value, formatLoungeTitle) ?: "#${channelName.ifBlank { channelId.value }}"
+            serverLounge?.let { formatLoungeTitle(it.preferredName) }
+                ?: agentLoungeLabelOrNull(channelId.value, formatLoungeTitle)
+                ?: "#${channelName.ifBlank { channelId.value }}"
     }
+}
 
 /**
  * task #399: peer name for a DM-parent thread row. `parentChannelName` is the

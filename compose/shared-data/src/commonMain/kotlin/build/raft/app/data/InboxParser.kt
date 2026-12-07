@@ -130,6 +130,9 @@ private data class WireInboxItem(
     // per row so a malformed frontier only drops that row's marker, never the
     // whole response.
     val readState: JsonElement? = null,
+    // Agent Lounge ownership (botiverse/slock#18501): channelId on channel rows (never DM rows),
+    // parentChannelId on thread and task rows (never DM threads/tasks).
+    val loungeAgent: ChannelLoungeAgent? = null,
 )
 
 /**
@@ -468,7 +471,14 @@ private fun WireInboxItem.toTaskConversationDomain(diagnostics: (String) -> Unit
     val displayTitle =
         taskNumber?.let { number ->
             formatTaskConversationTitle(
-                ref = formatTaskConversationRef(number, parentChannelName, base.parentChannelKind),
+                ref =
+                    formatTaskConversationRef(
+                        taskNumber = number,
+                        channelName = parentChannelName,
+                        parentKind = base.parentChannelKind,
+                        loungeAgentName = base.loungeAgent?.name ?: base.loungeAgent?.preferredName,
+                        isLounge = base.loungeAgent != null,
+                    ),
                 title = title,
             )
         } ?: title
@@ -539,6 +549,7 @@ private fun WireInboxItem.toChannelOrDmDomain(diagnostics: (String) -> Unit): In
         latestDelegatedBy = latestDelegatedBy.toMessageDelegatedBy(),
         latestRetracted = latestRetracted,
         latestHiddenForMe = latestHiddenForMe,
+        loungeAgent = if (itemKind == InboxItemKind.DirectMessage) null else loungeAgent?.normalized(),
     )
 }
 
@@ -606,6 +617,12 @@ private fun WireInboxItem.toThreadDomain(diagnostics: (String) -> Unit): InboxIt
         doneFrontierSeq = doneFrontierSeq,
         firstMentionMessageId = firstMentionMessageId?.takeIf { it.isNotBlank() }?.let(::MessageId),
         unfollowedAt = unfollowedAt?.takeIf { it.isNotBlank() },
+        loungeAgent =
+            if (parseConversationKindOrNull(parentChannelType) == ConversationKind.DirectMessage) {
+                null
+            } else {
+                loungeAgent?.normalized()
+            },
     )
 }
 

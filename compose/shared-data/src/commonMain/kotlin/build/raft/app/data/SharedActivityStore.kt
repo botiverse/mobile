@@ -4462,12 +4462,17 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             if (emitLog) {
                 diagnosticsLogger("activity_row_position event=answer scopeId=$scopeId pa=${pa ?: "-"} result=kept")
             }
-            return ActivityRowMerge(current.withServedTaskWaiting(served), kept = true, note = note, reread = result.reread)
+            return ActivityRowMerge(
+                current.withServedTaskWaiting(served).withServedLoungeAgent(served),
+                kept = true,
+                note = note,
+                reread = result.reread
+            )
         }
         rowPositions.keep(scopeId, result.row)
         val shown = current.latestActivitySeq?.takeIf(::isCanonicalActivitySeq)
         val newer = shown != null && pa != null && compareActivitySeq(shown, pa) > 0
-        val from = if (newer) current.withServedTaskWaiting(served) else base
+        val from = if (newer) current.withServedTaskWaiting(served).withServedLoungeAgent(served) else base
         val extra = result.row.unreadCount != served.unreadCount || result.row.hasMention != served.hasMention
         val merged =
             from.copy(
