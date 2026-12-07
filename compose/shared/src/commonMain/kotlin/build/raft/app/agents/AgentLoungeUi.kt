@@ -1577,8 +1577,11 @@ internal fun agentLoungeConversationIdentityOrNull(
  * its channel id (an Activity / search / draft row, a permalink), or null when that channel is not
  * a Lounge this client knows. Use it where the place would otherwise read `#<its slug>`.
  */
-internal fun agentLoungeLabelOrNull(channelId: String?): String? =
-    RaftAgentLounges.loungeAnyServer(channelId)?.let { agentLoungeTitleNow(it.displayAgentName) }
+internal fun agentLoungeLabelOrNull(
+    channelId: String?,
+    formatLoungeTitle: (String?) -> String = ::agentLoungeTitleNow,
+): String? =
+    RaftAgentLounges.loungeAnyServer(channelId)?.let { formatLoungeTitle(it.displayAgentName) }
 
 /** What a Lounge's page draws in place of its composer, if anything. */
 internal enum class AgentLoungeFooterKind { Archived, ReadOnly }

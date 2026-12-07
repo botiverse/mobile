@@ -4008,25 +4008,28 @@ internal fun InboxItem.displayTitle(dmPeerNames: Map<String, String> = emptyMap(
         InboxItemKind.Object -> activityObject?.title.orEmpty()
     }.ifBlank { channelId.value }
 
-internal fun InboxItem.channelLabel(dmPeerNames: Map<String, String> = emptyMap()): String =
+internal fun InboxItem.channelLabel(
+    dmPeerNames: Map<String, String> = emptyMap(),
+    formatLoungeTitle: (String?) -> String = ::agentLoungeTitleNow,
+): String =
     when (kind) {
-        InboxItemKind.Object -> activityObject?.homeText.orEmpty()
+        InboxItemKind.Object -> activityObject?.displayHomeText(formatLoungeTitle = formatLoungeTitle).orEmpty()
         InboxItemKind.DirectMessage -> "@${channelName.ifBlank { channelId.value }}"
         InboxItemKind.Thread ->
             if (parentChannelKind == ConversationKind.DirectMessage) {
                 "@${dmPeerLabelOrFallback(dmPeerNames)}"
             } else {
-                agentLoungeLabelOrNull((parentChannelId ?: channelId).value)
+                agentLoungeLabelOrNull((parentChannelId ?: channelId).value, formatLoungeTitle)
                     ?: "#${(parentChannelName ?: channelName).ifBlank { channelId.value }}"
             }
         InboxItemKind.MentionAction ->
             if (channelKind == ConversationKind.DirectMessage) {
                 "@${channelName.ifBlank { channelId.value }}"
             } else {
-                agentLoungeLabelOrNull(channelId.value) ?: "#${channelName.ifBlank { channelId.value }}"
+                agentLoungeLabelOrNull(channelId.value, formatLoungeTitle) ?: "#${channelName.ifBlank { channelId.value }}"
             }
         InboxItemKind.Channel, InboxItemKind.System ->
-            agentLoungeLabelOrNull(channelId.value) ?: "#${channelName.ifBlank { channelId.value }}"
+            agentLoungeLabelOrNull(channelId.value, formatLoungeTitle) ?: "#${channelName.ifBlank { channelId.value }}"
     }
 
 /**
