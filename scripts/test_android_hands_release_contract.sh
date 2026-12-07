@@ -265,9 +265,10 @@ ruby -e '
     raise "release workflow bypasses the 16 KB ELF/native packaging and ABI split contract"
   end
   unless release_verify.include?("android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION") &&
+      release_verify.include?("android\\.permission\\.CAMERA") &&
       release_verify.include?("io.livekit.android.room.track.screencapture.ScreenCaptureService") &&
       release_verify.include?("Play APK must not declare any FOREGROUND_SERVICE* permission")
-    raise "release workflow bypasses the FGS and LiveKit ScreenCaptureService manifest verification contract"
+    raise "release workflow bypasses the FGS, CAMERA, and LiveKit ScreenCaptureService manifest verification contract"
   end
 
   android_gradle = File.read("compose/androidApp/build.gradle.kts")
@@ -295,10 +296,11 @@ ruby -e '
   raise "Hands source manifest no longer declares REQUEST_INSTALL_PACKAGES" unless main_manifest.include?(%q{android.permission.REQUEST_INSTALL_PACKAGES})
   %w[
     android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION
+    android.permission.CAMERA
     io.livekit.android.room.track.screencapture.ScreenCaptureService
   ].each do |node_name|
     unless main_manifest.match?(/android:name="#{Regexp.escape(node_name)}"\s+tools:node="remove"/)
-      raise "main manifest does not strip unused LiveKit screen-capture node #{node_name}"
+      raise "main manifest does not strip unused LiveKit node #{node_name}"
     end
   end
   raise "Hands release manifest must retain the source permission" if File.exist?("compose/androidApp/src/release/AndroidManifest.xml") && File.read("compose/androidApp/src/release/AndroidManifest.xml").include?(%q{tools:node="remove"})

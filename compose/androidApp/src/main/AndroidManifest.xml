@@ -9,10 +9,15 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
-    <!-- LiveKit AAR declares screen-capture FGS even though Agent Voice is audio-only;
-         strip both the permission and service across all variants (Hands APK and Play AAB). -->
+    <!-- LiveKit AAR declares screen-capture FGS and CAMERA even though Agent Voice is audio-only.
+         Strip both across all variants (Hands APK and Play AAB): leaving CAMERA declared without a
+         runtime request makes Android throw SecurityException when launching MediaStore
+         ACTION_IMAGE_CAPTURE (ActivityResultContracts.TakePicture) for photo attachments. -->
     <uses-permission
         android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION"
+        tools:node="remove" />
+    <uses-permission
+        android:name="android.permission.CAMERA"
         tools:node="remove" />
     <!-- No-Play-services background connection (RaftBackgroundConnectionService). -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
