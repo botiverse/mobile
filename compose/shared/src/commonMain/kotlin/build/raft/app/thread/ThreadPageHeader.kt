@@ -2813,7 +2813,7 @@ private fun ThreadHeaderFocusModeMenu(
         }
     }
     ThreadHeaderCompactAction(
-        icon = RaftLucideIconName.Ellipsis,
+        icon = RaftLucideIconName.EllipsisVertical, // web ThreadOverflowMenu / ColumnOverflowMenu: EllipsisVertical
         onClick = onClick@{
             // task #180 diagnostics (Argus): unconditional entry log. The previous device run
             // produced ZERO trace lines, which could not distinguish "the click never reached this
