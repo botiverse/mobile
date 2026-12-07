@@ -7533,12 +7533,21 @@ private fun RaftAppShellReadyContent(
                             }
                         // Drafts row under Saved (drafts_section_v0 graduated; always on in 1.31.0+).
                         val homeDraftsSource =
-                            remember(homeListServerId, appShellNetworkClient, sharedStores.tasksDataStore, sharedStores.failedSendsSource) {
+                            remember(
+                                homeListServerId,
+                                appShellNetworkClient,
+                                sharedStores.tasksDataStore,
+                                sharedStores.failedSendsSource,
+                                sharedStores.artifactReviewDraftsStore,
+                                sharedStores.serverFeatureFlags,
+                            ) {
                                 if (homeListServerId?.isNotBlank() == true) {
                                     RaftDraftsSource(
                                         networkClient = appShellNetworkClient,
                                         tasksDataStore = sharedStores.tasksDataStore,
                                         failedSendsSource = sharedStores.failedSendsSource,
+                                        artifactReviewDraftsStore = sharedStores.artifactReviewDraftsStore,
+                                        serverFeatureFlags = sharedStores.serverFeatureFlags,
                                     )
                                 } else {
                                     null

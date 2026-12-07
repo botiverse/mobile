@@ -15,13 +15,13 @@ import kotlinx.serialization.json.jsonPrimitive
  */
 class RaftProductGatedFeatureEventsTest {
     private companion object {
-        const val PinnedSlockSha = "a5a145f9fe3ce4da49cba8e7d2ec39293c1f1270"
+        const val PinnedSlockSha = "5b5c5ab9bf402be393d6d027e6074a537a24f7f3"
 
         /** `PRODUCT_EVENT_REGISTRY` entries (every property required, `sources: APP_CLIENTS`). */
         val Registry =
             mapOf(
                 "drafts_page_viewed" to mapOf("drafts" to setOf("0", "1", "2-5", "6+")),
-                "drafts_item_opened" to mapOf("place" to setOf("channel", "dm", "thread", "task")),
+                "drafts_item_opened" to mapOf("place" to setOf("channel", "dm", "thread", "task", "artifact")),
             )
     }
 
@@ -82,9 +82,11 @@ class RaftProductGatedFeatureEventsTest {
             val (recorder, transport) = recorderWithTransport()
             recorder.draftsPageViewed(3)
             recorder.draftsItemOpened(RaftDraftPlaceKind.Dm)
+            recorder.draftsItemOpened(RaftDraftPlaceKind.Artifact)
             val events = sent(transport, recorder)
-            assertEquals(listOf("drafts_page_viewed", "drafts_item_opened"), events.map { it.event })
+            assertEquals(listOf("drafts_page_viewed", "drafts_item_opened", "drafts_item_opened"), events.map { it.event })
             assertEquals(mapOf("drafts" to "2-5"), events[0].props())
             assertEquals(mapOf("place" to "dm"), events[1].props())
+            assertEquals(mapOf("place" to "artifact"), events[2].props())
         }
 }

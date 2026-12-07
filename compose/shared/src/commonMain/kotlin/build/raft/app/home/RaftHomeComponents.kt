@@ -1808,6 +1808,8 @@ internal data class RaftStructuralHomeShellData(
     val savedCount: Int = 0,
     /** Server flag `drafts_section_v0`: the Drafts row's count; null hides the row. */
     val draftsCount: Int? = null,
+    /** True when server-side Artifact review drafts hit the 50-Artifact summary cap (`50+`). */
+    val draftsHasMore: Boolean = false,
     val notifications: List<RaftHomeNotificationItem> = emptyList(),
     val inlineError: RaftHomeInlineError? = null,
     /** Task #164: the unread counts may be old (read warehouse behind); no notice of its own (artin), only with [unreadUnavailable]. */
@@ -1962,6 +1964,7 @@ internal fun RaftStructuralHomeShell(
     savedCount: Int = 0,
     /** Server flag `drafts_section_v0`: the Drafts row's count; null hides the row. */
     draftsCount: Int? = null,
+    draftsHasMore: Boolean = false,
     notifications: List<RaftHomeNotificationItem> = emptyList(),
     inlineError: RaftHomeInlineError? = null,
     unreadStale: Boolean = false,
@@ -2106,6 +2109,7 @@ internal fun RaftStructuralHomeShell(
                 inboxTotalCount = inboxTotalCount,
                 savedCount = savedCount,
                 draftsCount = draftsCount,
+                draftsHasMore = draftsHasMore,
                 notifications = notifications,
                 inlineError = inlineError,
                 unreadStale = unreadStale,
@@ -2239,6 +2243,7 @@ private fun RaftStructuralHomeShellContent(
     val inboxTotalCount = data.inboxTotalCount
     val savedCount = data.savedCount
     val draftsCount = data.draftsCount
+    val draftsHasMore = data.draftsHasMore
     val notifications = data.notifications
     val inlineError = data.inlineError
     val unreadStale = data.unreadStale
@@ -3183,7 +3188,7 @@ private fun RaftStructuralHomeShellContent(
                                 // Drafts (drafts_section_v0, botiverse/slock #12159): under Saved, the same kind of
                                 // row with its gray count (hidden at 0). Null: the flag is off, no row.
                                 if (draftsCount != null) {
-                                    item { HomeSidebarEntryRow(RaftLucideIconName.Pencil, labels.drafts, selected = sidebarSelection.topAction == RaftHomeSidebarTopSelection.Drafts, modifier = Modifier.padding(horizontal = HomeListRowHorizontalPadding), trailing = formatHomeSavedCount(draftsCount)?.let { count -> { RaftSidebarItemMeta(count) } }, onClick = if (sidebarInteractionsEnabled) onDraftsClickWithDismiss else null) }
+                                    item { HomeSidebarEntryRow(RaftLucideIconName.Pencil, labels.drafts, selected = sidebarSelection.topAction == RaftHomeSidebarTopSelection.Drafts, modifier = Modifier.padding(horizontal = HomeListRowHorizontalPadding), trailing = formatHomeDraftsCount(draftsCount, draftsHasMore)?.let { count -> { RaftSidebarItemMeta(count) } }, onClick = if (sidebarInteractionsEnabled) onDraftsClickWithDismiss else null) }
                                 }
                                 // The personal assistant (web phone Home, botiverse/slock #14598): after Saved and
                                 // Drafts, Ottie's round face where the others have a glyph; never selected.
@@ -8700,6 +8705,18 @@ private fun HomeSidebarLucideIcon(icon: RaftLucideIconName, size: Dp = raftSideb
 
 internal fun formatHomeSavedCount(savedCount: Int): String? =
     formatHomeSidebarBadgeCount(savedCount)
+
+/**
+ * Formats the Home sidebar Drafts count badge: hidden at 0, capped at `"99+"`, and suffixed with
+ * `"+"` (e.g. `"50+"`) when server-side Artifact review drafts hit the summary cap (`hasMore`).
+ */
+internal fun formatHomeDraftsCount(draftsCount: Int, hasMore: Boolean = false): String? =
+    when {
+        draftsCount <= 0 -> null
+        draftsCount >= 100 -> "99+"
+        hasMore -> "$draftsCount+"
+        else -> draftsCount.toString()
+    }
 
 /**
  * The long-press of a Home row or section header. The designsystem part takes it as its own

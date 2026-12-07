@@ -45,6 +45,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import build.raft.app.data.ARTIFACT_REVIEW_DRAFTS_FOCUS_REFRESH_MS
+import build.raft.app.data.ArtifactReviewDraftsState
 import build.raft.app.data.RaftAgentLounges
 import build.raft.app.data.DataRequestPriority
 import build.raft.app.data.HomeChannelRow
@@ -55,8 +57,10 @@ import build.raft.app.data.RaftDraftChannelPlace
 import build.raft.app.data.RaftDraftPlaceKind
 import build.raft.app.data.RaftFailedSendsSource
 import build.raft.app.data.RaftNetworkClient
+import build.raft.app.data.SharedArtifactReviewDraftsStore
 import build.raft.app.data.SharedConversationDirectoryState
 import build.raft.app.data.SharedPreferenceStore
+import build.raft.app.data.SharedServerFeatureFlags
 import build.raft.app.data.SharedTasksDataStore
 import build.raft.app.data.SharedTasksScope
 import build.raft.app.data.ThreadPendingSendFailedListing
@@ -142,6 +146,14 @@ internal sealed interface RaftDraftPlace {
         val parentChannelId: String?,
         val taskId: String?,
     ) : RaftDraftPlace
+
+    /** Pending server review draft(s) on a visible Artifact (`GET /api/artifacts/review-drafts`, slock#18510/#18514). */
+    data class Artifact(
+        val artifactId: String,
+        val title: String,
+        val draftCount: Int,
+        val hasImagesOnly: Boolean = false,
+    ) : RaftDraftPlace
 }
 
 /** `drafts_item_opened.place` (web `trackDraftsItemOpened`): only the kind of place goes out. */
@@ -150,6 +162,7 @@ internal fun RaftDraftPlace.productEventPlace(): RaftDraftPlaceKind =
         is RaftDraftPlace.Conversation -> if (directMessage) RaftDraftPlaceKind.Dm else RaftDraftPlaceKind.Channel
         is RaftDraftPlace.Thread -> RaftDraftPlaceKind.Thread
         is RaftDraftPlace.Task -> RaftDraftPlaceKind.Task
+        is RaftDraftPlace.Artifact -> RaftDraftPlaceKind.Artifact
     }
 
 /** What this device knows about the current server's conversations (Home rows and loaded tasks). */
@@ -324,16 +337,20 @@ internal data class RaftDraftListing(
      * there are no drafts (architecture review B, site 7).
      */
     val recordsKnown: Boolean = true,
+    /** True when server-side Artifact review drafts hit the 50-Artifact summary cap (`50+`). */
+    val hasMore: Boolean = false,
+    /** False while the initial Artifact review-draft summary load for this server is still in-flight. */
+    val artifactDraftsSettled: Boolean = true,
 ) {
     val count: Int
         get() = entries.size
 
     /**
-     * Every draft is placed (no server lookup outstanding), so [count] is what the page lists: web
-     * DraftsPanel's `settled`, when `drafts_page_viewed` goes out.
+     * Every draft is placed (no server lookup or initial Artifact summary load outstanding), so
+     * [count] is what the page lists: web DraftsPanel's `settled`, when `drafts_page_viewed` goes out.
      */
     val settled: Boolean
-        get() = lookupChannelIds.isEmpty()
+        get() = lookupChannelIds.isEmpty() && artifactDraftsSettled
 
     companion object {
         val Empty = RaftDraftListing()
@@ -341,18 +358,21 @@ internal data class RaftDraftListing(
 }
 
 private const val RaftFailedSendEntryKeyPrefix = "failed-send:"
+private const val RaftArtifactDraftEntryKeyPrefix = "artifact:"
 
 /**
- * The listed drafts and failed-to-send messages: a composer draft whose text is only whitespace
- * (an attachment or an "as task" toggle alone keeps a key) is not one; a failed-to-send message
- * with text or attachments is included; nor is one this server can't place. Newest first; drafts
- * saved before edit times were kept come last, in key order.
+ * The listed drafts, failed-to-send messages, and server-synced Artifact review drafts: a composer
+ * draft whose text is only whitespace (an attachment or an "as task" toggle alone keeps a key) is
+ * not one; a failed-to-send message with text or attachments is included; an Artifact review draft
+ * summary (including image-only drafts) is included; drafts this server can't place are omitted.
+ * Newest first; drafts saved before edit times were kept come last, in key order.
  */
 internal fun raftDraftListing(
     drafts: List<SharedThreadComposerDraftListing>,
     directory: RaftDraftDirectory,
     lookups: Map<String, RaftDraftChannelPlace?>,
     failedSends: List<ThreadPendingSendFailedListing> = emptyList(),
+    artifactDrafts: ArtifactReviewDraftsState = ArtifactReviewDraftsState.Empty,
 ): RaftDraftListing {
     val entries = mutableListOf<RaftDraftEntry>()
     val lookupIds = linkedSetOf<String>()
@@ -390,6 +410,22 @@ internal fun raftDraftListing(
             RaftDraftPlaceResolution.NotHere -> Unit
         }
     }
+    artifactDrafts.entries.forEach { summary ->
+        val hasImagesOnly = summary.previewText.isBlank() && summary.latestHasImages
+        entries +=
+            RaftDraftEntry(
+                key = "$RaftArtifactDraftEntryKeyPrefix${summary.artifactId}",
+                text = summary.previewText,
+                editedAtEpochMillis = summary.updatedAtEpochMillis,
+                place =
+                    RaftDraftPlace.Artifact(
+                        artifactId = summary.artifactId,
+                        title = summary.title,
+                        draftCount = summary.draftCount,
+                        hasImagesOnly = hasImagesOnly,
+                    ),
+            )
+    }
     val deduplicated =
         entries
             .sortedWith(RaftDraftEntryOrder)
@@ -400,7 +436,12 @@ internal fun raftDraftListing(
                     entry.place.canonicalDraftListIdentity()
                 }
             }
-    return RaftDraftListing(entries = deduplicated, lookupChannelIds = lookupIds)
+    return RaftDraftListing(
+        entries = deduplicated,
+        lookupChannelIds = lookupIds,
+        hasMore = artifactDrafts.hasMore,
+        artifactDraftsSettled = artifactDrafts.settled,
+    )
 }
 
 private fun RaftDraftPlace.canonicalDraftListIdentity(): String =
@@ -408,6 +449,7 @@ private fun RaftDraftPlace.canonicalDraftListIdentity(): String =
         is RaftDraftPlace.Conversation -> "conv:$directMessage:$channelId"
         is RaftDraftPlace.Thread -> "thread:$parentChannelId:$parentMessageId"
         is RaftDraftPlace.Task -> "task:$conversationChannelId"
+        is RaftDraftPlace.Artifact -> "artifact:$artifactId"
     }
 
 private val RaftDraftEntryOrder =
@@ -690,6 +732,8 @@ internal class RaftDraftsSource(
     val networkClient: RaftNetworkClient?,
     val tasksDataStore: SharedTasksDataStore?,
     val failedSendsSource: RaftFailedSendsSource? = null,
+    val artifactReviewDraftsStore: SharedArtifactReviewDraftsStore? = null,
+    val serverFeatureFlags: SharedServerFeatureFlags? = null,
 )
 
 /**
@@ -716,6 +760,10 @@ internal val SharedRaftDraftPlaceLookups =
 
 internal const val RaftDraftLookupRetryMillis = 30_000L
 
+private val EmptyArtifactReviewDraftsStatesFlow:
+    StateFlow<Map<SharedArtifactReviewDraftsStore.Scope, ArtifactReviewDraftsState>> =
+    MutableStateFlow(emptyMap())
+
 /**
  * The current server's draft listing (composer drafts + durably failed sends), kept up to date with
  * the draft store, pending-send journal, Home and the task store, asking the server (three at a
@@ -731,6 +779,15 @@ internal fun rememberRaftDraftListing(
     refreshTick: Int = 0,
     lookups: RaftDraftPlaceLookups = SharedRaftDraftPlaceLookups,
     failedSendsSource: RaftFailedSendsSource? = null,
+    artifactReviewDraftsStore: SharedArtifactReviewDraftsStore? = null,
+    /** Whether `workspace_artifacts_v0` is loaded and enabled for [directory]'s server. */
+    artifactsEnabled: Boolean = false,
+    /** Signed-in user ID for scoping server-synced Artifact review drafts. */
+    accountId: String? = null,
+    /** True on the Drafts page itself: forces a fresh `GET /api/artifacts/review-drafts` on mount / return. */
+    refreshArtifactDraftsOnMount: Boolean = false,
+    /** False when the hosting surface (e.g. Home tab) is covered/inactive so no background refresh fires. */
+    artifactRefreshActive: Boolean = true,
 ): RaftDraftListing {
     if (directory == null || draftPersistSlice == null) return RaftDraftListing.Empty
     val records by draftPersistSlice.activeDraftRecordsState.collectAsState()
@@ -749,9 +806,35 @@ internal fun rememberRaftDraftListing(
     val boundAccount by lookups.boundAccountState.collectAsState()
     val serverAnswers =
         boundAccount?.let { account -> allAnswers[RaftDraftPlaceLookups.Scope(account, directory.serverId)] }.orEmpty()
+    val artifactAccountId = accountId?.trim()?.takeIf { it.isNotEmpty() }
+    val allArtifactDrafts by (artifactReviewDraftsStore?.states ?: EmptyArtifactReviewDraftsStatesFlow).collectAsState()
+    val artifactDrafts =
+        if (artifactsEnabled && artifactReviewDraftsStore != null && artifactAccountId != null) {
+            allArtifactDrafts[SharedArtifactReviewDraftsStore.Scope(artifactAccountId, directory.serverId)]
+                ?: ArtifactReviewDraftsState.Unsettled
+        } else {
+            ArtifactReviewDraftsState.Empty
+        }
+    if (artifactsEnabled && artifactReviewDraftsStore != null && artifactAccountId != null && artifactRefreshActive) {
+        LaunchedEffect(
+            artifactReviewDraftsStore,
+            artifactAccountId,
+            directory.serverId,
+            refreshTick,
+            refreshArtifactDraftsOnMount,
+        ) {
+            artifactReviewDraftsStore.refresh(
+                accountId = artifactAccountId,
+                serverId = directory.serverId,
+                force = refreshArtifactDraftsOnMount,
+                minAgeMillis = if (refreshArtifactDraftsOnMount) null else ARTIFACT_REVIEW_DRAFTS_FOCUS_REFRESH_MS,
+                priority = if (refreshArtifactDraftsOnMount) DataRequestPriority.Visible else DataRequestPriority.Background,
+            )
+        }
+    }
     val listing =
-        remember(drafts, failedSends, directory, serverAnswers, recordsKnown) {
-            raftDraftListing(drafts, directory, serverAnswers, failedSends).copy(recordsKnown = recordsKnown)
+        remember(drafts, failedSends, artifactDrafts, directory, serverAnswers, recordsKnown) {
+            raftDraftListing(drafts, directory, serverAnswers, failedSends, artifactDrafts).copy(recordsKnown = recordsKnown)
         }
     if (networkClient != null && boundAccount != null) {
         LaunchedEffect(boundAccount, directory.serverId, listing.lookupChannelIds, networkClient) {
@@ -816,6 +899,8 @@ internal fun RaftDraftEntry.toHomeMessageOpenRequest(
                 conversationDirectory,
             )
         }
+        // Artifact drafts open in the Artifact viewer with comments expanded, not as a conversation thread.
+        is RaftDraftPlace.Artifact -> null
     }
 
 private fun resolveRaftDraftOpenRequest(
@@ -854,6 +939,9 @@ internal data class RaftDraftRowLabels(
     val unknownConversation: String,
     val prefix: (String) -> String,
     val attachments: (Int) -> String = { count -> if (count == 1) "1 attachment" else "$count attachments" },
+    val untitledArtifact: String = "Untitled Artifact",
+    val artifactPendingCount: (Int) -> String = { count -> if (count == 1) "1 draft" else "$count drafts" },
+    val artifactImageOnly: String = "Image",
 )
 
 private fun HomeConversationRow.raftDraftDmPeer(): ActivityConversationDmPeer =
@@ -886,6 +974,7 @@ internal fun RaftDraftEntry.toRaftDraftRowModel(directory: RaftDraftDirectory, l
         threadInDirectMessage: Boolean = false,
         taskConversation: Boolean = false,
         lounge: ActivityConversationLounge? = null,
+        objectIcon: RaftLucideIconName? = null,
     ) = ActivityConversationRowModel(
         leadingKind = kind,
         dmPeer = dmPeer,
@@ -905,6 +994,7 @@ internal fun RaftDraftEntry.toRaftDraftRowModel(directory: RaftDraftDirectory, l
         taskStatus = null,
         taskConversation = taskConversation,
         lounge = lounge,
+        objectIcon = objectIcon,
     )
     // Agent Lounge v0: a draft in a Lounge (or a thread in one) names the Lounge; no list holds it.
     fun loungeOf(channelId: String?): ActivityConversationLounge? =
@@ -989,6 +1079,29 @@ internal fun RaftDraftEntry.toRaftDraftRowModel(directory: RaftDraftDirectory, l
                 isFailedSend = isFailedSend,
             )
         }
+        is RaftDraftPlace.Artifact -> {
+            val title = place.title.trim().ifEmpty { labels.untitledArtifact }
+            val artifactPreview =
+                rawPreview.ifEmpty {
+                    if (place.hasImagesOnly) labels.artifactImageOnly else ""
+                }
+            RaftDraftRowModel(
+                key = key,
+                leading =
+                    leading(
+                        ActivityConversationLeadingKind.Object,
+                        dmPeer = null,
+                        channelSymbol = "#",
+                        objectIcon = RaftLucideIconName.Artifact,
+                    ),
+                leadingLabel = title,
+                title = title,
+                prefix = if (place.draftCount > 1) labels.prefix(labels.artifactPendingCount(place.draftCount)) else null,
+                preview = artifactPreview,
+                editedAt = editedAt,
+                isFailedSend = false,
+            )
+        }
     }
 }
 
@@ -1000,7 +1113,20 @@ internal fun rememberRaftDraftRowLabels(): RaftDraftRowLabels {
     val prefix = stringResource(Res.string.activity_list_thread_channel, RaftDraftLabelSlot)
     val attachmentsOne = stringResource(Res.string.thread_inline_reply_attachments_one)
     val attachmentsMany = stringResource(Res.string.thread_inline_reply_attachments_many, 0)
-    return remember(threadIn, taskUntitled, unknown, prefix, attachmentsOne, attachmentsMany) {
+    val untitledArtifact = stringResource(Res.string.artifacts_activity_untitled)
+    val artifactPendingCount = stringResource(Res.string.drafts_row_artifact_pending_count, 0)
+    val artifactImageOnly = stringResource(Res.string.drafts_row_artifact_image)
+    return remember(
+        threadIn,
+        taskUntitled,
+        unknown,
+        prefix,
+        attachmentsOne,
+        attachmentsMany,
+        untitledArtifact,
+        artifactPendingCount,
+        artifactImageOnly,
+    ) {
         RaftDraftRowLabels(
             threadIn = { name -> threadIn.replace(RaftDraftLabelSlot, name) },
             taskUntitled = taskUntitled,
@@ -1009,6 +1135,9 @@ internal fun rememberRaftDraftRowLabels(): RaftDraftRowLabels {
             attachments = { count ->
                 if (count <= 1) attachmentsOne else attachmentsMany.replace("0", count.toString())
             },
+            untitledArtifact = untitledArtifact,
+            artifactPendingCount = { count -> artifactPendingCount.replace("0", count.toString()) },
+            artifactImageOnly = artifactImageOnly,
         )
     }
 }
@@ -1206,12 +1335,21 @@ internal fun RaftDraftsPanel(
     inlineListSelection: RaftInlineListSelection? = null,
     /** False while the drafts are not read yet: no empty state ([RaftDraftListing.recordsKnown]). */
     recordsKnown: Boolean = true,
+    /** True when server-side Artifact review drafts hit the summary cap (`50+`). */
+    hasMore: Boolean = false,
+    /** False while initial server draft lookups are still in-flight: avoid flashing empty state. */
+    settled: Boolean = true,
 ) {
     var selectedKey by remember { mutableStateOf<String?>(null) }
     Column(Modifier.fillMaxSize().background(RaftTheme.colors.layerCanvas)) {
         RaftPanelBackHeader(
             title = stringResource(Res.string.drafts_title),
-            subtitle = stringResource(if (rows.size == 1) Res.string.drafts_count_one else Res.string.drafts_count, rows.size),
+            subtitle =
+                when {
+                    hasMore -> stringResource(Res.string.drafts_count_more, rows.size)
+                    rows.size == 1 -> stringResource(Res.string.drafts_count_one, rows.size)
+                    else -> stringResource(Res.string.drafts_count, rows.size)
+                },
             onBack = onClose,
             topSafeArea = topSafeAreaPadding,
             onTitleClick = onTitleClick,
@@ -1222,7 +1360,7 @@ internal fun RaftDraftsPanel(
             modifier = Modifier.fillMaxWidth().weight(1f),
             contentPadding = PaddingValues(top = 4.dp),
         ) {
-            if (rows.isEmpty() && recordsKnown) {
+            if (rows.isEmpty() && recordsKnown && settled) {
                 item(key = "drafts-empty") {
                     RaftEmptyState(
                         title = stringResource(Res.string.drafts_empty_title),

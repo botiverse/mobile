@@ -73,12 +73,11 @@ const val RAFT_PRODUCT_EVENTS_HEAD_SIDEBAR_ACTIVITY_SLOCK_SHA: String = "cff8ab3
 const val RAFT_PRODUCT_ENTRY_EVENTS_BASE_SLOCK_SHA: String = "3e959613eeeaa80607e826792c1f72bd17459191"
 
 /**
- * botiverse/slock #13636 head (gated features with no server record; live in server v1.21.61):
- * `drafts_page_viewed` (`DRAFT_COUNT_BUCKETS`) and `drafts_item_opened` (`DRAFT_PLACES`), both
- * registered for `APP_CLIENTS` (`agent_read_progress_shown` went with the feature). Web emitters:
- * `packages/web/src/analytics/gatedFeatures.ts`, re-read on staging @ 987c47fa6ca2eb03fcace5777f807cd17070cea9.
+ * botiverse/slock #13636 / #18514 head (gated features with no server record):
+ * `drafts_page_viewed` (`DRAFT_COUNT_BUCKETS`) and `drafts_item_opened` (`DRAFT_PLACES`,
+ * including `artifact` per #proj-workspace:#508), both registered for `APP_CLIENTS`.
  */
-const val RAFT_PRODUCT_EVENTS_GATED_FEATURES_SLOCK_SHA: String = "a5a145f9fe3ce4da49cba8e7d2ec39293c1f1270"
+const val RAFT_PRODUCT_EVENTS_GATED_FEATURES_SLOCK_SHA: String = "5b5c5ab9bf402be393d6d027e6074a537a24f7f3"
 
 /**
  * botiverse/slock #17695 (merged on staging as this commit, live in server v1.50.0 `ebd9713c`):
@@ -472,13 +471,14 @@ fun raftDraftCountBucket(count: Int): RaftDraftCountBucket =
         else -> RaftDraftCountBucket.SixOrMore
     }
 
-/** `DRAFT_PLACES`: the kind of conversation a draft was started in. */
+/** `DRAFT_PLACES`: where a draft was started (a channel/DM/thread/task composer or an Artifact's comments). */
 @Serializable
 enum class RaftDraftPlaceKind(val wire: String) {
     @SerialName("channel") Channel("channel"),
     @SerialName("dm") Dm("dm"),
     @SerialName("thread") Thread("thread"),
     @SerialName("task") Task("task"),
+    @SerialName("artifact") Artifact("artifact"),
 }
 
 /** `app_rating_prompt_requested.trigger`: the moment after which the app asked for a store rating. */

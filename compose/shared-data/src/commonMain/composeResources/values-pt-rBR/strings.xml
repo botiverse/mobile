@@ -3187,11 +3187,14 @@
     <string name="drafts_title">Rascunhos</string>
     <string name="drafts_count">%1$d rascunhos</string>
     <string name="drafts_count_one">%1$d rascunho</string>
+    <string name="drafts_count_more">%1$d+ rascunhos</string>
     <string name="drafts_row_thread_in">Thread em %1$s</string>
     <string name="drafts_row_task_untitled">Tarefa</string>
     <string name="drafts_row_unknown_conversation">Uma conversa</string>
     <string name="drafts_row_draft_label">Rascunho:</string>
     <string name="drafts_row_failed_send_label">Falha ao enviar:</string>
+    <string name="drafts_row_artifact_pending_count">%1$d rascunhos</string>
+    <string name="drafts_row_artifact_image">Imagem</string>
     <string name="drafts_empty_title">Nenhum rascunho</string>
     <string name="drafts_empty_detail">Uma mensagem que você começa e não envia fica aqui, de qualquer conversa.</string>
     <string name="saved_action_load_more">Carregar mais</string>

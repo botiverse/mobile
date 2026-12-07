@@ -1681,6 +1681,21 @@ private fun RaftArtifactViewerWebBody(
         onDispose {
             raftLogInfo(RAFT_ARTIFACT_VIEWER_DIAGNOSTICS_TAG, "artifact_viewer_closed $latestState")
             RaftArtifactViewerPrewarmSignal.noteViewerClosed()
+            // Refresh server-synced Artifact review draft summaries after closing the viewer so
+            // any draft added, edited, submitted, or discarded in the WebView updates the Drafts
+            // badge and inline Drafts list promptly (#proj-workspace:#508). Only act while the
+            // same signed-in account is still active (guarding against sign-out / account switch).
+            val liveScope = host.scope()
+            if (liveScope != null && liveScope.accountId == scope.accountId) {
+                host.sharedStores.artifactReviewDraftsStore.invalidateServer(scope.serverId)
+                if (liveScope == scope && appShellArtifactsShown(host.sharedStores.serverFeatureFlags, scope.serverId)) {
+                    host.sharedStores.artifactReviewDraftsStore.refresh(
+                        accountId = scope.accountId,
+                        serverId = scope.serverId,
+                        force = true,
+                    )
+                }
+            }
             // Keep-alive parks this page's WebView right as it leaves composition: align cache metadata with
             // the document actually parked under [currentActiveSlotKey], and never leave an un-embedded or
             // stale-scope document parked in keep-alive.

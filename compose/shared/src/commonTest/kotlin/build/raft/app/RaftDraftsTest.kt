@@ -1,9 +1,12 @@
 package build.raft.app
 
+import build.raft.app.data.ArtifactReviewDraftSummary
+import build.raft.app.data.ArtifactReviewDraftsState
 import build.raft.app.data.HomeChannelRow
 import build.raft.app.data.HomeDirectMessageRow
 import build.raft.app.data.InMemoryRaftKeyValueStore
 import build.raft.app.data.RaftDraftChannelPlace
+import build.raft.app.data.RaftDraftPlaceKind
 import build.raft.app.data.SharedConversationDirectoryState
 import build.raft.app.data.ThreadPendingSendFailedListing
 import build.raft.app.data.parseRaftDraftChannelPlace
@@ -886,5 +889,89 @@ class RaftDraftsTest {
         assertEquals(1, resolved.count)
         assertTrue(resolved.entries.single().isFailedSend)
         assertEquals(RaftDraftPlace.Conversation("unjoined-chan", directMessage = false), resolved.entries.single().place)
+    }
+
+    @Test
+    fun artifactReviewDraftsMergeSortFormatRowsAndPropagateHasMoreAndSettled() {
+        val convDraft = draft(root("general"), "hello channel", 200L)
+        val artifactState =
+            ArtifactReviewDraftsState(
+                entries =
+                    listOf(
+                        ArtifactReviewDraftSummary(
+                            artifactId = "pt_11111111-1111-4111-8111-111111111111",
+                            title = "Design Review",
+                            draftCount = 3,
+                            previewText = "Check @Alice notes",
+                            latestHasImages = false,
+                            updatedAtIso = "2026-12-07T05:00:00.000Z",
+                            updatedAtEpochMillis = 300L,
+                        ),
+                        ArtifactReviewDraftSummary(
+                            artifactId = "pt_22222222-2222-4222-8222-222222222222",
+                            title = "  ",
+                            draftCount = 1,
+                            previewText = "",
+                            latestHasImages = true,
+                            updatedAtIso = "2026-12-07T04:00:00.000Z",
+                            updatedAtEpochMillis = 100L,
+                        ),
+                    ),
+                hasMore = true,
+                settled = false,
+            )
+
+        val listing =
+            raftDraftListing(
+                drafts = listOf(convDraft),
+                directory = directory,
+                lookups = emptyMap(),
+                artifactDrafts = artifactState,
+            )
+        assertEquals(3, listing.count)
+        assertTrue(listing.hasMore)
+        assertEquals(false, listing.settled)
+        assertEquals(
+            listOf(
+                "artifact:pt_11111111-1111-4111-8111-111111111111",
+                "send=general|parent=_|mention=general",
+                "artifact:pt_22222222-2222-4222-8222-222222222222",
+            ),
+            listing.entries.map { it.key },
+        )
+        assertEquals(RaftDraftPlaceKind.Artifact, listing.entries[0].place.productEventPlace())
+        assertNull(listing.entries[0].toHomeMessageOpenRequest("s1", directory, SharedConversationDirectoryState()))
+
+        val labels =
+            RaftDraftRowLabels(
+                threadIn = { "Thread in $it" },
+                taskUntitled = "Task",
+                unknownConversation = "A conversation",
+                prefix = { "$it ·" },
+                untitledArtifact = "Untitled Artifact",
+                artifactPendingCount = { count -> "$count drafts" },
+                artifactImageOnly = "Image",
+            )
+        val firstRow = listing.entries[0].toRaftDraftRowModel(directory, labels)
+        assertEquals(ActivityConversationLeadingKind.Object, firstRow.leading.leadingKind)
+        assertEquals(RaftLucideIconName.Artifact, firstRow.leading.objectIcon)
+        assertEquals("Design Review", firstRow.title)
+        assertEquals("3 drafts ·", firstRow.prefix)
+        assertEquals("Check @Alice notes", firstRow.preview)
+
+        val imageOnlyRow = listing.entries[2].toRaftDraftRowModel(directory, labels)
+        assertEquals("Untitled Artifact", imageOnlyRow.title)
+        assertNull(imageOnlyRow.prefix)
+        assertEquals("Image", imageOnlyRow.preview)
+    }
+
+    @Test
+    fun formatHomeDraftsCountShowsPlusWhenHasMoreAndCapsAt99Plus() {
+        assertNull(formatHomeDraftsCount(0, hasMore = false))
+        assertNull(formatHomeDraftsCount(0, hasMore = true))
+        assertEquals("5", formatHomeDraftsCount(5, hasMore = false))
+        assertEquals("50+", formatHomeDraftsCount(50, hasMore = true))
+        assertEquals("99+", formatHomeDraftsCount(100, hasMore = false))
+        assertEquals("99+", formatHomeDraftsCount(100, hasMore = true))
     }
 }
