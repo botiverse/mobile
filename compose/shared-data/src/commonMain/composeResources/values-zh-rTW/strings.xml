@@ -3187,11 +3187,14 @@
     <string name="drafts_title">草稿</string>
     <string name="drafts_count">%1$d 則</string>
     <string name="drafts_count_one">%1$d 則</string>
+    <string name="drafts_count_more">%1$d+ 則</string>
     <string name="drafts_row_thread_in">%1$s 中的討論串</string>
     <string name="drafts_row_task_untitled">任務</string>
     <string name="drafts_row_unknown_conversation">某個對話</string>
     <string name="drafts_row_draft_label">草稿：</string>
     <string name="drafts_row_failed_send_label">傳送失敗：</string>
+    <string name="drafts_row_artifact_pending_count">%1$d 則草稿</string>
+    <string name="drafts_row_artifact_image">圖片</string>
     <string name="drafts_empty_title">沒有草稿</string>
     <string name="drafts_empty_detail">在任何對話裡寫了但沒送出的訊息，都會留在這裡。</string>
     <string name="saved_action_load_more">載入更多</string>

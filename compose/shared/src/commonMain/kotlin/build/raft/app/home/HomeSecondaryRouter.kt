@@ -112,6 +112,7 @@ import build.raft.app.data.NetworkRaftWebSearchApi
 import build.raft.app.data.SearchArtifactsEvent
 import build.raft.app.data.SearchArtifactsIntent
 import build.raft.app.data.SharedSearchArtifactsStore
+import build.raft.app.data.ArtifactKind
 import build.raft.app.data.ArtifactLinkTarget
 import build.raft.app.data.asSearchArtifactsSource
 import build.raft.app.data.asSearchCoreGroupsSource
@@ -1597,18 +1598,37 @@ private fun HomeDraftsRouterContent(
     val conversationNotReadyMessage = stringResource(Res.string.home_error_conversation_not_ready)
     val homeStateFlow = remember(environment.sharedHomeStore) { environment.sharedHomeStore?.state ?: flowOf(null) }
     val homeState by homeStateFlow.collectAsState(environment.sharedHomeStore?.state?.value)
-    val snapshot = (homeState?.content as? SharedHomeContentState.Content)?.snapshot
+    val homeContent = homeState?.content as? SharedHomeContentState.Content
+    val snapshot = homeContent?.snapshot
     val serverId = snapshot?.server?.id?.value
+    val accountId = homeContent?.session?.user?.id
+    val sharedStores = remember(environment.bridge) { RaftSharedStoreRegistry.get(environment.bridge) }
+    val artifactsFlagRevision by sharedStores.serverFeatureFlags.snapshotRevision.collectAsState()
+    val artifactsEnabled =
+        remember(serverId, artifactsFlagRevision) {
+            appShellArtifactsShown(sharedStores.serverFeatureFlags, serverId)
+        }
+    val openArtifactWebPage = rememberRaftWebPageOpener()
+    val artifactsWebBaseUrl = remember(sharedStores) { standaloneSettingsWebBaseUrl(sharedStores.apiEnvironmentStore) }
+    val artifactOpener =
+        rememberRaftArtifactOpener(
+            conversationId = null,
+            storeScope = environment.storeScope,
+        ) { openArtifactWebPage(artifactWebUrl(artifactsWebBaseUrl, it)) }
     val source =
         remember(
             environment.networkClient,
             environment.tasksDataStore,
             environment.failedSendsSource,
+            sharedStores.artifactReviewDraftsStore,
+            sharedStores.serverFeatureFlags,
         ) {
             RaftDraftsSource(
                 networkClient = environment.networkClient,
                 tasksDataStore = environment.tasksDataStore,
                 failedSendsSource = environment.failedSendsSource,
+                artifactReviewDraftsStore = sharedStores.artifactReviewDraftsStore,
+                serverFeatureFlags = sharedStores.serverFeatureFlags,
             )
         }
     val directory = rememberRaftDraftDirectory(source, snapshot)
@@ -1619,6 +1639,10 @@ private fun HomeDraftsRouterContent(
             networkClient = environment.networkClient,
             refreshTick = routeVisibleTick,
             failedSendsSource = environment.failedSendsSource,
+            artifactReviewDraftsStore = sharedStores.artifactReviewDraftsStore,
+            artifactsEnabled = artifactsEnabled,
+            accountId = accountId,
+            refreshArtifactDraftsOnMount = true,
         )
     val labels = rememberRaftDraftRowLabels()
     val rows =
@@ -1658,9 +1682,32 @@ private fun HomeDraftsRouterContent(
         RaftDraftsPanel(
             rows = rows,
             recordsKnown = listing.recordsKnown,
+            hasMore = listing.hasMore,
+            settled = listing.settled,
             onClose = { environment.inlineOnClose?.invoke() ?: environment.pager.closeHomeSecondaryPage() },
             onOpen = { key ->
                 val entry = listing.entries.firstOrNull { it.key == key } ?: return@RaftDraftsPanel
+                val artifactPlace = entry.place as? RaftDraftPlace.Artifact
+                if (artifactPlace != null) {
+                    RaftProductEvents.draftsItemOpened(artifactPlace.productEventPlace())
+                    val target = ArtifactLinkTarget(artifactPlace.artifactId)
+                    val header =
+                        artifactPlace.title.trim().takeIf { it.isNotEmpty() }?.let { title ->
+                            RaftArtifactViewerHeader(
+                                id = artifactPlace.artifactId,
+                                title = title,
+                                kind = ArtifactKind.Other,
+                                version = null,
+                            )
+                        }
+                    artifactOpener.open(
+                        target = target,
+                        header = header,
+                        source = "home_drafts",
+                        opening = RaftArtifactViewerOpening(panel = "comments", commentId = null),
+                    )
+                    return@RaftDraftsPanel
+                }
                 val dir = directory ?: return@RaftDraftsPanel
                 val request = entry.toHomeMessageOpenRequest(dir.serverId, dir, conversationDirectory)
                 if (request == null) {

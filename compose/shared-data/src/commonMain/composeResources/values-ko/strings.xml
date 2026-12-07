@@ -3187,11 +3187,14 @@
     <string name="drafts_title">임시 저장</string>
     <string name="drafts_count">초안 %1$d개</string>
     <string name="drafts_count_one">초안 %1$d개</string>
+    <string name="drafts_count_more">초안 %1$d+개</string>
     <string name="drafts_row_thread_in">%1$s의 스레드</string>
     <string name="drafts_row_task_untitled">작업</string>
     <string name="drafts_row_unknown_conversation">대화</string>
     <string name="drafts_row_draft_label">임시 저장:</string>
     <string name="drafts_row_failed_send_label">전송 실패:</string>
+    <string name="drafts_row_artifact_pending_count">임시 저장 %1$d개</string>
+    <string name="drafts_row_artifact_image">이미지</string>
     <string name="drafts_empty_title">임시 저장된 메시지가 없어요</string>
     <string name="drafts_empty_detail">어느 대화에서든 쓰다가 보내지 않은 메시지가 여기에 남아요.</string>
     <string name="saved_action_load_more">더 불러오기</string>

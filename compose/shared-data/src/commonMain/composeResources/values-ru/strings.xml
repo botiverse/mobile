@@ -3187,11 +3187,14 @@
     <string name="drafts_title">Черновики</string>
     <string name="drafts_count">Черновиков: %1$d</string>
     <string name="drafts_count_one">%1$d черновик</string>
+    <string name="drafts_count_more">%1$d+ черновиков</string>
     <string name="drafts_row_thread_in">Ветка в чате %1$s</string>
     <string name="drafts_row_task_untitled">Задача</string>
     <string name="drafts_row_unknown_conversation">Неизвестный чат</string>
     <string name="drafts_row_draft_label">Черновик:</string>
     <string name="drafts_row_failed_send_label">Не отправлено:</string>
+    <string name="drafts_row_artifact_pending_count">Черновиков: %1$d</string>
+    <string name="drafts_row_artifact_image">Изображение</string>
     <string name="drafts_empty_title">Нет черновиков</string>
     <string name="drafts_empty_detail">Начатые, но не отправленные сообщения из любого чата ждут вас здесь.</string>
     <string name="saved_action_load_more">Загрузить ещё</string>

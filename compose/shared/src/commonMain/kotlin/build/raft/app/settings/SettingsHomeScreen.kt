@@ -675,6 +675,14 @@ internal fun SharedHomeScreen(
                     }
                 }
             // Drafts (drafts_section_v0): the row's count is the Drafts list's length, placed the same way.
+            val draftFlags = serverFeatureFlags ?: draftsSource?.serverFeatureFlags
+            val draftArtifactsFlagRevisionFlow =
+                remember(draftFlags) { draftFlags?.snapshotRevision ?: kotlinx.coroutines.flow.flowOf(0L) }
+            val draftArtifactsFlagRevision by draftArtifactsFlagRevisionFlow.collectAsState(draftFlags?.snapshotRevision?.value ?: 0L)
+            val draftArtifactsEnabled =
+                remember(draftFlags, snapshot.server.id.value, draftArtifactsFlagRevision) {
+                    draftFlags != null && build.raft.app.appShellArtifactsShown(draftFlags, snapshot.server.id.value)
+                }
             val draftDirectory = rememberRaftDraftDirectory(draftsSource, snapshot)
             val draftListing =
                 rememberRaftDraftListing(
@@ -683,6 +691,10 @@ internal fun SharedHomeScreen(
                     networkClient = draftsSource?.networkClient,
                     refreshTick = if (active) 1 else 0,
                     failedSendsSource = draftsSource?.failedSendsSource,
+                    artifactReviewDraftsStore = draftsSource?.artifactReviewDraftsStore,
+                    artifactsEnabled = draftArtifactsEnabled,
+                    accountId = current.session.user.id,
+                    artifactRefreshActive = active,
                 )
             val conversationDirectoryIds =
                 remember(snapshot.channels, snapshot.directMessages) {
@@ -969,6 +981,7 @@ internal fun SharedHomeScreen(
                 ),
                 savedCount = savedCount,
                 draftsCount = draftListing.count.takeIf { draftDirectory != null && draftListing.recordsKnown },
+                draftsHasMore = draftListing.hasMore,
                 onAssistantClick =
                     build.raft.app.assistant.rememberHomeAssistantRow(assistantEntry, snapshot.server.id.value, current.session.user.id, snapshot.server.role),
                 serverSwitcherExpanded = serverSwitcherExpanded,

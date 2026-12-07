@@ -975,6 +975,22 @@ internal class RaftSharedStoreProvider private constructor(
     val artifactAttachmentSavesStore: SharedArtifactAttachmentSavesStore by artifactAttachmentSavesStoreLazy
 
     /**
+     * Workspace Artifacts: per-server pending review draft summaries (`GET /api/artifacts/review-drafts`,
+     * botiverse/slock #18510 / #18514, `#proj-workspace:#508`) merged into the sidebar Drafts count and
+     * Drafts panel.
+     */
+    private val artifactReviewDraftsStoreLazy = lazy {
+        val clock = kotlin.time.TimeSource.Monotonic.markNow()
+        SharedArtifactReviewDraftsStore(
+            api = NetworkRaftArtifactReviewDraftsApi(networkClient),
+            scope = RaftStoreThreading.newScope(),
+            nowMillis = { clock.elapsedNow().inWholeMilliseconds },
+            diagnosticsLogger = sharedInfoLogger("SlockArtifacts", "artifact_review_drafts"),
+        )
+    }
+    val artifactReviewDraftsStore: SharedArtifactReviewDraftsStore by artifactReviewDraftsStoreLazy
+
+    /**
      * Workspace Artifacts: the reader's own Follow / Unfollow answers shared across Artifacts Home
      * lists and message cards (`PUT`/`DELETE /api/artifacts/:id/subscription`, slock #16357).
      */
@@ -1265,6 +1281,7 @@ internal class RaftSharedStoreProvider private constructor(
                 if (installedAppOriginsCacheLazy.isInitialized()) installedAppOriginsCache.clearAll()
                 if (artifactSummaryStoreLazy.isInitialized()) artifactSummaryStore.clearAll()
                 if (artifactAttachmentSavesStoreLazy.isInitialized()) artifactAttachmentSavesStore.clearAll()
+                if (artifactReviewDraftsStoreLazy.isInitialized()) artifactReviewDraftsStore.clearAll()
                 if (artifactFollowStoreLazy.isInitialized()) artifactFollowStore.clearAll()
                 if (artifactScreenshotStoreLazy.isInitialized()) artifactScreenshotStore.clearAll()
                 artifactScreenshotDiskCache.clearAllAsync(threadSendScope)
@@ -3692,6 +3709,9 @@ internal class RaftSharedStoreProvider private constructor(
                 }
                 if (artifactAttachmentSavesStoreLazy.isInitialized()) {
                     artifactAttachmentSavesStore.dropServer(grant.serverId)
+                }
+                if (artifactReviewDraftsStoreLazy.isInitialized()) {
+                    artifactReviewDraftsStore.dropServer(grant.serverId)
                 }
                 if (artifactFollowStoreLazy.isInitialized()) {
                     artifactFollowStore.dropServer(grant.serverId)
