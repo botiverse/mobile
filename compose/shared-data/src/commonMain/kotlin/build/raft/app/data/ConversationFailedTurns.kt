@@ -46,6 +46,12 @@ import kotlinx.serialization.json.put
 /** Countdown refresh cadence for future `quota_exhausted` reset times (slock `QUOTA_TICK_MS`). */
 const val FAILED_TURN_QUOTA_TICK_MS: Long = 60_000L
 
+/** Server failed-turn row TTL (24 hours; slock `FAILED_TURN_NOTICE_TTL_MS`). */
+const val FAILED_TURN_NOTICE_TTL_MS: Long = 24L * 60L * 60_000L
+
+/** Safety margin before the 24h TTL expires (slock `QUOTA_AUTO_RESUME_TTL_MARGIN_MS`). */
+const val QUOTA_AUTO_RESUME_TTL_MARGIN_MS: Long = 60_000L
+
 /**
  * Matches web/shared `isFailedTurnQuotaResetElapsed` (botiverse/slock#18396): a `quota_exhausted`
  * notice with a known `resetsAt` that has not been unblocked early by a manager (`canRetry == false`)
@@ -59,6 +65,36 @@ fun isFailedTurnQuotaResetElapsed(
     if (notice.canRetry) return false
     val resetsAtMs = notice.resetsAt?.let(::parseRaftTimestampEpochMillisOrNull) ?: return false
     return nowMs >= resetsAtMs
+}
+
+/**
+ * Matches web/shared `isQuotaAutoResumeEligible` (botiverse/slock#18502/#18504, `#proj-runtime:#151`):
+ * a `quota_exhausted` notice is eligible for automatic continuation when `resetsAt` is present
+ * (which the server nulls out whenever a manager clears the blocker via `blockerClearedAt`) and
+ * lands cleanly before the row's 24h TTL expires with [QUOTA_AUTO_RESUME_TTL_MARGIN_MS] headroom.
+ * Weekly/multi-day limits (>24h) return false so the UI never promises auto-resume.
+ */
+fun isQuotaAutoResumeEligible(notice: AgentFailedTurnNotice): Boolean {
+    if (notice.failureClass != AgentFailedTurnFailureClass.QuotaExhausted) return false
+    val resetsAtMs = notice.resetsAt?.let(::parseRaftTimestampEpochMillisOrNull) ?: return false
+    val createdAtMs = parseRaftTimestampEpochMillisOrNull(notice.createdAt) ?: return false
+    return resetsAtMs + QUOTA_AUTO_RESUME_TTL_MARGIN_MS < createdAtMs + FAILED_TURN_NOTICE_TTL_MS
+}
+
+/**
+ * Matches web `shouldAutoExpireQuotaLocally` (botiverse/slock#18504): when
+ * `quota_reset_auto_resume_v0` is enabled and [notice] is eligible for automatic continuation,
+ * never locally clear it at `resetsAt` (keep it visible as "continuing automatically soon" until
+ * the server clears it or the user presses Retry). Ineligible rows (e.g. weekly >24h limits) and
+ * flag-off servers preserve `#6522` local expiration at `resetsAt`.
+ */
+fun shouldAutoExpireQuotaLocally(
+    notice: AgentFailedTurnNotice,
+    nowMs: Long,
+    autoResumeEnabled: Boolean,
+): Boolean {
+    if (autoResumeEnabled && isQuotaAutoResumeEligible(notice)) return false
+    return isFailedTurnQuotaResetElapsed(notice, nowMs)
 }
 
 /** Target conversation for failed-turn notices: parent channel plus optional thread root message. */
@@ -386,6 +422,7 @@ class SharedConversationFailedTurnStore @RaftCoreInternalApi constructor(
     private val fetchDetail: suspend (ServerId, String, String) -> String?,
     private val dispatchRetry: suspend (ServerId, AgentFailedTurnNotice) -> AgentFailedTurnRetryResult,
     private val isEnabledForServer: (String) -> Boolean = { true },
+    private val isAutoResumeEnabledForServer: (String) -> Boolean = { false },
     private val now: () -> Long = ::defaultNowMillis,
 ) {
     private val mutableState = MutableStateFlow(ConversationFailedTurnStoreState())
@@ -487,7 +524,7 @@ class SharedConversationFailedTurnStore @RaftCoreInternalApi constructor(
                     if (mutableState.value.serverId != cleanServer || (mountedCounts[key] ?: 0) <= 0) {
                         return@synchronized
                     }
-                    replaceLocked(key, fetched, now(), requestStartMs)
+                    replaceLocked(key, fetched, now(), requestStartMs, isAutoResumeEnabledForServer(cleanServer))
                 }
             }
         synchronized(lock) {
@@ -505,10 +542,12 @@ class SharedConversationFailedTurnStore @RaftCoreInternalApi constructor(
         serverId: String,
         notice: AgentFailedTurnNotice,
         nowMs: Long = now(),
+        autoResumeEnabled: Boolean? = null,
     ): Boolean =
         synchronized(lock) {
             val cleanServer = serverId.trim().takeIf { it.isNotEmpty() } ?: return@synchronized false
-            if (isFailedTurnQuotaResetElapsed(notice, nowMs)) return@synchronized false
+            val effectiveAutoResume = autoResumeEnabled ?: isAutoResumeEnabledForServer(cleanServer)
+            if (shouldAutoExpireQuotaLocally(notice, nowMs, effectiveAutoResume)) return@synchronized false
             ensureServerLocked(cleanServer)
             val key = notice.conversationKey()
             val agentId = notice.agentId.value
@@ -524,13 +563,14 @@ class SharedConversationFailedTurnStore @RaftCoreInternalApi constructor(
 
     /**
      * Immediately drops locally held `quota_exhausted` notices whose `resetsAt` has elapsed
-     * (slock#18396), so the notice vanishes at 0 ms when the reset timer fires without waiting
-     * for the companion REST refresh or sweeper broadcast.
+     * (slock#18396), unless `quota_reset_auto_resume_v0` is enabled and the notice is eligible for
+     * automatic continuation (slock#18504).
      */
     fun pruneExpiredQuotaNotices(
         serverId: String,
         target: FailedTurnConversationTarget,
         nowMs: Long = now(),
+        autoResumeEnabled: Boolean? = null,
     ): Int =
         synchronized(lock) {
             val cleanServer = serverId.trim().takeIf { it.isNotEmpty() } ?: return@synchronized 0
@@ -538,7 +578,8 @@ class SharedConversationFailedTurnStore @RaftCoreInternalApi constructor(
             if (current.serverId != cleanServer) return@synchronized 0
             val key = target.conversationKey()
             val previous = current.byConversation[key] ?: return@synchronized 0
-            val expired = previous.filterValues { isFailedTurnQuotaResetElapsed(it.notice, nowMs) }
+            val effectiveAutoResume = autoResumeEnabled ?: isAutoResumeEnabledForServer(cleanServer)
+            val expired = previous.filterValues { shouldAutoExpireQuotaLocally(it.notice, nowMs, effectiveAutoResume) }
             if (expired.isEmpty()) return@synchronized 0
             val nextEntries = previous - expired.keys
             val nextByConversation =
@@ -586,11 +627,13 @@ class SharedConversationFailedTurnStore @RaftCoreInternalApi constructor(
         notices: List<AgentFailedTurnNotice>,
         nowMs: Long = now(),
         requestStartMs: Long,
+        autoResumeEnabled: Boolean? = null,
     ): Boolean =
         synchronized(lock) {
             val cleanServer = serverId.trim().takeIf { it.isNotEmpty() } ?: return@synchronized false
             ensureServerLocked(cleanServer)
-            replaceLocked(key, notices, nowMs, requestStartMs)
+            val effectiveAutoResume = autoResumeEnabled ?: isAutoResumeEnabledForServer(cleanServer)
+            replaceLocked(key, notices, nowMs, requestStartMs, effectiveAutoResume)
             true
         }
 
@@ -740,6 +783,7 @@ class SharedConversationFailedTurnStore @RaftCoreInternalApi constructor(
         notices: List<AgentFailedTurnNotice>,
         nowMs: Long,
         requestStartMs: Long,
+        autoResumeEnabled: Boolean,
     ) {
         val current = mutableState.value
         val previous = current.byConversation[key].orEmpty()
@@ -747,7 +791,7 @@ class SharedConversationFailedTurnStore @RaftCoreInternalApi constructor(
         fun isNewerPush(agentId: String): Boolean = (pushed[agentId] ?: Long.MIN_VALUE) >= requestStartMs
         val nextEntries = LinkedHashMap<String, HeldFailedTurnNotice>()
         for (incoming in notices) {
-            if (isFailedTurnQuotaResetElapsed(incoming, nowMs)) continue
+            if (shouldAutoExpireQuotaLocally(incoming, nowMs, autoResumeEnabled)) continue
             val agentId = incoming.agentId.value
             if (isNewerPush(agentId)) continue
             if (isNewerFailedTurnNotice(incoming, nextEntries[agentId]?.notice)) {
@@ -755,7 +799,7 @@ class SharedConversationFailedTurnStore @RaftCoreInternalApi constructor(
             }
         }
         for ((agentId, held) in previous) {
-            if (isNewerPush(agentId) && !isFailedTurnQuotaResetElapsed(held.notice, nowMs)) {
+            if (isNewerPush(agentId) && !shouldAutoExpireQuotaLocally(held.notice, nowMs, autoResumeEnabled)) {
                 nextEntries[agentId] = held
             }
         }

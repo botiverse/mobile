@@ -8054,6 +8054,8 @@
     <string name="thread_failed_turn_reason_rate_limit">{provider} ограничивает частоту запросов</string>
     <string name="thread_failed_turn_reason_rate_limit_fallback">ИИ-провайдер ограничивает частоту запросов</string>
     <string name="thread_failed_turn_reason_quota_with_reset">лимит исчерпан · восстановится через {duration}</string>
+    <string name="thread_failed_turn_reason_quota_auto_resume_at">лимит использования исчерпан · продолжит автоматически в {time}</string>
+    <string name="thread_failed_turn_reason_quota_auto_resume_soon">лимит использования исчерпан · скоро продолжит автоматически</string>
     <string name="thread_failed_turn_reason_quota">лимит исчерпан</string>
     <string name="thread_failed_turn_reason_auth">вышел из {runtime}</string>
     <string name="thread_failed_turn_reason_auth_fallback">вышел из аккаунта</string>

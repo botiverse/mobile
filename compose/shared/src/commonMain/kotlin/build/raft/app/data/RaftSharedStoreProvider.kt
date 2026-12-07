@@ -4899,6 +4899,9 @@ internal class RaftSharedStoreProvider private constructor(
                 isEnabledForServer = { serverId ->
                     serverFeatureFlags.isFailedTurnNoticeEnabled(ServerId(serverId))
                 },
+                isAutoResumeEnabledForServer = { serverId ->
+                    serverFeatureFlags.isQuotaResetAutoResumeEnabled(ServerId(serverId))
+                },
                 now = ::defaultNowMillis,
             ).also { store ->
                 realtimeDomainEventOwner(scope).registerGuardedActiveThreadSink(

@@ -8055,6 +8055,8 @@
     <string name="thread_failed_turn_reason_rate_limit">{provider} 正在限制请求频率</string>
     <string name="thread_failed_turn_reason_rate_limit_fallback">它的 AI 服务商正在限制请求频率</string>
     <string name="thread_failed_turn_reason_quota_with_reset">用量已用完 · {duration}后恢复</string>
+    <string name="thread_failed_turn_reason_quota_auto_resume_at">用量已用完 · 将在 {time} 自动继续</string>
+    <string name="thread_failed_turn_reason_quota_auto_resume_soon">用量已用完 · 即将自动继续</string>
     <string name="thread_failed_turn_reason_quota">用量已用完</string>
     <string name="thread_failed_turn_reason_auth">{runtime} 已退出登录</string>
     <string name="thread_failed_turn_reason_auth_fallback">已退出登录</string>

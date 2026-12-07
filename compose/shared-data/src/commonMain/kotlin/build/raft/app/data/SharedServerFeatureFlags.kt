@@ -533,6 +533,16 @@ const val PRIVATE_MENTION_ADD_FEATURE_FLAG_KEY: String = "private_mention_add_v0
 @RaftCoreInternalApi const val FAILED_TURN_NOTICE_FEATURE_FLAG_KEY: String = "failed_turn_notice"
 
 /**
+ * Quota Reset Auto-Resume (botiverse/slock `QUOTA_RESET_AUTO_RESUME_FEATURE_FLAG_KEY`,
+ * slock #18502/#18504, `#proj-runtime:#151`): per server, default OFF (unresolved or missing
+ * evaluates false; non-last-known). When ON, eligible `quota_exhausted` failed-turn notices
+ * (whose `resetsAt` lands before the 24h TTL expires) show automatic-resume copy and stay visible
+ * past `resetsAt` ("continuing automatically soon" + inline Retry when server grants `canRetry`)
+ * instead of locally expiring at `resetsAt`.
+ */
+@RaftCoreInternalApi const val QUOTA_RESET_AUTO_RESUME_FEATURE_FLAG_KEY: String = "quota_reset_auto_resume_v0"
+
+/**
  * Unified Message Sync Engine (`#proj-mobile:#538`, RFC v5): **user-scoped (account-wide)**,
  * default OFF (unresolved or missing evaluates false; non-last-known; remotely killable without
  * an app release). Because `slock_cache_v4.db` is per account across all joined servers and
@@ -659,6 +669,8 @@ val REGISTERED_SERVER_FEATURE_FLAG_KEYS: List<String> = listOf(
     MESSAGE_EDIT_DELETE_V0_FEATURE_FLAG_KEY,
     // Agent failed-turn notice & Retry (botiverse/slock #17835/#17873/#17936, default OFF).
     FAILED_TURN_NOTICE_FEATURE_FLAG_KEY,
+    // Quota Reset Auto-Resume (botiverse/slock #18502/#18504, #proj-runtime:#151, default OFF).
+    QUOTA_RESET_AUTO_RESUME_FEATURE_FLAG_KEY,
     // Bottega OAR runtime & agent Screen view (botiverse/slock #17565/#17670, default OFF).
     AGENT_RUNTIME_OAR_BOTTEGA_FEATURE_FLAG_KEY,
     // Unified Message Sync Engine (#proj-mobile:#538, RFC v2, default OFF).
@@ -1323,6 +1335,14 @@ class SharedServerFeatureFlags(
      */
     @RaftCoreInternalApi fun isFailedTurnNoticeEnabled(serverId: ServerId?): Boolean =
         isEnabled(serverId, FAILED_TURN_NOTICE_FEATURE_FLAG_KEY)
+
+    /**
+     * Quota Reset Auto-Resume gate (`#proj-runtime:#151`, botiverse/slock
+     * `QUOTA_RESET_AUTO_RESUME_FEATURE_FLAG_KEY`): per server, default OFF (unresolved or missing
+     * evaluates false).
+     */
+    @RaftCoreInternalApi fun isQuotaResetAutoResumeEnabled(serverId: ServerId?): Boolean =
+        isEnabled(serverId, QUOTA_RESET_AUTO_RESUME_FEATURE_FLAG_KEY)
 
     /**
      * Bottega OAR runtime gate (`#wg-mobile-sync:#406`, botiverse/slock

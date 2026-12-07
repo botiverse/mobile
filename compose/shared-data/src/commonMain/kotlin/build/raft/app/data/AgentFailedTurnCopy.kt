@@ -3,6 +3,7 @@ package build.raft.app.data
 import build.raft.app.model.AgentFailedTurnAuthKind
 import build.raft.app.model.AgentFailedTurnFailureClass
 import build.raft.app.model.AgentFailedTurnNotice
+import build.raft.app.model.formatRaftLocalClock
 import build.raft.app.model.parseRaftTimestampEpochMillisOrNull
 import kotlin.math.ceil
 import kotlin.math.roundToLong
@@ -38,6 +39,8 @@ data class AgentFailedTurnStrings(
     val reasonRateLimit: String,
     val reasonRateLimitFallback: String,
     val reasonQuotaWithReset: String,
+    val reasonQuotaAutoResumeAt: String = "its usage is used up · continues automatically at {time}",
+    val reasonQuotaAutoResumeSoon: String = "its usage is used up · continuing automatically soon",
     val reasonQuota: String,
     val reasonAuth: String,
     val reasonAuthFallback: String,
@@ -93,7 +96,7 @@ private const val MINUTE_MS: Long = 60_000L
 private const val HOUR_MS: Long = 60L * MINUTE_MS
 private const val DAY_MS: Long = 24L * HOUR_MS
 
-private val FailedTurnPlaceholder = Regex("""\{(agent|reason|provider|runtime|duration|count|manager)\}""")
+private val FailedTurnPlaceholder = Regex("""\{(agent|reason|provider|runtime|duration|count|manager|time)\}""")
 
 fun String.substituteFailedTurnTemplate(values: Map<String, String>): String =
     FailedTurnPlaceholder.replace(this) { match -> values[match.groupValues[1]] ?: match.value }
@@ -140,6 +143,8 @@ private fun formatReason(
     strings: AgentFailedTurnStrings,
     notice: AgentFailedTurnNotice,
     nowMs: Long,
+    autoResumeEnabled: Boolean = false,
+    formatClock: (Long) -> String = { formatRaftLocalClock(it, localOffsetMinutes = 0) },
 ): FormattedReason {
     val provider = notice.providerName?.trim()?.takeIf { it.isNotEmpty() }
     val runtime = notice.runtimeName?.trim()?.takeIf { it.isNotEmpty() }
@@ -183,7 +188,20 @@ private fun formatReason(
             )
         AgentFailedTurnFailureClass.QuotaExhausted -> {
             val resetsAtMs = notice.resetsAt?.let(::parseRaftTimestampEpochMillisOrNull)
-            if (resetsAtMs != null && resetsAtMs > nowMs) {
+            if (autoResumeEnabled && isQuotaAutoResumeEligible(notice) && resetsAtMs != null) {
+                if (resetsAtMs > nowMs) {
+                    val time = formatClock(resetsAtMs)
+                    FormattedReason(
+                        reason = strings.reasonQuotaAutoResumeAt.substituteFailedTurnTemplate(mapOf("time" to time)),
+                        quotaFutureReset = true,
+                    )
+                } else {
+                    FormattedReason(
+                        reason = strings.reasonQuotaAutoResumeSoon,
+                        quotaFutureReset = true,
+                    )
+                }
+            } else if (resetsAtMs != null && resetsAtMs > nowMs) {
                 val duration = formatFailedTurnResetDuration(strings, resetsAtMs, nowMs)
                 FormattedReason(
                     reason = strings.reasonQuotaWithReset.substituteFailedTurnTemplate(mapOf("duration" to duration)),
@@ -253,6 +271,8 @@ fun formatFailedTurnNotice(
     nowMs: Long,
     retrying: Boolean = false,
     allowElapsedQuotaOptimisticRetry: Boolean = false,
+    autoResumeEnabled: Boolean = false,
+    formatClock: (Long) -> String = { formatRaftLocalClock(it, localOffsetMinutes = 0) },
 ): FormattedFailedTurnNotice {
     // Outsider collapsed class (guests & cross-server joint-channel viewers on account-sensitive failures).
     if (notice.failureClass == AgentFailedTurnFailureClass.ManagerActionRequired) {
@@ -268,7 +288,14 @@ fun formatFailedTurnNotice(
         )
     }
 
-    val (reason, quotaFutureReset) = formatReason(strings, notice, nowMs)
+    val (reason, quotaFutureReset) =
+        formatReason(
+            strings = strings,
+            notice = notice,
+            nowMs = nowMs,
+            autoResumeEnabled = autoResumeEnabled,
+            formatClock = formatClock,
+        )
     val sentenceTemplate =
         if (notice.partialOutput) strings.stoppedBeforeFinishing else strings.couldntReply
     val sentence =

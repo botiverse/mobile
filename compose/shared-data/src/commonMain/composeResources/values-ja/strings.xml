@@ -8055,6 +8055,8 @@
     <string name="thread_failed_turn_reason_rate_limit">{provider} がリクエストを制限しています</string>
     <string name="thread_failed_turn_reason_rate_limit_fallback">AI プロバイダーがリクエストを制限しています</string>
     <string name="thread_failed_turn_reason_quota_with_reset">使用量の上限に達しました · {duration}後に回復</string>
+    <string name="thread_failed_turn_reason_quota_auto_resume_at">使用量の上限に達しました · {time} に自動で再開します</string>
+    <string name="thread_failed_turn_reason_quota_auto_resume_soon">使用量の上限に達しました · まもなく自動で再開します</string>
     <string name="thread_failed_turn_reason_quota">使用量の上限に達しました</string>
     <string name="thread_failed_turn_reason_auth">{runtime} からログアウトされています</string>
     <string name="thread_failed_turn_reason_auth_fallback">ログアウトされています</string>

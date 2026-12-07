@@ -8054,6 +8054,8 @@
     <string name="thread_failed_turn_reason_rate_limit">{provider}에서 요청을 제한하고 있어요</string>
     <string name="thread_failed_turn_reason_rate_limit_fallback">AI 제공업체에서 요청을 제한하고 있어요</string>
     <string name="thread_failed_turn_reason_quota_with_reset">사용량이 모두 소진되었어요 · {duration} 후 복구</string>
+    <string name="thread_failed_turn_reason_quota_auto_resume_at">사용 한도에 도달했어요 · {time}에 자동으로 계속해요</string>
+    <string name="thread_failed_turn_reason_quota_auto_resume_soon">사용 한도에 도달했어요 · 곧 자동으로 계속해요</string>
     <string name="thread_failed_turn_reason_quota">사용량이 모두 소진되었어요</string>
     <string name="thread_failed_turn_reason_auth">{runtime}에서 로그아웃되어 있어요</string>
     <string name="thread_failed_turn_reason_auth_fallback">로그아웃되어 있어요</string>
