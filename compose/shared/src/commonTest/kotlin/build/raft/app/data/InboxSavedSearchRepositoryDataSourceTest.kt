@@ -1028,6 +1028,32 @@ class InboxSavedSearchRepositoryDataSourceTest {
         assertEquals(listOf("""{"messageIds":["message-1","message-2","message-3"]}"""), network.savedCheckBodies)
     }
 
+    @Test
+    fun savedCheckChunksRequestsAtServer200MessageCapAndMergesResults() = runBlocking {
+        val network =
+            FakeInboxNetworkClient(
+                savedCheckResponder = { body ->
+                    val parsed =
+                        kotlinx.serialization.json.Json.parseToJsonElement(body.orEmpty()) as kotlinx.serialization.json.JsonObject
+                    val ids =
+                        (parsed["messageIds"] as kotlinx.serialization.json.JsonArray)
+                            .map { (it as kotlinx.serialization.json.JsonPrimitive).content }
+                    assertTrue(ids.size <= SAVED_MESSAGE_CHECK_MAX_BATCH_SIZE)
+                    val matched = ids.filter { it == "msg-1" || it == "msg-201" || it == "msg-450" }
+                    val json = """{"savedIds":[${matched.joinToString(",") { "\"$it\"" }}]}"""
+                    HomeNetworkResponse(code = 200, bodyText = json)
+                }
+            )
+        val repository = RealSavedRepository(sampleStore(), network)
+        val allIds = (1..450).map { build.raft.app.model.MessageId("msg-$it") }
+
+        val checked = repository.checkSavedMessages(ServerId("server-1"), allIds)
+
+        assertTrue(checked is DataResult.Content)
+        assertEquals(3, network.savedCheckBodies.size)
+        assertEquals(setOf("msg-1", "msg-201", "msg-450"), checked.data.savedIds.map { it.value }.toSet())
+    }
+
     private fun sampleStore(): RaftAuthSessionStore =
         InMemoryRaftAuthSessionStore(
             StoredAuthSession(
@@ -1055,7 +1081,8 @@ class InboxSavedSearchRepositoryDataSourceTest {
         var inboxJson: String = """{"items":[]}""",
         var savedJson: String = """{"saved":[]}""",
         var searchJson: String = """{"results":[]}""",
-        var savedCheckJson: String = """{"savedIds":[]}"""
+        var savedCheckJson: String = """{"savedIds":[]}""",
+        var savedCheckResponder: ((String?) -> HomeNetworkResponse)? = null
     ) : RaftNetworkClient {
         val inboxCalls = mutableListOf<InboxCall>()
         val searchCalls = mutableListOf<SearchCall>()
@@ -1094,7 +1121,7 @@ class InboxSavedSearchRepositoryDataSourceTest {
                 }
                 normalized == "channels/saved/check" && method == "POST" -> {
                     savedCheckBodies += bodyText.orEmpty()
-                    ok(savedCheckJson)
+                    savedCheckResponder?.invoke(bodyText) ?: ok(savedCheckJson)
                 }
                 normalized == "channels/inbox/done" && method == "POST" -> {
                     inboxDoneBodies += bodyText.orEmpty()
