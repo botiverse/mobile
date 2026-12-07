@@ -456,7 +456,6 @@ class ConversationFailedTurnsContractAndStoreTest {
 
     @Test
     fun quotaAutoResumeFlagKeepsEligibleRowAlivePastResetsAtWhileExpiringWeeklyLimits() = runTest {
-        val server = "srv-auto"
         val createdAt = "2026-12-02T10:00:00.000Z"
         val shortReset = "2026-12-02T12:00:00.000Z"
         val atShortResetMs = parseRaftTimestampEpochMillisOrNull(shortReset)!!
@@ -466,7 +465,7 @@ class ConversationFailedTurnsContractAndStoreTest {
 
         val store =
             SharedConversationFailedTurnStore(
-                scope = this,
+                scope = backgroundScope,
                 fetchNotices = { _, _ -> emptyList() },
                 fetchDetail = { _, _, _ -> null },
                 dispatchRetry = { _, _ -> AgentFailedTurnRetryResult.Success },
