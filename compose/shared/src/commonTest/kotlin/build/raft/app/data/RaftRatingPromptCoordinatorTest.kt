@@ -498,7 +498,9 @@ class RaftRatingPromptCoordinatorTest {
         assertEquals(2, tick)
         assertEquals(1, h.hostCalls)
         assertEquals(
-            listOf(RaftAppRatingPromptTrigger.TaskResultViewed to RaftAppRatingPromptDistribution.GooglePlay),
+            listOf<Pair<RaftAppRatingPromptTrigger, RaftAppRatingPromptDistribution?>>(
+                RaftAppRatingPromptTrigger.TaskResultViewed to RaftAppRatingPromptDistribution.GooglePlay
+            ),
             h.tracked,
         )
     }
