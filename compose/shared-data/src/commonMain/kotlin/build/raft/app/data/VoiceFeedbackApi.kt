@@ -16,7 +16,6 @@ import kotlinx.serialization.json.put
 // Authoritative contracts:
 // - `botiverse/slock/packages/shared/src/voiceFeedback.ts`
 // - `botiverse/slock/packages/server/src/routes/voiceDictation.ts` (`POST /api/voice/dictation/feedback`)
-// - `botiverse/slock/packages/server/src/routes/agents.ts` (`POST /api/agents/:id/voice/calls/:callId/feedback`)
 //
 // Security & privacy invariants:
 // 1. Mobile ALWAYS calls Raft's proxy routes (NEVER `holt-live` directly).
@@ -162,14 +161,6 @@ data class VoiceDictationFeedbackRequest(
     val sample: VoiceFeedbackSample? = null,
 )
 
-/** Request payload for `POST /api/agents/:id/voice/calls/:callId/feedback`. */
-@RaftCoreInternalApi
-data class AgentVoiceCallFeedbackRequest(
-    val rating: VoiceFeedbackRating,
-    val tags: List<VoiceFeedbackTag> = emptyList(),
-    val note: String? = null,
-)
-
 /** Typed refusal/failure outcomes for Raft voice feedback proxy routes. */
 @RaftCoreInternalApi
 sealed interface VoiceFeedbackSubmitFailure {
@@ -219,7 +210,7 @@ sealed interface VoiceFeedbackSubmitFailure {
     ) : VoiceFeedbackSubmitFailure
 }
 
-/** Result of submitting dictation or agent voice call feedback via Raft proxy. */
+/** Result of submitting voice dictation feedback via Raft proxy. */
 @RaftCoreInternalApi
 sealed interface VoiceFeedbackSubmitOutcome {
     data object Submitted : VoiceFeedbackSubmitOutcome
@@ -295,29 +286,7 @@ fun buildVoiceDictationFeedbackRequestBody(request: VoiceDictationFeedbackReques
     }.toString()
 }
 
-/**
- * Encodes `POST /api/agents/:id/voice/calls/:callId/feedback` matching
- * `agentVoiceCallFeedbackRequestSchema` (`z.strictObject`).
- */
-@RaftCoreInternalApi
-fun buildAgentVoiceCallFeedbackRequestBody(request: AgentVoiceCallFeedbackRequest): String {
-    val dedupedTags = request.tags.distinct().take(VOICE_FEEDBACK_MAX_TAGS)
-    val cleanNote = request.note?.trim()?.takeIf { it.isNotEmpty() }?.take(VOICE_FEEDBACK_NOTE_MAX_CHARS)
-    return buildJsonObject {
-        put("rating", request.rating.wire)
-        if (dedupedTags.isNotEmpty()) {
-            put(
-                "tags",
-                buildJsonArray {
-                    dedupedTags.forEach { tag -> add(JsonPrimitive(tag.wire)) }
-                },
-            )
-        }
-        cleanNote?.let { put("note", it) }
-    }.toString()
-}
-
-/** Parses a non-2xx response from either Raft voice feedback proxy route into a typed failure. */
+/** Parses a non-2xx response from the Raft voice feedback proxy route into a typed failure. */
 @RaftCoreInternalApi
 fun parseVoiceFeedbackRefusal(response: HomeNetworkResponse): VoiceFeedbackSubmitFailure {
     val traceId = response.traceId
@@ -383,29 +352,21 @@ fun parseVoiceFeedbackRefusal(response: HomeNetworkResponse): VoiceFeedbackSubmi
     }
 }
 
-/** Network contract for Raft's voice feedback proxy routes (dictation and agent voice calls). */
+/** Network contract for Raft's voice dictation feedback proxy route. */
 @RaftCoreInternalApi
 interface VoiceFeedbackApi {
     suspend fun submitDictationFeedback(
         serverId: String,
         request: VoiceDictationFeedbackRequest,
     ): VoiceFeedbackSubmitOutcome
-
-    suspend fun submitAgentVoiceCallFeedback(
-        serverId: String,
-        agentId: String,
-        callId: String,
-        request: AgentVoiceCallFeedbackRequest,
-    ): VoiceFeedbackSubmitOutcome
 }
 
 /**
- * Shared `RaftNetworkClient` implementation for Raft's voice feedback proxy routes:
+ * Shared `RaftNetworkClient` implementation for Raft's voice dictation feedback proxy route:
  * - `POST /api/voice/dictation/feedback`
- * - `POST /api/agents/:id/voice/calls/:callId/feedback`
  *
  * Enforces fail-closed `RAFT_PRIVACY_MODE` locally before touching the network, and always pins
- * `serverIdOverride = ServerId(serverId)` so `X-Server-Id` matches the originating session/call.
+ * `serverIdOverride = ServerId(serverId)` so `X-Server-Id` matches the originating session.
  */
 @RaftCoreInternalApi
 class RaftVoiceFeedbackNetworkApi(
@@ -440,34 +401,6 @@ class RaftVoiceFeedbackNetworkApi(
         return postFeedback(
             priority = priority,
             path = VOICE_DICTATION_FEEDBACK_PATH,
-            serverId = cleanServerId,
-            bodyText = bodyText,
-        )
-    }
-
-    override suspend fun submitAgentVoiceCallFeedback(
-        serverId: String,
-        agentId: String,
-        callId: String,
-        request: AgentVoiceCallFeedbackRequest,
-    ): VoiceFeedbackSubmitOutcome {
-        val privacyMode = privacyModeProvider()
-        if (!voiceFeedbackAllowed(privacyMode)) {
-            return VoiceFeedbackSubmitOutcome.Refused(
-                VoiceFeedbackSubmitFailure.PrivacyModeBlocked(privacyMode),
-            )
-        }
-        val cleanServerId = serverId.trim()
-        val cleanAgentId = agentId.trim()
-        val cleanCallId = callId.trim()
-        if (cleanServerId.isEmpty() || cleanAgentId.isEmpty() || cleanCallId.isEmpty()) {
-            return VoiceFeedbackSubmitOutcome.Refused(VoiceFeedbackSubmitFailure.InvalidRequest())
-        }
-        val bodyText = buildAgentVoiceCallFeedbackRequestBody(request)
-        val path = "agents/${cleanAgentId.percentEncode()}/voice/calls/${cleanCallId.percentEncode()}/feedback"
-        return postFeedback(
-            priority = DataRequestPriority.Foreground,
-            path = path,
             serverId = cleanServerId,
             bodyText = bodyText,
         )

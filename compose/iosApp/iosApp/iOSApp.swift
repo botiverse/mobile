@@ -1127,8 +1127,6 @@ struct iOSApp: App {
         // WebM / MKV / ... attachments play in-app through MobileVLCKit (AVPlayer cannot demux them);
         // registered before the first page decides which attachments are previewable videos.
         RaftIosVlcVideo.install()
-        // Native LiveKit audio engine for Agent Voice calls.
-        RaftIosAgentVoiceCallEngine.install()
         // Native AVAudioEngine PCM16 microphone recorder for composer streaming voice dictation (#wg-mobile-sync:#334).
         RaftIosVoiceDictationAudioRecorder.install()
         // iOS native navigation (mobile_ios_native_nav_v1): iPhone only; decided at the first page.

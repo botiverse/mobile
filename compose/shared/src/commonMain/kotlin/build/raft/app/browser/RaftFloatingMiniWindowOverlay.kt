@@ -133,7 +133,7 @@ import kotlinx.coroutines.launch
  *   Artifact WebView rules).
  */
 
-/** Above content, bottom tab bar, and voice call card, below global modals/sheets/toasts. */
+/** Above content and bottom tab bar, below global modals/sheets/toasts. */
 internal const val RaftFloatingMiniWindowZIndex: Float = RaftFloatingBrowserTabPillZIndex + 0.02f
 
 internal const val RAFT_MINI_WINDOW_CONTAINER_TAG = "raft_mini_window_container"
@@ -223,7 +223,6 @@ internal fun RaftFloatingMiniWindowOverlay(
     topSafeArea: Dp = raftWindowTopSafeAreaPadding(),
     bottomSafeArea: Dp = raftBottomSafeAreaPadding(),
     horizontalSafeArea: RaftHorizontalSafeArea = RaftHorizontalSafeArea.Zero,
-    voiceCallExtraDp: Dp = 0.dp,
     content: @Composable () -> Unit,
 ) {
     val density = LocalDensity.current
@@ -235,7 +234,7 @@ internal fun RaftFloatingMiniWindowOverlay(
     val leftSafeAreaPx = with(density) { horizontalSafeArea.left.coerceAtLeast(0.dp).toPx() }
     val rightSafeAreaPx = with(density) { horizontalSafeArea.right.coerceAtLeast(0.dp).toPx() }
     val headerGapPx = with(density) { MiniWindowHeaderGap.toPx() }
-    val bottomExtraPx = with(density) { (MiniWindowBottomExtra + voiceCallExtraDp.coerceAtLeast(0.dp)).toPx() }
+    val bottomExtraPx = with(density) { MiniWindowBottomExtra.toPx() }
     val horizontalMarginPx = with(density) { MiniWindowHorizontalMargin.toPx() }
     val imeGapPx = with(density) { MiniWindowImeGap.toPx() }
 
@@ -818,7 +817,6 @@ internal fun RaftFloatingMiniWindowLiveHost(
     onExpandToFullScreen: () -> Unit,
     onClose: () -> Unit,
     horizontalSafeArea: RaftHorizontalSafeArea,
-    voiceCallExtraDp: Dp,
 ) {
     val untitled = stringResource(Res.string.artifacts_activity_untitled)
     var appLiveUrl by remember(entry.id) {
@@ -865,7 +863,6 @@ internal fun RaftFloatingMiniWindowLiveHost(
         onExpandToFullScreen = onExpandToFullScreen,
         onClose = onClose,
         horizontalSafeArea = horizontalSafeArea,
-        voiceCallExtraDp = voiceCallExtraDp,
     ) {
         key(entry.id) {
             when (entry) {
