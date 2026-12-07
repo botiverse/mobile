@@ -12,9 +12,17 @@ on:
   push:
     branches:
       - main
+    paths:
+      - "tools/emoji/**"
+      - "compose/shared-data/src/commonMain/kotlin/build/raft/app/emoji/RaftEmojiData.g.kt"
+      - ".github/workflows/emoji-data.yml"
 
 permissions:
   contents: read
+
+concurrency:
+  group: emoji-data-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   emoji:

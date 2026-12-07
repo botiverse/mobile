@@ -73,9 +73,56 @@ on:
   push:
     branches:
       - main
+    paths:
+      - "compose/designsystem/src/commonMain/kotlin/**/*.kt"
+      - "compose/shared/src/commonMain/kotlin/**/*.kt"
+      - "compose/shared-data/src/commonMain/composeResources/values*/strings.xml"
+      - "scripts/ci/check_source_constraints.py"
+      - "scripts/ci/check_message_sync_core_boundary.py"
+      - "compose/message-sync-core/build.gradle.kts"
+      - "compose/web-container/**"
+      - "scripts/ci/check_jvm_method_size.py"
+      - "compose/**/src/**/*.kt"
+      - "compose/iosApp/iosApp/RaftIosMobileOAuthHost.swift"
+      - "compose/iosApp/**/*.m"
+      - "compose/iosApp/**/*.mm"
+      - "compose/iosApp/iosApp/Info.plist"
+      - "compose/iosApp/iosApp/*.lproj/InfoPlist.strings"
+      - "compose/iosApp/iosApp/iosApp.entitlements"
+      - "compose/iosApp/iosApp.xcodeproj/project.pbxproj"
+      - "scripts/ci/check_string_edge_spaces.py"
+      - "scripts/ci/verify_no_production_visual_pages.py"
+      - "compose/shared/src/androidMain/kotlin/**/*.kt"
+      - "compose/shared/src/iosMain/kotlin/**/*.kt"
+      - "compose/shared/src/visualFixtures/**"
+      - "compose/shared/src/visualFixtureData/**"
+      - "compose/shared/src/visualFixturesOff/**"
+      - "compose/androidApp/src/main/java/**/*.kt"
+      - "scripts/cmp_generate_page_registry.py"
+      - "scripts/ci/check_visual_pairs.py"
+      - "scripts/ci/visual_paired_cases.txt"
+      - "scripts/visual_android_case_filter.py"
+      - "scripts/ci/check_component_sizes.py"
+      - "tools/design-tokens/manifest.json"
+      - "tools/design-tokens/source/**"
+      - "scripts/ci/check_raw_clickables.py"
+      - "scripts/ci/raw_clickables_baseline.txt"
+      - "scripts/ci/check_ds_bypass.py"
+      - "scripts/ci/ds_bypass_baseline.txt"
+      - "scripts/ci/check_touch_targets.py"
+      - "scripts/ci/touch_targets_baseline.txt"
+      - "compose/iosApp/**/*.swift"
+      - "compose/shared/objc-entry-points.txt"
+      - "scripts/ios/objc_entry_points.py"
+      - "scripts/openapi/**"
+      - ".github/workflows/source-constraints-lint.yml"
 
 permissions:
   contents: read
+
+concurrency:
+  group: source-constraints-lint-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   constraints:

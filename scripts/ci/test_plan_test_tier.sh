@@ -210,9 +210,17 @@ expect_android "pr full-ci"                "all true true"    -- pull_request "$
 expect_android "queue candidate"           "all true true"    -- pull_request "$common" false stamp-mq/b1
 expect_android "queue candidate docs-only" "all true true"    -- pull_request "$docs" false stamp-mq/b1
 expect_android "merge_group"               "all true true"    -- merge_group "$empty" false gh-readonly-queue/main/x
-expect_android "main push commonMain"      "all true true"    -- push "$common" false main
+expect_android "main push commonMain"      "all false true"   -- push "$common" false main
 expect_android "main push designsystem"    "all true true"    -- push "$designsystem" false main
-expect_android "main push android-only"    "all true true"    -- push "$android_only" false main
+expect_android "main push android-only"    "all false true"   -- push "$android_only" false main
+shared_data_sync="$(paths shared_data_sync compose/shared-data/src/commonMain/kotlin/build/raft/app/network/sync/MessageSyncScopeObserver.kt)"
+design_tokens_main="$(paths design_tokens_main tools/design-tokens/source/tokens.json compose/shared-data/src/commonMain/kotlin/build/raft/app/designtokens/Tokens.kt)"
+expect_android "main push shared-data sync" "all false false" -- push "$shared_data_sync" false main
+expect_android "main push shared visual resolver" "all false true" -- push "$members_store" false main
+expect_android "main push design tokens"   "all true true"    -- push "$design_tokens_main" false main
+expect_android "main push build/deps"      "all true true"    -- push "$deps_bump" false main
+expect_android "main push ci-control"      "all true true"    -- push "$ci_control" false main
+expect_android "main push diff unknown"    "all true true"    -- push "$unknown" false main
 expect_android "main push iosMain"         "none false false" -- push "$ios_main" false main
 expect_android "main push queue reuse"     "none false false" -- push "$common" false main "" "" "" true
 expect_android "release push"              "all true true"    -- push "$docs" false release-1.20

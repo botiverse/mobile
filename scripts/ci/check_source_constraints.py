@@ -29,6 +29,7 @@ missing source roots); 2 = usage error.
 
 from __future__ import annotations
 
+import functools
 import re
 import sys
 import xml.etree.ElementTree as ET
@@ -336,6 +337,22 @@ def _is_production_kotlin(rel: str) -> bool:
     return "test" not in source_set.lower()
 
 
+_KOTLIN_NON_NEWLINE_RE = re.compile(r"[^\n]")
+_KOTLIN_CODE_TOKEN_RE = re.compile(r'//|/\*|"""|"|\'|\{|\}')
+_KOTLIN_STR_TOKEN_RE = re.compile(r'\\|"|\$\{|\n')
+_KOTLIN_RAW_TOKEN_RE = re.compile(r'"""|\$\{')
+_KOTLIN_BLOCK_COMMENT_TOKEN_RE = re.compile(r"/\*|\*/")
+_KOTLIN_STRIP_ALL_CODE_TOKEN_RE = re.compile(r'//|/\*|"""|"')
+_KOTLIN_STRIP_ALL_STR_TOKEN_RE = re.compile(r'\\|"')
+
+
+def _blank_preserving_newlines(segment: str) -> str:
+    if "\n" not in segment:
+        return " " * len(segment)
+    return _KOTLIN_NON_NEWLINE_RE.sub(" ", segment)
+
+
+@functools.lru_cache(maxsize=4096)
 def _kotlin_code_only(text: str) -> str:
     """[text] with comments and string/char literal contents blanked (newlines kept).
 
@@ -344,14 +361,11 @@ def _kotlin_code_only(text: str) -> str:
     `${...}` templates (their code is kept and scanned), char literals, line comments and
     nested block comments (Kotlin allows nesting).
     """
-    out = list(text)
     n = len(text)
+    if not _KOTLIN_CODE_TOKEN_RE.search(text):
+        return text
 
-    def blank(start: int, stop: int) -> None:
-        for k in range(start, min(stop, n)):
-            if out[k] != "\n":
-                out[k] = " "
-
+    chunks: list[str] = []
     # Each frame: [mode, open-brace depth]; mode is "code", "str" or "raw".
     stack: list[list] = [["code", 0]]
     i = 0
@@ -359,35 +373,44 @@ def _kotlin_code_only(text: str) -> str:
         frame = stack[-1]
         mode = frame[0]
         if mode == "code":
-            if text.startswith("//", i):
-                stop = text.find("\n", i)
+            match = _KOTLIN_CODE_TOKEN_RE.search(text, i)
+            if match is None:
+                chunks.append(text[i:])
+                break
+            start = match.start()
+            if start > i:
+                chunks.append(text[i:start])
+            tok = match.group(0)
+            if tok == "//":
+                stop = text.find("\n", start)
                 stop = n if stop < 0 else stop
-                blank(i, stop)
+                chunks.append(" " * (stop - start))
                 i = stop
-            elif text.startswith("/*", i):
-                depth = 0
-                j = i
-                while j < n:
-                    if text.startswith("/*", j):
+            elif tok == "/*":
+                depth = 1
+                j = start + 2
+                while j < n and depth > 0:
+                    bm = _KOTLIN_BLOCK_COMMENT_TOKEN_RE.search(text, j)
+                    if bm is None:
+                        j = n
+                        break
+                    if bm.group(0) == "/*":
                         depth += 1
-                        j += 2
-                    elif text.startswith("*/", j):
-                        depth -= 1
-                        j += 2
-                        if depth == 0:
-                            break
                     else:
-                        j += 1
-                blank(i, j)
+                        depth -= 1
+                    j = bm.end()
+                chunks.append(_blank_preserving_newlines(text[start:j]))
                 i = j
-            elif text.startswith('"""', i):
+            elif tok == '"""':
+                chunks.append('"""')
                 stack.append(["raw", 0])
-                i += 3
-            elif text[i] == '"':
+                i = start + 3
+            elif tok == '"':
+                chunks.append('"')
                 stack.append(["str", 0])
-                i += 1
-            elif text[i] == "'":
-                j = i + 1
+                i = start + 1
+            elif tok == "'":
+                j = start + 1
                 if j < n and text[j] == "\\":
                     j += 2
                     while j < n and text[j] not in "'\n":
@@ -395,51 +418,70 @@ def _kotlin_code_only(text: str) -> str:
                 else:
                     j += 1
                 if j < n and text[j] == "'":
-                    blank(i + 1, j)
+                    chunks.append("'")
+                    chunks.append(_blank_preserving_newlines(text[start + 1 : j]))
+                    chunks.append("'")
                     i = j + 1
                 else:
-                    i += 1  # not a char literal (stray quote); move on
-            elif text[i] == "{":
+                    chunks.append("'")
+                    i = start + 1  # not a char literal (stray quote); move on
+            elif tok == "{":
+                chunks.append("{")
                 frame[1] += 1
-                i += 1
-            elif text[i] == "}":
+                i = start + 1
+            else:  # "}"
+                chunks.append("}")
                 if frame[1] == 0 and len(stack) > 1:
                     stack.pop()  # end of a ${...} template
                 else:
                     frame[1] -= 1
-                i += 1
-            else:
-                i += 1
+                i = start + 1
         elif mode == "str":
-            if text[i] == "\\":
-                blank(i, i + 2)
-                i += 2
-            elif text[i] == '"':
+            match = _KOTLIN_STR_TOKEN_RE.search(text, i)
+            if match is None:
+                chunks.append(_blank_preserving_newlines(text[i:]))
+                break
+            start = match.start()
+            if start > i:
+                chunks.append(" " * (start - i))
+            tok = match.group(0)
+            if tok == "\\":
+                end = min(start + 2, n)
+                chunks.append(_blank_preserving_newlines(text[start:end]))
+                i = end
+            elif tok == '"':
+                chunks.append('"')
                 stack.pop()
-                i += 1
-            elif text.startswith("${", i):
+                i = start + 1
+            elif tok == "${":
+                chunks.append("${")
                 stack.append(["code", 0])
-                i += 2
-            elif text[i] == "\n":
+                i = start + 2
+            else:  # "\n"
+                chunks.append("\n")
                 stack.pop()  # unterminated; recover at the line end
-                i += 1
-            else:
-                blank(i, i + 1)
-                i += 1
+                i = start + 1
         else:  # raw string
-            if text.startswith('"""', i):
-                j = i + 3
+            match = _KOTLIN_RAW_TOKEN_RE.search(text, i)
+            if match is None:
+                chunks.append(_blank_preserving_newlines(text[i:]))
+                break
+            start = match.start()
+            if start > i:
+                chunks.append(_blank_preserving_newlines(text[i:start]))
+            tok = match.group(0)
+            if tok == '"""':
+                j = start + 3
                 while j < n and text[j] == '"':
                     j += 1
+                chunks.append(text[start:j])
                 stack.pop()
                 i = j
-            elif text.startswith("${", i):
+            else:  # "${"
+                chunks.append("${")
                 stack.append(["code", 0])
-                i += 2
-            else:
-                blank(i, i + 1)
-                i += 1
-    return "".join(out)
+                i = start + 2
+    return "".join(chunks)
 
 
 def _run_blocking_call_sites(text: str) -> list[tuple[int, str]]:
@@ -2089,69 +2131,64 @@ _UNKEYED_ITEMS_OK_RE = re.compile(r"//\s*unkeyed-items:\s*\S")
 _FUN_DECLARATION_PREFIX_RE = re.compile(r"\bfun\s+(?:<[^<>()]*>\s*)?$")
 
 
+@functools.lru_cache(maxsize=4096)
 def _strip_kotlin_comments_and_strings(text: str) -> str:
     """Strip Kotlin comments (including nested /* */) and string literals while keeping newlines."""
-    out = list(text)
     n = len(text)
+    if not _KOTLIN_STRIP_ALL_CODE_TOKEN_RE.search(text):
+        return text
+
+    chunks: list[str] = []
     i = 0
     while i < n:
-        if text.startswith("//", i):
-            stop = text.find("\n", i)
+        match = _KOTLIN_STRIP_ALL_CODE_TOKEN_RE.search(text, i)
+        if match is None:
+            chunks.append(text[i:])
+            break
+        start = match.start()
+        if start > i:
+            chunks.append(text[i:start])
+        tok = match.group(0)
+        if tok == "//":
+            stop = text.find("\n", start)
             stop = n if stop < 0 else stop
-            for k in range(i, stop):
-                out[k] = " "
+            chunks.append(" " * (stop - start))
             i = stop
-        elif text.startswith("/*", i):
+        elif tok == "/*":
             depth = 1
-            out[i] = " "
-            out[i + 1] = " "
-            i += 2
-            while i < n and depth > 0:
-                if text.startswith("/*", i):
+            j = start + 2
+            while j < n and depth > 0:
+                bm = _KOTLIN_BLOCK_COMMENT_TOKEN_RE.search(text, j)
+                if bm is None:
+                    j = n
+                    break
+                if bm.group(0) == "/*":
                     depth += 1
-                    out[i] = " "
-                    out[i + 1] = " "
-                    i += 2
-                elif text.startswith("*/", i):
+                else:
                     depth -= 1
-                    out[i] = " "
-                    out[i + 1] = " "
-                    i += 2
+                j = bm.end()
+            chunks.append(_blank_preserving_newlines(text[start:j]))
+            i = j
+        elif tok == '"""':
+            end_marker = text.find('"""', start + 3)
+            end = n if end_marker < 0 else min(end_marker + 3, n)
+            chunks.append(_blank_preserving_newlines(text[start:end]))
+            i = end
+        else:  # '"'
+            j = start + 1
+            while j < n:
+                sm = _KOTLIN_STRIP_ALL_STR_TOKEN_RE.search(text, j)
+                if sm is None:
+                    j = n
+                    break
+                if sm.group(0) == "\\":
+                    j = min(sm.start() + 2, n)
                 else:
-                    if out[i] != "\n":
-                        out[i] = " "
-                    i += 1
-        elif text.startswith('"""', i):
-            for k in range(i, min(i + 3, n)):
-                out[k] = " "
-            i += 3
-            while i < n and not text.startswith('"""', i):
-                if out[i] != "\n":
-                    out[i] = " "
-                i += 1
-            for k in range(i, min(i + 3, n)):
-                out[k] = " "
-            i = min(i + 3, n)
-        elif text[i] == '"':
-            out[i] = " "
-            i += 1
-            while i < n and text[i] != '"':
-                if text[i] == "\\" and i + 1 < n:
-                    if out[i] != "\n":
-                        out[i] = " "
-                    if out[i + 1] != "\n":
-                        out[i + 1] = " "
-                    i += 2
-                else:
-                    if out[i] != "\n":
-                        out[i] = " "
-                    i += 1
-            if i < n:
-                out[i] = " "
-                i += 1
-        else:
-            i += 1
-    return "".join(out)
+                    j = sm.start() + 1
+                    break
+            chunks.append(_blank_preserving_newlines(text[start:j]))
+            i = j
+    return "".join(chunks)
 
 
 def _has_line_escape_comment(raw_lines: list[str], line_no: int, pattern: re.Pattern[str]) -> bool:
