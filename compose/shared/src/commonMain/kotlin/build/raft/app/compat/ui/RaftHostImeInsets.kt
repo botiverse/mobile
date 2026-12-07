@@ -416,7 +416,7 @@ internal class RaftImeAwarePaddingValues(
         if (layoutDirection == LayoutDirection.Ltr) end else start
 
     override fun calculateBottomPadding(): Dp {
-        val imeBottomDp = with(density) { raftImeBottomPx(ime, hostIme, density).toDp() }
+        val imeBottomDp = with(density) { raftImeBottomPx(ime, hostIme, this).toDp() }
         return imeBottomDp.coerceAtLeast(baseBottom)
     }
 }
