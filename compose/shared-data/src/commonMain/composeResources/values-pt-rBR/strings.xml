@@ -2460,6 +2460,8 @@
     <string name="file_preview_media_ready">Pronta</string>
     <string name="file_preview_download_stopped">Download interrompido</string>
     <string name="file_preview_download_failed">Falha no download</string>
+    <string name="message_attachment_download_failed">Não foi possível baixar %1$s</string>
+    <string name="message_attachment_download_retry">Tentar novamente</string>
     <string name="file_preview_download_saved">Salvo em Downloads</string>
     <string name="file_preview_download_already_saved">Já estava baixado</string>
     <string name="file_preview_private_download_saved">Baixado</string>

@@ -1,6 +1,7 @@
 package build.raft.app
 
 import build.raft.app.data.ThreadAttachmentOpenTarget
+import build.raft.app.data.failureTraceIdOrNull
 import build.raft.app.files.RaftFilePreviewDiffPanel
 import build.raft.app.files.computeUnifiedDiffStats
 import build.raft.app.files.isDiffPatchAttachment
@@ -246,6 +247,7 @@ import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.Dispatchers
@@ -2177,6 +2179,9 @@ private fun RaftFilePreviewStandalonePageContent() {
     val actionTerms = raftFilePreviewLocalizedActionTerms()
     val downloadStopped = stringResource(Res.string.file_preview_download_stopped)
     val downloadFailed = stringResource(Res.string.file_preview_download_failed)
+    val downloadFailedNamedTemplate =
+        stringResource(Res.string.message_attachment_download_failed, RaftSavedToFolderPlaceholder)
+    val retryDownloadLabel = stringResource(Res.string.message_attachment_download_retry)
     val downloadSaved = stringResource(Res.string.file_preview_download_saved)
     val privateDownloadSaved = stringResource(Res.string.file_preview_private_download_saved)
     val fileExportSaved = stringResource(Res.string.file_preview_export_saved)
@@ -2774,9 +2779,9 @@ private fun RaftFilePreviewStandalonePageContent() {
             }
         }
     }
-    suspend fun resolveRemoteExternalUrl(
+    suspend fun resolveRemoteExternalUrlResult(
         currentPayload: RaftFilePreviewPayload
-    ): String? {
+    ): DataResult<String?>? {
         if (
             currentPayload.source != RaftFilePreviewSourceThreadAttachment ||
             currentPayload.attachmentId.isBlank()
@@ -2784,13 +2789,15 @@ private fun RaftFilePreviewStandalonePageContent() {
             return null
         }
         val operationScope = remoteOperationScope?.takeIf { remoteAuthorityCurrent } ?: return null
-        return (
-            operationScope.resolveExternalUrl(
-                payload = currentPayload,
-                diagnosticsLogger = { message -> bridge.log("file_preview_thread_api $message") }
-            ) as? DataResult.Content
-        )?.data
+        return operationScope.resolveExternalUrl(
+            payload = currentPayload,
+            diagnosticsLogger = { message -> bridge.log("file_preview_thread_api $message") }
+        )
     }
+
+    suspend fun resolveRemoteExternalUrl(
+        currentPayload: RaftFilePreviewPayload
+    ): String? = (resolveRemoteExternalUrlResult(currentPayload) as? DataResult.Content)?.data
 
     /**
      * task #319: a private staging copy may already exist for an attachment the user
@@ -2995,16 +3002,34 @@ private fun RaftFilePreviewStandalonePageContent() {
         operation: AttachmentOperationToken,
         toPhotos: Boolean,
         exportPrivateDownload: Boolean
-    ): String? {
+    ): RaftFilePreviewSaveOutcome? {
+        val displayFileName = currentPayload.name.ifBlank { currentPayload.externalFileName }
         val externalUrl =
             if (exportPrivateDownload) {
                 null
             } else if (currentPayload.source == RaftFilePreviewSourceThreadAttachment) {
-                resolveRemoteExternalUrl(currentPayload)
-                    ?: return unableToDownloadAttachment
+                val urlResult = resolveRemoteExternalUrlResult(currentPayload)
+                (urlResult as? DataResult.Content)?.data?.takeIf { it.isNotBlank() }
+                    ?: return raftFilePreviewSaveFailureOutcome(
+                        failure = if (toPhotos) RaftAttachmentSaveFailure.PhotosSaveFailed else RaftAttachmentSaveFailure.UnableToDownload,
+                        fileName = displayFileName,
+                        namedDownloadFailedTemplate = downloadFailedNamedTemplate,
+                        fallbackMessage = if (toPhotos) imagePhotosSaveFailed else unableToDownloadAttachment,
+                        traceId = urlResult?.failureTraceIdOrNull(),
+                        handledByDownloadCenter = false,
+                        hasDesktopDownloadBar = savedFileHost != null,
+                    )
             } else {
                 currentPayload.externalUrl?.takeIf { it.isNotBlank() }
-                    ?: return unableToDownloadAttachment
+                    ?: return raftFilePreviewSaveFailureOutcome(
+                        failure = if (toPhotos) RaftAttachmentSaveFailure.PhotosSaveFailed else RaftAttachmentSaveFailure.UnableToDownload,
+                        fileName = displayFileName,
+                        namedDownloadFailedTemplate = downloadFailedNamedTemplate,
+                        fallbackMessage = if (toPhotos) imagePhotosSaveFailed else unableToDownloadAttachment,
+                        traceId = null,
+                        handledByDownloadCenter = false,
+                        hasDesktopDownloadBar = savedFileHost != null,
+                    )
             }
         val downloadId =
             if (trackProgress) {
@@ -3026,6 +3051,7 @@ private fun RaftFilePreviewStandalonePageContent() {
             } else {
                 null
             }
+        val handledByDownloadCenter = !exportPrivateDownload && !toPhotos && trackProgress
         val result =
             if (exportPrivateDownload) {
                 bridge.exportDownloadedAttachment(
@@ -3112,7 +3138,7 @@ private fun RaftFilePreviewStandalonePageContent() {
                     val query = publicDownloadQuery ?: return null
                     val observation = refreshPublicDownloadState(query) ?: return null
                     if (observation.state !is RaftFilePreviewPublicDownloadState.Downloaded) {
-                        return storageUnavailable
+                        return RaftFilePreviewSaveOutcome(errorMessage = storageUnavailable)
                     }
                 }
                 if (!toPhotos) {
@@ -3160,7 +3186,7 @@ private fun RaftFilePreviewStandalonePageContent() {
             }
             "cancelled" -> {
                 if (!exportPrivateDownload) activeDownloadId = null
-                if (exportPrivateDownload) null else downloadStopped
+                if (exportPrivateDownload) null else RaftFilePreviewSaveOutcome(errorMessage = downloadStopped, suppressToast = true)
             }
             else -> {
                 val status = result?.optString("status").orEmpty()
@@ -3180,16 +3206,26 @@ private fun RaftFilePreviewStandalonePageContent() {
                         "errorKind=${raftAttachmentOpenDiagnosticErrorKind(result?.optString("errorKind"))} " +
                         "failure=${failure.name} message=${raftAttachmentHostMessageForLog(result?.optString("message"))}"
                 )
-                when (failure) {
-                    RaftAttachmentSaveFailure.DownloadFailed -> downloadFailed
-                    RaftAttachmentSaveFailure.StorageUnavailable -> storageUnavailable
-                    RaftAttachmentSaveFailure.UnableToDownload -> unableToDownloadAttachment
-                    RaftAttachmentSaveFailure.FilesExportFailed -> fileExportFailed
-                    RaftAttachmentSaveFailure.PhotosPermissionDenied -> imagePhotosPermissionDenied
-                    RaftAttachmentSaveFailure.PhotosPermissionRestricted -> imagePhotosPermissionRestricted
-                    RaftAttachmentSaveFailure.PhotosUnsupportedImage -> imagePhotosUnsupported
-                    RaftAttachmentSaveFailure.PhotosSaveFailed -> imagePhotosSaveFailed
-                }
+                val fallbackMessage =
+                    when (failure) {
+                        RaftAttachmentSaveFailure.DownloadFailed -> downloadFailed
+                        RaftAttachmentSaveFailure.StorageUnavailable -> storageUnavailable
+                        RaftAttachmentSaveFailure.UnableToDownload -> unableToDownloadAttachment
+                        RaftAttachmentSaveFailure.FilesExportFailed -> fileExportFailed
+                        RaftAttachmentSaveFailure.PhotosPermissionDenied -> imagePhotosPermissionDenied
+                        RaftAttachmentSaveFailure.PhotosPermissionRestricted -> imagePhotosPermissionRestricted
+                        RaftAttachmentSaveFailure.PhotosUnsupportedImage -> imagePhotosUnsupported
+                        RaftAttachmentSaveFailure.PhotosSaveFailed -> imagePhotosSaveFailed
+                    }
+                raftFilePreviewSaveFailureOutcome(
+                    failure = failure,
+                    fileName = displayFileName,
+                    namedDownloadFailedTemplate = downloadFailedNamedTemplate,
+                    fallbackMessage = fallbackMessage,
+                    traceId = result?.optString("traceId")?.takeIf { it.isNotBlank() },
+                    handledByDownloadCenter = handledByDownloadCenter,
+                    hasDesktopDownloadBar = savedFileHost != null,
+                )
             }
         }
     }
@@ -3341,11 +3377,12 @@ private fun RaftFilePreviewStandalonePageContent() {
                 activeAttachmentOperation
             } ?: return
         val requestPayload = payload
-        activeExternalOperationIdentity = visibleExternalOperationIdentity
+        val requestIdentity = visibleExternalOperationIdentity
+        activeExternalOperationIdentity = requestIdentity
         val operationJob =
             coroutineScope.launch(start = CoroutineStart.LAZY) {
                 try {
-                    val error = savePayloadExternally(requestPayload, trackProgress, operation, toPhotos, exportPrivateDownload)
+                    val outcome = savePayloadExternally(requestPayload, trackProgress, operation, toPhotos, exportPrivateDownload)
                     val currentOperationId =
                         if (exportPrivateDownload) {
                             activeExportOperation?.operationId.orEmpty()
@@ -3353,6 +3390,7 @@ private fun RaftFilePreviewStandalonePageContent() {
                             activeAttachmentOperation?.operationId.orEmpty()
                         }
                     if (!attachmentOperationCommitAllowed(operation, currentOperationId)) return@launch
+                    val error = outcome?.errorMessage
                     if (exportPrivateDownload) {
                         applyExportIsolationEvent(
                             if (error == null) {
@@ -3362,7 +3400,7 @@ private fun RaftFilePreviewStandalonePageContent() {
                             }
                         )
                         activeExportOperation = null
-                        if (error != null) bridge.toast(error)
+                        if (error != null && !outcome.suppressToast) bridge.toast(error)
                     } else if (error == null) {
                         downloadStatus = "idle"
                         downloadMessage = ""
@@ -3376,8 +3414,21 @@ private fun RaftFilePreviewStandalonePageContent() {
                         downloadProgress = null
                         activeDownloadId = null
                         activeAttachmentOperation = null
-                        if (error != downloadStopped) {
-                            bridge.toast(error)
+                        if (error != downloadStopped && !outcome.suppressToast) {
+                            if (outcome.retryable) {
+                                bridge.errorToastWithRetry(
+                                    content = error,
+                                    retryLabel = retryDownloadLabel,
+                                    onRetry = {
+                                        if (coroutineScope.isActive && visibleExternalOperationIdentity == requestIdentity) {
+                                            requestExternalSave(toPhotos = toPhotos, exportPrivateDownload = exportPrivateDownload)
+                                        }
+                                    },
+                                    traceId = outcome.traceId,
+                                )
+                            } else {
+                                bridge.toast(error)
+                            }
                         }
                     }
                 } finally {
@@ -11467,6 +11518,44 @@ internal fun raftAttachmentOpenResultMessage(
 internal enum class RaftAttachmentSaveDestination { Downloads, Photos, FilesExport }
 
 /** What a failed attachment save tells the user; one catalog string each ([messageRes]). */
+internal data class RaftFilePreviewSaveOutcome(
+    val errorMessage: String,
+    val traceId: String? = null,
+    val retryable: Boolean = false,
+    val suppressToast: Boolean = false,
+)
+
+internal fun raftFilePreviewSaveFailureOutcome(
+    failure: RaftAttachmentSaveFailure,
+    fileName: String,
+    namedDownloadFailedTemplate: String,
+    fallbackMessage: String,
+    traceId: String?,
+    handledByDownloadCenter: Boolean,
+    hasDesktopDownloadBar: Boolean,
+): RaftFilePreviewSaveOutcome {
+    val isDownloadFailure =
+        failure == RaftAttachmentSaveFailure.DownloadFailed ||
+            failure == RaftAttachmentSaveFailure.UnableToDownload
+    val message =
+        if (isDownloadFailure) {
+            build.raft.app.thread.raftAttachmentDownloadFailedMessage(
+                template = namedDownloadFailedTemplate,
+                placeholder = RaftSavedToFolderPlaceholder,
+                fileName = fileName,
+                fallback = fallbackMessage,
+            )
+        } else {
+            fallbackMessage
+        }
+    return RaftFilePreviewSaveOutcome(
+        errorMessage = message,
+        traceId = traceId,
+        retryable = isDownloadFailure,
+        suppressToast = hasDesktopDownloadBar && handledByDownloadCenter,
+    )
+}
+
 internal enum class RaftAttachmentSaveFailure(val messageRes: StringResource) {
     DownloadFailed(Res.string.file_preview_download_failed),
     StorageUnavailable(Res.string.file_preview_error_storage_unavailable),

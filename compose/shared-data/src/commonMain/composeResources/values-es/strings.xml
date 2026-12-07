@@ -2460,6 +2460,8 @@
     <string name="file_preview_media_ready">Lista</string>
     <string name="file_preview_download_stopped">Descarga detenida</string>
     <string name="file_preview_download_failed">No se pudo descargar</string>
+    <string name="message_attachment_download_failed">No se pudo descargar %1$s</string>
+    <string name="message_attachment_download_retry">Reintentar</string>
     <string name="file_preview_download_saved">Guardado en Descargas</string>
     <string name="file_preview_download_already_saved">Ya estaba descargado</string>
     <string name="file_preview_private_download_saved">Descargado</string>

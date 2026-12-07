@@ -451,16 +451,40 @@ internal suspend fun saveSharedThreadImageToPhotos(
 internal sealed interface ThreadAttachmentSaveToast {
     data class Info(val message: String) : ThreadAttachmentSaveToast
 
-    data class Error(val message: String, val traceId: String?) : ThreadAttachmentSaveToast
+    data class Error(
+        val message: String,
+        val traceId: String?,
+        val retryable: Boolean = false,
+    ) : ThreadAttachmentSaveToast
+}
+
+/**
+ * Formats `"Couldn't download <file>"` from [template] (holding [placeholder]) when [fileName] is
+ * non-blank, otherwise falls back to [fallback]. Mirrors web `downloadAttachment.ts` (`slock#18479`).
+ */
+internal fun raftAttachmentDownloadFailedMessage(
+    template: String,
+    placeholder: String,
+    fileName: String,
+    fallback: String,
+): String {
+    val cleanFileName = fileName.trim()
+    val cleanTemplate = template.trim()
+    if (cleanFileName.isEmpty() || cleanTemplate.isEmpty() || !cleanTemplate.contains(placeholder)) {
+        return fallback
+    }
+    return cleanTemplate.replace(placeholder, cleanFileName)
 }
 
 /**
  * The toast shown after [saveSharedThreadAttachment] finishes, or null when no toast should fire.
  *
  * On desktop ([hasDesktopDownloadBar] true, i.e. `raftPlatformSavedFileHost() != null`),
- * `RaftDesktopDownloadBar` already shows `"Saved to <Folder>"` + Show in Finder (or `"Downloaded"`)
- * for centre-handled saves, so no second generic saved toast is fired — matching `RaftFilePreview`.
- * Mobile platforms keep the saved toast, and failures keep their error toasts with [ThreadAttachmentOpenResult.traceId].
+ * `RaftDesktopDownloadBar` already shows `"Saved to <Folder>"` + Show in Finder or the failure row
+ * for centre-handled saves, so no second toast is fired — matching web `DesktopDownloadToasts`
+ * (`slock#18479`). Failures before the download centre (e.g. download-URL fetch failure) and all
+ * mobile platforms show the error toast `"Couldn't download <file>"` with a Retry action.
+ * Cancelled downloads stay silent.
  */
 internal fun raftThreadAttachmentSaveToast(
     result: ThreadAttachmentOpenResult,
@@ -470,6 +494,9 @@ internal fun raftThreadAttachmentSaveToast(
     downloadFailedMessage: String,
     storageUnavailableMessage: String,
     unableToDownloadMessage: String,
+    fileName: String = "",
+    namedDownloadFailedTemplate: String = "",
+    fileNamePlaceholder: String = ThreadLocalizedFeedbackPlaceholder,
 ): ThreadAttachmentSaveToast? =
     when (result.status) {
         "saved" ->
@@ -485,16 +512,40 @@ internal fun raftThreadAttachmentSaveToast(
             }
         "cancelled" -> null
         else ->
-            when (
-                raftAttachmentSaveFailure(result.status, RaftAttachmentSaveDestination.Downloads)
-                    ?: RaftAttachmentSaveFailure.UnableToDownload
-            ) {
-                RaftAttachmentSaveFailure.DownloadFailed ->
-                    ThreadAttachmentSaveToast.Error(downloadFailedMessage, result.traceId)
-                RaftAttachmentSaveFailure.StorageUnavailable ->
-                    ThreadAttachmentSaveToast.Info(storageUnavailableMessage)
-                else ->
-                    ThreadAttachmentSaveToast.Error(unableToDownloadMessage, result.traceId)
+            if (hasDesktopDownloadBar && result.handledByDownloadCenter) {
+                null
+            } else {
+                when (
+                    raftAttachmentSaveFailure(result.status, RaftAttachmentSaveDestination.Downloads)
+                        ?: RaftAttachmentSaveFailure.UnableToDownload
+                ) {
+                    RaftAttachmentSaveFailure.DownloadFailed ->
+                        ThreadAttachmentSaveToast.Error(
+                            message =
+                                raftAttachmentDownloadFailedMessage(
+                                    template = namedDownloadFailedTemplate,
+                                    placeholder = fileNamePlaceholder,
+                                    fileName = fileName,
+                                    fallback = downloadFailedMessage,
+                                ),
+                            traceId = result.traceId,
+                            retryable = true,
+                        )
+                    RaftAttachmentSaveFailure.StorageUnavailable ->
+                        ThreadAttachmentSaveToast.Info(storageUnavailableMessage)
+                    else ->
+                        ThreadAttachmentSaveToast.Error(
+                            message =
+                                raftAttachmentDownloadFailedMessage(
+                                    template = namedDownloadFailedTemplate,
+                                    placeholder = fileNamePlaceholder,
+                                    fileName = fileName,
+                                    fallback = unableToDownloadMessage,
+                                ),
+                            traceId = result.traceId,
+                            retryable = true,
+                        )
+                }
             }
     }
 
