@@ -190,11 +190,10 @@ read seq:
    A false alarm only drops the read seq; a missed mark would hide an unread.
 5. Otherwise **`["read"]`** at the accepted `maxReadSeq`.
 
-`markUnread` and `read` are the row's reducer events (rule 7). How a client
-applies them beyond the read seq and ceiling is not agreed yet
-(`fold_read_and_applied_live_seqs`, below), so the agreed fold cases assert the
-fold's `events`, `readSeq` / `readSeqCeiling`, and the unread of a later
-answer only where no live seq is applied.
+`markUnread` and `read` are the row's reducer events (rule 7), applied through
+the row reducer: a folded read also reads the live seqs applied at or below it,
+so an answer below them does not count them again
+(`fold_read_and_applied_live_seqs`).
 
 The rule has no clock: a row is kept by its positions alone, never by how long
 ago something happened. A client that holds a row read for a while (a local
@@ -255,11 +254,7 @@ expectation to the top level, set `"status": "agreed"`, record it below, and
 add a `knownGaps` entry for the side that still differs (it then turns red
 there until fixed).
 
-Open:
-
-| Case | Question | Web today | App today | Owner |
-| --- | --- | --- | --- | --- |
-| `fold_read_and_applied_live_seqs` | A folded read covering a live seq applied above the row's answer: does it read that applied seq? | `fold-reads-applied-seqs`: the fold's events go through the reducer, so the applied seq stops counting and an answer below it does not count it again. | `fold-moves-read-seq-only`: only the read seq and ceiling move; the applied seq still counts, so an answer below it counts it again (the listed row is cleared by the separate read projection). Noted as a gap in mobile#4924. | Scout, Lagoon (Tenny if they do not agree) |
+Open: none today.
 
 A web `knownGaps` entry here is about web with `inbox_row_position_v1` on
 (`inboxRowPosition.ts`), the path that follows these cases; there is none
@@ -281,6 +276,7 @@ while the flag is off) differs, web's loader lists the case in its own
 | 2026-11-17 | Tenny | #triage:#244 (sync inbox rows, PR1) | `sync_upsert_equal_position_replaces`, `sync_upsert_below_ignored`, `sync_delete_done_below_activity_kept`, `sync_delete_left_unconditional` | An `inbox_row` upsert goes through the answer merge (read seq and ceiling: the higher of old and new; other fields from the new row). A delete applies at a null position or at or past the shown position. One change per row id per response. | no client applies `inbox_row` yet (web and app: capability not sent) |
 | 2026-11-26 | Kirby | #proj-raft-ui:bcf8659e (71732dab), #proj-raft-ui:#319 | `predicate_thread_quiet_line_stays`, `predicate_thread_quiet_line_mentioning_viewer`, `predicate_channel_quiet_line_stays`, `predicate_channel_quiet_line_mentioning_viewer` | One quiet-line rule for every row kind: a line quiet for people (`quietForPeople`) does not move a person's thread, channel or DM row unless it personally mentions them, as on a task row (shared `peopleRowMessageMoves`). Other kinds that do not count still move those rows. | RisingWave people views until Ray's rebuild (#proj-notification:#5); web flag-off live patch for thread rows until #proj-raft-ui:#318 |
 | 2026-11-27 | Kirby, Tenny | raft-chat README (line 69), #proj-raft-ui:#321 (Tenny 7ecafaa4) | `predicate_channel_uncounted_subtype`, `predicate_channel_self_unfollow_subtype`, `predicate_thread_self_unfollow_subtype`, `predicate_thread_task_deleted_summary_subtype`, `predicate_channel_history_only_notice`, `predicate_thread_history_only_notice`, `predicate_channel_agent_only_line`, `predicate_channel_history_only_mentioning_viewer` | Kirby's rule on every row: order a row by the last message of a kind that counts as unread. With `people_activity_rows_v0` on, a person's thread, channel and DM rows follow the whole people predicate, as task rows: a history-only, agents-only or noise line does not move the row, preview it or bring back its Done (`flagOn`: `moves: false`); their own message and a personal mention still do. The earlier `moves: true` only mirrored RisingWave (`rw_target_latest_v4`), it was not a product decision. Flag off: `moves: true` as before. Agents' rows are not affected. | RisingWave people views until Ray's `_full` variants (#proj-notification:#5) |
+| 2026-12-07 | Scout, Lagoon, Tenny | #raft-architecture:#60 | `fold_read_and_applied_live_seqs` | A folded read goes through the row reducer: it reads the live seqs applied at or below it, and an answer below them does not count them again (`fold-reads-applied-seqs`). The app already did this (`ActivityRowPositionLedger.foldLedgerRead`, mobile#4924); the case had listed it as differing by mistake. | none |
 
 Web's gaps closed in step 2 for the flag-on path (`inbox_row_position_v1`);
 the server's pure inbox model (`inboxPolicyModel.ts`) follows all four rows
