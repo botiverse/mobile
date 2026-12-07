@@ -883,14 +883,14 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
     @RaftCoreInternalApi fun lastRowPositionFoldForTest(scopeId: String): ActivityLedgerFoldOutcome =
         rowPositions.lastFoldForTest(scopeId)
 
-    /** Which Done hold is currently armed for [key] (`Marker`, `Frontier`, or `None`). */
-    @RaftCoreInternalApi fun doneHoldKindForTest(key: String): ActivityDoneHoldKind =
+    /** Which Done hold is currently armed for [key] (`Marker`, `Frontier`, or `null` when none). */
+    @RaftCoreInternalApi fun doneHoldKindForTest(key: String): ActivityDoneHoldKind? =
         synchronized(realtimeOwnerLock) {
-            val owner = overlayOwner() ?: return@synchronized ActivityDoneHoldKind.None
+            val owner = overlayOwner() ?: return@synchronized null
             when {
                 doneOverlay.contains(owner, key) -> ActivityDoneHoldKind.Marker
                 doneFrontierHold.contains(owner, key) -> ActivityDoneHoldKind.Frontier
-                else -> ActivityDoneHoldKind.None
+                else -> null
             }
         }
 

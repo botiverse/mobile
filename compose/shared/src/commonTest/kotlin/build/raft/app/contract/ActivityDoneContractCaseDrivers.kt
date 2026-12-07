@@ -579,12 +579,7 @@ private fun holdLiveMessageIntent(kind: ActivityDoneRowKind, quiet: Boolean, seq
     }
 }
 
-private fun ActivityDoneHoldKind.toContractName(): String =
-    when (this) {
-        ActivityDoneHoldKind.Marker -> "marker"
-        ActivityDoneHoldKind.Frontier -> "frontier"
-        ActivityDoneHoldKind.None -> "none"
-    }
+private fun ActivityDoneHoldKind?.toContractName(): String = this?.wireValue ?: "none"
 
 @OptIn(ExperimentalCoroutinesApi::class)
 private fun TestScope.runDoneFrontierHoldCase(case: ActivityDoneContractCase): List<String> {
