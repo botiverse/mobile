@@ -14,6 +14,11 @@ class RaftInputFocusDismissHostStateTest {
 
         state.onFocusChanged(true)
         assertEquals(1, state.focusGeneration)
+        // Without an active pointer drag (e.g. programmatic BringIntoView), scroll must not dismiss.
+        assertFalse(state.shouldDismissOnScroll())
+
+        // Active user pointer drag allows scroll dismissal.
+        state.setActivePointerDrag(true)
         assertTrue(state.shouldDismissOnScroll())
 
         // Duplicate true notifications keep the same generation.
@@ -36,6 +41,7 @@ class RaftInputFocusDismissHostStateTest {
         val innerHostToken = Any()
 
         outer.onFocusChanged(true)
+        outer.setActivePointerDrag(true)
         assertTrue(outer.shouldDismissOnScroll())
 
         // An inner host (e.g. ThreadPage with dismissOnScroll = false) holds focus: outer must not dismiss.
@@ -48,17 +54,28 @@ class RaftInputFocusDismissHostStateTest {
     }
 
     @Test
-    fun pointerDownInsideFocusedInputOrRetainedRegionSuppressesScrollDismissal() {
+    fun pointerDownInsideFocusedInputOrProgrammaticBringIntoViewSuppressesScrollDismissal() {
         val state = RaftInputFocusDismissHostState(registry = RaftInputFocusOwnerRegistry())
         state.onFocusChanged(true)
+        state.setActivePointerDrag(true)
         assertTrue(state.shouldDismissOnScroll())
 
         // Drag started inside focused textarea or retained interaction region: preserve focus.
         state.setPointerDownPreservesFocus(true)
         assertFalse(state.shouldDismissOnScroll())
 
-        // Gesture ended: normal scroll dismissal resumes.
+        // Gesture ended: normal scroll dismissal resumes on next user drag.
         state.setPointerDownPreservesFocus(false)
         assertTrue(state.shouldDismissOnScroll())
+
+        // Programmatic BringIntoView (which Compose Foundation dispatches as UserInput) never dismisses.
+        state.beginProgrammaticBringIntoView()
+        assertFalse(state.shouldDismissOnScroll())
+        state.endProgrammaticBringIntoView()
+        assertTrue(state.shouldDismissOnScroll())
+
+        // Lifting pointer suppresses non-pointer programmatic scrolls.
+        state.setActivePointerDrag(false)
+        assertFalse(state.shouldDismissOnScroll())
     }
 }

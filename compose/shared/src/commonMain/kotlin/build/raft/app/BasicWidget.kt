@@ -922,6 +922,7 @@ internal fun Modifier.dismissInputFocusOnOutsidePointerDown(
                         multiplePointers = true
                         dismissTracker.cancel()
                         hostState?.setPointerDownPreservesFocus(false)
+                        hostState?.setActivePointerDrag(false)
                         registry.blockMultiPointerFocusClear()
                     }
                     if (multiplePointers) {
@@ -953,19 +954,24 @@ internal fun Modifier.dismissInputFocusOnOutsidePointerDown(
                             } else {
                                 null
                             }
-                        if (type == TouchType.Down) {
-                            hostState?.setPointerDownPreservesFocus(
-                                rootPosition != null && !registry.shouldClearFocus(rootPosition)
-                            )
+                        when (type) {
+                            TouchType.Down -> {
+                                hostState?.setActivePointerDrag(false)
+                                hostState?.setPointerDownPreservesFocus(
+                                    rootPosition != null && !registry.shouldClearFocus(rootPosition)
+                                )
+                            }
+                            TouchType.Move -> hostState?.setActivePointerDrag(true)
+                            TouchType.Up -> {
+                                hostState?.setActivePointerDrag(false)
+                                sawTrackedUp = true
+                            }
                         }
                         val dismissToken = rootPosition?.let(registry::outsideFocusToken)
                         dismissTracker.onTouch(
                             type = type,
                             dismissToken = dismissToken
                         )?.let { terminalDismissToken = it }
-                        if (type == TouchType.Up) {
-                            sawTrackedUp = true
-                        }
                     }
                     if (sawTrackedUp) {
                         // Descendants finish tap/long-press handling first during Main. Clearing in
@@ -992,6 +998,7 @@ internal fun Modifier.dismissInputFocusOnOutsidePointerDown(
                 }
             } finally {
                 hostState?.setPointerDownPreservesFocus(false)
+                hostState?.setActivePointerDrag(false)
             }
         }
     }
@@ -1174,6 +1181,8 @@ internal class RaftInputFocusDismissHostState(
 ) {
     private val focusedInnerHosts = mutableSetOf<Any>()
     private var pointerDownPreservesFocus: Boolean = false
+    private var activePointerDrag: Boolean = false
+    private var programmaticBringIntoViewDepth: Int = 0
     var focusGeneration: Int = 0
         private set
 
@@ -1197,8 +1206,29 @@ internal class RaftInputFocusDismissHostState(
         pointerDownPreservesFocus = preserves
     }
 
+    fun setActivePointerDrag(dragging: Boolean) {
+        activePointerDrag = dragging
+    }
+
+    fun beginProgrammaticBringIntoView() {
+        programmaticBringIntoViewDepth += 1
+    }
+
+    fun endProgrammaticBringIntoView() {
+        programmaticBringIntoViewDepth = (programmaticBringIntoViewDepth - 1).coerceAtLeast(0)
+    }
+
+    /**
+     * Compose Foundation's `ContentInViewNode` (`BringIntoView`) dispatches programmatic scroll
+     * animations with `NestedScrollSource.UserInput`. Requiring an active pointer drag (and zero
+     * in-flight programmatic bring-into-view requests) guarantees focus-acquisition and IME
+     * bring-into-view relocations never blur the newly focused input on first tap.
+     */
+    fun isUserScrollDismissAllowed(): Boolean =
+        activePointerDrag && !pointerDownPreservesFocus && programmaticBringIntoViewDepth == 0
+
     fun shouldDismissOnScroll(): Boolean =
-        !pointerDownPreservesFocus && focusedInnerHosts.isEmpty() && (descendantFocus[0] || registry.hasActiveOwner)
+        isUserScrollDismissAllowed() && focusedInnerHosts.isEmpty() && (descendantFocus[0] || registry.hasActiveOwner)
 
     fun markScrollDismissed() {
         descendantFocus[0] = false
@@ -1386,6 +1416,9 @@ private fun Modifier.raftDismissKeyboardOnScrollInternal(
                             hostState.markScrollDismissed()
                             dismissKeyboard()
                         }
+                        return Offset.Zero
+                    }
+                    if (hostState != null && !hostState.isUserScrollDismissAllowed()) {
                         return Offset.Zero
                     }
                     val active =
@@ -2168,9 +2201,10 @@ internal fun Modifier.raftAppEditorBehavior(
     val ime = WindowInsets.ime
     val hostIme = LocalRaftHostImeInsets.current
     val imeViewportCoordinator = build.raft.app.compat.ui.LocalRaftImeViewportCoordinator.current
+    val dismissHostState = LocalRaftInputFocusDismissHostState.current
     val density = LocalDensity.current
     val bringIntoViewBottomClearancePx = with(density) { 16.dp.toPx() }
-    LaunchedEffect(lastFocus, blocksComposerAutofocus, ime, hostIme, density, imeViewportCoordinator) {
+    LaunchedEffect(lastFocus, blocksComposerAutofocus, ime, hostIme, density, imeViewportCoordinator, dismissHostState) {
         if (!lastFocus || !blocksComposerAutofocus) return@LaunchedEffect
         var previousBottomPx = 0
         snapshotFlow { raftImeBottomPx(ime, hostIme, density) }
@@ -2200,7 +2234,12 @@ internal fun Modifier.raftAppEditorBehavior(
                         } else {
                             null
                         }
-                    bringIntoViewRequester.bringIntoView(rect)
+                    dismissHostState?.beginProgrammaticBringIntoView()
+                    try {
+                        bringIntoViewRequester.bringIntoView(rect)
+                    } finally {
+                        dismissHostState?.endProgrammaticBringIntoView()
+                    }
                 }
             }
     }
