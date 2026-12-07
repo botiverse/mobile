@@ -76,7 +76,11 @@ internal class ComposeRaftAppShellPage : build.raft.app.base.BasePager() {
     override fun onReceivePagerEvent(pagerEvent: String, eventData: JSONObject) {
         super.onReceivePagerEvent(pagerEvent, eventData)
         if (pagerEvent == RAFT_APP_SHELL_HOST_DID_APPEAR_PAGER_EVENT) {
-            hostDidAppearTick += 1
+            hostDidAppearTick =
+                handleRaftAppShellHostDidAppear(
+                    previousHostDidAppearTick = hostDidAppearTick,
+                    onTaskListShown = RaftRatingPrompt::onTaskListShown,
+                )
         }
         if (pagerEvent == RAFT_SEARCH_SHORTCUT_EVENT) {
             searchShortcutTick += 1
@@ -86,4 +90,21 @@ internal class ComposeRaftAppShellPage : build.raft.app.base.BasePager() {
             wideHistoryRequest = RaftWideNavRequest(direction, nonce = (wideHistoryRequest?.nonce ?: 0) + 1)
         }
     }
+}
+
+/**
+ * iOS native pop back to the shell sends `RAFT_APP_SHELL_HOST_DID_APPEAR_PAGER_EVENT` directly
+ * because Compose `pageDidAppear` does not reliably follow UIKit pop. Ignore the initial shell
+ * appearance (`previousHostDidAppearTick == 0`) and notify [onTaskListShown] on reappearances;
+ * `RaftRatingPrompt.onTaskListShown()` atomically consumes `openedTask`, so firing from both
+ * `onRaftPageDidAppear(false)` and the host event is idempotent.
+ */
+internal fun handleRaftAppShellHostDidAppear(
+    previousHostDidAppearTick: Int,
+    onTaskListShown: () -> Unit,
+): Int {
+    if (previousHostDidAppearTick > 0) {
+        onTaskListShown()
+    }
+    return previousHostDidAppearTick + 1
 }
