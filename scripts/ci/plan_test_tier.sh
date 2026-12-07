@@ -176,6 +176,7 @@ change_touches_shared_visual_resolvers() {
   while IFS= read -r path || test -n "$path"; do
     path="${path%$'\r'}"
     case "$path" in
+      compose/shared/src/commonMain/kotlin/build/raft/app/RaftModalComponents.kt|\
       compose/shared/src/commonMain/kotlin/build/raft/app/members/RaftMemberAvatar.kt|\
       compose/shared/src/commonMain/kotlin/build/raft/app/members/RaftMemberAvatarResolver.kt|\
       compose/shared/src/commonMain/kotlin/build/raft/app/members/RaftMemberModelLabelResolver.kt|\
