@@ -197,9 +197,11 @@ expect_android "pr ci-control"             "jvm false false"  -- pull_request "$
 expect_android "pr version catalog bump"   "all true false"   -- pull_request "$deps_bump" false feature
 expect_android "pr module build script"    "all true false"   -- pull_request "$module_build" false feature
 expect_android "pr third_party + shared"   "all true false"   -- pull_request "$third_party_patch" false feature
+modal_components="$(paths modal_components compose/shared/src/commonMain/kotlin/build/raft/app/RaftModalComponents.kt)"
 member_resolver="$(paths member_resolver compose/shared/src/commonMain/kotlin/build/raft/app/members/RaftMemberAvatarResolver.kt)"
 members_store="$(paths members_store compose/shared-data/src/commonMain/kotlin/build/raft/app/data/SharedServerMembersStore.kt)"
 member_resolver_ds="$(paths member_resolver_ds compose/shared/src/commonMain/kotlin/build/raft/app/members/RaftMemberAvatar.kt compose/designsystem/src/commonMain/kotlin/A.kt)"
+expect_android "pr shared modal components"  "all false true"   -- pull_request "$modal_components" false feature
 expect_android "pr member avatar resolver" "all false true"   -- pull_request "$member_resolver" false feature
 expect_android "pr shared members store"   "all false true"   -- pull_request "$members_store" false feature
 expect_android "pr member avatar + ds"     "all true true"    -- pull_request "$member_resolver_ds" false feature
