@@ -204,6 +204,7 @@ internal fun ThreadFindBar(
             autoFocus = autoFocus,
             onFocus = {},
             onBlur = {},
+            dismissKeyboardOnSearch = false,
         )
     Column(modifier = modifier.fillMaxWidth().background(colors.layerCanvas).testTag(ThreadFindTestTags.Bar)) {
         Row(
@@ -241,7 +242,7 @@ internal fun ThreadFindBar(
                 placeholder = placeholder,
                 leading = { RaftSlotIcon(RaftLucideIconName.Search) },
                 keyboardOptions = editor.keyboardOptions,
-                keyboardActions = KeyboardActions(onSearch = { onIntent(ThreadFindIntent.Next) }, onDone = { onIntent(ThreadFindIntent.Next) }),
+                keyboardActions = editor.keyboardActions,
                 size = RaftTextFieldSize.Md,
             )
             // web `w-16 text-center font-mono text-mono-meta text-foreground-hint`.

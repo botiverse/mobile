@@ -2,6 +2,7 @@ package build.raft.app.settings
 
 import build.raft.designsystem.theme.RaftTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -26,9 +27,10 @@ import build.raft.app.RaftColor
 import build.raft.app.RaftInputFocusDismissHost
 import build.raft.app.RaftLucideIcon
 import build.raft.app.RaftLucideIconName
+import build.raft.app.compat.ui.ProvideRaftImeViewportCoordinator
+import build.raft.app.compat.ui.RaftImeViewportCoordinator
 import build.raft.app.compat.ui.raftImeExtraBottomPadding
 import build.raft.app.shell.RaftNativeNavBarAction
-import build.raft.app.shell.raftBottomSafeAreaPadding
 import build.raft.app.RaftTopPageHeader
 import build.raft.app.RaftType
 import build.raft.app.iconName
@@ -59,7 +61,7 @@ internal fun SettingsDetailShell(
     // so no Back, and the head sits under the wide top bar (no status-bar inset).
     val wideDetail = LocalRaftSettingsWideDetail.current
     val phoneTabRoot = LocalRaftPhoneTabRoot.current
-    val bottomSafeArea = LocalRaftPhoneTabRootBottomInset.current ?: raftBottomSafeAreaPadding()
+    val imeCoordinator = remember { RaftImeViewportCoordinator() }
     val dismissKeyboard = rememberRaftKeyboardDismiss()
     val handleBack: () -> Unit = {
         dismissKeyboard()
@@ -91,14 +93,21 @@ internal fun SettingsDetailShell(
                         .weight(1f)
                         .fillMaxWidth()
                         .then(
-                            if (imePaddingEnabled) {
-                                Modifier.raftImeExtraBottomPadding(bottomSafeArea = bottomSafeArea)
+                            if (imePaddingEnabled && !imeCoordinator.isContentPaddingClaimed) {
+                                // Non-LazyColumn content (fixed buttons, verticalScroll forms) gets
+                                // full live IME viewport clearance directly from the shell. When a
+                                // descendant LazyColumn claims contentPadding IME clearance via
+                                // rememberRaftImeAwareContentPadding, keep the viewport unshrunk so
+                                // focused items are never evicted before BringIntoView runs.
+                                Modifier.raftImeExtraBottomPadding(bottomSafeArea = 0.dp)
                             } else {
                                 Modifier
                             }
                         )
             ) {
-                content()
+                ProvideRaftImeViewportCoordinator(coordinator = imeCoordinator) {
+                    content()
+                }
             }
         }
     }

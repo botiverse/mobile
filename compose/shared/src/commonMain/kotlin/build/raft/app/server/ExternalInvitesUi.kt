@@ -21,7 +21,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.text.AnnotatedString
 import build.raft.app.data.InviteConnectableServer
 import build.raft.app.data.JOINT_CHANNEL_MAX_SERVERS
@@ -42,6 +41,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import build.raft.app.components.RaftDesignSystemTheme
+import build.raft.app.components.rememberRaftTextareaEditorModifier
 import build.raft.app.data.ChannelExternalInvite
 import build.raft.app.data.EXTERNAL_INVITE_EXPIRY_DAYS
 import build.raft.app.data.EXTERNAL_INVITE_MAX_EMAILS
@@ -655,7 +655,7 @@ internal fun ExternalInviteEmailsField(
             placeholder = stringResource(Res.string.channel_external_invite_emails_placeholder),
             enabled = enabled,
             invalid = overBy > 0,
-            inputModifier = if (autoFocus) Modifier.focusRequester(focusRequester) else Modifier,
+            inputModifier = rememberRaftTextareaEditorModifier(focusRequester = focusRequester),
         )
     }
 }

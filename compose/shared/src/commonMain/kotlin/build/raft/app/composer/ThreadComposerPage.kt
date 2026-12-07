@@ -1975,7 +1975,7 @@ internal fun ThreadComposerScreen() {
             suggestionRepositioned = true
         }
     }
-    RaftInputFocusDismissHost { focusDismissModifier ->
+    RaftInputFocusDismissHost(dismissOnScroll = false) { focusDismissModifier ->
         Box(
             modifier = focusDismissModifier.fillMaxSize().background(RaftColor.Canvas),
             contentAlignment = Alignment.TopCenter

@@ -12,6 +12,8 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.style.TextOverflow
 import build.raft.app.compat.ui.raftImeExtraBottomPadding
+import build.raft.app.compat.ui.rememberRaftImeVisible
+import build.raft.app.compat.ui.shouldYieldSecondaryChromeForIme
 import build.raft.app.resources.*
 import build.raft.app.settings.settingsBillingOffersUpgrade
 import build.raft.app.stillInChannelPersonName
@@ -1931,7 +1933,8 @@ internal fun ThreadMembersPageContent(
                     ),
             )
         }
-        val showBottomActionBar = !membersLoading && (canAddMembers || externalInvites?.access == true || guestConnectEntry)
+        val yieldActionBarForIme = shouldYieldSecondaryChromeForIme(imeVisible = rememberRaftImeVisible())
+        val showBottomActionBar = !membersLoading && !yieldActionBarForIme && (canAddMembers || externalInvites?.access == true || guestConnectEntry)
         // Pull-to-refresh reloads the roster through the same path as the error state's Retry.
         val pullMode = rememberRaftRealtimePagePullToRefreshMode(pageEnabled = !membersLoading)
         RaftStorePullToRefreshBox(
@@ -1945,7 +1948,9 @@ internal fun ThreadMembersPageContent(
                         if (showBottomActionBar) {
                             Modifier
                         } else {
-                            Modifier.raftImeExtraBottomPadding(bottomSafeArea = bottomSafeArea)
+                            // Scroll viewport extends to the window bottom when the bottom bar is hidden,
+                            // so reserve the full live IME height instead of leaving bottomSafeArea behind IME.
+                            Modifier.raftImeExtraBottomPadding(bottomSafeArea = 0.dp)
                         }
                     ),
             enabled = pullMode.enabled,
@@ -1962,7 +1967,7 @@ internal fun ThreadMembersPageContent(
                     .fillMaxSize()
                     .nestedScroll(dismissRosterKeyboardOnDrag)
                     .raftNativeNavBarPrimaryList(rosterListState),
-            contentPadding = PaddingValues(bottom = 12.dp + if (showBottomActionBar) 0.dp else bottomSafeArea),
+            contentPadding = PaddingValues(bottom = 12.dp + if (showBottomActionBar || yieldActionBarForIme) 0.dp else bottomSafeArea),
         ) {
             // Web design v5.0 A4: the invites couldn't be read and none is listed.
             if (externalInvites?.loadFailedShown == true && !membersLoading) {

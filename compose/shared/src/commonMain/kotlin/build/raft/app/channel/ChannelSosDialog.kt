@@ -13,6 +13,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import build.raft.app.components.RaftDesignSystemTheme
+import build.raft.app.components.rememberRaftTextareaEditorModifier
 import build.raft.app.data.ChannelSosState
 import build.raft.app.data.ChannelSosIntent
 import build.raft.app.data.ChannelSosPhase
@@ -95,6 +96,7 @@ internal fun ChannelSosDialog(
                     placeholder = stringResource(Res.string.channel_sos_guidance_placeholder),
                     enabled = !state.resuming,
                     minHeight = 104.dp,
+                    inputModifier = rememberRaftTextareaEditorModifier(),
                 )
             }
             if (state.errorCode != null) {

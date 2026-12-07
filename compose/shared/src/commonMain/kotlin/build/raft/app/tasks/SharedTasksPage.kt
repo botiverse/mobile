@@ -3068,7 +3068,12 @@ private fun SharedTasksQueryList(
             LazyColumn(
                 state = listState,
                 // Web `TasksListView` + `COMPACT_LIST_PAGE`: grouped compact rows inset from the safe area.
-                modifier = Modifier.fillMaxSize().raftSafeAreaHorizontalPadding().testTag(SharedTasksQueryListTags.List),
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .raftSafeAreaHorizontalPadding()
+                        .raftDismissKeyboardOnScroll()
+                        .testTag(SharedTasksQueryListTags.List),
                 contentPadding =
                     PaddingValues(
                         start = surfaceInset,

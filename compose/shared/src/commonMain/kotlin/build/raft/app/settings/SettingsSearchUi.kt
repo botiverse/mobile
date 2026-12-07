@@ -8,6 +8,7 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import build.raft.designsystem.components.rememberRaftKeyboardDismiss
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -346,6 +347,7 @@ internal fun SettingsSearchField(
     val state = host.state
     val placeholder = stringResource(Res.string.settings_search_placeholder)
     val focusManager = LocalFocusManager.current
+    val dismissKeyboard = rememberRaftKeyboardDismiss()
     val focusRequester = remember { FocusRequester() }
     if (ownsBackHandler) SettingsSearchBackHandler(host)
     Box(modifier.fillMaxWidth().semantics { isTraversalGroup = true }) {
@@ -386,7 +388,13 @@ internal fun SettingsSearchField(
                     null
                 },
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            keyboardActions = KeyboardActions(onSearch = { results.firstOrNull()?.let { host.onOpen(it.setting) } }),
+            keyboardActions =
+                KeyboardActions(
+                    onSearch = {
+                        dismissKeyboard()
+                        results.firstOrNull()?.let { host.onOpen(it.setting) }
+                    }
+                ),
         )
     }
 }

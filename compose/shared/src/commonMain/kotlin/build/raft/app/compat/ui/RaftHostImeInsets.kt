@@ -1,5 +1,6 @@
 package build.raft.app.compat.ui
 
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.ime
@@ -7,8 +8,11 @@ import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -17,8 +21,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.dp
@@ -174,6 +180,35 @@ internal fun raftImeBottomPx(density: Density): Int =
     raftImeBottomPx(WindowInsets.ime, LocalRaftHostImeInsets.current, density)
 
 /**
+ * Whether the software keyboard is currently open (`raftImeBottomPx > 0`).
+ *
+ * Backed by [derivedStateOf] so callers recompose only on the open/closed boolean transition,
+ * never on intermediate IME animation frames.
+ */
+@Composable
+internal fun rememberRaftImeVisible(): Boolean {
+    val ime = WindowInsets.ime
+    val hostIme = LocalRaftHostImeInsets.current
+    val density = LocalDensity.current
+    val visible by remember(ime, hostIme, density) {
+        derivedStateOf { raftImeBottomPx(ime, hostIme, density) > 0 }
+    }
+    return visible
+}
+
+/**
+ * Shared compact-viewport IME space rule for list+footer pickers (`#proj-mobile:#584`): while the
+ * software keyboard is open, secondary pinned chrome (auxiliary footer cards, stacked roster action
+ * bars, redundant selected-chip trays) yields unless [keepSecondaryVisible] explicitly requires it
+ * (e.g. a zero-match "Create agent" search action), preserving readable list height and preventing
+ * primary CTA clipping on compact phones (360×640dp).
+ */
+internal fun shouldYieldSecondaryChromeForIme(
+    imeVisible: Boolean,
+    keepSecondaryVisible: Boolean = false,
+): Boolean = imeVisible && !keepSecondaryVisible
+
+/**
  * Feeds the host's live bottom safe-area + keyboard inset into the enclosing `RaftToastHost`
  * ([RaftToastBottomInsetProvider]), so toasts follow the exact same IME source as the composer
  * (Android's dispatched [LocalRaftHostImeInsets] and iOS's curve-matched keyboard tracker) instead
@@ -312,4 +347,110 @@ internal fun Modifier.raftImeAwareSheetHeight(fraction: Float): Modifier {
             }
         },
     )
+}
+
+/**
+ * Coordinates IME avoidance between an enclosing page shell (e.g. `SettingsDetailShell`) and a
+ * descendant `LazyColumn` that supplies IME bottom clearance via `contentPadding`.
+ *
+ * Shrinking a `LazyColumn`'s layout height when the keyboard opens evicts off-viewport focused
+ * items before `BringIntoView` can run (causing first-tap focus loss). When a `LazyColumn` claims
+ * IME avoidance via [rememberRaftImeAwareContentPadding], the enclosing shell keeps the viewport
+ * unshrunk, the `LazyColumn` expands `contentPadding.bottom` during its measure pass with zero
+ * recompositions, and `raftAppEditorBehavior` includes the unshrunk IME height in its
+ * `BringIntoViewRequester` rectangle so the focused field scrolls cleanly above the keyboard.
+ */
+@Stable
+internal class RaftImeViewportCoordinator {
+    private val claimants = mutableSetOf<Any>()
+    var isContentPaddingClaimed: Boolean by mutableStateOf(false)
+        private set
+
+    fun claim(token: Any) {
+        if (claimants.add(token)) {
+            isContentPaddingClaimed = true
+        }
+    }
+
+    fun release(token: Any) {
+        if (claimants.remove(token)) {
+            isContentPaddingClaimed = claimants.isNotEmpty()
+        }
+    }
+}
+
+internal val LocalRaftImeViewportCoordinator =
+    compositionLocalOf<RaftImeViewportCoordinator?> { null }
+
+@Composable
+internal fun ProvideRaftImeViewportCoordinator(
+    coordinator: RaftImeViewportCoordinator = remember { RaftImeViewportCoordinator() },
+    content: @Composable () -> Unit,
+) {
+    CompositionLocalProvider(LocalRaftImeViewportCoordinator provides coordinator) {
+        content()
+    }
+}
+
+/**
+ * [PaddingValues] whose bottom padding reads live IME height during `LazyColumn` layout/measure
+ * only (never in composition), keeping intermediate keyboard animation frames off the
+ * recomposition path while preventing double-counting of [baseBottom].
+ */
+@Stable
+internal class RaftImeAwarePaddingValues(
+    private val start: Dp,
+    private val top: Dp,
+    private val end: Dp,
+    private val baseBottom: Dp,
+    private val ime: WindowInsets,
+    private val hostIme: RaftHostImeInsets?,
+    private val density: Density,
+) : PaddingValues {
+    override fun calculateLeftPadding(layoutDirection: LayoutDirection): Dp =
+        if (layoutDirection == LayoutDirection.Ltr) start else end
+
+    override fun calculateTopPadding(): Dp = top
+
+    override fun calculateRightPadding(layoutDirection: LayoutDirection): Dp =
+        if (layoutDirection == LayoutDirection.Ltr) end else start
+
+    override fun calculateBottomPadding(): Dp {
+        val imeBottomDp = with(density) { raftImeBottomPx(ime, hostIme, this).toDp() }
+        return imeBottomDp.coerceAtLeast(baseBottom)
+    }
+}
+
+/**
+ * Returns IME-aware [PaddingValues] for a `LazyColumn` and claims IME content-padding ownership
+ * from the nearest [LocalRaftImeViewportCoordinator] so enclosing shells keep the `LazyColumn`
+ * viewport unshrunk (preventing focused-item eviction on IME open).
+ */
+@Composable
+internal fun rememberRaftImeAwareContentPadding(
+    start: Dp = 0.dp,
+    top: Dp = 0.dp,
+    end: Dp = 0.dp,
+    bottom: Dp = 0.dp,
+): PaddingValues {
+    val coordinator = LocalRaftImeViewportCoordinator.current
+    val claimToken = remember { Any() }
+    DisposableEffect(coordinator, claimToken) {
+        coordinator?.claim(claimToken)
+        onDispose { coordinator?.release(claimToken) }
+    }
+    val ime = WindowInsets.ime
+    val hostIme = LocalRaftHostImeInsets.current
+    val density = LocalDensity.current
+    return remember(start, top, end, bottom, ime, hostIme, density) {
+        RaftImeAwarePaddingValues(
+            start = start,
+            top = top,
+            end = end,
+            baseBottom = bottom,
+            ime = ime,
+            hostIme = hostIme,
+            density = density,
+        )
+    }
 }

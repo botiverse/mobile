@@ -128,7 +128,7 @@ internal fun ChannelMembersSearchBar(
                 placeholder = stringResource(Res.string.thread_members_search_placeholder),
                 leading = { ChannelMembersIcon(RaftLucideIconName.Search) },
                 keyboardOptions = searchEditor.keyboardOptions,
-                keyboardActions = searchActions,
+                keyboardActions = searchEditor.keyboardActions,
             )
         }
         Box(Modifier.fillMaxWidth().height(RaftAppStroke.Thin).background(RaftTheme.colors.lineHairline))

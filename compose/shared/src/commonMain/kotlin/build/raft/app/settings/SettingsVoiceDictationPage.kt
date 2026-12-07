@@ -4,8 +4,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import build.raft.app.compat.ui.rememberRaftImeAwareContentPadding
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -138,7 +138,7 @@ internal fun SettingsVoiceDictationContent(
                 .raftSafeAreaHorizontalPadding()
                 .raftDismissKeyboardOnScroll()
                 .padding(horizontal = settingsPageHorizontalPadding()),
-        contentPadding = PaddingValues(vertical = 16.dp),
+        contentPadding = rememberRaftImeAwareContentPadding(top = 16.dp, bottom = bottomContentPadding.coerceAtLeast(16.dp)),
         verticalArrangement = Arrangement.spacedBy(RaftTheme.controls.settingsCardGap),
     ) {
         item {

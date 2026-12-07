@@ -1,10 +1,14 @@
 package build.raft.app.components
 
+import androidx.compose.foundation.text.KeyboardActionScope
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
@@ -74,5 +78,61 @@ class SharedHomeSearchInputEditorTest {
         assertEquals(TextFieldValue(""), owner.value)
         assertEquals(listOf("deploy"), projections)
         assertFalse(owner.adoptStoreReset(""))
+    }
+
+    @Test
+    fun searchImeActionDismissesKeyboardByDefaultUnlessOptedOut() {
+        val dummyScope =
+            object : KeyboardActionScope {
+                override fun defaultKeyboardAction(imeAction: ImeAction) = Unit
+            }
+        val events = mutableListOf<String>()
+        val wrapped =
+            raftKeyboardActionsWithSearchDismiss(
+                keyboardActions =
+                    KeyboardActions(
+                        onSearch = { events += "search" },
+                        onDone = { events += "done" },
+                    ),
+                imeAction = ImeAction.Search,
+                dismissKeyboardOnSearch = true,
+                dismissKeyboard = { events += "dismiss" },
+            )
+        assertNotNull(wrapped.onSearch).invoke(dummyScope)
+        assertNotNull(wrapped.onDone).invoke(dummyScope)
+        assertEquals(listOf("dismiss", "search", "dismiss", "done"), events)
+
+        // Even with no explicit onSearch callback, Search IME action still dismisses the keyboard.
+        var emptyDismissCount = 0
+        val bareWrapped =
+            raftKeyboardActionsWithSearchDismiss(
+                keyboardActions = KeyboardActions.Default,
+                imeAction = ImeAction.Search,
+                dismissKeyboardOnSearch = true,
+                dismissKeyboard = { emptyDismissCount += 1 },
+            )
+        assertNotNull(bareWrapped.onSearch).invoke(dummyScope)
+        assertEquals(1, emptyDismissCount)
+
+        // Opt-out (e.g. in-thread Find stepping) and non-Search actions return the original actions unchanged.
+        val original = KeyboardActions(onSearch = { events += "find-next" })
+        assertSame(
+            original,
+            raftKeyboardActionsWithSearchDismiss(
+                keyboardActions = original,
+                imeAction = ImeAction.Search,
+                dismissKeyboardOnSearch = false,
+                dismissKeyboard = { events += "unexpected" },
+            ),
+        )
+        assertSame(
+            original,
+            raftKeyboardActionsWithSearchDismiss(
+                keyboardActions = original,
+                imeAction = ImeAction.Done,
+                dismissKeyboardOnSearch = true,
+                dismissKeyboard = { events += "unexpected" },
+            ),
+        )
     }
 }

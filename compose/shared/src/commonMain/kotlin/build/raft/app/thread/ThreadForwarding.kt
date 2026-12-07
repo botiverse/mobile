@@ -22,6 +22,8 @@ import build.raft.designsystem.components.RaftBannerStatus
 import build.raft.designsystem.gesture.rememberRaftBackSwipeScroll
 import build.raft.app.components.rememberRaftTextareaEditorModifier
 import build.raft.app.compat.ui.raftImeAwareBottomPadding
+import build.raft.app.compat.ui.rememberRaftImeVisible
+import build.raft.app.compat.ui.shouldYieldSecondaryChromeForIme
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -1357,8 +1359,10 @@ internal fun <T> RaftForwardTargetPicker(
                     onFilterChange = { destinationFilter = it },
                 )
             }
+            val imeVisible = imePaddingEnabled && rememberRaftImeVisible()
+            val yieldSecondaryForIme = shouldYieldSecondaryChromeForIme(imeVisible = imeVisible)
             val conversationItems = shown.visibleConversationItems
-            if (shown.forwardPickerTopEyebrowVisible(multiSelect && singleTapContinues)) {
+            if (!yieldSecondaryForIme && shown.forwardPickerTopEyebrowVisible(multiSelect && singleTapContinues)) {
                 RaftForwardPickerEyebrow(
                     text =
                         when {
@@ -1370,7 +1374,7 @@ internal fun <T> RaftForwardTargetPicker(
                     modifier = Modifier.padding(top = ForwardPickerBodyPadding)
                 )
             } else {
-                Spacer(modifier = Modifier.height(ForwardPickerBodyPadding))
+                Spacer(modifier = Modifier.height(if (yieldSecondaryForIme) 6.dp else ForwardPickerBodyPadding))
             }
             Box(
                 modifier =
@@ -1532,7 +1536,7 @@ internal fun <T> RaftForwardTargetPicker(
                         Modifier
                             .fillMaxWidth()
                             .background(RaftColor.Canvas)
-                            .padding(start = 12.dp, top = 12.dp, end = 12.dp)
+                            .padding(start = 12.dp, top = if (yieldSecondaryForIme) 8.dp else 12.dp, end = 12.dp)
                             .then(
                                 if (imePaddingEnabled) {
                                     Modifier.raftImeAwareBottomPadding(
@@ -1545,28 +1549,30 @@ internal fun <T> RaftForwardTargetPicker(
                             ),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text(
-                        text = stringResource(Res.string.thread_forward_destinations_selected, state.selectedItems.size),
-                        // Web ForwardComposerMobile SectionEyebrow: text-footnote font-bold (13/18 700).
-                        style = RaftType.SectionLabel,
-                        color = RaftColor.TextMutedGray
-                    )
-                    val backSwipeRowState = rememberLazyListState()
-                    val backSwipeRow = rememberRaftBackSwipeScroll(backSwipeRowState)
-                    LazyRow(state = backSwipeRowState, userScrollEnabled = backSwipeRow.userScrollEnabled, modifier = backSwipeRow.modifier, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(state.selectedItems.size, key = { state.selectedItems[it].rowKey }) { index ->
-                            val selected = state.selectedItems[index]
-                            val removeLabel = stringResource(Res.string.thread_forward_remove_destination, selected.title)
-                            RaftModalActionButton(
-                                label = selected.title,
-                                trailingIcon = RaftLucideIconName.X,
-                                modifier = Modifier.semantics { contentDescription = removeLabel },
-                                onClick = {
-                                    dismissKeyboard()
-                                    onIntent(RaftForwardTargetPickerIntent.RemoveSelection(selected.stableKey))
-                                },
-                                enabled = state.interactive
-                            )
+                    if (!yieldSecondaryForIme) {
+                        Text(
+                            text = stringResource(Res.string.thread_forward_destinations_selected, state.selectedItems.size),
+                            // Web ForwardComposerMobile SectionEyebrow: text-footnote font-bold (13/18 700).
+                            style = RaftType.SectionLabel,
+                            color = RaftColor.TextMutedGray
+                        )
+                        val backSwipeRowState = rememberLazyListState()
+                        val backSwipeRow = rememberRaftBackSwipeScroll(backSwipeRowState)
+                        LazyRow(state = backSwipeRowState, userScrollEnabled = backSwipeRow.userScrollEnabled, modifier = backSwipeRow.modifier, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(state.selectedItems.size, key = { state.selectedItems[it].rowKey }) { index ->
+                                val selected = state.selectedItems[index]
+                                val removeLabel = stringResource(Res.string.thread_forward_remove_destination, selected.title)
+                                RaftModalActionButton(
+                                    label = selected.title,
+                                    trailingIcon = RaftLucideIconName.X,
+                                    modifier = Modifier.semantics { contentDescription = removeLabel },
+                                    onClick = {
+                                        dismissKeyboard()
+                                        onIntent(RaftForwardTargetPickerIntent.RemoveSelection(selected.stableKey))
+                                    },
+                                    enabled = state.interactive
+                                )
+                            }
                         }
                     }
                     RaftModalFullWidthActionButton(

@@ -41,6 +41,7 @@ import build.raft.designsystem.components.RaftSwitch
 import build.raft.app.components.raftLookOverlaySurface
 import build.raft.app.components.rememberRaftDesignSystemEditor
 import build.raft.app.raftDismissKeyboardOnScroll
+import build.raft.app.compat.ui.rememberRaftImeAwareContentPadding
 import build.raft.designsystem.components.rememberRaftKeyboardDismiss
 import build.raft.app.compat.ui.keyboardHeightChange
 import build.raft.app.shell.raftBottomSafeAreaPadding
@@ -217,7 +218,8 @@ internal fun SharedSettingsServerContent(
                 .background(RaftColor.Canvas)
                 .raftSafeAreaHorizontalPadding()
                 .raftDismissKeyboardOnScroll()
-                .padding(16.dp),
+                .padding(horizontal = 16.dp),
+        contentPadding = rememberRaftImeAwareContentPadding(top = 16.dp, bottom = 16.dp),
         verticalArrangement = Arrangement.spacedBy(24.dp)
     ) {
         if (showProfileCard) {

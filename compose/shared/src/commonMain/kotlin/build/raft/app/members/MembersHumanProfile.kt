@@ -19,6 +19,7 @@ import build.raft.designsystem.components.RaftIconButton
 import build.raft.designsystem.theme.LocalRaftContentColor
 import build.raft.app.components.RaftUiSelectionPopover
 import build.raft.app.components.RaftUiSelectionOption
+import build.raft.app.components.rememberRaftTextareaEditorModifier
 import build.raft.app.data.AccountDescriptionUpdateResult
 import build.raft.app.data.DataResult
 import build.raft.app.data.DescriptionLinkSubject
@@ -53,7 +54,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.layout.layout
@@ -654,7 +654,7 @@ private fun MembersHumanDescriptionSection(
                     enabled = !saving,
                     invalid = shownError != null,
                     modifier = Modifier.fillMaxWidth(),
-                    inputModifier = Modifier.focusRequester(descriptionFocus).testTag(MembersHumanDescriptionInputTag)
+                    inputModifier = rememberRaftTextareaEditorModifier(focusRequester = descriptionFocus).testTag(MembersHumanDescriptionInputTag)
                 )
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(RaftAppSpacing.Sm),
