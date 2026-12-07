@@ -2460,6 +2460,8 @@
     <string name="file_preview_media_ready">준비됨</string>
     <string name="file_preview_download_stopped">다운로드가 중지됐어요</string>
     <string name="file_preview_download_failed">다운로드하지 못했어요</string>
+    <string name="message_attachment_download_failed">%1$s을(를) 다운로드하지 못했어요</string>
+    <string name="message_attachment_download_retry">다시 시도</string>
     <string name="file_preview_download_saved">다운로드 폴더에 저장했어요</string>
     <string name="file_preview_download_already_saved">이미 다운로드되어 있어요</string>
     <string name="file_preview_private_download_saved">다운로드했어요</string>

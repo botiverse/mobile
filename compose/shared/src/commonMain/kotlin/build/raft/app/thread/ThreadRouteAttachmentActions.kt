@@ -163,6 +163,8 @@ internal class ThreadRouteAttachmentActions(
     val unableToResolveCommentLabel = labels.unableToResolveCommentLabel
     val unableToOpenAttachmentLabel = labels.unableToOpenAttachmentLabel
     val unableToDownloadAttachmentLabel = labels.unableToDownloadAttachmentLabel
+    val attachmentDownloadFailedTemplate = labels.attachmentDownloadFailedTemplate
+    val retryDownloadAttachmentLabel = labels.retryDownloadAttachmentLabel
     val openAttachmentActionLabel = labels.openAttachmentActionLabel
     val attachmentOpenResultTerms = labels.attachmentOpenResultTerms
     val attachmentSavedToDownloadsLabel = labels.attachmentSavedToDownloadsLabel
@@ -875,6 +877,8 @@ internal class ThreadRouteAttachmentActions(
                     downloadFailedMessage = attachmentOpenResultTerms.downloadFailed,
                     storageUnavailableMessage = attachmentOpenResultTerms.storageUnavailable,
                     unableToDownloadMessage = unableToDownloadAttachmentLabel,
+                    fileName = attachment.name,
+                    namedDownloadFailedTemplate = attachmentDownloadFailedTemplate,
                 )
             when (result.status) {
                 "saved" -> {
@@ -917,12 +921,22 @@ internal class ThreadRouteAttachmentActions(
                             "errorKind=${raftAttachmentOpenDiagnosticErrorKind(result.errorKind)} " +
                             "failure=${failure.name} message=${raftAttachmentHostMessageForLog(result.message)}"
                     )
+                    attachmentOperationTokens = attachmentOperationTokens - attachment.id
                     when (toast) {
                         is ThreadAttachmentSaveToast.Info -> bridge.toast(toast.message)
-                        is ThreadAttachmentSaveToast.Error -> bridge.errorToast(toast.message, toast.traceId)
+                        is ThreadAttachmentSaveToast.Error ->
+                            if (toast.retryable) {
+                                bridge.errorToastWithRetry(
+                                    content = toast.message,
+                                    retryLabel = retryDownloadAttachmentLabel,
+                                    onRetry = { saveAttachmentExternally(attachment) },
+                                    traceId = toast.traceId,
+                                )
+                            } else {
+                                bridge.errorToast(toast.message, toast.traceId)
+                            }
                         null -> Unit
                     }
-                    attachmentOperationTokens = attachmentOperationTokens - attachment.id
                 }
             }
         }

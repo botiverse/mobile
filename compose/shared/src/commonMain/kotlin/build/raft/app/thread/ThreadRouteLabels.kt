@@ -24,6 +24,8 @@ internal data class ThreadRouteLabels(
     val unableToResolveCommentLabel: String,
     val unableToOpenAttachmentLabel: String,
     val unableToDownloadAttachmentLabel: String,
+    val attachmentDownloadFailedTemplate: String,
+    val retryDownloadAttachmentLabel: String,
     val openAttachmentActionLabel: String,
     val attachmentOpenResultTerms: RaftAttachmentOpenResultTerms,
     val attachmentSavedToDownloadsLabel: String,
@@ -122,6 +124,9 @@ internal fun threadRouteLabels(): ThreadRouteLabels {
     val unableToResolveCommentLabel = stringResource(Res.string.thread_error_resolve_comment)
     val unableToOpenAttachmentLabel = stringResource(Res.string.thread_error_open_attachment)
     val unableToDownloadAttachmentLabel = stringResource(Res.string.file_preview_error_download_attachment)
+    val attachmentDownloadFailedTemplate =
+        stringResource(Res.string.message_attachment_download_failed, ThreadLocalizedFeedbackPlaceholder)
+    val retryDownloadAttachmentLabel = stringResource(Res.string.message_attachment_download_retry)
     val openAttachmentActionLabel = stringResource(Res.string.file_preview_action_open)
     val attachmentOpenResultTerms =
         RaftAttachmentOpenResultTerms(
@@ -275,6 +280,8 @@ internal fun threadRouteLabels(): ThreadRouteLabels {
         unableToResolveCommentLabel = unableToResolveCommentLabel,
         unableToOpenAttachmentLabel = unableToOpenAttachmentLabel,
         unableToDownloadAttachmentLabel = unableToDownloadAttachmentLabel,
+        attachmentDownloadFailedTemplate = attachmentDownloadFailedTemplate,
+        retryDownloadAttachmentLabel = retryDownloadAttachmentLabel,
         openAttachmentActionLabel = openAttachmentActionLabel,
         attachmentOpenResultTerms = attachmentOpenResultTerms,
         attachmentSavedToDownloadsLabel = attachmentSavedToDownloadsLabel,
