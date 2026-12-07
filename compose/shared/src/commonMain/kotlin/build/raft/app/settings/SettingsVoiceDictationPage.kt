@@ -126,7 +126,10 @@ internal fun SettingsVoiceDictationContent(
     val canEdit = flagServerId != null && !serverSaysDisabled
 
     LaunchedEffect(userId) {
-        if (userId != null) store.load(DataRequestPriority.Visible, force = true)
+        if (userId != null) {
+            store.markNoticeSeenFromSettings(userId)
+            store.load(DataRequestPriority.Visible, force = true)
+        }
     }
 
     LazyColumn(

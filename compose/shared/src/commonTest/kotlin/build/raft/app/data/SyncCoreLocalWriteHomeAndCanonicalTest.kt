@@ -1,6 +1,8 @@
 package build.raft.app.data
 
 import build.raft.app.canonical.message.MessageAggregateField
+import build.raft.app.model.Attachment
+import build.raft.app.model.AttachmentId
 import build.raft.app.model.ChannelId
 import build.raft.app.model.ConversationKind
 import build.raft.app.model.MemberId
@@ -8,10 +10,12 @@ import build.raft.app.model.MemberKind
 import build.raft.app.model.MemberProfile
 import build.raft.app.model.Message
 import build.raft.app.model.MessageId
+import build.raft.app.model.MessageMention
 import build.raft.app.model.Presence
 import build.raft.app.model.ServerId
 import build.raft.app.model.ServerSummary
 import build.raft.app.model.ThreadId
+import build.raft.app.network.sync.CANONICAL_MESSAGE_V2_ALLOWED_UNKNOWN_FRAME_AGGREGATES
 import build.raft.app.network.sync.CanonicalAttachmentV2
 import build.raft.app.network.sync.CanonicalConversationContextV2
 import build.raft.app.network.sync.CanonicalMessageEnvelopeV2
@@ -39,6 +43,7 @@ import build.raft.app.network.sync.SyncCoreLocalWriteOwner
 import build.raft.app.network.sync.SyncScopeId
 import build.raft.app.network.sync.SyncScopeKey
 import build.raft.app.network.sync.TopLevelScopeRefV2
+import build.raft.app.network.sync.validateCanonicalMessageV2
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
@@ -354,7 +359,7 @@ class SyncCoreLocalWriteHomeAndCanonicalTest {
             )
         assertIs<CanonicalMessageV2LocalWriteResult.Skipped>(optimisticResult)
 
-        // 2. SendConfirmed on top-level channel -> inserts canonical V2 fact with insertOnly + unknown aggregates.
+        // 2. SendConfirmed on top-level channel -> inserts canonical V2 fact with insertOnly + V2-allowed unknown aggregates.
         val confirmedTopLevel =
             applier.apply(
                 write =
@@ -372,6 +377,18 @@ class SyncCoreLocalWriteHomeAndCanonicalTest {
                                 author = viewer,
                                 timestampLabel = "2026-12-05T10:00:01.000Z",
                                 body = "sent top-level",
+                                attachments =
+                                    listOf(
+                                        Attachment(
+                                            id = AttachmentId("att-send-1"),
+                                            name = "photo.png",
+                                            mimeType = "image/png",
+                                            sizeBytes = 2048L,
+                                            sizeLabel = "",
+                                        ),
+                                    ),
+                                senderMembershipStatus = "member",
+                                mentions = listOf(MessageMention(type = "human", id = "u-2", name = "bob")),
                             ),
                     ),
                 unifiedMessageStoreEnabled = true,
@@ -381,7 +398,39 @@ class SyncCoreLocalWriteHomeAndCanonicalTest {
         assertEquals("sent top-level", storedTop?.envelope?.fact?.content)
         assertEquals("user", storedTop?.envelope?.fact?.senderType)
         assertEquals("chat", storedTop?.envelope?.fact?.messageType)
-        assertTrue(MessageAggregateField.Attachments in storedTop?.unknownFields.orEmpty())
+        assertEquals("member", storedTop?.envelope?.fact?.senderMembershipStatus)
+        assertEquals(listOf("att-send-1"), storedTop?.envelope?.fact?.attachments?.map { it.id })
+        assertEquals(listOf("u-2"), storedTop?.envelope?.fact?.mentions?.map { it.id })
+        assertEquals(
+            CANONICAL_MESSAGE_V2_ALLOWED_UNKNOWN_FRAME_AGGREGATES.toSet(),
+            storedTop?.unknownFields,
+        )
+
+        // 2b. SendConfirmed with unmodeled action/forward metadata -> skipped cleanly so WS/REST writes full fact.
+        val skippedRichSend =
+            applier.apply(
+                write =
+                    SyncCoreLocalMessageWrite.SendConfirmed(
+                        owner = owner,
+                        streamChannelId = ChannelId("channel-1"),
+                        localMessageId = "local-rich",
+                        randomId = "rand-rich",
+                        message =
+                            Message(
+                                id = MessageId("m-12"),
+                                threadId = ThreadId("channel-1"),
+                                channelId = ChannelId("channel-1"),
+                                seq = 12L,
+                                author = viewer,
+                                timestampLabel = "2026-12-05T10:00:02.000Z",
+                                body = "forwarded",
+                            ),
+                        hasUnmodeledActionMetadata = true,
+                    ),
+                unifiedMessageStoreEnabled = true,
+            )
+        assertEquals(CanonicalMessageV2LocalWriteResult.Skipped("unsupported_local_send_metadata"), skippedRichSend)
+        assertNull(store.readFactById(channelScope, "m-12"))
 
         // 3. SendConfirmed on reply thread -> preserves stored threadParent + replyMembership.
         val confirmedThread =
@@ -410,7 +459,8 @@ class SyncCoreLocalWriteHomeAndCanonicalTest {
         val storedReply = store.readFactById(threadScope, "r-21")
         val replyCtx = assertIs<CanonicalConversationContextV2.Thread>(storedReply?.envelope?.context)
         assertEquals("m-10", replyCtx.rootMessageRef.messageId)
-        assertEquals("channel-1", storedReply?.envelope?.replyMembership?.parentScope?.scopeId)
+        assertEquals("channel-1", replyCtx.parentTopLevelScope.scopeId)
+        assertEquals("thread-1", storedReply?.envelope?.replyMembership?.parentScope?.scopeId)
 
         // 4. MessageEdited -> updates content + bodyRevision + editedAt while keeping attachments/reactions.
         val editResult =
@@ -645,8 +695,17 @@ class SyncCoreLocalWriteHomeAndCanonicalTest {
             excludedSeqs: Set<Long>,
         ): CanonicalMessageV2StoreWriteResult {
             localRev += 1L
+            require(
+                unknownFieldsByFactId.all { (id, fields) ->
+                    fields.isNotEmpty() &&
+                        CANONICAL_MESSAGE_V2_ALLOWED_UNKNOWN_FRAME_AGGREGATES.containsAll(fields) &&
+                        envelopes.any { it.fact.id == id }
+                },
+            ) { "unknown V2 aggregates outside the allowed set or the frame" }
             val map = facts.getOrPut(scope) { mutableMapOf() }
             envelopes.forEach { env ->
+                val validationError = validateCanonicalMessageV2(env, scope.partition.serverId)
+                require(validationError == null) { "invalid canonical envelope: $validationError" }
                 val unknown = unknownFieldsByFactId[env.fact.id].orEmpty()
                 if (!insertOnly || !map.containsKey(env.fact.id)) {
                     map[env.fact.id] = CanonicalMessageV2SingleFact(scope, env, unknown)

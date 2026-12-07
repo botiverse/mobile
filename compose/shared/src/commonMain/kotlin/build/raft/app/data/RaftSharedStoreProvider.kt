@@ -3162,8 +3162,11 @@ internal class RaftSharedStoreProvider private constructor(
                 author = confirmedAuthor,
                 timestampLabel = wireSent.createdAt.orEmpty(),
                 body = wireSent.content,
+                attachments = wireSent.attachments.map { it.toDomainAttachment() },
+                senderMembershipStatus = wireSent.senderMembershipStatus,
                 parentMessageId = parentMessageId,
                 delegatedBy = wireSent.delegatedBy.toMessageDelegatedBy(),
+                mentions = wireSent.mentions.toMessageMentions(),
             )
         localMessageWriteCoordinator.publish(
             build.raft.app.network.sync.SyncCoreLocalMessageWrite.SendConfirmed(
@@ -3174,6 +3177,7 @@ internal class RaftSharedStoreProvider private constructor(
                 message = confirmedMessage,
                 parentChannelId = parentChannelId,
                 parentMessageId = parentMessageId,
+                hasUnmodeledActionMetadata = wireSent.hasUnmodeledLocalSendMetadata(),
             )
         )
     }

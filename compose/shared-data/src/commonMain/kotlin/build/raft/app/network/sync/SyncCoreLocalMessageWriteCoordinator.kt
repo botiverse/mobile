@@ -70,6 +70,7 @@ import kotlinx.coroutines.flow.asSharedFlow
         val message: Message,
         val parentChannelId: ChannelId? = null,
         val parentMessageId: MessageId? = null,
+        val hasUnmodeledActionMetadata: Boolean = false,
     ) : SyncCoreLocalMessageWrite
 
     /** Optimistic local send cancelled or failed send dismissed; reverts the optimistic projection cleanly. */

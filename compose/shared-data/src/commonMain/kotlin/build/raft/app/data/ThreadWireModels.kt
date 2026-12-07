@@ -3,6 +3,8 @@ package build.raft.app.data
 import build.raft.app.RaftCoreInternalApi
 
 import build.raft.app.SharedThreadComposerAttachment
+import build.raft.app.model.Attachment
+import build.raft.app.model.AttachmentId
 import build.raft.app.optJsonArray
 import build.raft.app.optJsonObject
 import build.raft.app.optLong
@@ -136,6 +138,26 @@ private val threadMessagesJson = Json {
     val hasThumbnail: Boolean? = null,
     val commentCount: Int = 0,
 )
+
+@RaftCoreInternalApi fun WireAttachment.toDomainAttachment(): Attachment =
+    Attachment(
+        id = AttachmentId(id),
+        name = filename.ifBlank { "Attachment" },
+        mimeType = mimeType.ifBlank { "application/octet-stream" },
+        sizeBytes = sizeBytes,
+        sizeLabel = "",
+        width = width,
+        height = height,
+        thumbnailUrl = thumbnailUrl,
+        commentCount = commentCount.coerceAtLeast(0),
+        rasterPreviewUrl = rasterPreviewUrl,
+        hasThumbnail = hasThumbnail,
+    )
+
+@RaftCoreInternalApi fun WireMessage.hasUnmodeledLocalSendMetadata(): Boolean =
+    actionMetadata != null ||
+        forwardBundle != null ||
+        (!messageType.isNullOrBlank() && messageType != "chat")
 
 @Serializable
 @RaftCoreInternalApi data class WireReaction(

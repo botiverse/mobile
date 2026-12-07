@@ -83,6 +83,7 @@ class SharedVoiceDictationDictionaryStoreTest {
         api: FakeDictionaryApi = FakeDictionaryApi(autoLearn),
         prefs: MemoryPreferences = MemoryPreferences(),
         userId: () -> String? = { "u1" },
+        logger: (String) -> Unit = {},
     ): SharedVoiceDictationDictionaryStore =
         SharedVoiceDictationDictionaryStore(
             api = api,
@@ -91,6 +92,7 @@ class SharedVoiceDictationDictionaryStoreTest {
             currentUserId = userId,
             // Not backgroundScope: TestScope.advanceUntilIdle does not wait for background work.
             scope = this,
+            logger = logger,
             noticeSeen = VoiceDictationDictionaryNoticeSeenStore(prefs),
             privacyAllowsLearning = { privacyOff },
             flagLookup = { it == ServerId("s1") && flagOn },
@@ -289,5 +291,42 @@ class SharedVoiceDictationDictionaryStoreTest {
         store.load(force = true)
         advanceUntilIdle()
         assertTrue(prefs.values.isEmpty())
+    }
+
+    @Test
+    fun noticeMarkedSeenWhileInitialLoadIsInFlightDoesNotReappear() = runTest {
+        val prefs = MemoryPreferences()
+        val logs = mutableListOf<String>()
+        val api = FakeDictionaryApi(autoLearn = true)
+        val store = store(api = api, prefs = prefs, logger = { logs += it })
+        api.onLoad = {
+            // Simulates the user answering the notice or visiting Settings while loadNow is in flight.
+            store.markNoticeSeenFromSettings("u1")
+        }
+        store.onVoiceButtonPressed("s1")
+        advanceUntilIdle()
+        assertNull(store.notice.value)
+        assertTrue(logs.any { it.contains("voice_dictionary_notice_already_seen stage=post_load") })
+    }
+
+    @Test
+    fun openingVoiceDictationSettingsMarksNoticeSeenAndClearsActiveNotice() = runTest {
+        val prefs = MemoryPreferences()
+        val logs = mutableListOf<String>()
+        val store = store(prefs = prefs, logger = { logs += it })
+        store.onVoiceButtonPressed("s1")
+        advanceUntilIdle()
+        assertNotNull(store.notice.value)
+        assertTrue(logs.any { it == "voice_dictionary_notice_shown" })
+
+        store.markNoticeSeenFromSettings("u1")
+        assertNull(store.notice.value)
+        assertTrue(logs.any { it == "voice_dictionary_notice_answered source=settings_page persisted=true" })
+
+        val restarted = store(prefs = prefs, logger = { logs += it })
+        restarted.onVoiceButtonPressed("s1")
+        advanceUntilIdle()
+        assertNull(restarted.notice.value)
+        assertTrue(logs.any { it == "voice_dictionary_notice_already_seen stage=pre_load" })
     }
 }

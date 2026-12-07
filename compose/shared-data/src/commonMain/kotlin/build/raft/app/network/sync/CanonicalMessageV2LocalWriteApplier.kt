@@ -7,6 +7,7 @@ import build.raft.app.data.ThreadActionCardClosedBy
 import build.raft.app.data.ThreadActionCardHandledBy
 import build.raft.app.data.ThreadActionCardSeatOutcome
 import build.raft.app.model.MemberKind
+import build.raft.app.model.MessageType
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
@@ -231,6 +232,9 @@ import kotlinx.serialization.json.jsonObject
         write: SyncCoreLocalMessageWrite.SendConfirmed,
     ): CanonicalMessageV2LocalWriteResult {
         val message = write.message
+        if (write.hasUnmodeledActionMetadata || message.messageType != MessageType.Chat || message.forwardBundle != null) {
+            return CanonicalMessageV2LocalWriteResult.Skipped("unsupported_local_send_metadata")
+        }
         val messageId = message.id.value.trim().takeIf { it.isNotEmpty() }
             ?: return CanonicalMessageV2LocalWriteResult.Skipped("blank_message_id")
         val seq = message.seq?.takeIf { it > 0L }
@@ -264,6 +268,20 @@ import kotlinx.serialization.json.jsonObject
                             createdAt = createdAt,
                             randomId = write.randomId?.trim()?.takeIf { it.isNotEmpty() },
                             senderName = message.author.displayName.ifBlank { message.author.handle }.ifBlank { "Member" },
+                            senderMembershipStatus = message.senderMembershipStatus,
+                            mentions = message.mentions.map { CanonicalMentionV2(id = it.id, name = it.name, type = it.type) },
+                            attachments = message.attachments.map {
+                                CanonicalAttachmentV2(
+                                    id = it.id.value,
+                                    filename = it.name,
+                                    mimeType = it.mimeType,
+                                    sizeBytes = it.sizeBytes,
+                                    width = it.width,
+                                    height = it.height,
+                                    thumbnailUrl = it.thumbnailUrl,
+                                    hasThumbnail = it.hasThumbnail,
+                                )
+                            },
                         )
                     val envelope =
                         CanonicalMessageEnvelopeV2(
@@ -612,17 +630,19 @@ import kotlinx.serialization.json.jsonObject
                 val parentId = cursor.parentScopeId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
                 val rootId = cursor.rootMessageId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
                 val parentTopLevel = topLevelScopeRefOrNull(parentKind, partition.serverId, parentId) ?: return null
+                val replyScope = ReplyScopeRefV2(partition.serverId, cleanChannel)
+                val rootMessageRef = MessageRefV2(partition.serverId, rootId)
                 LocalSendContextAndParent(
                     context =
                         CanonicalConversationContextV2.Thread(
-                            replyScope = ReplyScopeRefV2(partition.serverId, cleanChannel),
+                            replyScope = replyScope,
                             parentTopLevelScope = parentTopLevel,
-                            rootMessageRef = MessageRefV2(partition.serverId, rootId),
+                            rootMessageRef = rootMessageRef,
                         ),
                     replyMembership =
                         ReplyMembershipV2(
-                            root = MessageRefV2(partition.serverId, rootId),
-                            parentScope = ReplyScopeRefV2(partition.serverId, parentId),
+                            root = rootMessageRef,
+                            parentScope = replyScope,
                         ),
                     threadParent =
                         CanonicalMessageV2ThreadParent(
@@ -680,18 +700,12 @@ import kotlinx.serialization.json.jsonObject
     private companion object {
         val ACTION_CARD_WRITE_JSON: Json = Json { ignoreUnknownKeys = true }
 
-        // Confirmed local HTTP send returns core message text/id/seq/author, while optional
-        // aggregates (attachments/reactions/mentions/sender profile metadata/action metadata)
-        // are marked unknown so a richer WS echo or HTTP snapshot fills them in cleanly.
+        // Confirmed local HTTP send populates core message fields plus attachments, mentions, and
+        // membership status from the HTTP 200 response; only the two V2-allowed partial aggregates
+        // (SenderDescription, Reactions) remain unknown so SqlDelightCanonicalMessageV2Store accepts
+        // the write and a subsequent WS echo or HTTP snapshot fills them in cleanly.
         val CONFIRMED_LOCAL_SEND_UNKNOWN_AGGREGATES: Set<MessageAggregateField> =
-            setOf(
-                MessageAggregateField.SenderDescription,
-                MessageAggregateField.SenderMembershipStatus,
-                MessageAggregateField.Mentions,
-                MessageAggregateField.Attachments,
-                MessageAggregateField.Reactions,
-                MessageAggregateField.ActionMetadata,
-            )
+            CANONICAL_MESSAGE_V2_ALLOWED_UNKNOWN_FRAME_AGGREGATES.toSet()
     }
 }
 
