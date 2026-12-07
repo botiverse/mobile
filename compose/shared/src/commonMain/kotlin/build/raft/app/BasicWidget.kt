@@ -28,12 +28,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import build.raft.app.data.parseRaftAvatarMountedRenderModel
 import coil3.compose.AsyncImagePainter
 import build.raft.app.compat.ui.raftBoundedImageRequest
 import build.raft.app.compat.ui.keyboardHeightChange
 import build.raft.app.compat.ui.LocalRaftHostImeInsets
+import build.raft.app.compat.ui.raftImeBottomPx
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import coil3.compose.rememberAsyncImagePainter
 import coil3.compose.LocalPlatformContext
 import coil3.request.ImageRequest
@@ -54,12 +58,16 @@ import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
@@ -896,83 +904,94 @@ fun Modifier.touchListener(
 internal fun Modifier.dismissInputFocusOnOutsidePointerDown(
     registry: RaftInputFocusOwnerRegistry,
     enabled: Boolean = true,
+    hostState: RaftInputFocusDismissHostState? = null,
 ): Modifier {
     val currentFocusManager by rememberUpdatedState(LocalFocusManager.current)
     val currentEnabled by rememberUpdatedState(enabled)
     val hostAnchor = remember { RaftInputFocusRootAnchor() }
     val focusDismissScope = rememberCoroutineScope()
-    return onGloballyPositioned(hostAnchor::update).pointerInput(registry) {
+    return onGloballyPositioned(hostAnchor::update).pointerInput(registry, hostState) {
         awaitEachGesture {
             val touchTracker = RaftTouchSequenceTracker<PointerId>()
             val dismissTracker = RaftInputFocusDismissGestureTracker()
             var multiplePointers = false
-            while (true) {
-                val event = awaitPointerEvent(PointerEventPass.Initial)
-                if (event.changes.count { it.pressed || it.previousPressed } > 1) {
-                    multiplePointers = true
-                    dismissTracker.cancel()
-                    registry.blockMultiPointerFocusClear()
-                }
-                if (multiplePointers) {
-                    if (event.changes.none { it.pressed }) {
-                        awaitPointerEvent(PointerEventPass.Main)
-                        registry.unblockMultiPointerFocusClear()
-                        return@awaitEachGesture
+            try {
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    if (event.changes.count { it.pressed || it.previousPressed } > 1) {
+                        multiplePointers = true
+                        dismissTracker.cancel()
+                        hostState?.setPointerDownPreservesFocus(false)
+                        registry.blockMultiPointerFocusClear()
                     }
-                    continue
-                }
-                var terminalDismissToken: RaftInputFocusDismissToken? = null
-                var sawTrackedUp = false
-                event.changes.forEach { change ->
-                    val type =
-                        touchTracker.onChange(
-                            pointerId = change.id,
-                            pressed = change.pressed,
-                            positionChanged = change.positionChangedIgnoreConsumed()
-                        ) ?: return@forEach
-                    if (type == TouchType.Down) {
-                        // Initial reaches this stable page root before descendant/local Main.
-                        // Starting a new epoch here invalidates delayed work from the previous
-                        // gesture while giving both observers the same token for this gesture.
-                        registry.beginPointerFocusClearSequence()
-                    }
-                    val dismissToken =
-                        if (type == TouchType.Down && currentEnabled) {
-                            hostAnchor.resolve(change.position)
-                                ?.let(registry::outsideFocusToken)
-                        } else {
-                            null
+                    if (multiplePointers) {
+                        if (event.changes.none { it.pressed }) {
+                            awaitPointerEvent(PointerEventPass.Main)
+                            registry.unblockMultiPointerFocusClear()
+                            return@awaitEachGesture
                         }
-                    dismissTracker.onTouch(
-                        type = type,
-                        dismissToken = dismissToken
-                    )?.let { terminalDismissToken = it }
-                    if (type == TouchType.Up) {
-                        sawTrackedUp = true
+                        continue
                     }
-                }
-                if (sawTrackedUp) {
-                    // Descendants finish tap/long-press handling first during Main. Clearing in
-                    // Initial would allow IME relayout to detach or move that child mid-dispatch.
-                    awaitPointerEvent(PointerEventPass.Main)
-                    terminalDismissToken?.let { dismissToken ->
-                        focusDismissScope.launch {
-                            // Thread message body taps intentionally settle rich-text child
-                            // arbitration on the next frame. Two frames keep that child-owned
-                            // callback ahead of any blur-driven list relayout regardless of
-                            // frame callback ordering.
-                            withFrameNanos { }
-                            withFrameNanos { }
-                            if (registry.claimFocusClear(dismissToken)) {
-                                currentFocusManager.clearFocus(force = true)
+                    var terminalDismissToken: RaftInputFocusDismissToken? = null
+                    var sawTrackedUp = false
+                    event.changes.forEach { change ->
+                        val type =
+                            touchTracker.onChange(
+                                pointerId = change.id,
+                                pressed = change.pressed,
+                                positionChanged = change.positionChangedIgnoreConsumed()
+                            ) ?: return@forEach
+                        if (type == TouchType.Down) {
+                            // Initial reaches this stable page root before descendant/local Main.
+                            // Starting a new epoch here invalidates delayed work from the previous
+                            // gesture while giving both observers the same token for this gesture.
+                            registry.beginPointerFocusClearSequence()
+                        }
+                        val rootPosition =
+                            if (type == TouchType.Down && currentEnabled) {
+                                hostAnchor.resolve(change.position)
+                            } else {
+                                null
+                            }
+                        if (type == TouchType.Down) {
+                            hostState?.setPointerDownPreservesFocus(
+                                rootPosition != null && !registry.shouldClearFocus(rootPosition)
+                            )
+                        }
+                        val dismissToken = rootPosition?.let(registry::outsideFocusToken)
+                        dismissTracker.onTouch(
+                            type = type,
+                            dismissToken = dismissToken
+                        )?.let { terminalDismissToken = it }
+                        if (type == TouchType.Up) {
+                            sawTrackedUp = true
+                        }
+                    }
+                    if (sawTrackedUp) {
+                        // Descendants finish tap/long-press handling first during Main. Clearing in
+                        // Initial would allow IME relayout to detach or move that child mid-dispatch.
+                        awaitPointerEvent(PointerEventPass.Main)
+                        terminalDismissToken?.let { dismissToken ->
+                            focusDismissScope.launch {
+                                // Thread message body taps intentionally settle rich-text child
+                                // arbitration on the next frame. Two frames keep that child-owned
+                                // callback ahead of any blur-driven list relayout regardless of
+                                // frame callback ordering.
                                 withFrameNanos { }
                                 withFrameNanos { }
-                                registry.releaseUnreconciledFocusClearClaim(dismissToken)
+                                if (registry.claimFocusClear(dismissToken)) {
+                                    currentFocusManager.clearFocus(force = true)
+                                    withFrameNanos { }
+                                    withFrameNanos { }
+                                    registry.releaseUnreconciledFocusClearClaim(dismissToken)
+                                }
                             }
                         }
+                        return@awaitEachGesture
                     }
-                    return@awaitEachGesture
                 }
+            } finally {
+                hostState?.setPointerDownPreservesFocus(false)
             }
         }
     }
@@ -1140,6 +1159,56 @@ internal val LocalRaftHostDescendantFocus =
     compositionLocalOf<BooleanArray?> { null }
 
 /**
+ * Mutable focus-dismiss state owned by a single [RaftInputFocusDismissHost] boundary.
+ *
+ * Non-snapshot fields keep focus flips and drag gestures off the recomposition path while tracking:
+ * - [focusGeneration]: monotonic counter incremented on each focus acquisition so slow drags that
+ *   finish without a fling (`onPreFling` never firing) can never wedge scroll-to-dismiss.
+ * - [focusedInnerHosts]: nested inner [RaftInputFocusDismissHost] instances currently holding focus,
+ *   so an outer host with `dismissOnScroll = true` never dismisses focus owned by an inner host
+ *   that opted out (`dismissOnScroll = false`, e.g. `ThreadPage` inside `RaftAppShell`).
+ */
+internal class RaftInputFocusDismissHostState(
+    val registry: RaftInputFocusOwnerRegistry,
+    val descendantFocus: BooleanArray = BooleanArray(1),
+) {
+    private val focusedInnerHosts = mutableSetOf<Any>()
+    private var pointerDownPreservesFocus: Boolean = false
+    var focusGeneration: Int = 0
+        private set
+
+    fun onFocusChanged(hasFocus: Boolean) {
+        val wasFocused = descendantFocus[0]
+        descendantFocus[0] = hasFocus
+        if (hasFocus && !wasFocused) {
+            focusGeneration += 1
+        }
+    }
+
+    fun setInnerHostFocused(childHost: Any, focused: Boolean) {
+        if (focused) {
+            focusedInnerHosts.add(childHost)
+        } else {
+            focusedInnerHosts.remove(childHost)
+        }
+    }
+
+    fun setPointerDownPreservesFocus(preserves: Boolean) {
+        pointerDownPreservesFocus = preserves
+    }
+
+    fun shouldDismissOnScroll(): Boolean =
+        !pointerDownPreservesFocus && focusedInnerHosts.isEmpty() && (descendantFocus[0] || registry.hasActiveOwner)
+
+    fun markScrollDismissed() {
+        descendantFocus[0] = false
+    }
+}
+
+internal val LocalRaftInputFocusDismissHostState =
+    compositionLocalOf<RaftInputFocusDismissHostState?> { null }
+
+/**
  * Resolves focused-input geometry from the registry that is current where this resolver is
  * composed. Modal installs its own focus-dismiss host, so callers must acquire this resolver from
  * inside modal content rather than capture the page-level registry before entering [Modal].
@@ -1211,25 +1280,55 @@ internal class RaftInputFocusDismissGestureTracker {
 
 /**
  * Installs the shared outside-gesture focus-dismiss boundary for an app, page, or modal root.
- * Inputs register themselves through [TextField], so adding a standard input never requires a
- * business-page tap handler or allowlist entry.
+ * Inputs register themselves through [TextField] / [raftAppEditorBehavior], so adding a standard
+ * input never requires a business-page tap handler or allowlist entry.
+ *
+ * When [dismissOnScroll] is `true` (default), the host also intercepts user vertical scrolls from
+ * any descendant scrollable (`LazyColumn`, `verticalScroll`, etc.) to dismiss active focus and the
+ * software keyboard automatically. Only hosts whose scroll contract allows scrolling while keeping
+ * an editor focused (such as conversation timelines in `ThreadPage`) pass `dismissOnScroll = false`.
  */
 @Composable
 internal fun RaftInputFocusDismissHost(
+    dismissOnScroll: Boolean = true,
     content: @Composable (Modifier) -> Unit
 ) {
+    val parentHost = LocalRaftInputFocusDismissHostState.current
     val registry = remember { RaftInputFocusOwnerRegistry() }
-    val descendantFocus = remember { BooleanArray(1) }
+    val hostState = remember(registry) { RaftInputFocusDismissHostState(registry = registry) }
+    val dismissKeyboard = rememberRaftKeyboardDismiss()
+    DisposableEffect(parentHost, hostState) {
+        if (hostState.descendantFocus[0]) {
+            parentHost?.setInnerHostFocused(hostState, true)
+        }
+        onDispose { parentHost?.setInnerHostFocused(hostState, false) }
+    }
     CompositionLocalProvider(
         LocalRaftInputFocusOwnerRegistry provides registry,
-        LocalRaftHostDescendantFocus provides descendantFocus,
+        LocalRaftHostDescendantFocus provides hostState.descendantFocus,
+        LocalRaftInputFocusDismissHostState provides hostState,
     ) {
+        val scrollDismissModifier =
+            if (dismissOnScroll) {
+                Modifier.raftDismissKeyboardOnScrollInternal(
+                    hostState = hostState,
+                    isFocused = null,
+                    dismissKeyboard = dismissKeyboard,
+                )
+            } else {
+                Modifier
+            }
         content(
             Modifier
-                .onFocusChanged { descendantFocus[0] = it.hasFocus }
+                .onFocusChanged { state ->
+                    hostState.onFocusChanged(state.hasFocus)
+                    parentHost?.setInnerHostFocused(hostState, state.hasFocus)
+                }
+                .then(scrollDismissModifier)
                 .dismissInputFocusOnOutsidePointerDown(
                     registry = registry,
-                    enabled = registry.hasActiveOwner
+                    enabled = registry.hasActiveOwner,
+                    hostState = hostState,
                 )
         )
     }
@@ -1238,38 +1337,86 @@ internal fun RaftInputFocusDismissHost(
 /**
  * Dismisses active focus and the software keyboard on the first user vertical scroll delta.
  *
- * When [isFocused] is omitted, reads the enclosing [RaftInputFocusDismissHost]'s descendant focus
- * flag and registry (falling back to unconditional dismissal if no host is installed), doing zero
- * work on scroll frames while no input has focus.
+ * When [isFocused] is omitted, reads the enclosing [RaftInputFocusDismissHost]'s focus state
+ * (falling back to unconditional dismissal if no host is installed), doing zero work on scroll
+ * frames while no input has focus.
  */
 @Composable
 internal fun Modifier.raftDismissKeyboardOnScroll(
     isFocused: (() -> Boolean)? = null,
 ): Modifier {
     val dismissKeyboard = rememberRaftKeyboardDismiss()
+    val hostState = LocalRaftInputFocusDismissHostState.current
+    return this.raftDismissKeyboardOnScrollInternal(
+        hostState = hostState,
+        isFocused = isFocused,
+        dismissKeyboard = dismissKeyboard,
+    )
+}
+
+@Composable
+private fun Modifier.raftDismissKeyboardOnScrollInternal(
+    hostState: RaftInputFocusDismissHostState?,
+    isFocused: (() -> Boolean)?,
+    dismissKeyboard: () -> Unit,
+): Modifier {
     val registry = LocalRaftInputFocusOwnerRegistry.current
     val descendantFocus = LocalRaftHostDescendantFocus.current
     val currentIsFocused by rememberUpdatedState(isFocused)
     val connection =
-        remember(dismissKeyboard, registry, descendantFocus) {
+        remember(dismissKeyboard, hostState, registry, descendantFocus) {
             object : NestedScrollConnection {
+                private var lastDismissedGeneration = -1
                 private var dismissedThisDrag = false
 
                 override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                    if (source == NestedScrollSource.UserInput && available.y != 0f && !dismissedThisDrag) {
-                        val active =
-                            currentIsFocused?.invoke()
-                                ?: (descendantFocus?.get(0) == true || registry?.hasActiveOwner == true || (descendantFocus == null && registry == null))
-                        if (active) {
+                    if (source != NestedScrollSource.UserInput || available.y == 0f) return Offset.Zero
+                    if (abs(available.y) < abs(available.x)) return Offset.Zero
+                    val explicitFocused = currentIsFocused
+                    if (explicitFocused == null && hostState != null) {
+                        val active = hostState.shouldDismissOnScroll()
+                        if (!active) {
+                            dismissedThisDrag = false
+                            return Offset.Zero
+                        }
+                        val generation = hostState.focusGeneration
+                        if (lastDismissedGeneration != generation || !dismissedThisDrag) {
+                            lastDismissedGeneration = generation
                             dismissedThisDrag = true
-                            descendantFocus?.set(0, false)
+                            hostState.markScrollDismissed()
                             dismissKeyboard()
                         }
+                        return Offset.Zero
+                    }
+                    val active =
+                        explicitFocused?.invoke()
+                            ?: (descendantFocus?.get(0) == true || registry?.hasActiveOwner == true || (descendantFocus == null && registry == null))
+                    if (!active) {
+                        dismissedThisDrag = false
+                        return Offset.Zero
+                    }
+                    val generation = hostState?.focusGeneration
+                    val canDismiss =
+                        if (generation != null) {
+                            lastDismissedGeneration != generation || !dismissedThisDrag
+                        } else {
+                            !dismissedThisDrag
+                        }
+                    if (canDismiss) {
+                        if (generation != null) lastDismissedGeneration = generation
+                        dismissedThisDrag = true
+                        descendantFocus?.set(0, false)
+                        dismissKeyboard()
                     }
                     return Offset.Zero
                 }
 
                 override suspend fun onPreFling(available: Velocity): Velocity {
+                    dismissedThisDrag = false
+                    return Velocity.Zero
+                }
+
+                override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
                     dismissedThisDrag = false
                     return Velocity.Zero
                 }
@@ -2016,6 +2163,40 @@ internal fun Modifier.raftAppEditorBehavior(
     // This window's guard: a field focused in another app window never blocks this one's composer.
     val autofocusGuard = LocalRaftAutofocusGuard.current
     val focusRegion = LocalRaftFocusRegion.current
+    val bringIntoViewRequester = remember { BringIntoViewRequester() }
+    val fieldSize = remember { arrayOf(IntSize.Zero) }
+    val ime = WindowInsets.ime
+    val hostIme = LocalRaftHostImeInsets.current
+    val density = LocalDensity.current
+    val bringIntoViewBottomClearancePx = with(density) { 16.dp.toPx() }
+    LaunchedEffect(lastFocus, blocksComposerAutofocus, ime, hostIme, density) {
+        if (!lastFocus || !blocksComposerAutofocus) return@LaunchedEffect
+        var previousBottomPx = 0
+        snapshotFlow { raftImeBottomPx(ime, hostIme, density) }
+            .distinctUntilChanged()
+            .collectLatest { bottomPx ->
+                val shouldBringIntoView = bottomPx > 0 && (previousBottomPx == 0 || bottomPx >= previousBottomPx)
+                previousBottomPx = bottomPx
+                if (shouldBringIntoView) {
+                    // Wait one frame so enclosing IME-avoiding shells (e.g. SettingsDetailShell)
+                    // measure their reduced viewport before bringing the focused field into view.
+                    withFrameNanos { }
+                    val size = fieldSize[0]
+                    val rect =
+                        if (size.width > 0 && size.height > 0) {
+                            Rect(
+                                left = 0f,
+                                top = 0f,
+                                right = size.width.toFloat(),
+                                bottom = size.height.toFloat() + bringIntoViewBottomClearancePx,
+                            )
+                        } else {
+                            null
+                        }
+                    bringIntoViewRequester.bringIntoView(rect)
+                }
+            }
+    }
     SideEffect {
         if (!blocksComposerAutofocus) {
             if (lastFocus) autofocusGuard.setFieldFocused(focusOwner, false, focusRegion)
@@ -2033,6 +2214,8 @@ internal fun Modifier.raftAppEditorBehavior(
         }
     }
     return this
+        .bringIntoViewRequester(bringIntoViewRequester)
+        .onSizeChanged { fieldSize[0] = it }
         .raftImeEnterAction(
             singleLine = singleLine,
             keyboardOptions = resolvedKeyboardOptions,

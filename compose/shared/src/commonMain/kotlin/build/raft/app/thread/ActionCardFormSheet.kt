@@ -57,6 +57,7 @@ import build.raft.app.members.RaftMemberPickerMode
 import build.raft.app.RaftTraceIdNote
 import build.raft.app.components.RaftDesignSystemTheme
 import build.raft.app.components.RaftSlotIcon
+import build.raft.app.components.rememberRaftTextareaEditorModifier
 import build.raft.app.data.ACTION_CARD_CHOICE_RESERVED_VALUE
 import build.raft.app.data.ActionCardFormIssue
 import build.raft.app.data.ActionCardFormValue
@@ -846,6 +847,7 @@ private fun ActionCardFormField(
                     limit = field.maxLength,
                     minHeight = actionCardFormTextareaHeight(rows),
                     maxHeight = actionCardFormTextareaHeight(10),
+                    inputModifier = rememberRaftTextareaEditorModifier(),
                 )
             }
         is ActionCardSpecSelectField ->

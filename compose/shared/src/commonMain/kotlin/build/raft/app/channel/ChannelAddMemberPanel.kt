@@ -37,6 +37,8 @@ import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.offset
 import build.raft.app.compat.ui.LocalRaftHostImeInsets
 import build.raft.app.compat.ui.raftImeBottomPx
+import build.raft.app.compat.ui.rememberRaftImeVisible
+import build.raft.app.compat.ui.shouldYieldSecondaryChromeForIme
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -261,7 +263,9 @@ internal fun ThreadAddMemberPanel(
                 RaftTraceIdNote(addMemberErrorTraceId, Modifier.padding(bottom = 12.dp))
             }
         }
-        if (selectedCandidates.isNotEmpty()) {
+        val imeVisible = rememberRaftImeVisible()
+        val yieldSecondaryChrome = shouldYieldSecondaryChromeForIme(imeVisible = imeVisible)
+        if (selectedCandidates.isNotEmpty() && !yieldSecondaryChrome) {
             FlowRow(
                 modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -281,6 +285,12 @@ internal fun ThreadAddMemberPanel(
                 }
             }
         }
+        val yieldSecondaryFooter =
+            shouldYieldSecondaryChromeForIme(
+                imeVisible = imeVisible,
+                // Keep the footer visible when all candidates are already added or a search matches no one.
+                keepSecondaryVisible = available.isEmpty() || (matchedKeys != null && matchedKeys.isEmpty()),
+            )
         RaftMultiChoiceList(
             items = items,
             values = selectedKeys,
@@ -307,7 +317,7 @@ internal fun ThreadAddMemberPanel(
             // Web `createAgentFooter` (slock #14948): without create permission there is no create
             // row at all, only the external-member row when allowed, and no footer when neither is.
             footer =
-                if (canCreateAgents || externalInviteEntry != null) {
+                if (!yieldSecondaryFooter && (canCreateAgents || externalInviteEntry != null)) {
                     {
                         Column(Modifier.fillMaxWidth()) {
                             if (canCreateAgents) {
@@ -334,7 +344,7 @@ internal fun ThreadAddMemberPanel(
                 } else {
                     stringResource(Res.string.thread_members_add_selected, selectedCandidates.size)
                 },
-            modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
+            modifier = Modifier.fillMaxWidth().padding(top = if (imeVisible) 8.dp else 16.dp),
             // web ChannelMembersPanel: Lucide `UserPlus` on Add Selected.
             leadingIcon = { RaftSlotIcon(RaftLucideIconName.UserPlus) },
             enabled = !blocked && !adding && selectedCandidates.isNotEmpty(),

@@ -28,7 +28,6 @@ import build.raft.app.RaftLucideIcon
 import build.raft.app.RaftLucideIconName
 import build.raft.app.compat.ui.raftImeExtraBottomPadding
 import build.raft.app.shell.RaftNativeNavBarAction
-import build.raft.app.shell.raftBottomSafeAreaPadding
 import build.raft.app.RaftTopPageHeader
 import build.raft.app.RaftType
 import build.raft.app.iconName
@@ -59,7 +58,6 @@ internal fun SettingsDetailShell(
     // so no Back, and the head sits under the wide top bar (no status-bar inset).
     val wideDetail = LocalRaftSettingsWideDetail.current
     val phoneTabRoot = LocalRaftPhoneTabRoot.current
-    val bottomSafeArea = LocalRaftPhoneTabRootBottomInset.current ?: raftBottomSafeAreaPadding()
     val dismissKeyboard = rememberRaftKeyboardDismiss()
     val handleBack: () -> Unit = {
         dismissKeyboard()
@@ -92,7 +90,10 @@ internal fun SettingsDetailShell(
                         .fillMaxWidth()
                         .then(
                             if (imePaddingEnabled) {
-                                Modifier.raftImeExtraBottomPadding(bottomSafeArea = bottomSafeArea)
+                                // SettingsDetailShell reaches the bottom of the window (0dp host bottom inset
+                                // while the keyboard is open), so reserve the full live IME height to keep
+                                // scrollable viewports and focused bottom fields completely above the keyboard.
+                                Modifier.raftImeExtraBottomPadding(bottomSafeArea = 0.dp)
                             } else {
                                 Modifier
                             }

@@ -36,6 +36,7 @@ import build.raft.app.RaftLucideIconName
 import build.raft.app.RaftTraceIdNote
 import build.raft.app.RaftUnifiedDialog
 import build.raft.app.components.raftCardSurface
+import build.raft.app.components.rememberRaftTextareaEditorModifier
 import build.raft.app.data.AgentIssueDiagnosticsBundleRange
 import build.raft.app.data.AgentIssueReportResult
 import build.raft.app.data.AGENT_ISSUE_REPORT_PRIVACY_MODE_ON
@@ -215,7 +216,8 @@ internal fun MembersAgentIssueReportDialog(
                     RaftTextarea(
                         value = description,
                         onValueChange = { description = it },
-                        placeholder = stringResource(Res.string.member_report_issue_description_placeholder)
+                        placeholder = stringResource(Res.string.member_report_issue_description_placeholder),
+                        inputModifier = rememberRaftTextareaEditorModifier(),
                     )
                 }
             }

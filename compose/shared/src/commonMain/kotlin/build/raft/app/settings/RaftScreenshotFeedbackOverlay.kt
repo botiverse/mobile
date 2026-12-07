@@ -33,7 +33,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.isSpecified
 import androidx.compose.ui.layout.layout
@@ -56,6 +55,7 @@ import build.raft.app.cmp.RaftCmpToasts
 import build.raft.app.cmp.host.LocalRaftHost
 import build.raft.app.cmp.host.LocalRaftPageArgs
 import build.raft.app.components.RaftDesignSystemTheme
+import build.raft.app.components.rememberRaftTextareaEditorModifier
 import build.raft.app.data.BridgeSettingsPlatformCapabilities
 import build.raft.app.data.NetworkSettingsFeedbackSubmitRepository
 import build.raft.app.data.RaftSharedStoreRegistry
@@ -667,8 +667,7 @@ private fun RaftScreenshotFeedbackSheet(
                 minHeight = 76.dp,
                 maxHeight = 140.dp,
                 inputModifier =
-                    Modifier
-                        .focusRequester(focusRequester)
+                    rememberRaftTextareaEditorModifier(focusRequester = focusRequester)
                         .testTag(RaftScreenshotFeedbackNoteInputTag),
             )
         }

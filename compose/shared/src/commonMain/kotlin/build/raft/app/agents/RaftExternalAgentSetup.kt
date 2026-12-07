@@ -33,6 +33,7 @@ import androidx.compose.ui.unit.dp
 import build.raft.app.components.RaftDesignSystemTheme
 import build.raft.app.components.SegmentedControl
 import build.raft.app.components.SegmentedControlOption
+import build.raft.app.components.rememberRaftTextareaEditorModifier
 import build.raft.app.data.AgentArchiveWorkspaceChoice
 import build.raft.app.data.AgentCredentialRow
 import build.raft.app.data.DataResult
@@ -631,6 +632,7 @@ internal fun RaftCreateExternalAgentDialog(host: RaftExternalAgentCreateHost, on
                         placeholder = stringResource(Res.string.external_agent_create_description_placeholder),
                         minHeight = 82.dp,
                         maxHeight = 92.dp,
+                        inputModifier = rememberRaftTextareaEditorModifier(),
                     )
                 }
                 RaftField(label = stringResource(Res.string.external_agent_create_how_it_runs), modifier = Modifier.fillMaxWidth(), enabled = !busy) {

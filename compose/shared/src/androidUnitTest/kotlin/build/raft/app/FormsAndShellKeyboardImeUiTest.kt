@@ -8,6 +8,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -15,6 +17,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.SoftwareKeyboardController
@@ -27,9 +31,11 @@ import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeUp
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import build.raft.app.compat.json.JSONObject
 import build.raft.app.compat.pager.LocalActivity
@@ -39,6 +45,9 @@ import build.raft.app.compat.pager.RaftPageActivity
 import build.raft.app.compat.ui.LocalRaftHostImeInsets
 import build.raft.app.compat.ui.RaftHostImeInsets
 import build.raft.app.components.RaftDesignSystemTheme
+import build.raft.app.components.SharedHomeSearchInput
+import build.raft.app.components.rememberRaftDesignSystemEditor
+import build.raft.app.components.rememberRaftTextareaEditorModifier
 import build.raft.app.data.AppLocale
 import build.raft.app.data.TasksBatchViewer
 import build.raft.app.data.stringDescLocaleType
@@ -52,9 +61,13 @@ import build.raft.app.model.TaskSummary
 import build.raft.app.resources.StringDesc
 import build.raft.app.settings.LocalRaftPhoneTabRootBottomInset
 import build.raft.app.settings.SettingsDetailShell
+import build.raft.app.thread.ThreadFindBar
+import build.raft.app.thread.ThreadFindIntent
+import build.raft.app.thread.ThreadFindState
 import build.raft.designsystem.components.RaftButton
 import build.raft.designsystem.components.RaftButtonVariant
 import build.raft.designsystem.components.RaftTextField
+import build.raft.designsystem.components.RaftTextarea
 import build.raft.designsystem.text.RaftText
 import kotlin.math.roundToInt
 import kotlin.test.AfterTest
@@ -90,7 +103,7 @@ class FormsAndShellKeyboardImeUiTest {
     }
 
     @Test
-    fun settingsDetailShellLiftsContentAboveKeyboardWithoutDoubleSafeArea() =
+    fun settingsDetailShellReservesFullKeyboardViewportAboveIme() =
         runRobolectricComposeUiTest {
             val hostIme = RaftHostImeInsets()
             var densityValue = 1f
@@ -136,15 +149,93 @@ class FormsAndShellKeyboardImeUiTest {
             waitForIdle()
 
             val openBottomDp = button.getUnclippedBoundsInRoot().bottom.value
-            val expectedLiftDp = keyboardDp - bottomSafeAreaDp
             val actualLiftDp = closedBottomDp - openBottomDp
             assertTrue(
-                actualLiftDp in (expectedLiftDp - 12f)..(expectedLiftDp + 12f),
-                "SettingsDetailShell content must lift by ~${expectedLiftDp}dp without double-counting bottomSafeArea (closed=$closedBottomDp, open=$openBottomDp, lift=$actualLiftDp)",
+                actualLiftDp in (keyboardDp - 12f)..(keyboardDp + 12f),
+                "SettingsDetailShell viewport must reserve the full live keyboard height (~${keyboardDp}dp) so bottom content clears the IME edge (closed=$closedBottomDp, open=$openBottomDp, lift=$actualLiftDp)",
             )
             assertTrue(
                 openBottomDp <= 900f - keyboardDp,
                 "SettingsDetailShell bottom button ($openBottomDp) must stay above keyboard top (${900f - keyboardDp})",
+            )
+        }
+
+    @Test
+    fun settingsDetailShellBringsBottomLazyColumnEditorIntoViewAboveKeyboard() =
+        runRobolectricComposeUiTest {
+            val hostIme = RaftHostImeInsets()
+            var densityValue = 1f
+            setContent {
+                densityValue = LocalDensity.current.density
+                val pager = remember {
+                    object : Pager() {}.apply {
+                        pageData = PageData(JSONObject().apply { put("slockVisualZeroSafeArea", true) })
+                    }
+                }
+                var term by remember { mutableStateOf("") }
+                CompositionLocalProvider(
+                    LocalActivity provides RaftPageActivity(pager),
+                    LocalRaftHostImeInsets provides hostIme,
+                ) {
+                    RaftDesignSystemTheme {
+                        SettingsDetailShell(
+                            title = "Voice dictation",
+                            subtitle = "",
+                            onBack = {},
+                        ) {
+                            LazyColumn(modifier = Modifier.fillMaxSize()) {
+                                item(key = "header-spacer") {
+                                    Spacer(Modifier.fillMaxWidth().height(640.dp))
+                                }
+                                item(key = "bottom-input") {
+                                    val editor =
+                                        rememberRaftDesignSystemEditor(
+                                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                                            keyboardActions = KeyboardActions.Default,
+                                            keyboardHeightChange = {},
+                                            focusRequester = remember { FocusRequester() },
+                                            autoFocus = false,
+                                            onFocus = {},
+                                            onBlur = {},
+                                        )
+                                    RaftTextField(
+                                        value = term,
+                                        onValueChange = { term = it },
+                                        placeholder = "Add a term",
+                                        keyboardOptions = editor.keyboardOptions,
+                                        keyboardActions = editor.keyboardActions,
+                                        modifier =
+                                            Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 16.dp)
+                                                .testTag("settings-bottom-editor")
+                                                .then(editor.modifier),
+                                    )
+                                }
+                                item(key = "footer-spacer") {
+                                    Spacer(Modifier.fillMaxWidth().height(48.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            val input = onNodeWithTag("settings-bottom-editor")
+            input.performClick()
+            input.assertIsFocused()
+
+            val keyboardDp = 336f
+            runOnIdle { hostIme.imeBottomPx = (keyboardDp * densityValue).roundToInt() }
+            waitForIdle()
+            mainClock.advanceTimeByFrame()
+            waitForIdle()
+
+            input.assertIsFocused()
+            val openBounds = input.getUnclippedBoundsInRoot()
+            assertTrue(
+                openBounds.bottom.value <= 900f - keyboardDp,
+                "Focused bottom editor (${openBounds.bottom.value}dp) must scroll completely above keyboard top (${900f - keyboardDp}dp)",
             )
         }
 
@@ -342,5 +433,346 @@ class FormsAndShellKeyboardImeUiTest {
 
             input.assertIsNotFocused()
             assertTrue(hideCount >= 1, "tapping blank space inside a RaftUnifiedDialog card must clear focus and hide keyboard")
+        }
+
+    @Test
+    fun raftInputFocusDismissHostDismissesOnScrollWithoutPerListModifierEvenAfterSlowDrag() =
+        runRobolectricComposeUiTest {
+            var hideCount = 0
+            val keyboardController =
+                object : SoftwareKeyboardController {
+                    override fun show() {}
+                    override fun hide() {
+                        hideCount += 1
+                    }
+                }
+            setContent {
+                var query by remember { mutableStateOf("") }
+                CompositionLocalProvider(LocalSoftwareKeyboardController provides keyboardController) {
+                    RaftDesignSystemTheme {
+                        RaftInputFocusDismissHost { focusDismissModifier ->
+                            Column(focusDismissModifier.fillMaxSize()) {
+                                RaftTextField(
+                                    value = query,
+                                    onValueChange = { query = it },
+                                    placeholder = "Filter tasks",
+                                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                )
+                                // Deliberately no .raftDismissKeyboardOnScroll() on this LazyColumn:
+                                // RaftInputFocusDismissHost must intercept vertical scroll automatically.
+                                LazyColumn(
+                                    modifier =
+                                        Modifier
+                                            .weight(1f)
+                                            .fillMaxWidth()
+                                            .testTag("host-scroll-dismiss-list"),
+                                ) {
+                                    items(30, key = { it }) { index ->
+                                        RaftText(
+                                            text = "Task $index",
+                                            modifier = Modifier.fillMaxWidth().padding(16.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            val field = onNode(hasSetTextAction())
+            val list = onNodeWithTag("host-scroll-dismiss-list")
+
+            // 1. Slow drag without fling must dismiss keyboard & clear focus.
+            field.performClick()
+            field.assertIsFocused()
+            list.performTouchInput {
+                down(center)
+                moveBy(Offset(0f, -120f), delayMillis = 400L)
+                advanceEventTime(200L)
+                up()
+            }
+            waitForIdle()
+            field.assertIsNotFocused()
+            assertTrue(hideCount >= 1, "first slow drag must dismiss keyboard via host")
+
+            // 2. Re-focus and slow drag again: must NOT wedge when previous drag had no fling.
+            val hidesAfterFirst = hideCount
+            field.performClick()
+            field.assertIsFocused()
+            list.performTouchInput {
+                down(center)
+                moveBy(Offset(0f, -120f), delayMillis = 400L)
+                advanceEventTime(200L)
+                up()
+            }
+            waitForIdle()
+            field.assertIsNotFocused()
+            assertTrue(hideCount > hidesAfterFirst, "second slow drag after re-focus must also dismiss keyboard")
+        }
+
+    @Test
+    fun nestedDismissOnScrollFalseHostPreservesFocusWhenScrollingInsideOuterHost() =
+        runRobolectricComposeUiTest {
+            var hideCount = 0
+            val keyboardController =
+                object : SoftwareKeyboardController {
+                    override fun show() {}
+                    override fun hide() {
+                        hideCount += 1
+                    }
+                }
+            setContent {
+                var draft by remember { mutableStateOf("") }
+                CompositionLocalProvider(LocalSoftwareKeyboardController provides keyboardController) {
+                    RaftDesignSystemTheme {
+                        RaftInputFocusDismissHost(dismissOnScroll = true) { outerModifier ->
+                            Box(outerModifier.fillMaxSize()) {
+                                RaftInputFocusDismissHost(dismissOnScroll = false) { innerModifier ->
+                                    Column(innerModifier.fillMaxSize()) {
+                                        LazyColumn(
+                                            modifier =
+                                                Modifier
+                                                    .weight(1f)
+                                                    .fillMaxWidth()
+                                                    .testTag("chat-timeline-list"),
+                                        ) {
+                                            items(30, key = { it }) { index ->
+                                                RaftText(
+                                                    text = "Message $index",
+                                                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                                                )
+                                            }
+                                        }
+                                        RaftTextField(
+                                            value = draft,
+                                            onValueChange = { draft = it },
+                                            placeholder = "Reply",
+                                            modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            val composer = onNode(hasSetTextAction())
+            composer.performClick()
+            composer.assertIsFocused()
+
+            onNodeWithTag("chat-timeline-list").performTouchInput { swipeUp() }
+            waitForIdle()
+
+            composer.assertIsFocused()
+            assertEquals(0, hideCount, "scrolling a dismissOnScroll=false inner host must keep composer focused")
+        }
+
+    @Test
+    fun sharedHomeSearchInputDismissesKeyboardOnSearchImeAction() =
+        runRobolectricComposeUiTest {
+            var hideCount = 0
+            var submitCount = 0
+            val keyboardController =
+                object : SoftwareKeyboardController {
+                    override fun show() {}
+                    override fun hide() {
+                        hideCount += 1
+                    }
+                }
+            setContent {
+                var query by remember { mutableStateOf("") }
+                CompositionLocalProvider(LocalSoftwareKeyboardController provides keyboardController) {
+                    RaftDesignSystemTheme {
+                        RaftInputFocusDismissHost { hostModifier ->
+                            Box(hostModifier.fillMaxSize().padding(16.dp)) {
+                                SharedHomeSearchInput(
+                                    query = query,
+                                    loading = false,
+                                    interactive = true,
+                                    onQueryChange = { query = it },
+                                    onSubmit = { submitCount += 1 },
+                                    onClear = { query = "" },
+                                    placeholder = "Search messages",
+                                    raftField = true,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            val searchField = onNode(hasSetTextAction())
+            searchField.performClick()
+            searchField.performTextInput("keyboard")
+            searchField.assertIsFocused()
+            assertEquals(0, hideCount)
+
+            searchField.performImeAction()
+            waitForIdle()
+
+            assertEquals(1, submitCount, "Search IME action must invoke onSubmit for non-blank query")
+            searchField.assertIsNotFocused()
+            assertTrue(hideCount >= 1, "Search IME action must dismiss the software keyboard")
+        }
+
+    @Test
+    fun scrollingInsideFocusedMultilineTextareaPreservesFocusUnderDismissHost() =
+        runRobolectricComposeUiTest {
+            var hideCount = 0
+            val keyboardController =
+                object : SoftwareKeyboardController {
+                    override fun show() {}
+                    override fun hide() {
+                        hideCount += 1
+                    }
+                }
+            setContent {
+                var text by remember {
+                    mutableStateOf((1..20).joinToString("\n") { "Line $it of multiline textarea content" })
+                }
+                CompositionLocalProvider(LocalSoftwareKeyboardController provides keyboardController) {
+                    RaftDesignSystemTheme {
+                        RaftInputFocusDismissHost(dismissOnScroll = true) { hostModifier ->
+                            Box(hostModifier.fillMaxSize().padding(16.dp)) {
+                                RaftTextarea(
+                                    value = text,
+                                    onValueChange = { text = it },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    minHeight = 96.dp,
+                                    maxHeight = 96.dp,
+                                    inputModifier = rememberRaftTextareaEditorModifier().testTag("multiline-textarea"),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            val textarea = onNodeWithTag("multiline-textarea")
+            textarea.performClick()
+            textarea.assertIsFocused()
+
+            textarea.performTouchInput { swipeUp() }
+            waitForIdle()
+
+            textarea.assertIsFocused()
+            assertEquals(0, hideCount, "scrolling inside a focused multiline RaftTextarea must preserve focus and keyboard")
+        }
+
+    @Test
+    fun scrollingInsideRetainedInteractionListPreservesSearchFocusUnderDismissHost() =
+        runRobolectricComposeUiTest {
+            var hideCount = 0
+            val keyboardController =
+                object : SoftwareKeyboardController {
+                    override fun show() {}
+                    override fun hide() {
+                        hideCount += 1
+                    }
+                }
+            setContent {
+                var query by remember { mutableStateOf("") }
+                CompositionLocalProvider(LocalSoftwareKeyboardController provides keyboardController) {
+                    RaftDesignSystemTheme {
+                        RaftInputFocusDismissHost(dismissOnScroll = true) { hostModifier ->
+                            Column(hostModifier.fillMaxSize().padding(16.dp)) {
+                                val editor =
+                                    rememberRaftDesignSystemEditor(
+                                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                        keyboardActions = KeyboardActions.Default,
+                                        keyboardHeightChange = {},
+                                        focusRequester = remember { FocusRequester() },
+                                        autoFocus = false,
+                                        onFocus = {},
+                                        onBlur = {},
+                                    )
+                                RaftTextField(
+                                    value = query,
+                                    onValueChange = { query = it },
+                                    placeholder = "Search members",
+                                    keyboardOptions = editor.keyboardOptions,
+                                    keyboardActions = editor.keyboardActions,
+                                    modifier = Modifier.fillMaxWidth().then(editor.modifier),
+                                )
+                                LazyColumn(
+                                    modifier =
+                                        Modifier
+                                            .weight(1f)
+                                            .fillMaxWidth()
+                                            .retainInputFocusForInteractions()
+                                            .testTag("retained-member-list"),
+                                ) {
+                                    items(30, key = { it }) { index ->
+                                        RaftText(
+                                            text = "Member $index",
+                                            modifier = Modifier.fillMaxWidth().padding(16.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            val field = onNode(hasSetTextAction())
+            field.performClick()
+            field.assertIsFocused()
+
+            onNodeWithTag("retained-member-list").performTouchInput { swipeUp() }
+            waitForIdle()
+
+            field.assertIsFocused()
+            assertEquals(0, hideCount, "scrolling a retainInputFocusForInteractions() list must preserve search focus")
+        }
+
+    @Test
+    fun threadFindBarKeepsFocusAndKeyboardOnSearchImeAction() =
+        runRobolectricComposeUiTest {
+            var hideCount = 0
+            var nextCount = 0
+            val keyboardController =
+                object : SoftwareKeyboardController {
+                    override fun show() {}
+                    override fun hide() {
+                        hideCount += 1
+                    }
+                }
+            setContent {
+                var query by remember { mutableStateOf("hello") }
+                CompositionLocalProvider(LocalSoftwareKeyboardController provides keyboardController) {
+                    RaftDesignSystemTheme {
+                        RaftInputFocusDismissHost { hostModifier ->
+                            Box(hostModifier.fillMaxSize()) {
+                                ThreadFindBar(
+                                    state = ThreadFindState(open = true, query = query),
+                                    taskSurface = false,
+                                    autoFocus = false,
+                                    onIntent = { intent ->
+                                        when (intent) {
+                                            is ThreadFindIntent.Query -> query = intent.value
+                                            ThreadFindIntent.Next -> nextCount += 1
+                                            else -> Unit
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            val findField = onNode(hasSetTextAction())
+            findField.performClick()
+            findField.assertIsFocused()
+
+            findField.performImeAction()
+            waitForIdle()
+
+            assertEquals(1, nextCount, "ThreadFindBar Search action must step to Next match")
+            findField.assertIsFocused()
+            assertEquals(0, hideCount, "ThreadFindBar must keep keyboard open while stepping through matches")
         }
 }

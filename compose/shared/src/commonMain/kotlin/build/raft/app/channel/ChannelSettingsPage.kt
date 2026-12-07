@@ -1533,7 +1533,7 @@ internal fun ChannelSettingsContent(
             Modifier
                 .fillMaxSize()
                 .raftSafeAreaHorizontalPadding()
-                .raftImeExtraBottomPadding(bottomSafeArea = bottomSafeArea)
+                .raftImeExtraBottomPadding(bottomSafeArea = 0.dp)
                 .raftDismissKeyboardOnScroll(),
         contentPadding = PaddingValues(start = inset, top = 16.dp, end = inset, bottom = 16.dp + bottomSafeArea),
         verticalArrangement = Arrangement.spacedBy(ChannelDetailsSectionGap),

@@ -202,7 +202,7 @@ internal fun SharedHomeSearchInput(
             leading = { RaftSlotIcon(RaftLucideIconName.Search) },
             trailingAction = if (query.isNotEmpty()) ({ RaftTextFieldClearAction(onClear) }) else null,
             keyboardOptions = editor.keyboardOptions,
-            keyboardActions = sharedHomeSearchKeyboardActions { submitSharedHomeSearchInput(query, loading, onSubmit) }
+            keyboardActions = editor.keyboardActions
         )
         return
     }
@@ -216,7 +216,7 @@ internal fun SharedHomeSearchInput(
             placeholder = placeholder.ifEmpty { null },
             trailingAction = if (query.isNotEmpty()) ({ RaftTextFieldClearAction(onClear) }) else null,
             keyboardOptions = editor.keyboardOptions,
-            keyboardActions = sharedHomeSearchKeyboardActions { submitSharedHomeSearchInput(query, loading, onSubmit) }
+            keyboardActions = editor.keyboardActions
         )
     } else {
         Box(
@@ -281,7 +281,7 @@ internal fun SharedHomeSearchInput(
             trailing = trailingHint?.let { hint -> { RaftKbd(hint) } },
             trailingAction = if (query.text.isNotEmpty()) ({ RaftTextFieldClearAction(onClear) }) else null,
             keyboardOptions = editor.keyboardOptions,
-            keyboardActions = sharedHomeSearchKeyboardActions { submitSharedHomeSearchInput(query.text, loading, onSubmit) }
+            keyboardActions = editor.keyboardActions
         )
         return
     }
@@ -295,7 +295,7 @@ internal fun SharedHomeSearchInput(
             placeholder = placeholder.ifEmpty { null },
             trailingAction = if (query.text.isNotEmpty()) ({ RaftTextFieldClearAction(onClear) }) else null,
             keyboardOptions = editor.keyboardOptions,
-            keyboardActions = sharedHomeSearchKeyboardActions { submitSharedHomeSearchInput(query.text, loading, onSubmit) }
+            keyboardActions = editor.keyboardActions
         )
     } else {
         Box(

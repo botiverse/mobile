@@ -138,7 +138,7 @@ internal fun SettingsVoiceDictationContent(
                 .raftSafeAreaHorizontalPadding()
                 .raftDismissKeyboardOnScroll()
                 .padding(horizontal = settingsPageHorizontalPadding()),
-        contentPadding = PaddingValues(vertical = 16.dp),
+        contentPadding = PaddingValues(top = 16.dp, bottom = bottomContentPadding.coerceAtLeast(16.dp)),
         verticalArrangement = Arrangement.spacedBy(RaftTheme.controls.settingsCardGap),
     ) {
         item {

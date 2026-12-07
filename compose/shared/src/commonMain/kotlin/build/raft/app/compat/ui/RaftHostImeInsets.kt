@@ -9,6 +9,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -17,6 +18,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.constrainHeight
@@ -172,6 +174,35 @@ internal fun raftImeBottomPx(ime: WindowInsets, host: RaftHostImeInsets?, densit
 @Composable
 internal fun raftImeBottomPx(density: Density): Int =
     raftImeBottomPx(WindowInsets.ime, LocalRaftHostImeInsets.current, density)
+
+/**
+ * Whether the software keyboard is currently open (`raftImeBottomPx > 0`).
+ *
+ * Backed by [derivedStateOf] so callers recompose only on the open/closed boolean transition,
+ * never on intermediate IME animation frames.
+ */
+@Composable
+internal fun rememberRaftImeVisible(): Boolean {
+    val ime = WindowInsets.ime
+    val hostIme = LocalRaftHostImeInsets.current
+    val density = LocalDensity.current
+    val visible by remember(ime, hostIme, density) {
+        derivedStateOf { raftImeBottomPx(ime, hostIme, density) > 0 }
+    }
+    return visible
+}
+
+/**
+ * Shared compact-viewport IME space rule for list+footer pickers (`#proj-mobile:#584`): while the
+ * software keyboard is open, secondary pinned chrome (auxiliary footer cards, stacked roster action
+ * bars, redundant selected-chip trays) yields unless [keepSecondaryVisible] explicitly requires it
+ * (e.g. a zero-match "Create agent" search action), preserving readable list height and preventing
+ * primary CTA clipping on compact phones (360×640dp).
+ */
+internal fun shouldYieldSecondaryChromeForIme(
+    imeVisible: Boolean,
+    keepSecondaryVisible: Boolean = false,
+): Boolean = imeVisible && !keepSecondaryVisible
 
 /**
  * Feeds the host's live bottom safe-area + keyboard inset into the enclosing `RaftToastHost`

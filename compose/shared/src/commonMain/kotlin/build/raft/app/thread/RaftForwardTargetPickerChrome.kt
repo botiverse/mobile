@@ -212,7 +212,7 @@ internal fun RaftForwardPickerSearchField(
                 null
             },
         keyboardOptions = searchEditor.keyboardOptions,
-        keyboardActions = searchActions,
+        keyboardActions = searchEditor.keyboardActions,
         modifier =
             Modifier
                 .fillMaxWidth()

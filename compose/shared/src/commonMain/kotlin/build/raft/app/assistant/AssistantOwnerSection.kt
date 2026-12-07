@@ -23,6 +23,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import build.raft.app.components.rememberRaftTextareaEditorModifier
 import build.raft.app.RaftAppSpacing
 import build.raft.app.RaftTraceIdNote
 import build.raft.app.data.ASSISTANT_OWNER_NOTES_MAX_LENGTH
@@ -776,7 +777,7 @@ internal fun AssistantInstructionsEditorBody(
                     value = draft,
                     onValueChange = onDraftChange,
                     modifier = Modifier.fillMaxWidth(),
-                    inputModifier = Modifier.testTag("assistant-instructions-input"),
+                    inputModifier = rememberRaftTextareaEditorModifier().testTag("assistant-instructions-input"),
                     placeholder = stringResource(Res.string.assistant_instructions_placeholder),
                     readOnly = saving,
                     invalid = tooLong,

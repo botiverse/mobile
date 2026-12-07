@@ -21,7 +21,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import build.raft.designsystem.components.rememberRaftKeyboardDismiss
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -824,6 +826,7 @@ private fun AgentMigrationGroupedTargetList(
         AgentMigrationTargetToolbarLayout(
             modifier = Modifier.fillMaxWidth(),
             search = {
+                val dismissKeyboard = rememberRaftKeyboardDismiss()
                 RaftTextField(
                     value = query,
                     onValueChange = { next ->
@@ -850,6 +853,7 @@ private fun AgentMigrationGroupedTargetList(
                             null
                         },
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { dismissKeyboard() }),
                 )
             },
             controls = {

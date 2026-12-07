@@ -161,6 +161,7 @@ import build.raft.app.data.SharedSettingsViewModel
 import build.raft.app.data.isRefreshing
 import build.raft.designsystem.components.RaftPullToRefreshStyle
 import build.raft.app.components.RaftStorePullToRefreshBox
+import build.raft.app.components.rememberRaftTextareaEditorModifier
 import build.raft.app.data.runCatchingPreservingCancellation
 import build.raft.app.iconName
 import build.raft.app.localized
@@ -4725,7 +4726,13 @@ private fun RaftComputerEditableText(
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         RaftField(label = label) {
             if (multiline) {
-                RaftTextarea(value = value, onValueChange = onValueChange, placeholder = placeholder, enabled = !saving)
+                RaftTextarea(
+                    value = value,
+                    onValueChange = onValueChange,
+                    placeholder = placeholder,
+                    enabled = !saving,
+                    inputModifier = rememberRaftTextareaEditorModifier(),
+                )
             } else {
                 // The single-line field is the computer name: no autocorrect (CMP-10674 on iOS).
                 RaftTextField(

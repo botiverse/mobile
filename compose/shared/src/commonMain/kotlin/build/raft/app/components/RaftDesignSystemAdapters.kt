@@ -6,6 +6,8 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.input.ImeAction
+import build.raft.designsystem.components.rememberRaftKeyboardDismiss
 import build.raft.app.LocalRaftWindowPlatformInputGate
 import build.raft.app.RaftEditorKeyboardIntent
 import build.raft.app.compat.ui.KeyboardParams
@@ -178,11 +180,44 @@ internal class RaftDesignSystemEditor(
 )
 
 /**
+ * Wraps [keyboardActions] so an `ImeAction.Search` editor dismisses focus and the software keyboard
+ * by default when the Search (or Done) action is triggered, unless the caller explicitly opted out
+ * via [dismissKeyboardOnSearch] = false (e.g. in-thread find-next stepping).
+ */
+internal fun raftKeyboardActionsWithSearchDismiss(
+    keyboardActions: KeyboardActions,
+    imeAction: ImeAction,
+    dismissKeyboardOnSearch: Boolean,
+    dismissKeyboard: () -> Unit,
+): KeyboardActions {
+    if (!dismissKeyboardOnSearch || imeAction != ImeAction.Search) return keyboardActions
+    val originalOnSearch = keyboardActions.onSearch
+    val originalOnDone = keyboardActions.onDone
+    return KeyboardActions(
+        onDone =
+            originalOnDone?.let { action ->
+                {
+                    dismissKeyboard()
+                    action()
+                }
+            },
+        onGo = keyboardActions.onGo,
+        onNext = keyboardActions.onNext,
+        onPrevious = keyboardActions.onPrevious,
+        onSearch = {
+            dismissKeyboard()
+            originalOnSearch?.invoke(this)
+        },
+        onSend = keyboardActions.onSend,
+    )
+}
+
+/**
  * The app editor behaviour ([raftAppEditorBehavior]: IME enter action, keyboard-height
  * events, focus callbacks, tap-outside focus dismiss) for a single-line design-system
  * `RaftTextField`, plus the delayed [autoFocus] request of the app editor. Put
  * [RaftDesignSystemEditor.modifier] on the field and pass its
- * [RaftDesignSystemEditor.keyboardOptions].
+ * [RaftDesignSystemEditor.keyboardOptions] and [RaftDesignSystemEditor.keyboardActions].
  */
 @Composable
 internal fun rememberRaftDesignSystemEditor(
@@ -192,10 +227,12 @@ internal fun rememberRaftDesignSystemEditor(
     focusRequester: FocusRequester,
     autoFocus: Boolean,
     onFocus: () -> Unit,
-    onBlur: () -> Unit
+    onBlur: () -> Unit,
+    dismissKeyboardOnSearch: Boolean = true,
 ): RaftDesignSystemEditor {
     val keyboardIntent = remember { RaftEditorKeyboardIntent() }
     val softwareKeyboardController = LocalSoftwareKeyboardController.current
+    val dismissKeyboard = rememberRaftKeyboardDismiss()
     val windowInputGate = LocalRaftWindowPlatformInputGate.current
     val effectiveShowKeyboardOnFocus =
         raftResolveShowKeyboardOnFocus(
@@ -207,11 +244,18 @@ internal fun rememberRaftDesignSystemEditor(
     val resolvedKeyboardOptions =
         raftResolvedKeyboardOptions(keyboardOptions, singleLine = true, imeActionRequested = true)
             .copy(showKeyboardOnFocus = effectiveShowKeyboardOnFocus)
+    val effectiveKeyboardActions =
+        raftKeyboardActionsWithSearchDismiss(
+            keyboardActions = keyboardActions,
+            imeAction = resolvedKeyboardOptions.imeAction,
+            dismissKeyboardOnSearch = dismissKeyboardOnSearch,
+            dismissKeyboard = dismissKeyboard,
+        )
     val modifier =
         Modifier.raftAppEditorBehavior(
             singleLine = true,
             resolvedKeyboardOptions = resolvedKeyboardOptions,
-            keyboardActions = keyboardActions,
+            keyboardActions = effectiveKeyboardActions,
             keyboardHeightChange = keyboardHeightChange,
             focusRequester = focusRequester,
             onFocus = onFocus,
@@ -228,7 +272,7 @@ internal fun rememberRaftDesignSystemEditor(
             )
         }
     }
-    return RaftDesignSystemEditor(modifier, resolvedKeyboardOptions, keyboardActions)
+    return RaftDesignSystemEditor(modifier, resolvedKeyboardOptions, effectiveKeyboardActions)
 }
 
 /**

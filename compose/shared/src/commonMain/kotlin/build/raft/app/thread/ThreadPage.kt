@@ -407,7 +407,7 @@ internal class ComposeThreadPage : AuthenticatedProductPager(AuthenticatedProduc
     override fun willInit() {
         super.willInit()
         setAuthenticatedContent {
-            RaftInputFocusDismissHost { focusDismissModifier ->
+            RaftInputFocusDismissHost(dismissOnScroll = false) { focusDismissModifier ->
                 val content: @Composable () -> Unit = {
                     Box(modifier = focusDismissModifier.fillMaxSize()) {
                         ThreadPageScreen(

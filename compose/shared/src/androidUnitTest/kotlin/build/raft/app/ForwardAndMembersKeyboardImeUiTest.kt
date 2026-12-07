@@ -2,6 +2,7 @@ package build.raft.app
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -17,9 +18,13 @@ import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import build.raft.app.compat.json.JSONObject
 import build.raft.app.compat.pager.LocalActivity
@@ -41,6 +46,7 @@ import build.raft.app.thread.RaftForwardPickerSessionKey
 import build.raft.app.thread.RaftForwardTargetPicker
 import build.raft.app.thread.RaftForwardTargetPickerIntent
 import build.raft.app.thread.RaftForwardTargetPickerUiState
+import build.raft.app.thread.RaftThreadMemberItem
 import build.raft.app.thread.toRaftForwardTargetPickerItem
 import kotlin.math.roundToInt
 import kotlin.test.AfterTest
@@ -234,5 +240,175 @@ class ForwardAndMembersKeyboardImeUiTest {
                 openBottomDp <= 900f - keyboardDp,
                 "Add member button bottom ($openBottomDp) must remain above the keyboard top (${900f - keyboardDp})",
             )
+        }
+
+    @Test
+    fun compact360x640ForwardMultiSelectYieldsSecondaryChromeAndKeepsListAndContinueVisibleAboveIme() =
+        runRobolectricComposeUiTest {
+            val hostIme = RaftHostImeInsets()
+            var densityValue = 1f
+            val items = testForwardTargets().map { it.toRaftForwardTargetPickerItem() }
+            val uiState =
+                RaftForwardTargetPickerUiState(
+                    sessionKey = RaftForwardPickerSessionKey("compact-test", "server-a", 1),
+                    items = items,
+                    selectedItems = items,
+                    loadState = RaftForwardPickerLoadState.Loaded,
+                )
+
+            setContent {
+                densityValue = LocalDensity.current.density
+                val pager = remember {
+                    object : Pager() {}.apply {
+                        pageData = PageData(JSONObject().apply { put("slockVisualZeroSafeArea", true) })
+                    }
+                }
+                CompositionLocalProvider(
+                    LocalActivity provides RaftPageActivity(pager),
+                    LocalRaftHostImeInsets provides hostIme,
+                ) {
+                    RaftDesignSystemTheme {
+                        Box(Modifier.size(width = 360.dp, height = 640.dp)) {
+                            RaftForwardTargetPicker(
+                                messageCount = 1,
+                                skippedCount = 0,
+                                nestedForwardCount = 0,
+                                sourceLabel = "#general",
+                                singleTapContinues = false,
+                                state = uiState,
+                                onIntent = {},
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Resting state: secondary selected chip bar is visible.
+            onNodeWithText("2 destinations selected").assertExists()
+
+            // Open a 280dp keyboard on a compact 360x640dp viewport (360dp available height).
+            val keyboardDp = 280f
+            runOnIdle { hostIme.imeBottomPx = (keyboardDp * densityValue).roundToInt() }
+            waitForIdle()
+
+            // Secondary selected bar yields while IME is open so both the list and Continue stay unclipped.
+            onNodeWithText("2 destinations selected").assertDoesNotExist()
+            val continueBounds = onNodeWithText("Continue").getUnclippedBoundsInRoot()
+            val continueHeightDp = (continueBounds.bottom - continueBounds.top).value
+            assertTrue(
+                continueHeightDp >= 40f,
+                "Continue button must remain unclipped on 360x640dp under IME (height=${continueHeightDp}dp)",
+            )
+            assertTrue(
+                continueBounds.bottom.value <= 640f - keyboardDp,
+                "Continue button bottom (${continueBounds.bottom.value}dp) must remain above IME top (${640f - keyboardDp}dp)",
+            )
+
+            val firstRowBounds = onNodeWithText("#android").getUnclippedBoundsInRoot()
+            assertTrue(
+                (firstRowBounds.bottom - firstRowBounds.top).value > 0f && firstRowBounds.bottom.value <= continueBounds.top.value,
+                "Forward destination list must keep readable rows above Continue under IME (row=$firstRowBounds, continue=$continueBounds)",
+            )
+        }
+
+    @Test
+    fun compact360x640AddMemberPanelYieldsSecondaryFooterDuringSearchAndRestoresZeroMatchCreateRow() =
+        runRobolectricComposeUiTest {
+            val hostIme = RaftHostImeInsets()
+            var densityValue = 1f
+            val candidates =
+                listOf(
+                    RaftThreadMemberItem("agent-cindy", "Cindy", handle = "cindy", kind = "agent"),
+                    RaftThreadMemberItem("agent-ux", "Product UX Designer", handle = "ux", kind = "agent"),
+                    RaftThreadMemberItem("user-artin", "artin", handle = "artin"),
+                    RaftThreadMemberItem("user-designer", "Designer", handle = "designer"),
+                )
+
+            setContent {
+                densityValue = LocalDensity.current.density
+                CompositionLocalProvider(LocalRaftHostImeInsets provides hostIme) {
+                    RaftDesignSystemTheme {
+                        Box(Modifier.size(width = 360.dp, height = 640.dp)) {
+                            ThreadAddMemberPanel(
+                                members = emptyList(),
+                                candidates = candidates,
+                                canAddMembers = true,
+                                channelName = "design",
+                                addMemberStatus = "idle",
+                                addMemberErrorCode = null,
+                                bottomSafeArea = 0.dp,
+                                onSubmitBatch = {},
+                                canCreateAgents = true,
+                                onCreateAgent = { _, _ -> },
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Select one member and verify secondary footer is visible while keyboard is closed.
+            onNode(hasText("Cindy") and isToggleable()).performClick()
+            onNodeWithText("Add agent").assertExists()
+
+            // Open 280dp keyboard on 360x640dp viewport.
+            val keyboardDp = 280f
+            runOnIdle { hostIme.imeBottomPx = (keyboardDp * densityValue).roundToInt() }
+            waitForIdle()
+
+            // Secondary "Add agent" footer yields while candidates exist so candidate rows stay visible.
+            onNodeWithText("Add agent").assertDoesNotExist()
+            val addSelectedBounds = onNodeWithText("Add selected (1)").getUnclippedBoundsInRoot()
+            assertTrue(
+                addSelectedBounds.bottom.value <= 640f - keyboardDp,
+                "Add selected button (${addSelectedBounds.bottom.value}dp) must remain above IME top (${640f - keyboardDp}dp)",
+            )
+            val candidateBounds = onNode(hasText("Cindy") and isToggleable()).getUnclippedBoundsInRoot()
+            assertTrue(
+                (candidateBounds.bottom - candidateBounds.top).value > 0f && candidateBounds.bottom.value <= addSelectedBounds.top.value,
+                "Candidate list row must remain visible above Add selected under IME (row=$candidateBounds, button=$addSelectedBounds)",
+            )
+
+            // Typing a zero-match query restores the promoted "Add agent" creation row even while IME is open.
+            onNode(hasSetTextAction()).performTextInput("zzznomatch")
+            waitForIdle()
+            onNodeWithText("Add agent “zzznomatch”").assertExists()
+        }
+
+    @Test
+    fun channelMembersSearchBarDismissesKeyboardByDefaultOnSearchImeAction() =
+        runRobolectricComposeUiTest {
+            var hideCount = 0
+            val keyboardController =
+                object : SoftwareKeyboardController {
+                    override fun show() {}
+                    override fun hide() {
+                        hideCount += 1
+                    }
+                }
+            setContent {
+                var query by remember { mutableStateOf(TextFieldValue("cindy")) }
+                CompositionLocalProvider(LocalSoftwareKeyboardController provides keyboardController) {
+                    RaftDesignSystemTheme {
+                        RaftInputFocusDismissHost { hostModifier ->
+                            Box(hostModifier.fillMaxSize()) {
+                                ChannelMembersSearchBar(
+                                    query = query,
+                                    onQueryChange = { query = it },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            val searchField = onNode(hasSetTextAction())
+            searchField.performClick()
+            searchField.assertIsFocused()
+
+            searchField.performImeAction()
+            waitForIdle()
+
+            searchField.assertIsNotFocused()
+            assertTrue(hideCount >= 1, "ChannelMembersSearchBar must dismiss keyboard on Search IME action even with default onSearchAction")
         }
 }

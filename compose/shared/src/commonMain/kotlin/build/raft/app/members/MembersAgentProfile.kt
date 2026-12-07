@@ -87,8 +87,8 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import build.raft.app.components.rememberRaftDesignSystemEditor
+import build.raft.app.components.rememberRaftTextareaEditorModifier
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.draw.alpha
@@ -1766,7 +1766,7 @@ private fun MembersAgentProfileFieldsSection(
                             value = draftRole,
                             placeholder = stringResource(Res.string.member_placeholder_description),
                             modifier = Modifier.fillMaxWidth(),
-                            inputModifier = Modifier.focusRequester(descriptionFocus),
+                            inputModifier = rememberRaftTextareaEditorModifier(focusRequester = descriptionFocus),
                             invalid = shownRoleError != null,
                             onValueChange = {
                                 if (storeBackedProfileEdit) {

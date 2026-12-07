@@ -23,6 +23,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
+import build.raft.app.components.rememberRaftTextareaEditorModifier
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
@@ -329,7 +330,10 @@ internal fun TaskHeadFieldEditor(editing: TaskHeadEditing) {
                 value = value,
                 onValueChange = { next -> if (next.text.length <= TaskDescriptionMaxLength) onValueChange(next) },
                 modifier = Modifier.fillMaxWidth(),
-                inputModifier = Modifier.focusRequester(focus).testTag(TaskHeadDescriptionInputTestTag).semantics { contentDescription = label },
+                inputModifier =
+                    rememberRaftTextareaEditorModifier(focusRequester = focus)
+                        .testTag(TaskHeadDescriptionInputTestTag)
+                        .semantics { contentDescription = label },
                 readOnly = state.busy,
                 maxHeight = 240.dp,
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),

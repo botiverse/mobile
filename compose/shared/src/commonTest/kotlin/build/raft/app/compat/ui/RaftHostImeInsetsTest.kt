@@ -156,4 +156,12 @@ class RaftHostImeInsetsTest {
         // Negative inputs clamped cleanly.
         assertEquals(0, resolveRaftImeAwareSheetHeightPx(maxHeightPx = -10, fraction = 0.5f, imeBottomPx = 336))
     }
+
+    @Test
+    fun shouldYieldSecondaryChromeForImeYieldsOnlyWhenImeOpenAndNotPinned() {
+        assertFalse(shouldYieldSecondaryChromeForIme(imeVisible = false))
+        assertFalse(shouldYieldSecondaryChromeForIme(imeVisible = false, keepSecondaryVisible = true))
+        assertTrue(shouldYieldSecondaryChromeForIme(imeVisible = true))
+        assertFalse(shouldYieldSecondaryChromeForIme(imeVisible = true, keepSecondaryVisible = true))
+    }
 }
