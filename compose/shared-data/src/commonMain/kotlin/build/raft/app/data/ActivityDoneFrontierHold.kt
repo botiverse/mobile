@@ -5,6 +5,9 @@ import build.raft.app.model.InboxItemKind
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 
+/** Which local Done hold is armed for a row (contract rule `done_frontier_hold`). */
+@RaftCoreInternalApi enum class ActivityDoneHoldKind { Marker, Frontier, None }
+
 /**
  * Cap for a no-marker Done's exact-frontier hold (`botiverse/slock` #17912, `#triage:#694`,
  * `INBOX_DONE_FRONTIER_HOLD_MS = 10_000`), restarted when the Done write succeeds.

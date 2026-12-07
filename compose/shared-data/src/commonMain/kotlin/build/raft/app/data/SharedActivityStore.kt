@@ -874,6 +874,26 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
     @RaftCoreInternalApi fun rowPositionReadSeqForTest(scopeId: String): Pair<String?, String?> =
         rowPositions.readSeqForTest(scopeId) to rowPositions.readSeqCeilingForTest(scopeId)
 
+    /** Clears the last recorded read-state fold outcome for [scopeId] before a contract step. */
+    @RaftCoreInternalApi fun resetRowPositionFoldForTest(scopeId: String) {
+        rowPositions.resetLastFoldForTest(scopeId)
+    }
+
+    /** The read-state fold outcome last recorded for [scopeId] (`Events(emptyList())` if none). */
+    @RaftCoreInternalApi fun lastRowPositionFoldForTest(scopeId: String): ActivityLedgerFoldOutcome =
+        rowPositions.lastFoldForTest(scopeId)
+
+    /** Which Done hold is currently armed for [key] (`Marker`, `Frontier`, or `None`). */
+    @RaftCoreInternalApi fun doneHoldKindForTest(key: String): ActivityDoneHoldKind =
+        synchronized(realtimeOwnerLock) {
+            val owner = overlayOwner() ?: return@synchronized ActivityDoneHoldKind.None
+            when {
+                doneOverlay.contains(owner, key) -> ActivityDoneHoldKind.Marker
+                doneFrontierHold.contains(owner, key) -> ActivityDoneHoldKind.Frontier
+                else -> ActivityDoneHoldKind.None
+            }
+        }
+
     init {
         scope.launch {
             var previous = appForeground.value
@@ -4777,8 +4797,23 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
      * keeps its @ past the read seq; the row's dot follows `markedUnread` on the row, not the read seq. The
      * realtime fact and the Mark as Unread answer carry the flag and fold with it.
      */
-    private fun foldLedgerRead(scopeId: String, markedUnread: Boolean = false) {
-        rowPositions.foldLedgerRead(scopeId, acceptedReadStateLookupLocked(_state.value)(scopeId), markedUnread)
+    private fun foldLedgerRead(scopeId: String, markedUnread: Boolean = false): ActivityLedgerFoldOutcome {
+        val outcome = rowPositions.foldLedgerRead(scopeId, acceptedReadStateLookupLocked(_state.value)(scopeId), markedUnread)
+        if (markedUnread || outcome.dropsReadHold()) {
+            forgetUnreadClearedForScopeLocked(scopeId)
+        }
+        return outcome
+    }
+
+    private fun ActivityLedgerFoldOutcome.dropsReadHold(): Boolean =
+        this == ActivityLedgerFoldOutcome.Forget ||
+            (this is ActivityLedgerFoldOutcome.Events && ActivityLedgerFoldEvent.MarkUnread in events)
+
+    private fun forgetUnreadClearedForScopeLocked(scopeId: String) {
+        val owner = overlayOwner() ?: return
+        readOverlay.forget(owner, "channel:$scopeId")
+        readOverlay.forget(owner, "dm:$scopeId")
+        readOverlay.forget(owner, "thread:$scopeId")
     }
 
     /**
@@ -5047,23 +5082,30 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                     if (result == PerReceiverReadStateFactResult.Accepted) {
                         acceptedHere = true
                     }
-                    rowPositions.foldLedgerRead(
-                        readScope.scopeId.value,
-                        perReceiverStateVersionStore.readReadStateCheckpoint(serverId, memberId, readScope.scopeId)
-                            .takeIf { it.version > 0L }
-                            ?.let { ActivityLedgerReadState(maxReadSeq = it.maxReadSeq, readStateVersion = it.version) },
-                        markedUnread = readScope.markedUnread
-                    )
+                    val foldOutcome =
+                        rowPositions.foldLedgerRead(
+                            readScope.scopeId.value,
+                            perReceiverStateVersionStore.readReadStateCheckpoint(serverId, memberId, readScope.scopeId)
+                                .takeIf { it.version > 0L }
+                                ?.let { ActivityLedgerReadState(maxReadSeq = it.maxReadSeq, readStateVersion = it.version) },
+                            markedUnread = readScope.markedUnread
+                        )
+                    if (readScope.markedUnread || foldOutcome.dropsReadHold()) {
+                        forgetUnreadClearedForScopeLocked(readScope.scopeId.value)
+                    }
                     // Home and Activity share PerReceiverStateVersionStore and SharedHomeShellStore
                     // dispatches to Home first, so Activity regularly observes Current for a fresh
                     // remote read. Project the read locally on Current too (projectRemoteReadLocked
-                    // is idempotent when the row is already cleared).
-                    projectRemoteReadLocked(
-                        channelId = readScope.scopeId.value,
-                        maxReadSeq = maxReadSeq,
-                        intent = SharedActivityIntent.ApplyRealtimeEvent(event),
-                        markedUnread = readScope.markedUnread,
-                    )?.let(reconcileJobs::add)
+                    // is idempotent when the row is already cleared). A marked-unread fact is a mark,
+                    // not a read, so it must not project a read over the row.
+                    if (!readScope.markedUnread) {
+                        projectRemoteReadLocked(
+                            channelId = readScope.scopeId.value,
+                            maxReadSeq = maxReadSeq,
+                            intent = SharedActivityIntent.ApplyRealtimeEvent(event),
+                            markedUnread = false,
+                        )?.let(reconcileJobs::add)
+                    }
                     // botiverse/slock #11795: the fact's "marked unread" flag, also at the version already
                     // held (Home shares these checkpoints and may have taken the fact first).
                     projectRemoteMarkedUnreadLocked(

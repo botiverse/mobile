@@ -20,10 +20,12 @@ import kotlinx.serialization.json.jsonPrimitive
  * format in its README; #triage:#244), vendored at
  * `src/commonTest/resources/contract-cases/activity-row/` by `scripts/sync_slock_contract_cases.py`.
  *
- * Three rules: `position` (a served row, then live messages / answers / reads, and whether the row is
- * re-read), `predicate` (does one live message count, and does it light the @) and `sync_inbox_row`
+ * Four rules: `position` (a served row, then live messages / answers / reads, and whether the row is
+ * re-read), `predicate` (does one live message count, and does it light the @), `sync_inbox_row`
  * (a `GET /api/sync/changes` `inbox_row` change on the held row: an upsert is an `answer` step, a
- * delete a `syncDelete` step; the row may end `removed`; slock #15312).
+ * delete a `syncDelete` step; the row may end `removed`; slock #15312), and `read_state_fold`
+ * (how accepted read-state versions fold into the row's read seq and Mark as Unread ceiling;
+ * slock #15307 ↔ mobile #4924).
  *
  * The decoder is lenient per case, like [decodeUnreadContractCase]: an unknown `act`, `formatVersion`,
  * field or expectation key skips and reports that one case (never fails the suite, never passes it).
@@ -143,6 +145,20 @@ internal sealed interface ActivityRowStep {
     @Serializable
     @SerialName("syncDelete")
     data class SyncDelete(val position: String?, val reason: String) : ActivityRowStep
+
+    /** `read_state_fold` only: the read-state ledger is offered this read state, then the fold runs. */
+    @Serializable
+    @SerialName("readState")
+    data class ReadState(
+        val readStateVersion: Long,
+        val maxReadSeq: String,
+        val markedUnread: Boolean = false,
+    ) : ActivityRowStep
+
+    /** `read_state_fold` only: the ledger holds no read state for the conversation any more, then the fold runs. */
+    @Serializable
+    @SerialName("readStateGone")
+    data object ReadStateGone : ActivityRowStep
 }
 
 /**
@@ -174,6 +190,8 @@ internal data class ActivityRowCheckpoint(
     val row: JsonObject? = null,
     val reread: Boolean? = null,
     val removed: Boolean? = null,
+    /** `read_state_fold` only: either a JSON array of `"markUnread"` / `"read"`, or `"forget"`. */
+    val events: JsonElement? = null,
 )
 
 @Serializable
@@ -185,14 +203,36 @@ internal data class ActivityRowVerdict(
 )
 
 @Serializable
-internal data class ActivityRowDecision(val question: String, val owner: String, val candidates: JsonArray)
+internal data class ActivityRowDecisionCandidate(
+    val id: String,
+    val summary: String,
+    val currentBehaviourOf: List<String>,
+    val checkpoints: List<ActivityRowCheckpoint> = emptyList(),
+    val expect: ActivityRowExpectation,
+)
+
+@Serializable
+internal data class ActivityRowDecision(
+    val question: String,
+    val owner: String,
+    val candidates: List<ActivityRowDecisionCandidate>,
+)
 
 /** The `row` expectation keys of formatVersion 1 (README "Expectations"). */
-internal val ActivityRowStateKeys = setOf("unreadCount", "hasMention", "position", "mentionOnly")
+internal val ActivityRowStateKeys = setOf("unreadCount", "hasMention", "position", "mentionOnly", "readSeq", "readSeqCeiling")
 
-private val ActivityRowActs = setOf("liveMessage", "answer", "read", "markUnread", "syncDelete")
+private val ActivityRowActs = setOf("liveMessage", "answer", "read", "markUnread", "syncDelete", "readState", "readStateGone")
 
-private val ActivityRowRules = setOf("position", "predicate", "sync_inbox_row")
+private val ActivityRowRules = setOf("position", "predicate", "sync_inbox_row", "read_state_fold")
+
+private val ActivityRowFoldEventNames = setOf("markUnread", "read")
+
+private fun isKnownFoldEvents(element: JsonElement): Boolean =
+    when (element) {
+        is JsonPrimitive -> element.isString && element.content == "forget"
+        is JsonArray -> element.all { it is JsonPrimitive && it.isString && it.content in ActivityRowFoldEventNames }
+        else -> false
+    }
 
 /** Strict: an unknown field in a known act, `given` or `expect` is a case this code cannot read. */
 private val activityRowCaseJson = Json { classDiscriminator = "act" }
@@ -230,13 +270,28 @@ internal fun decodeActivityRowContractCase(fileId: String, text: String): Activi
     acts.firstOrNull { it !in ActivityRowActs }?.let { act ->
         return ActivityRowCaseDecoding.Unreadable(fileId, "unknown act '$act' (the vendored copy is newer than this loader)")
     }
+    val candidateObjects =
+        ((root["decision"] as? JsonObject)?.get("candidates") as? JsonArray)
+            ?.filterIsInstance<JsonObject>()
+            .orEmpty()
+    val allCheckpoints =
+        buildList {
+            (root["checkpoints"] as? JsonArray)?.filterIsInstance<JsonObject>()?.let(::addAll)
+            candidateObjects.forEach { candidate ->
+                (candidate["checkpoints"] as? JsonArray)?.filterIsInstance<JsonObject>()?.let(::addAll)
+            }
+        }
     val rowKeys =
         buildList {
             (root["expect"] as? JsonObject)?.let { add(it["row"]) }
-            (root["checkpoints"] as? JsonArray)?.forEach { add((it as? JsonObject)?.get("row")) }
+            candidateObjects.forEach { candidate -> (candidate["expect"] as? JsonObject)?.let { add(it["row"]) } }
+            allCheckpoints.forEach { add(it["row"]) }
         }.filterIsInstance<JsonObject>().flatMap { it.keys }
     rowKeys.firstOrNull { it !in ActivityRowStateKeys }?.let { key ->
         return ActivityRowCaseDecoding.Unreadable(fileId, "unknown row key '$key' (the vendored copy is newer than this loader)")
+    }
+    allCheckpoints.mapNotNull { it["events"] }.firstOrNull { !isKnownFoldEvents(it) }?.let { bad ->
+        return ActivityRowCaseDecoding.Unreadable(fileId, "unknown fold events '$bad' (the vendored copy is newer than this loader)")
     }
     val carriesProvenance =
         ((root["given"] as? JsonObject)?.get("message") as? JsonObject)?.containsKey("systemSubtype") == true
@@ -252,7 +307,13 @@ internal fun decodeActivityRowContractCase(fileId: String, text: String): Activi
 }
 
 /** What the app showed for the row, in the case's terms (`position` is the shown `latestActivitySeq`). */
-internal data class ActivityRowObserved(val unreadCount: Int, val hasMention: Boolean, val position: String?) {
+internal data class ActivityRowObserved(
+    val unreadCount: Int,
+    val hasMention: Boolean,
+    val position: String?,
+    val readSeq: String? = null,
+    val readSeqCeiling: String? = null,
+) {
     val mentionOnly: Boolean get() = unreadCount == 0 && hasMention
 
     fun value(key: String): JsonElement =
@@ -261,6 +322,8 @@ internal data class ActivityRowObserved(val unreadCount: Int, val hasMention: Bo
             "hasMention" -> JsonPrimitive(hasMention)
             "position" -> JsonPrimitive(position)
             "mentionOnly" -> JsonPrimitive(mentionOnly)
+            "readSeq" -> JsonPrimitive(readSeq)
+            "readSeqCeiling" -> JsonPrimitive(readSeqCeiling)
             else -> error("unknown row key $key")
         }
 }

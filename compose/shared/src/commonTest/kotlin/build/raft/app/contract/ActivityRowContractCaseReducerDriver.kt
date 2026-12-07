@@ -94,6 +94,8 @@ private fun ActivityRowStep.toEvent(): ActivityRowEvent =
         is ActivityRowStep.Read -> ActivityRowEvent.Read(seq)
         ActivityRowStep.MarkUnread -> ActivityRowEvent.MarkUnread
         is ActivityRowStep.SyncDelete -> error("syncDelete is not a reducer event (applySyncInboxRowChange)")
+        is ActivityRowStep.ReadState,
+        ActivityRowStep.ReadStateGone -> error("read_state_fold is driven by the store + ledger, not the pure reducer")
     }
 
 /** The row as the case reads it: `position` is the shown one, `mentionOnly` the reducer's own flag. */
@@ -103,6 +105,8 @@ private fun ActivityRowState.shown(key: String): JsonElement =
         "hasMention" -> JsonPrimitive(hasMention)
         "position" -> JsonPrimitive(activityRowDisplayPosition(this))
         "mentionOnly" -> JsonPrimitive(mentionOnly)
+        "readSeq" -> JsonPrimitive(readSeq)
+        "readSeqCeiling" -> JsonPrimitive(readSeqCeiling)
         else -> error("unknown row key $key")
     }
 

@@ -1,9 +1,9 @@
 name: Unread contract cases drift
 
 # The app runs pinned copies of botiverse/slock's shared contract cases
-# (packages/shared/contract-cases/{unread,activity-row} → compose/shared/src/commonTest/
+# (packages/shared/contract-cases/{unread,activity-row,activity-done} → compose/shared/src/commonTest/
 # resources/contract-cases/<set>, SOURCE_SHA beside each; task #proj-mobile:#70,
-# #triage:#244). This job
+# #triage:#244, #raft-architecture:#60). This job
 # fails when slock `staging` has cases the copy does not, so a rule web and the
 # app agreed on cannot change upstream without the app noticing (Tenny: daily
 # and on app PRs touching unread code; red, not a log line).
@@ -13,8 +13,8 @@ name: Unread contract cases drift
 #
 # Fix a red run: SLOCK_SOURCE_REPO=<slock checkout> python3
 # scripts/sync_slock_contract_cases.py --ref origin/staging, run
-# UnreadContractCasesTest, ActivityRowContractCasesTest and ActivityRowContractCaseReducerTest, and
-# open a PR with the new copy.
+# UnreadContractCasesTest, ActivityRowContractCasesTest, ActivityRowContractCaseReducerTest and
+# ActivityDoneContractCasesTest, and open a PR with the new copy.
 
 on:
   schedule:
@@ -38,9 +38,15 @@ on:
       - "compose/shared-data/src/commonMain/kotlin/build/raft/app/data/SharedHomeStore.kt"
       - "compose/shared/src/commonMain/kotlin/build/raft/app/thread/SharedThread*.kt"
       - "compose/shared/src/commonMain/kotlin/build/raft/app/home/RaftHomeComponents.kt"
-      # The app code the Activity row cases drive (in-place row patch, live unread predicate).
+      # The app code the Activity row + Activity Done cases drive (in-place row patch, live unread predicate, read-state fold, Done request/remote/frontier hold).
       - "compose/shared-data/src/commonMain/kotlin/build/raft/app/data/SharedActivityStore.kt"
       - "compose/shared-data/src/commonMain/kotlin/build/raft/app/data/SharedActivityLocalMutationOverlay.kt"
+      - "compose/shared-data/src/commonMain/kotlin/build/raft/app/data/ActivityRowPositionLedger.kt"
+      - "compose/shared-data/src/commonMain/kotlin/build/raft/app/data/ActivityDoneFrontierHold.kt"
+      - "compose/shared-data/src/commonMain/kotlin/build/raft/app/data/SyncChangesStoreRouter.kt"
+      - "compose/shared-data/src/commonMain/kotlin/build/raft/app/data/DataSnapshots.kt"
+      - "compose/shared-data/src/commonMain/kotlin/build/raft/app/data/InboxSavedSearchRepositoryDataSource.kt"
+      - "compose/shared-data/src/commonMain/kotlin/build/raft/app/data/ConversationRepositoryDataSource.kt"
       # The pure port of slock's shared Activity row rule (reduceActivityRow, activityLiveUnread).
       - "compose/shared-data/src/commonMain/kotlin/build/raft/app/data/ActivityRowPosition.kt"
       - "compose/shared-data/src/commonMain/kotlin/build/raft/app/data/ActivityUnreadPredicate.kt"
@@ -110,8 +116,9 @@ jobs:
             echo
             echo "unread vendored from: \`$(cat compose/shared/src/commonTest/resources/contract-cases/unread/SOURCE_SHA 2>/dev/null || echo none)\`"
             echo "activity-row vendored from: \`$(cat compose/shared/src/commonTest/resources/contract-cases/activity-row/SOURCE_SHA 2>/dev/null || echo none)\`"
+            echo "activity-done vendored from: \`$(cat compose/shared/src/commonTest/resources/contract-cases/activity-done/SOURCE_SHA 2>/dev/null || echo none)\`"
             echo "runtime-raft-capabilities vendored from: \`$(cat compose/shared/src/commonTest/resources/contract-cases/runtime-raft-capabilities/SOURCE_SHA 2>/dev/null || echo none)\`"
             echo "slock now: \`$(git -C slock-source rev-parse HEAD 2>/dev/null || echo unavailable)\`"
             echo
-            echo "Re-vendor: \`SLOCK_SOURCE_REPO=<slock> python3 scripts/sync_slock_contract_cases.py --ref origin/staging\`, then run \`UnreadContractCasesTest\` / \`ActivityRowContractCasesTest\`. Owner: @Lagoon (#proj-mobile:#70)."
+            echo "Re-vendor: \`SLOCK_SOURCE_REPO=<slock> python3 scripts/sync_slock_contract_cases.py --ref origin/staging\`, then run \`UnreadContractCasesTest\` / \`ActivityRowContractCasesTest\` / \`ActivityDoneContractCasesTest\`. Owner: @Lagoon (#proj-mobile:#70)."
           } >> "$GITHUB_STEP_SUMMARY"

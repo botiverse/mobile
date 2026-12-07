@@ -2,13 +2,16 @@
 """Vendor botiverse/slock's shared contract cases into the app's test resources.
 
 botiverse/slock keeps the rules both clients must agree on as plain JSON cases under
-`packages/shared/contract-cases/<set>/` (README.md, case.schema.json, cases/*.json). Two sets are
+`packages/shared/contract-cases/<set>/` (README.md, case.schema.json, cases/*.json). Three sets are
 vendored, each run by its own unit test (:shared:testDebugUnitTest):
 
     unread         unread/thread rules (task #proj-mobile:#70)       UnreadContractCasesTest
-    activity-row   Activity row position + unread predicate (#triage:#244)  ActivityRowContractCasesTest
-                   (the store), ActivityRowContractCaseReducerTest (the pure reducer, commonTest; it
-                   reads a Kotlin copy :shared:generateActivityRowContractCases generates at build time)
+    activity-row   Activity row position + unread predicate + read-state fold (#triage:#244, Sync Core 1A)
+                   ActivityRowContractCasesTest (the store), ActivityRowContractCaseReducerTest (the pure
+                   reducer, commonTest; it reads a Kotlin copy :shared:generateActivityRowContractCases
+                   generates at build time)
+    activity-done  Activity Done request, remote Done and frontier hold (Sync Core 1A, #raft-architecture:#60)
+                   ActivityDoneContractCasesTest
 
     compose/shared/src/commonTest/resources/contract-cases/<set>/
         SOURCE_SHA            the slock commit the copy was taken from
@@ -42,6 +45,7 @@ DEST_ROOT = REPO_ROOT / "compose/shared/src/commonTest/resources/contract-cases"
 CASE_SETS = {
     "unread": "UnreadContractCasesTest",
     "activity-row": "ActivityRowContractCasesTest and ActivityRowContractCaseReducerTest",
+    "activity-done": "ActivityDoneContractCasesTest",
 }
 SHA_FILE = "SOURCE_SHA"
 

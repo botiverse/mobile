@@ -22,6 +22,12 @@ schema.
   position) is server-only and pinned by
   `packages/server/src/routes/syncChanges.inboxRows.api.test.ts`
   (`sync_own_message_m_advances`, `sync_held_row_not_sent_m_stops` there).
+- **`read_state_fold`**: how the read-state ledger's accepted state for the
+  row's conversation becomes the row's read seq and Mark as Unread ceiling
+  (slock#15307 ↔ mobile#4924). Each client folds it itself (web
+  `inboxRowReadSeq.ts` `takeLedgerReadEvents`, the app's ledger); there is no
+  shared function, so the shared check validates these cases and the client
+  loaders run them. See [The fold rule](#the-fold-rule-read_state_fold).
 
 Shared implementation: [`reduceActivityRow`](../../src/activityRowPosition.ts)
 and [`activityLiveUnread`](../../src/activityUnreadPredicate.ts) in
@@ -55,15 +61,15 @@ case per file in `cases/`.
 | --- | --- |
 | `formatVersion` | `1`. See [Versioning](#versioning). |
 | `id` | The file name without `.json`, `snake_case`. Predicate cases start with `predicate_`. |
-| `rule` | `position`, `predicate` or `sync_inbox_row`. |
+| `rule` | `position`, `predicate`, `sync_inbox_row` or `read_state_fold`. |
 | `title`, `why` | What the case says, and why the rule is so. |
-| `status` | `agreed`, or `pending-product-decision` (see below). |
+| `status` | `agreed`, or `pending-product-decision`: not agreed between the sides yet (see [Not agreed yet](#not-agreed-yet)). |
 | `sources` | Where web / app / server implement it today. Documentation only. |
 | `knownGaps` | An agreed rule a side does not follow yet: `{client, reason, followUp}` (`client`: `web`, `app`, `server`). That side skips the case and reports the reason. |
-| `given` | `position`, `sync_inbox_row`: `row`, the row as its last answer delivered it (nothing applied yet). `predicate`: `viewer {type, id}`, `scope`, `message`. |
-| `steps` | `position`, `sync_inbox_row`: acts in order. `predicate`: always `[]`. |
-| `checkpoints` | `position`, `sync_inbox_row`: `{afterStep (1-based), row?, reread?}`; `sync_inbox_row` also `removed?`. |
-| `expect` | `position`: `{row?, reread}`. `sync_inbox_row`: `{row?, reread, removed?}`. `predicate`: `{verdict}`. |
+| `given` | `position`, `sync_inbox_row`, `read_state_fold`: `row`, the row as its last answer delivered it (nothing applied yet). `predicate`: `viewer {type, id}`, `scope`, `message`. |
+| `steps` | `position`, `sync_inbox_row`, `read_state_fold`: acts in order. `predicate`: always `[]`. |
+| `checkpoints` | `position`, `sync_inbox_row`: `{afterStep (1-based), row?, reread?}`; `sync_inbox_row` also `removed?`. `read_state_fold`: `{afterStep, row?, events?}`. |
+| `expect` | `position`: `{row?, reread}`. `sync_inbox_row`: `{row?, reread, removed?}`. `read_state_fold`: `{row?}`. `predicate`: `{verdict}`. |
 | `decision` | Pending cases only: `{question, owner, candidates[]}`. |
 
 ### The row (`given.row`, an `answer`'s `row`)
@@ -100,6 +106,8 @@ mention seq as its position.
 | `read` | `seq` | The viewer's read up to `seq` is applied (a persisted read, a read change's `refSeq`). |
 | `markUnread` | none | The viewer marks the conversation unread (the read cursor moves back). |
 | `syncDelete` | `position` (seq or `null`), `reason` (`done`/`left`) | `sync_inbox_row` only: an `inbox_row` delete arrives. |
+| `readState` | `readStateVersion`, `maxReadSeq`, `markedUnread?` (only `true`) | `read_state_fold` only: the ledger is offered this read state (a `read_state:updated`, a sync read change, a served row's `readState`); a version at or below the one held is stale. Then the fold runs. |
+| `readStateGone` | none | `read_state_fold` only: the ledger holds no read state for the conversation any more (a served row's `readState` absent: the cursor row was deleted, e.g. access lost). Then the fold runs. |
 
 The rule, in full (design doc "Fact 1"):
 
@@ -161,6 +169,33 @@ The rule, in full (design doc "Fact 1"):
 3. The server sends at most one change per row id per response, so a client
    never has to order an upsert against a delete of the same row.
 
+### The fold rule (`read_state_fold`)
+
+After each `readState` or `readStateGone`, the client folds what its ledger
+accepted for the conversation, once per accepted version, against the row's
+read seq:
+
+1. Nothing accepted any more, or an accepted version older than the last
+   folded one (the cursor row was deleted and began again): **`forget`**. The
+   fold and the row's read seq and ceiling go, so a new v1 is not ignored
+   (`fold_state_gone_forgets`).
+2. Nothing new (no accepted state, or a version at or below the last folded
+   one): **`[]`** (`fold_same_or_older_version_ignored`).
+3. Marked unread: **`["markUnread"]`** (`fold_marked_unread_flag`).
+4. A cursor below the last folded cursor or below the row's read seq,
+   whichever is higher: a Mark as Unread elsewhere (the server rewinds the
+   cursor and sends no flag), **`["markUnread", "read"]`**
+   (`fold_rewind_without_flag_is_mark_unread`; below the row's read seq raised
+   here by a read never folded: `fold_own_send_then_rewind_below_row_read_seq`).
+   A false alarm only drops the read seq; a missed mark would hide an unread.
+5. Otherwise **`["read"]`** at the accepted `maxReadSeq`.
+
+`markUnread` and `read` are the row's reducer events (rule 7). How a client
+applies them beyond the read seq and ceiling is not agreed yet
+(`fold_read_and_applied_live_seqs`, below), so the agreed fold cases assert the
+fold's `events`, `readSeq` / `readSeqCeiling`, and the unread of a later
+answer only where no live seq is applied.
+
 The rule has no clock: a row is kept by its positions alone, never by how long
 ago something happened. A client that holds a row read for a while (a local
 read hold) must not depend on that hold to keep a late, older answer out
@@ -183,7 +218,11 @@ history-only notice; absent = true), `quietForPeople` (absent = false),
 
 - `row`: what the row shows; only the listed keys are asserted. `position` is
   the shown `latestActivitySeq`: the delivered one, or the highest seq applied
-  above it.
+  above it. `readSeq` / `readSeqCeiling`: the row's read seq and Mark as Unread
+  ceiling, `null` for none.
+- `events` (`read_state_fold` checkpoints, after a `readState` or
+  `readStateGone`): what that fold gave the row, `[]`, a list of
+  `markUnread` / `read`, or `"forget"`.
 - `removed` (`sync_inbox_row`): the row is no longer held.
 - `reread`: some step since the case started asked to re-read this one row.
   It does not say which request (agreed with the app): a client asserts that
@@ -200,16 +239,27 @@ history-only notice; absent = true), `quietForPeople` (absent = false),
   and asserts both states. Only `people_activity_rows_v0` today
   (`rules.peopleActivityRows`, #proj-raft-ui:#321).
 
-## Pending product decisions
+## Not agreed yet
 
 Where the sides differ and nobody has chosen yet, the case is
-`"status": "pending-product-decision"` with no `expect`;
-`decision.candidates` records each candidate's full expectation and who
-behaves like it today (`currentBehaviourOf`: `web`, `app`, `server`). Loaders
-skip it for the rule and report the question; web and the server each check
-that their own candidate is still what they do. Once decided, move the chosen
+`"status": "pending-product-decision"` with no `expect`. The status covers
+both a product question and two clients that behave differently where nobody
+has said which is right; the name is kept so the app's loader decodes it as
+before. `decision.candidates` records each candidate's full expectation
+(`expect`, and `checkpoints` part-way) and who behaves like it today
+(`currentBehaviourOf`: `web`, `app`, `server`); `decision.owner` says who
+decides. Loaders never count it as passed for the rule and report the
+question; each side runs its own candidate and fails when it stops being what
+it does, so the difference stays visible. Once decided, move the chosen
 expectation to the top level, set `"status": "agreed"`, record it below, and
-add a `knownGaps` entry for a side that still differs. None is open today.
+add a `knownGaps` entry for the side that still differs (it then turns red
+there until fixed).
+
+Open:
+
+| Case | Question | Web today | App today | Owner |
+| --- | --- | --- | --- | --- |
+| `fold_read_and_applied_live_seqs` | A folded read covering a live seq applied above the row's answer: does it read that applied seq? | `fold-reads-applied-seqs`: the fold's events go through the reducer, so the applied seq stops counting and an answer below it does not count it again. | `fold-moves-read-seq-only`: only the read seq and ceiling move; the applied seq still counts, so an answer below it counts it again (the listed row is cleared by the separate read projection). Noted as a gap in mobile#4924. | Scout, Lagoon (Tenny if they do not agree) |
 
 A web `knownGaps` entry here is about web with `inbox_row_position_v1` on
 (`inboxRowPosition.ts`), the path that follows these cases; there is none
@@ -272,9 +322,14 @@ as passed without its expectations being checked.
 - **Shared**: [`packages/shared/src/activityRowContractCases.test.ts`](../../src/activityRowContractCases.test.ts):
   the schema (Ajv strict), every file, `id` = file name, checkpoints in range,
   the named cases present, and every agreed case through `reduceActivityRow` /
-  `activityLiveUnread`.
+  `activityLiveUnread`. `read_state_fold` cases are checked for shape only
+  (the fold is each client's), and each case not agreed yet must name web's
+  and the app's current behaviour.
 - **Web**: [`packages/web/tests/contractCases.activityRow.test.ts`](../../../web/tests/contractCases.activityRow.test.ts):
-  every agreed case against the shared rule through the package path; each
+  every agreed case against the shared rule through the package path, and
+  each `read_state_fold` case through the real read-state ledger and web's
+  fold (`takeLedgerReadEvents`, applied as `foldLedgerReadByPosition` does),
+  a case not agreed yet against web's candidate; each
   agreed predicate case through web's flag-on adapter (`rowPositionVerdict`),
   which must give the case's verdict exactly; and each predicate case through
   web's flag-off live patch (`liveActivityUnread` + `liveUnreadFields`), which
