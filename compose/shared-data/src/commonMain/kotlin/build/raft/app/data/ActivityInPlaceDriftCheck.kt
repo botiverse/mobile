@@ -427,8 +427,9 @@ private fun InboxItem.isConversationRow(): Boolean =
 /** Not thread-safe: the store calls it under its realtime owner lock. */
 @RaftCoreInternalApi class ActivityInPlaceDriftCheck(
     private val nowMillis: () -> Long,
-    private val nextCheckId: () -> String = ::defaultServedAheadCheckId,
+    private val nextCheckId: () -> String,
 ) {
+    constructor(nowMillis: () -> Long) : this(nowMillis, ::defaultServedAheadCheckId)
     private class Expectation(
         val trigger: InboxRefreshTrigger,
         val existed: Boolean,
