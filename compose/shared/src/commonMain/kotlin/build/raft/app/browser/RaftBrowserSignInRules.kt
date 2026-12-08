@@ -388,7 +388,12 @@ private fun extractRaftSignInRedirectOriginUrl(
         }
     val redirectParsed = redirectCandidate?.takeIf { it.isNotEmpty() }?.let(::raftBrowserUrlOf) ?: return null
     if (redirectParsed.userInfo != null) return null
-    if (raftHosts.isNotEmpty() && raftBrowserIsRaftHost(redirectParsed.host, raftHosts)) return null
+    val isSameRaftOrigin =
+        (authorizeOrigin != null && redirectParsed.origin == authorizeOrigin) ||
+            (setupOrigin != null && redirectParsed.origin == setupOrigin)
+    if (isSameRaftOrigin) return null
+    val isLoopback = redirectParsed.host in RaftOAuthLoopbackHosts
+    if (!isLoopback && raftHosts.isNotEmpty() && raftBrowserIsRaftHost(redirectParsed.host, raftHosts)) return null
     if (
         isRaftBrowserSignInAuthorizeUrl(
             url = redirectParsed.href,
