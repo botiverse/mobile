@@ -52,6 +52,7 @@ import build.raft.app.raftOwnWebUrlForLog
 import build.raft.app.raftPlatformFollowsAppStoreBillingRules
 import build.raft.app.settings.raftUrlIsAppStoreRestrictedPurchaseUrl
 import build.raft.app.settings.raftUrlIsOwnBillingPath
+import build.raft.app.shell.RaftLinkNavigator
 import build.raft.app.resources.*
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.collect
@@ -119,6 +120,7 @@ internal fun rememberThreadRouteActionCards(
     currentServerId: String?,
     threadServerMembersEntry: SharedServerMembersEntry,
     feedbackCardEntryEnabled: Boolean,
+    linkNavigator: RaftLinkNavigator,
     taskParentChannelId: String? = null,
 ): ThreadRouteActionCards {
     // Only mount action-card StateFlow/SharedFlow collectors and localized toast stringResource
@@ -443,6 +445,7 @@ internal fun rememberThreadRouteActionCards(
             feedbackCardEntryEnabled,
             actionCardSpecStore,
             currentSession?.user?.id,
+            currentServerId,
             currentServerPlan,
             viewerServerRole,
             serverSummariesById,
@@ -454,6 +457,7 @@ internal fun rememberThreadRouteActionCards(
             coroutineScope,
             channelActionDialogStates,
             bridge,
+            linkNavigator,
         ) {
             ThreadActionCardSpecHost(
                 capabilities = raftAppActionCardCapabilities(feedbackFormAvailable = feedbackCardEntryEnabled),
@@ -467,7 +471,16 @@ internal fun rememberThreadRouteActionCards(
                         )
                     )
                 },
-                openExternalUrl = { url -> bridge.hostCapabilities.openUrlInBrowser(url) },
+                openExternalUrl = { url ->
+                    linkNavigator.open(url)
+                },
+                openInstalledAppSetupUrl = { url, appName, serverId ->
+                    linkNavigator.openInstalledAppSetupUrl(
+                        rawUrl = url,
+                        appName = appName,
+                        preferredServerId = serverId ?: currentServerId,
+                    )
+                },
                 isDirectMessageChannel = { channelId -> channelId in latestActionCardDirectMessageIds },
                 viewerUserId = currentSession?.user?.id,
                 currentServerPlan = currentServerPlan,

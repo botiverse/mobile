@@ -14,6 +14,7 @@ import build.raft.app.settings.openSettingsBillingPage
 import build.raft.app.settings.openSettingsFeedbackPage
 import build.raft.app.settings.openSettingsMarketplacePage
 import build.raft.app.settings.settingsBillingOffersUpgrade
+import build.raft.app.shell.LocalRaftLinkNavigator
 import build.raft.app.shell.RaftLinkNavigator
 import build.raft.app.shell.RaftLinkOpenDecision
 import build.raft.app.shell.RaftLinkOpenIntent
@@ -472,7 +473,6 @@ internal fun MemberDetailPageContent(
     val bridge = Utils.bridgeModule(pager.pagerId)
     val bottomSafeArea = LocalRaftPhoneTabRootBottomInset.current ?: raftBottomSafeAreaPadding()
     val errorStrings = localizedErrorPresentationStrings()
-    val linkNavigator = rememberRaftLinkNavigator(pager, bridge)
     val memberIdCopied = stringResource(Res.string.member_notice_member_id_copied)
     val diagnosticsCopied = stringResource(Res.string.member_notice_diagnostics_copied)
     val removeFromSettings = stringResource(Res.string.member_notice_remove_from_settings)
@@ -1134,6 +1134,12 @@ internal fun MemberDetailPageContent(
             is MemberDetailRouteState.Human -> current.server.id.value
             else -> activeServerId
         }
+    val linkNavigator =
+        rememberRaftLinkNavigator(
+            pager = pager,
+            bridge = bridge,
+            installedAppServerId = profileDescriptionServerId?.trim()?.takeIf { it.isNotEmpty() },
+        )
     val profileDescriptionArtifacts = rememberMemberDetailProfileDescriptionArtifactHost(bridge, profileDescriptionServerId)
     CompositionLocalProvider(
         LocalMembersRuntimeAccountUsageAccess provides runtimeAccountUsageAccess,
@@ -1141,6 +1147,7 @@ internal fun MemberDetailPageContent(
         LocalRaftTimeContextProvider provides timeContextProvider,
         LocalRaftProfileDescriptionArtifacts provides profileDescriptionArtifacts,
         LocalRaftArtifactOpenStoreScope provides provider.storeScope,
+        LocalRaftLinkNavigator provides linkNavigator,
     ) {
         Box(Modifier.fillMaxSize()) {
         when (val current = routeState) {
@@ -1582,6 +1589,8 @@ internal fun MemberDetailPageContent(
                                                     viewerUserId = current.currentUserId,
                                                     mcpAccountModelEnabled = mcpAccountModelEnabled,
                                                     serverIdOverride = current.server.id,
+                                                    // Used exclusively for MCP OAuth openAuthorizationUrl; must stay in
+                                                    // the system browser (cookies/SSO/passkeys), never in-app WebView.
                                                     onOpenUrl = { url -> bridge.openUrl(url, inBrowser = true) },
                                                     onOpenMcpAppAccounts = { appId, accountParam ->
                                                         pager.openSettingsMarketplacePage(

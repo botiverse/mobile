@@ -527,6 +527,48 @@ internal class RaftLinkNavigator(
         return rejectedLink(RaftLinkRejectReason.RouteUnavailable)
     }
 
+    /**
+     * Opens an installed App's post-install setup URL (web `ActionCardContinueSetup`
+     * `appTabLinkProps`, botiverse/slock #18503 / #proj-workspace:#506): treats [rawUrl] as the
+     * App's own link so it opens inside Raft via [openAppEntry] even before the installed-Apps
+     * cache has refreshed with the newly installed App. Falls back to ordinary [open] when
+     * [rawUrl] is not a valid external App entry origin (e.g. a Raft host) or on platforms without
+     * an in-app browser.
+     */
+    fun openInstalledAppSetupUrl(
+        rawUrl: String,
+        appName: String? = null,
+        preferredServerId: String? = null,
+    ): RaftLinkOpenDecision {
+        val decision = resolveRaftLinkOpenDecision(rawUrl, LinkOpenMode.InAppBrowser)
+        if (decision.target == RaftLinkOpenTarget.Rejected) {
+            return open(rawUrl)
+        }
+        val candidateOrigin = candidateAppEntryScopeOrigin(decision.url)
+        if (candidateOrigin != null) {
+            val normalizedServerId = preferredServerId?.trim()?.takeIf { it.isNotEmpty() }
+            val matched =
+                lookupInstalledAppSync
+                    ?.invoke(candidateOrigin)
+                    ?.let { it as? RaftInstalledAppSyncLookup.Matched }
+                    ?.takeIf { it.match.origin == candidateOrigin && it.serverId.isNotBlank() }
+            val resolvedServerId = normalizedServerId ?: matched?.serverId
+            val resolvedAppName =
+                appName?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: matched?.match?.appName
+            return openAppEntry(
+                decision.url,
+                RaftAppEntryRequest(
+                    scopeOrigin = candidateOrigin,
+                    appName = resolvedAppName,
+                    preferredServerId = resolvedServerId,
+                    appLogoUrl = matched?.match?.logoUrl,
+                ),
+            )
+        }
+        return open(rawUrl)
+    }
+
     fun open(
         rawUrl: String,
         intent: RaftLinkOpenIntent = RaftLinkOpenIntent.Ordinary,

@@ -227,4 +227,56 @@ class ThreadActionCardParityUiTest {
         waitForIdle()
         onNodeWithTag("action-card-continue-setup").assertDoesNotExist()
     }
+
+    @Test
+    fun installMarketplaceAppContinueSetupUsesInstalledAppSetupOpenerWhenProvided() = runRobolectricComposeUiTest {
+        StringDesc.localeType = AppLocale.English.stringDescLocaleType
+        val setupOpens = mutableListOf<Triple<String, String?, String?>>()
+        val externalFallbacks = mutableListOf<String>()
+        val spec = ActionCardSpecFixtures.cardFromJson(simpleSpec(buttonLabel = "Add Linear", withResultText = "Linear installed"))
+
+        setContent {
+            val card =
+                ThreadActionCard(
+                    type = InstallMarketplaceAppActionCardType,
+                    state = "executed",
+                    sourceServerId = "s-1",
+                    clientName = "Linear",
+                    executedByUserName = "Ada",
+                    resultKind = "marketplace-app-installation",
+                    resultSetupUrl = "https://linear.app/raft/setup",
+                )
+            RaftTheme(appearance = RaftAppearance.Light) {
+                CompositionLocalProvider(
+                    LocalThreadViewerServerId provides "s-1",
+                    LocalThreadActionCardNames provides names,
+                    LocalThreadActionCardSpecHost provides
+                        ThreadActionCardSpecHost(
+                            openExternalUrl = { externalFallbacks += it },
+                            openInstalledAppSetupUrl = { url, appName, serverId ->
+                                setupOpens += Triple(url, appName, serverId)
+                            },
+                        ),
+                ) {
+                    ThreadActionCardSpecView(
+                        messageId = "m-install",
+                        card = card,
+                        spec = spec,
+                        commitEnabled = true,
+                        typedPending = false,
+                        executedTimeLabel = null,
+                        onAction = {},
+                    )
+                }
+            }
+        }
+        waitForIdle()
+
+        onNodeWithTag("action-card-continue-setup").assertExists().performClick()
+        assertEquals(
+            listOf(Triple<String, String?, String?>("https://linear.app/raft/setup", "Linear", "s-1")),
+            setupOpens,
+        )
+        assertEquals(emptyList<String>(), externalFallbacks)
+    }
 }
