@@ -148,6 +148,7 @@ internal class ThreadInPlaceTextSelectionHost(
      */
     private var latestViewportCoordinates: LayoutCoordinates? = null
     private var latestViewportInWindow: Rect? = null
+    private var publishedViewportInWindow: Rect? = null
     private var viewportInWindowState by mutableStateOf<Rect?>(null)
     private var viewportObserverCount: Int = 0
 
@@ -163,7 +164,10 @@ internal class ThreadInPlaceTextSelectionHost(
 
     internal fun updateViewport(bounds: Rect) {
         latestViewportInWindow = bounds
-        if ((active != null || viewportObserverCount > 0) && bounds != viewportInWindowState) {
+        // Compare against the plain mirror field instead of reading `viewportInWindowState` so
+        // placement-phase calls (`onViewportPlaced`) never register a layout snapshot read.
+        if ((active != null || viewportObserverCount > 0) && bounds != publishedViewportInWindow) {
+            publishedViewportInWindow = bounds
             viewportInWindowState = bounds
         }
     }
@@ -174,7 +178,8 @@ internal class ThreadInPlaceTextSelectionHost(
                 ?: latestViewportInWindow
         if (latest != null) {
             latestViewportInWindow = latest
-            if (latest != viewportInWindowState) {
+            if (latest != publishedViewportInWindow) {
+                publishedViewportInWindow = latest
                 viewportInWindowState = latest
             }
         }
@@ -520,8 +525,9 @@ internal class ThreadInPlaceSelectionController(
     private var menuRectInBody by mutableStateOf<Rect?>(null)
     private var menuDataProvider by mutableStateOf<TextContextMenuDataProvider?>(null)
 
-    // Bumped from onGloballyPositioned only while a menu is requested, so idle rows never
-    // recompose on scroll.
+    // Bumped from onGloballyPositioned only while a selection toolbar/menu is active, so idle rows
+    // never recompose on scroll. Plain counter mirror avoids reading `bodyLayoutTick` on write.
+    private var bodyLayoutTickCount: Int = 0
     private var bodyLayoutTick by mutableStateOf(0)
     internal var bodyCoordinates: LayoutCoordinates? = null
         private set
@@ -567,11 +573,20 @@ internal class ThreadInPlaceSelectionController(
     override val hasSelection: Boolean
         get() = selectionState.selectedTexts.any { it.isNotEmpty() }
 
+    /**
+     * Placement-phase coordinate capture while no selection is active: must only write plain
+     * fields and never read or write Compose snapshot state (which would re-invalidate placement
+     * inside `OwnerSnapshotObserver.observeLayoutSnapshotReads` and spin indefinitely).
+     */
+    internal fun onBodyPlaced(coordinates: LayoutCoordinates) {
+        bodyCoordinates = coordinates
+    }
+
     internal fun onBodyPositioned(coordinates: LayoutCoordinates) {
         bodyCoordinates = coordinates
-        if (menuRequested || mouseSelectionEnded) {
+        if (hasSelection && (menuRequested || mouseSelectionEnded)) {
             host.syncViewport()
-            bodyLayoutTick++
+            bodyLayoutTick = ++bodyLayoutTickCount
         }
     }
 
@@ -792,7 +807,7 @@ internal fun ThreadInPlaceSelectableBody(
                 if (controller.hasSelection) {
                     Modifier.onGloballyPositioned(controller::onBodyPositioned)
                 } else {
-                    Modifier.onPlaced(controller::onBodyPositioned)
+                    Modifier.onPlaced(controller::onBodyPlaced)
                 }
             SelectionContainer(
                 controller.selectionState,

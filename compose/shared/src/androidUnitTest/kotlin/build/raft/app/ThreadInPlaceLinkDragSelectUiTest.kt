@@ -152,6 +152,37 @@ class ThreadInPlaceLinkDragSelectUiTest {
             assertLinkSemantics()
         }
 
+    @Test
+    fun mouseClicksBeforeAndAfterSelectionSettleWithoutPlacementLoop() =
+        runRobolectricComposeUiTest {
+            showBody()
+            // Click link with no selection: mouseSelectionEnded becomes true while hasSelection stays false.
+            textNode().performMouseInput { click(linkCenter()) }
+            waitForIdle()
+            assertEquals(listOf(LINK), opened)
+            assertTrue(!controller!!.hasSelection)
+
+            // Drag to select text (hasSelection false -> true), then clear and click link again (true -> false).
+            val start = linkCenter()
+            val end = charCenter(renderedIndexOf("tomorrow") + 3)
+            textNode().performMouseInput {
+                moveTo(start)
+                press()
+                moveTo(Offset((start.x + end.x) / 2f, end.y))
+                moveTo(end)
+                release()
+            }
+            waitForIdle()
+            assertTrue(controller!!.hasSelection)
+
+            controller!!.clear()
+            waitForIdle()
+            textNode().performMouseInput { click(linkCenter()) }
+            waitForIdle()
+            assertEquals(listOf(LINK, LINK), opened)
+            assertTrue(!controller!!.hasSelection)
+        }
+
     private companion object {
         const val LINK = "https://example.com/docs"
         const val BODY = "Read [the docs]($LINK) before the launch review tomorrow"
