@@ -560,6 +560,8 @@ class MessageSyncRetentionEvictionAccessLostTest {
             userDriven = false,
             threadParent = CanonicalMessageV2ThreadParent("channel", "ch-parent", "m-parent"),
         )
+        assertTrue(store.restore(parentScope).envelopes.isNotEmpty(), "parentScope must be stored before observation starts")
+        assertTrue(store.restore(openThread).envelopes.isNotEmpty(), "openThread must be stored before observation starts")
 
         val job = SupervisorJob()
         val coro = CoroutineScope(Dispatchers.Default + job)
@@ -672,7 +674,7 @@ class MessageSyncRetentionEvictionAccessLostTest {
                         maxScopesPerPartition = 10,
                         maxThreadScopesPerPartition = 10,
                         maxFactsPerPartition = 2L,
-                        maxBytesPerPartition = 1_400.0,
+                        maxBytesPerPartition = 3_200.0,
                     ),
             )
         val engine =
@@ -689,19 +691,21 @@ class MessageSyncRetentionEvictionAccessLostTest {
 
         store.applyCoverage(
             scope = parentScope,
-            envelopes = listOf(channelEnvelope("ch-parent", "m-parent", 1L, content = "p".repeat(600))),
+            envelopes = listOf(channelEnvelope("ch-parent", "m-parent", 1L, content = "p".repeat(1_000))),
             coverage = CanonicalMessageV2Coverage(1L, 1L, true, true, CanonicalMessageV2SegmentSource.Latest),
             revAtRequest = 0L,
             userDriven = false,
         )
         store.applyCoverage(
             scope = openThread,
-            envelopes = listOf(replyEnvelope("t-open", "ch-parent", "m-parent", "r-open", 1L, content = "r".repeat(600))),
+            envelopes = listOf(replyEnvelope("t-open", "ch-parent", "m-parent", "r-open", 1L, content = "r".repeat(1_000))),
             coverage = CanonicalMessageV2Coverage(1L, 1L, true, true, CanonicalMessageV2SegmentSource.Latest),
             revAtRequest = 0L,
             userDriven = false,
             threadParent = CanonicalMessageV2ThreadParent("channel", "ch-parent", "m-parent"),
         )
+        assertTrue(store.restore(parentScope).envelopes.isNotEmpty(), "parentScope must be stored before observation starts")
+        assertTrue(store.restore(openThread).envelopes.isNotEmpty(), "openThread must be stored before observation starts")
 
         val job = SupervisorJob()
         val coro = CoroutineScope(Dispatchers.Default + job)
@@ -719,7 +723,7 @@ class MessageSyncRetentionEvictionAccessLostTest {
             val threadPressure =
                 store.applyCoverage(
                     scope = bgThread,
-                    envelopes = listOf(replyEnvelope("t-bg", "ch-parent", "m-parent", "r-bg", 1L, content = "b".repeat(600))),
+                    envelopes = listOf(replyEnvelope("t-bg", "ch-parent", "m-parent", "r-bg", 1L, content = "b".repeat(1_000))),
                     coverage = CanonicalMessageV2Coverage(1L, 1L, true, true, CanonicalMessageV2SegmentSource.Latest),
                     revAtRequest = 0L,
                     userDriven = true,
@@ -733,7 +737,7 @@ class MessageSyncRetentionEvictionAccessLostTest {
             val channelPressure =
                 store.applyCoverage(
                     scope = otherChannel,
-                    envelopes = listOf(channelEnvelope("ch-other", "m-other", 1L, content = "o".repeat(600))),
+                    envelopes = listOf(channelEnvelope("ch-other", "m-other", 1L, content = "o".repeat(1_000))),
                     coverage = CanonicalMessageV2Coverage(1L, 1L, true, true, CanonicalMessageV2SegmentSource.Latest),
                     revAtRequest = 0L,
                     userDriven = true,
