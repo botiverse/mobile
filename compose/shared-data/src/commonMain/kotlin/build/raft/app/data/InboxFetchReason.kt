@@ -135,6 +135,22 @@ enum class InboxRefreshTrigger(val wireValue: String) {
      * is off) is re-read to pick up the server's `waiting` metadata.
      */
     TaskWaiting("task_waiting"),
+    // #raft-architecture:#67 stage-2 observability: split former `other` fallbacks so stage-3
+    // `inboxTotals` / `not_listed` can be verified per trigger.
+    /** `hasMore=true` off-page row upsert/delete/insert whose effect on `totalUnreadCount` cannot be proved locally. */
+    OffpageUnreadUncertain("offpage_unread_uncertain"),
+    /** Remote Done for an unlisted row when unloaded pages may still hold unread, or `ApplyRemoteDone` cannot tell. */
+    RemoteDoneOffpage("remote_done_offpage"),
+    /** Remote read / mark-unread affecting an unlisted or uncovered scope. */
+    RemoteReadOffpage("remote_read_offpage"),
+    /** `NotificationLevelChanged` or `PerReceiverNotificationPrefsChanged` for the active server. */
+    NotificationLevel("notification_level"),
+    /** `ThreadFollowersUpdated` for a listed task conversation row. */
+    ThreadFollowers("thread_followers"),
+    /** `TaskDeleted` for a listed task conversation row. */
+    TaskDeleted("task_deleted"),
+    /** `RealtimeRefreshRequired` for `RealtimeRefreshScope.Reminders`. */
+    Reminders("reminders"),
 }
 
 /** The trigger a realtime event gives the Activity re-read it asks for. */
@@ -230,7 +246,9 @@ enum class InboxRefreshTrigger(val wireValue: String) {
             base == "thread_route_attach" ||
             base == "app_shell_server_ready" ||
             base == "server_switch" ||
-            base == "server_ready" -> InboxFetchReason.Initial
+            base == "server_ready" ||
+            base == "invalidate:authenticated" -> InboxFetchReason.Initial
+        base == "reconnect_after_socket_down" -> InboxFetchReason.Reconnect
         // onForeground("app_shell_<lifecycle event>")
         base.startsWith("app_shell_") || base == "app_foreground_return" -> InboxFetchReason.Visibility
         // The Activity list stopped owning the badge (its reset read failed or was stale).
@@ -240,15 +258,17 @@ enum class InboxRefreshTrigger(val wireValue: String) {
         base == "fact_reconcile" ||
             base.startsWith("invalidate:realtime:") || base.startsWith("invalidate:activity:") ->
             InboxFetchReason.RealtimeFallback
-        // The person's own read actions (and their receipt outcome) change the count.
+        // The person's own read / mark-unread actions (and their receipt outcome) change the count.
         base.startsWith("invalidate:read_prediction:") ||
             base.startsWith("invalidate:read_result:") ||
             base.startsWith("invalidate:read_failure:") ||
+            base == "invalidate:read_ack" ||
+            base.startsWith("invalidate:local_mark_unread:") ||
             base == "invalidate:conversation_read_all" -> InboxFetchReason.Manual
         // refreshActivity from the sync stream: "sync_changes" = rows changed, not patched in place;
-        // "sync_<why>" = the stream asked for a snapshot.
+        // "sync_<why>" / "inbox_reset_<why>" = the stream asked for a snapshot.
         base == "sync_changes" -> InboxFetchReason.SyncUnpatchable
-        base.startsWith("sync_") -> InboxFetchReason.SyncReset
+        base.startsWith("sync_") || base.startsWith("inbox_reset_") -> InboxFetchReason.SyncReset
         else -> null
     }
 }

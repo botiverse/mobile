@@ -743,6 +743,11 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
     private var inPlaceReconcileMark: Long? = null
     private var inPlaceReconcileJob: Job? = null
     /**
+     * `#raft-architecture:#67` (Stage 2 Rule 2, guarded by realtimeOwnerLock): expires pending
+     * `served_ahead` follow-ups 5 minutes after their initial check if no covering pull arrived.
+     */
+    private var servedAheadExpiryJob: Job? = null
+    /**
      * `mobile_inbox_inplace_v0` (guarded by realtimeOwnerLock): rows patched in place (or found
      * absent) by a live message, judged against the next first-window All answer.
      */
@@ -882,8 +887,12 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             var previous = appForeground.value
             appForeground.collect { foreground ->
                 val returned = foreground && !previous
-                // The app went to the background: held `local_read` rows go now, as lowerings.
-                if (previous && !foreground) localReadAckHold.flush(ActivityListRowHeldEnd.Background)
+                // The app went to the background: held `local_read` rows go now, as lowerings,
+                // and pending `served_ahead` follow-ups expire (`followup_missing`).
+                if (previous && !foreground) {
+                    localReadAckHold.flush(ActivityListRowHeldEnd.Background)
+                    synchronized(realtimeOwnerLock) { expireServedAheadFollowupsLocked(forceAll = true) }
+                }
                 previous = foreground
                 if (returned) {
                     synchronized(realtimeOwnerLock) { foregroundReturnUnread = true }
@@ -1116,6 +1125,11 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             is SharedActivityIntent.SurfaceActive -> {
                 panelActive = intent.active
                 panelActiveWake.value = intent.active
+                if (!intent.active) {
+                    synchronized(realtimeOwnerLock) {
+                        if (surfaceHiddenLocked()) expireServedAheadFollowupsLocked(forceAll = true)
+                    }
+                }
             }
             is SharedActivityIntent.RowOpened -> onRowOpened(intent)
             is SharedActivityIntent.ChannelAccessLost -> dropRetainedRows(intent) { item ->
@@ -1133,7 +1147,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             is SharedActivityIntent.ApplyRemoteDone ->
                 if (applyRemoteDone(intent.channelId, intent.doneFrontierSeq) == ActivityRemoteDoneOutcome.CannotTell) {
                     synchronized(realtimeOwnerLock) {
-                        scheduleRealtimeBackgroundReconcileLocked(InboxRefreshTrigger.Other)
+                        scheduleRealtimeBackgroundReconcileLocked(InboxRefreshTrigger.RemoteDoneOffpage)
                     }.start()
                 }
             is SharedActivityIntent.ReconcileTaskWaiting -> reconcileTaskWaiting(intent)
@@ -1195,6 +1209,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         activitySurfaceHidden = true
         synchronized(realtimeOwnerLock) {
             foregroundResetLoadStartedAtMillis = null
+            expireServedAheadFollowupsLocked(forceAll = true)
         }
         // Leaving the Activity tab or route ends the visit: the rows read in it leave. A page opened
         // over it (the phone's conversation) does not: Back returns to the same visit, the rows read
@@ -2179,7 +2194,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             // followers only).
             val threadChannelId = event.threadChannelId
             val hasRow = _state.value.items.any { it.isTaskConversation && it.threadChannelId == threadChannelId }
-            return if (hasRow) scheduleRealtimeBackgroundReconcileLocked(InboxRefreshTrigger.Other) else null
+            return if (hasRow) scheduleRealtimeBackgroundReconcileLocked(InboxRefreshTrigger.ThreadFollowers) else null
         }
         if (event is build.raft.app.model.TaskDeleted) {
             val hasTaskRow =
@@ -2190,10 +2205,10 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                                 (event.conversationChannelId != null && item.threadChannelId == event.conversationChannelId)
                             )
                 }
-            return if (hasTaskRow) scheduleRealtimeBackgroundReconcileLocked(InboxRefreshTrigger.Other) else null
+            return if (hasTaskRow) scheduleRealtimeBackgroundReconcileLocked(InboxRefreshTrigger.TaskDeleted) else null
         }
         if (event is RealtimeRefreshRequired && event.scope == RealtimeRefreshScope.Reminders) {
-            return scheduleRealtimeBackgroundReconcileLocked(InboxRefreshTrigger.Other)
+            return scheduleRealtimeBackgroundReconcileLocked(InboxRefreshTrigger.Reminders)
         }
         if (event is build.raft.app.model.NotificationLevelChanged || event is build.raft.app.model.PerReceiverNotificationPrefsChanged) {
             val ownerServerId = _state.value.ownerServerId
@@ -2204,7 +2219,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                     else -> null
                 }
             if (ownerServerId != null && (eventServerId == null || eventServerId == ownerServerId)) {
-                return scheduleRealtimeBackgroundReconcileLocked(InboxRefreshTrigger.Other)
+                return scheduleRealtimeBackgroundReconcileLocked(InboxRefreshTrigger.NotificationLevel)
             }
             return null
         }
@@ -3379,10 +3394,42 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             }
     }
 
+    private fun expireServedAheadFollowupsLocked(forceAll: Boolean) {
+        val expired = inPlaceDriftCheck.expireServedAheadFollowups(forceAll = forceAll)
+        val serverId = _state.value.ownerServerId
+        if (serverId != null) {
+            for (check in expired) emitInPlaceCheckLocked(serverId, check)
+        }
+        syncServedAheadExpiryTimerLocked()
+    }
+
+    private fun syncServedAheadExpiryTimerLocked() {
+        val nextExpiry = inPlaceDriftCheck.nextServedAheadExpiryAtMillis()
+        if (nextExpiry == null) {
+            servedAheadExpiryJob?.cancel()
+            servedAheadExpiryJob = null
+            return
+        }
+        if (servedAheadExpiryJob?.isActive == true) return
+        val delayMillis = ((nextExpiry - nowMillis()) + 1L).coerceAtLeast(1L)
+        servedAheadExpiryJob =
+            scope.launch {
+                val self = currentCoroutineContext()[Job]
+                delay(delayMillis)
+                synchronized(realtimeOwnerLock) {
+                    if (servedAheadExpiryJob !== self) return@synchronized
+                    servedAheadExpiryJob = null
+                    expireServedAheadFollowupsLocked(forceAll = false)
+                }
+            }
+    }
+
     private fun resetInPlaceReconcileLocked() {
         inPlaceReconcileJob?.cancel()
         inPlaceReconcileJob = null
         inPlaceReconcileMark = null
+        servedAheadExpiryJob?.cancel()
+        servedAheadExpiryJob = null
         inPlaceDriftCheck.clear()
         resetSelectedReadFollowupsLocked()
         resetRowPositionLocked()
@@ -3740,6 +3787,10 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
      * read, nor when the patched row is no longer the one listed.
      */
     private fun auditLiveAppliedLocked(scopeId: String, patched: InboxItem) {
+        // #raft-architecture:#67 (Stage 2 Rule 1): only sample 1/20 while Activity is visible in
+        // the foreground; hidden/background patches must not consume sampling budget or emit
+        // `page_hidden` before a read even schedules.
+        if (!appForeground.value || surfaceHiddenLocked()) return
         val listed = _state.value.snapshot?.items?.firstOrNull { it.key == patched.key } ?: return
         if (listed.latestActivitySeq != patched.latestActivitySeq) return
         if (++liveAppliedCount % ActivityPositionAuditEvery != 0L || scopeId in rowRereadPending) return
@@ -4366,6 +4417,15 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                     if (next.newer) newerCount += 1
                     if (next.reread) rereadCount += 1
                     val audit = entry.audit?.let { audited -> ActivityRowAudit(moved = item.auditMovedFrom(audited), followup = entry.followup) }
+                    inPlaceDriftCheck.settleServedAheadFollowupForRow(
+                        scopeId = scopeId,
+                        localRow = item,
+                        servedRow = row,
+                        readBehind = false,
+                        scope = ActivityInPlaceScopeRow,
+                        backend = backend,
+                        read = null,
+                    )?.let { emitInPlaceCheckLocked(serverId, it) }
                     val (check, followup) =
                         inPlaceDriftCheck.checkRow(item, row, entry.trigger.trigger, backend, audit, next.row, next.note)
                     check?.let { emitInPlaceCheckLocked(serverId, it) }
@@ -4376,6 +4436,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                     next.row
                 }
             }
+        expireServedAheadFollowupsLocked(forceAll = false)
         val evaluated = keptCount + mergedCount
         if (evaluated > 0) {
             diagnosticsLogger(
@@ -4518,7 +4579,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         return when {
             missing -> scheduleRealtimeBackgroundReconcileLocked(InboxRefreshTrigger.RowMissing)
             insertFallbackTrigger != null -> scheduleRealtimeBackgroundReconcileLocked(insertFallbackTrigger)
-            insertedOffPageUnreadUncertain -> scheduleRealtimeBackgroundReconcileLocked(InboxRefreshTrigger.Other)
+            insertedOffPageUnreadUncertain -> scheduleRealtimeBackgroundReconcileLocked(InboxRefreshTrigger.OffpageUnreadUncertain)
             else -> null
         }
     }
@@ -4866,10 +4927,11 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         answered: List<InboxItem>,
         backend: String? = null
     ) {
-        if (inPlaceDriftCheck.isEmpty || current.selectedFilter != InboxFilter.All) return
+        if (!inPlaceDriftCheck.hasPendingWork || current.selectedFilter != InboxFilter.All) return
         val serverId = current.ownerServerId
         if (serverId == null || !inboxInPlaceEnabled(serverId)) {
             inPlaceDriftCheck.clear()
+            syncServedAheadExpiryTimerLocked()
             return
         }
         if (perReceiverStateVersionStore.readStateAcceptMark() != listReadMark) {
@@ -4882,6 +4944,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         for (check in inPlaceDriftCheck.check(current.items, served, readBehind, backend, read, liveMoved)) {
             emitInPlaceCheckLocked(serverId, check)
         }
+        syncServedAheadExpiryTimerLocked()
     }
 
     /**
@@ -5318,7 +5381,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 !hasLocalReadOverlayForChannelLocked(current, channelId) &&
                 current.mayHaveUnlistedUnread(snapshot)
             ) {
-                scheduleRealtimeBackgroundReconcileLocked(InboxRefreshTrigger.Other)
+                scheduleRealtimeBackgroundReconcileLocked(InboxRefreshTrigger.RemoteReadOffpage)
             } else {
                 null
             }
@@ -5360,7 +5423,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             "activity_read_state_patch scopeId=$channelId maxReadSeq=$maxReadSeq " +
                 "projected=${covered.size} reconcile=${uncovered.isNotEmpty()}"
         )
-        return if (uncovered.isNotEmpty()) scheduleRealtimeBackgroundReconcileLocked(InboxRefreshTrigger.Other) else null
+        return if (uncovered.isNotEmpty()) scheduleRealtimeBackgroundReconcileLocked(InboxRefreshTrigger.RemoteReadOffpage) else null
     }
 
     /**
@@ -5379,7 +5442,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         val matching = snapshot.items.filter { item -> item.readReceiptChannelId()?.value == channelId }
         if (matching.isEmpty()) {
             return if (markedUnread && current.selectedFilter == InboxFilter.Unread) {
-                scheduleRealtimeBackgroundReconcileLocked(InboxRefreshTrigger.Other)
+                scheduleRealtimeBackgroundReconcileLocked(InboxRefreshTrigger.RemoteReadOffpage)
             } else {
                 null
             }
@@ -8366,7 +8429,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 var syncMergedCount = 0
                 var syncNewerCount = 0
                 var syncRereadCount = 0
-                val readStateLookup = if (inPlaceDriftCheck.isEmpty) null else acceptedReadStateLookupLocked(current)
+                val readStateLookup = if (!inPlaceDriftCheck.hasPendingWork) null else acceptedReadStateLookupLocked(current)
                 fun listedIndex(id: String) = items.indexOfFirst { it.isActivityPositionRow() && it.activityRowScopeId() == id }
                 for (change in changes) {
                     when (change) {
@@ -8392,9 +8455,20 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                             upserts += 1
                             rememberFollowedThreadLocked(served)
                             val index = listedIndex(change.id)
-                            if (readStateLookup != null && !inPlaceDriftCheck.isEmpty) {
+                            if (readStateLookup != null && inPlaceDriftCheck.hasPendingWork) {
                                 val localRow = if (index >= 0) items[index] else null
                                 val readBehind = change.id in servedReadBehindScopes(listOf(parsed), readStateLookup)
+                                val syncRead = ActivityInPlaceRead(fetchReason = "sync_inbox_rows", resumed = false)
+                                inPlaceDriftCheck.settleServedAheadFollowupForRow(
+                                    scopeId = change.id,
+                                    localRow = localRow,
+                                    servedRow = served,
+                                    readBehind = readBehind,
+                                    scope = ActivityInPlaceScopeSyncRow,
+                                    read = syncRead,
+                                )?.let { check ->
+                                    emitInPlaceCheckLocked(serverId, check)
+                                }
                                 inPlaceDriftCheck.checkSyncRow(change.id, localRow, served, readBehind)?.let { check ->
                                     emitInPlaceCheckLocked(serverId, check)
                                 }
@@ -8455,6 +8529,9 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                             val result = applySyncInboxRowChange(rowPositions.stateOf(shown), ActivitySyncRowChange.Delete(change.position))
                             if (result.row != null) continue
                             deletes += 1
+                            inPlaceDriftCheck.settleServedAheadFollowupDeleted(change.id)?.let { check ->
+                                emitInPlaceCheckLocked(serverId, check)
+                            }
                             inPlaceDriftCheck.noteSyncRowDeleted(change.id)
                             if (change.reason == RaftSyncInboxRowDeleteReason.Done && owner != null) {
                                 // Already on the server: the hold starts now, as for a confirmed Done made here.
@@ -8517,8 +8594,15 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 }
                 // A row this list cannot apply by the rule, or an off-page change while more pages
                 // wait whose effect on totalUnreadCount cannot be proved locally: reconcile the list.
+                expireServedAheadFollowupsLocked(forceAll = false)
                 if (unreadable > 0 || offPageUnreadUncertain) {
-                    job = scheduleRealtimeBackgroundReconcileLocked(InboxRefreshTrigger.Other)
+                    val trigger =
+                        if (offPageUnreadUncertain && unreadable == 0) {
+                            InboxRefreshTrigger.OffpageUnreadUncertain
+                        } else {
+                            InboxRefreshTrigger.Other
+                        }
+                    job = scheduleRealtimeBackgroundReconcileLocked(trigger)
                 }
                 diagnosticsLogger(
                     "activity_sync_rows serverId=$serverId changes=${changes.size} upserts=$upserts deletes=$deletes " +
@@ -8640,7 +8724,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                         "outcome=${if (mayAffectUnlistedUnread) "not_listed_reconcile" else "not_listed"}"
                 )
                 return if (mayAffectUnlistedUnread) {
-                    scheduleRealtimeBackgroundReconcileLocked(InboxRefreshTrigger.Other)
+                    scheduleRealtimeBackgroundReconcileLocked(InboxRefreshTrigger.RemoteDoneOffpage)
                 } else {
                     null
                 }

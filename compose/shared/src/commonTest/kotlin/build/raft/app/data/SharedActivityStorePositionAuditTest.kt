@@ -183,6 +183,7 @@ class SharedActivityStorePositionAuditTest {
 
         val check = f.audits.single()
         assertEquals(ActivityInPlaceCheckOutcome.Conflict to "unread", check.outcome to check.result)
+        assertEquals(ActivityInPlaceDriftField.Unread, check.field)
         assertEquals(1, check.sampleRate)
         assertEquals(null, check.backend, "no X-Raft-Inbox-Backend: not sent")
         assertEquals(19, f.row(channelRow.key).unreadCount, "the answer is taken")
@@ -486,6 +487,40 @@ class SharedActivityStorePositionAuditTest {
             ) as JsonObject,
             check.stateTransitionTraceAttrs()
         )
+    }
+
+    @Test
+    fun hiddenAndBackgroundLivePatchesDoNotConsumeAuditBudgetOrEmitPageHidden() = runTest {
+        val f = loadedStore(listOf(snapshot(listOf(channelRow))))
+        // Hide Activity and send 25 live patches: none should sample or emit page_hidden.
+        f.store.dispatch(SharedActivityIntent.SurfaceHidden)
+        runCurrent()
+        applyLive(f, 25, from = 11L)
+        untilRowRead()
+        assertEquals(emptyList(), f.inbox.rowReads, "hidden patches must not schedule audits")
+        assertEquals(emptyList(), f.audits, "hidden patches must not emit page_hidden")
+
+        // Show Activity again, then background the app and send 25 more live patches.
+        f.store.dispatch(SharedActivityIntent.SurfaceActive(true))
+        runCurrent()
+        f.foreground.value = false
+        runCurrent()
+        applyLive(f, 25, from = 36L)
+        untilRowRead()
+        assertEquals(emptyList(), f.inbox.rowReads, "background patches must not schedule audits")
+        assertEquals(emptyList(), f.audits, "background patches must not emit page_hidden")
+
+        // Return to foreground with Activity visible: sampling resumes cleanly on the 20th visible patch.
+        f.foreground.value = true
+        runCurrent()
+        applyLive(f, 19, from = 61L)
+        untilRowRead()
+        assertEquals(emptyList(), f.inbox.rowReads, "first 19 visible patches wait for 20th")
+
+        applyLive(f, 1, from = 80L)
+        untilRowRead()
+        assertEquals(1, f.inbox.rowReads.size, "20th visible patch schedules audit")
+        assertEquals(InboxFetchReason.PositionAudit, f.inbox.rowReads.single().reason)
     }
 
     private fun readState(channelId: String, maxReadSeq: Long) =
