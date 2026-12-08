@@ -1495,7 +1495,7 @@ internal class SharedThreadStore(
                                     if (immediateReplyParentSeed != null) {
                                         ReplyParentAuthorityStatus.Writable
                                     } else {
-                                        ReplyParentAuthorityStatus.Unknown
+                                        ReplyParentAuthorityStatus.Resolving
                                     },
                                 writeActionsEnabled =
                                     when {
@@ -1967,7 +1967,7 @@ internal class SharedThreadStore(
                                         if (replyParentSeed != null) {
                                             ReplyParentAuthorityStatus.Writable
                                         } else {
-                                            ReplyParentAuthorityStatus.Unknown
+                                            ReplyParentAuthorityStatus.Resolving
                                         },
                                     writeActionsEnabled =
                                         when {
