@@ -743,4 +743,198 @@ class RaftBrowserSignInRulesTest {
             ),
         )
     }
+
+    @Test
+    fun declinedSignInOpenInBrowserPrefersCurrentAppPageOverAuthorizeUrl() {
+        val appPage = "https://slock-internal-app-admin.botiverse.dev/reviews?filter=pending#list"
+        val declinedAuthorize =
+            "$api/api/oauth/authorize?response_type=code&client_id=app-admin" +
+                "&redirect_uri=https%3A%2F%2Fslock-internal-app-admin.botiverse.dev%2Fauth%2Fcallback" +
+                "&scope=openid+profile&state=webview-csrf-state"
+
+        assertEquals(
+            appPage,
+            resolveRaftBrowserSignInExternalBrowserUrl(
+                currentUrl = appPage,
+                fallbackUrls = listOf("https://slock-internal-app-admin.botiverse.dev/"),
+                declinedAuthorizeUrl = declinedAuthorize,
+                authorizeOrigin = api,
+                setupOrigin = web,
+                raftHosts = raftHosts,
+            ),
+        )
+        assertEquals(
+            "https://slock-internal-app-admin.botiverse.dev/reviews",
+            resolveRaftBrowserSignInExternalBrowserUrlForEnvironment(
+                currentUrl = "https://slock-internal-app-admin.botiverse.dev/reviews",
+                fallbackUrls = listOf("https://slock-internal-app-admin.botiverse.dev/"),
+                declinedAuthorizeUrl = declinedAuthorize,
+                activeApiBaseUrl = api,
+                activeWebBaseUrl = web,
+                allowLoopback = false,
+            ),
+        )
+    }
+
+    @Test
+    fun declinedSignInOpenInBrowserFallsBackToAppPageWhenCurrentUrlIsAuthorizeOrBlank() {
+        val lastCommittedAppPage = "https://slock-internal-app-admin.botiverse.dev/reviews"
+        val entryUrl = "https://slock-internal-app-admin.botiverse.dev/"
+        val authorizeVariants =
+            listOf(
+                "$api/api/oauth/authorize?response_type=code&client_id=app-admin&redirect_uri=https%3A%2F%2Fslock-internal-app-admin.botiverse.dev%2Fcb&state=s1",
+                "$api/oidc/server-123/api/oauth/authorize?response_type=code&client_id=app-admin&redirect_uri=https%3A%2F%2Fslock-internal-app-admin.botiverse.dev%2Fcb&state=s1",
+                "$api/oauth/authorize?client_id=app-admin&state=s1",
+                "$web/login-with-raft/setup?client_id=app-admin&return_to=https%3A%2F%2Fslock-internal-app-admin.botiverse.dev%2Fcb&state=s1",
+                "$web/login-with-slock/setup?client_id=app-admin&return_to=https%3A%2F%2Fslock-internal-app-admin.botiverse.dev%2Fcb&state=s1",
+                "$web/login-with-slock-human/setup?client_id=app-admin&return_to=https%3A%2F%2Fslock-internal-app-admin.botiverse.dev%2Fcb&state=s1",
+                "$web/login-with-raft/consent?state=s1",
+            )
+        authorizeVariants.forEach { authUrl ->
+            assertTrue(
+                isRaftBrowserSignInAuthorizeUrl(authUrl, authorizeOrigin = api, setupOrigin = web, raftHosts = raftHosts),
+                "expected authorize/setup url: $authUrl",
+            )
+            assertEquals(
+                lastCommittedAppPage,
+                resolveRaftBrowserSignInExternalBrowserUrl(
+                    currentUrl = authUrl,
+                    fallbackUrls = listOf(lastCommittedAppPage, entryUrl),
+                    declinedAuthorizeUrl = authUrl,
+                    authorizeOrigin = api,
+                    setupOrigin = web,
+                    raftHosts = raftHosts,
+                ),
+                authUrl,
+            )
+        }
+
+        // First-load redirect before document commit: currentUrl and committedDocumentUrl are blank/about:blank.
+        assertEquals(
+            entryUrl,
+            resolveRaftBrowserSignInExternalBrowserUrl(
+                currentUrl = "about:blank",
+                fallbackUrls = listOf("", "   ", entryUrl),
+                declinedAuthorizeUrl = authorizeVariants.first(),
+                authorizeOrigin = api,
+                setupOrigin = web,
+                raftHosts = raftHosts,
+            ),
+        )
+        // Non-Raft hosts with an /api/oauth/authorize path are NOT treated as Raft authorize URLs.
+        assertFalse(
+            isRaftBrowserSignInAuthorizeUrl(
+                "https://slock-internal-app-admin.botiverse.dev/api/oauth/authorize?state=app-own",
+                authorizeOrigin = api,
+                setupOrigin = web,
+                raftHosts = raftHosts,
+            ),
+        )
+    }
+
+    @Test
+    fun declinedSignInOpenInBrowserFallsBackToRedirectUriOriginAndStripsState() {
+        val authorizeUrl =
+            "$api/api/oauth/authorize?response_type=code&client_id=app-admin" +
+                "&redirect_uri=https%3A%2F%2Fslock-internal-app-admin.botiverse.dev%2Fauth%2Fcallback%3Fnext%3D%252Freviews" +
+                "&scope=openid+profile&state=webview-only-state"
+        val resolvedFromAuthorize =
+            resolveRaftBrowserSignInExternalBrowserUrl(
+                currentUrl = authorizeUrl,
+                fallbackUrls = listOf(authorizeUrl, ""),
+                declinedAuthorizeUrl = authorizeUrl,
+                authorizeOrigin = api,
+                setupOrigin = web,
+                raftHosts = raftHosts,
+            )
+        assertEquals("https://slock-internal-app-admin.botiverse.dev/", resolvedFromAuthorize)
+        assertFalse(resolvedFromAuthorize.orEmpty().contains("state="))
+
+        // Direct setup entry URL (`return_to`) also falls back to its App origin with state stripped.
+        val setupEntryUrl =
+            "$web/login-with-raft/setup?client_id=app-admin" +
+                "&return_to=https%3A%2F%2Fslock-internal-app-admin.botiverse.dev%2Fauth%2Fcallback" +
+                "&state=webview-only-state"
+        val resolvedFromSetup =
+            resolveRaftBrowserSignInExternalBrowserUrl(
+                currentUrl = setupEntryUrl,
+                fallbackUrls = listOf(setupEntryUrl),
+                declinedAuthorizeUrl = setupEntryUrl,
+                authorizeOrigin = api,
+                setupOrigin = web,
+                raftHosts = raftHosts,
+            )
+        assertEquals("https://slock-internal-app-admin.botiverse.dev/", resolvedFromSetup)
+
+        // Preserves non-default loopback port in debug builds.
+        val localAuthorize =
+            "http://127.0.0.1:8787/api/oauth/authorize?response_type=code&client_id=dev-app" +
+                "&redirect_uri=http%3A%2F%2Flocalhost%3A3000%2Fcallback&state=local-state"
+        assertEquals(
+            "http://localhost:3000/",
+            resolveRaftBrowserSignInExternalBrowserUrlForEnvironment(
+                currentUrl = localAuthorize,
+                fallbackUrls = listOf(localAuthorize),
+                declinedAuthorizeUrl = localAuthorize,
+                activeApiBaseUrl = "http://127.0.0.1:8787",
+                activeWebBaseUrl = "http://localhost:5173",
+                allowLoopback = true,
+            ),
+        )
+    }
+
+    @Test
+    fun declinedSignInOpenInBrowserHandlesInvalidAndNonHttpUrlsSafely() {
+        val authorizeWithValidRedirect =
+            "$api/api/oauth/authorize?client_id=app-admin" +
+                "&redirect_uri=https%3A%2F%2Fslock-internal-app-admin.botiverse.dev%2Fcb&state=s1"
+
+        // Invalid / non-http(s) / credential-bearing current & fallback URLs skip cleanly to redirect_uri origin.
+        listOf(
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "data:text/html,<script>alert(1)</script>",
+            "about:blank",
+            "raft://open/channel",
+            "https://user:pass@slock-internal-app-admin.botiverse.dev/reviews",
+            "not a url",
+            "",
+        ).forEach { unsafeUrl ->
+            assertEquals(
+                "https://slock-internal-app-admin.botiverse.dev/",
+                resolveRaftBrowserSignInExternalBrowserUrl(
+                    currentUrl = unsafeUrl,
+                    fallbackUrls = listOf(unsafeUrl),
+                    declinedAuthorizeUrl = authorizeWithValidRedirect,
+                    authorizeOrigin = api,
+                    setupOrigin = web,
+                    raftHosts = raftHosts,
+                ),
+                "unsafeUrl=$unsafeUrl",
+            )
+        }
+
+        // Never returns a Raft authorize URL or unsafe redirect_uri when no safe fallback exists.
+        listOf(
+            "$api/api/oauth/authorize?client_id=app-admin&state=s1",
+            "$api/api/oauth/authorize?client_id=app-admin&redirect_uri=javascript%3Aalert(1)&state=s1",
+            "$api/api/oauth/authorize?client_id=app-admin&redirect_uri=https%3A%2F%2Fapp.raft.build%2Fcb&state=s1",
+            "$api/api/oauth/authorize?client_id=app-admin&redirect_uri=https%3A%2F%2Fuser%3Apw%40app.example%2Fcb&state=s1",
+            "javascript:alert(1)",
+            "not a url",
+            null,
+        ).forEach { badDeclined ->
+            assertNull(
+                resolveRaftBrowserSignInExternalBrowserUrl(
+                    currentUrl = badDeclined,
+                    fallbackUrls = listOf("about:blank", "javascript:void(0)"),
+                    declinedAuthorizeUrl = badDeclined,
+                    authorizeOrigin = api,
+                    setupOrigin = web,
+                    raftHosts = raftHosts,
+                ),
+                "badDeclined=$badDeclined",
+            )
+        }
+    }
 }

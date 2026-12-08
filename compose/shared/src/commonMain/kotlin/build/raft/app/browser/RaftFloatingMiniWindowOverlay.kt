@@ -989,32 +989,6 @@ private fun RaftMiniWindowAppWebBody(
             bridge = bridge,
             routeScope = if (storeScope != null) RaftInAppBrowserRouteScope.InheritShell else RaftInAppBrowserRouteScope.Unscoped,
         )
-    val signInHost =
-        rememberInAppBrowserSignInHost(
-            pager = pager,
-            bridge = bridge,
-            sharedStores = sharedStores,
-            storeScope = storeScope,
-            entryContext = entryContext,
-            activeWebBaseUrl = activeWebBaseUrl,
-            activeApiBaseUrl = activeApiBaseUrl,
-            controller = controller,
-            sessionKey = sessionKey,
-            panelVisible = true,
-            onOpenInBrowser = { authorizeUrl ->
-                externalNavigator.open(authorizeUrl, RaftLinkOpenIntent.RaftWebPageInBrowser)
-            },
-        )
-    val signInUiState by signInHost.session.uiState.collectAsState()
-    val stepUpState by signInHost.stepUp.state.collectAsState()
-
-    var pendingExternalAppLaunch by remember(sessionKey) { mutableStateOf<RaftExternalAppLaunchDecision.ConfirmExternalApp?>(null) }
-    val jsDialogsEnabled = signInUiState.sheet == null && pendingExternalAppLaunch == null
-    val jsDialogState = remember(sessionKey) { RaftWebJsDialogState(initialVisible = jsDialogsEnabled) }
-    LaunchedEffect(jsDialogState, jsDialogsEnabled) {
-        jsDialogState.onVisibilityChanged(jsDialogsEnabled)
-    }
-
     val initiallyWarm = remember(tab.keepAliveKey) { raftWebViewKeptDocument(tab.keepAliveKey) != null }
     var navigationState by
         remember(sessionKey, effectiveLaunchUrl) {
@@ -1036,6 +1010,61 @@ private fun RaftMiniWindowAppWebBody(
     val latestOnCurrentUrlChanged by rememberUpdatedState(onCurrentUrlChanged)
     val latestOnClose by rememberUpdatedState(onClose)
 
+    fun handleAppStoreRestrictedPurchase(targetUrl: String, closeOnBlock: Boolean): Boolean {
+        if (!raftInAppBrowserShouldBlockUrl(targetUrl, activeWebBaseUrl, appStoreBillingRules)) return false
+        bridge.logWarn("mini_window_appstore_purchase_blocked url=${raftOwnWebUrlForLog(targetUrl)}")
+        if (
+            raftUrlIsOwnBillingPath(targetUrl, activeWebBaseUrl) &&
+            storeScope != null &&
+            settingsBillingOpenTarget() != SettingsBillingOpenTarget.ExternalBrowser
+        ) {
+            pager.openSettingsBillingPage(storeScope)
+        } else if (closeOnBlock) {
+            latestOnClose()
+        }
+        return true
+    }
+
+    fun resolveSignInExternalBrowserUrl(authorizeUrl: String?): String? =
+        resolveRaftBrowserSignInExternalBrowserUrlForEnvironment(
+            currentUrl = navigationState.url,
+            fallbackUrls = listOf(committedDocumentUrl, tab.currentUrl, effectiveLaunchUrl),
+            declinedAuthorizeUrl = authorizeUrl,
+            activeApiBaseUrl = activeApiBaseUrl,
+            activeWebBaseUrl = activeWebBaseUrl,
+            allowLoopback = RaftCmpRouter.isDebugBuild,
+        )
+
+    fun openSignInInSystemBrowser(authorizeUrl: String) {
+        val targetUrl = resolveSignInExternalBrowserUrl(authorizeUrl) ?: return
+        if (handleAppStoreRestrictedPurchase(targetUrl, closeOnBlock = false)) return
+        externalNavigator.open(targetUrl, RaftLinkOpenIntent.ForceExternal)
+    }
+
+    val signInHost =
+        rememberInAppBrowserSignInHost(
+            pager = pager,
+            bridge = bridge,
+            sharedStores = sharedStores,
+            storeScope = storeScope,
+            entryContext = entryContext,
+            activeWebBaseUrl = activeWebBaseUrl,
+            activeApiBaseUrl = activeApiBaseUrl,
+            controller = controller,
+            sessionKey = sessionKey,
+            panelVisible = true,
+            onOpenInBrowser = ::openSignInInSystemBrowser,
+        )
+    val signInUiState by signInHost.session.uiState.collectAsState()
+    val stepUpState by signInHost.stepUp.state.collectAsState()
+
+    var pendingExternalAppLaunch by remember(sessionKey) { mutableStateOf<RaftExternalAppLaunchDecision.ConfirmExternalApp?>(null) }
+    val jsDialogsEnabled = signInUiState.sheet == null && pendingExternalAppLaunch == null
+    val jsDialogState = remember(sessionKey) { RaftWebJsDialogState(initialVisible = jsDialogsEnabled) }
+    LaunchedEffect(jsDialogState, jsDialogsEnabled) {
+        jsDialogState.onVisibilityChanged(jsDialogsEnabled)
+    }
+
     // Defer attach by 1 frame so a popping full-screen InAppBrowserPage finishes parking its warm
     // WebView before the Mini-Window takes the same keepAliveKey.
     LaunchedEffect(sessionKey, effectiveLaunchUrl) {
@@ -1051,21 +1080,6 @@ private fun RaftMiniWindowAppWebBody(
             }
         }
         webViewAttachReady = true
-    }
-
-    fun handleAppStoreRestrictedPurchase(targetUrl: String, closeOnBlock: Boolean): Boolean {
-        if (!raftInAppBrowserShouldBlockUrl(targetUrl, activeWebBaseUrl, appStoreBillingRules)) return false
-        bridge.logWarn("mini_window_appstore_purchase_blocked url=${raftOwnWebUrlForLog(targetUrl)}")
-        if (
-            raftUrlIsOwnBillingPath(targetUrl, activeWebBaseUrl) &&
-            storeScope != null &&
-            settingsBillingOpenTarget() != SettingsBillingOpenTarget.ExternalBrowser
-        ) {
-            pager.openSettingsBillingPage(storeScope)
-        } else if (closeOnBlock) {
-            latestOnClose()
-        }
-        return true
     }
 
     fun routeRaftHostOut(targetUrl: String) {
@@ -1304,13 +1318,19 @@ private fun RaftMiniWindowAppWebBody(
             )
             val declinedAuthorizeUrl = signInUiState.declinedAuthorizeUrl
             if (declinedAuthorizeUrl != null) {
+                val externalBrowserUrl = resolveSignInExternalBrowserUrl(declinedAuthorizeUrl)
                 RaftInAppBrowserError(
                     message = raftBrowserSignInDeclinedMessage(signInUiState.declinedReason),
                     onRetry = null,
-                    onOpenSystem = {
-                        signInHost.session.dismissDeclinedNotice()
-                        externalNavigator.open(declinedAuthorizeUrl, RaftLinkOpenIntent.RaftWebPageInBrowser)
-                    },
+                    onOpenSystem =
+                        externalBrowserUrl?.let { targetUrl ->
+                            {
+                                signInHost.session.dismissDeclinedNotice()
+                                if (!handleAppStoreRestrictedPurchase(targetUrl, closeOnBlock = false)) {
+                                    externalNavigator.open(targetUrl, RaftLinkOpenIntent.ForceExternal)
+                                }
+                            }
+                        },
                     onClose = {
                         when (resolveRaftMobileWebPanelDeclinedCloseAction(hasCommittedDocument = hasCommittedDocument)) {
                             RaftMobileWebPanelDeclinedCloseAction.DismissNotice -> signInHost.session.dismissDeclinedNotice()
