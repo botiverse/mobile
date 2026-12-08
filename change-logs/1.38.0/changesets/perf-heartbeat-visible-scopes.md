@@ -3,6 +3,7 @@ type: improved
 area: messaging
 platforms: [android, ios, desktop]
 rollout: full
+pull_request: 6629
 ---
 
 ## en

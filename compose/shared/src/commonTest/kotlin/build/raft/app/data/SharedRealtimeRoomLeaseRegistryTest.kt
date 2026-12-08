@@ -162,7 +162,13 @@ class SharedRealtimeRoomLeaseRegistryTest {
 
     @Test
     fun activeLeasedRoomIdsAndOnActiveRoomsChangedExcludeRetainedMemberRooms() {
-        val directory = FakeDirectory(mapOf("member-ch" to projection("member-ch", joined = true)))
+        val directory =
+            FakeDirectory(
+                mapOf(
+                    "member-ch" to projection("member-ch", joined = true),
+                    "preview-ch" to projection("preview-ch", joined = false),
+                )
+            )
         val updates = mutableListOf<Pair<String, List<String>>>()
         val registry =
             SharedRealtimeRoomLeaseRegistry(
