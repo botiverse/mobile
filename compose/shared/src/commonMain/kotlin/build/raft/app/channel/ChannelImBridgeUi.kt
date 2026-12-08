@@ -797,9 +797,10 @@ private fun ImBridgeConversationPickerSection(
             val providerLabels =
                 offered.associate { entry ->
                     val name = imBridgeProviderName(entry.id, entry.displayName)
+                    val accountName = entry.accountName?.takeIf { it.isNotBlank() }
                     val withAccount =
-                        if (!entry.accountName.isNullOrBlank()) {
-                            stringResource(Res.string.im_bridges_dialog_provider_account, name, entry.accountName)
+                        if (accountName != null) {
+                            stringResource(Res.string.im_bridges_dialog_provider_account, name, accountName)
                         } else {
                             name
                         }
