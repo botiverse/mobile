@@ -535,7 +535,7 @@ internal class ThreadConversationAccessResolution(
     private fun RaftThreadScreenPayload.withKnownMarkdownChannelNames(
         home: HomeSnapshot
     ): RaftThreadScreenPayload {
-        val channelNames = home.knownMarkdownChannelNames()
+        val channelNames = home.knownMarkdownChannelNames(this)
         val knownMemberProfilesById = currentKnownMarkdownMemberProfilesById(home)
         val directMessagePeerNames =
             home.knownMarkdownDirectMessagePeerNames(knownMemberProfilesById)

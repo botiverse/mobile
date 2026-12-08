@@ -56,12 +56,22 @@ internal data class RaftMessageLink(
     val threadParentMessageId: String? = null,
     /** The `{tid}` of `task={cid}:task:{tid}` (slock #16576); its `{cid}` always equals [channelId]. */
     val taskId: String? = null,
+    /**
+     * Web thread-ref handoff (`/s/{slug}?threadRefChannel=<name>&threadRef=<shortId>[&threadRefFocus=<mid>][&threadRefKind=dm][&threadRefNonce=<nonce>]`,
+     * botiverse/slock #18644): when non-null, [channelId] is empty until [RaftMessageLinkResolver]
+     * resolves the named channel (or an active joint copy matching `jointServers[].channelName`
+     * on one of the reader's servers).
+     */
+    val threadRefChannelName: String? = null,
 ) {
     val isThread: Boolean
         get() = threadParentMessageId != null
 
     val isTask: Boolean
         get() = taskId != null
+
+    val isThreadRefHandoff: Boolean
+        get() = !threadRefChannelName.isNullOrBlank()
 
     /** The message the open lands on: the reply / task message, else the thread parent, else none. */
     val focusMessageId: String?
@@ -95,15 +105,17 @@ internal fun parseRaftMessageLink(
     val origin = url.toRaftLinkUrl() ?: return null
     if (!origin.isAllowedMessageLinkOrigin(configuredWebUrl?.toRaftLinkUrl(), appHosts)) return null
     // The origin is decided above; the path and query are the web's grammar (links/RaftMessageLinks).
-    val link = parseRaftConversationLink(url, setOf(origin.host)) ?: return null
-    return RaftMessageLink(
-        serverSlug = link.serverSlug,
-        routeKind = link.routeKind,
-        channelId = link.channelId.value,
-        messageId = link.messageId?.value,
-        threadParentMessageId = link.threadParentMessageId?.value,
-        taskId = link.taskId?.value,
-    )
+    parseRaftConversationLink(url, setOf(origin.host))?.let { link ->
+        return RaftMessageLink(
+            serverSlug = link.serverSlug,
+            routeKind = link.routeKind,
+            channelId = link.channelId.value,
+            messageId = link.messageId?.value,
+            threadParentMessageId = link.threadParentMessageId?.value,
+            taskId = link.taskId?.value,
+        )
+    }
+    return origin.toThreadRefHandoffLink()
 }
 
 /**
@@ -315,6 +327,37 @@ private fun RaftLinkUrl.isAllowedMessageLinkOrigin(configured: RaftLinkUrl?, app
         configured.host == host &&
         configured.scheme == scheme &&
         configured.port == port
+}
+
+/**
+ * Parses a Web thread-ref handoff URL on a bare `/s/{slug}` path:
+ * `/s/{slug}?threadRefChannel=<name>&threadRef=<shortId>[&threadRefFocus=<mid>][&threadRefKind=dm][&threadRefNonce=<nonce>]`
+ * (botiverse/slock #18644 / `parseThreadRefHandoff`).
+ */
+private fun RaftLinkUrl.toThreadRefHandoffLink(): RaftMessageLink? {
+    val segments = path.removePrefix("/").removeSuffix("/").split('/')
+    if (segments.size != 2 || segments[0] != "s") return null
+    val serverSlug = segments[1].raftLinkPercentDecode()?.takeIf(::isRaftLinkIdentifier) ?: return null
+    val query = queryParameters() ?: return null
+    val channelName = query["threadRefChannel"]?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val threadRef = query["threadRef"]?.trim()?.takeIf(::isRaftPermalinkMessageId) ?: return null
+    val focusRaw = query["threadRefFocus"]?.trim()?.takeIf { it.isNotEmpty() }
+    if (focusRaw != null && !isRaftPermalinkMessageId(focusRaw)) return null
+    val routeKind =
+        if (query["threadRefKind"]?.trim() == "dm") {
+            ConversationKind.DirectMessage
+        } else {
+            ConversationKind.Channel
+        }
+    return RaftMessageLink(
+        serverSlug = serverSlug,
+        routeKind = routeKind,
+        channelId = "",
+        messageId = focusRaw,
+        threadParentMessageId = threadRef,
+        taskId = null,
+        threadRefChannelName = channelName,
+    )
 }
 
 /** Decoded query values by key (first occurrence wins); null for a malformed escape. */

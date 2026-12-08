@@ -21,6 +21,7 @@ import build.raft.app.markdown.parseRaftDirectMessagePeerRef
 import build.raft.app.markdown.RaftLoungeRefAgent
 import build.raft.app.markdown.raftLoungeConversationAgentName
 import build.raft.app.markdown.resolveRaftLoungeRefAgent
+import build.raft.app.markdown.toRaftMarkdownInlineContentIdPrefix
 import build.raft.app.messages
 import build.raft.app.model.MemberKind
 import build.raft.app.model.MemberProfile
@@ -414,15 +415,20 @@ internal fun buildMarkdownChannelLaunchPayload(
     channelLabel: String,
     requiredKind: ConversationKind? = null,
     knownMemberProfilesById: Map<String, MemberProfile> = emptyMap(),
-    anchorMessageId: String? = null
+    anchorMessageId: String? = null,
+    authorityServerSlug: String? = null,
+    actionId: String? = null,
+    resolvedChannel: ConversationSummary? = null,
 ): RaftThreadScreenPayload? {
     val channel =
-        resolveMarkdownChannelConversation(
+        resolvedChannel ?: resolveMarkdownChannelConversation(
             home = home,
             channelLabel = channelLabel,
             requiredKind = requiredKind,
             knownMemberProfilesById = knownMemberProfilesById,
-            currentPayload = currentPayload
+            currentPayload = currentPayload,
+            authorityServerSlug = authorityServerSlug,
+            actionId = actionId,
         ) ?: return null
     val conversation = channel.toThreadLaunchConversationIdentity()
     val streamChannelId = conversation.threadStreamChannelId() ?: return null
@@ -445,16 +451,21 @@ internal fun buildMarkdownThreadRefLaunchPayload(
     focusedMessageId: String? = null,
     threadChannelId: String? = null,
     requiredParentKind: ConversationKind? = null,
-    knownMemberProfilesById: Map<String, MemberProfile> = emptyMap()
+    knownMemberProfilesById: Map<String, MemberProfile> = emptyMap(),
+    authorityServerSlug: String? = null,
+    actionId: String? = null,
+    resolvedChannel: ConversationSummary? = null,
 ): RaftThreadScreenPayload? {
     val channel =
-        resolveMarkdownChannelConversation(
+        resolvedChannel ?: resolveMarkdownChannelConversation(
             home = home,
             channelLabel = channelLabel,
             requiredKind = requiredParentKind,
             knownMemberProfilesById = knownMemberProfilesById,
             currentPayload = currentPayload,
-            threadShortId = threadShortId
+            threadShortId = threadShortId,
+            authorityServerSlug = authorityServerSlug,
+            actionId = actionId,
         ) ?: return null
     val routeIdentity = channel.resolveThreadRouteIdentity()
     val parentChannelId =
@@ -497,7 +508,9 @@ internal fun resolveMarkdownChannelConversation(
     requiredKind: ConversationKind? = null,
     knownMemberProfilesById: Map<String, MemberProfile> = emptyMap(),
     currentPayload: RaftThreadScreenPayload? = null,
-    threadShortId: String? = null
+    threadShortId: String? = null,
+    authorityServerSlug: String? = null,
+    actionId: String? = null,
 ): ConversationSummary? {
     // `lounge:@agent` (slock #16279): the Lounge of the agent currently called so. A Lounge is a
     // channel, never a DM.
@@ -591,6 +604,43 @@ internal fun resolveMarkdownChannelConversation(
         }
     }
 
+    if (requiredKind != ConversationKind.DirectMessage) {
+        when (
+            val authority =
+                inferMarkdownRefAuthority(
+                    home = home,
+                    currentPayload = currentPayload,
+                    channelKey = key,
+                    threadShortId = threadShortId,
+                    knownMemberProfilesById = knownMemberProfilesById,
+                    explicitAuthorityServerSlug = authorityServerSlug,
+                    actionId = actionId,
+                )
+        ) {
+            is MarkdownRefAuthority.CrossServer -> {
+                // slock #18644 (threadRefRouteForReader / findJointTaskRefChannel): a ref authored
+                // on another server names that server's channel. Match only an active joint copy
+                // where that server names the channel so; never match a same-named non-joint local
+                // channel.
+                return home.channels
+                    .map { it.toConversationSummary() }
+                    .filter { conversation ->
+                        (requiredKind == null || conversation.kind == requiredKind) &&
+                            conversation.matchesJointChannelPeerName(key, authority)
+                    }
+                    .distinctBy { it.messageStreamChannelId().value }
+                    .singleOrNull()
+            }
+            MarkdownRefAuthority.UnknownOnJointSurface -> {
+                // Web `threadRefAuthorityUnavailable` (MessageItem.tsx:2380-2384): on a joint
+                // surface whose author origin is not yet known, fail closed instead of falling
+                // back to a local channel or an unrelated server's joint channel.
+                return null
+            }
+            MarkdownRefAuthority.SameServer -> Unit
+        }
+    }
+
     val matches =
         (if (requiredKind == ConversationKind.DirectMessage) home.directMessages else home.channels)
             .map { it.toConversationSummary() }
@@ -616,6 +666,199 @@ internal fun resolveMarkdownChannelConversation(
     } else {
         null
     }
+}
+
+private sealed interface MarkdownRefAuthority {
+    data object SameServer : MarkdownRefAuthority
+
+    data class CrossServer(
+        val serverSlugs: Set<String>,
+        val serverIds: Set<String>,
+    ) : MarkdownRefAuthority
+
+    data object UnknownOnJointSurface : MarkdownRefAuthority
+}
+
+private fun ConversationSummary.matchesJointChannelPeerName(
+    channelLookupKey: String,
+    authority: MarkdownRefAuthority.CrossServer,
+): Boolean {
+    if (kind != ConversationKind.Joint) return false
+    return jointServers.any { server ->
+        server.id in activeJointServerIds &&
+            server.channelName?.markdownChannelLookupKey() == channelLookupKey &&
+            (
+                (authority.serverSlugs.isNotEmpty() && server.slug.trim().lowercase() in authority.serverSlugs) ||
+                    (authority.serverIds.isNotEmpty() && server.id in authority.serverIds)
+            )
+    }
+}
+
+private fun inferMarkdownRefAuthority(
+    home: HomeSnapshot,
+    currentPayload: RaftThreadScreenPayload?,
+    channelKey: String,
+    threadShortId: String?,
+    knownMemberProfilesById: Map<String, MemberProfile>,
+    explicitAuthorityServerSlug: String?,
+    actionId: String?,
+): MarkdownRefAuthority {
+    val currentServerId = home.server.id.value.trim()
+    val currentServerSlug = home.server.slug?.trim()?.lowercase().orEmpty()
+    val explicit = explicitAuthorityServerSlug?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+    if (explicit != null) {
+        return if (currentServerSlug.isNotEmpty() && explicit == currentServerSlug) {
+            MarkdownRefAuthority.SameServer
+        } else {
+            MarkdownRefAuthority.CrossServer(serverSlugs = setOf(explicit), serverIds = emptySet())
+        }
+    }
+    if (currentPayload == null) return MarkdownRefAuthority.SameServer
+    val isJointSurface =
+        currentPayload.channelKind.equals("joint", ignoreCase = true) ||
+            currentPayload.parentChannelKind.equals("joint", ignoreCase = true)
+    if (!isJointSurface) return MarkdownRefAuthority.SameServer
+    val allMessages = currentPayload.messages + listOfNotNull(currentPayload.originMessage)
+    // Prefer the exact tapped message identified by `actionId`. At runtime, `RaftMarkdownBody`
+    // prefixes inline tag IDs with `scope.toRaftMarkdownInlineContentIdPrefix()` (`"slock-$scope:..."`),
+    // translated/bilingual renders keep the message's `renderIdentity` prefix while hashing the
+    // translated body, and task handoff cards use `"slock-task-handoff-${message.id}:..."`.
+    val cleanActionId = actionId?.trim()?.takeIf { it.isNotEmpty() }
+    val tappedMessage =
+        cleanActionId?.let { id ->
+            allMessages.firstOrNull { message ->
+                val scope = message.threadMarkdownRenderSignature().inlineContentScope
+                val prefixedScope = scope.toRaftMarkdownInlineContentIdPrefix()
+                val renderIdentity = message.threadMessageRenderIdentity()
+                val prefixedRenderIdentity = renderIdentity.toRaftMarkdownInlineContentIdPrefix()
+                val handoffPrefix = "task-handoff-${message.id}".toRaftMarkdownInlineContentIdPrefix()
+                id == prefixedScope ||
+                    id.startsWith("$prefixedScope:") ||
+                    id.startsWith("$prefixedRenderIdentity:") ||
+                    id.startsWith("$handoffPrefix:") ||
+                    id == scope ||
+                    id.startsWith("$scope:")
+            }
+        }
+    val matchingMessages =
+        if (tappedMessage != null) {
+            listOf(tappedMessage)
+        } else {
+            val shortId = threadShortId?.trim()?.takeIf { it.isNotEmpty() }
+            if (shortId != null) {
+                allMessages.filter { it.body.containsMarkdownChannelRefToken(channelKey, shortId) }
+                    .ifEmpty {
+                        allMessages.filter {
+                            it.body.containsMarkdownChannelRefToken(channelKey, shortId = null) &&
+                                it.body.contains(shortId, ignoreCase = true)
+                        }
+                    }
+            } else {
+                allMessages.filter { it.body.containsMarkdownChannelRefToken(channelKey, shortId = null) }
+            }
+        }
+    if (matchingMessages.isEmpty()) return MarkdownRefAuthority.UnknownOnJointSurface
+    val remoteSlugs = linkedSetOf<String>()
+    val remoteIds = linkedSetOf<String>()
+    var sawLocal = false
+    var sawUnknown = false
+    for (message in matchingMessages) {
+        when (
+            val authorAuthority =
+                message.authorMarkdownRefAuthority(
+                    home = home,
+                    currentPayload = currentPayload,
+                    knownMemberProfilesById = knownMemberProfilesById,
+                    currentServerId = currentServerId,
+                    currentServerSlug = currentServerSlug,
+                )
+        ) {
+            MarkdownRefAuthority.SameServer -> sawLocal = true
+            is MarkdownRefAuthority.CrossServer -> {
+                remoteSlugs += authorAuthority.serverSlugs
+                remoteIds += authorAuthority.serverIds
+            }
+            MarkdownRefAuthority.UnknownOnJointSurface -> sawUnknown = true
+        }
+    }
+    return when {
+        sawLocal && remoteSlugs.isEmpty() && remoteIds.isEmpty() && !sawUnknown -> MarkdownRefAuthority.SameServer
+        !sawLocal && !sawUnknown && (remoteSlugs.isNotEmpty() || remoteIds.isNotEmpty()) ->
+            MarkdownRefAuthority.CrossServer(serverSlugs = remoteSlugs, serverIds = remoteIds)
+        else -> MarkdownRefAuthority.UnknownOnJointSurface
+    }
+}
+
+private fun RaftThreadMessageItem.authorMarkdownRefAuthority(
+    home: HomeSnapshot,
+    currentPayload: RaftThreadScreenPayload,
+    knownMemberProfilesById: Map<String, MemberProfile>,
+    currentServerId: String,
+    currentServerSlug: String,
+): MarkdownRefAuthority {
+    if (isOwn || authorId == home.currentMember.id.value) return MarkdownRefAuthority.SameServer
+    val cleanAuthorId = authorId.trim()
+    if (cleanAuthorId.isEmpty()) return MarkdownRefAuthority.UnknownOnJointSurface
+    val member =
+        currentPayload.members.firstOrNull { it.id == cleanAuthorId }
+            ?: currentPayload.memberCandidates.firstOrNull { it.id == cleanAuthorId }
+    val profile = knownMemberProfilesById[cleanAuthorId]
+    // Web `senderKnownOnCurrentServer` (MessageItem.tsx:2374-2379): a member who belongs to the
+    // viewer's server (including dual-server joint members where `inViewerServer == true` or
+    // `profile.servers` contains `currentServerId`) is authoritative for the viewer's server.
+    val knownOnCurrentServer =
+        member?.inViewerServer == true ||
+            profile?.inViewerServer == true ||
+            profile?.serverId?.value == currentServerId ||
+            profile?.servers?.any { it.id.trim() == currentServerId } == true ||
+            (member != null && member.originServers.isEmpty() && member.sourceServerId == currentServerId)
+    if (knownOnCurrentServer) return MarkdownRefAuthority.SameServer
+    val remoteSlugs = linkedSetOf<String>()
+    val remoteIds = linkedSetOf<String>()
+    member?.originServers.orEmpty().forEach { server ->
+        val sid = server.id.trim()
+        val slug = server.slug.trim().lowercase()
+        if (sid.isNotEmpty() && sid != currentServerId) remoteIds += sid
+        if (slug.isNotEmpty() && slug != currentServerSlug) remoteSlugs += slug
+    }
+    profile?.servers.orEmpty().forEach { server ->
+        val sid = server.id.trim()
+        val slug = server.slug.trim().lowercase()
+        if (sid.isNotEmpty() && sid != currentServerId) remoteIds += sid
+        if (slug.isNotEmpty() && slug != currentServerSlug) remoteSlugs += slug
+    }
+    profile?.serverSlug?.trim()?.lowercase()?.takeIf { it.isNotEmpty() && it != currentServerSlug }?.let { remoteSlugs += it }
+    profile?.serverId?.value?.trim()?.takeIf { it.isNotEmpty() && it != currentServerId }?.let { remoteIds += it }
+    member?.sourceServerId?.trim()?.takeIf { it.isNotEmpty() && it != currentServerId }?.let { remoteIds += it }
+    return if (remoteSlugs.isNotEmpty() || remoteIds.isNotEmpty()) {
+        MarkdownRefAuthority.CrossServer(serverSlugs = remoteSlugs, serverIds = remoteIds)
+    } else {
+        MarkdownRefAuthority.UnknownOnJointSurface
+    }
+}
+
+/**
+ * Boundary-checked match for `#<channelKey>` (optionally `:<shortId>`) inside a message body so a
+ * prefix like `#anton-x-raft` never matches a longer channel name like `#anton-x-raft-local`.
+ */
+private fun String.containsMarkdownChannelRefToken(channelKey: String, shortId: String?): Boolean {
+    val needle = if (shortId != null) "#$channelKey:$shortId" else "#$channelKey"
+    var startIndex = 0
+    while (startIndex <= length - needle.length) {
+        val found = indexOf(needle, startIndex = startIndex, ignoreCase = true)
+        if (found < 0) return false
+        val endIndex = found + needle.length
+        val after = getOrNull(endIndex)
+        val validBoundary =
+            if (shortId != null) {
+                after == null || !after.isLetterOrDigit()
+            } else {
+                after == null || (!after.isLetterOrDigit() && after != '-' && after != '_')
+            }
+        if (validBoundary) return true
+        startIndex = found + 1
+    }
+    return false
 }
 
 /**
@@ -688,11 +931,53 @@ private fun ConversationSummary.markdownDirectMessagePeerAliases(
  * the first matching DM (Web `findDmByPeer`); any other bare alias that maps
  * to more than one DM is left out so the ref stays plain text.
  */
-/** The channel names a body's `#name` refs become chips for (web: a channel the reader cannot resolve stays text). */
-internal fun HomeSnapshot.knownMarkdownChannelNames(): List<String> =
-    channels
-        .mapNotNull { conversation -> conversation.name.trim().takeIf { it.isNotBlank() } }
-        .distinctBy { it.lowercase() }
+/**
+ * The channel names a body's `#name` refs become chips for (web: a channel the reader cannot
+ * resolve stays text). Active peer names (`jointServers[].channelName`, slock #18644) are only
+ * added on a joint conversation surface, scoped to the active peer servers connected to that
+ * surface when known, so non-joint conversations and unrelated joint channels never chip them.
+ */
+internal fun HomeSnapshot.knownMarkdownChannelNames(
+    currentPayload: RaftThreadScreenPayload? = null,
+): List<String> {
+    val isJointSurface =
+        currentPayload != null && (
+            currentPayload.channelKind.equals("joint", ignoreCase = true) ||
+                currentPayload.parentChannelKind.equals("joint", ignoreCase = true)
+            )
+    val surfaceChannelId =
+        currentPayload?.let { payload ->
+            payload.parentChannelId?.takeIf { it.isNotBlank() }
+                ?: payload.streamChannelId?.takeIf { it.isNotBlank() }
+                ?: payload.sourceThreadId?.takeIf { it.isNotBlank() }
+        }
+    val surfacePeerServerIds: Set<String>? =
+        if (isJointSurface && surfaceChannelId != null) {
+            channels.firstOrNull { row ->
+                row.kind == ConversationKind.Joint &&
+                    (row.channelId?.value == surfaceChannelId || row.threadId.value == surfaceChannelId)
+            }?.activeJointServerIds?.filterTo(mutableSetOf()) { it != server.id.value }
+        } else {
+            null
+        }
+    return buildList {
+        channels.forEach { conversation ->
+            conversation.name.trim().takeIf { it.isNotBlank() }?.let(::add)
+            if (isJointSurface && conversation.kind == ConversationKind.Joint) {
+                conversation.jointServers.forEach { jointServer ->
+                    val activePeer =
+                        jointServer.id in conversation.activeJointServerIds &&
+                            jointServer.id != server.id.value
+                    val matchesSurfacePeer =
+                        surfacePeerServerIds == null || jointServer.id in surfacePeerServerIds
+                    if (activePeer && matchesSurfacePeer) {
+                        jointServer.channelName?.trim()?.takeIf { it.isNotBlank() }?.let(::add)
+                    }
+                }
+            }
+        }
+    }.distinctBy { it.lowercase() }
+}
 
 internal fun HomeSnapshot.knownMarkdownDirectMessagePeerNames(
     knownMemberProfilesById: Map<String, MemberProfile>

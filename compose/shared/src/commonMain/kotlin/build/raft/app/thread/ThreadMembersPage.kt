@@ -2509,7 +2509,7 @@ internal fun threadAddMemberRowInteraction(
 /** Fills the known channel names from [home] while the store has not added them yet; never overrides them. */
 internal fun RaftThreadScreenPayload.withFirstFrameKnownMarkdownChannelNames(home: HomeSnapshot?): RaftThreadScreenPayload {
     if (home == null || knownMarkdownChannelNames.isNotEmpty()) return this
-    val names = home.knownMarkdownChannelNames()
+    val names = home.knownMarkdownChannelNames(this)
     return if (names.isEmpty()) this else copy(knownMarkdownChannelNames = names)
 }
 

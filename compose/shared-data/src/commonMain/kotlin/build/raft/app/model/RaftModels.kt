@@ -547,6 +547,8 @@ data class MemberServerRef(
     val slug: String = "",
     /** The server's logo as the server sent it (`servers[].avatarUrl` or `jointServers[].serverAvatarUrl`); null when absent. */
     val avatarUrl: String? = null,
+    /** That server's local name for a joint channel (`jointServers[].channelName`, slock #18644); null when absent. */
+    val channelName: String? = null,
 )
 
 /**

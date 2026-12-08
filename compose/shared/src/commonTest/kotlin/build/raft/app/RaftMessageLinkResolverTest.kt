@@ -785,6 +785,159 @@ class RaftMessageLinkResolverTest {
         assertEquals(listOf("public/servers/$publicSlug"), emptyServersNetwork.requests.map { it.path })
     }
 
+    @Test
+    fun threadRefHandoffMovesHostJointLinkToReadersOwnServerAndNeverMatchesPlainLocalChannel() = runTest {
+        // botiverse/slock #18644: reader is NOT a member of /raft, opens
+        // /s/raft?threadRefChannel=Anton-X-Raft&threadRef=<shortPid>&threadRefNonce=n-1.
+        val shortPid = pid.take(8)
+        val homeServer = StoredAuthServer(id = serverId, name = "Home", slug = "home")
+        val localJointId = "cccccccc-1111-4222-8333-444455556666"
+        val handoffLink =
+            RaftMessageLink(
+                serverSlug = "raft",
+                routeKind = ConversationKind.Channel,
+                channelId = "",
+                threadParentMessageId = shortPid,
+                threadRefChannelName = "Anton-X-Raft",
+            )
+        val homeJointListBody =
+            """[{"id":"$localJointId","name":"anton-local","type":"joint","joined":true,"jointServers":[""" +
+                """{"serverId":"server-raft","serverName":"Raft","serverSlug":"raft","status":"active","channelName":"Anton-X-Raft"},""" +
+                """{"serverId":"$serverId","serverName":"Home","serverSlug":"home","status":"active","channelName":"anton-local"}]}]"""
+
+        // 1. Non-member with matching active joint channel -> opens in reader's own server copy.
+        val jointNetwork =
+            FakeMessageLinkNetwork(
+                channelsListByServer = mapOf(serverId to HomeNetworkResponse(200, homeJointListBody)),
+                channelsById = mapOf(localJointId to HomeNetworkResponse(200, channelBody(type = "joint", id = localJointId))),
+                context = HomeNetworkResponse(200, contextBody(target = pid, channelId = localJointId)),
+            )
+        val opened =
+            assertIs<RaftMessageLinkResolution.Open>(
+                RaftMessageLinkResolver(jointNetwork).resolve(handoffLink, listOf(homeServer))
+            )
+        assertEquals(serverId, opened.serverId)
+        assertEquals(localJointId, opened.sourceIdentity.parentChannelId)
+        assertEquals(pid, opened.sourceIdentity.parentMessageId)
+        assertEquals(ConversationKind.Thread, opened.sourceIdentity.conversationKind)
+        assertEquals(ConversationKind.Joint, opened.sourceIdentity.parentConversationKind)
+        assertEquals(listOf("channels", "channels/$localJointId", "messages/context/$shortPid"), jointNetwork.requests.map { it.path })
+
+        // 2. Non-member with only a same-named non-joint local channel or pending joint server -> PublicNotFound.
+        val nonJointListBody =
+            """[{"id":"$cid","name":"Anton-X-Raft","type":"channel","joined":true},""" +
+                """{"id":"$localJointId","name":"anton-pending","type":"joint","joined":true,"jointServers":[""" +
+                """{"serverId":"server-raft","serverName":"Raft","serverSlug":"raft","status":"pending","channelName":"Anton-X-Raft"}]}]"""
+        val noMatchNetwork =
+            FakeMessageLinkNetwork(
+                channelsListByServer = mapOf(serverId to HomeNetworkResponse(200, nonJointListBody)),
+            )
+        assertIs<RaftMessageLinkResolution.PublicNotFound>(
+            RaftMessageLinkResolver(noMatchNetwork).resolve(handoffLink, listOf(homeServer))
+        )
+        assertEquals(listOf("channels"), noMatchNetwork.requests.map { it.path })
+
+        // 3. DM handoff outside account -> PublicNotFound with zero /channels probes (DMs are never joint).
+        val dmOutsideNetwork = FakeMessageLinkNetwork()
+        assertIs<RaftMessageLinkResolution.PublicNotFound>(
+            RaftMessageLinkResolver(dmOutsideNetwork).resolve(
+                handoffLink.copy(routeKind = ConversationKind.DirectMessage),
+                listOf(homeServer),
+            )
+        )
+        assertTrue(dmOutsideNetwork.requests.isEmpty())
+
+        // 4. Member of host server with threadRefFocus -> resolves local channel + focused reply on host server.
+        val hostServer = StoredAuthServer(id = otherServerId, name = "Raft", slug = "raft")
+        val hostChannelsBody = """[{"id":"$cid","name":"Anton-X-Raft","type":"channel","joined":true}]"""
+        val hostNetwork =
+            FakeMessageLinkNetwork(
+                channelsListByServer = mapOf(otherServerId to HomeNetworkResponse(200, hostChannelsBody)),
+                channelsById = mapOf(cid to HomeNetworkResponse(200, channelBody(type = "channel", id = cid))),
+                context = HomeNetworkResponse(200, contextBody(target = mid, canonicalTarget = replyTarget(pid), channelId = cid)),
+            )
+        val hostOpen =
+            assertIs<RaftMessageLinkResolution.Open>(
+                RaftMessageLinkResolver(hostNetwork).resolve(
+                    handoffLink.copy(messageId = mid.take(8)),
+                    listOf(hostServer, homeServer),
+                )
+            )
+        assertEquals(otherServerId, hostOpen.serverId)
+        assertEquals(cid, hostOpen.sourceIdentity.parentChannelId)
+        assertEquals(pid, hostOpen.sourceIdentity.parentMessageId)
+        assertEquals(mid, hostOpen.sourceIdentity.messageId)
+        assertEquals(threadChannelId, hostOpen.sourceIdentity.threadChannelId)
+
+        // 5. Member of host server who lacks the channel on host server falls back to another server's joint copy.
+        val fallbackNetwork =
+            FakeMessageLinkNetwork(
+                channelsListByServer =
+                    mapOf(
+                        otherServerId to HomeNetworkResponse(200, "[]"),
+                        serverId to HomeNetworkResponse(200, homeJointListBody),
+                    ),
+                channelsById = mapOf(localJointId to HomeNetworkResponse(200, channelBody(type = "joint", id = localJointId))),
+                context = HomeNetworkResponse(200, contextBody(target = pid, channelId = localJointId)),
+            )
+        val fallbackOpen =
+            assertIs<RaftMessageLinkResolution.Open>(
+                RaftMessageLinkResolver(fallbackNetwork).resolve(handoffLink, listOf(hostServer, homeServer))
+            )
+        assertEquals(serverId, fallbackOpen.serverId)
+        assertEquals(localJointId, fallbackOpen.sourceIdentity.parentChannelId)
+
+        // 6. Member of host server opening a DM threadRef handoff resolves via GET /channels/dm (case-insensitive).
+        val dmId = "eeeeeeee-1111-4222-8333-444455556666"
+        val dmListBody = """[{"id":"$dmId","name":"Alice","type":"dm","peerType":"user","peerId":"u-1","peerName":"alice"}]"""
+        val dmMemberNetwork =
+            FakeMessageLinkNetwork(
+                dmListByServer = mapOf(otherServerId to HomeNetworkResponse(200, dmListBody)),
+                channelsById = mapOf(dmId to HomeNetworkResponse(200, channelBody(type = "dm", id = dmId))),
+                context = HomeNetworkResponse(200, contextBody(target = pid, channelId = dmId)),
+            )
+        val dmOpen =
+            assertIs<RaftMessageLinkResolution.Open>(
+                RaftMessageLinkResolver(dmMemberNetwork).resolve(
+                    handoffLink.copy(routeKind = ConversationKind.DirectMessage, threadRefChannelName = "DM:@ALICE"),
+                    listOf(hostServer),
+                )
+            )
+        assertEquals(otherServerId, dmOpen.serverId)
+        assertEquals(dmId, dmOpen.sourceIdentity.parentChannelId)
+        assertEquals(pid, dmOpen.sourceIdentity.parentMessageId)
+
+        // 7. Short threadRef + full-UUID threadRefFocus of the same parent message opens parent thread (never thread_reply_mismatch).
+        val sameParentFocusNetwork =
+            FakeMessageLinkNetwork(
+                channelsListByServer = mapOf(otherServerId to HomeNetworkResponse(200, hostChannelsBody)),
+                channelsById = mapOf(cid to HomeNetworkResponse(200, channelBody(type = "channel", id = cid))),
+                context = HomeNetworkResponse(200, contextBody(target = pid, channelId = cid)),
+            )
+        val sameParentOpen =
+            assertIs<RaftMessageLinkResolution.Open>(
+                RaftMessageLinkResolver(sameParentFocusNetwork).resolve(
+                    handoffLink.copy(messageId = pid.uppercase()),
+                    listOf(hostServer),
+                )
+            )
+        assertEquals(otherServerId, sameParentOpen.serverId)
+        assertEquals(cid, sameParentOpen.sourceIdentity.parentChannelId)
+        assertEquals(pid, sameParentOpen.sourceIdentity.parentMessageId)
+
+        // 8. Duplicate host-member channel name fails closed (matching Web candidates.length === 1).
+        val duplicateChannelsBody =
+            """[{"id":"$cid","name":"Anton-X-Raft","type":"channel","joined":true},""" +
+                """{"id":"$localJointId","name":"anton-x-raft","type":"channel","joined":true,"archivedAt":"2026-12-01T00:00:00Z"}]"""
+        val duplicateNetwork =
+            FakeMessageLinkNetwork(
+                channelsListByServer = mapOf(otherServerId to HomeNetworkResponse(200, duplicateChannelsBody)),
+            )
+        assertIs<RaftMessageLinkResolution.NotFound>(
+            RaftMessageLinkResolver(duplicateNetwork).resolve(handoffLink, listOf(hostServer))
+        )
+    }
+
     private fun tasksListBody(
         id: String = taskId,
         channelType: String = "channel",
@@ -845,6 +998,8 @@ private data class RecordedMessageLinkRequest(
 private class FakeMessageLinkNetwork(
     private val channel: HomeNetworkResponse? = null,
     private val channelsById: Map<String, HomeNetworkResponse> = emptyMap(),
+    private val channelsListByServer: Map<String, HomeNetworkResponse> = emptyMap(),
+    private val dmListByServer: Map<String, HomeNetworkResponse> = emptyMap(),
     channelResponses: List<HomeNetworkResponse> = emptyList(),
     private val context: HomeNetworkResponse? = null,
     contextResponses: List<HomeNetworkResponse> = emptyList(),
@@ -870,6 +1025,10 @@ private class FakeMessageLinkNetwork(
     ): HomeNetworkResponse {
         requests += RecordedMessageLinkRequest(path, query, serverIdOverride, priority, method)
         return when {
+            path == "channels" ->
+                channelsListByServer[serverIdOverride?.value] ?: error("unexpected request $method $path server=${serverIdOverride?.value}")
+            path == "channels/dm" ->
+                dmListByServer[serverIdOverride?.value] ?: error("unexpected request $method $path server=${serverIdOverride?.value}")
             path.startsWith("channels/") -> {
                 if (throwOnChannel) error("timeout")
                 val id = path.removePrefix("channels/")
