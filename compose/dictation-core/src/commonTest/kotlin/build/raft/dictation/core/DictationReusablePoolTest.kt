@@ -648,12 +648,14 @@ class DictationReusablePoolTest {
         assertEquals(1, sockets.size, "exactly one warm WebSocket opened while permission prompt is open")
         assertTrue(sockets[0].sentTexts.isEmpty(), "warm socket stays idle until mic starts")
 
-        // User grants mic permission -> start() consumes the already-warm socket with 0 extra permits and 0 extra dials.
+        // User grants mic permission -> start() consumes the already-warm socket with 0 extra permits
+        // and schedules a standby warm refill (2 total sockets, 1 permit).
         permissionGate.complete(DictationAudioStartResult.Started)
         runCurrent()
         assertEquals(listOf(true), permitModes, "must not mint a second permit after permission grant")
-        assertEquals(1, sockets.size, "must consume the warm socket opened during permission prompt without redialing")
-        assertTrue(sockets[0].sentTexts.any { it.contains(""""deck":"start"""") })
+        assertTrue(sockets[0].sentTexts.any { it.contains(""""deck":"start"""") }, "must consume the warm socket opened during permission prompt")
+        assertEquals(2, sockets.size, "background warm refill opens a fresh standby warm socket after consuming the first")
+        assertTrue(sockets[1].sentTexts.isEmpty(), "refilled standby warm socket must stay idle")
 
         sockets[0].pushText("""{"deck":"ready"}""")
         sockets[0].pushText("""{"deck":"done"}""")

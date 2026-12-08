@@ -276,18 +276,23 @@ class VoiceDictationPrewarmGateUiTest {
             assertEquals(0, permitApi.singleUseCalls.get())
             assertFalse(streamConnector.connections[0].startSent, "warm socket waits until permission grant")
 
-            // Permission granted -> active session consumes the warm socket without extra permit/dial.
+            // Permission granted -> active session consumes the warm socket without extra permit
+            // and schedules a standby warm refill (connections[1], idle).
             permissionGate.complete(DictationAudioStartResult.Started)
-            waitUntil(timeoutMillis = 5_000L) { streamConnector.connections[0].startSent }
+            waitUntil(timeoutMillis = 5_000L) {
+                streamConnector.connections[0].startSent && streamConnector.connections.size == 2
+            }
             assertEquals(1, permitApi.reusableCalls.get(), "must not mint a duplicate permit after permission grant")
-            assertEquals(1, streamConnector.connections.size, "must reuse warm socket opened during permission prompt")
+            assertTrue(streamConnector.connections[0].startSent, "must reuse warm socket opened during permission prompt")
+            assertFalse(streamConnector.connections[1].startSent, "standby refill socket stays idle")
 
             // Remount a fresh composer with a fresh repository backed by the same local KV store
             // (simulating next screen open / cold restart): passive prewarm now runs automatically.
             runOnIdle { mountStage = 2 }
             waitUntil(timeoutMillis = 5_000L) {
-                permitApi.reusableCalls.get() == 2 && streamConnector.connections.size == 2
+                permitApi.reusableCalls.get() == 2 && streamConnector.connections.size == 3
             }
+            assertFalse(streamConnector.connections[2].startSent, "passive prewarm socket stays idle until mic tap")
             assertTrue(secondUsageMarker.hasUsedCached())
         }
 

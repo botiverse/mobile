@@ -51,7 +51,7 @@ class VoiceDictationUsageMarkerTest {
             VoiceDictationUsageMarkerRepository(
                 storeProvider = { store },
                 ioDispatcher = dispatcher,
-                persistScope = backgroundScope,
+                persistScope = this,
             )
 
         assertFalse(repo.hasUsedCached())
@@ -113,7 +113,7 @@ class VoiceDictationUsageMarkerTest {
             VoiceDictationUsageMarkerRepository(
                 storeProvider = { null },
                 ioDispatcher = dispatcher,
-                persistScope = backgroundScope,
+                persistScope = this,
             )
         assertFalse(missingRepo.ensureLoaded())
         assertTrue(missingRepo.markUsed())
@@ -127,7 +127,7 @@ class VoiceDictationUsageMarkerTest {
             VoiceDictationUsageMarkerRepository(
                 storeProvider = { throwingStore },
                 ioDispatcher = dispatcher,
-                persistScope = backgroundScope,
+                persistScope = this,
             )
         assertFalse(throwingRepo.ensureLoaded())
         assertTrue(throwingRepo.markUsed())
