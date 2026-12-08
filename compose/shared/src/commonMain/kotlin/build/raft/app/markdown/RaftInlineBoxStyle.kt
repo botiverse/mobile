@@ -462,19 +462,21 @@ internal fun AnnotatedString.withCollapsedSingleCharInlinePlaceholders(
         return RaftCollapsedInlinePlaceholders(this, inlineContent)
     }
 
-    val offsetMap = IntArray(length + 1)
-    val newText = StringBuilder(length)
+    val originalLength = length
+    val sourceText = text
+    val offsetMap = IntArray(originalLength + 1)
+    val newText = StringBuilder(originalLength)
     val collapsedBySpan = HashMap<Triple<String, Int, Int>, String>(toCollapse.size)
     val wrappedEntries = LinkedHashMap<String, InlineTextContent>(toCollapse.size)
     var cursor = 0
     toCollapse.forEachIndexed { index, range ->
         while (cursor < range.start) {
             offsetMap[cursor] = newText.length
-            newText.append(text[cursor])
+            newText.append(sourceText[cursor])
             cursor++
         }
         val newStart = newText.length
-        val originalAlternate = text.substring(range.start, range.end)
+        val originalAlternate = sourceText.substring(range.start, range.end)
         offsetMap[range.start] = newStart
         newText.append(RaftInlinePlaceholderChar)
         val newEnd = newText.length
@@ -492,30 +494,34 @@ internal fun AnnotatedString.withCollapsedSingleCharInlinePlaceholders(
                 originalEntry.children(originalAlternate)
             }
     }
-    while (cursor < length) {
+    while (cursor < originalLength) {
         offsetMap[cursor] = newText.length
-        newText.append(text[cursor])
+        newText.append(sourceText[cursor])
         cursor++
     }
-    offsetMap[length] = newText.length
+    offsetMap[originalLength] = newText.length
 
+    val sourceSpanStyles = spanStyles
+    val sourceParagraphStyles = paragraphStyles
+    val sourceStringAnnotations = getStringAnnotations(0, originalLength)
+    val sourceLinkAnnotations = getLinkAnnotations(0, originalLength)
     val remapped =
         AnnotatedString.Builder(newText.length)
             .apply {
                 append(newText.toString())
-                spanStyles.forEach { range ->
-                    val start = offsetMap[range.start.coerceIn(0, length)]
-                    val end = offsetMap[range.end.coerceIn(0, length)]
+                sourceSpanStyles.forEach { range ->
+                    val start = offsetMap[range.start.coerceIn(0, originalLength)]
+                    val end = offsetMap[range.end.coerceIn(0, originalLength)]
                     if (end > start) addStyle(range.item, start, end)
                 }
-                paragraphStyles.forEach { range ->
-                    val start = offsetMap[range.start.coerceIn(0, length)]
-                    val end = offsetMap[range.end.coerceIn(0, length)]
+                sourceParagraphStyles.forEach { range ->
+                    val start = offsetMap[range.start.coerceIn(0, originalLength)]
+                    val end = offsetMap[range.end.coerceIn(0, originalLength)]
                     if (end > start) addStyle(range.item, start, end)
                 }
-                getStringAnnotations(0, length).forEach { range ->
-                    val origStart = range.start.coerceIn(0, length)
-                    val origEnd = range.end.coerceIn(origStart, length)
+                sourceStringAnnotations.forEach { range ->
+                    val origStart = range.start.coerceIn(0, originalLength)
+                    val origEnd = range.end.coerceIn(origStart, originalLength)
                     val start = offsetMap[origStart]
                     val end = offsetMap[origEnd]
                     if (end <= start) return@forEach
@@ -527,9 +533,9 @@ internal fun AnnotatedString.withCollapsedSingleCharInlinePlaceholders(
                         }
                     addStringAnnotation(range.tag, item, start, end)
                 }
-                getLinkAnnotations(0, length).forEach { range ->
-                    val start = offsetMap[range.start.coerceIn(0, length)]
-                    val end = offsetMap[range.end.coerceIn(0, length)]
+                sourceLinkAnnotations.forEach { range ->
+                    val start = offsetMap[range.start.coerceIn(0, originalLength)]
+                    val end = offsetMap[range.end.coerceIn(0, originalLength)]
                     if (end <= start) return@forEach
                     when (val link = range.item) {
                         is LinkAnnotation.Url -> addLink(link, start, end)
