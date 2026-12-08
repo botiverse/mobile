@@ -476,7 +476,7 @@ private fun WireInboxItem.toTaskConversationDomain(diagnostics: (String) -> Unit
                         taskNumber = number,
                         channelName = parentChannelName,
                         parentKind = base.parentChannelKind,
-                        loungeAgentName = base.loungeAgent?.name ?: base.loungeAgent?.preferredName,
+                        loungeAgentName = base.loungeAgent?.takeIf { !it.id.isNullOrBlank() }?.let { it.name ?: it.preferredName },
                         isLounge = base.loungeAgent != null,
                     ),
                 title = title,

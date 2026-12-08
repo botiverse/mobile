@@ -141,6 +141,19 @@ data class ChannelLoungeAgent(
             name = name?.trim()?.takeIf { it.isNotEmpty() },
             displayName = displayName?.trim()?.takeIf { it.isNotEmpty() },
         )
+
+    /**
+     * Resolves the display name of a payload-described Lounge (`botiverse/slock#18506`):
+     * - `id == null`: agent row is gone -> always returns null (bare "Lounge"), never reading stale stores.
+     * - `id != null`: prefers [resolveLiveAgentName] from the live agent/member store so renames update
+     *   old rows immediately, falling back to [preferredName] only when the live store does not hold it.
+     */
+    fun resolveLiveDisplayName(
+        resolveLiveAgentName: (agentId: String) -> String?,
+    ): String? {
+        val cleanId = id?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        return loungeAgentDisplayName(resolveLiveAgentName(cleanId)) ?: preferredName
+    }
 }
 
 /** Whether [name] is a reserved Lounge channel slug (`_lounge-...`, web `isAgentLoungeSlug`). */
@@ -544,6 +557,14 @@ object RaftAgentLounges {
     fun loungeOfAgent(serverId: String?, agentId: String?): RaftAgentLounge? {
         if (serverId.isNullOrBlank() || agentId.isNullOrBlank()) return null
         return byServer.value[serverId]?.values?.firstOrNull { it.agentId == agentId }
+    }
+
+    /** The first known Lounge owned by [agentId] in any server (for surfaces without a server id). */
+    fun loungeOfAgentAnyServer(agentId: String?): RaftAgentLounge? {
+        val cleanId = agentId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        return byServer.value.values.firstNotNullOfOrNull { serverLounges ->
+            serverLounges.values.firstOrNull { it.agentId == cleanId }
+        }
     }
 
     /** Remember a Lounge row (opened, or loaded by id). [canPost] / [listed] from the open answer; null keeps what was known. */

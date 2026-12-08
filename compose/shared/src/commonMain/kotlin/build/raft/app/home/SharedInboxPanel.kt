@@ -90,6 +90,8 @@ import build.raft.app.data.RaftShellStoreScope
 import build.raft.app.data.SharedActivityIntent
 import build.raft.app.data.SharedActivityStore
 import build.raft.app.data.SharedActivityPendingDeferredHide
+import build.raft.app.data.ChannelLoungeAgent
+import build.raft.app.data.loungeAgentDisplayName
 import build.raft.app.data.SharedActivitySenderProfile
 import build.raft.app.data.SharedActivityPresentationCheckpoint
 import build.raft.app.data.SharedActivityPresentationStore
@@ -475,17 +477,41 @@ internal fun SharedHomeActivityScreen(
     val sharedHomeStore = remember(sharedStores, storeScope) {
         sharedStores.sharedHomeStore(storeScope)
     }
+    val scopedMembersStore = remember(sharedStores, storeScope) { sharedStores.serverMembersStore(storeScope) }
     // Selector over the Home content: only the pins, mutes and DM peers of this server reach the list.
     // Null while Home has not produced them yet (see nextActivityConversationListContext): Home facts
     // never apply after the rows have painted.
     val conversationListContextSource =
-        remember(sharedHomeStore, activitySummaryServerId) {
+        remember(sharedHomeStore, scopedMembersStore, activitySummaryServerId) {
             val serverId = activitySummaryServerId.value
+            val liveAgentNamesFlow =
+                if (serverId.isBlank()) {
+                    flowOf(emptyMap())
+                } else {
+                    scopedMembersStore.state
+                        .map { membersState ->
+                            buildMap {
+                                membersState.entriesByServerId[serverId]?.members?.forEach { member ->
+                                    if (member.kind != build.raft.app.model.MemberKind.Agent) return@forEach
+                                    val name =
+                                        loungeAgentDisplayName(member.displayName)
+                                            ?: loungeAgentDisplayName(member.handle)
+                                    if (name != null) put(member.id.value, name)
+                                }
+                            }
+                        }
+                        .distinctUntilChanged()
+                }
             if (serverId.isBlank()) {
                 ActivityConversationListContext.Empty to flowOf(ActivityConversationListContext.Empty)
             } else if (sharedHomeStore == null) {
                 val unavailable = nextActivityConversationListContext(null, null, serverId)
-                unavailable to flowOf(unavailable)
+                unavailable to
+                    liveAgentNamesFlow
+                        .combine(RaftAgentLounges.lounges) { liveNames, lounges ->
+                            unavailable?.withKnownLounges(lounges[serverId])?.withLiveAgentNames(liveNames)
+                        }
+                        .distinctUntilChanged()
             } else {
                 val initial = nextActivityConversationListContext(null, sharedHomeStore.state.value.content, serverId)
                 val base =
@@ -497,6 +523,8 @@ internal fun SharedHomeActivityScreen(
                         }
                         // Agent Lounge v0: Lounges known by id rename their rows as they become known.
                         .combine(RaftAgentLounges.lounges) { context, lounges -> context?.withKnownLounges(lounges[serverId]) }
+                        // slock #18506: live agent store renames override stale payload loungeAgent names.
+                        .combine(liveAgentNamesFlow) { context, liveNames -> context?.withLiveAgentNames(liveNames) }
                         .distinctUntilChanged()
                 initial to base.deferWhile(RaftScrollFrameSignal.homeScrolling, enabled = panelInactiveFlow)
             }
@@ -504,7 +532,6 @@ internal fun SharedHomeActivityScreen(
     val conversationListContext by
         conversationListContextSource.second.collectAsState(conversationListContextSource.first)
     val conversationListPending = conversationListContext == null
-    val scopedMembersStore = remember(sharedStores, storeScope) { sharedStores.serverMembersStore(storeScope) }
     val conversationListAgentStatusResolver =
         rememberRaftScopedAgentStatusResolver(scopedMembersStore, activitySummaryServerId.value)
     // Activity faces (senders, DM peers) load from this server's member directory, like Home DM rows.
@@ -3288,14 +3315,20 @@ internal fun SharedActivityList(
                             val serverLounge = pending.item.loungeAgent
                             val contextLounge = conversationList.context.loungesByChannelId[targetChannelId]
                             val resolvedLoungeTitle =
-                                if (serverLounge != null || contextLounge != null) {
-                                    agentLoungeTitle(serverLounge?.preferredName ?: contextLounge?.agentName)
-                                } else {
-                                    null
-                                }
+                                resolveActivityLoungeTitle(
+                                    serverLounge = serverLounge,
+                                    contextLounge = contextLounge,
+                                    loungesByChannelId = conversationList.context.loungesByChannelId,
+                                    senderProfiles = senderProfiles,
+                                    liveAgentNamesById = conversationList.context.liveAgentNamesById,
+                                )
                             stringResource(
                                 Res.string.activity_swipe_unfollowed_thread,
-                                pending.item.activitySwipeConversationLabel(resolvedLoungeTitle = resolvedLoungeTitle),
+                                pending.item.activitySwipeConversationLabel(
+                                    resolvedLoungeTitle = resolvedLoungeTitle,
+                                    senderProfiles = senderProfiles,
+                                    liveAgentNamesById = conversationList.context.liveAgentNamesById,
+                                ),
                             )
                         }
                     },
@@ -3349,15 +3382,19 @@ internal fun SharedActivityList(
             val serverLounge = pending.item.loungeAgent
             val contextLounge = conversationList.context.loungesByChannelId[dmChannelId]
             val resolvedLoungeTitle =
-                if (serverLounge != null || contextLounge != null) {
-                    agentLoungeTitle(serverLounge?.preferredName ?: contextLounge?.agentName)
-                } else {
-                    null
-                }
+                resolveActivityLoungeTitle(
+                    serverLounge = serverLounge,
+                    contextLounge = contextLounge,
+                    loungesByChannelId = conversationList.context.loungesByChannelId,
+                    senderProfiles = senderProfiles,
+                    liveAgentNamesById = conversationList.context.liveAgentNamesById,
+                )
             val conversation =
                 pending.item.activitySwipeConversationLabel(
                     resolvedDmPeerName = resolvedDmPeerName,
                     resolvedLoungeTitle = resolvedLoungeTitle,
+                    senderProfiles = senderProfiles,
+                    liveAgentNamesById = conversationList.context.liveAgentNamesById,
                 )
             RaftToast(
                 title =
@@ -4038,32 +4075,78 @@ internal fun InboxItem.displayTitle(dmPeerNames: Map<String, String> = emptyMap(
         InboxItemKind.Object -> activityObject?.title.orEmpty()
     }.ifBlank { channelId.value }
 
+@Composable
+private fun resolveActivityLoungeTitle(
+    serverLounge: ChannelLoungeAgent?,
+    contextLounge: ActivityConversationLounge?,
+    loungesByChannelId: Map<String, ActivityConversationLounge>,
+    senderProfiles: Map<String, SharedActivitySenderProfile>,
+    liveAgentNamesById: Map<String, String> = emptyMap(),
+): String? =
+    when {
+        serverLounge != null ->
+            agentLoungeTitle(
+                serverLounge.resolveLiveDisplayName { agentId ->
+                    loungeAgentDisplayName(liveAgentNamesById[agentId])
+                        ?: loungeAgentDisplayName(senderProfiles[agentId]?.displayName)
+                        ?: contextLounge?.takeIf { it.agentId == agentId }?.agentName?.let(::loungeAgentDisplayName)
+                        ?: loungesByChannelId.values.firstOrNull { it.agentId == agentId && it.agentName.isNotBlank() }?.agentName?.let(::loungeAgentDisplayName)
+                        ?: RaftAgentLounges.loungeOfAgentAnyServer(agentId)?.displayAgentName?.let(::loungeAgentDisplayName)
+                },
+            )
+        contextLounge != null ->
+            agentLoungeTitle(
+                contextLounge.agentId.takeIf { it.isNotBlank() }?.let { agentId ->
+                    loungeAgentDisplayName(liveAgentNamesById[agentId])
+                        ?: loungeAgentDisplayName(senderProfiles[agentId]?.displayName)
+                } ?: contextLounge.agentName,
+            )
+        else -> null
+    }
+
 internal fun InboxItem.channelLabel(
     dmPeerNames: Map<String, String> = emptyMap(),
     formatLoungeTitle: (String?) -> String = ::agentLoungeTitleNow,
+    senderProfiles: Map<String, SharedActivitySenderProfile> = emptyMap(),
+    liveAgentNamesById: Map<String, String> = emptyMap(),
 ): String {
     val serverLounge = loungeAgent
+    fun ChannelLoungeAgent.liveLabel(targetChannelId: String): String =
+        formatLoungeTitle(
+            resolveLiveDisplayName { agentId ->
+                loungeAgentDisplayName(liveAgentNamesById[agentId])
+                    ?: loungeAgentDisplayName(senderProfiles[agentId]?.displayName)
+                    ?: RaftAgentLounges.loungeOfAgentAnyServer(agentId)?.displayAgentName?.let(::loungeAgentDisplayName)
+                    ?: RaftAgentLounges.loungeAnyServer(targetChannelId)?.takeIf { it.agentId == agentId }?.displayAgentName?.let(::loungeAgentDisplayName)
+            },
+        )
     return when (kind) {
-        InboxItemKind.Object -> activityObject?.displayHomeText(formatLoungeTitle = formatLoungeTitle).orEmpty()
+        InboxItemKind.Object ->
+            activityObject?.displayHomeText(
+                formatLoungeTitle = formatLoungeTitle,
+                senderProfiles = senderProfiles,
+                liveAgentNamesById = liveAgentNamesById,
+            ).orEmpty()
         InboxItemKind.DirectMessage -> "@${channelName.ifBlank { channelId.value }}"
         InboxItemKind.Thread ->
             if (parentChannelKind == ConversationKind.DirectMessage) {
                 "@${dmPeerLabelOrFallback(dmPeerNames)}"
             } else {
-                serverLounge?.let { formatLoungeTitle(it.preferredName) }
-                    ?: agentLoungeLabelOrNull((parentChannelId ?: channelId).value, formatLoungeTitle)
+                val targetId = (parentChannelId ?: channelId).value
+                serverLounge?.liveLabel(targetId)
+                    ?: agentLoungeLabelOrNull(targetId, formatLoungeTitle)
                     ?: "#${(parentChannelName ?: channelName).ifBlank { channelId.value }}"
             }
         InboxItemKind.MentionAction ->
             if (channelKind == ConversationKind.DirectMessage) {
                 "@${channelName.ifBlank { channelId.value }}"
             } else {
-                serverLounge?.let { formatLoungeTitle(it.preferredName) }
+                serverLounge?.liveLabel(channelId.value)
                     ?: agentLoungeLabelOrNull(channelId.value, formatLoungeTitle)
                     ?: "#${channelName.ifBlank { channelId.value }}"
             }
         InboxItemKind.Channel, InboxItemKind.System ->
-            serverLounge?.let { formatLoungeTitle(it.preferredName) }
+            serverLounge?.liveLabel(channelId.value)
                 ?: agentLoungeLabelOrNull(channelId.value, formatLoungeTitle)
                 ?: "#${channelName.ifBlank { channelId.value }}"
     }

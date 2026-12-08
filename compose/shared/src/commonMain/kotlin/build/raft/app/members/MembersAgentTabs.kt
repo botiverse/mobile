@@ -613,10 +613,13 @@ internal fun membersAgentChannelRowLoungeAgentName(
     detail: AgentDetailSnapshot?,
     currentServerId: String?,
     serverMembersState: SharedServerMembersState,
+    knownLoungesByServer: Map<String, Map<String, build.raft.app.data.RaftAgentLounge>> = RaftAgentLounges.lounges.value,
 ): String? {
-    channel.loungeAgent?.preferredName?.let(::loungeAgentDisplayName)?.let { return it }
+    val serverLounge = channel.loungeAgent
+    // Server reports `loungeAgent.id == null` when the agent row is gone -> bare "Lounge".
+    if (serverLounge != null && serverLounge.id.isNullOrBlank()) return null
     val loungeAgentId =
-        channel.loungeAgent?.id?.trim()?.takeIf(String::isNotEmpty)
+        serverLounge?.id?.trim()?.takeIf(String::isNotEmpty)
             ?: channel.loungeAgentId?.trim()?.takeIf(String::isNotEmpty)
             ?: return null
     val memberProfile =
@@ -633,7 +636,21 @@ internal fun membersAgentChannelRowLoungeAgentName(
         loungeAgentDisplayName(summary?.displayName)
             ?: loungeAgentDisplayName(summary?.name)
     if (fromSummary != null) return fromSummary
-    return RaftAgentLounges.loungeAnyServer(channel.id)?.displayAgentName?.let(::loungeAgentDisplayName)
+    val fromLounges =
+        currentServerId
+            ?.trim()
+            ?.takeIf(String::isNotEmpty)
+            ?.let { sid ->
+                knownLoungesByServer[sid]?.values?.firstOrNull { it.agentId == loungeAgentId }?.displayAgentName?.let(::loungeAgentDisplayName)
+            }
+            ?: knownLoungesByServer.values.firstNotNullOfOrNull { byChannel ->
+                byChannel[channel.id]?.takeIf { it.agentId == loungeAgentId }?.displayAgentName?.let(::loungeAgentDisplayName)
+            }
+            ?: knownLoungesByServer.values.firstNotNullOfOrNull { byChannel ->
+                byChannel.values.firstOrNull { it.agentId == loungeAgentId }?.displayAgentName?.let(::loungeAgentDisplayName)
+            }
+    if (fromLounges != null) return fromLounges
+    return serverLounge?.preferredName?.let(::loungeAgentDisplayName)
 }
 
 /**
@@ -665,9 +682,18 @@ private fun MembersAgentChannelRow(
     // raft-ui ListRow (plain): the channel's 20dp icon (sofa for an agent's Lounge, slock #16325),
     // its name, its description (up to 2 lines); a muted channel ends with the bell-off icon and a soft Muted tag.
     val isLounge = channel.loungeAgent != null || !channel.loungeAgentId.isNullOrBlank() || isAgentLoungeSlug(channel.name)
+    val knownLoungesByServer by RaftAgentLounges.lounges.collectAsState()
     val title =
         if (isLounge) {
-            agentLoungeTitle(membersAgentChannelRowLoungeAgentName(channel, detail, currentServerId, serverMembersState))
+            agentLoungeTitle(
+                membersAgentChannelRowLoungeAgentName(
+                    channel = channel,
+                    detail = detail,
+                    currentServerId = currentServerId,
+                    serverMembersState = serverMembersState,
+                    knownLoungesByServer = knownLoungesByServer,
+                ),
+            )
         } else {
             channel.name
         }

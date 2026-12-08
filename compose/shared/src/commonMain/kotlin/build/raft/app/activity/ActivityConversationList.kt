@@ -5,6 +5,7 @@ import build.raft.app.data.ActivityObjectEventVerb
 import build.raft.app.data.ArtifactKind
 import build.raft.app.data.eventVerb
 import build.raft.app.data.isAgentLoungeSlug
+import build.raft.app.data.loungeAgentDisplayName
 import build.raft.app.markdown.lucideIcon
 import build.raft.designsystem.components.raftSafeAreaHorizontalPadding
 import build.raft.designsystem.components.RaftHoverTier
@@ -211,6 +212,12 @@ internal data class ActivityConversationListContext(
      */
     val loungesByChannelId: Map<String, ActivityConversationLounge> = emptyMap(),
     /**
+     * Live agent display names keyed by agent id (from the live server-members store and agent DM
+     * rows), so payload `loungeAgent` rows follow agent renames immediately even when the Lounge
+     * channel itself is not in [loungesByChannelId] (slock #18506).
+     */
+    val liveAgentNamesById: Map<String, String> = emptyMap(),
+    /**
      * Home's joint channels by id. An object row carries only its home's channel id, so this is how
      * it knows its actor may be the other server's and must be resolved through `POST /api/actors/resolve`.
      */
@@ -247,26 +254,36 @@ internal fun HomeSnapshot?.toActivityConversationListContext(activityServerId: S
     if (activityServerId.isBlank() || snapshot.server.id.value != activityServerId) {
         return ActivityConversationListContext.Empty
     }
+    val dmPeersByChannelId =
+        snapshot.directMessages.associate { dm ->
+            dm.channelId.value to
+                ActivityConversationDmPeer(
+                    peerId = dm.presenceMemberId?.value?.takeIf { it.isNotBlank() },
+                    peerIsAgent = dm.directMessagePeerType.equals("agent", ignoreCase = true),
+                    avatarWireValue = dm.directMessagePeerAvatarWireValue,
+                    displayName = dm.name.takeIf { it.isNotBlank() },
+                    activityMuted = dm.activityMuted,
+                )
+        }
+    val liveAgentNamesById =
+        buildMap {
+            dmPeersByChannelId.values.forEach { peer ->
+                val peerId = peer.peerId?.takeIf { peer.peerIsAgent } ?: return@forEach
+                val name = peer.displayName?.trim()?.takeIf { it.isNotEmpty() } ?: return@forEach
+                put(peerId, name)
+            }
+        }
     return ActivityConversationListContext(
         pinnedRefs = snapshot.sidebarOrder?.typedPinnedOrLegacy().orEmpty(),
         mutedChannelIds =
             snapshot.channels
                 .filter { it.activityMuted }
                 .mapTo(mutableSetOf()) { it.channelId.value },
-        dmPeersByChannelId =
-            snapshot.directMessages.associate { dm ->
-                dm.channelId.value to
-                    ActivityConversationDmPeer(
-                        peerId = dm.presenceMemberId?.value?.takeIf { it.isNotBlank() },
-                        peerIsAgent = dm.directMessagePeerType.equals("agent", ignoreCase = true),
-                        avatarWireValue = dm.directMessagePeerAvatarWireValue,
-                        displayName = dm.name.takeIf { it.isNotBlank() },
-                        activityMuted = dm.activityMuted,
-                    )
-            },
+        dmPeersByChannelId = dmPeersByChannelId,
         currentMemberId = snapshot.currentMember.id.value.takeIf { it.isNotBlank() },
         channelSymbolsByChannelId = snapshot.activityChannelSymbolsByChannelId(),
         loungesByChannelId = snapshot.activityLoungesByChannelId(),
+        liveAgentNamesById = liveAgentNamesById,
         jointChannelIds = snapshot.activityJointChannelIds(),
     )
 }
@@ -309,6 +326,17 @@ internal fun ActivityConversationListContext.withKnownLounges(
         known.mapValues { (_, lounge) -> ActivityConversationLounge(agentId = lounge.agentId, agentName = lounge.displayAgentName.orEmpty()) }
     val merged = fromRegistry + loungesByChannelId
     return if (merged == loungesByChannelId) this else copy(loungesByChannelId = merged)
+}
+
+/**
+ * Merges live agent names from the server-members store into [ActivityConversationListContext.liveAgentNamesById].
+ */
+internal fun ActivityConversationListContext.withLiveAgentNames(
+    names: Map<String, String>,
+): ActivityConversationListContext {
+    if (names.isEmpty()) return this
+    val merged = liveAgentNamesById + names
+    return if (merged == liveAgentNamesById) this else copy(liveAgentNamesById = merged)
 }
 
 /** The Home sidebar's glyph per channel id ([homeChannelSymbol]), for Activity's channel icons. */
@@ -614,6 +642,7 @@ internal fun InboxItem.activityConversationRowModel(
             senderProfiles = senderProfiles,
             jointChannelIds = context.jointChannelIds,
             loungesByChannelId = context.loungesByChannelId,
+            liveAgentNamesById = context.liveAgentNamesById,
             formatLoungeTitle = formatLoungeTitle,
         )
     }
@@ -635,13 +664,33 @@ internal fun InboxItem.activityConversationRowModel(
             val targetChannelId = (if (kind == InboxItemKind.Thread) parentChannelId ?: channelId else channelId).value
             val fromContext = context.loungesByChannelId[targetChannelId]
             if (serverLounge != null) {
+                val cleanAgentId = serverLounge.id?.trim()?.takeIf { it.isNotEmpty() }
+                val resolvedAgentName =
+                    serverLounge.resolveLiveDisplayName { agentId ->
+                        loungeAgentDisplayName(context.liveAgentNamesById[agentId])
+                            ?: loungeAgentDisplayName(senderProfiles[agentId]?.displayName)
+                            ?: fromContext?.takeIf { it.agentId == agentId }?.agentName?.let(::loungeAgentDisplayName)
+                            ?: context.loungesByChannelId.values.firstOrNull { it.agentId == agentId && it.agentName.isNotBlank() }?.agentName?.let(::loungeAgentDisplayName)
+                            ?: RaftAgentLounges.loungeOfAgentAnyServer(agentId)?.displayAgentName?.let(::loungeAgentDisplayName)
+                    }
                 ActivityConversationLounge(
-                    agentId = serverLounge.id ?: fromContext?.agentId.orEmpty(),
-                    agentName = serverLounge.preferredName ?: fromContext?.agentName.orEmpty(),
-                    avatarWireValue = fromContext?.avatarWireValue,
+                    agentId = cleanAgentId.orEmpty(),
+                    agentName = resolvedAgentName.orEmpty(),
+                    avatarWireValue =
+                        cleanAgentId?.let { agentId ->
+                            fromContext?.takeIf { it.agentId == agentId }?.avatarWireValue
+                                ?: context.loungesByChannelId.values.firstOrNull { it.agentId == agentId }?.avatarWireValue
+                        },
                 )
             } else {
-                fromContext
+                fromContext?.let { lounge ->
+                    val liveName =
+                        lounge.agentId.takeIf { it.isNotBlank() }?.let { agentId ->
+                            loungeAgentDisplayName(context.liveAgentNamesById[agentId])
+                                ?: loungeAgentDisplayName(senderProfiles[agentId]?.displayName)
+                        }
+                    if (liveName != null && liveName != lounge.agentName) lounge.copy(agentName = liveName) else lounge
+                }
             }
         }
     // Task v2 (web ThreadsInbox): a task row is titled by the task's own title and its address
@@ -657,7 +706,11 @@ internal fun InboxItem.activityConversationRowModel(
                 }
             val loungeRefName =
                 resolvedLounge?.let { lounge ->
-                    serverLounge?.name ?: lounge.agentName.takeIf { it.isNotBlank() }
+                    if (serverLounge != null && serverLounge.id.isNullOrBlank()) {
+                        null
+                    } else {
+                        serverLounge?.name ?: lounge.agentName.takeIf { it.isNotBlank() }
+                    }
                 }
             formatTaskConversationRef(
                 taskNumber = number,
@@ -757,7 +810,14 @@ internal fun InboxItem.activityConversationRowModel(
                 taskTitle != null && taskRef != null -> taskRef
                 // The Home DM row names the peer the face shows.
                 threadDmPeer?.displayName != null -> "@${threadDmPeer.displayName.stripActivityTitlePrefix()}"
-                else -> channelLabel(dmPeerNames, formatLoungeTitle = formatLoungeTitle)
+                resolvedLounge != null -> formatLoungeTitle(resolvedLounge.agentName.takeIf { it.isNotBlank() })
+                else ->
+                    channelLabel(
+                        dmPeerNames,
+                        formatLoungeTitle = formatLoungeTitle,
+                        senderProfiles = senderProfiles,
+                        liveAgentNamesById = context.liveAgentNamesById,
+                    )
             },
         threadChannelLabelVisible = kind == InboxItemKind.Thread && (threadDmPeer == null || (taskTitle != null && taskRef != null)),
         threadInDirectMessage = threadInDirectMessage,
@@ -792,13 +852,29 @@ internal fun InboxItem.activityConversationRowModel(
 internal fun ActivityObjectRow.displayHomeText(
     loungesByChannelId: Map<String, ActivityConversationLounge> = emptyMap(),
     formatLoungeTitle: (String?) -> String = ::agentLoungeTitleNow,
+    senderProfiles: Map<String, SharedActivitySenderProfile> = emptyMap(),
+    liveAgentNamesById: Map<String, String> = emptyMap(),
 ): String? {
     if (homeKind == "channel") {
         homeLoungeAgent?.let { loungeAgent ->
-            return formatLoungeTitle(loungeAgent.preferredName)
+            val liveName =
+                loungeAgent.resolveLiveDisplayName { agentId ->
+                    loungeAgentDisplayName(liveAgentNamesById[agentId])
+                        ?: loungeAgentDisplayName(senderProfiles[agentId]?.displayName)
+                        ?: homeChannelId?.let { loungesByChannelId[it] }?.takeIf { it.agentId == agentId }?.agentName?.let(::loungeAgentDisplayName)
+                        ?: loungesByChannelId.values.firstOrNull { it.agentId == agentId && it.agentName.isNotBlank() }?.agentName?.let(::loungeAgentDisplayName)
+                        ?: RaftAgentLounges.loungeOfAgentAnyServer(agentId)?.displayAgentName?.let(::loungeAgentDisplayName)
+                        ?: RaftAgentLounges.loungeAnyServer(homeChannelId)?.takeIf { it.agentId == agentId }?.displayAgentName?.let(::loungeAgentDisplayName)
+                }
+            return formatLoungeTitle(liveName)
         }
         homeChannelId?.let { loungesByChannelId[it] }?.let { lounge ->
-            return formatLoungeTitle(lounge.agentName)
+            val liveName =
+                lounge.agentId.takeIf { it.isNotBlank() }?.let { agentId ->
+                    loungeAgentDisplayName(liveAgentNamesById[agentId])
+                        ?: loungeAgentDisplayName(senderProfiles[agentId]?.displayName)
+                } ?: lounge.agentName
+            return formatLoungeTitle(liveName)
         }
         agentLoungeLabelOrNull(homeChannelId, formatLoungeTitle)?.let { return it }
         if (isAgentLoungeSlug(homeLabel)) {
@@ -817,6 +893,7 @@ internal fun InboxItem.activityObjectRowModel(
     senderProfiles: Map<String, SharedActivitySenderProfile> = emptyMap(),
     jointChannelIds: Set<String> = emptySet(),
     loungesByChannelId: Map<String, ActivityConversationLounge> = emptyMap(),
+    liveAgentNamesById: Map<String, String> = emptyMap(),
     formatLoungeTitle: (String?) -> String = ::agentLoungeTitleNow,
 ): ActivityConversationRowModel {
     val row = activityObject ?: ActivityObjectRow()
@@ -845,7 +922,7 @@ internal fun InboxItem.activityObjectRowModel(
                 actorName = actorName,
                 verb = verb,
                 version = version,
-                home = row.displayHomeText(loungesByChannelId, formatLoungeTitle),
+                home = row.displayHomeText(loungesByChannelId, formatLoungeTitle, senderProfiles, liveAgentNamesById),
                 avatar =
                     ActivitySenderAvatarIdentity(
                         senderKind = actorKind,

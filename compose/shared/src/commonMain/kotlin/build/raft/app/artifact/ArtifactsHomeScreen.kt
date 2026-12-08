@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -565,24 +566,29 @@ private fun ArtifactsHomeConversationChoices(
     val choices = state.conversationChoices
     val place = state.query.place
     val conversations = state.shownConversationChoices
+    val liveAgentNames = LocalArtifactsLiveAgentNames.current
     val options =
         ArtifactsHomeScope.entries.map { scope ->
             RaftComboboxOption(value = HomeValuePrefix + scope.wire, label = homeLabels.getValue(scope), group = whoTitle)
         } +
             conversations.map { conversation ->
+                val loungeAgent = conversation.loungeAgent
+                val liveLoungeAgentId = loungeAgent?.id?.trim()?.takeIf { it.isNotEmpty() }
                 RaftComboboxOption(
                     value = conversation.id,
                     label = artifactsHomeConversationLabel(conversation),
                     group = groupTitle,
                     // The server matched it (a DM's peer by handle too; a lounge by displayName or name):
-                    // keep it under the same words here.
+                    // keep it under the same words here, plus any live renamed agent display name.
+                    // Gone agents (`loungeAgent.id == null`) never index stale payload names.
                     keywords =
                         listOfNotNull(
                             choices.text,
                             conversation.name,
                             conversation.peerDisplayName,
-                            conversation.loungeAgent?.displayName,
-                            conversation.loungeAgent?.name,
+                            liveLoungeAgentId?.let { liveAgentNames[it] },
+                            liveLoungeAgentId?.let { loungeAgent?.displayName },
+                            liveLoungeAgentId?.let { loungeAgent?.name },
                         ),
                     description = if (conversation.peer?.type == "agent") stringResource(Res.string.artifacts_dashboard_agent_tag) else null,
                 )
@@ -1109,20 +1115,38 @@ private fun ArtifactsHomeMore(state: ArtifactsHomeState, horizontalPadding: Dp, 
 internal fun artifactsHomeConversationLabelNow(
     conversation: ArtifactsHomeConversation,
     formatLoungeTitle: (String?) -> String = ::agentLoungeTitleNow,
+    resolveLiveAgentName: (agentId: String) -> String? = { null },
 ): String =
     when {
-        conversation.loungeAgent != null -> formatLoungeTitle(conversation.loungeAgent?.preferredName)
+        conversation.loungeAgent != null ->
+            formatLoungeTitle(
+                conversation.loungeAgent?.resolveLiveDisplayName { agentId ->
+                    resolveLiveAgentName(agentId)
+                        ?: build.raft.app.data.RaftAgentLounges.loungeOfAgentAnyServer(agentId)?.displayAgentName
+                },
+            )
         isAgentLoungeSlug(conversation.name) -> formatLoungeTitle(null)
         else -> conversation.label
     }
 
 @Composable
-internal fun artifactsHomeConversationLabel(conversation: ArtifactsHomeConversation): String =
-    when {
-        conversation.loungeAgent != null -> agentLoungeTitle(conversation.loungeAgent?.preferredName)
+internal fun artifactsHomeConversationLabel(conversation: ArtifactsHomeConversation): String {
+    val liveAgentNames = LocalArtifactsLiveAgentNames.current
+    val knownLounges by build.raft.app.data.RaftAgentLounges.lounges.collectAsState()
+    return when {
+        conversation.loungeAgent != null ->
+            agentLoungeTitle(
+                conversation.loungeAgent?.resolveLiveDisplayName { agentId ->
+                    liveAgentNames[agentId]
+                        ?: knownLounges.values.firstNotNullOfOrNull { byChannel ->
+                            byChannel.values.firstOrNull { it.agentId == agentId }?.displayAgentName
+                        }
+                },
+            )
         isAgentLoungeSlug(conversation.name) -> agentLoungeTitle(null)
         else -> conversation.label
     }
+}
 
 /**
  * A conversation home's label (web `homeConversationLabel`): `#name` for a channel, a shared
@@ -1134,9 +1158,16 @@ internal fun artifactHomeConversationLabelNow(
     home: ArtifactHome.Conversation,
     sharedChannelLabel: String,
     formatLoungeTitle: (String?) -> String = ::agentLoungeTitleNow,
+    resolveLiveAgentName: (agentId: String) -> String? = { null },
 ): String? =
     when {
-        home.loungeAgent != null -> formatLoungeTitle(home.loungeAgent?.preferredName)
+        home.loungeAgent != null ->
+            formatLoungeTitle(
+                home.loungeAgent?.resolveLiveDisplayName { agentId ->
+                    resolveLiveAgentName(agentId)
+                        ?: build.raft.app.data.RaftAgentLounges.loungeOfAgentAnyServer(agentId)?.displayAgentName
+                },
+            )
         !home.dm && !home.joint && isAgentLoungeSlug(home.name) -> formatLoungeTitle(null)
         home.sharedChannelWithoutCopy -> sharedChannelLabel
         home.dm -> (home.peerDisplayName ?: home.name).takeIf { it.isNotBlank() }
@@ -1145,15 +1176,26 @@ internal fun artifactHomeConversationLabelNow(
     }
 
 @Composable
-internal fun artifactHomeConversationLabel(home: ArtifactHome.Conversation): String? =
-    when {
-        home.loungeAgent != null -> agentLoungeTitle(home.loungeAgent?.preferredName)
+internal fun artifactHomeConversationLabel(home: ArtifactHome.Conversation): String? {
+    val liveAgentNames = LocalArtifactsLiveAgentNames.current
+    val knownLounges by build.raft.app.data.RaftAgentLounges.lounges.collectAsState()
+    return when {
+        home.loungeAgent != null ->
+            agentLoungeTitle(
+                home.loungeAgent?.resolveLiveDisplayName { agentId ->
+                    liveAgentNames[agentId]
+                        ?: knownLounges.values.firstNotNullOfOrNull { byChannel ->
+                            byChannel.values.firstOrNull { it.agentId == agentId }?.displayAgentName
+                        }
+                },
+            )
         !home.dm && !home.joint && isAgentLoungeSlug(home.name) -> agentLoungeTitle(null)
         home.sharedChannelWithoutCopy -> stringResource(Res.string.artifacts_scope_shared_channel)
         home.dm -> (home.peerDisplayName ?: home.name).takeIf { it.isNotBlank() }
         home.joint -> home.name
         else -> home.name.takeIf { it.isNotBlank() }?.let { "#$it" }
     }
+}
 
 /** Where it lives, in words (web `artifactHomeWords`). */
 @Composable
