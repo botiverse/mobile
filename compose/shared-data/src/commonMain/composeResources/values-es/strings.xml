@@ -7130,9 +7130,9 @@
     <string name="agent_usage_context">Contexto</string>
     <string name="agent_usage_cache_share">%1$s de la entrada</string>
     <string name="agent_usage_per_turn">Por turno</string>
-    <string name="agent_usage_per_turn_value_one">%1$s · %2$d turno</string>
-    <string name="agent_usage_per_turn_value_few">%1$s · %2$d turnos</string>
-    <string name="agent_usage_per_turn_value_other">%1$s · %2$d turnos</string>
+    <string name="agent_usage_per_turn_value_one">%1$s · %2$s turno</string>
+    <string name="agent_usage_per_turn_value_few">%1$s · %2$s turnos</string>
+    <string name="agent_usage_per_turn_value_other">%1$s · %2$s turnos</string>
     <string name="agent_usage_context_window">Ventana de contexto</string>
     <string name="agent_usage_context_used">%1$s usado</string>
     <string name="agent_usage_models">Modelos</string>

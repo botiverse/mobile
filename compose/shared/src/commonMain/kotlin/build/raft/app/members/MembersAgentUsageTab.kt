@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -38,7 +39,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -66,6 +66,7 @@ import build.raft.app.data.cacheShareOfInput
 import build.raft.app.data.chartAgentUsageTokens
 import build.raft.app.data.defaultNowMillis
 import build.raft.app.data.formatAgentUsageChange
+import build.raft.app.data.formatAgentUsageCount
 import build.raft.app.data.formatAgentUsagePercent
 import build.raft.app.data.formatAgentUsageTokens
 import build.raft.app.data.relativeChange
@@ -78,8 +79,8 @@ import build.raft.app.model.ServerId
 import build.raft.app.model.getModelLabel
 import build.raft.app.observeAgentRuntimeDisplayName
 import build.raft.app.raftArgbHex
+import build.raft.app.raftLocalizedShortDateTime
 import build.raft.app.resources.*
-import build.raft.app.settings.settingsCompactDateLabel
 import build.raft.app.thread.icon
 import build.raft.app.thread.localizedLabel
 import build.raft.designsystem.components.RaftBanner
@@ -574,7 +575,8 @@ private fun AgentUsageFreshness(
         modifier = Modifier.testTag(AgentUsageTestTags.Freshness),
     ) {
         if (!pickedPast && figures.asOf.isNotBlank()) {
-            val formattedTime = settingsCompactDateLabel(figures.asOf, timeContext)
+            // Web `formatShortDateTime(asOf)`: month, day and clock, today's included ("Jun 19, 19:00").
+            val formattedTime = raftLocalizedShortDateTime(figures.asOf, timeContext)
             RaftText(
                 text = stringResource(Res.string.agent_usage_as_of, formattedTime),
                 style = typography.monoMeta,
@@ -666,13 +668,17 @@ private fun AgentUsageFactRow(
     testTag: String,
     value: @Composable ColumnScope.() -> Unit,
 ) {
+    // Web UsageFact: a `116px_1fr` grid, items-baseline; raft-ui DescriptionDetails is `min-h-7`
+    // with its content centred, so a one-line value sits in a 28dp row and the term on its baseline.
     Row(
         modifier = Modifier.fillMaxWidth().testTag(testTag),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalAlignment = Alignment.Top,
     ) {
-        Box(Modifier.width(116.dp)) { term() }
-        Column(Modifier.weight(1f)) { value() }
+        Box(Modifier.width(116.dp).alignByBaseline()) { term() }
+        Column(
+            modifier = Modifier.weight(1f).heightIn(min = 28.dp).alignByBaseline(),
+            verticalArrangement = Arrangement.Center,
+        ) { value() }
     }
 }
 
@@ -713,31 +719,29 @@ private fun AgentUsageTokenTypesSection(figures: AgentUsageFigures) {
         } else {
             val share = if (total != null && total > 0L) value.toDouble() / total.toDouble() else 0.0
             val amountText = formatAgentUsageTokens(value)
-            val fullText =
-                stringResource(
-                    Res.string.agent_usage_amount_with_share,
-                    amountText,
-                    formatAgentUsagePercent(share),
-                )
+            val percentText = formatAgentUsagePercent(share)
+            val fullText = stringResource(Res.string.agent_usage_amount_with_share, amountText, percentText)
+            // Web: `<span font-mono tabular-nums>{tokens}</span> · <span text-foreground-hint>{percent}</span>`
+            // in the details' sans callout; only the amount is mono, only the share is hint.
             val styled =
                 buildAnnotatedString {
+                    append(fullText)
                     val amountStart = fullText.indexOf(amountText)
                     if (amountStart >= 0) {
-                        val amountEnd = amountStart + amountText.length
-                        if (amountStart > 0) {
-                            withStyle(SpanStyle(color = colors.foregroundHint)) { append(fullText.substring(0, amountStart)) }
-                        }
-                        append(amountText)
-                        if (amountEnd < fullText.length) {
-                            withStyle(SpanStyle(color = colors.foregroundHint)) { append(fullText.substring(amountEnd)) }
-                        }
-                    } else {
-                        append(fullText)
+                        addStyle(
+                            SpanStyle(fontFamily = typography.monoMeta.fontFamily, fontFeatureSettings = "tnum"),
+                            amountStart,
+                            amountStart + amountText.length,
+                        )
+                    }
+                    val percentStart = fullText.lastIndexOf(percentText)
+                    if (percentStart >= 0) {
+                        addStyle(SpanStyle(color = colors.foregroundHint), percentStart, percentStart + percentText.length)
                     }
                 }
             RaftText(
                 text = styled,
-                style = typography.callout.copy(fontFamily = typography.monoMeta.fontFamily, fontFeatureSettings = "tnum"),
+                style = typography.callout,
                 color = colors.foreground,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -1028,9 +1032,9 @@ private fun agentUsagePeriodDaysLabel(days: Int): String =
 @Composable
 private fun agentUsagePerTurnValueLabel(tokens: String, turns: Long): String =
     when (agentUsagePluralForm(turns)) {
-        AgentUsagePluralForm.One -> stringResource(Res.string.agent_usage_per_turn_value_one, tokens, turns)
-        AgentUsagePluralForm.Few -> stringResource(Res.string.agent_usage_per_turn_value_few, tokens, turns)
-        AgentUsagePluralForm.Other -> stringResource(Res.string.agent_usage_per_turn_value_other, tokens, turns)
+        AgentUsagePluralForm.One -> stringResource(Res.string.agent_usage_per_turn_value_one, tokens, formatAgentUsageCount(turns))
+        AgentUsagePluralForm.Few -> stringResource(Res.string.agent_usage_per_turn_value_few, tokens, formatAgentUsageCount(turns))
+        AgentUsagePluralForm.Other -> stringResource(Res.string.agent_usage_per_turn_value_other, tokens, formatAgentUsageCount(turns))
     }
 
 @Composable

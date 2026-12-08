@@ -1,6 +1,7 @@
 package build.raft.app.data
 
 import build.raft.app.RaftCoreInternalApi
+import build.raft.app.format.RaftFormatLocale
 
 import build.raft.app.model.MillisPerDay
 import build.raft.app.model.civilDateFromEpochDay
@@ -455,6 +456,25 @@ private fun formatDecimalCompact(value: Double, maxFractionDigits: Int): String 
 /** Percentage formatter mirroring web `Intl.NumberFormat({ style: "percent", maximumFractionDigits: digits })`. */
 @RaftCoreInternalApi fun formatAgentUsagePercent(share: Double, maxFractionDigits: Int = 1): String =
     "${formatDecimalCompact(share * 100.0, maxFractionDigits)}%"
+
+/**
+ * A whole count with the locale's grouping, mirroring web `Intl.NumberFormat(locale)` (ICU `#` in
+ * "{turns, plural, other {# turns}}"): `3,775` (en, ja, ko, zh), `3.775` (pt-BR), `3 775` (ru,
+ * no-break space), and Spanish's minimum of two grouping digits (`3775`, `13.775`).
+ */
+@RaftCoreInternalApi fun formatAgentUsageCount(count: Long, locale: RaftFormatLocale = RaftFormatLocale.current()): String {
+    val digits = abs(count).toString()
+    val sign = if (count < 0) "-" else ""
+    val separator =
+        when (locale) {
+            RaftFormatLocale.Spanish, RaftFormatLocale.BrazilianPortuguese -> "."
+            RaftFormatLocale.Russian -> "\u00A0"
+            else -> ","
+        }
+    if (digits.length <= 3 || (locale == RaftFormatLocale.Spanish && digits.length == 4)) return sign + digits
+    val grouped = digits.reversed().chunked(3).joinToString(separator) { it }.reversed()
+    return sign + grouped
+}
 
 /** Relative-change formatter mirroring web `signDisplay: "exceptZero", maximumFractionDigits: 0`. */
 @RaftCoreInternalApi fun formatAgentUsageChange(change: Double): String {
