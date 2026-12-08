@@ -3,6 +3,7 @@ package build.raft.app.data
 import build.raft.app.RaftCoreInternalApi
 
 import build.raft.app.model.InboxItemKind
+import kotlin.random.Random
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -37,6 +38,16 @@ import kotlinx.serialization.json.putJsonObject
 @RaftCoreInternalApi const val ActivityInPlaceNoopSample = 20
 
 /**
+ * `#raft-architecture:#67` (Stage 2 Rule 2): wait up to 5 minutes for the next covering pull after
+ * a `served_ahead` check; past it (or when Activity hides / backgrounds), emit `served_ahead_expired`
+ * with `not_judged_cause=followup_missing`.
+ */
+@RaftCoreInternalApi const val ActivityServedAheadFollowupTtlMillis = 300_000L
+
+/** Cap on concurrent pending `served_ahead` convergence follow-ups per store. */
+@RaftCoreInternalApi const val ActivityServedAheadFollowupsCap = 200
+
+/**
  * `#triage:#245`: delay before re-checking a `selected=1` `unread=0/N` conflict so observability
  * can confirm whether the server's unread count converges to `0` once the in-flight read lands.
  */
@@ -54,6 +65,39 @@ import kotlinx.serialization.json.putJsonObject
 enum class ActivityInPlaceCheckOutcome(val wireValue: String) {
     Noop("noop"),
     Conflict("conflict"),
+}
+
+/**
+ * `#raft-architecture:#67` (Stage 2 Rules 2 & 3): which axis drifted on a conflict or `served_ahead`
+ * check (`inbox.inplace.field`).
+ */
+enum class ActivityInPlaceDriftField(val wireValue: String) {
+    Position("position"),
+    Unread("unread"),
+    Both("both"),
+}
+
+@RaftCoreInternalApi fun classifyInPlaceDriftField(drifts: Collection<String>): ActivityInPlaceDriftField? {
+    val hasUnread = drifts.any { it == "unread" || it == "mention" }
+    val hasPosition = drifts.any { it == "order" || it == "position" || it == "absent" || it == "appeared" }
+    return when {
+        hasUnread && hasPosition -> ActivityInPlaceDriftField.Both
+        hasUnread -> ActivityInPlaceDriftField.Unread
+        hasPosition -> ActivityInPlaceDriftField.Position
+        else -> null
+    }
+}
+
+private fun defaultServedAheadCheckId(): String {
+    val bytes = Random.Default.nextBytes(8)
+    val hex = "0123456789abcdef"
+    val chars = CharArray(bytes.size * 2)
+    for (i in bytes.indices) {
+        val v = bytes[i].toInt() and 0xFF
+        chars[i * 2] = hex[v ushr 4]
+        chars[i * 2 + 1] = hex[v and 0x0F]
+    }
+    return chars.concatToString()
 }
 
 /** One `activity:inplace_check`, as web emits it. */
@@ -94,6 +138,21 @@ data class ActivityInPlaceCheck(
      * arrival. Null: not known (no read-on-sight registry), not sent.
      */
     val selected: Boolean? = null,
+    /**
+     * `inbox.inplace.field` (`#raft-architecture:#67` Stage 2 Rules 2 & 3): `position`, `unread`,
+     * or `both` on ordinary conflicts, `served_ahead`, `served_ahead_followup`, and `served_ahead_expired`.
+     */
+    val field: ActivityInPlaceDriftField? = null,
+    /**
+     * `inbox.inplace.check_id` (`#raft-architecture:#67` Rule 2): correlates a `served_ahead`
+     * event with its `served_ahead_followup` or `served_ahead_expired`.
+     */
+    val checkId: String? = null,
+    /**
+     * `inbox.inplace.converged` (`#raft-architecture:#67` Rule 2): `"true"` / `"false"` on
+     * `served_ahead_followup`.
+     */
+    val converged: Boolean? = null,
 )
 
 /** Mobile: why the judging list read ran, and whether it was the first one after a return to the foreground. */
@@ -126,6 +185,8 @@ enum class ActivityAuditNotJudgedCause(val wireValue: String) {
     ServerSwitched("server_switched"),
     /** A follow-up read (after an audit's answer was behind the row) whose answer is still behind it. */
     AnswerBehind("answer_behind"),
+    /** `#raft-architecture:#67` Rule 2: a `served_ahead` check waited 5 min or hid without a covering pull. */
+    FollowupMissing("followup_missing"),
 }
 
 /** Web `inbox.inplace.reread` for rows the per-row position rule took (`RereadOutcome` `position`). */
@@ -320,6 +381,9 @@ private fun sanitizeForegroundSyncToken(raw: String?): String? {
         fetchReason?.let { put("inbox.inplace.fetch_reason", it) }
         resumed?.let { put("inbox.inplace.resumed", if (it) "true" else "false") }
         selected?.let { put("inbox.inplace.selected", if (it) "1" else "0") }
+        field?.let { put("inbox.inplace.field", it.wireValue) }
+        checkId?.let { put("inbox.inplace.check_id", it) }
+        converged?.let { put("inbox.inplace.converged", if (it) "true" else "false") }
     }
 
 /**
@@ -361,7 +425,10 @@ private fun InboxItem.isConversationRow(): Boolean =
     kind == InboxItemKind.Thread || kind == InboxItemKind.Channel || kind == InboxItemKind.DirectMessage
 
 /** Not thread-safe: the store calls it under its realtime owner lock. */
-@RaftCoreInternalApi class ActivityInPlaceDriftCheck(private val nowMillis: () -> Long) {
+@RaftCoreInternalApi class ActivityInPlaceDriftCheck(
+    private val nowMillis: () -> Long,
+    private val nextCheckId: () -> String = ::defaultServedAheadCheckId,
+) {
     private class Expectation(
         val trigger: InboxRefreshTrigger,
         val existed: Boolean,
@@ -380,15 +447,40 @@ private fun InboxItem.isConversationRow(): Boolean =
         var readBehind: Int = 0,
     )
 
+    private class PendingServedAheadFollowup(
+        val checkId: String,
+        val entityId: String,
+        val trigger: InboxRefreshTrigger,
+        val rowExisted: Boolean,
+        val field: ActivityInPlaceDriftField,
+        val targetSeq: String?,
+        val sampleRate: Int,
+        val scope: String?,
+        val reread: String?,
+        val recordedAt: Long,
+        val until: Long,
+    )
+
     private val expectations = LinkedHashMap<String, Expectation>()
+    private val servedAheadFollowups = LinkedHashMap<String, PendingServedAheadFollowup>()
     private var noopChecks = 0L
     private var expiredAbsentChecks = 0L
 
     val isEmpty: Boolean
         get() = expectations.isEmpty()
 
+    val hasServedAheadFollowups: Boolean
+        get() = servedAheadFollowups.isNotEmpty()
+
+    val hasPendingWork: Boolean
+        get() = expectations.isNotEmpty() || servedAheadFollowups.isNotEmpty()
+
+    fun nextServedAheadExpiryAtMillis(): Long? =
+        servedAheadFollowups.values.minOfOrNull { it.until }
+
     fun clear() {
         expectations.clear()
+        servedAheadFollowups.clear()
     }
 
     /** A row patched in place by a live message. */
@@ -470,6 +562,312 @@ private fun InboxItem.isConversationRow(): Boolean =
      * re-read, not drift. Returns the checks to send (all conflicts, sampled noops, every patched
      * row's expiry).
      */
+    private fun rememberServedAheadFollowup(
+        scopeId: String,
+        checkId: String,
+        entityId: String,
+        trigger: InboxRefreshTrigger,
+        rowExisted: Boolean,
+        field: ActivityInPlaceDriftField,
+        targetSeq: String?,
+        sampleRate: Int,
+        scope: String?,
+        reread: String?,
+        now: Long,
+    ) {
+        servedAheadFollowups.remove(scopeId)
+        servedAheadFollowups[scopeId] =
+            PendingServedAheadFollowup(
+                checkId = checkId,
+                entityId = entityId,
+                trigger = trigger,
+                rowExisted = rowExisted,
+                field = field,
+                targetSeq = targetSeq,
+                sampleRate = sampleRate,
+                scope = scope,
+                reread = reread,
+                recordedAt = now,
+                until = now + ActivityServedAheadFollowupTtlMillis,
+            )
+        if (servedAheadFollowups.size <= ActivityServedAheadFollowupsCap) return
+        servedAheadFollowups.entries.removeAll { (_, pending) -> now > pending.until }
+        while (servedAheadFollowups.size > ActivityServedAheadFollowupsCap) {
+            servedAheadFollowups.remove(servedAheadFollowups.keys.first())
+        }
+    }
+
+    /**
+     * `#raft-architecture:#67` Rule 2: expires pending `served_ahead` follow-ups that exceeded the
+     * 5-minute TTL (or all pending follow-ups when [forceAll] is true because Activity hid or went
+     * to the background).
+     */
+    fun expireServedAheadFollowups(forceAll: Boolean = false): List<ActivityInPlaceCheck> {
+        if (servedAheadFollowups.isEmpty()) return emptyList()
+        val now = nowMillis()
+        val expired = mutableListOf<ActivityInPlaceCheck>()
+        val iterator = servedAheadFollowups.entries.iterator()
+        while (iterator.hasNext()) {
+            val (_, pending) = iterator.next()
+            if (!forceAll && now <= pending.until) continue
+            iterator.remove()
+            expired += expiredServedAheadCheck(pending, now, backend = null, read = null, scope = pending.scope)
+        }
+        return expired
+    }
+
+    /**
+     * `#raft-architecture:#67` Rule 2: settles a pending `served_ahead` follow-up for [scopeId]
+     * when a subsequent row or `sync_inbox_rows` upsert covers that row. Call BEFORE [checkSyncRow]
+     * / [checkRow] so a newly recorded `served_ahead` waits for the next pull.
+     */
+    fun settleServedAheadFollowupForRow(
+        scopeId: String,
+        localRow: InboxItem?,
+        servedRow: InboxItem,
+        readBehind: Boolean = false,
+        scope: String = ActivityInPlaceScopeSyncRow,
+        backend: String? = null,
+        read: ActivityInPlaceRead? = null,
+    ): ActivityInPlaceCheck? {
+        val pending = servedAheadFollowups[scopeId] ?: return null
+        val now = nowMillis()
+        if (now > pending.until) {
+            servedAheadFollowups.remove(scopeId)
+            return expiredServedAheadCheck(pending, now, backend, read, scope)
+        }
+        if (pending.targetSeq != null && compareActivitySeq(servedRow.latestActivitySeq, pending.targetSeq) < 0) {
+            return null
+        }
+        if (readBehind) return null
+        val drift =
+            if (localRow == null) {
+                listOf("absent")
+            } else {
+                buildList {
+                    if (servedRow.unreadCount != localRow.unreadCount) add("unread")
+                    if (servedRow.hasMention != localRow.hasMention) add("mention")
+                    if (localRow.latestActivitySeq != servedRow.latestActivitySeq) add("position")
+                }
+            }
+        servedAheadFollowups.remove(scopeId)
+        val converged = drift.isEmpty()
+        val followupField = if (converged) pending.field else (classifyInPlaceDriftField(drift) ?: pending.field)
+        val detail =
+            if (localRow == null) {
+                ";absent=1"
+            } else {
+                ";unread=${localRow.unreadCount}/${servedRow.unreadCount}" +
+                    ";mention=${if (localRow.hasMention) 1 else 0}/${if (servedRow.hasMention) 1 else 0}" +
+                    ";position=${localRow.latestActivitySeq ?: "-"}/${servedRow.latestActivitySeq ?: "-"}"
+            }
+        return servedAheadFollowupCheck(
+            pending = pending,
+            entityId = localRow?.key ?: servedRow.key,
+            converged = converged,
+            field = followupField,
+            detail = detail,
+            now = now,
+            scope = scope,
+            backend = backend,
+            read = read,
+        )
+    }
+
+    /**
+     * `#raft-architecture:#67` Rule 2: settles a pending `served_ahead` follow-up when
+     * `sync_inbox_rows` deletes the row (both server and client now remove it, so it converged).
+     */
+    fun settleServedAheadFollowupDeleted(scopeId: String): ActivityInPlaceCheck? {
+        val pending = servedAheadFollowups.remove(scopeId) ?: return null
+        val now = nowMillis()
+        val read = ActivityInPlaceRead(fetchReason = "sync_inbox_rows", resumed = false)
+        if (now > pending.until) {
+            return expiredServedAheadCheck(pending, now, backend = null, read = read, scope = ActivityInPlaceScopeSyncRow)
+        }
+        return servedAheadFollowupCheck(
+            pending = pending,
+            entityId = pending.entityId,
+            converged = true,
+            field = pending.field,
+            detail = ";deleted=1",
+            now = now,
+            scope = ActivityInPlaceScopeSyncRow,
+            backend = null,
+            read = read,
+        )
+    }
+
+    private fun settleServedAheadFollowupsForList(
+        local: List<InboxItem>,
+        served: List<InboxItem>,
+        ahead: Set<String>,
+        localKeys: Set<String>,
+        servedKeys: Set<String>,
+        readBehind: Set<String>,
+        backend: String?,
+        read: ActivityInPlaceRead,
+        liveMoved: (InboxItem) -> Boolean,
+        now: Long,
+    ): List<ActivityInPlaceCheck> {
+        if (servedAheadFollowups.isEmpty()) return emptyList()
+        val settled = mutableListOf<ActivityInPlaceCheck>()
+        val iterator = servedAheadFollowups.entries.iterator()
+        while (iterator.hasNext()) {
+            val (scopeId, pending) = iterator.next()
+            if (now > pending.until) {
+                iterator.remove()
+                settled += expiredServedAheadCheck(pending, now, backend, read, ActivityInPlaceScopeList)
+                continue
+            }
+            val servedRow = served.firstOrNull { it.inPlaceScopeId() == scopeId }
+            val localRow = local.firstOrNull { it.inPlaceScopeId() == scopeId }
+            when {
+                servedRow == null && localRow == null -> {
+                    iterator.remove()
+                    settled +=
+                        servedAheadFollowupCheck(
+                            pending = pending,
+                            entityId = pending.entityId,
+                            converged = true,
+                            field = pending.field,
+                            detail = ";both_absent=1",
+                            now = now,
+                            scope = ActivityInPlaceScopeList,
+                            backend = backend,
+                            read = read,
+                        )
+                }
+                servedRow == null && localRow != null -> {
+                    if (liveMoved(localRow)) continue
+                    iterator.remove()
+                    settled +=
+                        servedAheadFollowupCheck(
+                            pending = pending,
+                            entityId = localRow.key,
+                            converged = false,
+                            field = ActivityInPlaceDriftField.Position,
+                            detail = ";absent=1",
+                            now = now,
+                            scope = ActivityInPlaceScopeList,
+                            backend = backend,
+                            read = read,
+                        )
+                }
+                servedRow != null -> {
+                    if (pending.targetSeq != null && compareActivitySeq(servedRow.latestActivitySeq, pending.targetSeq) < 0) {
+                        continue
+                    }
+                    if (scopeId in readBehind) continue
+                    val drift: List<String>
+                    val detail: String
+                    if (localRow == null) {
+                        drift = listOf("absent")
+                        detail = ";absent=1"
+                    } else {
+                        val localIndex = sharedIndex(local, servedKeys, localRow.key)
+                        val servedIndex = sharedIndex(served, localKeys, localRow.key)
+                        drift =
+                            buildList {
+                                if (servedRow.unreadCount != localRow.unreadCount) add("unread")
+                                if (servedRow.hasMention != localRow.hasMention) add("mention")
+                                if (localIndex != servedIndex) add("order")
+                                if (localRow.latestActivitySeq != servedRow.latestActivitySeq) add("position")
+                            }
+                        detail =
+                            ";unread=${localRow.unreadCount}/${servedRow.unreadCount}" +
+                                ";mention=${if (localRow.hasMention) 1 else 0}/${if (servedRow.hasMention) 1 else 0}" +
+                                ";order=$localIndex/$servedIndex;ahead=${ahead.size}"
+                    }
+                    iterator.remove()
+                    val converged = drift.isEmpty()
+                    val followupField = if (converged) pending.field else (classifyInPlaceDriftField(drift) ?: pending.field)
+                    settled +=
+                        servedAheadFollowupCheck(
+                            pending = pending,
+                            entityId = localRow?.key ?: servedRow.key,
+                            converged = converged,
+                            field = followupField,
+                            detail = detail,
+                            now = now,
+                            scope = ActivityInPlaceScopeList,
+                            backend = backend,
+                            read = read,
+                        )
+                }
+            }
+        }
+        return settled
+    }
+
+    private fun servedAheadFollowupCheck(
+        pending: PendingServedAheadFollowup,
+        entityId: String,
+        converged: Boolean,
+        field: ActivityInPlaceDriftField,
+        detail: String,
+        now: Long,
+        scope: String?,
+        backend: String?,
+        read: ActivityInPlaceRead?,
+    ): ActivityInPlaceCheck =
+        ActivityInPlaceCheck(
+            entityId = entityId,
+            trigger = pending.trigger,
+            rowExisted = pending.rowExisted,
+            result = "served_ahead_followup",
+            outcome = if (converged) ActivityInPlaceCheckOutcome.Noop else ActivityInPlaceCheckOutcome.Conflict,
+            sampleRate = pending.sampleRate,
+            outcomeDetail =
+                "trigger=${pending.trigger.wireValue};existed=${if (pending.rowExisted) 1 else 0}" +
+                    ";result=served_ahead_followup;converged=${if (converged) "true" else "false"}" +
+                    ";field=${field.wireValue};check_id=${pending.checkId}$detail" +
+                    (pending.reread?.let { ";reread=$it" } ?: "") +
+                    ";age_ms=${now - pending.recordedAt}" +
+                    (read?.detail ?: ""),
+            timestampMillis = now,
+            scope = scope,
+            reread = pending.reread,
+            backend = backend,
+            fetchReason = read?.let { it.fetchReason ?: "none" },
+            resumed = read?.resumed,
+            field = field,
+            checkId = pending.checkId,
+            converged = converged,
+        )
+
+    private fun expiredServedAheadCheck(
+        pending: PendingServedAheadFollowup,
+        now: Long,
+        backend: String?,
+        read: ActivityInPlaceRead?,
+        scope: String?,
+    ): ActivityInPlaceCheck =
+        ActivityInPlaceCheck(
+            entityId = pending.entityId,
+            trigger = pending.trigger,
+            rowExisted = pending.rowExisted,
+            result = "served_ahead_expired",
+            outcome = ActivityInPlaceCheckOutcome.Noop,
+            sampleRate = pending.sampleRate,
+            outcomeDetail =
+                "trigger=${pending.trigger.wireValue};existed=${if (pending.rowExisted) 1 else 0}" +
+                    ";result=served_ahead_expired;cause=${ActivityAuditNotJudgedCause.FollowupMissing.wireValue}" +
+                    ";field=${pending.field.wireValue};check_id=${pending.checkId}" +
+                    (pending.reread?.let { ";reread=$it" } ?: "") +
+                    ";age_ms=${now - pending.recordedAt}" +
+                    (read?.detail ?: ""),
+            timestampMillis = now,
+            scope = scope,
+            reread = pending.reread,
+            backend = backend,
+            notJudgedCause = ActivityAuditNotJudgedCause.FollowupMissing,
+            fetchReason = read?.let { it.fetchReason ?: "none" },
+            resumed = read?.resumed,
+            field = pending.field,
+            checkId = pending.checkId,
+        )
+
     fun check(
         local: List<InboxItem>,
         served: List<InboxItem>,
@@ -478,12 +876,24 @@ private fun InboxItem.isConversationRow(): Boolean =
         read: ActivityInPlaceRead = ActivityInPlaceRead(),
         liveMoved: (InboxItem) -> Boolean = { false },
     ): List<ActivityInPlaceCheck> {
-        if (expectations.isEmpty()) return emptyList()
+        if (!hasPendingWork) return emptyList()
         val now = nowMillis()
         val ahead = aheadOfServed(local, served)
         val localKeys = local.asSequence().map { it.key }.filterTo(HashSet()) { it !in ahead }
         val servedKeys = served.asSequence().map { it.key }.filterTo(HashSet()) { it !in ahead }
-        val checks = mutableListOf<ActivityInPlaceCheck>()
+        val checks =
+            settleServedAheadFollowupsForList(
+                local = local,
+                served = served,
+                ahead = ahead,
+                localKeys = localKeys,
+                servedKeys = servedKeys,
+                readBehind = readBehind,
+                backend = backend,
+                read = read,
+                liveMoved = liveMoved,
+                now = now,
+            ).toMutableList()
         val iterator = expectations.entries.iterator()
         while (iterator.hasNext()) {
             val (scopeId, expected) = iterator.next()
@@ -498,10 +908,13 @@ private fun InboxItem.isConversationRow(): Boolean =
             }
             val result: String
             var detail = ""
+            var servedAheadDrift = false
+            var driftList: List<String> = emptyList()
             if (!expected.hasLocalRow) {
                 // Still absent: maybe the lag; wait. Arrived: the re-read was what showed it.
                 if (servedRow == null) continue
                 result = "appeared"
+                driftList = listOf("appeared")
                 detail = ";served_unread=${servedRow.unreadCount}"
             } else if (localRow == null || localRow.latestActivitySeq != expected.seq) {
                 // Done, read away, or moved on since: nothing patched in place to judge.
@@ -509,6 +922,7 @@ private fun InboxItem.isConversationRow(): Boolean =
                 continue
             } else if (servedRow == null) {
                 result = "absent"
+                driftList = listOf("absent")
                 if (liveMoved(localRow)) detail = ";keep=live_moved"
             } else {
                 val seqOrder = compareActivitySeq(servedRow.latestActivitySeq, expected.seq)
@@ -525,12 +939,18 @@ private fun InboxItem.isConversationRow(): Boolean =
                         if (servedRow.unreadCount != localRow.unreadCount) add("unread")
                         if (servedRow.hasMention != localRow.hasMention) add("mention")
                         if (localIndex != servedIndex) add("order")
-                    }.toMutableList()
+                    }
+                driftList = drift
                 // Web: an answer at a newer message than the patched row, that agrees on the unread,
                 // the @ and the order (no row ahead of it here), is a match (`;served_ahead=1`).
                 val servedAheadOnly = seqOrder > 0 && drift.isEmpty() && ahead.isEmpty()
-                if (seqOrder > 0 && !servedAheadOnly) drift.add(0, "served_ahead")
-                result = if (drift.isEmpty()) "match" else drift.joinToString("+")
+                servedAheadDrift = seqOrder > 0 && !servedAheadOnly
+                result =
+                    when {
+                        servedAheadDrift -> "served_ahead"
+                        drift.isEmpty() -> "match"
+                        else -> drift.joinToString("+")
+                    }
                 detail =
                     ";unread=${localRow.unreadCount}/${servedRow.unreadCount}" +
                         ";mention=${if (localRow.hasMention) 1 else 0}/${if (servedRow.hasMention) 1 else 0}" +
@@ -539,11 +959,53 @@ private fun InboxItem.isConversationRow(): Boolean =
                         if (servedAheadOnly) ";served_ahead=1" else ""
             }
             iterator.remove()
+            if (servedAheadDrift) {
+                val checkId = nextCheckId()
+                val field = classifyInPlaceDriftField(driftList) ?: ActivityInPlaceDriftField.Position
+                val entityId = localRow?.key ?: servedRow?.key ?: scopeId
+                val rawDrift = if (driftList.isEmpty()) "ahead" else driftList.joinToString("+")
+                rememberServedAheadFollowup(
+                    scopeId = scopeId,
+                    checkId = checkId,
+                    entityId = entityId,
+                    trigger = expected.trigger,
+                    rowExisted = expected.existed,
+                    field = field,
+                    targetSeq = servedRow?.latestActivitySeq,
+                    sampleRate = 1,
+                    scope = ActivityInPlaceScopeList,
+                    reread = expected.reread,
+                    now = now,
+                )
+                checks +=
+                    ActivityInPlaceCheck(
+                        entityId = entityId,
+                        trigger = expected.trigger,
+                        rowExisted = expected.existed,
+                        result = "served_ahead",
+                        outcome = ActivityInPlaceCheckOutcome.Noop,
+                        sampleRate = 1,
+                        outcomeDetail =
+                            "trigger=${expected.trigger.wireValue};existed=${if (expected.existed) 1 else 0};result=served_ahead" +
+                                "$detail;served_ahead_drift=$rawDrift;field=${field.wireValue};check_id=$checkId" +
+                                webListSuffix(expected, now, readBehindAlways = false) + read.detail,
+                        timestampMillis = now,
+                        scope = ActivityInPlaceScopeList,
+                        reread = expected.reread,
+                        backend = backend,
+                        fetchReason = read.fetchReason ?: "none",
+                        resumed = read.resumed,
+                        field = field,
+                        checkId = checkId,
+                    )
+                continue
+            }
             val agrees =
                 result == "match" ||
                     (result == "appeared" && expected.reread != ActivityInPlaceRereadUnfollowed)
             // Every conflict; one agreement in ActivityInPlaceNoopSample (counted, so exact over a session).
             if (agrees && noopChecks++ % ActivityInPlaceNoopSample != 0L) continue
+            val conflictField = if (agrees) null else classifyInPlaceDriftField(driftList)
             checks +=
                 ActivityInPlaceCheck(
                     entityId = localRow?.key ?: servedRow?.key ?: scopeId,
@@ -554,6 +1016,7 @@ private fun InboxItem.isConversationRow(): Boolean =
                     sampleRate = if (agrees) ActivityInPlaceNoopSample else 1,
                     outcomeDetail =
                         "trigger=${expected.trigger.wireValue};existed=${if (expected.existed) 1 else 0};result=$result$detail" +
+                            (conflictField?.let { ";field=${it.wireValue}" } ?: "") +
                             webListSuffix(expected, now, readBehindAlways = false) + read.detail,
                     timestampMillis = now,
                     scope = ActivityInPlaceScopeList,
@@ -561,6 +1024,7 @@ private fun InboxItem.isConversationRow(): Boolean =
                     backend = backend,
                     fetchReason = read.fetchReason ?: "none",
                     resumed = read.resumed,
+                    field = conflictField,
                 )
         }
         return checks
@@ -589,8 +1053,11 @@ private fun InboxItem.isConversationRow(): Boolean =
         }
         val result: String
         val detail: String
+        var servedAheadDrift = false
+        var driftList: List<String> = emptyList()
         if (!expected.hasLocalRow) {
             result = "appeared"
+            driftList = listOf("appeared")
             detail = ";served_unread=${servedRow.unreadCount}"
         } else if (localRow == null || localRow.latestActivitySeq != expected.seq) {
             expectations.remove(scopeId)
@@ -606,20 +1073,65 @@ private fun InboxItem.isConversationRow(): Boolean =
                 buildList {
                     if (servedRow.unreadCount != localRow.unreadCount) add("unread")
                     if (servedRow.hasMention != localRow.hasMention) add("mention")
-                }.toMutableList()
+                }
+            driftList = drift
             val servedAheadOnly = seqOrder > 0 && drift.isEmpty()
-            if (seqOrder > 0 && !servedAheadOnly) drift.add(0, "served_ahead")
-            result = if (drift.isEmpty()) "match" else drift.joinToString("+")
+            servedAheadDrift = seqOrder > 0 && !servedAheadOnly
+            result =
+                when {
+                    servedAheadDrift -> "served_ahead"
+                    drift.isEmpty() -> "match"
+                    else -> drift.joinToString("+")
+                }
             detail =
                 ";unread=${localRow.unreadCount}/${servedRow.unreadCount}" +
                     ";mention=${if (localRow.hasMention) 1 else 0}/${if (servedRow.hasMention) 1 else 0}" +
                     if (servedAheadOnly) ";served_ahead=1" else ""
         }
         expectations.remove(scopeId)
+        if (servedAheadDrift) {
+            val checkId = nextCheckId()
+            val field = classifyInPlaceDriftField(driftList) ?: ActivityInPlaceDriftField.Unread
+            val entityId = localRow?.key ?: servedRow.key
+            rememberServedAheadFollowup(
+                scopeId = scopeId,
+                checkId = checkId,
+                entityId = entityId,
+                trigger = expected.trigger,
+                rowExisted = expected.existed,
+                field = field,
+                targetSeq = servedRow.latestActivitySeq,
+                sampleRate = 1,
+                scope = ActivityInPlaceScopeSyncRow,
+                reread = expected.reread,
+                now = now,
+            )
+            return ActivityInPlaceCheck(
+                entityId = entityId,
+                trigger = expected.trigger,
+                rowExisted = expected.existed,
+                result = "served_ahead",
+                outcome = ActivityInPlaceCheckOutcome.Noop,
+                sampleRate = 1,
+                outcomeDetail =
+                    "trigger=${expected.trigger.wireValue};existed=${if (expected.existed) 1 else 0};result=served_ahead" +
+                        "$detail;served_ahead_drift=${driftList.joinToString("+")};field=${field.wireValue};check_id=$checkId" +
+                        webListSuffix(expected, now, readBehindAlways = false) + read.detail,
+                timestampMillis = now,
+                scope = ActivityInPlaceScopeSyncRow,
+                reread = expected.reread,
+                backend = null,
+                fetchReason = read.fetchReason ?: "none",
+                resumed = read.resumed,
+                field = field,
+                checkId = checkId,
+            )
+        }
         val agrees =
             result == "match" ||
                 (result == "appeared" && expected.reread != ActivityInPlaceRereadUnfollowed)
         if (agrees && noopChecks++ % ActivityInPlaceNoopSample != 0L) return null
+        val conflictField = if (agrees) null else classifyInPlaceDriftField(driftList)
         return ActivityInPlaceCheck(
             entityId = localRow?.key ?: servedRow.key,
             trigger = expected.trigger,
@@ -629,6 +1141,7 @@ private fun InboxItem.isConversationRow(): Boolean =
             sampleRate = if (agrees) ActivityInPlaceNoopSample else 1,
             outcomeDetail =
                 "trigger=${expected.trigger.wireValue};existed=${if (expected.existed) 1 else 0};result=$result$detail" +
+                    (conflictField?.let { ";field=${it.wireValue}" } ?: "") +
                     webListSuffix(expected, now, readBehindAlways = false) + read.detail,
             timestampMillis = now,
             scope = ActivityInPlaceScopeSyncRow,
@@ -636,6 +1149,7 @@ private fun InboxItem.isConversationRow(): Boolean =
             backend = null,
             fetchReason = read.fetchReason ?: "none",
             resumed = read.resumed,
+            field = conflictField,
         )
     }
 
@@ -722,13 +1236,49 @@ private fun InboxItem.isConversationRow(): Boolean =
                 if (judged.hasMention != local.hasMention) add("mention")
                 if (localSeq != judgedSeq) add("position")
             }
+        val servedAhead = localSeq != null && servedSeq != null && compareActivitySeq(servedSeq, localSeq) > 0
+        if (servedAhead && drift.isNotEmpty()) {
+            val checkId = nextCheckId()
+            val field = classifyInPlaceDriftField(drift) ?: ActivityInPlaceDriftField.Position
+            local.inPlaceScopeId()?.let { scopeId ->
+                rememberServedAheadFollowup(
+                    scopeId = scopeId,
+                    checkId = checkId,
+                    entityId = local.key,
+                    trigger = trigger,
+                    rowExisted = true,
+                    field = field,
+                    targetSeq = servedSeq,
+                    sampleRate = 1,
+                    scope = ActivityInPlaceScopeRow,
+                    reread = ActivityInPlaceRereadPosition,
+                    now = now,
+                )
+            }
+            return rowCheck(
+                entityId = local.key,
+                trigger = trigger,
+                outcome = ActivityInPlaceCheckOutcome.Noop,
+                result = "served_ahead",
+                detail = "$detail;served_ahead_drift=${drift.joinToString("+")};field=${field.wireValue};check_id=$checkId",
+                sampleRate = 1,
+                backend = backend,
+                notJudgedCause = null,
+                now = now,
+                field = field,
+                checkId = checkId,
+            ) to false
+        }
         val agrees = drift.isEmpty()
         val sampled = agrees && audit == null
         if (sampled && noopChecks++ % ActivityInPlaceNoopSample != 0L) return null to false
         val upToAnswer = behind && merged != null
         val result = (if (agrees) "match" else drift.joinToString("+")) + if (upToAnswer) "_up_to_answer" else ""
+        val conflictField = if (agrees) null else classifyInPlaceDriftField(drift)
         val fullDetail =
-            detail + if (upToAnswer) ";answer_behind=1;merged=${judged.unreadCount}/${judgedSeq ?: "-"}$mergeNote" else ""
+            detail +
+                (conflictField?.let { ";field=${it.wireValue}" } ?: "") +
+                if (upToAnswer) ";answer_behind=1;merged=${judged.unreadCount}/${judgedSeq ?: "-"}$mergeNote" else ""
         return rowCheck(
             entityId = local.key,
             trigger = trigger,
@@ -738,7 +1288,8 @@ private fun InboxItem.isConversationRow(): Boolean =
             sampleRate = if (sampled) ActivityInPlaceNoopSample else 1,
             backend = backend,
             notJudgedCause = null,
-            now = now
+            now = now,
+            field = conflictField,
         ) to upToAnswer
     }
 
@@ -770,7 +1321,9 @@ private fun InboxItem.isConversationRow(): Boolean =
         sampleRate: Int,
         backend: String?,
         notJudgedCause: ActivityAuditNotJudgedCause?,
-        now: Long
+        now: Long,
+        field: ActivityInPlaceDriftField? = null,
+        checkId: String? = null,
     ): ActivityInPlaceCheck =
         ActivityInPlaceCheck(
             entityId = entityId,
@@ -786,6 +1339,8 @@ private fun InboxItem.isConversationRow(): Boolean =
             reread = ActivityInPlaceRereadPosition,
             backend = backend,
             notJudgedCause = notJudgedCause,
+            field = field,
+            checkId = checkId,
         )
 
     /**
@@ -944,5 +1499,6 @@ private fun String.outcomeDetailField(key: String): String? {
         notJudgedCause = null,
         fetchReason = null,
         resumed = null,
+        field = if (outcome == ActivityInPlaceCheckOutcome.Conflict) ActivityInPlaceDriftField.Unread else null,
     )
 }

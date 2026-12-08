@@ -129,6 +129,11 @@ class InboxFetchReasonHeaderTest {
             "invalidate:conversation_read_all" to InboxFetchReason.Manual,
             "sync_changes" to InboxFetchReason.SyncUnpatchable,
             "sync_reset" to InboxFetchReason.SyncReset,
+            "inbox_reset_rows_unavailable" to InboxFetchReason.SyncReset,
+            "reconnect_after_socket_down" to InboxFetchReason.Reconnect,
+            "invalidate:read_ack" to InboxFetchReason.Manual,
+            "invalidate:local_mark_unread:home" to InboxFetchReason.Manual,
+            "invalidate:authenticated" to InboxFetchReason.Initial,
         ).forEach { (source, expected) ->
             assertEquals(expected, activityUnreadSummaryFetchReason(source), source)
         }

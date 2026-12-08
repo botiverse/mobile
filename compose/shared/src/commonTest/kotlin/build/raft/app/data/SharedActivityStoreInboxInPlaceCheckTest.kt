@@ -1073,6 +1073,189 @@ class SharedActivityStoreInboxInPlaceCheckTest {
         assertEquals(ActivityInPlaceCheckOutcome.Conflict, stillUnreadWhileSelected.outcome)
         assertEquals("served_ahead+unread", stillUnreadWhileSelected.result)
         assertEquals("0/1", stillUnreadWhileSelected.fields()["unread"])
+        assertEquals(ActivityInPlaceDriftField.Unread, stillUnreadWhileSelected.field)
         assertNull(stillUnreadWhileSelected.copy(selected = true).selectedUnreadZeroServedCountOrNull())
+    }
+
+    // --- #raft-architecture:#67 Stage 2 Rules 2 & 3: served_ahead follow-up + field split ---
+
+    @Test
+    fun servedAheadSeparatesFromConflictsAndSettlesOnNextCoveringPull() {
+        var now = 1_000L
+        var seqId = 0
+        val drift = ActivityInPlaceDriftCheck(nowMillis = { now }, nextCheckId = { "chk-${++seqId}" })
+        val local = channelRow.copy(latestActivitySeq = "11", unreadCount = 1)
+        val aheadServed = channelRow.copy(latestActivitySeq = "12", unreadCount = 2)
+
+        // 1. First served_ahead with unread drift -> noop, result=served_ahead, field=unread, check_id=chk-1.
+        drift.notePatched(local, InboxRefreshTrigger.MessageNew)
+        val initial = drift.check(local = listOf(local, otherRow), served = listOf(aheadServed, otherRow)).single()
+        assertEquals("served_ahead", initial.result)
+        assertEquals(ActivityInPlaceCheckOutcome.Noop, initial.outcome)
+        assertEquals(ActivityInPlaceDriftField.Unread, initial.field)
+        assertEquals("chk-1", initial.checkId)
+        assertEquals(1, initial.sampleRate)
+        assertNull(initial.converged)
+
+        val initialAttrs = initial.stateTransitionTraceAttrs()
+        assertEquals("unread", initialAttrs.getValue("inbox.inplace.field").jsonPrimitive.content)
+        assertEquals("chk-1", initialAttrs.getValue("inbox.inplace.check_id").jsonPrimitive.content)
+        assertNull(initialAttrs["inbox.inplace.converged"])
+
+        // 2. Next covering pull matches -> served_ahead_followup, converged=true, noop, same check_id & sample_rate.
+        now += 5_000L
+        val converged =
+            drift.check(local = listOf(aheadServed, otherRow), served = listOf(aheadServed, otherRow)).single()
+        assertEquals("served_ahead_followup", converged.result)
+        assertEquals(ActivityInPlaceCheckOutcome.Noop, converged.outcome)
+        assertEquals("chk-1", converged.checkId)
+        assertEquals(true, converged.converged)
+        assertEquals(ActivityInPlaceDriftField.Unread, converged.field)
+        assertEquals(initial.sampleRate, converged.sampleRate)
+
+        val convergedAttrs = converged.stateTransitionTraceAttrs()
+        assertEquals("true", convergedAttrs.getValue("inbox.inplace.converged").jsonPrimitive.content)
+        assertEquals("chk-1", convergedAttrs.getValue("inbox.inplace.check_id").jsonPrimitive.content)
+        assertEquals("unread", convergedAttrs.getValue("inbox.inplace.field").jsonPrimitive.content)
+
+        // 3. Another served_ahead (unread + order -> both) where next pull still disagrees -> conflict + converged=false.
+        now += 1_000L
+        drift.notePatched(local, InboxRefreshTrigger.MessageNew)
+        val initialBoth =
+            drift.check(local = listOf(otherRow, local), served = listOf(aheadServed, otherRow)).single()
+        assertEquals("served_ahead", initialBoth.result)
+        assertEquals(ActivityInPlaceCheckOutcome.Noop, initialBoth.outcome)
+        assertEquals(ActivityInPlaceDriftField.Both, initialBoth.field)
+        assertEquals("chk-2", initialBoth.checkId)
+
+        now += 5_000L
+        val notConverged =
+            drift.check(
+                local = listOf(otherRow, aheadServed.copy(unreadCount = 1)),
+                served = listOf(aheadServed, otherRow),
+            ).single()
+        assertEquals("served_ahead_followup", notConverged.result)
+        assertEquals(ActivityInPlaceCheckOutcome.Conflict, notConverged.outcome)
+        assertEquals("chk-2", notConverged.checkId)
+        assertEquals(false, notConverged.converged)
+        assertEquals(ActivityInPlaceDriftField.Both, notConverged.field)
+        assertEquals(initialBoth.sampleRate, notConverged.sampleRate)
+        assertEquals("false", notConverged.stateTransitionTraceAttrs().getValue("inbox.inplace.converged").jsonPrimitive.content)
+
+        // 4. sync_row path: served_ahead followed by settleServedAheadFollowupForRow (converged=true) and delete.
+        now += 1_000L
+        drift.notePatched(local, InboxRefreshTrigger.MessageNew)
+        val syncInitial = drift.checkSyncRow("channel-1", local, aheadServed)!!
+        assertEquals("served_ahead", syncInitial.result)
+        assertEquals(ActivityInPlaceCheckOutcome.Noop, syncInitial.outcome)
+        assertEquals(ActivityInPlaceDriftField.Unread, syncInitial.field)
+        assertEquals("chk-3", syncInitial.checkId)
+
+        now += 2_000L
+        val syncFollowup = drift.settleServedAheadFollowupForRow("channel-1", aheadServed, aheadServed)!!
+        assertEquals("served_ahead_followup", syncFollowup.result)
+        assertEquals(ActivityInPlaceCheckOutcome.Noop, syncFollowup.outcome)
+        assertEquals("chk-3", syncFollowup.checkId)
+        assertEquals(true, syncFollowup.converged)
+        assertEquals(syncInitial.sampleRate, syncFollowup.sampleRate)
+
+        // 5. row path (position_audit): served_ahead (unread + position -> both) followed by delete settlement.
+        now += 1_000L
+        val (rowInitial, rowFollowupFlag) =
+            drift.checkRow(
+                local = local,
+                served = aheadServed,
+                trigger = InboxRefreshTrigger.PositionAudit,
+                backend = "risingwave",
+                audit = ActivityRowAudit(moved = false, followup = false),
+                merged = aheadServed,
+                mergeNote = "",
+            )
+        assertFalse(rowFollowupFlag)
+        assertEquals("served_ahead", rowInitial!!.result)
+        assertEquals(ActivityInPlaceCheckOutcome.Noop, rowInitial.outcome)
+        assertEquals(ActivityInPlaceDriftField.Both, rowInitial.field)
+        assertEquals("chk-4", rowInitial.checkId)
+
+        now += 2_000L
+        val deleteFollowup = drift.settleServedAheadFollowupDeleted("channel-1")!!
+        assertEquals("served_ahead_followup", deleteFollowup.result)
+        assertEquals(ActivityInPlaceCheckOutcome.Noop, deleteFollowup.outcome)
+        assertEquals("chk-4", deleteFollowup.checkId)
+        assertEquals(true, deleteFollowup.converged)
+        assertEquals(rowInitial.sampleRate, deleteFollowup.sampleRate)
+    }
+
+    @Test
+    fun servedAheadExpiresAfterFiveMinutesOrSurfaceHideWithFollowupMissing() = runTest {
+        val aheadServed = channelRow.copy(latestActivitySeq = "12", unreadCount = 3)
+
+        // Case A: expires after 5 minutes (ActivityServedAheadFollowupTtlMillis) with no subsequent pull.
+        val fTimeout = loadedStore(listOf(listOf(otherRow, channelRow), listOf(aheadServed, otherRow)))
+        fTimeout.store.dispatch(live("m-11", channelId = "channel-1", seq = 11L))
+        untilReconcile()
+        val first = fTimeout.sent.single().check
+        assertEquals("served_ahead", first.result)
+        assertEquals(ActivityInPlaceCheckOutcome.Noop, first.outcome)
+        assertEquals(ActivityInPlaceDriftField.Unread, first.field)
+
+        advanceTimeBy(ActivityServedAheadFollowupTtlMillis + 5L)
+        runCurrent()
+        assertEquals(2, fTimeout.sent.size)
+        val expiredTimeout = fTimeout.sent.last().check
+        assertEquals("served_ahead_expired", expiredTimeout.result)
+        assertEquals(ActivityInPlaceCheckOutcome.Noop, expiredTimeout.outcome)
+        assertEquals(ActivityAuditNotJudgedCause.FollowupMissing, expiredTimeout.notJudgedCause)
+        assertEquals(first.checkId, expiredTimeout.checkId)
+        assertEquals(first.field, expiredTimeout.field)
+        assertEquals(first.sampleRate, expiredTimeout.sampleRate)
+        assertEquals(
+            "followup_missing",
+            expiredTimeout.stateTransitionTraceAttrs().getValue("inbox.inplace.not_judged_cause").jsonPrimitive.content
+        )
+
+        // Case B: expires immediately when Activity hides.
+        val fHidden = loadedStore(listOf(listOf(otherRow, channelRow), listOf(aheadServed, otherRow)))
+        fHidden.store.dispatch(live("m-11", channelId = "channel-1", seq = 11L))
+        untilReconcile()
+        val firstHidden = fHidden.sent.single().check
+        assertEquals("served_ahead", firstHidden.result)
+
+        fHidden.store.dispatch(SharedActivityIntent.SurfaceHidden)
+        runCurrent()
+        assertEquals(2, fHidden.sent.size)
+        val expiredHidden = fHidden.sent.last().check
+        assertEquals("served_ahead_expired", expiredHidden.result)
+        assertEquals(ActivityAuditNotJudgedCause.FollowupMissing, expiredHidden.notJudgedCause)
+        assertEquals(firstHidden.checkId, expiredHidden.checkId)
+        assertEquals(firstHidden.sampleRate, expiredHidden.sampleRate)
+    }
+
+    @Test
+    fun ordinaryConflictsCarryFieldAttributeForPositionUnreadAndBoth() {
+        var now = 0L
+        val drift = ActivityInPlaceDriftCheck(nowMillis = { now })
+        val row = channelRow.copy(latestActivitySeq = "11", unreadCount = 1)
+
+        // Unread-only conflict.
+        drift.notePatched(row, InboxRefreshTrigger.MessageNew)
+        val unread = drift.check(local = listOf(row, otherRow), served = listOf(row.copy(unreadCount = 3), otherRow)).single()
+        assertEquals(ActivityInPlaceCheckOutcome.Conflict, unread.outcome)
+        assertEquals(ActivityInPlaceDriftField.Unread, unread.field)
+        assertEquals("unread", unread.stateTransitionTraceAttrs().getValue("inbox.inplace.field").jsonPrimitive.content)
+
+        // Order-only conflict -> position.
+        drift.notePatched(row, InboxRefreshTrigger.MessageNew)
+        val order = drift.check(local = listOf(otherRow, row), served = listOf(row, otherRow)).single()
+        assertEquals(ActivityInPlaceCheckOutcome.Conflict, order.outcome)
+        assertEquals(ActivityInPlaceDriftField.Position, order.field)
+        assertEquals("position", order.stateTransitionTraceAttrs().getValue("inbox.inplace.field").jsonPrimitive.content)
+
+        // Both unread and order -> both.
+        drift.notePatched(row, InboxRefreshTrigger.MessageNew)
+        val both = drift.check(local = listOf(otherRow, row), served = listOf(row.copy(unreadCount = 4), otherRow)).single()
+        assertEquals(ActivityInPlaceCheckOutcome.Conflict, both.outcome)
+        assertEquals(ActivityInPlaceDriftField.Both, both.field)
+        assertEquals("both", both.stateTransitionTraceAttrs().getValue("inbox.inplace.field").jsonPrimitive.content)
     }
 }
