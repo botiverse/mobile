@@ -36,7 +36,7 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.node.DelegatingNode
-import androidx.compose.ui.node.GlobalPositionAwareModifierNode
+import androidx.compose.ui.node.LayoutAwareModifierNode
 import androidx.compose.ui.node.ModifierNodeElement
 import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.platform.testTag
@@ -380,7 +380,7 @@ private data class ThreadOriginalPullOutsidePressElement(
 
 private class ThreadOriginalPullOutsidePressNode(
     var state: ThreadOriginalPullState,
-) : DelegatingNode(), GlobalPositionAwareModifierNode {
+) : DelegatingNode(), LayoutAwareModifierNode {
     private var layoutCoordinates: LayoutCoordinates? = null
 
     init {
@@ -400,7 +400,7 @@ private class ThreadOriginalPullOutsidePressNode(
         )
     }
 
-    override fun onGloballyPositioned(coordinates: LayoutCoordinates) {
+    override fun onPlaced(coordinates: LayoutCoordinates) {
         layoutCoordinates = coordinates
     }
 
@@ -547,7 +547,13 @@ internal fun ThreadOriginalPullDown(
         onDismiss = { state.close() },
         modifier =
             modifier
-                .onGloballyPositioned { state.panelBottomInRootPx = it.boundsInRoot().bottom }
+                .then(
+                    if (state.isOpen) {
+                        Modifier.onGloballyPositioned { state.panelBottomInRootPx = it.boundsInRoot().bottom }
+                    } else {
+                        Modifier
+                    }
+                )
                 .then(backSwipeDismiss),
         paneTitle = paneTitle,
         reducedMotion = reducedMotion,

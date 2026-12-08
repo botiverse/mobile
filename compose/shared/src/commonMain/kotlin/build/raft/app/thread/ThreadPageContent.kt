@@ -83,6 +83,7 @@ import androidx.compose.material3.Text
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
 import build.raft.app.compat.pager.LocalActivity
 import androidx.compose.ui.platform.LocalDensity
@@ -1223,9 +1224,9 @@ private fun rememberThreadPageContentScaffoldSlotsContent(
         postScaffoldOverlays = postScaffoldOverlays,
         composerDock = composerDockSlot,
         rootModifier =
-            Modifier.onGloballyPositioned { coordinates ->
-                onLayoutGeneration(coordinates.size.width, coordinates.size.height)
-                val pageWidthDp = coordinates.size.width / sideCardsDensity
+            Modifier.onSizeChanged { size ->
+                onLayoutGeneration(size.width, size.height)
+                val pageWidthDp = size.width / sideCardsDensity
                 if (pageWidthDp != sideCardsPageWidthDp) sideCardsPageWidthDp = pageWidthDp
             }.then(data.taskConversationHead?.let { Modifier.taskHeadFloatOutsidePress(it) } ?: Modifier)
                 .then(if (isReplyThread) Modifier.threadOriginalPullOutsidePress(originalPullController.state) else Modifier),

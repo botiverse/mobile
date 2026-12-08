@@ -31,6 +31,7 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.findRootCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalTextToolbar
 import androidx.compose.ui.platform.TextToolbar
@@ -145,12 +146,20 @@ internal class ThreadInPlaceTextSelectionHost(
      * Kept in a plain field while no selection or toolbar is active so per-frame IME/scroll
      * `onGloballyPositioned` updates do not trigger Compose snapshot state writes (#proj-mobile:#486).
      */
+    private var latestViewportCoordinates: LayoutCoordinates? = null
     private var latestViewportInWindow: Rect? = null
     private var viewportInWindowState by mutableStateOf<Rect?>(null)
     private var viewportObserverCount: Int = 0
 
     val viewportInWindow: Rect?
         get() = viewportInWindowState
+
+    internal fun onViewportPlaced(coordinates: LayoutCoordinates) {
+        latestViewportCoordinates = coordinates
+        if (active != null || viewportObserverCount > 0) {
+            updateViewport(coordinates.boundsInWindow())
+        }
+    }
 
     internal fun updateViewport(bounds: Rect) {
         latestViewportInWindow = bounds
@@ -160,9 +169,14 @@ internal class ThreadInPlaceTextSelectionHost(
     }
 
     internal fun syncViewport() {
-        val latest = latestViewportInWindow
-        if (latest != null && latest != viewportInWindowState) {
-            viewportInWindowState = latest
+        val latest =
+            latestViewportCoordinates?.takeIf { it.isAttached }?.boundsInWindow()
+                ?: latestViewportInWindow
+        if (latest != null) {
+            latestViewportInWindow = latest
+            if (latest != viewportInWindowState) {
+                viewportInWindowState = latest
+            }
         }
     }
 
@@ -555,7 +569,10 @@ internal class ThreadInPlaceSelectionController(
 
     internal fun onBodyPositioned(coordinates: LayoutCoordinates) {
         bodyCoordinates = coordinates
-        if (menuRequested || mouseSelectionEnded) bodyLayoutTick++
+        if (menuRequested || mouseSelectionEnded) {
+            host.syncViewport()
+            bodyLayoutTick++
+        }
     }
 
     /** Window-space bar anchor for the current frame (snapshot reads keep it live), or null to hide. */
@@ -771,10 +788,15 @@ internal fun ThreadInPlaceSelectableBody(
     ) {
         // Ctrl/Cmd+C and the system text menu copy through the clipboard, not copySelection: clean them too.
         RaftCleanCopyClipboardScope {
+            val bodyPositionModifier =
+                if (controller.hasSelection) {
+                    Modifier.onGloballyPositioned(controller::onBodyPositioned)
+                } else {
+                    Modifier.onPlaced(controller::onBodyPositioned)
+                }
             SelectionContainer(
                 controller.selectionState,
-                Modifier
-                    .onGloballyPositioned(controller::onBodyPositioned)
+                bodyPositionModifier
                     .threadInPlaceMouseSelectionEnd(controller),
             ) {
                 content()
@@ -784,21 +806,25 @@ internal fun ThreadInPlaceSelectableBody(
     // A page pushed over this one drops the selection first, so its popup bar goes while this
     // page still composes (once covered it may not). Only while there is one: every message has a
     // controller.
-    if (controller.hasSelection) RaftDismissOnPageCover { controller.clear() }
-    // A kept-alive page that goes inactive (hidden shell tab) drops its selection so the popup
-    // bar cannot linger over the visible page.
-    val pageActive = LocalRaftPageActive.current
-    LaunchedEffect(pageActive, controller) {
-        if (!pageActive && controller.hasSelection) {
-            diagnosticsLogger("thread_in_place_selection_page_inactive_clear messageId=${controller.messageId}")
-            controller.clear()
+    val hasSelection = controller.hasSelection
+    // Guarded behind `hasSelection` so every idle row on a departing thread does not subscribe
+    // to `LocalRaftPageActive` invalidations on push.
+    val pageActive = if (hasSelection) LocalRaftPageActive.current else false
+    if (hasSelection) {
+        RaftDismissOnPageCover { controller.clear() }
+        // A kept-alive page that goes inactive (hidden shell tab) drops its selection so the popup
+        // bar cannot linger over the visible page.
+        LaunchedEffect(pageActive, controller) {
+            if (!pageActive && controller.hasSelection) {
+                diagnosticsLogger("thread_in_place_selection_page_inactive_clear messageId=${controller.messageId}")
+                controller.clear()
+            }
         }
     }
     // Long-press starts on a word; the default is the whole message, so widen it once when a
     // selection appears. Later handle drags are left alone (that is how a partial pick is made).
     // Only for a finger: a mouse selection appears on the first drag move, and widening it there
     // moved its anchor to the message start for the rest of the drag (artin, 2026-10-29).
-    val hasSelection = controller.hasSelection
     LaunchedEffect(controller, hasSelection) {
         if (hasSelection && controller.linkLongPressOwnsGesture) {
             // A long press on a link opened the message menu; the selection it also started is dropped.

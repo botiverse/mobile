@@ -82,8 +82,8 @@ import build.raft.app.compat.ui.keyboardDismissModeInteractiveIOS
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.onSizeChanged
 import build.raft.app.compat.pager.LocalActivity
 import androidx.compose.ui.platform.LocalDensity
@@ -2443,9 +2443,15 @@ private fun ThreadMessagesListContent(
                             }
                         }
                     }
-                    .onGloballyPositioned { coordinates ->
-                        if (imeTailDrawProbe.enabled) viewportPixelProbeBounds.update(coordinates)
-                    }
+                    .then(
+                        if (imeTailDrawProbe.enabled) {
+                            Modifier.onGloballyPositioned { coordinates ->
+                                viewportPixelProbeBounds.update(coordinates)
+                            }
+                        } else {
+                            Modifier
+                        }
+                    )
         ) {
             // Search in this thread's bar (web ThreadSearchBar, the strip under the panel's header)
             // lies over the top of the list, right under the header, out of the list's flow like the
@@ -2594,8 +2600,8 @@ private fun ThreadMessagesListContent(
                     .then(
                         if (inPlaceSelectionViewportHost?.enabled == true) {
                             // In-place selection bar stays inside the list's visible viewport.
-                            Modifier.onGloballyPositioned { coordinates ->
-                                inPlaceSelectionViewportHost.updateViewport(coordinates.boundsInWindow())
+                            Modifier.onPlaced { coordinates ->
+                                inPlaceSelectionViewportHost.onViewportPlaced(coordinates)
                             }
                         } else {
                             Modifier
@@ -2608,7 +2614,8 @@ private fun ThreadMessagesListContent(
                                 (if (offlineLastKnownChrome.insetActive) ThreadOfflineLastKnownTipHeight else 0.dp).roundToPx()
                             }
                     )
-                    // Initial focused alignment and reading anchor: run after layout, before the frame draws.
+                    // Initial focused alignment and reading anchor: must run post-measure/layout
+                    // (not inside onPlaced, where UNDISPATCHED scrollToItem -> forceRemeasure throws).
                     .onGloballyPositioned {
                         alignInitialFocusedAfterLayout()
                         keepReadingAnchorAfterLayout()

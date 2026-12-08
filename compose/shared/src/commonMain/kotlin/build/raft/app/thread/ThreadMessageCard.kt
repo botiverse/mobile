@@ -108,7 +108,7 @@ import build.raft.designsystem.components.raftPointerHoverPosition
 import build.raft.designsystem.components.raftStateOverlay
 import build.raft.designsystem.components.rememberRaftStateOverlay
 import androidx.compose.ui.layout.layout
-import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.onClick
@@ -1506,7 +1506,7 @@ private fun ThreadMessageCardContent(
                 .background(RaftColor.Canvas)
                 .raftPointerHover(rowHoverSource, enabled = interactive)
                 .raftPointerHoverPosition(enabled = hoverToolbar != null) { rowPointerOver = it != null }
-                .onGloballyPositioned { coordinates ->
+                .onPlaced { coordinates ->
                     childContextMenus.rowCoordinates = coordinates
                     inlineControls.rowCoordinates = coordinates
                     inPlaceSelection?.rowCoordinates = coordinates

@@ -377,7 +377,9 @@ internal fun ThreadImageAttachmentContent(
     // original file) show a still. Other images keep the plain static request.
     val animates = mayAnimate && sourcePlan.sourceIsThumbnail && !sourcePlan.sourceIsRasterPreview
     var onScreen by remember { mutableStateOf(false) }
-    val pageActive = LocalRaftPageActive.current
+    // Only animated thumbnails need to pause when covered; skipping LocalRaftPageActive for
+    // static images prevents every image row on a departing thread from recomposing on push.
+    val pageActive = if (animates) LocalRaftPageActive.current else false
     val shareCaptureActive = LocalThreadShareCaptureActive.current
     val onScreenModifier =
         if (animates) {

@@ -8,7 +8,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.node.CompositionLocalConsumerModifierNode
-import androidx.compose.ui.node.GlobalPositionAwareModifierNode
+import androidx.compose.ui.node.LayoutAwareModifierNode
 import androidx.compose.ui.node.ModifierNodeElement
 import androidx.compose.ui.node.currentValueOf
 import androidx.compose.ui.platform.InspectorInfo
@@ -154,7 +154,7 @@ private data class ThreadMessageInlineControlElement(
 private class ThreadMessageInlineControlNode(
     var role: String,
     var onNearTap: (() -> Unit)?,
-) : Modifier.Node(), CompositionLocalConsumerModifierNode, GlobalPositionAwareModifierNode {
+) : Modifier.Node(), CompositionLocalConsumerModifierNode, LayoutAwareModifierNode {
     private var registeredControls: ThreadMessageInlineControls? = null
     private var lastCoordinates: LayoutCoordinates? = null
     private val forwardNearTap: () -> Unit = { onNearTap?.invoke() }
@@ -181,7 +181,7 @@ private class ThreadMessageInlineControlNode(
         }
     }
 
-    override fun onGloballyPositioned(coordinates: LayoutCoordinates) {
+    override fun onPlaced(coordinates: LayoutCoordinates) {
         lastCoordinates = coordinates
         registerWithControls(currentValueOf(LocalThreadMessageInlineControls), coordinates)
     }
