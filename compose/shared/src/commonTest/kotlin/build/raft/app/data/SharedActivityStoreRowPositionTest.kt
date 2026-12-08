@@ -21,6 +21,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 /**
  * `inbox_row_position_v1` (#triage:#244, inbox redesign step 2) at the store: what the contract cases
@@ -65,7 +66,8 @@ class SharedActivityStoreRowPositionTest {
         lists: List<InboxSnapshot>,
         rowPosition: Boolean = true,
         peopleActivityRows: Boolean = false,
-        versions: PerReceiverStateVersionStore = PerReceiverStateVersionStore(InMemoryRaftKeyValueStore())
+        versions: PerReceiverStateVersionStore = PerReceiverStateVersionStore(InMemoryRaftKeyValueStore()),
+        inPlaceCheckSink: (serverId: String, check: ActivityInPlaceCheck) -> Unit = { _, _ -> },
     ): Fixture {
         val inbox = RecordingInbox(lists)
         val store =
@@ -78,6 +80,7 @@ class SharedActivityStoreRowPositionTest {
                 inboxInPlaceEnabled = { true },
                 inboxRowPositionEnabled = { rowPosition },
                 peopleActivityRowsEnabled = { peopleActivityRows },
+                inPlaceCheckSink = inPlaceCheckSink,
             )
         store.dispatch(SharedActivityIntent.LoadInitial)
         runCurrent()
@@ -725,6 +728,259 @@ class SharedActivityStoreRowPositionTest {
             runCurrent()
             assertEquals("101", off.row(targetChannelRow.key).latestActivitySeq)
         }
+    }
+
+    @Test
+    fun liftedRowLeftOutByLaggingFirstWindowIsKeptAtTopWithBadgeDeltaAndSingleRowReread() = runTest {
+        val other =
+            activityItem("other-1").copy(
+                lastMessageAt = "2026-11-11T09:00:00.000Z",
+                latestActivitySeq = "200",
+                readStateLatestActivitySeq = "200",
+                unreadCount = 0,
+            )
+        val tailRow =
+            activityItem("tail-1", unreadCount = 1).copy(
+                lastMessageAt = "2026-11-11T08:00:00.000Z",
+                latestActivitySeq = "50",
+                readStateLatestActivitySeq = "50",
+            )
+        val initial = snapshot(listOf(other, tailRow), hasMore = true, totalCount = 40, totalUnreadCount = 1)
+        val lagging = snapshot(listOf(other), hasMore = true, totalCount = 40, totalUnreadCount = 1)
+        val checks = mutableListOf<ActivityInPlaceCheck>()
+        val f = loadedStore(listOf(initial, lagging), inPlaceCheckSink = { _, check -> checks += check })
+
+        // Live message lifts tailRow to index 0 (seq 51, unread 2).
+        f.store.dispatch(
+            SharedActivityIntent.ApplyRealtimeEvent(
+                MessageNew(message("m-51", channelId = "tail-1", seq = 51L, timestamp = "2026-11-11T10:00:00.000Z"))
+            )
+        )
+        runCurrent()
+        assertEquals(listOf(tailRow.key, other.key), f.store.state.value.items.map { it.key })
+        assertEquals("51", f.row(tailRow.key).latestActivitySeq)
+        assertEquals(2, f.row(tailRow.key).unreadCount)
+        assertEquals(2, f.store.state.value.totalUnreadCount)
+
+        // Lagging first-window refresh omits tailRow: kept at index 0, badge keeps +1 delta, single row re-read scheduled.
+        f.store.dispatch(SharedActivityIntent.Refresh)
+        runCurrent()
+        assertEquals(listOf(tailRow.key, other.key), f.store.state.value.items.map { it.key })
+        assertEquals("51", f.row(tailRow.key).latestActivitySeq)
+        assertEquals(2, f.row(tailRow.key).unreadCount)
+        assertEquals(2, f.store.state.value.totalUnreadCount)
+        val absentCheck = checks.firstOrNull { it.result == "absent" }
+        assertTrue(absentCheck != null && ";keep=live_moved" in absentCheck.outcomeDetail, "expected ;keep=live_moved in $checks")
+
+        // Single-row re-read runs with catch_up_retry and catches up to seq 51.
+        advanceTimeBy(ActivityRowRereadDelayMillis + 1L)
+        runCurrent()
+        assertEquals(1, f.inbox.rowReads.size)
+        assertEquals(listOf("tail-1"), f.inbox.rowReads.single().rowIds)
+        assertEquals(InboxFetchReason.PositionReread, f.inbox.rowReads.single().reason)
+        assertEquals(InboxRefreshTrigger.CatchUpRetry, f.inbox.rowReads.single().trigger?.trigger)
+        val caughtUp =
+            tailRow.copy(
+                lastMessageAt = "2026-11-11T10:00:00.000Z",
+                latestActivitySeq = "51",
+                readStateLatestActivitySeq = "51",
+                unreadCount = 2,
+            )
+        f.inbox.rowAnswer!!.complete(DataResult.Content(snapshot(listOf(caughtUp), totalCount = 40, totalUnreadCount = 2)))
+        runCurrent()
+        assertEquals(listOf(tailRow.key, other.key), f.store.state.value.items.map { it.key })
+        assertEquals("51", f.row(tailRow.key).latestActivitySeq)
+        assertEquals(2, f.row(tailRow.key).unreadCount)
+        assertEquals(2, f.inbox.listReadCount, "no row_missing list re-read")
+    }
+
+    @Test
+    fun liftedRowOmittedOnceByLaggingRowReadThenListedNeverLeavesList() = runTest {
+        val other =
+            activityItem("other-1").copy(
+                lastMessageAt = "2026-11-11T09:00:00.000Z",
+                latestActivitySeq = "200",
+                readStateLatestActivitySeq = "200",
+            )
+        val tailRow =
+            activityItem("tail-1", unreadCount = 1).copy(
+                lastMessageAt = "2026-11-11T08:00:00.000Z",
+                latestActivitySeq = "50",
+                readStateLatestActivitySeq = "50",
+            )
+        val initial = snapshot(listOf(other, tailRow), hasMore = true, totalCount = 40, totalUnreadCount = 1)
+        val lagging = snapshot(listOf(other), hasMore = true, totalCount = 40, totalUnreadCount = 1)
+        val f = loadedStore(listOf(initial, lagging))
+
+        f.store.dispatch(
+            SharedActivityIntent.ApplyRealtimeEvent(
+                MessageNew(message("m-51", channelId = "tail-1", seq = 51L, timestamp = "2026-11-11T10:00:00.000Z"))
+            )
+        )
+        runCurrent()
+        f.store.dispatch(SharedActivityIntent.Refresh)
+        runCurrent()
+
+        // First row read still lags and omits tail-1: row stays in list and retries.
+        advanceTimeBy(ActivityRowRereadDelayMillis + 1L)
+        runCurrent()
+        assertEquals(1, f.inbox.rowReads.size)
+        f.inbox.rowAnswer!!.complete(DataResult.Content(snapshot(emptyList())))
+        runCurrent()
+        assertEquals(listOf(tailRow.key, other.key), f.store.state.value.items.map { it.key })
+
+        // Second row read lists tail-1 at seq 51: stays without ever flashing away or re-reading the list.
+        advanceTimeBy(ActivityRowRereadDelayMillis + 1L)
+        runCurrent()
+        assertEquals(2, f.inbox.rowReads.size)
+        val caughtUp =
+            tailRow.copy(
+                lastMessageAt = "2026-11-11T10:00:00.000Z",
+                latestActivitySeq = "51",
+                readStateLatestActivitySeq = "51",
+                unreadCount = 2,
+            )
+        f.inbox.rowAnswer!!.complete(DataResult.Content(snapshot(listOf(caughtUp))))
+        runCurrent()
+        assertEquals(listOf(tailRow.key, other.key), f.store.state.value.items.map { it.key })
+        assertEquals("51", f.row(tailRow.key).latestActivitySeq)
+        assertEquals(2, f.row(tailRow.key).unreadCount)
+        assertEquals(2, f.inbox.listReadCount, "no row_missing list re-read")
+    }
+
+    @Test
+    fun liftedRowOmittedAcrossRowReadAndAllRetriesIsRemovedWithoutListRereadAndSubtractsDeltaAboveBaseline() = runTest {
+        val other =
+            activityItem("other-1").copy(
+                lastMessageAt = "2026-11-11T09:00:00.000Z",
+                latestActivitySeq = "200",
+                readStateLatestActivitySeq = "200",
+            )
+        val tailRow =
+            activityItem("tail-1", unreadCount = 1).copy(
+                lastMessageAt = "2026-11-11T08:00:00.000Z",
+                latestActivitySeq = "50",
+                readStateLatestActivitySeq = "50",
+            )
+        val initial = snapshot(listOf(other, tailRow), hasMore = true, totalCount = 40, totalUnreadCount = 1)
+        val lagging = snapshot(listOf(other), hasMore = true, totalCount = 40, totalUnreadCount = 1)
+        val f = loadedStore(listOf(initial, lagging))
+
+        f.store.dispatch(
+            SharedActivityIntent.ApplyRealtimeEvent(
+                MessageNew(message("m-51", channelId = "tail-1", seq = 51L, timestamp = "2026-11-11T10:00:00.000Z"))
+            )
+        )
+        runCurrent()
+        f.store.dispatch(SharedActivityIntent.Refresh)
+        runCurrent()
+
+        repeat(ActivityRowInsertMaxRetries + 1) { attempt ->
+            advanceTimeBy(ActivityRowRereadDelayMillis + 1L)
+            runCurrent()
+            assertEquals(attempt + 1, f.inbox.rowReads.size)
+            f.inbox.rowAnswer!!.complete(DataResult.Content(snapshot(emptyList())))
+            runCurrent()
+            if (attempt < ActivityRowInsertMaxRetries) {
+                assertEquals(listOf(tailRow.key, other.key), f.store.state.value.items.map { it.key })
+            }
+        }
+        advanceTimeBy(ActivityRealtimeBackgroundRefreshIntervalMillis + 1L)
+        runCurrent()
+
+        assertEquals(listOf(other.key), f.store.state.value.items.map { it.key })
+        assertEquals(39, f.store.state.value.snapshot?.totalCount)
+        // Lagging answer's totalUnreadCount=1 already counted baseline=1; removing subtracts 2 - 1 = 1.
+        assertEquals(1, f.store.state.value.totalUnreadCount)
+        assertEquals(ActivityRowInsertMaxRetries + 1, f.inbox.rowReads.size)
+        assertEquals(2, f.inbox.listReadCount, "no row_missing list re-read")
+    }
+
+    @Test
+    fun answerDeliveringLiveMovedPositionClearsKeepSoLaterFirstWindowOmittingItDropsIt() = runTest {
+        val other =
+            activityItem("other-1").copy(
+                lastMessageAt = "2026-11-11T09:00:00.000Z",
+                latestActivitySeq = "200",
+                readStateLatestActivitySeq = "200",
+            )
+        val tailRow =
+            activityItem("tail-1", unreadCount = 1).copy(
+                lastMessageAt = "2026-11-11T08:00:00.000Z",
+                latestActivitySeq = "50",
+                readStateLatestActivitySeq = "50",
+            )
+        val caughtUp =
+            tailRow.copy(
+                lastMessageAt = "2026-11-11T10:00:00.000Z",
+                latestActivitySeq = "51",
+                readStateLatestActivitySeq = "51",
+                unreadCount = 2,
+            )
+        val f =
+            loadedStore(
+                listOf(
+                    snapshot(listOf(other, tailRow), hasMore = false, totalCount = 2, totalUnreadCount = 1),
+                    snapshot(listOf(caughtUp, other), hasMore = false, totalCount = 2, totalUnreadCount = 2),
+                    snapshot(listOf(other), hasMore = false, totalCount = 1, totalUnreadCount = 0),
+                )
+            )
+
+        f.store.dispatch(
+            SharedActivityIntent.ApplyRealtimeEvent(
+                MessageNew(message("m-51", channelId = "tail-1", seq = 51L, timestamp = "2026-11-11T10:00:00.000Z"))
+            )
+        )
+        runCurrent()
+        // First refresh delivers seq 51 -> clears liveMovedSeq.
+        f.store.dispatch(SharedActivityIntent.Refresh)
+        runCurrent()
+        assertEquals("51", f.row(tailRow.key).latestActivitySeq)
+
+        // Second refresh omits tail-1 -> dropped immediately, no catch_up_retry row read.
+        f.store.dispatch(SharedActivityIntent.Refresh)
+        runCurrent()
+        advanceTimeBy(ActivityRowRereadDelayMillis + 1L)
+        runCurrent()
+        assertEquals(listOf(other.key), f.store.state.value.items.map { it.key })
+        assertEquals(emptyList(), f.inbox.rowReads)
+    }
+
+    @Test
+    fun liftedRowPastFallbackTimeBoundIsNotKeptWhenFirstWindowOmitsIt() = runTest {
+        val other =
+            activityItem("other-1").copy(
+                lastMessageAt = "2026-11-11T09:00:00.000Z",
+                latestActivitySeq = "200",
+                readStateLatestActivitySeq = "200",
+            )
+        val tailRow =
+            activityItem("tail-1", unreadCount = 1).copy(
+                lastMessageAt = "2026-11-11T08:00:00.000Z",
+                latestActivitySeq = "50",
+                readStateLatestActivitySeq = "50",
+            )
+        val f =
+            loadedStore(
+                listOf(
+                    snapshot(listOf(other, tailRow), hasMore = false, totalCount = 2, totalUnreadCount = 1),
+                    snapshot(listOf(other), hasMore = false, totalCount = 1, totalUnreadCount = 0),
+                )
+            )
+
+        f.store.dispatch(
+            SharedActivityIntent.ApplyRealtimeEvent(
+                MessageNew(message("m-51", channelId = "tail-1", seq = 51L, timestamp = "2026-11-11T10:00:00.000Z"))
+            )
+        )
+        runCurrent()
+        advanceTimeBy(ActivityLiveMovedKeepMillis + 1L)
+        f.store.dispatch(SharedActivityIntent.Refresh)
+        runCurrent()
+        advanceTimeBy(ActivityRowRereadDelayMillis + 1L)
+        runCurrent()
+        assertEquals(listOf(other.key), f.store.state.value.items.map { it.key })
+        assertEquals(emptyList(), f.inbox.rowReads)
     }
 
     private fun readState(channelId: String, maxReadSeq: Long, version: Long = 2L) =

@@ -236,16 +236,27 @@ class SharedActivityStorePositionAuditTest {
     }
 
     @Test
-    fun anAuditedRowTheAnswerLeavesOutIsNotJudgedAndTheListIsRead() = runTest {
+    fun anAuditedRowTheAnswerLeavesOutIsNotJudgedAndRetriesBeforeRemovingWithoutListReread() = runTest {
         val f = loadedStore(listOf(snapshot(listOf(channelRow))))
         applyLive(f, 20)
         untilRowRead()
         f.inbox.rowAnswer!!.complete(DataResult.Content(snapshot(emptyList())))
-        advanceTimeBy(ActivityRealtimeBackgroundRefreshIntervalMillis + 1L)
         runCurrent()
 
         assertEquals(ActivityAuditNotJudgedCause.RowMissing, f.audits.single().notJudgedCause)
-        assertEquals(InboxRefreshTrigger.RowMissing, f.inbox.listReads.last().trigger?.trigger)
+        // #raft-architecture:#66: a live-moved row omitted by a row read retries ActivityRowInsertMaxRetries
+        // times (the view may lag) and is then removed without triggering a `row_missing` list re-read.
+        assertEquals(listOf(channelRow.key), f.store.state.value.items.map { it.key })
+        repeat(ActivityRowInsertMaxRetries) {
+            untilRowRead()
+            f.inbox.rowAnswer!!.complete(DataResult.Content(snapshot(emptyList())))
+            runCurrent()
+        }
+        advanceTimeBy(ActivityRealtimeBackgroundRefreshIntervalMillis + 1L)
+        runCurrent()
+
+        assertEquals(emptyList(), f.store.state.value.items)
+        assertEquals(1, f.inbox.listReads.size, "no row_missing list re-read for a live-moved row")
     }
 
     @Test

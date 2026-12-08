@@ -159,6 +159,11 @@ internal sealed interface ActivityRowStep {
     @Serializable
     @SerialName("readStateGone")
     data object ReadStateGone : ActivityRowStep
+
+    /** `left_out` only: an answer that leaves the row out arrives (`firstWindow` or decisive `rowRead`). */
+    @Serializable
+    @SerialName("leftOut")
+    data class LeftOut(val by: String) : ActivityRowStep
 }
 
 /**
@@ -221,9 +226,9 @@ internal data class ActivityRowDecision(
 /** The `row` expectation keys of formatVersion 1 (README "Expectations"). */
 internal val ActivityRowStateKeys = setOf("unreadCount", "hasMention", "position", "mentionOnly", "readSeq", "readSeqCeiling")
 
-private val ActivityRowActs = setOf("liveMessage", "answer", "read", "markUnread", "syncDelete", "readState", "readStateGone")
+private val ActivityRowActs = setOf("liveMessage", "answer", "read", "markUnread", "syncDelete", "readState", "readStateGone", "leftOut")
 
-private val ActivityRowRules = setOf("position", "predicate", "sync_inbox_row", "read_state_fold")
+private val ActivityRowRules = setOf("position", "predicate", "sync_inbox_row", "read_state_fold", "left_out")
 
 private val ActivityRowFoldEventNames = setOf("markUnread", "read")
 

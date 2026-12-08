@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raft.build/contract-cases/activity-row/case.schema.json",
   "title": "Activity row contract case",
-  "description": "One Activity row rule web, the app and the server must agree on: the per-row position rule (a served row plus live messages, answers and reads, and whether the row is re-read) the unread predicate (does a live message count for this viewer), how a sync inbox_row change applies to a held row, or how the read-state ledger folds into the row's read seq. See README.md in this directory.",
+  "description": "One Activity row rule web, the app and the server must agree on: the per-row position rule (a served row plus live messages, answers and reads, and whether the row is re-read) the unread predicate (does a live message count for this viewer), how a sync inbox_row change applies to a held row, how the read-state ledger folds into the row's read seq, or what an answer that leaves the row out does to it. See README.md in this directory.",
   "type": "object",
   "additionalProperties": false,
   "required": ["formatVersion", "id", "rule", "title", "status", "given", "steps"],
@@ -17,8 +17,8 @@
       "pattern": "^[a-z][a-z0-9_]*$"
     },
     "rule": {
-      "description": "position: the per-row position rule (given.row, steps, expect.row/reread). predicate: the unread predicate (given.viewer/scope/message, no steps, expect.verdict). sync_inbox_row: GET /api/sync/changes inbox_row changes on a held row (given.row; an upsert is an `answer` step, a delete a `syncDelete` step; expect.row/reread/removed). read_state_fold: each accepted read-state version (`readState`, `readStateGone`) folded into the row's read seq and ceiling (given.row, steps, checkpoints[].events, expect.row; no reread).",
-      "enum": ["position", "predicate", "sync_inbox_row", "read_state_fold"]
+      "description": "position: the per-row position rule (given.row, steps, expect.row/reread). predicate: the unread predicate (given.viewer/scope/message, no steps, expect.verdict). sync_inbox_row: GET /api/sync/changes inbox_row changes on a held row (given.row; an upsert is an `answer` step, a delete a `syncDelete` step; expect.row/reread/removed). read_state_fold: each accepted read-state version (`readState`, `readStateGone`) folded into the row's read seq and ceiling (given.row, steps, checkpoints[].events, expect.row; no reread). left_out: an answer that leaves the row out (a `leftOut` step), after live messages may have moved it forward (given.row, steps, expect.row/reread/removed).",
+      "enum": ["position", "predicate", "sync_inbox_row", "read_state_fold", "left_out"]
     },
     "title": { "type": "string", "minLength": 1 },
     "why": { "description": "Why the rule is what it is, in a sentence or two.", "type": "string" },
@@ -75,7 +75,7 @@
       "then": {
         "properties": {
           "given": { "type": "object", "required": ["row"], "properties": { "row": true, "viewer": false, "scope": false, "message": false } },
-          "steps": { "type": "array", "items": { "type": "object", "properties": { "act": { "not": { "enum": ["syncDelete", "readState", "readStateGone"] } } } } },
+          "steps": { "type": "array", "items": { "type": "object", "properties": { "act": { "not": { "enum": ["syncDelete", "readState", "readStateGone", "leftOut"] } } } } },
           "checkpoints": { "type": "array", "items": { "type": "object", "properties": { "removed": false, "events": false } } },
           "expect": { "$ref": "#/$defs/positionExpectation" }
         }
@@ -86,7 +86,18 @@
       "then": {
         "properties": {
           "given": { "type": "object", "required": ["row"], "properties": { "row": true, "viewer": false, "scope": false, "message": false } },
-          "steps": { "type": "array", "items": { "type": "object", "properties": { "act": { "not": { "enum": ["readState", "readStateGone"] } } } } },
+          "steps": { "type": "array", "items": { "type": "object", "properties": { "act": { "not": { "enum": ["readState", "readStateGone", "leftOut"] } } } } },
+          "checkpoints": { "type": "array", "items": { "type": "object", "properties": { "events": false } } },
+          "expect": { "$ref": "#/$defs/syncExpectation" }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "rule": { "const": "left_out" } } },
+      "then": {
+        "properties": {
+          "given": { "type": "object", "required": ["row"], "properties": { "row": true, "viewer": false, "scope": false, "message": false } },
+          "steps": { "type": "array", "items": { "type": "object", "properties": { "act": { "not": { "enum": ["syncDelete", "readState", "readStateGone"] } } } } },
           "checkpoints": { "type": "array", "items": { "type": "object", "properties": { "events": false } } },
           "expect": { "$ref": "#/$defs/syncExpectation" }
         }
@@ -97,7 +108,7 @@
       "then": {
         "properties": {
           "given": { "type": "object", "required": ["row"], "properties": { "row": true, "viewer": false, "scope": false, "message": false } },
-          "steps": { "type": "array", "items": { "type": "object", "properties": { "act": { "not": { "const": "syncDelete" } } } } },
+          "steps": { "type": "array", "items": { "type": "object", "properties": { "act": { "not": { "enum": ["syncDelete", "leftOut"] } } } } },
           "checkpoints": { "type": "array", "items": { "type": "object", "properties": { "removed": false, "reread": false } } },
           "expect": { "$ref": "#/$defs/foldExpectation" },
           "decision": {
@@ -281,6 +292,15 @@
           "properties": {
             "act": { "const": "readStateGone" }
           }
+        },
+        {
+          "description": "left_out only: an answer that leaves the row out arrives. by: firstWindow = a first-window list answer (offset 0: it answers for the top of the list); rowRead = a single-row re-read (?ids=<row>) asked for this row that the client accepts as decisive (it re-asks while the view may still be behind the write; README, the left-out rule 3).",
+          "additionalProperties": false,
+          "required": ["act", "by"],
+          "properties": {
+            "act": { "const": "leftOut" },
+            "by": { "enum": ["firstWindow", "rowRead"] }
+          }
         }
       ]
     },
@@ -305,7 +325,7 @@
       "properties": {
         "row": { "$ref": "#/$defs/rowState" },
         "reread": { "description": "Some step since the case started asked to re-read this one row (not which request; never the list).", "type": "boolean" },
-        "removed": { "description": "sync_inbox_row only: the row is no longer held (a syncDelete applied). With true, `row` is not given.", "type": "boolean" },
+        "removed": { "description": "sync_inbox_row and left_out only: the row is no longer held (a syncDelete applied, or an answer that leaves it out removed it). With true, `row` is not given.", "type": "boolean" },
         "verdict": { "$ref": "#/$defs/verdict" },
         "flagOn": {
           "description": "Predicate cases: the verdict where a read-side flag is on for the reader's server, when it differs from `verdict` (the flag-off rule). Keyed by the flag; a loader passes that flag's answer to the shared rule as input (activityLiveUnread `rules`) and asserts this verdict, and asserts `verdict` with it off.",
@@ -363,7 +383,7 @@
         "afterStep": { "description": "1-based index into `steps`.", "type": "integer", "minimum": 1 },
         "row": { "$ref": "#/$defs/rowState" },
         "reread": { "description": "Some step up to this one asked to re-read the row.", "type": "boolean" },
-        "removed": { "description": "sync_inbox_row only: the row is no longer held after this step.", "type": "boolean" },
+        "removed": { "description": "sync_inbox_row and left_out only: the row is no longer held after this step.", "type": "boolean" },
         "events": {
           "description": "read_state_fold only, after a readState or readStateGone step: what that fold gave the row. An array of reducer events in order (`read` is a read at the accepted maxReadSeq; [] = nothing new), or \"forget\": drop the row's read seq and ceiling.",
           "anyOf": [

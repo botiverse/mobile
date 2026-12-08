@@ -32,8 +32,15 @@ import kotlinx.atomicfu.locks.synchronized
 /** The route's `ids` limit (server `INBOX_ROW_IDS_MAX`). */
 @RaftCoreInternalApi const val ActivityRowRereadIdsMax: Int = 50
 
-/** Answers that may leave an insert ask's row out (view lag behind write) before stopping (web `ROW_INSERT_RETRIES`). */
+/** Answers that may leave an insert ask's row, or a live-moved row (`leftOut`), out (view lag behind write) first (web `ROW_INSERT_RETRIES`). */
 @RaftCoreInternalApi const val ActivityRowInsertMaxRetries: Int = 2
+
+/**
+ * Fallback time bound on a live move (web `LIVE_MOVED_KEEP_MS`, #raft-architecture:#66):
+ * the rule keeps a row by position, not time; this only stops a row whose re-read keeps failing
+ * from being kept forever.
+ */
+@RaftCoreInternalApi const val ActivityLiveMovedKeepMillis: Long = 90_000L
 
 /** Rows with a kept state; past this the oldest go (web `ROW_STATE_CAP`). */
 @RaftCoreInternalApi const val ActivityRowPositionStateCap: Int = 500
@@ -43,6 +50,12 @@ import kotlinx.atomicfu.locks.synchronized
     val position: String?,
     val applied: List<ActivityRowAppliedSeq>,
     val inversionObserved: Boolean,
+    /** #raft-architecture:#66: live move outstanding until an answer delivers this position. */
+    val liveMovedSeq: String? = null,
+    /** Timestamp when [liveMovedSeq] was last moved (fallback bound [ActivityLiveMovedKeepMillis]). */
+    val liveMovedAtMillis: Long? = null,
+    /** Unread count the server's totals already had for this row before the live move. */
+    val liveMovedBaseline: Int? = null,
 ) {
     /** The position the row shows with this state ([activityRowDisplayPosition]). */
     fun displayPosition(): String? = applied.lastOrNull { it.moves }?.seq ?: position
@@ -69,7 +82,10 @@ import kotlinx.atomicfu.locks.synchronized
  * Beside it, per row, the highest seq the viewer read ([ActivityRowState.readSeq]): a fact about the
  * conversation's reads, not about the row's position, so it is kept when the position state is not.
  */
-@RaftCoreInternalApi class ActivityRowPositionLedger(private val cap: Int = ActivityRowPositionStateCap) {
+@RaftCoreInternalApi class ActivityRowPositionLedger(
+    private val cap: Int = ActivityRowPositionStateCap,
+    private val nowMillis: () -> Long = { 0L },
+) {
     private val lock = SynchronizedObject()
     private val states = LinkedHashMap<String, ActivityRowClientState>()
     private val readSeqs = LinkedHashMap<String, String>()
@@ -95,7 +111,27 @@ import kotlinx.atomicfu.locks.synchronized
             inversionObserved = if (valid) kept!!.inversionObserved else false,
             readSeq = readSeq,
             readSeqCeiling = readSeqCeiling,
+            liveMovedSeq = if (valid) kept!!.liveMovedSeq else null,
         )
+    }
+
+    /** The row's reducer state for an answer that leaves it out: a live move past [ActivityLiveMovedKeepMillis] no longer counts. Web `leftOutStateOf`. */
+    fun leftOutStateOf(row: InboxItem): ActivityRowState {
+        val state = stateOf(row)
+        if (state.liveMovedSeq == null) return state
+        val at = row.activityRowScopeId()?.let { synchronized(lock) { states[it]?.liveMovedAtMillis } }
+        return if (at != null && nowMillis() - at <= ActivityLiveMovedKeepMillis) state else state.copy(liveMovedSeq = null)
+    }
+
+    /** Whether a first-window answer leaving out [row] would keep it (live move within fallback bound). Web `isLiveMovedRow`. */
+    fun isLiveMovedRow(row: InboxItem): Boolean = leftOutStateOf(row).liveMovedSeq != null
+
+    /** The unread count the server's totals already had for [scopeId] before its live move (0 if none). */
+    fun liveMovedBaseline(scopeId: String): Int = synchronized(lock) { states[scopeId]?.liveMovedBaseline ?: 0 }
+
+    /** The row is gone: drop its kept position / live-move state (web `forgetRowState`). */
+    fun forget(scopeId: String) {
+        synchronized(lock) { states.remove(scopeId) }
     }
 
     /** The state kept for [row] is the one [stateOf] uses (web `kept_state=1`). */
@@ -104,10 +140,34 @@ import kotlinx.atomicfu.locks.synchronized
         return kept.displayPosition() == row.latestActivitySeq
     }
 
-    fun keep(scopeId: String, row: ActivityRowState) {
+    /**
+     * Keep [row] as the reducer's state for [scopeId] (web `keepRowState`). A live move ([ActivityRowState.liveMovedSeq])
+     * is timed from when it last moved; [baseline] starts a move (the unread the server's totals had before it),
+     * else the move's prior baseline is kept.
+     */
+    fun keep(scopeId: String, row: ActivityRowState, baseline: Int? = null) {
         synchronized(lock) {
+            val prior = states[scopeId]
+            val movedSeq = row.liveMovedSeq
+            val movedAt =
+                if (movedSeq == null) {
+                    null
+                } else if (prior?.liveMovedSeq == movedSeq && prior.liveMovedAtMillis != null) {
+                    prior.liveMovedAtMillis
+                } else {
+                    nowMillis()
+                }
+            val movedBaseline = if (movedSeq == null) null else (baseline ?: prior?.liveMovedBaseline ?: 0)
             states.remove(scopeId)
-            states[scopeId] = ActivityRowClientState(row.position, row.applied, row.inversionObserved)
+            states[scopeId] =
+                ActivityRowClientState(
+                    position = row.position,
+                    applied = row.applied,
+                    inversionObserved = row.inversionObserved,
+                    liveMovedSeq = movedSeq,
+                    liveMovedAtMillis = movedAt,
+                    liveMovedBaseline = movedBaseline,
+                )
             while (states.size > cap) states.remove(states.keys.first())
             row.readSeq?.let { raiseReadSeqLocked(scopeId, it) }
         }
@@ -397,6 +457,7 @@ import kotlinx.atomicfu.locks.synchronized
         ActivityRowRereadReason.NullPosition -> InboxRefreshTrigger.RowNullPosition
         ActivityRowRereadReason.Unjudged -> InboxRefreshTrigger.RowUnjudged
         ActivityRowRereadReason.PartialRead -> InboxRefreshTrigger.RowPartialRead
+        ActivityRowRereadReason.LiveMoved -> InboxRefreshTrigger.CatchUpRetry
     }
 
 /** The row as the reducer leaves it: its unread and @, the first-unread / first-mention anchors with them. Web `unreadFields`. */
@@ -445,6 +506,8 @@ import kotlinx.atomicfu.locks.synchronized
     val serverId: String? = null,
     /** Non-null for an insert ask (web `requestRowInsert`): answers that left the row out so far. */
     val insertRetries: Int? = null,
+    /** Non-null for a live-moved row re-read (#raft-architecture:#66, web `leftOut`): row reads that left it out so far. */
+    val leftOutRetries: Int? = null,
 )
 
 /** A follow-up audit waiting for its delay (web `followupTimers`). */

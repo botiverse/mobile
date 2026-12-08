@@ -3,6 +3,7 @@ package build.raft.app.contract
 import build.raft.app.data.ActivityLedgerFoldEvent
 import build.raft.app.data.ActivityLedgerFoldOutcome
 import build.raft.app.data.ActivityRealtimeBackgroundRefreshIntervalMillis
+import build.raft.app.data.ActivityRowInsertMaxRetries
 import build.raft.app.data.DataResult
 import build.raft.app.data.FakeInboxRepository
 import build.raft.app.data.InMemoryRaftAuthSessionStore
@@ -94,7 +95,7 @@ internal sealed interface ActivityRowCasePlan {
 }
 
 internal val ActivityRowCaseDrivers: List<ActivityRowCaseDriver> =
-    listOf(positionDriver(), syncInboxRowDriver(), readStateFoldDriver(), predicateDriver())
+    listOf(positionDriver(), syncInboxRowDriver(), leftOutDriver(), readStateFoldDriver(), predicateDriver())
 
 internal fun planActivityRowCase(case: ActivityRowContractCase): ActivityRowCasePlan {
     if (case.status == "pending-product-decision") {
@@ -318,6 +319,26 @@ private fun syncInboxRowDriver() =
         run = { case -> runPositionCase(case) },
     )
 
+/**
+ * `left_out` (#raft-architecture:#66): the same harness, with `leftOut(firstWindow)` delivering a
+ * first-window list answer that leaves the row out and `leftOut(rowRead)` delivering a decisive
+ * single-row re-read (the row read and its [ActivityRowInsertMaxRetries] retries) that leaves it out.
+ */
+private fun leftOutDriver() =
+    ActivityRowCaseDriver(
+        name = "left_out",
+        decline = { case ->
+            when {
+                case.rule != "left_out" -> "not a left_out case"
+                case.given.row == null -> "no given.row"
+                case.expect?.reread == null -> "no expected reread"
+                case.checkpoints.any { it.afterStep !in 1..case.steps.size } -> "a checkpoint is out of range"
+                else -> null
+            }
+        },
+        run = { case -> runPositionCase(case) },
+    )
+
 /** The row as `GET /api/channels/inbox?ids=` (and so an `inbox_row` upsert) serves it: [toChannelRow] on the wire. */
 private fun ActivityRowServed.toWireRow(): JsonObject {
     val fields =
@@ -375,6 +396,28 @@ private fun TestScope.runPositionCase(case: ActivityRowContractCase): List<Strin
                 val outcome = h.store.applySyncInboxRows(ServerIdValue, listOf(delete))
                 if (outcome !is RaftSyncInboxRowsOutcome.Applied) return listOf("step ${index + 1}: the store did not take the delete ($outcome)")
             }
+            is ActivityRowStep.LeftOut ->
+                when (step.by) {
+                    "firstWindow" -> {
+                        if (h.inbox.pending == null) {
+                            h.inbox.harnessAsking = true
+                            h.store.dispatch(SharedActivityIntent.Refresh)
+                            runCurrent()
+                        }
+                        val pending = h.inbox.pending ?: return listOf("step ${index + 1}: the store started no list read to answer")
+                        pending.complete(snapshot(emptyList(), serverId = ServerIdValue))
+                    }
+                    "rowRead" -> {
+                        repeat(ActivityRowInsertMaxRetries + 1) { attempt ->
+                            val pending =
+                                h.inbox.pending
+                                    ?: return listOf("step ${index + 1}: the store started no row read (attempt ${attempt + 1})")
+                            pending.complete(snapshot(emptyList(), serverId = ServerIdValue))
+                            settle()
+                        }
+                    }
+                    else -> return listOf("step ${index + 1}: unknown leftOut.by '${step.by}'")
+                }
             is ActivityRowStep.Answer ->
                 if (case.rule == "sync_inbox_row") {
                     // An `inbox_row` upsert of the row (the same merge as an answer).
@@ -535,7 +578,8 @@ internal fun TestScope.runReadStateFoldCase(
                 val row = h.row() ?: return listOf("step ${index + 1}: row is not shown for markUnread")
                 h.store.dispatch(SharedActivityIntent.MarkUnread(row))
             }
-            is ActivityRowStep.SyncDelete -> return listOf("step ${index + 1}: syncDelete is not a read_state_fold act")
+            is ActivityRowStep.SyncDelete,
+            is ActivityRowStep.LeftOut -> return listOf("step ${index + 1}: ${step::class.simpleName} is not a read_state_fold act")
         }
         settle()
         checkpoints.filter { it.afterStep == index + 1 }.forEach { checkpoint ->

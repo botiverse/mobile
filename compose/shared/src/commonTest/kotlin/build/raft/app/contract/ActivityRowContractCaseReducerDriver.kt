@@ -2,6 +2,7 @@ package build.raft.app.contract
 
 import build.raft.app.data.ActivityRowAnswer
 import build.raft.app.data.ActivityRowEvent
+import build.raft.app.data.ActivityRowLeftOutBy
 import build.raft.app.data.ActivityRowState
 import build.raft.app.data.ActivitySyncRowChange
 import build.raft.app.data.applySyncInboxRowChange
@@ -14,6 +15,7 @@ import build.raft.app.data.ActivityUnreadViewer
 import build.raft.app.data.activityLiveUnread
 import build.raft.app.data.activityRowDisplayPosition
 import build.raft.app.data.activityRowFromAnswer
+import build.raft.app.data.activityRowLeftOut
 import build.raft.app.data.reduceActivityRow
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -32,7 +34,7 @@ internal fun runActivityRowCaseOnReducer(case: ActivityRowContractCase): List<St
     val expect = case.expect ?: return listOf("an agreed case has no expect")
     return when (case.rule) {
         "predicate" -> runPredicateOnReducer(case, expect)
-        "position", "sync_inbox_row" -> runPositionOnReducer(case, expect)
+        "position", "sync_inbox_row", "left_out" -> runPositionOnReducer(case, expect)
         else -> listOf("unknown rule '${case.rule}'")
     }
 }
@@ -94,6 +96,7 @@ private fun ActivityRowStep.toEvent(): ActivityRowEvent =
         is ActivityRowStep.Read -> ActivityRowEvent.Read(seq)
         ActivityRowStep.MarkUnread -> ActivityRowEvent.MarkUnread
         is ActivityRowStep.SyncDelete -> error("syncDelete is not a reducer event (applySyncInboxRowChange)")
+        is ActivityRowStep.LeftOut -> error("leftOut is not a reducer event (activityRowLeftOut)")
         is ActivityRowStep.ReadState,
         ActivityRowStep.ReadStateGone -> error("read_state_fold is driven by the store + ledger, not the pure reducer")
     }
@@ -118,6 +121,7 @@ private fun runPositionOnReducer(case: ActivityRowContractCase, expect: Activity
     val given = case.given.row ?: return listOf("no given.row")
     val expectedReread = expect.reread ?: return listOf("no expected reread")
     val sync = case.rule == "sync_inbox_row"
+    val leftOut = case.rule == "left_out"
     val failures = mutableListOf<String>()
     var row: ActivityRowState? = activityRowFromAnswer(given.toAnswer())
     var reread = false
@@ -148,6 +152,19 @@ private fun runPositionOnReducer(case: ActivityRowContractCase, expect: Activity
             step is ActivityRowStep.SyncDelete -> {
                 if (!sync) return failures + "step ${index + 1}: syncDelete is a sync_inbox_row act"
                 row = applySyncInboxRowChange(row, ActivitySyncRowChange.Delete(step.position)).row
+            }
+            step is ActivityRowStep.LeftOut -> {
+                if (!leftOut) return failures + "step ${index + 1}: leftOut is a left_out act"
+                val held = row ?: return failures + "step ${index + 1}: the row was removed by an earlier step"
+                val by =
+                    when (step.by) {
+                        "firstWindow" -> ActivityRowLeftOutBy.FirstWindow
+                        "rowRead" -> ActivityRowLeftOutBy.RowRead
+                        else -> return failures + "step ${index + 1}: unknown leftOut.by '${step.by}'"
+                    }
+                val result = activityRowLeftOut(held, by)
+                row = result.row
+                reread = reread || result.reread
             }
             sync && step is ActivityRowStep.Answer -> {
                 val result = applySyncInboxRowChange(row, ActivitySyncRowChange.Upsert(step.row.toAnswer()))

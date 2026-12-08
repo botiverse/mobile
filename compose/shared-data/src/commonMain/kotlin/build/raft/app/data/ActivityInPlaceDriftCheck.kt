@@ -464,15 +464,19 @@ private fun InboxItem.isConversationRow(): Boolean =
      * local read/Done holds) and the list shown now ([local]); a row of a [readBehind] scope
      * ([servedReadBehindScopes]) waits for another answer. A note past the stale-list bound is sent as
      * `result=expired` (emitExpired). Every check carries `inbox.inplace.scope=list`, its `reread`,
-     * the answer's [backend], `;age_ms=` and the [read]'s fetch reason and resume flag. Returns the
-     * checks to send (all conflicts, sampled noops, every patched row's expiry).
+     * the answer's [backend], `;age_ms=` and the [read]'s fetch reason and resume flag. A row the
+     * answer leaves out that the per-row rule keeps ([liveMoved]: a live message moved it forward,
+     * #raft-architecture:#66) is `result=absent` with `;keep=live_moved`: the view's lag, kept and
+     * re-read, not drift. Returns the checks to send (all conflicts, sampled noops, every patched
+     * row's expiry).
      */
     fun check(
         local: List<InboxItem>,
         served: List<InboxItem>,
         readBehind: Set<String> = emptySet(),
         backend: String? = null,
-        read: ActivityInPlaceRead = ActivityInPlaceRead()
+        read: ActivityInPlaceRead = ActivityInPlaceRead(),
+        liveMoved: (InboxItem) -> Boolean = { false },
     ): List<ActivityInPlaceCheck> {
         if (expectations.isEmpty()) return emptyList()
         val now = nowMillis()
@@ -505,6 +509,7 @@ private fun InboxItem.isConversationRow(): Boolean =
                 continue
             } else if (servedRow == null) {
                 result = "absent"
+                if (liveMoved(localRow)) detail = ";keep=live_moved"
             } else {
                 val seqOrder = compareActivitySeq(servedRow.latestActivitySeq, expected.seq)
                 if (seqOrder < 0) continue
