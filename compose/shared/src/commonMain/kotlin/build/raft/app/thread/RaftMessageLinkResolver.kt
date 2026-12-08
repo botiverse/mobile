@@ -6,6 +6,8 @@ import build.raft.app.JointTaskReadOnlyErrorCode
 import build.raft.app.RaftTaskConversationChannelKind
 import build.raft.app.data.DataRequestPriority
 import build.raft.app.data.DataResult
+import build.raft.app.data.HomeChannelRow
+import build.raft.app.data.HomeDirectMessageWireDto
 import build.raft.app.data.HomeNetworkResponse
 import build.raft.app.data.RaftMessageContextPageSink
 import build.raft.app.data.RaftNetworkClient
@@ -14,14 +16,19 @@ import build.raft.app.data.isRaftMessageContextHistoryLimited
 import build.raft.app.data.parseHttpErrorEnvelope
 import build.raft.app.data.parseRaftMessageLinkChannelProbe
 import build.raft.app.data.parseRaftPublicServerCard
+import build.raft.app.data.parseRaftThreadRefHandoffDirectMessages
+import build.raft.app.data.parseSharedChannelSnapshot
 import build.raft.app.data.parseSharedMessageContext
 import build.raft.app.data.parseSharedServerTasksPayload
 import build.raft.app.data.raftPublicServerPath
 import build.raft.app.data.toTaskConversationOpenResult
+import build.raft.app.markdown.parseRaftDirectMessagePeerRef
 import build.raft.app.matches
 import build.raft.app.model.ChannelId
 import build.raft.app.model.ConversationKind
+import build.raft.app.model.MemberKind
 import build.raft.app.model.ServerId
+import build.raft.app.model.ServerSummary
 import build.raft.app.model.TaskSummary
 import build.raft.app.model.ThreadId
 import build.raft.app.parseConversationKindOrNull
@@ -108,6 +115,9 @@ internal class RaftMessageLinkResolver(
     private val contextPageSink: RaftMessageContextPageSink? = null,
 ) {
     suspend fun resolve(link: RaftMessageLink, servers: List<StoredAuthServer>): RaftMessageLinkResolution {
+        if (link.isThreadRefHandoff) {
+            return resolveThreadRefHandoff(link, servers)
+        }
         val server =
             servers.firstOrNull { it.slug?.equals(link.serverSlug, ignoreCase = true) == true }
                 ?: return if (link.isTask) {
@@ -119,6 +129,14 @@ internal class RaftMessageLinkResolver(
                     openThroughOtherServer(link, linkServer = null, servers = servers)
                         ?: resolveOutsideAccount(link)
                 }
+        return resolveOnServer(link, server, servers)
+    }
+
+    private suspend fun resolveOnServer(
+        link: RaftMessageLink,
+        server: StoredAuthServer,
+        servers: List<StoredAuthServer>,
+    ): RaftMessageLinkResolution {
         if (link.isTask) {
             return resolveTaskConversationLink(link, server)
         }
@@ -246,7 +264,12 @@ internal class RaftMessageLinkResolver(
                             )
                         }
                     // A reply link: the reply must sit in the named thread of this channel.
-                    link.isThread && link.messageId != null && link.messageId != link.threadParentMessageId ->
+                    // Use prefix-aware matching so `?threadRef=<8-hex>&threadRefFocus=<full-uuid>`
+                    // pointing at the thread parent itself stays on the parent branch below.
+                    link.threadParentMessageId != null &&
+                        link.messageId != null &&
+                        !raftMessageIdMatches(link.threadParentMessageId, link.messageId) &&
+                        !raftMessageIdMatches(link.messageId, link.threadParentMessageId) ->
                         if (target == null || targetParentId == null || !raftMessageIdMatches(link.threadParentMessageId, targetParentId)) {
                             notFound("thread_reply_mismatch")
                         } else {
@@ -428,6 +451,130 @@ internal class RaftMessageLinkResolver(
                 )
             diagnosticsLogger("message_link_other_server result=found thread=${moved.isThread}")
             return open(resolvedServer.id, moved, link.routeKind, threadChannelId = thread?.threadChannelId?.value)
+        }
+        return null
+    }
+
+    /**
+     * Resolves a Web thread-ref handoff URL (`/s/{slug}?threadRefChannel=<name>&threadRef=<shortId>`,
+     * botiverse/slock #18644 / `findOtherServerThreadRefHandoff`):
+     * - When the reader is a member of `{slug}`, looks up the named channel (or DM via `channels/dm`)
+     *   on that server; for channel handoffs not present on `{slug}`, falls back to asking the
+     *   account's other servers for an active joint-channel copy where `{slug}` names the channel so.
+     * - When the reader is not a member of `{slug}`, asks each of the account's servers via
+     *   `GET /channels` for an active joint channel whose `jointServers` entry for `{slug}` has
+     *   `channelName == threadRefChannel` (never matching a same-named non-joint local channel).
+     *   DMs are never joint and return [RaftMessageLinkResolution.PublicNotFound] without probing.
+     */
+    private suspend fun resolveThreadRefHandoff(
+        link: RaftMessageLink,
+        servers: List<StoredAuthServer>,
+    ): RaftMessageLinkResolution {
+        val targetName =
+            link.threadRefChannelName?.trim()?.takeIf { it.isNotEmpty() }
+                ?: return notFound("thread_ref_handoff_missing_channel")
+        val hostServer = servers.firstOrNull { it.slug?.equals(link.serverSlug, ignoreCase = true) == true }
+        if (hostServer != null) {
+            if (link.routeKind == ConversationKind.DirectMessage) {
+                val dmResponse = request(ServerId(hostServer.id), path = "channels/dm")
+                val dmId =
+                    if (dmResponse.linkOutcome() == RaftLinkProbeOutcome.Found) {
+                        parseRaftThreadRefHandoffDirectMessages(dmResponse?.bodyText.orEmpty())
+                            ?.findDmChannelForThreadRefHandoff(targetName)
+                            ?.id
+                            ?.takeIf { it.isNotBlank() }
+                    } else {
+                        null
+                    }
+                return if (dmId != null) {
+                    resolveOnServer(
+                        link.copy(channelId = dmId, threadRefChannelName = null),
+                        hostServer,
+                        servers,
+                    )
+                } else {
+                    notFound("thread_ref_handoff_dm_not_found")
+                }
+            }
+            val channelsResponse = request(ServerId(hostServer.id), path = "channels")
+            val localChannelId =
+                if (channelsResponse.linkOutcome() == RaftLinkProbeOutcome.Found) {
+                    parseSharedChannelSnapshot(
+                        bodyText = channelsResponse?.bodyText.orEmpty(),
+                        server = hostServer.toThreadRefServerSummary(),
+                        includeArchived = true,
+                    )?.channels
+                        ?.filter { it.name.trim().equals(targetName, ignoreCase = true) }
+                        ?.distinctBy { it.channelId?.value }
+                        ?.singleOrNull()
+                        ?.channelId
+                        ?.value
+                        ?.takeIf { it.isNotBlank() }
+                } else {
+                    null
+                }
+            if (localChannelId != null) {
+                return resolveOnServer(
+                    link.copy(channelId = localChannelId, threadRefChannelName = null),
+                    hostServer,
+                    servers,
+                )
+            }
+            val otherServers = servers.filter { it.id != hostServer.id }
+            findJointChannelAcrossServers(otherServers, link.serverSlug, targetName)?.let { (otherServer, jointChannelId) ->
+                diagnosticsLogger("message_link_thread_ref_handoff_other_server result=found")
+                return resolveOnServer(
+                    link.copy(
+                        serverSlug = otherServer.slug ?: link.serverSlug,
+                        channelId = jointChannelId,
+                        threadRefChannelName = null,
+                    ),
+                    otherServer,
+                    servers,
+                )
+            }
+            return notFound("thread_ref_handoff_channel_not_found")
+        }
+        if (link.routeKind == ConversationKind.DirectMessage) {
+            return publicNotFound("thread_ref_handoff_dm_outside_account")
+        }
+        findJointChannelAcrossServers(servers, link.serverSlug, targetName)?.let { (otherServer, jointChannelId) ->
+            diagnosticsLogger("message_link_thread_ref_handoff_other_server result=found")
+            return resolveOnServer(
+                link.copy(
+                    serverSlug = otherServer.slug ?: link.serverSlug,
+                    channelId = jointChannelId,
+                    threadRefChannelName = null,
+                ),
+                otherServer,
+                servers,
+            )
+        }
+        return publicNotFound("thread_ref_handoff_no_joint_channel")
+    }
+
+    private suspend fun findJointChannelAcrossServers(
+        candidateServers: List<StoredAuthServer>,
+        hostServerSlug: String,
+        hostChannelName: String,
+    ): Pair<StoredAuthServer, String>? {
+        for (candidate in candidateServers) {
+            if (candidate.slug?.equals(hostServerSlug, ignoreCase = true) == true) continue
+            val response = request(ServerId(candidate.id), path = "channels")
+            if (response.linkOutcome() != RaftLinkProbeOutcome.Found) continue
+            val channels =
+                parseSharedChannelSnapshot(
+                    bodyText = response?.bodyText.orEmpty(),
+                    server = candidate.toThreadRefServerSummary(),
+                    includeArchived = true,
+                )?.channels ?: continue
+            val jointChannelId =
+                channels.findJointChannelForHostRef(hostServerSlug, hostChannelName)
+                    ?.channelId
+                    ?.value
+                    ?.takeIf { it.isNotBlank() }
+                    ?: continue
+            return candidate to jointChannelId
         }
         return null
     }
@@ -826,6 +973,49 @@ internal fun RaftMessageLink.toConversationOpenSourceMessageIdentity(
             channelId = channelId,
             conversationKind = conversationKind,
         )
+    }
+}
+
+private fun StoredAuthServer.toThreadRefServerSummary(): ServerSummary =
+    ServerSummary(id = ServerId(id), name = name, slug = slug)
+
+private fun List<HomeChannelRow>.findJointChannelForHostRef(
+    hostServerSlug: String,
+    hostChannelName: String,
+): HomeChannelRow? {
+    val cleanSlug = hostServerSlug.trim()
+    val cleanName = hostChannelName.trim()
+    if (cleanSlug.isEmpty() || cleanName.isEmpty()) return null
+    return firstOrNull { channel ->
+        channel.kind == ConversationKind.Joint &&
+            channel.jointServers.any { server ->
+                server.id in channel.activeJointServerIds &&
+                    server.slug.trim().equals(cleanSlug, ignoreCase = true) &&
+                    server.channelName?.trim()?.equals(cleanName, ignoreCase = true) == true
+            }
+    }
+}
+
+private fun List<HomeDirectMessageWireDto>.findDmChannelForThreadRefHandoff(
+    peerRefRaw: String,
+): HomeDirectMessageWireDto? {
+    val stripped =
+        peerRefRaw.trim().let { raw ->
+            if (raw.startsWith("dm:@", ignoreCase = true)) raw.drop(4) else raw
+        }.trim()
+    val parsed = parseRaftDirectMessagePeerRef(stripped) ?: return null
+    val wantType =
+        when (parsed.peerKind) {
+            MemberKind.Human -> "user"
+            MemberKind.Agent -> "agent"
+            else -> null
+        }
+    return firstOrNull { dm ->
+        (
+            dm.peerName.trim().equals(parsed.peerName, ignoreCase = true) ||
+                dm.name.trim().equals(parsed.peerName, ignoreCase = true)
+            ) &&
+            (wantType == null || dm.peerType.equals(wantType, ignoreCase = true))
     }
 }
 

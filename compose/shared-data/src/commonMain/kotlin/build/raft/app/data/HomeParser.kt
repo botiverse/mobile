@@ -204,6 +204,7 @@ data class HomeJointServerWireDto(
     val serverSlug: String? = null,
     val serverAvatarUrl: String? = null,
     val status: String? = null,
+    val channelName: String? = null,
 )
 
 @Serializable
@@ -788,6 +789,17 @@ fun parseSharedDirectMessageSnapshot(
     )
 }.getOrNull()
 
+/**
+ * Decodes `GET /channels/dm` wire rows (array or `{ dms, lounges }` object) keeping raw
+ * `peerName`, `name`, and `peerType` intact for exact Web `findDmByPeer` handoff matching
+ * (slock #18644). Null when the body is unreadable.
+ */
+@RaftCoreInternalApi fun parseRaftThreadRefHandoffDirectMessages(
+    bodyText: String,
+): List<HomeDirectMessageWireDto>? = runCatching {
+    homeJson.decodeFromString(HomeDirectMessagesWireResultSerializer, bodyText).dms
+}.getOrNull()
+
 fun parseSharedCreateChannelResult(bodyText: String): CreateChannelResult? = runCatching {
     CreateChannelResult(
         channel = homeJson.decodeFromString(HomeChannelWireDto.serializer(), bodyText)
@@ -891,6 +903,7 @@ fun parseSharedChannelDeleteResult(bodyText: String, channelId: ChannelId): Chan
                     name = server.serverName?.trim().orEmpty(),
                     slug = server.serverSlug?.trim().orEmpty(),
                     avatarUrl = server.serverAvatarUrl?.trim()?.takeIf { it.isNotEmpty() },
+                    channelName = server.channelName?.trim()?.takeIf { it.isNotEmpty() },
                 )
             },
         activeJointServerIds =

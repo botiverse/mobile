@@ -129,4 +129,57 @@ class RaftMessageLinkParserTest {
             assertNull(parseRaftMessageLink(url), url)
         }
     }
+
+    @Test
+    fun parsesThreadRefHandoffUrlsAndRejectsMalformedOnes() {
+        val shortPid = pid.take(8)
+        val shortMid = mid.take(8)
+        assertEquals(
+            RaftMessageLink(
+                serverSlug = "raft",
+                routeKind = ConversationKind.Channel,
+                channelId = "",
+                messageId = null,
+                threadParentMessageId = shortPid,
+                threadRefChannelName = "Anton-X-Raft",
+            ),
+            parseRaftMessageLink("https://app.raft.build/s/raft?threadRefChannel=Anton-X-Raft&threadRef=$shortPid&threadRefNonce=n-1"),
+        )
+        assertEquals(
+            RaftMessageLink(
+                serverSlug = "raft",
+                routeKind = ConversationKind.Channel,
+                channelId = "",
+                messageId = shortMid,
+                threadParentMessageId = shortPid,
+                threadRefChannelName = "设计 讨论",
+            ),
+            parseRaftMessageLink("https://open.raft.build/s/raft/?threadRefChannel=%E8%AE%BE%E8%AE%A1+%E8%AE%A8%E8%AE%BA&threadRef=$shortPid&threadRefFocus=$shortMid"),
+        )
+        assertEquals(
+            RaftMessageLink(
+                serverSlug = "raft",
+                routeKind = ConversationKind.DirectMessage,
+                channelId = "",
+                messageId = null,
+                threadParentMessageId = pid,
+                threadRefChannelName = "alice",
+            ),
+            parseRaftMessageLink("https://app.raft.build/s/raft?threadRefChannel=alice&threadRef=$pid&threadRefKind=dm"),
+        )
+        // Unresolved handoff links carry no channelId and must not round-trip into broken permalinks.
+        val handoff = parseRaftMessageLink("https://app.raft.build/s/raft?threadRefChannel=Anton-X-Raft&threadRef=$shortPid")!!
+        assertNull(buildRaftMessageLink(handoff, webUrl = null))
+
+        for (rejected in listOf(
+            "https://app.raft.build/s/raft?threadRefChannel=Anton-X-Raft",
+            "https://app.raft.build/s/raft?threadRef=$shortPid",
+            "https://app.raft.build/s/raft?threadRefChannel=&threadRef=$shortPid",
+            "https://app.raft.build/s/raft?threadRefChannel=Anton-X-Raft&threadRef=not-hex",
+            "https://app.raft.build/s/raft?threadRefChannel=Anton-X-Raft&threadRef=$shortPid&threadRefFocus=not-hex",
+            "https://app.raft.build/s/raft/extra?threadRefChannel=Anton-X-Raft&threadRef=$shortPid",
+        )) {
+            assertNull(parseRaftMessageLink(rejected), rejected)
+        }
+    }
 }

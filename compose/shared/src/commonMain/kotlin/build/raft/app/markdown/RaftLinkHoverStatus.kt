@@ -98,7 +98,12 @@ internal fun raftLinkHoverLabel(
     val raftScheme = scheme == "raft" || scheme.startsWith("raft-")
     val hasMessageTarget =
         open.target != null ||
-            (open.conversationLink?.focusMessageId != null && !open.conversationLink.isTask)
+            (
+                open.conversationLink?.focusMessageId != null &&
+                    !open.conversationLink.isTask &&
+                    !open.conversationLink.isThreadRefHandoff &&
+                    open.conversationLink.channelId.isNotBlank()
+            )
     if (!hasMessageTarget) {
         // In-app Raft destinations (conversations, Artifacts, join/invite links), Raft Desktop
         // links, and chips whose own click handler opens an in-app viewer (forceInApp) stay in

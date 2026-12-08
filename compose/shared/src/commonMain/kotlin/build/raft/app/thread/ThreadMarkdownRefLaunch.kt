@@ -215,17 +215,25 @@ internal class ThreadMarkdownRefLaunch(
     ): RaftThreadScreenPayload? {
         val session = readSession() ?: return null
         val home = referenceHomeSnapshot(session, actionId) ?: return null
+        val isJointSurface =
+            currentPayload.channelKind.equals("joint", ignoreCase = true) ||
+                currentPayload.parentChannelKind.equals("joint", ignoreCase = true)
         return buildMarkdownChannelLaunchPayload(
             currentPayload = currentPayload,
             home = home,
             channelLabel = channelLabel,
             requiredKind = requiredKind,
             knownMemberProfilesById =
-                if (requiredKind == ConversationKind.DirectMessage || raftLoungeConversationAgentName(channelLabel) != null) {
+                if (
+                    isJointSurface ||
+                    requiredKind == ConversationKind.DirectMessage ||
+                    raftLoungeConversationAgentName(channelLabel) != null
+                ) {
                     currentKnownMarkdownMemberProfilesById(home)
                 } else {
                     emptyMap()
-                }
+                },
+            actionId = actionId,
         )
     }
 
@@ -243,18 +251,26 @@ internal class ThreadMarkdownRefLaunch(
     ): ChannelId? {
         val session = readSession() ?: return null
         val home = referenceHomeSnapshot(session, actionId) ?: return null
+        val isJointSurface =
+            currentPayload.channelKind.equals("joint", ignoreCase = true) ||
+                currentPayload.parentChannelKind.equals("joint", ignoreCase = true)
         val conversation =
             resolveMarkdownChannelConversation(
                 home = home,
                 channelLabel = conversationLabel,
                 requiredKind = requiredKind,
                 knownMemberProfilesById =
-                    if (requiredKind == ConversationKind.DirectMessage || raftLoungeConversationAgentName(conversationLabel) != null) {
+                    if (
+                        isJointSurface ||
+                        requiredKind == ConversationKind.DirectMessage ||
+                        raftLoungeConversationAgentName(conversationLabel) != null
+                    ) {
                         currentKnownMarkdownMemberProfilesById(home)
                     } else {
                         emptyMap()
                     },
-                currentPayload = currentPayload
+                currentPayload = currentPayload,
+                actionId = actionId,
             ) ?: return null
         return conversation.markdownTaskRefChannelId()
     }
@@ -294,7 +310,8 @@ internal class ThreadMarkdownRefLaunch(
                 requiredKind = requiredParentKind,
                 knownMemberProfilesById = knownMemberProfilesById,
                 currentPayload = currentPayload,
-                threadShortId = shortId
+                threadShortId = shortId,
+                actionId = actionId,
             )
                 ?: return DataResult.Empty(EmptyReason.NoChannels)
         val parentChannelId =
@@ -349,7 +366,9 @@ internal class ThreadMarkdownRefLaunch(
                 knownMemberProfilesById = knownMemberProfilesById,
                 parentMessageId = target.parentMessageId,
                 focusedMessageId = focusedMessageId ?: target.focusedMessageId,
-                threadChannelId = target.threadChannelId
+                threadChannelId = target.threadChannelId,
+                actionId = actionId,
+                resolvedChannel = channel,
             )
                 ?: return DataResult.Empty(EmptyReason.NoMessages)
         target.threadChannelId
@@ -399,7 +418,8 @@ internal class ThreadMarkdownRefLaunch(
                 requiredKind = requiredKind,
                 knownMemberProfilesById = knownMemberProfilesById,
                 currentPayload = currentPayload,
-                threadShortId = ref.threadShortId ?: ref.messageId
+                threadShortId = ref.threadShortId ?: ref.messageId,
+                actionId = actionId,
             )
                 ?: return DataResult.Empty(EmptyReason.NoChannels)
         val parentChannelId =
@@ -465,7 +485,9 @@ internal class ThreadMarkdownRefLaunch(
                 channelLabel = ref.conversationLabel,
                 requiredKind = requiredKind,
                 knownMemberProfilesById = knownMemberProfilesById,
-                anchorMessageId = messageId
+                anchorMessageId = messageId,
+                actionId = actionId,
+                resolvedChannel = channel,
             )?.let { DataResult.Content(it) }
                 ?: DataResult.Empty(EmptyReason.NoMessages)
         }
@@ -479,7 +501,9 @@ internal class ThreadMarkdownRefLaunch(
                 knownMemberProfilesById = knownMemberProfilesById,
                 parentMessageId = target.parentMessageId,
                 focusedMessageId = target.focusedMessageId,
-                threadChannelId = target.threadChannelId
+                threadChannelId = target.threadChannelId,
+                actionId = actionId,
+                resolvedChannel = channel,
             )
                 ?: return DataResult.Empty(EmptyReason.NoMessages)
         target.threadChannelId
