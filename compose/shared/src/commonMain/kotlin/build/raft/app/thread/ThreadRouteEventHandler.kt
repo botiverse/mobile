@@ -58,6 +58,8 @@ import build.raft.app.settings.buildAppShellThreadPayload
 import build.raft.app.data.SharedAdaptiveWorkspaceStore
 import build.raft.app.data.SharedRealtimeRoomLeaseRegistry
 
+internal const val ThreadCancelPendingMarkdownRefAction = "cancelPendingMarkdownRefOpen"
+
 /**
  * The route's thread events (`onThreadEvent`): what used to be the `ThreadPageContent@` lambda in
  * `SharedThreadRouteContentContent`, moved verbatim. [handle] keeps its checks before the `when` and
@@ -136,6 +138,8 @@ internal class ThreadRouteEventHandler(
     val openAttachmentNoPreviewFn: (attachment: RaftThreadAttachmentItem) -> Boolean,
     val sendPendingLocalMessageFn: (localMessageId: String, context: RaftThreadPendingSendContext, startedFromComposer: Boolean, authority: ThreadLocalSendAuthority) -> Unit,
     val openCanonicalTask: (TaskSummary, String) -> Unit,
+    val openCanonicalTaskWithAction: ((TaskSummary, String, String?, ThreadMarkdownReferencePendingToken?) -> Unit)? = null,
+    val isHostVisibleNow: () -> Boolean = { true },
     val settingsPageLinkKey: String,
     /** The route's haptics (#proj-mobile #467); null plays none. */
     val haptics: RaftHaptics? = null,
@@ -208,6 +212,21 @@ internal class ThreadRouteEventHandler(
     fun finishMarkdownReferencePending(token: ThreadMarkdownReferencePendingToken?) {
         markdownRefOpenStore.finish(token)
     }
+    fun cancelPendingMarkdownRefOpen(reason: ThreadMarkdownRefCancelReason, source: String) {
+        if (markdownRefOpenStore.cancel(reason)) {
+            markdownTaskOpenRequestGate.nextRequest()
+            bridge.log("thread_markdown_ref_nav_cancelled reason=${reason.wireValue} source=$source")
+        }
+    }
+    fun canDispatchMarkdownRefNavigation(
+        token: ThreadMarkdownReferencePendingToken?,
+        startEpoch: Long,
+    ): Boolean =
+        markdownRefOpenStore.canDispatchNavigation(
+            token = token,
+            startEpoch = startEpoch,
+            hostVisibleNow = isHostVisibleNow(),
+        )
     fun localizedUnableToOpenTarget(target: String): String =
         unableToOpenTargetTemplate.replace(ThreadLocalizedFeedbackPlaceholder, target)
     fun localizedUnableToOpenTaskNumber(taskNumber: Int): String =
@@ -304,6 +323,13 @@ internal class ThreadRouteEventHandler(
         markdownActionId: String?,
         eventThreadChannelId: String?,
     ): Unit = run ThreadPageContent@{
+                if (action == ThreadCancelPendingMarkdownRefAction) {
+                    cancelPendingMarkdownRefOpen(
+                        reason = ThreadMarkdownRefCancelReason.ComposerInteraction,
+                        source = itemId ?: "composer",
+                    )
+                    return@ThreadPageContent
+                }
                 if (action == ThreadOpenPlanBillingEvent) {
                     bridge.log("thread_history_paywall_open_billing offersUpgrade=${settingsBillingOffersUpgrade()}")
                     // Upgrade to Pro: the upgrade dialog for the 30-day window (web HistoryPaywall
@@ -356,6 +382,12 @@ internal class ThreadRouteEventHandler(
                 if (!threadEventAllowed(renderSlice.writeActionsEnabled, action, limitLocked = threadLimitLocked)) {
                     bridge.log("thread_write_action_blocked action=$action reason=${if (threadLimitLocked) "channel_limit_locked" else "read_only_access_fallback"}")
                     return@ThreadPageContent
+                }
+                if (action.cancelsInFlightMarkdownRefOpen()) {
+                    cancelPendingMarkdownRefOpen(
+                        reason = ThreadMarkdownRefCancelReason.ModalOrOverlay,
+                        source = action,
+                    )
                 }
                 when {
                     action == "openAttachment" && !attachmentId.isNullOrBlank() -> {
@@ -1022,3 +1054,29 @@ internal class ThreadRouteEventHandler(
                     }
     }
 }
+
+private fun String.cancelsInFlightMarkdownRefOpen(): Boolean =
+    when (this) {
+        "openAttachment",
+        "openFileSource",
+        "openSelectMessageText",
+        "openViewContext",
+        "openMessageThread",
+        "openParentMessage",
+        "openChannelSearch",
+        "openCommentHost",
+        "openMarkdownUrl",
+        "openActionCardChannel",
+        "openMarkdownTag",
+        "openSourceTask",
+        "convertMessageToTask",
+        "selectTab",
+        "openMembersPager",
+        "openChannelSettings",
+        ThreadOpenUnreadThreadPastHistoryAction,
+        ThreadJumpToUnreadThreadPastHistoryAction,
+        ThreadJumpToUnreadThreadParentAction,
+        ThreadOutlineJumpAction,
+        ThreadFindJumpAction -> true
+        else -> false
+    }

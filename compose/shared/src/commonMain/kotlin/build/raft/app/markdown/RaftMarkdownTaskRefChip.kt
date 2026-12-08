@@ -28,6 +28,7 @@ import build.raft.app.designtokens.RaftUiThemeColors
 import build.raft.app.model.TaskStatus
 import build.raft.app.raftSpanStyleForWeight
 import build.raft.app.strictTaskStatusOrNull
+import build.raft.designsystem.tokens.RaftOpacity
 import build.raft.designsystem.tokens.RaftStroke
 
 /**
@@ -158,6 +159,7 @@ private val RaftMarkdownTaskChipPixelRadius = 1.25.dp
 // raft-ui inline chip with a leading mark: `px-[4.5px]`, `gap-1`.
 private val RaftMarkdownTaskChipPaddingStart = 4.5.dp
 private val RaftMarkdownTaskChipIconGap = 4.dp
+internal val RaftMarkdownTaskChipSpinnerGap = RaftMarkdownTaskChipIconGap
 private val RaftMarkdownTaskChipPaddingEnd = 4.5.dp
 private val RaftMarkdownTaskBadgePaddingX = 6.dp
 // A labeled sticker under 24dp: the 1dp ink edge (Kirby 9c4dcedf, ahead of raft-ui).
@@ -253,15 +255,33 @@ internal fun TaskStatus.raftTaskStatusPixelStyle(colors: RaftUiThemeColors): Raf
 /** Backlog has no colour (raft-design color.md#statuses); an Unknown status is drawn the same neutral way. */
 private fun TaskStatus.isHollowTaskStatus(): Boolean = this == TaskStatus.Backlog || this == TaskStatus.Unknown
 
+internal fun RaftMarkdownTaskChipStyle.raftBusyDimmed(): RaftMarkdownTaskChipStyle =
+    copy(
+        box = box.raftBusyDimmed(),
+        pixel =
+            pixel?.let { mark ->
+                mark.copy(
+                    fill = mark.fill.copy(alpha = mark.fill.alpha * RaftOpacity.Dimmed),
+                    stroke = mark.stroke.copy(alpha = mark.stroke.alpha * RaftOpacity.Dimmed),
+                )
+            },
+        textColor = textColor.copy(alpha = textColor.alpha * RaftOpacity.Dimmed),
+    )
+
 internal fun RaftMarkdownTaskChipStyle.textSpanStyle(): SpanStyle =
     raftSpanStyleForWeight(fontWeight).copy(color = textColor)
 
-internal fun RaftMarkdownTaskChipStyle.linkStyles(): TextLinkStyles =
-    raftChipLinkStyles(
-        textSpanStyle(),
-        // raft-ui `press-overlay` on the chip; the span wash stands in for it.
-        pressed = textSpanStyle().copy(background = RaftAppThemeState.colors.fillMedium),
-    )
+internal fun RaftMarkdownTaskChipStyle.linkStyles(busy: Boolean = false): TextLinkStyles =
+    if (busy) {
+        // A busy chip ignores taps, so it keeps its dimmed text without a press wash.
+        raftChipLinkStyles(textSpanStyle())
+    } else {
+        raftChipLinkStyles(
+            textSpanStyle(),
+            // raft-ui `press-overlay` on the chip; the span wash stands in for it.
+            pressed = textSpanStyle().copy(background = RaftAppThemeState.colors.fillMedium),
+        )
+    }
 
 internal fun taskNumberFromRefLabel(label: String): Int? =
     label.trim().removePrefix("#").toIntOrNull()?.takeIf { it > 0 }

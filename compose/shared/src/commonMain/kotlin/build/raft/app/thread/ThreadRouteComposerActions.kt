@@ -127,6 +127,8 @@ internal class ThreadRouteComposerActions(
     val sendPendingLocalMessageFn: (String, RaftThreadPendingSendContext, Boolean, ThreadLocalSendAuthority) -> Unit,
     val localizedAttachmentUploadFailedDetailFn: (detail: String) -> String,
     val localizedAttachmentSkippedManyFn: (count: Int) -> String,
+    val markdownRefOpenStore: ThreadMarkdownRefOpenStore? = null,
+    val markdownTaskOpenRequestGate: MarkdownTaskNumberOpenRequestGate? = null,
 ) {
     val renderSlice by renderSliceState
     var attachmentUploadFilesByLocalId by attachmentUploadFilesByLocalIdState
@@ -138,6 +140,13 @@ internal class ThreadRouteComposerActions(
     val pendingMentionActionBatchStrings = labels.pendingMentionActionBatchStrings
     val attachmentPickerUnavailableLabel = labels.attachmentPickerUnavailableLabel
     val attachmentRetryUnavailableLabel = labels.attachmentRetryUnavailableLabel
+
+    private fun cancelPendingMarkdownRefOpen(reason: ThreadMarkdownRefCancelReason, source: String) {
+        if (markdownRefOpenStore?.cancel(reason) == true) {
+            markdownTaskOpenRequestGate?.nextRequest()
+            bridge.log("thread_markdown_ref_nav_cancelled reason=${reason.wireValue} source=$source")
+        }
+    }
     val attachmentSkippedOneLabel = labels.attachmentSkippedOneLabel
 
     fun currentComposerPayload(): RaftThreadComposerPayload = currentComposerPayloadFn()
@@ -333,6 +342,7 @@ internal class ThreadRouteComposerActions(
         return true
     }
     fun handleComposerSendRequest(request: ThreadComposerSendRequest): ThreadComposerSendAdmission {
+        cancelPendingMarkdownRefOpen(ThreadMarkdownRefCancelReason.ComposerInteraction, "send_request")
         // An open message edit takes the send: it saves (PATCH) instead of posting. The box keeps its
         // text until the server answers (the host then restores the old draft or keeps editing).
         messageMutationHost?.let { host ->
@@ -672,6 +682,7 @@ internal class ThreadRouteComposerActions(
                     )
                 }
                 "change" -> {
+                    cancelPendingMarkdownRefOpen(ThreadMarkdownRefCancelReason.ComposerInteraction, "composer_change")
                     bridge.log(
                         "thread_composer_change instanceId=$composerInstanceId " +
                             "valueLen=${value?.length ?: -1} valueBlank=${value?.isBlank()} asTask=$asTask " +
@@ -695,6 +706,7 @@ internal class ThreadRouteComposerActions(
                     )
                 }
                 ThreadComposerSelectMentionEvent -> {
+                    cancelPendingMarkdownRefOpen(ThreadMarkdownRefCancelReason.ComposerInteraction, "composer_select_mention")
                     val mention = decodeThreadComposerMentionEvent(value)
                     bridge.log(
                         "thread_composer_select_mention instanceId=$composerInstanceId " +
@@ -703,6 +715,7 @@ internal class ThreadRouteComposerActions(
                     mention?.let { composerDraftViewModel.dispatch(SharedThreadComposerDraftIntent.SelectMention(it)) }
                 }
                 "toggleAsTask" -> {
+                    cancelPendingMarkdownRefOpen(ThreadMarkdownRefCancelReason.ComposerInteraction, "composer_toggle_as_task")
                     bridge.log(
                         "thread_composer_toggle_as_task instanceId=$composerInstanceId asTask=$asTask " +
                             "stateTextLen=${currentDraftState.seedText.length} stateTextBlank=${currentDraftState.seedText.isBlank()} " +
@@ -713,6 +726,7 @@ internal class ThreadRouteComposerActions(
                     )
                 }
                 "toggleOriginalImage" -> {
+                    cancelPendingMarkdownRefOpen(ThreadMarkdownRefCancelReason.ComposerInteraction, "composer_toggle_original_image")
                     val enabled = asTask ?: !currentDraftState.originalImage
                     bridge.log(
                         "thread_composer_toggle_original_image instanceId=$composerInstanceId " +
@@ -886,6 +900,7 @@ internal class ThreadRouteComposerActions(
                     }
                 }
                 ThreadComposerPasteAttachmentsAction -> {
+                    cancelPendingMarkdownRefOpen(ThreadMarkdownRefCancelReason.AttachmentPicker, "composer_paste")
                     // Desktop paste of files / an image: straight into the tray, as the web
                     // composer's paste does (no annotation editor). A copied image is compressed
                     // by the host (2048 px / JPEG 82, as editor output on mobile) unless the
@@ -940,6 +955,13 @@ internal class ThreadRouteComposerActions(
                     }
                 }
                 ThreadComposerAttachImageAction, ThreadComposerCaptureImageAction, "attachFile" -> {
+                    // Starting any attachment/photo/camera picker immediately cancels in-flight
+                    // markdown ref or task opens so a delayed response cannot hijack navigation
+                    // behind the picker (Hands f69f1a4f).
+                    if (markdownRefOpenStore?.setAttachmentPickerActive(true) == true) {
+                        markdownTaskOpenRequestGate?.nextRequest()
+                        bridge.log("thread_markdown_ref_nav_cancelled reason=${ThreadMarkdownRefCancelReason.AttachmentPicker.wireValue} source=composer_$action")
+                    }
                     // Freeze the session's image policy at picker admission.  The picker may
                     // complete after a recomposition (or a new toggle event), but its result must
                     // retain the policy that was visible when the user opened it.
@@ -974,12 +996,14 @@ internal class ThreadRouteComposerActions(
                                 )
                             admitComposerPickedAttachments(action, response)
                         } finally {
+                            markdownRefOpenStore?.setAttachmentPickerActive(false)
                             // Cancelled, rejected or straight into the tray: back at the composer.
                             if (opensImageEditor) composerKeyboardHandoff.settle()
                         }
                     }
                 }
                 "removeAttachment" -> {
+                    cancelPendingMarkdownRefOpen(ThreadMarkdownRefCancelReason.ComposerInteraction, "composer_remove_attachment")
                     attachmentId?.takeIf { it.isNotBlank() }?.let { id ->
                         val draftState = composerDraftViewModel.state.value
                         val draftKey = normalizeThreadAttachmentUploadDraftKey(draftState.draftKey)

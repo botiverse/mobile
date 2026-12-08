@@ -1169,12 +1169,17 @@ private fun ThreadPageScreen(
         bridge.toast(threadOpenFailureMessages.getValue(failure))
         bridge.logWarn(threadOpenFailureLog(failure, payload))
     }
+    val latestPageVisible by rememberUpdatedState(pageVisible)
     fun openStandaloneThreadPayload(
         nextPayload: RaftThreadScreenPayload,
         serverIdOverride: String? = null,
         /** False: the page appears without the push (a task's first send, where it takes the pending page's place). */
         animated: Boolean = true,
     ) {
+        if (!isRaftHostVisible(storeScope.shellInstanceId)) {
+            bridge.logWarn("thread_open_skip reason=host_not_foreground")
+            return
+        }
         val launchPayload = nextPayload.toWireThreadLaunchPayloadOrNull()
         if (launchPayload == null) {
             failThreadOpen(ThreadOpenFailure.MissingIdentity, nextPayload)
@@ -1307,7 +1312,9 @@ private fun ThreadPageScreen(
         onBack = rootBack,
         onOpenThreadPayload = { nextPayload -> openStandaloneThreadPayload(nextPayload) },
         onReplaceThreadPayload = { nextPayload ->
-            if (adaptiveCloseRequest != null) {
+            if (!latestPageVisible || !isRaftHostVisible(storeScope.shellInstanceId)) {
+                bridge.logWarn("thread_replace_skip reason=route_not_foreground visible=$latestPageVisible")
+            } else if (adaptiveCloseRequest != null) {
                 openStandaloneThreadPayload(nextPayload)
             } else {
                 val launchPayload = nextPayload.toWireThreadLaunchPayloadOrNull()
@@ -1331,6 +1338,10 @@ private fun ThreadPageScreen(
         // The Tasks tab's rule (taskPendingOpensAsPage), read when the task is opened: its page,
         // but on the wide layout, where false leaves the task to the conversation's own surface.
         onOpenPendingTask = openPending@{ pendingTask, serverId, channelJoined, canWriteChannel ->
+            if (!latestPageVisible || !isRaftHostVisible(storeScope.shellInstanceId)) {
+                bridge.logWarn("task_pending_open_skip reason=route_not_foreground visible=$latestPageVisible")
+                return@openPending true
+            }
             val desktopModeEnabled =
                 KeyValueChatLayoutPreferenceStore(raftSharedPreferenceStore()).readDesktopModeOnLargeScreenSync()
             if (!taskPendingOpensAsPage(desktopModeEnabled, adaptivePaneState)) return@openPending false
@@ -2724,6 +2735,28 @@ private fun SharedThreadRouteContentContent(
                 ?.let { grant -> grant.scopeLeaseId to grant.serverId }
         }
 
+    // Reference-chip opens are single-flight in their store (ignored repeat taps). The busy chip is
+    // the reference resolver's fetch phase: a local hit never shows it, a fetch shows it throughout.
+    // Hoisted above lifecycle effects so pause/background cancels in-flight opens immediately.
+    val markdownRefOpenStore =
+        remember(threadInstanceKey, dataSource) {
+            ThreadMarkdownRefOpenStore(coroutineScope, fetches = dataSource.referenceResolver.inFlight)
+        }
+    val markdownTaskOpenRequestGate = remember(threadInstanceKey) {
+        MarkdownTaskNumberOpenRequestGate()
+    }
+    SideEffect {
+        if (markdownRefOpenStore.updateRouteInteractive(routeActive = active, hostForeground = threadHostForeground)) {
+            markdownTaskOpenRequestGate.nextRequest()
+        }
+    }
+    DisposableEffect(markdownRefOpenStore, markdownTaskOpenRequestGate) {
+        onDispose {
+            markdownTaskOpenRequestGate.nextRequest()
+            markdownRefOpenStore.dispose()
+        }
+    }
+
     ThreadRouteLifecycleEffects(
         bridge = bridge,
         threadViewModel = threadViewModel,
@@ -2743,6 +2776,12 @@ private fun SharedThreadRouteContentContent(
         latestCurrentSessionState = latestCurrentSessionState,
         latestRouteActiveState = latestRouteActiveState,
         latestForegroundRejoinRoomIdsState = latestForegroundRejoinRoomIdsState,
+        onHostForegroundChanged = { hostForeground ->
+            if (markdownRefOpenStore.updateRouteInteractive(latestRouteActiveState.value, hostForeground)) {
+                markdownTaskOpenRequestGate.nextRequest()
+                bridge.log("thread_markdown_ref_open_cancelled reason=host_background")
+            }
+        },
     )
     ThreadRouteRealtimeSinkEffects(
         realtimeDomainEventOwner = realtimeDomainEventOwner,
@@ -3059,20 +3098,11 @@ private fun SharedThreadRouteContentContent(
     TaskOpenSurfaceIncomingNavigationEffect(taskOpenSurfaceFlow, foregroundBannerStore.incomingNavigation)
     val taskOpenGate = remember(threadInstanceKey) { TaskOpenGate() }
     val pendingThreadFollowMessageIdsState = remember(threadInstanceKey) { mutableStateOf<Set<String>>(emptySet()) }
-    // Reference-chip opens are single-flight in their store (ignored repeat taps). The busy chip is
-    // the reference resolver's fetch phase: a local hit never shows it, a fetch shows it throughout.
-    val markdownRefOpenStore =
-        remember(threadInstanceKey, dataSource) {
-            ThreadMarkdownRefOpenStore(coroutineScope, fetches = dataSource.referenceResolver.inFlight)
-        }
     val markdownReferencePending by markdownRefOpenStore.state.collectAsState()
     val textSelectionMessageState = remember(threadInstanceKey) { mutableStateOf<RaftThreadMessageItem?>(null) }
     val viewContextMessageState = remember(threadInstanceKey) { mutableStateOf<RaftThreadMessageItem?>(null) }
     val createAgentDialogStateHolder = remember(threadInstanceKey) { mutableStateOf<ThreadCreateAgentActionDialogState?>(null) }
     val migrateAgentDialogStateHolder = remember(threadInstanceKey) { mutableStateOf<ThreadMigrateAgentActionDialogState?>(null) }
-    val markdownTaskOpenRequestGate = remember(threadInstanceKey) {
-        MarkdownTaskNumberOpenRequestGate()
-    }
     val createAgentComputerServerIdState =
         rememberUpdatedState(currentSession?.currentServerId?.takeIf { it.isNotBlank() })
     val createAgentComputerServerResolvedState =
@@ -4307,6 +4337,8 @@ private fun SharedThreadRouteContentContent(
             },
             localizedAttachmentUploadFailedDetailFn = { detail -> localizedAttachmentUploadFailedDetail(detail) },
             localizedAttachmentSkippedManyFn = { count -> localizedAttachmentSkippedMany(count) },
+            markdownRefOpenStore = markdownRefOpenStore,
+            markdownTaskOpenRequestGate = markdownTaskOpenRequestGate,
         )
     val threadRouteComposerActions = buildThreadRouteComposerActions()
     fun performComposerSend(): Boolean = threadRouteComposerActions.performComposerSend()
@@ -4387,55 +4419,31 @@ private fun SharedThreadRouteContentContent(
         }
     }
     val latestTaskOpenServerId by rememberUpdatedState(currentServerId)
-    val openCanonicalTask: (TaskSummary, String) -> Unit = open@{ task, source ->
-        // Web useOpenTask: the legacy panel, or the empty conversation of a task without one
-        // (opening never creates it — pushed as its own page when the host supports it), or a page.
-        task.taskOpenSurface()?.let { surface ->
-            val openPending = callbacks.onOpenPendingTask
-            if (surface is TaskOpenSurface.Pending && openPending != null) {
-                val channelJoined =
-                    task.channelId?.takeIf { it == renderedThread.joinChannelTargetId() }?.let { renderedThread.joined }
-                val canWriteChannel =
-                    renderedThread.surfaceKind != RaftThreadSurfaceKind.Channel ||
-                        task.channelId == null ||
-                        task.channelId != renderedThread.joinChannelTargetId() ||
-                        renderedThread.channelTaskWritesShown()
-                if (openPending(surface.task, currentServerId, channelJoined, canWriteChannel)) {
-                    bridge.log("thread_task_open result=pending_page source=$source taskId=${task.id.value}")
-                    return@open
-                }
-            }
-            bridge.log("thread_task_open result=surface kind=${surface::class.simpleName} source=$source taskId=${task.id.value}")
-            taskOpenSurfaceFlow.open(surface)
-            return@open
+    val openCanonicalTaskWithAction: (TaskSummary, String, String?, ThreadMarkdownReferencePendingToken?) -> Unit =
+        { task, source, markdownActionId, pendingToken ->
+            launchCanonicalTaskOpen(
+                task = task,
+                source = source,
+                markdownActionId = markdownActionId,
+                pendingToken = pendingToken,
+                renderedThread = renderedThread,
+                currentServerId = currentServerId,
+                tasksDataSource = tasksDataSource,
+                dataSource = dataSource,
+                coroutineScope = coroutineScope,
+                taskOpenGate = taskOpenGate,
+                taskOpenSurfaceFlow = taskOpenSurfaceFlow,
+                markdownRefOpenStore = markdownRefOpenStore,
+                onOpenPendingTask = callbacks.onOpenPendingTask,
+                isHostVisibleNow = { isRaftHostVisible(storeScope.shellInstanceId) },
+                openCanonicalTaskWith = { resolvedTask, resolvedSource, resolvedConversationChannelId ->
+                    openCanonicalTaskWith(resolvedTask, resolvedSource, resolvedConversationChannelId)
+                },
+                bridge = bridge,
+            )
         }
-        if (!taskOpenGate.tryBegin(task.id.value)) {
-            bridge.log("thread_task_open result=ignored reason=in_flight source=$source taskId=${task.id.value}")
-            return@open
-        }
-        if (task.taskOpenTarget() == TaskOpenTarget.ResolveConversation) {
-            // Task v2: a joint surface's local conversation id comes from the server first.
-            coroutineScope.launch {
-                try {
-                    openCanonicalTaskWith(
-                        task = task,
-                        source = source,
-                        resolvedConversationChannelId =
-                            resolveTaskOpenConversationChannelId(
-                                task = task,
-                                serverId = currentServerId.orEmpty(),
-                                tasksDataSource = tasksDataSource,
-                                log = bridge::log,
-                            ),
-                    )
-                } finally {
-                    taskOpenGate.finish(task.id.value)
-                }
-            }
-        } else {
-            openCanonicalTaskWith(task, source, null)
-            taskOpenGate.finish(task.id.value)
-        }
+    val openCanonicalTask: (TaskSummary, String) -> Unit = { task, source ->
+        openCanonicalTaskWithAction(task, source, null, null)
     }
 
     @Composable
@@ -4725,6 +4733,8 @@ private fun SharedThreadRouteContentContent(
                 )
             },
             openCanonicalTask = openCanonicalTask,
+            openCanonicalTaskWithAction = openCanonicalTaskWithAction,
+            isHostVisibleNow = { isRaftHostVisible(storeScope.shellInstanceId) },
             settingsPageLinkKey = settingsPageLinkKey,
             haptics = routeHaptics,
             threadLimitLocked = threadLimitLocked,
@@ -4800,6 +4810,7 @@ private fun SharedThreadRouteContentContent(
                 composerDraftViewModel = composerDraftViewModel,
                 threadViewModel = threadViewModel,
                 realtimeEvents = realtimeEvents,
+                onUserDictationStart = { stableOnThreadEvent(ThreadCancelPendingMarkdownRefAction, "voice_dictation") },
             )
         val inPlaceTextSelectionHost = threadFeatureHosts.inPlaceTextSelectionHost
         val assistantOtter = threadFeatureHosts.assistantOtter
@@ -5294,6 +5305,7 @@ private fun SharedThreadRouteContentContent(
             onThreadEvent = stableOnThreadEvent,
             onComposerSendRequest = { request -> latestHandleComposerSendRequestState.value(request) },
             onComposerDropFiles = { drop ->
+                stableOnThreadEvent(ThreadCancelPendingMarkdownRefAction, "composer_drop")
                 // Files dragged onto the composer (web MessageInput handleDrop): the web's folder
                 // notice, then the host reads them as a File pick and the picker's admission
                 // takes them (sizes, skipped files, upload), straight into the tray.
@@ -5863,6 +5875,116 @@ private fun handleThreadForegroundBannerClick(
             } else {
                 onOpenThreadPayload(bannerPayload)
             }
+        }
+    }
+}
+
+private fun launchCanonicalTaskOpen(
+    task: TaskSummary,
+    source: String,
+    markdownActionId: String?,
+    pendingToken: ThreadMarkdownReferencePendingToken?,
+    renderedThread: RaftThreadScreenPayload,
+    currentServerId: String?,
+    tasksDataSource: SharedTasksDataSource,
+    dataSource: SharedThreadDataSource,
+    coroutineScope: CoroutineScope,
+    taskOpenGate: TaskOpenGate,
+    taskOpenSurfaceFlow: TaskOpenSurfaceFlow,
+    markdownRefOpenStore: ThreadMarkdownRefOpenStore,
+    onOpenPendingTask: ((TaskSummary, String?, Boolean?, Boolean) -> Boolean)?,
+    isHostVisibleNow: () -> Boolean,
+    openCanonicalTaskWith: (TaskSummary, String, ChannelId?) -> Unit,
+    bridge: build.raft.app.base.BridgeModule,
+) {
+    val startEpoch = pendingToken?.epoch ?: markdownRefOpenStore.currentEpoch()
+    if (!markdownRefOpenStore.canDispatchNavigation(
+            token = pendingToken,
+            startEpoch = startEpoch,
+            hostVisibleNow = isHostVisibleNow(),
+        )
+    ) {
+        if (pendingToken != null) markdownRefOpenStore.finish(pendingToken)
+        bridge.log(
+            "thread_task_open result=cancelled_inactive reason=background_or_superseded " +
+                "source=$source taskId=${task.id.value}"
+        )
+        return
+    }
+    // Web useOpenTask: the legacy panel, or the empty conversation of a task without one
+    // (opening never creates it — pushed as its own page when the host supports it), or a page.
+    task.taskOpenSurface()?.let { surface ->
+        if (pendingToken != null) markdownRefOpenStore.finish(pendingToken)
+        if (surface is TaskOpenSurface.Pending && onOpenPendingTask != null) {
+            val channelJoined =
+                task.channelId?.takeIf { it == renderedThread.joinChannelTargetId() }?.let { renderedThread.joined }
+            val canWriteChannel =
+                renderedThread.surfaceKind != RaftThreadSurfaceKind.Channel ||
+                    task.channelId == null ||
+                    task.channelId != renderedThread.joinChannelTargetId() ||
+                    renderedThread.channelTaskWritesShown()
+            if (onOpenPendingTask(surface.task, currentServerId, channelJoined, canWriteChannel)) {
+                bridge.log("thread_task_open result=pending_page source=$source taskId=${task.id.value}")
+                return
+            }
+        }
+        bridge.log("thread_task_open result=surface kind=${surface::class.simpleName} source=$source taskId=${task.id.value}")
+        taskOpenSurfaceFlow.open(surface)
+        return
+    }
+    if (!taskOpenGate.tryBegin(task.id.value)) {
+        if (pendingToken != null) markdownRefOpenStore.finish(pendingToken)
+        bridge.log("thread_task_open result=ignored reason=in_flight source=$source taskId=${task.id.value}")
+        return
+    }
+    if (task.taskOpenTarget() == TaskOpenTarget.ResolveConversation) {
+        // Task v2: a joint surface's local conversation id comes from the server first.
+        val resolveJob =
+            coroutineScope.launch {
+                try {
+                    val resolvedConversationChannelId =
+                        if (markdownActionId != null) {
+                            dataSource.referenceResolver.fetchPhase(markdownActionId) {
+                                resolveTaskOpenConversationChannelId(
+                                    task = task,
+                                    serverId = currentServerId.orEmpty(),
+                                    tasksDataSource = tasksDataSource,
+                                    log = bridge::log,
+                                )
+                            }
+                        } else {
+                            resolveTaskOpenConversationChannelId(
+                                task = task,
+                                serverId = currentServerId.orEmpty(),
+                                tasksDataSource = tasksDataSource,
+                                log = bridge::log,
+                            )
+                        }
+                    if (!markdownRefOpenStore.canDispatchNavigation(
+                            token = pendingToken,
+                            startEpoch = startEpoch,
+                            hostVisibleNow = isHostVisibleNow(),
+                        )
+                    ) {
+                        bridge.log(
+                            "thread_task_open result=cancelled_inactive reason=background_or_superseded " +
+                                "source=$source taskId=${task.id.value}"
+                        )
+                        return@launch
+                    }
+                    openCanonicalTaskWith(task, source, resolvedConversationChannelId)
+                } finally {
+                    taskOpenGate.finish(task.id.value)
+                    if (pendingToken != null) markdownRefOpenStore.finish(pendingToken)
+                }
+            }
+        markdownRefOpenStore.attachJob(pendingToken, resolveJob)
+    } else {
+        try {
+            openCanonicalTaskWith(task, source, null)
+        } finally {
+            taskOpenGate.finish(task.id.value)
+            if (pendingToken != null) markdownRefOpenStore.finish(pendingToken)
         }
     }
 }

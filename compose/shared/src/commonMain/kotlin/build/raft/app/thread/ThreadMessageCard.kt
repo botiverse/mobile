@@ -1970,6 +1970,8 @@ private fun ThreadMessageCardContent(
                                             // conversation's tag context like the body (Web MessageItem).
                                             isTagValid = isMarkdownTagValid,
                                             resolveTagLabel = resolveMarkdownTagLabel,
+                                            inlineContentScope = "${message.threadMarkdownRenderSignature().inlineContentScope}:forward_note",
+                                            activeTagKey = activeMarkdownTagKey,
                                             onOpenTagAction = { tag, actionId ->
                                                 tapMovementGate.rejectChildAction("markdown_tag")
                                                 onOpenMarkdownTag(tag, actionId)

@@ -52,12 +52,14 @@ internal fun ThreadRouteLifecycleEffects(
     latestCurrentSessionState: State<StoredAuthSession?>,
     latestRouteActiveState: State<Boolean>,
     latestForegroundRejoinRoomIdsState: State<List<String>>,
+    onHostForegroundChanged: (Boolean) -> Unit = {},
 ) {
     var threadHostForeground by threadHostForegroundState
     var threadPointerSessionKey by threadPointerSessionKeyState
     val latestCurrentSession by latestCurrentSessionState
     val latestRouteActive by latestRouteActiveState
     val latestForegroundRejoinRoomIds by latestForegroundRejoinRoomIdsState
+    val latestOnHostForegroundChanged by rememberUpdatedState(onHostForegroundChanged)
 
     fun applyThreadVisibleResumePlan(plan: ThreadVisibleResumePlan) {
         threadPointerSessionKey = nextThreadPointerSessionKey(threadPointerSessionKey)
@@ -173,6 +175,7 @@ internal fun ThreadRouteLifecycleEffects(
                         return@launch
                     }
                     threadHostForeground = isRaftHostVisible(storeScope.shellInstanceId)
+                    latestOnHostForegroundChanged(threadHostForeground)
                     bridge.log("thread_lifecycle_visibility hostForeground=$threadHostForeground routeActive=$latestRouteActive")
                     if (
                         previewOverlayVerdict == ThreadLifecycleVisibilityVerdict.CoveredByPreview

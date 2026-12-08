@@ -1582,9 +1582,9 @@ private fun AnnotatedString.Builder.appendRaftRichTextToken(
                     // One box on the web (`inline-flex … truncate`): the label never wraps inside.
                     append(label.withRaftInlineChipGlue())
                     if (busy) {
-                        // A word joiner keeps the label and the spinner on one line.
+                        // A glued spacer + word joiner keeps the label and spinner on one line.
+                        appendRaftInlineSpacer(RaftMarkdownTaskChipSpinnerGap, leading = false)
                         append(RaftMarkdownTaskChipWordJoiner)
-                        append(" ")
                         appendInlineContent(raftMarkdownActionSpinnerInlineId(action.id), "\uFFFC")
                     }
                 }
@@ -1611,10 +1611,12 @@ private fun AnnotatedString.Builder.appendRaftRichTextTaskChipToken(
     onOpenAction: (RaftRichTextAction) -> Unit,
     pending: Boolean = false,
 ) {
-    val style =
+    val busy = token.active && token.trailingIndicator.isEmpty()
+    val baseStyle =
         raftMarkdownTaskChipStyle(
             if (pending) TaskStatus.Unknown else raftMarkdownTaskChipStatus(action, taskStatuses, taskRefStatuses)
         )
+    val style = if (busy) baseStyle.raftBusyDimmed() else baseStyle
     withRaftInlineChipGaps(style.box) {
         pushStringAnnotation(
             tag = RaftMarkdownTagAnnotationTag,
@@ -1623,15 +1625,15 @@ private fun AnnotatedString.Builder.appendRaftRichTextTaskChipToken(
         withLink(
             LinkAnnotation.Clickable(
                 tag = action.id,
-                styles = style.linkStyles(),
+                styles = style.linkStyles(busy = busy),
                 linkInteractionListener = LinkInteractionListener { onOpenAction(action) }
             )
         ) {
             appendRaftMarkdownTaskChip(style, label) {
-                if (token.active && token.trailingIndicator.isEmpty()) {
-                    // A word joiner keeps the label and the spinner on one line.
+                if (busy) {
+                    // A glued spacer + word joiner keeps the label and spinner on one line.
+                    appendRaftInlineSpacer(RaftMarkdownTaskChipSpinnerGap, leading = false)
                     append(RaftMarkdownTaskChipWordJoiner)
-                    append(" ")
                     appendInlineContent(raftMarkdownActionSpinnerInlineId(action.id), "\uFFFC")
                 }
             }
