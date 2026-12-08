@@ -46,6 +46,12 @@ data class RuntimeAuthAccountLabel(
     val maskedLabel: String? = null,
     val planLabel: String? = null,
     val methodLabel: String? = null,
+    /**
+     * Optional read-only local training opt-in signal from OAR (`LoginAccount.trainingOptIn`,
+     * currently Muse Code local config/env only; slock #18622). Absence means local config didn't
+     * specify it; never reflects Meta's cloud account settings.
+     */
+    val trainingOptIn: Boolean? = null,
 ) {
     /** Web `accountText`: "masked email · plan" (a known lowercase plan capitalised, slock #15557), or null when neither is known. */
     val text: String?

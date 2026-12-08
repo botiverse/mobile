@@ -129,6 +129,21 @@ class AgentScreenApiAndStoreTest {
     }
 
     @Test
+    fun museRuntimeFlagIsRegisteredAndDefaultOffAndExcludedFromBundledCatalog() {
+        assertEquals("agent_runtime_oar_muse", AGENT_RUNTIME_OAR_MUSE_FEATURE_FLAG_KEY)
+        assertTrue(AGENT_RUNTIME_OAR_MUSE_FEATURE_FLAG_KEY in REGISTERED_SERVER_FEATURE_FLAG_KEYS)
+        assertFalse(AGENT_RUNTIME_OAR_MUSE_FEATURE_FLAG_KEY in SERVER_FEATURE_FLAG_CLIENT_DEFAULT_ON_KEYS)
+        assertFalse(AGENT_RUNTIME_OAR_MUSE_FEATURE_FLAG_KEY in SERVER_FEATURE_FLAG_LAST_KNOWN_KEYS)
+        assertNull(BundledRuntimeCatalog.entry("muse"))
+        assertNull(BundledRuntimeCatalog.entry("bottega"))
+        val museBundled = bundledRuntimeEntry("muse")
+        assertEquals("Muse Code", museBundled?.displayName)
+        assertEquals("MS", museBundled?.abbreviation)
+        assertTrue(museBundled?.oarOnly == true)
+        assertTrue(museBundled?.experimental == true)
+    }
+
+    @Test
     fun storeDoesNothingWhileDisabledOrClosedPollsEvery10sPausesHiddenAndKeepsLastGoodOnError() = runTest {
         val agentId = MemberId("a1111111-1111-4111-8111-111111111111")
         val known = assertIs<AgentScreenReadResponse.Known>(parseSharedAgentScreenRead(validV2Payload))

@@ -88,6 +88,11 @@
       "midTurnSteering": true,
       "subagents": false,
       "compactionReported": false
+    },
+    "muse": {
+      "midTurnSteering": true,
+      "subagents": true,
+      "compactionReported": false
     }
   }
 }

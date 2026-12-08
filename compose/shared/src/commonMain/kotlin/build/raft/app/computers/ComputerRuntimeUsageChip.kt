@@ -105,7 +105,9 @@ import build.raft.app.members.diagnosticsLabel
 import build.raft.app.members.localized
 import build.raft.app.members.membersRuntimeAccountUsageKey
 import build.raft.app.members.shownRuntimeAccountUsage
+import build.raft.app.data.RuntimeAuthRuntime
 import build.raft.app.data.RuntimeAuthSignedInProvider
+import build.raft.app.data.RuntimeAuthStatus
 import build.raft.app.data.RuntimeAuthView
 import build.raft.app.data.SettingsComputerAgentSnapshot
 import build.raft.app.data.RealtimeGuardedActiveThreadSink
@@ -2342,6 +2344,7 @@ internal fun ComputerRuntimeAuthOnlyCard(
     }
     ComputerRuntimeAuthOnlyBody(
         auth = auth,
+        runtimeId = runtimeId,
         inset = 16.dp,
         onSignIn = onSignIn,
         onSignOut = onSignOut,
@@ -2353,6 +2356,7 @@ internal fun ComputerRuntimeAuthOnlyCard(
 @Composable
 private fun ComputerRuntimeAuthOnlyBody(
     auth: ComputerRuntimeAuthCardState?,
+    runtimeId: String? = null,
     inset: Dp,
     onSignIn: () -> Unit,
     onSignOut: () -> Unit,
@@ -2366,7 +2370,14 @@ private fun ComputerRuntimeAuthOnlyBody(
             }
         }
     }
-    ComputerRuntimeUsagePrivateLine(inset, top = if (auth?.hasActions == true) 0.dp else 10.dp)
+    val showMuseNotice = runtimeId?.trim() == "muse" || auth?.runtime == RuntimeAuthRuntime.Muse
+    if (showMuseNotice) {
+        MuseTrainingNotice(
+            trainingOptIn = (auth?.status as? RuntimeAuthStatus.LoggedIn)?.account?.trainingOptIn,
+            modifier = Modifier.padding(start = inset, end = inset, top = if (auth?.hasActions == true) 0.dp else 10.dp, bottom = 8.dp),
+        )
+    }
+    ComputerRuntimeUsagePrivateLine(inset, top = if (auth?.hasActions == true || showMuseNotice) 0.dp else 10.dp)
 }
 
 /**
@@ -2412,7 +2423,7 @@ private fun ComputerRuntimeAuthOnlySheet(
                     onOpenUrl = onOpenReadinessUrl,
                 )
             }
-            ComputerRuntimeAuthOnlyBody(auth, inset = 0.dp, onSignIn, onSignOut, onSignOutProvider)
+            ComputerRuntimeAuthOnlyBody(auth, runtimeId = runtimeId, inset = 0.dp, onSignIn = onSignIn, onSignOut = onSignOut, onSignOutProvider = onSignOutProvider)
         },
     )
 }
@@ -2678,6 +2689,7 @@ private fun ComputerRuntimeUsageSurfaceContent(
     if (!showsUsage) {
         ComputerRuntimeAuthOnlyBody(
             auth = auth,
+            runtimeId = runtimeId,
             inset = inset,
             onSignIn = onSignIn,
             onSignOut = onSignOut,
@@ -2744,7 +2756,14 @@ private fun ComputerRuntimeUsageSurfaceContent(
             color = RaftTheme.colors.foregroundHint,
         )
     }
-    ComputerRuntimeUsagePrivateLine(inset, top = if (statusText == null) belowFrameTop else 0.dp)
+    val showMuseNotice = runtimeId?.trim() == "muse" || auth?.runtime == RuntimeAuthRuntime.Muse
+    if (showMuseNotice) {
+        MuseTrainingNotice(
+            trainingOptIn = (auth?.status as? RuntimeAuthStatus.LoggedIn)?.account?.trainingOptIn,
+            modifier = Modifier.padding(start = inset, end = inset, top = if (statusText == null) belowFrameTop else 0.dp, bottom = 8.dp),
+        )
+    }
+    ComputerRuntimeUsagePrivateLine(inset, top = if (statusText == null && !showMuseNotice) belowFrameTop else 0.dp)
 }
 
 /**

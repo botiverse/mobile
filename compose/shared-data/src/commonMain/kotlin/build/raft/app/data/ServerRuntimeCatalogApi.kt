@@ -263,13 +263,15 @@ private fun ServerRuntimeCatalogFormWire.toDomain(): RuntimeCatalogForm =
 // ── The bundled fallback ──
 
 /**
- * Shared `FLAG_GATED_RUNTIME_IDS` (slock #17417 `runtimeAdmissionService.ts`): runtimes gated
- * behind a default-off server feature flag (`agent_runtime_oar_bottega`). Omitted from
- * [BundledRuntimeCatalog] so offline/cold fallback fails closed until the server catalog or
- * `runtime-options` admits them; [bundledRuntimeEntry] still resolves their metadata for
- * grandfathered agents and server-admitted rows.
+ * Shared `FLAG_GATED_RUNTIME_IDS` (slock #17417, #18622 `runtimeAdmissionService.ts` /
+ * `RuntimeInfo.flagGated`): runtimes gated behind a default-off server feature flag
+ * (`agent_runtime_oar_bottega`, `agent_runtime_oar_muse`). Omitted from [BundledRuntimeCatalog] so
+ * offline/cold fallback fails closed until the server catalog or `runtime-options` admits them;
+ * [bundledRuntimeEntry] still resolves their metadata for grandfathered agents and server-admitted rows.
  */
-private val FlagGatedBundledRuntimeIds: Set<String> by lazy { setOf("bottega") }
+private val FlagGatedBundledRuntimeIds: Set<String> by lazy {
+    RUNTIMES.filter { it.flagGated }.mapTo(linkedSetOf()) { it.id }
+}
 
 private val AllBundledRuntimeEntriesById: Map<String, RuntimeCatalogEntry> by lazy {
     RUNTIMES.associate { it.id to it.toBundledEntry() }

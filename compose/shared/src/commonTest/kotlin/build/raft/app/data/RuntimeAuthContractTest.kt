@@ -96,7 +96,44 @@ class RuntimeAuthContractTest {
         assertEquals("npm install -g @openai/codex", RUNTIME_INSTALL_COMMANDS["codex"])
         assertEquals("npm install -g @earendil-works/pi-coding-agent", RUNTIME_INSTALL_COMMANDS["pi"])
         assertEquals("npm install -g @botiverse/bottega", RUNTIME_INSTALL_COMMANDS["bottega"])
+        assertEquals("curl -fsSL https://dev.meta.ai/install.sh | bash", RUNTIME_INSTALL_COMMANDS["muse"])
         assertEquals("curl https://cursor.com/install -fsS | bash", RUNTIME_INSTALL_COMMANDS["cursor"])
+        assertEquals(RuntimeAuthRuntime.Muse, RuntimeAuthRuntime.forRaftRuntime("muse"))
+        assertEquals(RuntimeAuthRuntime.Muse, RuntimeAuthRuntime.fromWire("muse"))
+        assertTrue(RuntimeAuthRuntime.Muse.supports(RuntimeAuthAction.Login))
+        assertTrue(RuntimeAuthRuntime.Muse.supports(RuntimeAuthAction.Logout))
+        assertFalse(RuntimeAuthRuntime.Muse.statusOnly)
+    }
+
+    @Test
+    fun museAccountTrainingOptInParsesAcrossStatusAndLoginOutcome() {
+        val view =
+            Json.parseToJsonElement(
+                """
+                {"status":{"collectedAt":"2026-12-08T00:00:00Z","runtimes":{
+                  "muse":{"kind":"logged_in","account":{"methodLabel":"accountLogin","trainingOptIn":false}}}},
+                 "availability":"ok","runtimes":["muse"],"logoutRuntimes":["muse"],"canAct":true}
+                """.trimIndent()
+            ).toRuntimeAuthView()!!
+        val museStatus = assertIs<RuntimeAuthStatus.LoggedIn>(view.statusOf(RuntimeAuthRuntime.Muse))
+        assertEquals(RuntimeAuthAccountLabel(methodLabel = "accountLogin", trainingOptIn = false), museStatus.account)
+        assertTrue(view.computerSupports(RuntimeAuthRuntime.Muse))
+        assertTrue(view.computerSignsOut(RuntimeAuthRuntime.Muse))
+
+        val outcomeTrue =
+            Json.parseToJsonElement("""{"kind":"logged_in","account":{"methodLabel":"accountLogin","trainingOptIn":true}}""")
+                .toRuntimeAuthLoginOutcome()
+        assertEquals(
+            RuntimeAuthLoginOutcome.LoggedIn(RuntimeAuthAccountLabel(methodLabel = "accountLogin", trainingOptIn = true)),
+            outcomeTrue,
+        )
+        val outcomeOmitted =
+            Json.parseToJsonElement("""{"kind":"logged_in","account":{"methodLabel":"accountLogin"}}""")
+                .toRuntimeAuthLoginOutcome()
+        assertEquals(
+            RuntimeAuthLoginOutcome.LoggedIn(RuntimeAuthAccountLabel(methodLabel = "accountLogin", trainingOptIn = null)),
+            outcomeOmitted,
+        )
     }
 
     @Test

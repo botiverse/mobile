@@ -4377,6 +4377,8 @@
     <string name="runtime_picker_limited">기능 제한</string>
     <string name="runtime_capability_hint_no_subagents">복잡한 작업에서는 더 느려요.</string>
     <string name="runtime_capability_hint_compaction_unreported">같은 작업을 해도 Raft에서 추천 런타임보다 토큰을 더 많이 쓸 수 있어요.</string>
+    <string name="runtime_muse_training_notice">기본적으로 Meta가 코드와 컨텍스트를 학습에 사용해요. Meta 계정 설정에서 끌 수 있어요.</string>
+    <string name="runtime_muse_training_notice_local_off">기본적으로 Meta가 코드와 컨텍스트를 학습에 사용해요. Meta 계정 설정에서 끌 수 있어요(이 컴퓨터에서는 로컬로 꺼져 있어요).</string>
     <string name="runtime_capability_hint_no_subagents_compaction_unreported">복잡한 작업에서는 더 느리고 토큰을 더 많이 쓸 수 있어요.</string>
     <string name="runtime_capability_hint_no_steering_compaction_unreported">작업 도중에는 새 지시를 받을 수 없고, 토큰을 더 많이 쓸 수 있어요.</string>
     <string name="runtime_capability_hint_no_steering_no_subagents">작업 도중에는 새 지시를 받을 수 없고, 복잡한 작업에서는 더 느려요.</string>

@@ -4377,6 +4377,8 @@
     <string name="runtime_picker_limited">能力有限</string>
     <string name="runtime_capability_hint_no_subagents">處理複雜任務時會比較慢。</string>
     <string name="runtime_capability_hint_compaction_unreported">做同樣的工作，在 Raft 中可能比推薦的執行環境消耗更多 token。</string>
+    <string name="runtime_muse_training_notice">預設會將程式碼和上下文用於 Meta 訓練，可在 Meta 帳號設定中關閉。</string>
+    <string name="runtime_muse_training_notice_local_off">預設會將程式碼和上下文用於 Meta 訓練，可在 Meta 帳號設定中關閉（本機已關閉）。</string>
     <string name="runtime_capability_hint_no_subagents_compaction_unreported">處理複雜任務時會比較慢，也可能消耗更多 token。</string>
     <string name="runtime_capability_hint_no_steering_compaction_unreported">任務進行中無法插話，也可能消耗更多 token。</string>
     <string name="runtime_capability_hint_no_steering_no_subagents">任務進行中無法插話，處理複雜任務時也會比較慢。</string>

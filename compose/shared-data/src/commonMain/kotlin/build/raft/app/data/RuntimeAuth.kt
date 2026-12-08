@@ -87,7 +87,13 @@ import kotlinx.serialization.json.intOrNull
      * Bottega (slock #17670, OAR-only, behind `agent_runtime_oar_bottega`): no sign-in either; Raft gives
      * each agent its own provider and key, so its card is status and Install only.
      */
-    Bottega("bottega", emptySet());
+    Bottega("bottega", emptySet()),
+
+    /**
+     * Meta Muse Code (slock #18622, OAR-only, behind `agent_runtime_oar_muse`): OAuth device code
+     * sign-in and sign-out on the Computer's own Muse config (`$XDG_CONFIG_HOME/muse`).
+     */
+    Muse("muse", setOf(RuntimeAuthAction.Login, RuntimeAuthAction.Logout));
 
     /** slock `runtimeAuthLiteralApiKeyFits`: the key-content rule of a per-provider runtime. */
     fun literalApiKeyFits(apiKey: String): Boolean =
@@ -130,6 +136,7 @@ import kotlinx.serialization.json.intOrNull
                 "opencode" -> Opencode
                 "dsh" -> Dsh
                 "bottega" -> Bottega
+                "muse" -> Muse
                 else -> null
             }
     }
@@ -152,6 +159,7 @@ import kotlinx.serialization.json.intOrNull
         // OAR's documented method for DeepSeek Harness: its official npm package (slock #15549).
         "dsh" to "npm install -g @deepseek-ai/dsh",
         "bottega" to "npm install -g @botiverse/bottega",
+        "muse" to "curl -fsSL https://dev.meta.ai/install.sh | bash",
         "cursor" to "curl https://cursor.com/install -fsS | bash",
     )
 
@@ -366,10 +374,12 @@ private fun JsonElement.toRuntimeAuthLastAccount(): String? {
 
 private fun JsonElement.toRuntimeAuthAccount(): RuntimeAuthAccountLabel? {
     val obj = this as? JsonObject ?: return null
+    val trainingOptIn = (obj["trainingOptIn"] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull
     return RuntimeAuthAccountLabel(
         maskedLabel = obj.safeText("maskedLabel", 80),
         planLabel = obj.safeText("planLabel", 80),
         methodLabel = obj.safeText("methodLabel", 40),
+        trainingOptIn = trainingOptIn,
     )
 }
 

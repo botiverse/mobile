@@ -53,6 +53,7 @@ class AgentRuntimeSignInNeededTest {
         assertEquals(RuntimeAuthRuntime.Qoder, signInRuntimeFor("qoder"))
         assertEquals(RuntimeAuthRuntime.Antigravity, signInRuntimeFor("antigravity"))
         assertEquals(RuntimeAuthRuntime.Grok, signInRuntimeFor("grok"))
+        assertEquals(RuntimeAuthRuntime.Muse, signInRuntimeFor("muse"))
         // Per-provider and no-login runtimes have no single sign-in to offer.
         assertNull(signInRuntimeFor("pi"))
         assertNull(signInRuntimeFor("opencode"))

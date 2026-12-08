@@ -271,7 +271,7 @@ internal const val SharedCreateAgentDialogHostRoute = "create-agent"
 
 @Composable
 internal fun CreateAgentDialogVisualContent() {
-    val machineRuntimes = (listOf("codex", "claude") + RUNTIMES.filterNot { it.deprecated }.map { it.id }).distinct()
+    val machineRuntimes = (listOf("codex", "claude") + RUNTIMES.filterNot { it.deprecated || it.flagGated }.map { it.id }).distinct()
     Box(
         modifier =
             Modifier
