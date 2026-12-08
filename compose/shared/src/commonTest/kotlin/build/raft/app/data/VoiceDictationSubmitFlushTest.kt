@@ -177,7 +177,9 @@ class VoiceDictationSubmitFlushTest {
         assertTrue(controller.isAwaitingSubmitFinal())
         assertEquals(0, controller.state.value.keptRecordings)
         assertEquals(1, rec.stopCalls)
-        assertEquals(1, ws.sentBinary.size)
+        // 2 earlier chunks (650, 800) + 1 flushed tailChunk on stop.
+        assertEquals(3, ws.sentBinary.size)
+        assertTrue(ws.sentBinary.last().contentEquals(tailChunk))
         assertTrue(ws.sentText.any { """"deck":"stop"""" in it })
 
         // Re-entrancy guard rejects duplicate submit while pending.

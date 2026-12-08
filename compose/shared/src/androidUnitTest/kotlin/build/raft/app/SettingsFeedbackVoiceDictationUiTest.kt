@@ -459,7 +459,7 @@ class SettingsFeedbackVoiceDictationUiTest {
 
             onNodeWithContentDescription("Send").assertIsEnabled().performClick()
             waitForIdle()
-            assertEquals(listOf("Missing mic in feedback", "Add voice button"), sentMessages)
+            assertEquals(listOf("Missing mic in feedback form", "Add voice button"), sentMessages)
             assertFalse(controller.state.value.awaitingSubmitFinal)
             assertFalse(controller.state.value.hasBackgroundDrain)
             assertNull(controller.state.value.provisionalRange)
