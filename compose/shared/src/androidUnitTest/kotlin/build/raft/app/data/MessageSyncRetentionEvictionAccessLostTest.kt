@@ -210,7 +210,7 @@ class MessageSyncRetentionEvictionAccessLostTest {
                 )
             val busEvents = CopyOnWriteArrayList<MessageSyncScopeChangeEvent>()
             val job = SupervisorJob()
-            val coro = CoroutineScope(Dispatchers.Default + job)
+            val coro = CoroutineScope(Dispatchers.Unconfined + job)
             val collector =
                 coro.launch(start = CoroutineStart.UNDISPATCHED) {
                     store.scopeInvalidationBus.events.collect { busEvents += it }
@@ -276,7 +276,7 @@ class MessageSyncRetentionEvictionAccessLostTest {
                 )
             val busEvents = CopyOnWriteArrayList<MessageSyncScopeChangeEvent>()
             val job = SupervisorJob()
-            val coro = CoroutineScope(Dispatchers.Default + job)
+            val coro = CoroutineScope(Dispatchers.Unconfined + job)
             val collector =
                 coro.launch(start = CoroutineStart.UNDISPATCHED) {
                     store.scopeInvalidationBus.events.collect { busEvents += it }
@@ -379,6 +379,7 @@ class MessageSyncRetentionEvictionAccessLostTest {
                     now = { clock },
                     retention =
                         CanonicalMessageV2RetentionPolicy(
+                            maxFactsPerScope = 2,
                             scopeTtlMs = 1_000L,
                             maxFactsPerPartition = 2L,
                         ),
@@ -386,7 +387,7 @@ class MessageSyncRetentionEvictionAccessLostTest {
                 )
             val busEvents = CopyOnWriteArrayList<MessageSyncScopeChangeEvent>()
             val job = SupervisorJob()
-            val coro = CoroutineScope(Dispatchers.Default + job)
+            val coro = CoroutineScope(Dispatchers.Unconfined + job)
             val collector =
                 coro.launch(start = CoroutineStart.UNDISPATCHED) {
                     store.scopeInvalidationBus.events.collect { busEvents += it }
@@ -474,7 +475,7 @@ class MessageSyncRetentionEvictionAccessLostTest {
                 )
             val busEvents = CopyOnWriteArrayList<MessageSyncScopeChangeEvent>()
             val job = SupervisorJob()
-            val coro = CoroutineScope(Dispatchers.Default + job)
+            val coro = CoroutineScope(Dispatchers.Unconfined + job)
             val collector =
                 coro.launch(start = CoroutineStart.UNDISPATCHED) {
                     store.scopeInvalidationBus.events.collect { busEvents += it }
@@ -667,6 +668,7 @@ class MessageSyncRetentionEvictionAccessLostTest {
                 now = { clock },
                 retention =
                     CanonicalMessageV2RetentionPolicy(
+                        maxFactsPerScope = 2,
                         maxScopesPerPartition = 10,
                         maxThreadScopesPerPartition = 10,
                         maxFactsPerPartition = 2L,
