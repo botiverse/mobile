@@ -46,6 +46,7 @@ class RaftTapSinkTest {
             var parentTaps = 0
             var underTaps = 0
             var childTaps = 0
+            // The parent's clickable merges what is in it, so the finders look at the unmerged tree.
             setContent {
                 Box(Modifier.size(300.dp)) {
                     // Drawn under the panel: a sibling the tap must not fall through to.
@@ -60,17 +61,17 @@ class RaftTapSinkTest {
                 }
             }
 
-            onNodeWithTag("sink").performTouchInput { click(Offset(width - 10f, height - 10f)) }
+            onNodeWithTag("sink", useUnmergedTree = true).performTouchInput { click(Offset(width - 10f, height - 10f)) }
             waitForIdle()
             assertEquals(0, parentTaps, "the parent's click does not fire on the sink's blank space")
             assertEquals(0, underTaps, "nothing under the sink gets the tap")
 
-            onNodeWithTag("child").performClick()
+            onNodeWithTag("child", useUnmergedTree = true).performClick()
             waitForIdle()
             assertEquals(1, childTaps, "a child's button still clicks")
             assertEquals(0, parentTaps)
 
-            onNodeWithTag("child").performTouchInput { click() }
+            onNodeWithTag("child", useUnmergedTree = true).performTouchInput { click() }
             waitForIdle()
             assertEquals(2, childTaps, "a real touch on the child reaches it first")
             assertEquals(0, parentTaps)
