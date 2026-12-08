@@ -325,7 +325,7 @@ class AgentCredentialHoldUiTest {
                 showActivityDetail = true,
                 timeContext = clock,
             )
-            onNodeWithText("Can't respond: Claude Code rate limit").assertExists()
+            onNodeWithText("Can't respond: Claude Code rate limit, retrying soon").assertExists()
             onAllNodesWithText("Running tests").assertCountEquals(0)
         }
 
