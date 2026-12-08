@@ -1302,7 +1302,7 @@ fun CanonicalMessageV2ScopePoisoned.diagnosticsLabel(): String = "fact=${factId.
                 partition = evicted.partition,
                 scopeKind = evicted.scopeKind,
                 scopeId = evicted.scopeId,
-                reason = MessageSyncScopeChangeReason.ScopeEvicted,
+                reason = MessageSyncScopeChangeReason.RetentionPruned,
             )
         }
         if (evictedAttachmentIds.isNotEmpty()) {
@@ -1412,7 +1412,7 @@ fun CanonicalMessageV2ScopePoisoned.diagnosticsLabel(): String = "fact=${factId.
                 partition = evicted.partition,
                 scopeKind = evicted.scopeKind,
                 scopeId = evicted.scopeId,
-                reason = MessageSyncScopeChangeReason.ScopeEvicted,
+                reason = MessageSyncScopeChangeReason.RetentionPruned,
             )
         }
         if (evictedAttachmentIds.isNotEmpty()) {
@@ -2360,7 +2360,7 @@ fun CanonicalMessageV2ScopePoisoned.diagnosticsLabel(): String = "fact=${factId.
                 partition = evicted.partition,
                 scopeKind = evicted.scopeKind,
                 scopeId = evicted.scopeId,
-                reason = MessageSyncScopeChangeReason.ScopeEvicted,
+                reason = MessageSyncScopeChangeReason.RetentionPruned,
             )
         }
         return CanonicalMessageV2PreviewWriteResult(
@@ -2915,20 +2915,29 @@ fun CanonicalMessageV2ScopePoisoned.diagnosticsLabel(): String = "fact=${factId.
                 byteCount = row.byteCount + (previewExtra?.second ?: 0.0),
             )
         }.withDependentAccessRank()
+        val pinnedScopes = resolvePinnedScopesInsideTransaction(partition, stats)
         fun evict(stat: ScopeRetentionStats, reason: String) {
-            if (stat.scope in evictedScopes) return
+            if (stat.scope in evictedScopes || stat.scope in pinnedScopes) return
             logEviction(stat.scope, reason)
             val before = evictedScopes.toSet()
             evictScopeAndDependentRepliesInsideTransaction(stat.scope, evictedScopes)
             (evictedScopes - before - stat.scope).forEach { logEviction(it, "parent_evicted") }
         }
 
-        // 1. ttl
-        stats.filter { (it.lastUserAccessAtMs ?: it.updatedAtMs) < cutoff }.forEach { evict(it, "ttl") }
-        // 2. thread cap (stats are newest first)
+        // 1. ttl (never evict a conversation currently being observed on screen)
+        stats
+            .filter { it.scope !in pinnedScopes && (it.lastUserAccessAtMs ?: it.updatedAtMs) < cutoff }
+            .forEach { evict(it, "ttl") }
+        // 2. thread cap (stats are newest first; actively observed threads stay pinned and
+        //    only unpinned threads are pruned to stay within budget)
         val threads = stats.filter { it.scope.scopeKind == THREAD_SCOPE_KIND && it.scope !in evictedScopes }
-        threads.drop(retention.maxThreadScopesPerPartition).forEach { evict(it, "thread_cap") }
-        // 3. fact / byte pressure is relieved by threads first, least recently written first.
+        val pinnedThreadCount = threads.count { it.scope in pinnedScopes }
+        val unpinnedThreadBudget = (retention.maxThreadScopesPerPartition - pinnedThreadCount).coerceAtLeast(0)
+        threads
+            .filter { it.scope !in pinnedScopes }
+            .drop(unpinnedThreadBudget)
+            .forEach { evict(it, "thread_cap") }
+        // 3. fact / byte pressure is relieved by unpinned threads first, least recently written first.
         fun live() = stats.filter { it.scope !in evictedScopes }
         while (true) {
             val alive = live()
@@ -2937,16 +2946,18 @@ fun CanonicalMessageV2ScopePoisoned.diagnosticsLabel(): String = "fact=${factId.
                 alive.sumOf { it.byteCount } > retention.maxBytesPerPartition -> "byte_cap"
                 else -> null
             } ?: break
-            val victim = alive.lastOrNull { it.scope.scopeKind == THREAD_SCOPE_KIND } ?: break
+            val victim = alive.lastOrNull { it.scope.scopeKind == THREAD_SCOPE_KIND && it.scope !in pinnedScopes } ?: break
             evict(victim, reason)
         }
-        // 4. channel / DM scopes: the pre-thread greedy pass, with the surviving threads' facts and
-        //    bytes already spent from the budget.
+        // 4. channel / DM scopes: reserve budget for actively observed scopes (and parents of
+        //    actively observed reply threads), then apply the greedy LRU pass to unpinned scopes.
         val keptThreads = live().filter { it.scope.scopeKind == THREAD_SCOPE_KIND }
-        var retainedScopes = 0
-        var retainedFacts = keptThreads.sumOf { it.factCount }
-        var retainedBytes = keptThreads.sumOf { it.byteCount }
-        stats.filter { it.scope.scopeKind != THREAD_SCOPE_KIND }.forEach { stat ->
+        val liveTopLevel = stats.filter { it.scope.scopeKind != THREAD_SCOPE_KIND && it.scope !in evictedScopes }
+        val pinnedTopLevel = liveTopLevel.filter { it.scope in pinnedScopes }
+        var retainedScopes = pinnedTopLevel.size
+        var retainedFacts = keptThreads.sumOf { it.factCount } + pinnedTopLevel.sumOf { it.factCount }
+        var retainedBytes = keptThreads.sumOf { it.byteCount } + pinnedTopLevel.sumOf { it.byteCount }
+        liveTopLevel.filter { it.scope !in pinnedScopes }.forEach { stat ->
             if (stat.scope in evictedScopes) return@forEach
             val reason = when {
                 retainedScopes >= retention.maxScopesPerPartition -> "scope_cap"
@@ -2963,6 +2974,37 @@ fun CanonicalMessageV2ScopePoisoned.diagnosticsLabel(): String = "fact=${factId.
             }
         }
         return evictedScopes
+    }
+
+    /**
+     * Resolves every scope inside [partition] that is currently actively observed on screen, plus
+     * the parent channel/DM scope of any actively observed reply thread so parent eviction cannot
+     * cascade-delete an open thread (`parent_evicted`).
+     */
+    private fun resolvePinnedScopesInsideTransaction(
+        partition: DurablePartitionKey,
+        stats: List<ScopeRetentionStats>,
+    ): Set<SyncScopeKey> {
+        val isObserved = scopeInvalidationBus.activeObservedMatcher(partition)
+        val pinned = mutableSetOf<SyncScopeKey>()
+        stats.forEach { stat ->
+            if (isObserved(stat.scope)) {
+                pinned += stat.scope
+                if (stat.scope.scopeKind == THREAD_SCOPE_KIND) {
+                    val header = selectHeader(stat.scope)
+                    val parentKind = header?.parentScopeKind
+                    val parentId = header?.parentScopeId
+                    if (parentKind != null && parentId != null) {
+                        pinned += SyncScopeKey(
+                            partition = partition,
+                            scopeId = parentId,
+                            scopeKind = parentKind,
+                        )
+                    }
+                }
+            }
+        }
+        return pinned
     }
 
     private data class ScopeRetentionStats(

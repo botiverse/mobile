@@ -550,6 +550,30 @@ internal class ThreadDurableCacheGateway(
         }
     }
 
+    internal suspend fun touchDurableConversationUserAccessIfCurrent(
+        routePayload: RaftThreadScreenPayload,
+        routeIdentity: ThreadRouteIdentity,
+        context: ReplyCacheProducerContext,
+    ) {
+        val reader = durableLastKnownReader ?: return
+        if (!routeIdentity.canRenderTimelineCandidates) return
+        if (durableScopeAdmission(routeIdentity, routePayload.durableReplyParentOrNull()) == null) return
+        val channelId = routeIdentity.timelineChannelId ?: return
+        val partition =
+            context.provenance.durableMessagePartitionOrNull(SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID)
+                ?: return
+        if (!isCurrentReplyCacheProvenance(context.provenance)) return
+        val allowedScopeKinds = routeIdentity.durableScopeKinds()
+        withContext(durableDbDispatcher) {
+            if (!isCurrentReplyCacheProvenance(context.provenance)) return@withContext
+            reader.touchConversationUserAccess(
+                partition = partition,
+                channelId = channelId,
+                allowedScopeKinds = allowedScopeKinds,
+            )
+        }
+    }
+
     internal suspend fun durableLastKnownPayloadIfCurrent(
         routePayload: RaftThreadScreenPayload,
         routeIdentity: ThreadRouteIdentity,

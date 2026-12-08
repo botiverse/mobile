@@ -1680,6 +1680,7 @@ internal class SharedThreadStore(
         if (publishedImmediateFrame != null) {
             var staleDropped = false
             var adoptedDurableScope: SyncScopeKey? = null
+            var immediateMemoryAdmitted = false
             initialAccessStateMutex.withLock {
                 if (!staleTokenStillCurrent(staleToken, "thread_start", "post_durable_reconcile", routeContextPayload)) {
                     staleDropped = true
@@ -1688,6 +1689,7 @@ internal class SharedThreadStore(
                 val admitted =
                     producerContext?.let { context ->
                         dataSource.withCurrentReplyCacheProvenance(context.provenance) {
+                            immediateMemoryAdmitted = true
                             val livePayload = _state.value.payload
                             if (!shouldUpgradeImmediateFromDisk || durableLastKnownWithReplies == null) {
                                 // Disk is equal or older than the already-rendered Frame-1 memory copy:
@@ -1774,8 +1776,17 @@ internal class SharedThreadStore(
                 }
             }
             if (staleDropped) return
-            adoptedDurableScope?.let { readScope ->
+            val readScope = adoptedDurableScope
+            if (readScope != null) {
                 scope.launch { dataSource.touchDurableUserAccess(readScope) }
+            } else if (immediateMemoryAdmitted && producerContext != null) {
+                scope.launch {
+                    dataSource.touchDurableConversationUserAccessIfCurrent(
+                        routePayload = routeContextPayload,
+                        routeIdentity = routeIdentity,
+                        context = producerContext,
+                    )
+                }
             }
         } else {
             val durableWithMemoryMetadata =
@@ -1935,8 +1946,13 @@ internal class SharedThreadStore(
                     rememberedAccessFailure == null &&
                     (durableAnchoredWinner != null ||
                         (cached == null && current == null && supersededFirstFrame == null && durableLastKnownWithReplies != null))
+            val memoryCandidateSelected =
+                !anchorPending &&
+                    rememberedAccessFailure == null &&
+                    (cached != null || current != null || supersededFirstFrame != null)
             var staleDropped = false
             var adoptedDurableScope: SyncScopeKey? = null
+            var memoryCacheAdmitted = false
             initialAccessStateMutex.withLock {
                 if (!staleTokenStillCurrent(staleToken, "thread_start", "initial_commit", routeContextPayload)) {
                     staleDropped = true
@@ -1948,6 +1964,8 @@ internal class SharedThreadStore(
                             visiblePayloadOwnerScopeId = payloadOwnerScopeId
                             if (durableCandidateSelected) {
                                 adoptedDurableScope = durableLastKnownScope
+                            } else if (memoryCandidateSelected) {
+                                memoryCacheAdmitted = true
                             }
                             reduceState {
                                 val seededPayload = replyParentSeed?.payload ?: visiblePayload
@@ -2014,8 +2032,17 @@ internal class SharedThreadStore(
                 }
             }
             if (staleDropped) return
-            adoptedDurableScope?.let { readScope ->
+            val readScope = adoptedDurableScope
+            if (readScope != null) {
                 scope.launch { dataSource.touchDurableUserAccess(readScope) }
+            } else if (memoryCacheAdmitted && producerContext != null) {
+                scope.launch {
+                    dataSource.touchDurableConversationUserAccessIfCurrent(
+                        routePayload = routeContextPayload,
+                        routeIdentity = routeIdentity,
+                        context = producerContext,
+                    )
+                }
             }
         }
         if (!staleTokenStillCurrent(staleToken, "thread_start", "before_refresh", routeContextPayload)) {
@@ -3022,6 +3049,23 @@ internal class SharedThreadStore(
                         return@collect
                     }
                     if (projection.evicted) {
+                        if (
+                            projection.lastChangeReason == MessageSyncScopeChangeReason.RetentionPruned ||
+                            projection.lastChangeReason == MessageSyncScopeChangeReason.PartitionCleared
+                        ) {
+                            diagnosticsLogger?.invoke(
+                                "unified_scope_observer_retention_pruned threadId=${routeIdentity.timelineChannelId.orEmpty()} " +
+                                    "reason=${projection.lastChangeReason}"
+                            )
+                            return@collect
+                        }
+                        if (projection.lastChangeReason != MessageSyncScopeChangeReason.ScopeEvicted) {
+                            diagnosticsLogger?.invoke(
+                                "unified_scope_observer_evicted_ignored threadId=${routeIdentity.timelineChannelId.orEmpty()} " +
+                                    "reason=${projection.lastChangeReason}"
+                            )
+                            return@collect
+                        }
                         diagnosticsLogger?.invoke(
                             "unified_scope_observer_evicted threadId=${routeIdentity.timelineChannelId.orEmpty()} " +
                                 "reason=${projection.lastChangeReason}"
@@ -3040,11 +3084,10 @@ internal class SharedThreadStore(
                                     },
                                     diagnostics = { msg -> diagnosticsLogger?.invoke(msg) },
                                 )
-                            val lostAccess = projection.lastChangeReason == MessageSyncScopeChangeReason.ScopeEvicted
                             current.copy(
                                 payload = clearedPayload,
-                                conversationAccessLost = current.conversationAccessLost || lostAccess,
-                                channelAccessDenied = current.channelAccessDenied || lostAccess,
+                                conversationAccessLost = true,
+                                channelAccessDenied = true,
                             )
                         }
                         return@collect
