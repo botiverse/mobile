@@ -454,6 +454,7 @@ internal fun startThreadComposerVoiceDictation(
     val draftAfter = extractVoiceDictationDraftAfterCaret(baseText, selEnd)
     val contactHints = host.collectContactHints()
 
+    host.onDictationInitiated()
     host.controller.start(
         serverId = serverId,
         channelId = host.channelId,
