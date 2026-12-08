@@ -7,7 +7,6 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.TweenSpec
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -58,6 +57,7 @@ import build.raft.app.model.MemberKind
 import build.raft.designsystem.components.RaftAvatarSize
 import build.raft.designsystem.components.RaftPanelAction
 import build.raft.designsystem.components.RaftPopoverSurface
+import build.raft.designsystem.components.raftTapSink
 import build.raft.designsystem.motion.RaftMotion
 import build.raft.designsystem.motion.rememberRaftReducedMotion
 import build.raft.designsystem.text.RaftText
@@ -310,8 +310,7 @@ internal fun RaftWorkingNowPanel(
         val colors = RaftTheme.colors
         val typography = RaftTheme.typography
         RaftPopoverSurface(
-            // raw-click: tap sink, keeps taps on its blank space from reaching what is under it; not a control
-            modifier = Modifier.clickable { },
+            modifier = Modifier.raftTapSink(),
             width = RaftWorkingNowWidth,
             contentPadding = PaddingValues(0.dp),
             header = {

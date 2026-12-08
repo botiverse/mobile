@@ -2,7 +2,6 @@ package build.raft.app.thread
 
 import build.raft.app.resources.*
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -24,9 +23,9 @@ import build.raft.app.RaftBackHandler
 import build.raft.app.components.RaftDesignSystemTheme
 import build.raft.designsystem.components.RaftButton
 import build.raft.designsystem.components.RaftButtonSize
+import build.raft.designsystem.components.raftTapSink
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
-import build.raft.designsystem.components.rememberRaftInteractionSource
 
 /**
  * A DM, channel or thread that cannot be opened: it does not exist, was deleted, or this account
@@ -96,8 +95,7 @@ internal fun RaftConversationUnavailableScreen(onBack: () -> Unit, modifier: Mod
                     .fillMaxSize()
                     .background(RaftTheme.colors.layerCanvas)
                     // The surface owns every touch under it (no tap reaches the shell beneath).
-                    // raw-click: tap sink, keeps taps on its blank space from reaching what is under it; not a control
-                    .clickable(interactionSource = rememberRaftInteractionSource(), indication = null) {}
+                    .raftTapSink()
         ) {
             RaftConversationUnavailableState(wide = maxWidth.value >= DualPaneMinimumWidthDp, onBack = onBack)
         }

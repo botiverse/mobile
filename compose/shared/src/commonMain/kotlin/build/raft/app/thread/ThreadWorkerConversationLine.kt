@@ -1,7 +1,6 @@
 package build.raft.app.thread
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -111,6 +110,7 @@ import build.raft.designsystem.components.RaftHoverTier
 import build.raft.designsystem.components.RaftPopoverSurface
 import build.raft.designsystem.components.raftClickable
 import build.raft.designsystem.components.raftSafeAreaHorizontalPadding
+import build.raft.designsystem.components.raftTapSink
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
 import build.raft.designsystem.components.rememberRaftInteractionSource
@@ -855,8 +855,7 @@ internal fun ThreadWorkerConversationPanel(
         val colors = RaftTheme.colors
         val typography = RaftTheme.typography
         RaftPopoverSurface(
-            // raw-click: tap sink, keeps taps on its blank space from reaching what is under it; not a control
-            modifier = Modifier.testTag("worker-conversation-popover").clickable { },
+            modifier = Modifier.testTag("worker-conversation-popover").raftTapSink(),
             width = ThreadWorkerPopoverWidth,
             contentPadding = PaddingValues(0.dp),
             header = {

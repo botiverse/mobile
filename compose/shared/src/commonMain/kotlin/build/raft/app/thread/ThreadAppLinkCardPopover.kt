@@ -1,7 +1,6 @@
 package build.raft.app.thread
 
 import build.raft.app.resources.*
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.heightIn
@@ -21,7 +20,6 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.min
@@ -51,6 +49,7 @@ import build.raft.app.resolve
 import build.raft.designsystem.components.RaftPreviewCardButton
 import build.raft.designsystem.components.RaftPreviewCardDefaults
 import build.raft.designsystem.components.RaftPreviewCardDetail
+import build.raft.designsystem.components.raftTapSink
 
 /** The card open in one message: its link and where its chip was when it was tapped. */
 internal data class ThreadAppLinkOpenCard(val url: String, val anchor: RaftPopoverAnchor)
@@ -429,8 +428,7 @@ internal fun ThreadAppLinkCardPopoverFrame(
                     .heightIn(max = maxHeight)
                     // A tap on the card is not a tap outside it.
                     .raftNativeDispatchCapture()
-                    // raw-click: tap sink, keeps taps on its blank space from reaching what is under it; not a control
-                    .pointerInput(Unit) { detectTapGestures {} },
+                    .raftTapSink(),
             )
         }
     }

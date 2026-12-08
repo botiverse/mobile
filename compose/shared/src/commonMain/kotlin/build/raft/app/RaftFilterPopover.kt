@@ -2,6 +2,7 @@ package build.raft.app
 
 import androidx.compose.ui.semantics.Role
 import build.raft.designsystem.components.RaftHoverTier
+import build.raft.designsystem.components.raftTapSink
 import build.raft.designsystem.components.raftTouchTarget
 import build.raft.app.resources.*
 import build.raft.app.thread.icon
@@ -11,7 +12,6 @@ import build.raft.app.components.RaftMetrics
 import build.raft.app.components.RaftLookSeparator
 import build.raft.app.components.raftLookOverlaySurface
 import androidx.compose.runtime.Composable
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -203,8 +203,7 @@ private fun RaftLookFilterPopover(
                 .raftLookOverlaySurface()
                 // Keeps taps on card whitespace from dismissing the overlay while leaving
                 // the nested list scrollable (see the brutal surface above).
-                // raw-click: tap sink, keeps taps on its blank space from reaching what is under it; not a control
-                .clickable(onClick = {})
+                .raftTapSink()
         ) {
             Row(
                 modifier = Modifier

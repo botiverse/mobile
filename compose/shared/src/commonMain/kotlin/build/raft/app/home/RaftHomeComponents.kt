@@ -5,6 +5,7 @@ import build.raft.app.components.rememberRaftRealtimePagePullToRefreshMode
 import build.raft.app.components.silent
 import build.raft.app.data.RAFT_FRESHNESS_COALESCE_MILLIS
 import build.raft.designsystem.components.RaftMobileNavServerPopoverItem
+import build.raft.designsystem.components.raftTapSink
 import build.raft.designsystem.components.rememberRaftMobileNavServerPopoverState
 import build.raft.designsystem.components.RaftSideAction
 import androidx.compose.ui.semantics.Role
@@ -233,7 +234,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import build.raft.designsystem.components.raftDetectDragGesturesAfterHold
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.hoverable
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
@@ -4116,8 +4116,7 @@ private fun RaftStructuralHomeShellContent(
                                             start = HomeServerSwitcherMenuInset,
                                             end = HomeServerSwitcherMenuInset
                                         )
-                                        // raw-click: tap sink, keeps taps on its blank space from reaching what is under it; not a control
-                                        .clickable(onClick = {})
+                                        .raftTapSink()
                             )
                         }
                     }
@@ -7280,8 +7279,7 @@ private fun HomeServerDrawerPanel(
                     Modifier
                         .fillMaxSize()
                         .background(RaftColor.Canvas)
-                        // raw-click: tap sink, keeps taps on its blank space from reaching what is under it; not a control
-                    .clickable(onClick = {})
+                        .raftTapSink()
                     .raftKeepsBackSwipe()
                     .pointerInput(onDismiss) {
                         detectHorizontalDragGestures(

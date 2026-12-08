@@ -81,7 +81,6 @@ import build.raft.app.rememberRaftAgentStatusIndicatorState
 import build.raft.app.resolve
 import build.raft.app.resolveCurrentPlacement
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -116,6 +115,7 @@ import build.raft.designsystem.components.RaftButton
 import build.raft.designsystem.components.RaftButtonSize
 import build.raft.designsystem.components.RaftListRowText
 import build.raft.designsystem.components.RaftPopoverSurface
+import build.raft.designsystem.components.raftTapSink
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
 import build.raft.designsystem.components.raftClickable
@@ -246,8 +246,7 @@ private fun FollowerNoticeView(
         Column(
             Modifier.fillMaxWidth().background(surface, shape)
                 .border(1.dp, Color.White.copy(alpha = 0.2f), shape) // raft-color: edge on fixed dark toast
-                // raw-click: tap sink, keeps taps on its blank space from reaching what is under it; not a control
-                .raftNativeDispatchCapture().clickable { }.padding(horizontal = 12.dp, vertical = 8.dp),
+                .raftNativeDispatchCapture().raftTapSink().padding(horizontal = 12.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -446,8 +445,7 @@ internal fun ThreadAgentFollowersPanel(
     val typography = RaftTheme.typography
     // raft-ui Popover (`w-72 p-0`): the popover layer, a seam ring, the float shadow.
     RaftPopoverSurface(
-        // raw-click: tap sink, keeps taps on its blank space from reaching what is under it; not a control
-        modifier = Modifier.clickable { },
+        modifier = Modifier.raftTapSink(),
         width = width,
         contentPadding = PaddingValues(0.dp),
         header = {

@@ -2,7 +2,6 @@ package build.raft.app
 
 import androidx.compose.foundation.background
 import build.raft.designsystem.components.raftSafeAreaHorizontalPadding
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -29,7 +28,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -77,6 +75,7 @@ import build.raft.designsystem.components.RaftProgressBarSize
 import build.raft.designsystem.components.RaftSheet
 import build.raft.designsystem.components.RaftSpinner
 import build.raft.designsystem.components.RaftSpinnerSize
+import build.raft.designsystem.components.raftTapSink
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
 
@@ -603,8 +602,7 @@ private fun ChannelConversionStepsPopover(
         Box(Modifier.onSizeChanged { measured = Size(it.width.toFloat(), it.height.toFloat()) }) {
             RaftPopoverSurface(
                 // A tap on the popover is not a tap outside it.
-                // raw-click: tap sink, keeps taps on its blank space from reaching what is under it; not a control
-                modifier = Modifier.testTag(ChannelConversionTestTags.Steps).pointerInput(Unit) { detectTapGestures {} },
+                modifier = Modifier.testTag(ChannelConversionTestTags.Steps).raftTapSink(),
                 width = width,
             ) {
                 RaftText(title, style = RaftTheme.typography.headline, color = RaftTheme.colors.foreground)
