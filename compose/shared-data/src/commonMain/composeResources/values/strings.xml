@@ -689,6 +689,8 @@
     <string name="thread_text_selection_copy_selection">Copy selection</string>
     <string name="thread_select_text_quote_selection">Quote selection</string>
     <string name="thread_select_text_selected_chars">%1$d characters selected</string>
+    <string name="thread_select_text_mode_plain">Plain text</string>
+    <string name="thread_select_text_mode_markdown">Markdown</string>
     <string name="thread_message_delete_confirm_prompt">Delete this unsent message?</string>
     <string name="thread_text_selection_select_all">Select all</string>
     <string name="thread_new_message_menu_reply">Reply</string>

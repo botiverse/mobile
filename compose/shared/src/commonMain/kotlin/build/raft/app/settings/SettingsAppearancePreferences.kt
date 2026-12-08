@@ -31,7 +31,6 @@ import build.raft.app.data.MOBILE_ACTION_DESKTOP_MODE
 import build.raft.app.data.MOBILE_ACTION_LONG_MESSAGE_COLLAPSE
 import build.raft.app.data.MOBILE_ACTION_MESSAGE_ALIGNMENT
 import build.raft.app.data.MOBILE_ACTION_MULTI_SHELL_HOST
-import build.raft.app.data.MOBILE_ACTION_NEW_MESSAGE_MENU
 import build.raft.app.data.MOBILE_ACTION_SERVER_DRAWER
 import build.raft.app.data.RaftAppSettingKey
 import build.raft.app.data.RaftAppSettingSurface
@@ -234,15 +233,6 @@ internal fun SettingsAppearanceAppRows(
             },
         )
     }
-    SettingsAppearanceToggleRow(
-        title = stringResource(Res.string.settings_mobile_new_message_menu),
-        preference = snapshot.newMessageMenu,
-        action = MOBILE_ACTION_NEW_MESSAGE_MENU,
-        actionState = actionState,
-        divider = true,
-        beta = true,
-        onCheckedChange = actions.onNewMessageMenuChange,
-    )
     val serverDrawer = snapshot.serverDrawer
     LaunchedEffect(serverDrawer.available, serverDrawer.enabled) {
         actions.diagnosticsLogger(

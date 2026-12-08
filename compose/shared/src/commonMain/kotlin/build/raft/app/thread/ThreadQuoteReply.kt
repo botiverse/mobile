@@ -666,7 +666,7 @@ internal fun threadSelectionQuoteInsert(
     isPartialOverride: Boolean? = null,
 ): ThreadComposerQuoteInsert {
     val cleanSelection = selectedText.trim()
-    val fallbackSource = cleanSelection.ifBlank { threadSelectTextSheetText(markdown) }
+    val fallbackSource = cleanSelection.ifBlank { threadSelectTextSheetText(markdown, ThreadSelectTextMode.Markdown) }
     val fallbackMarkdown = formatThreadMessageQuote(fallbackSource)
     if (message == null || !message.canQuoteReply()) {
         return ThreadComposerQuoteInsert(quote = null, fallbackMarkdown = fallbackMarkdown)

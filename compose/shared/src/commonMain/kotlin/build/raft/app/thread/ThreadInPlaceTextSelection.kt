@@ -704,25 +704,15 @@ private class ThreadInPlaceTextContextMenuProvider(
 }
 
 /**
- * Observes the "New message menu (Beta)" preference live while a conversation page stays mounted
- * (e.g. wide-screen split pane or kept-alive stack) so toggling it in Settings immediately enables
- * or disables in-place message text selection without reopening the conversation.
+ * Retired (#proj-mobile:#593): "New message menu (Beta)" has been removed from Settings and is
+ * forced off at runtime so users who previously enabled it automatically return to the standard
+ * message menu on upgrade.
  */
 @Composable
 internal fun rememberNewMessageMenuEnabled(
-    preferenceStore: ChatLayoutPreferenceStore,
-    eventBus: RaftEventBus,
-): Boolean {
-    var enabled by remember(preferenceStore, eventBus) { mutableStateOf(preferenceStore.readNewMessageMenuEnabledSync()) }
-    DisposableEffect(preferenceStore, eventBus) {
-        val subscription =
-            RaftChatLayoutPreferenceEvents(eventBus).addPreferenceListener { snapshot ->
-                enabled = snapshot.newMessageMenuEnabled
-            }
-        onDispose { subscription.close() }
-    }
-    return enabled
-}
+    @Suppress("UNUSED_PARAMETER") preferenceStore: ChatLayoutPreferenceStore,
+    @Suppress("UNUSED_PARAMETER") eventBus: RaftEventBus,
+): Boolean = false
 
 /**
  * Observes the "Enter sends message" preference live without running a synchronous MMKV read on

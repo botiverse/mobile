@@ -689,6 +689,8 @@
     <string name="thread_text_selection_copy_selection">Copiar selección</string>
     <string name="thread_select_text_quote_selection">Citar selección</string>
     <string name="thread_select_text_selected_chars">%1$d caracteres seleccionados</string>
+    <string name="thread_select_text_mode_plain">Texto plano</string>
+    <string name="thread_select_text_mode_markdown">Markdown</string>
     <string name="thread_message_delete_confirm_prompt">¿Eliminar este mensaje sin enviar?</string>
     <string name="thread_text_selection_select_all">Seleccionar todo</string>
     <string name="thread_new_message_menu_reply">Responder</string>
