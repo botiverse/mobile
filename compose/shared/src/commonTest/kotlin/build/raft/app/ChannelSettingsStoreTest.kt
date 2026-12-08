@@ -1027,12 +1027,12 @@ class ChannelSettingsStoreTest {
             )
         dataSource.imBridgeLinkResult =
             ImBridgeApiResult.Success(ImBridgeChannelLinkResult(ImBridgeChannelLinkOutcome.Linked, null, linked))
-        dataSource.imBridgeStateResult =
-            ImBridgeApiResult.Success(ImBridgeChannelState("channel-1", true, linked, listOf(slackProvider, feishuProvider)))
 
         val dialog = store.createImBridgeDialogController(this)
         runCurrent()
         dialog.chooseConversation("C1", "#canonical")
+        dataSource.imBridgeStateResult =
+            ImBridgeApiResult.Success(ImBridgeChannelState("channel-1", true, linked, listOf(slackProvider, feishuProvider)))
         dialog.submit()
         runCurrent()
         assertEquals("C1", store.imBridge.state.value.channel?.link?.remoteConversation?.id)
