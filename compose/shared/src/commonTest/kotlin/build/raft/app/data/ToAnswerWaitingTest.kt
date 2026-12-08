@@ -337,7 +337,7 @@ class ToAnswerWaitingTest {
                 channelId = ChannelId("ch-release"),
                 channelName = "release-plan",
                 threadChannelId = ChannelId("task-conv-7"),
-                taskConversation = InboxTaskConversation(taskId = TaskId("task-7"), taskNumber = 7, taskTitle = "Ship"),
+                taskConversation = InboxTaskConversation(taskId = TaskId("task-7"), taskTitle = "Ship"),
             )
         val mentionActionRow =
             InboxItem(
