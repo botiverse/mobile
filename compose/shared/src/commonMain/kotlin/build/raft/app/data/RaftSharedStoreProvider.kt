@@ -3238,7 +3238,7 @@ internal class RaftSharedStoreProvider private constructor(
     val railTabOrderStore: SharedRailTabOrderStore by lazy {
         SharedRailTabOrderStore(
             dataSource = NetworkRailTabOrderDataSource(networkClient),
-            scope = CoroutineScope(SupervisorJob() + Dispatchers.Main),
+            scope = RaftStoreThreading.newScope(),
             logger = sharedInfoLogger("SlockRailTabOrder", "rail_tab_order"),
         )
     }
@@ -3251,7 +3251,7 @@ internal class RaftSharedStoreProvider private constructor(
     val railPlacesStore: SharedRailPlacesStore by lazy {
         SharedRailPlacesStore(
             dataSource = NetworkRailPlacesDataSource(networkClient),
-            scope = CoroutineScope(SupervisorJob() + Dispatchers.Main),
+            scope = RaftStoreThreading.newScope(),
             logger = sharedInfoLogger("SlockRailPlaces", "rail_places"),
             isServerEnabled = { serverId ->
                 serverFeatureFlags.isEnabled(ServerId(serverId), RAIL_PLACES_V0_FEATURE_FLAG_KEY)
@@ -3268,7 +3268,7 @@ internal class RaftSharedStoreProvider private constructor(
     val mobileRailPlacesStore: SharedMobileRailPlacesStore by lazy {
         SharedMobileRailPlacesStore(
             dataSource = NetworkMobilePlacesDataSource(networkClient),
-            scope = CoroutineScope(SupervisorJob() + Dispatchers.Main),
+            scope = RaftStoreThreading.newScope(),
             logger = sharedInfoLogger("SlockMobilePlaces", "mobile_places"),
             isServerEnabled = { serverId ->
                 !build.raft.app.raftPlatformIsDesktop() &&

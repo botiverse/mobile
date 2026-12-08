@@ -195,7 +195,12 @@ internal const val IOS_WKWEBVIEW_ENGINE: String = "ios_wkwebview"
  *   clears evict any idle spare first.
  */
 object WebContainerIosSparePool {
-    private const val WARM_DELAY_SECONDS = 2.0
+    /**
+     * Strictly past the 3.0s foreground-resume frame window (`RaftIosResumeFrameSessionTracker`)
+     * and staggered from `RAFT_ARTIFACT_VIEWER_PREWARM_DELAY_MS` (3.5s) so `WKWebView` allocation
+     * never competes with resume frames.
+     */
+    internal const val WARM_DELAY_SECONDS = 4.5
     private const val REFILL_DELAY_SECONDS = 5.0
     private const val MAX_SPARE_IDLE_MS = 5 * 60_000L
     private const val MAX_CONSECUTIVE_AUTO_REFILL_FAILURES = 2
@@ -242,7 +247,11 @@ object WebContainerIosSparePool {
         }
         center.addObserverForName(UIApplicationDidBecomeActiveNotification, null, NSOperationQueue.mainQueue) { _ ->
             consecutiveAutoRefillFailures = 0
-            refillLater(WARM_DELAY_SECONDS)
+            if (!slot.hasItem) {
+                refillTimer?.invalidate()
+                refillTimer = null
+                refillLater(WARM_DELAY_SECONDS)
+            }
         }
         refillLater(WARM_DELAY_SECONDS)
     }

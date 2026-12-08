@@ -51,6 +51,7 @@ import platform.CoreGraphics.CGRect
 import platform.CoreGraphics.CGRectMake
 import platform.Foundation.*
 import platform.UIKit.UIApplication
+import platform.UIKit.UIApplicationDidBecomeActiveNotification
 import platform.UIKit.UIApplicationDidEnterBackgroundNotification
 import platform.UIKit.UIApplicationDidReceiveMemoryWarningNotification
 import platform.UIKit.UIApplicationState
@@ -104,18 +105,33 @@ import platform.posix.memcpy
 object WebContainerIosKeepAlive {
     /** Safety ceiling for a parked background prewarm to finish loading before being aborted. */
     const val PREWARM_LOAD_TIMEOUT_MS = 12_000L
+    /**
+     * Grace window after `UIApplicationWillEnterForegroundNotification` /
+     * `UIApplicationDidBecomeActiveNotification` during which overdue expiry, prewarm-timeout, and
+     * background-jetsam `WKWebView` disposals are deferred off the 0-3.0s resume frame window
+     * (`RaftIosResumeFrameSessionTracker`). Evicted entries are still unlinked immediately and
+     * never reused during the grace window.
+     */
+    internal const val RESUME_SETTLE_GRACE_MS = 3_500L
 
     private var poolTelemetrySink: WebContainerTelemetrySink? = null
-    private var memoryWarningInstalled: Boolean = false
+    private var lifecycleObserversInstalled: Boolean = false
     private val prewarmTimeouts = LinkedHashMap<WebContainerIosHost, NSTimer>()
+    private var resumeSettleUntilMs: Long? = null
+    private val deferredDisposeQueue = mutableListOf<WebContainerIosHost>()
+    private var deferredDisposeTimer: NSTimer? = null
+    internal var nowMs: () -> Long = ::webContainerMonotonicMillis
     internal var prewarmLoadTimeoutMs: Long = PREWARM_LOAD_TIMEOUT_MS
+    internal var resumeSettleGraceMs: Long = RESUME_SETTLE_GRACE_MS
     internal var isAppBackgrounded: () -> Boolean = {
         UIApplication.sharedApplication.applicationState == UIApplicationState.UIApplicationStateBackground
     }
     internal val poolSize: Int get() = pool.size
+    internal val deferredDisposeCount: Int get() = deferredDisposeQueue.size
 
     private val pool =
         WebContainerKeepAlivePool<WebContainerIosHost>(
+            nowMs = { nowMs() },
             telemetrySink =
                 WebContainerTelemetrySink { event ->
                     runCatching {
@@ -128,18 +144,107 @@ object WebContainerIosKeepAlive {
                         poolTelemetrySink?.onEvent(attributed)
                     }
                 },
+            destroyExpired = { host ->
+                disposeHost(host, deferDuringResume = true)
+            },
         )
 
-    private fun ensureMemoryWarningObserver() {
-        if (memoryWarningInstalled) return
-        memoryWarningInstalled = true
-        NSNotificationCenter.defaultCenter.addObserverForName(
+    private fun ensureLifecycleObservers() {
+        if (lifecycleObserversInstalled) return
+        lifecycleObserversInstalled = true
+        val center = NSNotificationCenter.defaultCenter
+        center.addObserverForName(
             name = UIApplicationDidReceiveMemoryWarningNotification,
             `object` = null,
             queue = NSOperationQueue.mainQueue,
         ) { _ ->
             onMemoryPressure(WebMemoryTrimLevel.CRITICAL)
         }
+        center.addObserverForName(
+            name = UIApplicationWillEnterForegroundNotification,
+            `object` = null,
+            queue = NSOperationQueue.mainQueue,
+        ) { _ ->
+            onAppResuming()
+        }
+        center.addObserverForName(
+            name = UIApplicationDidBecomeActiveNotification,
+            `object` = null,
+            queue = NSOperationQueue.mainQueue,
+        ) { _ ->
+            onAppResuming()
+        }
+    }
+
+    internal fun onAppResuming() {
+        val graceMs = resumeSettleGraceMs.coerceAtLeast(0L)
+        if (graceMs <= 0L) return
+        val candidateUntil = nowMs() + graceMs
+        val currentUntil = resumeSettleUntilMs
+        resumeSettleUntilMs = if (currentUntil == null || candidateUntil > currentUntil) candidateUntil else currentUntil
+        if (deferredDisposeQueue.isNotEmpty()) {
+            rescheduleDeferredDisposeTimer()
+        }
+    }
+
+    private fun remainingResumeSettleMs(): Long {
+        val until = resumeSettleUntilMs ?: return 0L
+        val remaining = until - nowMs()
+        if (remaining <= 0L) {
+            resumeSettleUntilMs = null
+            return 0L
+        }
+        return remaining
+    }
+
+    private fun disposeHost(
+        host: WebContainerIosHost,
+        deferDuringResume: Boolean,
+    ) {
+        if (deferDuringResume && remainingResumeSettleMs() > 0L) {
+            if (!host.isDisposed && deferredDisposeQueue.none { it === host }) {
+                deferredDisposeQueue += host
+            }
+            if (deferredDisposeTimer == null && deferredDisposeQueue.isNotEmpty()) {
+                rescheduleDeferredDisposeTimer()
+            }
+            return
+        }
+        host.destroy()
+    }
+
+    private fun rescheduleDeferredDisposeTimer() {
+        deferredDisposeTimer?.invalidate()
+        deferredDisposeTimer = null
+        if (deferredDisposeQueue.isEmpty()) return
+        val delaySeconds = (remainingResumeSettleMs().coerceAtLeast(50L)) / 1_000.0
+        deferredDisposeTimer =
+            NSTimer.scheduledTimerWithTimeInterval(delaySeconds, repeats = false) { _ ->
+                deferredDisposeTimer = null
+                flushDeferredDisposalsIfReady()
+            }
+    }
+
+    internal fun flushDeferredDisposalsIfReady() {
+        if (!NSThread.isMainThread) {
+            dispatch_async(dispatch_get_main_queue()) { flushDeferredDisposalsIfReady() }
+            return
+        }
+        if (deferredDisposeQueue.isEmpty()) return
+        if (remainingResumeSettleMs() > 0L) {
+            rescheduleDeferredDisposeTimer()
+            return
+        }
+        flushDeferredDisposalsNow()
+    }
+
+    private fun flushDeferredDisposalsNow() {
+        deferredDisposeTimer?.invalidate()
+        deferredDisposeTimer = null
+        if (deferredDisposeQueue.isEmpty()) return
+        val pending = deferredDisposeQueue.toList()
+        deferredDisposeQueue.clear()
+        pending.forEach { it.destroy() }
     }
 
     internal fun take(
@@ -210,7 +315,7 @@ object WebContainerIosKeepAlive {
         if (IosWebContainerDataStoreRegistry.scopeManager.hasPendingDeletion(host.isolationScope)) {
             return false
         }
-        ensureMemoryWarningObserver()
+        ensureLifecycleObservers()
         host.detachForKeepAlive()
         val parked = pool.park(key, host)
         if (parked && host.isLoadInFlight()) {
@@ -221,15 +326,24 @@ object WebContainerIosKeepAlive {
         return parked
     }
 
-    internal fun dropIfSame(host: WebContainerIosHost): Boolean {
+    internal fun dropIfSame(
+        host: WebContainerIosHost,
+        deferDuringResume: Boolean = false,
+    ): Boolean {
         if (!NSThread.isMainThread) {
             dispatch_async(dispatch_get_main_queue()) {
-                cancelPrewarmTimeout(host)
-                pool.dropIfSame(host)
+                dropIfSame(host, deferDuringResume = deferDuringResume)
             }
             return false
         }
         cancelPrewarmTimeout(host)
+        if (deferDuringResume && remainingResumeSettleMs() > 0L) {
+            val detached = pool.detachIfSame(host)
+            if (detached) {
+                disposeHost(host, deferDuringResume = true)
+            }
+            return detached
+        }
         return pool.dropIfSame(host)
     }
 
@@ -448,11 +562,11 @@ object WebContainerIosKeepAlive {
     fun evictScope(scope: WebIsolationScope): Int {
         if (!NSThread.isMainThread) {
             dispatch_async(dispatch_get_main_queue()) {
-                pool.evictScope(scope)
-                pruneInactivePrewarmTimeouts()
+                evictScope(scope)
             }
             return 0
         }
+        flushDeferredDisposalsNow()
         return pool.evictScope(scope).also { pruneInactivePrewarmTimeouts() }
     }
 
@@ -460,10 +574,12 @@ object WebContainerIosKeepAlive {
     fun onMemoryPressure(level: WebMemoryTrimLevel): Int {
         if (!NSThread.isMainThread) {
             dispatch_async(dispatch_get_main_queue()) {
-                pool.onMemoryPressure(level)
-                pruneInactivePrewarmTimeouts()
+                onMemoryPressure(level)
             }
             return 0
+        }
+        if (level == WebMemoryTrimLevel.CRITICAL) {
+            flushDeferredDisposalsNow()
         }
         return pool.onMemoryPressure(level).also { pruneInactivePrewarmTimeouts() }
     }
@@ -476,12 +592,17 @@ object WebContainerIosKeepAlive {
         }
         clearAllPrewarmTimeouts()
         val cleared = pool.clearAll()
+        flushDeferredDisposalsNow()
         poolTelemetrySink = null
         return cleared
     }
 
     internal fun resetTestHooks() {
+        flushDeferredDisposalsNow()
+        nowMs = ::webContainerMonotonicMillis
         prewarmLoadTimeoutMs = PREWARM_LOAD_TIMEOUT_MS
+        resumeSettleGraceMs = RESUME_SETTLE_GRACE_MS
+        resumeSettleUntilMs = null
         isAppBackgrounded = {
             UIApplication.sharedApplication.applicationState == UIApplicationState.UIApplicationStateBackground
         }
@@ -495,22 +616,40 @@ object WebContainerIosKeepAlive {
         val delaySeconds = (prewarmLoadTimeoutMs.coerceAtLeast(1L)) / 1_000.0
         val timer =
             NSTimer.scheduledTimerWithTimeInterval(delaySeconds, repeats = false) { _ ->
-                prewarmTimeouts.remove(host)
-                if (!host.isLoadInFlight()) return@scheduledTimerWithTimeInterval
-                if (pool.dropIfSame(host)) {
-                    runCatching {
-                        (telemetrySink ?: poolTelemetrySink)?.onEvent(
-                            WebContainerTelemetryEvent.PoolEvent(
-                                action = "prewarm_aborted_timeout",
-                                keepAliveKey = host.currentPoolKey()?.keepAliveKey ?: "unknown",
-                                poolSizeAfter = pool.size,
-                                engine = IOS_WKWEBVIEW_ENGINE,
-                            ),
-                        )
-                    }
-                }
+                abortInFlightPrewarmOnTimeout(host, telemetrySink)
             }
         prewarmTimeouts[host] = timer
+    }
+
+    internal fun abortInFlightPrewarmOnTimeout(
+        host: WebContainerIosHost,
+        telemetrySink: WebContainerTelemetrySink? = null,
+    ): Boolean {
+        prewarmTimeouts.remove(host)?.invalidate()
+        if (!host.isLoadInFlight()) return false
+        val dropped =
+            if (remainingResumeSettleMs() > 0L) {
+                pool.detachIfSame(host).also { detached ->
+                    if (detached) {
+                        disposeHost(host, deferDuringResume = true)
+                    }
+                }
+            } else {
+                pool.dropIfSame(host)
+            }
+        if (dropped) {
+            runCatching {
+                (telemetrySink ?: poolTelemetrySink)?.onEvent(
+                    WebContainerTelemetryEvent.PoolEvent(
+                        action = "prewarm_aborted_timeout",
+                        keepAliveKey = host.currentPoolKey()?.keepAliveKey ?: "unknown",
+                        poolSizeAfter = pool.size,
+                        engine = IOS_WKWEBVIEW_ENGINE,
+                    ),
+                )
+            }
+        }
+        return dropped
     }
 
     private fun cancelPrewarmTimeout(host: WebContainerIosHost) {
@@ -666,6 +805,7 @@ internal class WebContainerIosHost(
     private var config: WebContainerConfig? = null
     private var registeredActiveScope: WebIsolationScope? = null
     private var disposed: Boolean = false
+    internal val isDisposed: Boolean get() = disposed
     private var parkedForKeepAlive: Boolean = false
     private var mainFrameLoadFailed: Boolean = false
     override var isolationScope: WebIsolationScope = WebIsolationScope.Ephemeral
@@ -2170,7 +2310,7 @@ internal class WebContainerIosHost(
                     ),
                 )
             }
-            WebContainerIosKeepAlive.dropIfSame(this)
+            WebContainerIosKeepAlive.dropIfSame(this, deferDuringResume = true)
             return
         }
         events.onContentProcessGone(true)

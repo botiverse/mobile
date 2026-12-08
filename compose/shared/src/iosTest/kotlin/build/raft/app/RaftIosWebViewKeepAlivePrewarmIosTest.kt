@@ -406,4 +406,66 @@ class RaftIosWebViewKeepAlivePrewarmIosTest {
         assertEquals("failed", spans[1].attrs.getValue("outcome").jsonPrimitive.content)
         assertEquals("render_process_gone", spans[1].attrs.getValue("error_code").jsonPrimitive.content)
     }
+
+    @Test
+    fun resumeSettleDefersExpiredTimeoutAndProcessGoneDisposalWhileBlockingReuse() {
+        assertEquals(4.5, RaftIosWebViewSpare.WARM_DELAY_SECONDS)
+
+        // 1. Overdue expiry during the 3.5s resume settle window: take()/kept() strictly reject
+        //    the expired entry via monotonic time, while synchronous dispose() waits until settle passes.
+        assertTrue(RaftIosWebViewKeepAlive.prewarm(artifactConfig()))
+        val expiredContainer = assertNotNull(RaftIosWebViewKeepAlive.kept(keepAliveKey))
+        val expiredWebView = expiredContainer.subviews.single() as WKWebView
+        expiredContainer.webViewHost.didStartProvisional(expiredWebView)
+        expiredContainer.webViewHost.didCommit(expiredWebView)
+        expiredContainer.webViewHost.didFinish(expiredWebView)
+
+        fakeNowMs += RaftIosWebViewKeepAlive.KEEP_ALIVE_MS + 1_000L
+        RaftIosWebViewKeepAlive.onAppResuming()
+        assertNull(RaftIosWebViewKeepAlive.take(keepAliveKey, RaftWebViewEvents()))
+        assertNull(RaftIosWebViewKeepAlive.kept(keepAliveKey))
+        assertFalse(expiredContainer.webViewHost.isDisposed, "dispose() must be deferred during resume settle")
+        assertEquals(1, RaftIosWebViewKeepAlive.deferredDisposeCount)
+
+        // Still inside settle window -> flush does not dispose yet.
+        fakeNowMs += RaftIosWebViewKeepAlive.RESUME_SETTLE_GRACE_MS - 1L
+        RaftIosWebViewKeepAlive.flushDeferredDisposalsIfReady()
+        assertFalse(expiredContainer.webViewHost.isDisposed)
+
+        // Once settle window passes -> deferred dispose executes cleanly.
+        fakeNowMs += 1L
+        RaftIosWebViewKeepAlive.flushDeferredDisposalsIfReady()
+        assertTrue(expiredContainer.webViewHost.isDisposed)
+        assertEquals(0, RaftIosWebViewKeepAlive.deferredDisposeCount)
+
+        // 2. Overdue prewarm timeout during resume settle unlinks immediately and defers dispose().
+        assertTrue(RaftIosWebViewKeepAlive.prewarm(artifactConfig()))
+        val timedOutContainer = assertNotNull(RaftIosWebViewKeepAlive.kept(keepAliveKey))
+        fakeNowMs += RaftIosWebViewKeepAlive.PREWARM_LOAD_TIMEOUT_MS
+        RaftIosWebViewKeepAlive.onAppResuming()
+        RaftIosWebViewKeepAlive.abortInFlightPrewarmOnTimeout()
+        assertNull(RaftIosWebViewKeepAlive.kept(keepAliveKey))
+        assertFalse(timedOutContainer.webViewHost.isDisposed)
+        assertEquals(1, RaftIosWebViewKeepAlive.deferredDisposeCount)
+
+        fakeNowMs += RaftIosWebViewKeepAlive.RESUME_SETTLE_GRACE_MS
+        RaftIosWebViewKeepAlive.flushDeferredDisposalsIfReady()
+        assertTrue(timedOutContainer.webViewHost.isDisposed)
+        assertEquals(0, RaftIosWebViewKeepAlive.deferredDisposeCount)
+
+        // 3. Background jetsam content_process_gone during resume settle unlinks immediately,
+        //    defers dispose(), and flushes immediately on critical memory pressure.
+        assertTrue(RaftIosWebViewKeepAlive.prewarm(artifactConfig()))
+        val jetsamedContainer = assertNotNull(RaftIosWebViewKeepAlive.kept(keepAliveKey))
+        val jetsamedWebView = jetsamedContainer.subviews.single() as WKWebView
+        RaftIosWebViewKeepAlive.onAppResuming()
+        jetsamedContainer.webViewHost.contentProcessDidTerminate(jetsamedWebView)
+        assertNull(RaftIosWebViewKeepAlive.kept(keepAliveKey))
+        assertFalse(jetsamedContainer.webViewHost.isDisposed)
+        assertEquals(1, RaftIosWebViewKeepAlive.deferredDisposeCount)
+
+        raftWebViewKeepAliveOnMemoryPressure(critical = true)
+        assertTrue(jetsamedContainer.webViewHost.isDisposed)
+        assertEquals(0, RaftIosWebViewKeepAlive.deferredDisposeCount)
+    }
 }

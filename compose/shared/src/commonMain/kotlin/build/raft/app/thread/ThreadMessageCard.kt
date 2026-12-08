@@ -1657,12 +1657,50 @@ private fun ThreadMessageCardContent(
                             modifier = Modifier.padding(top = 4.dp)
                         )
                     }
+                    val forwardBundle = message.forwardBundle
+                    // RFC 082: a card message's card, else its text below.
+                    val messageCard = if (richContentEnabled && actionCard == null) rememberThreadMessageCard(message.metadata) else null
+                    // artin 10-26 + Hands 60eace4a + #6487: an untruncated Activity preview stand-in
+                    // reveals a subtle loading spinner after the reveal delay while the canonical
+                    // refresh is still in flight. Render it in an already-present header/gutter slot
+                    // so delayed reveal at 250ms and dismissal on hydration never shift row height.
+                    val seedRefreshLoadingEligible =
+                        threadMessageShowsSeedRefreshLoadingIndicator(
+                            message = message,
+                            activityPreviewRefreshing = data.activityPreviewRefreshing,
+                        ) &&
+                            !(richContentEnabled && actionCard != null) &&
+                            messageCard == null &&
+                            !(richContentEnabled && forwardBundle != null) &&
+                            !rowRetracted &&
+                            message.body.isNotBlank() &&
+                            !attachmentsOnlyPlaceholderBody
+                    var seedRefreshLoadingRevealed by remember(
+                        message.id,
+                        seedRefreshLoadingEligible,
+                        data.activityPreviewRefreshRevealDelayMs,
+                    ) {
+                        mutableStateOf(
+                            seedRefreshLoadingEligible && data.activityPreviewRefreshRevealDelayMs <= 0L
+                        )
+                    }
+                    if (seedRefreshLoadingEligible && !seedRefreshLoadingRevealed) {
+                        LaunchedEffect(
+                            message.id,
+                            data.activityPreviewRefreshRevealDelayMs,
+                        ) {
+                            kotlinx.coroutines.delay(data.activityPreviewRefreshRevealDelayMs)
+                            seedRefreshLoadingRevealed = true
+                        }
+                    }
+                    val showSeedRefreshLoadingSpinner = seedRefreshLoadingEligible && seedRefreshLoadingRevealed
                     val renderAvatarSlot: @Composable (Alignment, TextAlign) -> Unit = { timestampAlignment, timestampTextAlign ->
                         ThreadMessageAvatarSlot(
                             interactionIdentity = authorGestureIdentity,
                             showAvatar = showAuthorChrome,
                             showTimestamp = showTimestampInAvatarSlot,
                             timestampAccessibilityLabel = rowTimeAccessibilityLabel,
+                            showSeedRefreshSpinner = !showAuthorChrome && showSeedRefreshLoadingSpinner,
                             compactTimestampGutter = compactTimestampGutter,
                             timestampLabel = compactTimestampLabel,
                             timestampAlignment = timestampAlignment,
@@ -1745,6 +1783,11 @@ private fun ThreadMessageCardContent(
                                                         tapMovementGate.rejectChildAction("timestamp")
                                                     }
                                                 )
+                                            }
+                                        },
+                                        trailing = {
+                                            if (showSeedRefreshLoadingSpinner) {
+                                                ThreadMessageSeedRefreshLoadingIndicator()
                                             }
                                         },
                                         meta = {
@@ -1836,9 +1879,6 @@ private fun ThreadMessageCardContent(
                                     }
                                 }
                             }
-                            val forwardBundle = message.forwardBundle
-                            // RFC 082: a card message's card, else its text below.
-                            val messageCard = if (richContentEnabled && actionCard == null) rememberThreadMessageCard(message.metadata) else null
                             if (richContentEnabled && actionCard != null) {
                                 // A prepared card past its `expiresAt` by the live clock draws as expired: no button,
                                 // no dialog (the server's 409 stays final).
@@ -2211,35 +2251,11 @@ private fun ThreadMessageCardContent(
                                             }
                                                                             }
                                     }
-                                    // artin 10-26 + Hands 60eace4a: a body cut from an Activity preview
-                                    // ends in a loading indicator until the canonical load replaces the
-                                    // message (or says it couldn't load on failure). An untruncated
-                                    // Activity preview stand-in (e.g. an action card's fallback preview
-                                    // text) also reveals the subtle loading indicator while the refresh
-                                    // is still in flight so slow loads never look like bare plain text.
-                                    val seedRefreshLoadingEligible =
-                                        threadMessageShowsSeedRefreshLoadingIndicator(
-                                            message = message,
-                                            activityPreviewRefreshing = data.activityPreviewRefreshing,
-                                        )
-                                    var seedRefreshLoadingRevealed by remember(
-                                        message.id,
-                                        seedRefreshLoadingEligible,
-                                        data.activityPreviewRefreshRevealDelayMs,
-                                    ) {
-                                        mutableStateOf(
-                                            seedRefreshLoadingEligible && data.activityPreviewRefreshRevealDelayMs <= 0L
-                                        )
-                                    }
-                                    if (seedRefreshLoadingEligible && !seedRefreshLoadingRevealed) {
-                                        LaunchedEffect(
-                                            message.id,
-                                            data.activityPreviewRefreshRevealDelayMs,
-                                        ) {
-                                            kotlinx.coroutines.delay(data.activityPreviewRefreshRevealDelayMs)
-                                            seedRefreshLoadingRevealed = true
-                                        }
-                                    }
+                                    // artin 10-26: a body cut from an Activity preview ends in a
+                                    // loading indicator until the canonical load replaces the
+                                    // message (or says it couldn't load on failure). Untruncated
+                                    // Activity preview stand-ins render their delayed refresh
+                                    // spinner in the header/gutter slot above with 0dp height shift.
                                     val messageBodyBlock: @Composable () -> Unit = {
                                         if (message.hasActivityCutBody()) {
                                             Column(
@@ -2252,14 +2268,6 @@ private fun ThreadMessageCardContent(
                                                 } else {
                                                     ThreadMessageFullBodyLoadFailedNote()
                                                 }
-                                            }
-                                        } else if (seedRefreshLoadingEligible && seedRefreshLoadingRevealed) {
-                                            Column(
-                                                horizontalAlignment =
-                                                    if (alignOwnMessageRight) Alignment.End else Alignment.Start
-                                            ) {
-                                                messageBodyContent()
-                                                ThreadMessageFullBodyLoadingIndicator()
                                             }
                                         } else {
                                             messageBodyContent()

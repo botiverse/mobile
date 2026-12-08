@@ -166,4 +166,83 @@ class WebContainerIosKeepAlivePrewarmIosTest {
         assertEquals(0, WebContainerIosKeepAlive.poolSize)
         assertNull(WebContainerIosKeepAlive.keptDocument(scopePrefix))
     }
+
+    @Test
+    fun resumeSettleDefersExpiredTimeoutAndProcessGoneDisposalWhileBlockingReuse() {
+        assertEquals(4.5, WebContainerIosSparePool.WARM_DELAY_SECONDS)
+
+        var fakeNowMs = 1_000L
+        WebContainerIosKeepAlive.nowMs = { fakeNowMs }
+
+        // 1. TTL expiry during resume settle: expired entry is unlinked and never reused, while
+        //    synchronous dispose() waits until the 3.5s settle grace passes.
+        val expiringContainer =
+            WebContainerIosContainerView(
+                events = WebContainerEvents(),
+                jsbRegistry = JsbRegistry.Empty,
+                resourceInterceptor = null,
+                telemetrySink = null,
+            )
+        expiringContainer.host.applyConfig(configFor(scopePrefix))
+        val expiringWebView = expiringContainer.subviews.single() as WKWebView
+        expiringContainer.host.didStartProvisional(expiringWebView)
+        expiringContainer.host.didCommit(expiringWebView)
+        expiringContainer.host.didFinish(expiringWebView)
+        assertTrue(WebContainerIosKeepAlive.park(expiringContainer.host))
+
+        fakeNowMs += 10 * 60_000L + 1_000L
+        WebContainerIosKeepAlive.onAppResuming()
+        assertNull(WebContainerIosKeepAlive.keptDocument(scopePrefix))
+        assertEquals(0, WebContainerIosKeepAlive.poolSize)
+        assertFalse(expiringContainer.host.isDisposed)
+        assertEquals(1, WebContainerIosKeepAlive.deferredDisposeCount)
+
+        fakeNowMs += WebContainerIosKeepAlive.RESUME_SETTLE_GRACE_MS
+        WebContainerIosKeepAlive.flushDeferredDisposalsIfReady()
+        assertTrue(expiringContainer.host.isDisposed)
+        assertEquals(0, WebContainerIosKeepAlive.deferredDisposeCount)
+
+        // 2. Prewarm timeout during resume settle unlinks immediately and defers dispose().
+        val timedOutContainer =
+            WebContainerIosContainerView(
+                events = WebContainerEvents(),
+                jsbRegistry = JsbRegistry.Empty,
+                resourceInterceptor = null,
+                telemetrySink = null,
+            )
+        timedOutContainer.host.applyConfig(configFor(scopePrefix))
+        assertTrue(WebContainerIosKeepAlive.park(timedOutContainer.host))
+        WebContainerIosKeepAlive.onAppResuming()
+        assertTrue(WebContainerIosKeepAlive.abortInFlightPrewarmOnTimeout(timedOutContainer.host))
+        assertNull(WebContainerIosKeepAlive.keptDocument(scopePrefix))
+        assertFalse(timedOutContainer.host.isDisposed)
+        assertEquals(1, WebContainerIosKeepAlive.deferredDisposeCount)
+
+        fakeNowMs += WebContainerIosKeepAlive.RESUME_SETTLE_GRACE_MS
+        WebContainerIosKeepAlive.flushDeferredDisposalsIfReady()
+        assertTrue(timedOutContainer.host.isDisposed)
+        assertEquals(0, WebContainerIosKeepAlive.deferredDisposeCount)
+
+        // 3. Background jetsam content_process_gone during resume settle unlinks immediately and
+        //    defers dispose() until settle passes (or critical memory pressure flushes it).
+        val jetsamedContainer =
+            WebContainerIosContainerView(
+                events = WebContainerEvents(),
+                jsbRegistry = JsbRegistry.Empty,
+                resourceInterceptor = null,
+                telemetrySink = null,
+            )
+        jetsamedContainer.host.applyConfig(configFor(scopePrefix))
+        val jetsamedWebView = jetsamedContainer.subviews.single() as WKWebView
+        assertTrue(WebContainerIosKeepAlive.park(jetsamedContainer.host))
+        WebContainerIosKeepAlive.onAppResuming()
+        jetsamedContainer.host.contentProcessDidTerminate(jetsamedWebView)
+        assertNull(WebContainerIosKeepAlive.keptDocument(scopePrefix))
+        assertFalse(jetsamedContainer.host.isDisposed)
+        assertEquals(1, WebContainerIosKeepAlive.deferredDisposeCount)
+
+        WebContainerIosKeepAlive.onMemoryPressure(WebMemoryTrimLevel.CRITICAL)
+        assertTrue(jetsamedContainer.host.isDisposed)
+        assertEquals(0, WebContainerIosKeepAlive.deferredDisposeCount)
+    }
 }

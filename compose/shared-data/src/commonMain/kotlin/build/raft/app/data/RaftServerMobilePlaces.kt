@@ -6,6 +6,8 @@ import build.raft.app.data.realtime.shouldRereadWithSocketDown
 import build.raft.app.model.MobilePlacesUpdated
 import build.raft.app.model.ServerId
 import build.raft.app.network.raftValidTraceIdOrNull
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -506,7 +508,8 @@ private fun parseMobilePlaceAppElement(element: JsonElement): RaftRailPlaceApp? 
  *   [saveOrder] preserves hidden places cleanly; [reset] sends `mobilePlaces: null`; `409
  *   MOBILE_PLACES_VERSION_CONFLICT` adopts the server's latest list and surfaces
  *   [SharedRailPlacesEffect.Conflict]; other errors restore the previous list.
- * - Main-thread confined: [scope] runs on the main dispatcher.
+ * - Internal bookkeeping and state transitions are guarded by [stateLock] so UI calls and off-main
+ *   [scope] coroutines never race.
  */
 @RaftCoreInternalApi class SharedMobileRailPlacesStore(
     private val dataSource: MobilePlacesDataSource,
@@ -515,6 +518,7 @@ private fun parseMobilePlaceAppElement(element: JsonElement): RaftRailPlaceApp? 
     private val logger: (String) -> Unit = {},
     private val isServerEnabled: (String) -> Boolean = { true },
 ) {
+    private val stateLock = SynchronizedObject()
     private val mutableState = MutableStateFlow(SharedMobileRailPlacesState())
     val state: StateFlow<SharedMobileRailPlacesState> = mutableState.asStateFlow()
 
@@ -526,37 +530,52 @@ private fun parseMobilePlaceAppElement(element: JsonElement): RaftRailPlaceApp? 
     private val reloadDeferredByServer = linkedMapOf<String, CompletableDeferred<Unit>>()
 
     fun setAccount(accountId: String?) {
-        val current = mutableState.value
-        if (current.accountId == accountId) return
-        accountEpoch += 1
-        savesInFlightByServer.clear()
-        saveGenerationByServer.clear()
-        reloadDeferredByServer.values.forEach { it.complete(Unit) }
-        reloadDeferredByServer.clear()
-        mutableState.value = SharedMobileRailPlacesState(accountId = accountId, activeServerId = current.activeServerId)
+        val completedReloads: List<CompletableDeferred<Unit>> =
+            synchronized(stateLock) {
+                val current = mutableState.value
+                if (current.accountId == accountId) return@synchronized emptyList()
+                accountEpoch += 1
+                savesInFlightByServer.clear()
+                saveGenerationByServer.clear()
+                val pending = reloadDeferredByServer.values.toList()
+                reloadDeferredByServer.clear()
+                mutableState.value = SharedMobileRailPlacesState(accountId = accountId, activeServerId = current.activeServerId)
+                pending
+            }
+        completedReloads.forEach { it.complete(Unit) }
     }
 
     fun setActiveServer(serverId: String?) {
-        val current = mutableState.value
-        if (current.activeServerId == serverId) return
-        mutableState.value = current.copy(activeServerId = serverId)
-        if (serverId != null && surfaceActive && isServerEnabled(serverId)) {
+        val shouldReload =
+            synchronized(stateLock) {
+                val current = mutableState.value
+                if (current.activeServerId == serverId) return@synchronized false
+                mutableState.value = current.copy(activeServerId = serverId)
+                serverId != null && surfaceActive
+            }
+        if (shouldReload && serverId != null && isServerEnabled(serverId)) {
             reloadAsync(serverId)
         }
     }
 
     fun setSurfaceActive(active: Boolean) {
-        val becameActive = active && !surfaceActive
-        surfaceActive = active
-        val serverId = mutableState.value.activeServerId
-        if (becameActive && serverId != null && isServerEnabled(serverId) && serverId !in mutableState.value.byServer) {
-            reloadAsync(serverId)
+        val reloadServerId =
+            synchronized(stateLock) {
+                val becameActive = active && !surfaceActive
+                surfaceActive = active
+                val serverId = mutableState.value.activeServerId
+                if (becameActive && serverId != null && serverId !in mutableState.value.byServer) serverId else null
+            }
+        if (reloadServerId != null && isServerEnabled(reloadServerId)) {
+            reloadAsync(reloadServerId)
         }
     }
 
     fun consumeEffect() {
-        if (mutableState.value.effect != null) {
-            mutableState.value = mutableState.value.copy(effect = null)
+        synchronized(stateLock) {
+            if (mutableState.value.effect != null) {
+                mutableState.value = mutableState.value.copy(effect = null)
+            }
         }
     }
 
@@ -569,10 +588,13 @@ private fun parseMobilePlaceAppElement(element: JsonElement): RaftRailPlaceApp? 
             appForeground.collect { foreground ->
                 val returned = foreground && previous == false
                 previous = foreground
-                val serverId = mutableState.value.activeServerId
+                val (serverId, active) =
+                    synchronized(stateLock) {
+                        mutableState.value.activeServerId to surfaceActive
+                    }
                 if (
                     returned &&
-                    surfaceActive &&
+                    active &&
                     serverId != null &&
                     isServerEnabled(serverId) &&
                     shouldRereadWithSocketDown(socketDownForMillis(serverId))
@@ -586,46 +608,52 @@ private fun parseMobilePlaceAppElement(element: JsonElement): RaftRailPlaceApp? 
     fun applySidebarOrderSnapshot(serverId: String, snapshot: RaftMobilePlacesSnapshot?) {
         if (snapshot == null) return
         if (!isServerEnabled(serverId)) return
-        if ((savesInFlightByServer[serverId] ?: 0) > 0) return
-        val existing = mutableState.value.byServer[serverId]?.snapshot
-        if (existing != null && snapshot.mobilePlacesVersion < existing.mobilePlacesVersion) return
-        updateServerEntry(serverId, ServerMobilePlacesEntry(snapshot = snapshot, loadedAtMs = nowMs()))
+        val loadedAt = nowMs()
+        synchronized(stateLock) {
+            if ((savesInFlightByServer[serverId] ?: 0) > 0) return
+            val existing = mutableState.value.byServer[serverId]?.snapshot
+            if (existing != null && snapshot.mobilePlacesVersion < existing.mobilePlacesVersion) return
+            updateServerEntryLocked(serverId, ServerMobilePlacesEntry(snapshot = snapshot, loadedAtMs = loadedAt))
+        }
     }
 
     /** Applies a live `mobile_places:updated` socket event when it is at or ahead of the current version. */
     fun applyRealtimeUpdated(event: MobilePlacesUpdated) {
         val serverId = event.serverId.value
         if (!isServerEnabled(serverId)) return
-        if ((savesInFlightByServer[serverId] ?: 0) > 0) return
-        val existing = mutableState.value.byServer[serverId]
-        if (existing != null && event.mobilePlacesVersion < existing.snapshot.mobilePlacesVersion) return
-        val effectiveBarCount = if (event.serverSupportsMobileBarCount) event.mobileBarCount else null
-        val nextSnapshot =
-            if (existing != null) {
-                existing.snapshot.copy(
-                    mobilePlaces = event.mobilePlaces,
-                    mobilePlacesVersion = event.mobilePlacesVersion,
-                    mobileBarCount = effectiveBarCount,
-                    serverSupportsMobileBarCount = event.serverSupportsMobileBarCount,
-                    confirmedMobileBarCount = effectiveBarCount,
-                )
-            } else {
-                RaftMobilePlacesSnapshot(
-                    mobilePlaces = event.mobilePlaces,
-                    mobilePlacesVersion = event.mobilePlacesVersion,
-                    placeableApps = event.mobilePlaces.mapNotNull { it.app },
-                    mobileBarCount = effectiveBarCount,
-                    serverSupportsMobileBarCount = event.serverSupportsMobileBarCount,
-                    confirmedMobileBarCount = effectiveBarCount,
-                )
-            }
-        updateServerEntry(
-            serverId,
-            ServerMobilePlacesEntry(
-                snapshot = nextSnapshot,
-                loadedAtMs = existing?.loadedAtMs ?: nowMs(),
-            ),
-        )
+        val loadedAt = nowMs()
+        synchronized(stateLock) {
+            if ((savesInFlightByServer[serverId] ?: 0) > 0) return
+            val existing = mutableState.value.byServer[serverId]
+            if (existing != null && event.mobilePlacesVersion < existing.snapshot.mobilePlacesVersion) return
+            val effectiveBarCount = if (event.serverSupportsMobileBarCount) event.mobileBarCount else null
+            val nextSnapshot =
+                if (existing != null) {
+                    existing.snapshot.copy(
+                        mobilePlaces = event.mobilePlaces,
+                        mobilePlacesVersion = event.mobilePlacesVersion,
+                        mobileBarCount = effectiveBarCount,
+                        serverSupportsMobileBarCount = event.serverSupportsMobileBarCount,
+                        confirmedMobileBarCount = effectiveBarCount,
+                    )
+                } else {
+                    RaftMobilePlacesSnapshot(
+                        mobilePlaces = event.mobilePlaces,
+                        mobilePlacesVersion = event.mobilePlacesVersion,
+                        placeableApps = event.mobilePlaces.mapNotNull { it.app },
+                        mobileBarCount = effectiveBarCount,
+                        serverSupportsMobileBarCount = event.serverSupportsMobileBarCount,
+                        confirmedMobileBarCount = effectiveBarCount,
+                    )
+                }
+            updateServerEntryLocked(
+                serverId,
+                ServerMobilePlacesEntry(
+                    snapshot = nextSnapshot,
+                    loadedAtMs = existing?.loadedAtMs ?: loadedAt,
+                ),
+            )
+        }
     }
 
     /** Handles `permission-updates:changed`: reloads mobile places if [serverId] is currently loaded/active. */
@@ -648,9 +676,13 @@ private fun parseMobilePlaceAppElement(element: JsonElement): RaftRailPlaceApp? 
 
     fun isFresh(serverId: String, maxAgeMs: Long = RaftRailPlacesFreshMs): Boolean {
         if (!isServerEnabled(serverId)) return false
-        val entry = mutableState.value.byServer[serverId] ?: return false
-        if (serverId in reloadDeferredByServer) return false
-        return (nowMs() - entry.loadedAtMs) < maxAgeMs
+        val loadedAtMs =
+            synchronized(stateLock) {
+                val entry = mutableState.value.byServer[serverId] ?: return false
+                if (serverId in reloadDeferredByServer) return false
+                entry.loadedAtMs
+            }
+        return (nowMs() - loadedAtMs) < maxAgeMs
     }
 
     fun usableApp(serverId: String, clientId: String): RaftRailPlaceApp? {
@@ -685,32 +717,50 @@ private fun parseMobilePlaceAppElement(element: JsonElement): RaftRailPlaceApp? 
     /** Single-flight reload of `GET /servers/:id/sidebar-order` for [serverId]. */
     suspend fun reload(serverId: String) {
         if (!isServerEnabled(serverId)) return
-        reloadDeferredByServer[serverId]?.let { existing ->
+        var existingReload: CompletableDeferred<Unit>? = null
+        var deferred: CompletableDeferred<Unit>? = null
+        var epoch = 0L
+        var gen = 0L
+        synchronized(stateLock) {
+            val inFlight = reloadDeferredByServer[serverId]
+            if (inFlight != null) {
+                existingReload = inFlight
+            } else {
+                val created = CompletableDeferred<Unit>()
+                reloadDeferredByServer[serverId] = created
+                deferred = created
+                epoch = accountEpoch
+                gen = saveGenerationByServer[serverId] ?: 0L
+            }
+        }
+        existingReload?.let { existing ->
             existing.await()
             return
         }
-        val deferred = CompletableDeferred<Unit>()
-        reloadDeferredByServer[serverId] = deferred
-        val epoch = accountEpoch
-        val gen = saveGenerationByServer[serverId] ?: 0L
+        val activeDeferred = deferred ?: return
         try {
             val result = dataSource.readServerMobilePlaces(serverId)
-            if (epoch != accountEpoch) return
             if (!isServerEnabled(serverId)) return
-            if (gen != (saveGenerationByServer[serverId] ?: 0L)) return
-            if ((savesInFlightByServer[serverId] ?: 0) > 0) return
             if (result is DataResult.Content && result.data != null) {
                 val parsed = result.data
-                val existing = mutableState.value.byServer[serverId]?.snapshot
-                if (existing == null || parsed.mobilePlacesVersion >= existing.mobilePlacesVersion) {
-                    updateServerEntry(serverId, ServerMobilePlacesEntry(snapshot = parsed, loadedAtMs = nowMs()))
+                val loadedAt = nowMs()
+                synchronized(stateLock) {
+                    if (epoch != accountEpoch) return@synchronized
+                    if (gen != (saveGenerationByServer[serverId] ?: 0L)) return@synchronized
+                    if ((savesInFlightByServer[serverId] ?: 0) > 0) return@synchronized
+                    val existing = mutableState.value.byServer[serverId]?.snapshot
+                    if (existing == null || parsed.mobilePlacesVersion >= existing.mobilePlacesVersion) {
+                        updateServerEntryLocked(serverId, ServerMobilePlacesEntry(snapshot = parsed, loadedAtMs = loadedAt))
+                    }
                 }
             }
         } finally {
-            if (reloadDeferredByServer[serverId] === deferred) {
-                reloadDeferredByServer.remove(serverId)
+            synchronized(stateLock) {
+                if (reloadDeferredByServer[serverId] === activeDeferred) {
+                    reloadDeferredByServer.remove(serverId)
+                }
             }
-            deferred.complete(Unit)
+            activeDeferred.complete(Unit)
         }
     }
 
@@ -774,7 +824,6 @@ private fun parseMobilePlaceAppElement(element: JsonElement): RaftRailPlaceApp? 
         if (wireKeys is MobilePlacesPatchField.Unchanged && wireBarCount is MobilePlacesPatchField.Unchanged) {
             return RailPlacesSaveOutcome.Skipped
         }
-        val beforeEntry = mutableState.value.byServer[serverId] ?: return RailPlacesSaveOutcome.Skipped
         val canonicalKeysPatch: MobilePlacesPatchField<List<String>?> =
             when (wireKeys) {
                 MobilePlacesPatchField.Unchanged -> MobilePlacesPatchField.Unchanged
@@ -787,57 +836,71 @@ private fun parseMobilePlaceAppElement(element: JsonElement): RaftRailPlaceApp? 
                 is MobilePlacesPatchField.Set ->
                     MobilePlacesPatchField.Set(wireBarCount.value?.let(::clampWireRaftMobileBarCount))
             }
-        val epoch = accountEpoch
-        val gen = (saveGenerationByServer[serverId] ?: 0L) + 1L
-        saveGenerationByServer[serverId] = gen
-        val optimisticPlaces =
-            when (canonicalKeysPatch) {
-                MobilePlacesPatchField.Unchanged -> beforeEntry.snapshot.mobilePlaces
-                is MobilePlacesPatchField.Set -> {
-                    val keys = canonicalKeysPatch.value
-                    if (keys != null) {
-                        raftMobilePlacesForKeys(
-                            keys = keys,
-                            knownPlaces = beforeEntry.snapshot.mobilePlaces,
-                            placeableApps = beforeEntry.snapshot.placeableApps,
-                        )
-                    } else {
-                        RaftMobileBuiltInPlaceIds.map(RaftRailPlace::builtIn) +
-                            beforeEntry.snapshot.placeableApps
-                                .sortedWith(compareBy<RaftRailPlaceApp> { it.name.lowercase() }.thenBy { it.clientId })
-                                .map(RaftRailPlace::app)
+        var beforeEntry: ServerMobilePlacesEntry? = null
+        var epoch = 0L
+        var gen = 0L
+        var mutex: Mutex? = null
+        synchronized(stateLock) {
+            val existing = mutableState.value.byServer[serverId] ?: return@synchronized
+            beforeEntry = existing
+            epoch = accountEpoch
+            gen = (saveGenerationByServer[serverId] ?: 0L) + 1L
+            saveGenerationByServer[serverId] = gen
+            val optimisticPlaces =
+                when (canonicalKeysPatch) {
+                    MobilePlacesPatchField.Unchanged -> existing.snapshot.mobilePlaces
+                    is MobilePlacesPatchField.Set -> {
+                        val keys = canonicalKeysPatch.value
+                        if (keys != null) {
+                            raftMobilePlacesForKeys(
+                                keys = keys,
+                                knownPlaces = existing.snapshot.mobilePlaces,
+                                placeableApps = existing.snapshot.placeableApps,
+                            )
+                        } else {
+                            RaftMobileBuiltInPlaceIds.map(RaftRailPlace::builtIn) +
+                                existing.snapshot.placeableApps
+                                    .sortedWith(compareBy<RaftRailPlaceApp> { it.name.lowercase() }.thenBy { it.clientId })
+                                    .map(RaftRailPlace::app)
+                        }
                     }
                 }
-            }
-        val optimisticBarCount =
-            if (!beforeEntry.snapshot.serverSupportsMobileBarCount) {
-                beforeEntry.snapshot.mobileBarCount
-            } else {
-                when (clampedBarCountPatch) {
-                    is MobilePlacesPatchField.Set -> clampedBarCountPatch.value
-                    MobilePlacesPatchField.Unchanged ->
-                        if (canonicalKeysPatch is MobilePlacesPatchField.Set && canonicalKeysPatch.value == null) {
-                            null
-                        } else {
-                            beforeEntry.snapshot.mobileBarCount
-                        }
+            val optimisticBarCount =
+                if (!existing.snapshot.serverSupportsMobileBarCount) {
+                    existing.snapshot.mobileBarCount
+                } else {
+                    when (clampedBarCountPatch) {
+                        is MobilePlacesPatchField.Set -> clampedBarCountPatch.value
+                        MobilePlacesPatchField.Unchanged ->
+                            if (canonicalKeysPatch is MobilePlacesPatchField.Set && canonicalKeysPatch.value == null) {
+                                null
+                            } else {
+                                existing.snapshot.mobileBarCount
+                            }
+                    }
                 }
-            }
-        updateServerEntry(
-            serverId,
-            beforeEntry.copy(
-                snapshot =
-                    beforeEntry.snapshot.copy(
-                        mobilePlaces = optimisticPlaces,
-                        mobileBarCount = optimisticBarCount,
-                    ),
-            ),
-        )
-        val mutex = saveMutexByServer.getOrPut(serverId) { Mutex() }
-        return mutex.withLock {
-            if (epoch != accountEpoch) return@withLock RailPlacesSaveOutcome.Skipped
-            val currentEntry = mutableState.value.byServer[serverId] ?: return@withLock RailPlacesSaveOutcome.Skipped
-            savesInFlightByServer[serverId] = (savesInFlightByServer[serverId] ?: 0) + 1
+            updateServerEntryLocked(
+                serverId,
+                existing.copy(
+                    snapshot =
+                        existing.snapshot.copy(
+                            mobilePlaces = optimisticPlaces,
+                            mobileBarCount = optimisticBarCount,
+                        ),
+                ),
+            )
+            mutex = saveMutexByServer.getOrPut(serverId) { Mutex() }
+        }
+        val initialEntry = beforeEntry ?: return RailPlacesSaveOutcome.Skipped
+        val serverMutex = mutex ?: return RailPlacesSaveOutcome.Skipped
+        return serverMutex.withLock {
+            val currentEntry =
+                synchronized(stateLock) {
+                    if (epoch != accountEpoch) return@synchronized null
+                    val latest = mutableState.value.byServer[serverId] ?: return@synchronized null
+                    savesInFlightByServer[serverId] = (savesInFlightByServer[serverId] ?: 0) + 1
+                    latest
+                } ?: return@withLock RailPlacesSaveOutcome.Skipped
             val keyCountSummary =
                 when (canonicalKeysPatch) {
                     MobilePlacesPatchField.Unchanged -> "unchanged"
@@ -861,94 +924,101 @@ private fun parseMobilePlaceAppElement(element: JsonElement): RaftRailPlaceApp? 
                         mobilePlacesVersion = currentEntry.snapshot.mobilePlacesVersion,
                     )
                 } finally {
-                    if (epoch == accountEpoch) {
-                        val remaining = (savesInFlightByServer[serverId] ?: 1) - 1
-                        if (remaining <= 0) savesInFlightByServer.remove(serverId) else savesInFlightByServer[serverId] = remaining
-                    }
-                }
-            if (epoch != accountEpoch) return@withLock RailPlacesSaveOutcome.Skipped
-            when (wire) {
-                is MobilePlacesSaveWireResult.Saved -> {
-                    logger(
-                        "mobile_places_save_result serverId=$serverId outcome=saved " +
-                            "version=${wire.snapshot.mobilePlacesVersion} barCount=${wire.snapshot.mobileBarCount}",
-                    )
-                    if (gen == (saveGenerationByServer[serverId] ?: 0L)) {
-                        updateServerEntry(serverId, ServerMobilePlacesEntry(snapshot = wire.snapshot, loadedAtMs = nowMs()))
-                    } else {
-                        val latest = mutableState.value.byServer[serverId]
-                        if (latest != null) {
-                            updateServerEntry(
-                                serverId,
-                                latest.copy(
-                                    snapshot =
-                                        latest.snapshot.copy(
-                                            mobilePlacesVersion = wire.snapshot.mobilePlacesVersion,
-                                            placeableApps = wire.snapshot.placeableApps,
-                                            serverSupportsMobileBarCount = wire.snapshot.serverSupportsMobileBarCount,
-                                            confirmedMobileBarCount = wire.snapshot.confirmedMobileBarCount,
-                                        ),
-                                    loadedAtMs = nowMs(),
-                                ),
-                            )
+                    synchronized(stateLock) {
+                        if (epoch == accountEpoch) {
+                            val remaining = (savesInFlightByServer[serverId] ?: 1) - 1
+                            if (remaining <= 0) savesInFlightByServer.remove(serverId) else savesInFlightByServer[serverId] = remaining
                         }
                     }
-                    RailPlacesSaveOutcome.Saved
                 }
-                is MobilePlacesSaveWireResult.Conflict -> {
-                    logger(
-                        "mobile_places_save_result serverId=$serverId outcome=conflict " +
-                            "version=${wire.payload.mobilePlacesVersion} barCount=${wire.payload.mobileBarCount}",
-                    )
-                    val latest = mutableState.value.byServer[serverId] ?: currentEntry
-                    val effectiveBarCount =
-                        if (wire.payload.serverSupportsMobileBarCount) wire.payload.mobileBarCount else null
-                    updateServerEntry(
-                        serverId,
-                        ServerMobilePlacesEntry(
-                            snapshot =
-                                latest.snapshot.copy(
-                                    mobilePlaces = wire.payload.mobilePlaces,
-                                    mobilePlacesVersion = wire.payload.mobilePlacesVersion,
-                                    mobileBarCount = effectiveBarCount,
-                                    serverSupportsMobileBarCount = wire.payload.serverSupportsMobileBarCount,
-                                    confirmedMobileBarCount = effectiveBarCount,
-                                ),
-                            loadedAtMs = nowMs(),
-                        ),
-                        effect = if (emitEffect) SharedRailPlacesEffect.Conflict(wire.traceId) else mutableState.value.effect,
-                    )
-                    RailPlacesSaveOutcome.Conflict
-                }
-                is MobilePlacesSaveWireResult.Failed -> {
-                    logger("mobile_places_save_result serverId=$serverId outcome=failed code=${wire.error.code}")
-                    if (gen == (saveGenerationByServer[serverId] ?: 0L)) {
-                        val latest = mutableState.value.byServer[serverId] ?: beforeEntry
-                        val rollbackBarCount =
-                            if (latest.snapshot.serverSupportsMobileBarCount) {
-                                latest.snapshot.confirmedMobileBarCount
+            val now = nowMs()
+            var logLine: String? = null
+            val outcome =
+                synchronized(stateLock) {
+                    if (epoch != accountEpoch) return@synchronized RailPlacesSaveOutcome.Skipped
+                    when (wire) {
+                        is MobilePlacesSaveWireResult.Saved -> {
+                            logLine =
+                                "mobile_places_save_result serverId=$serverId outcome=saved " +
+                                    "version=${wire.snapshot.mobilePlacesVersion} barCount=${wire.snapshot.mobileBarCount}"
+                            if (gen == (saveGenerationByServer[serverId] ?: 0L)) {
+                                updateServerEntryLocked(serverId, ServerMobilePlacesEntry(snapshot = wire.snapshot, loadedAtMs = now))
                             } else {
-                                null
+                                val latest = mutableState.value.byServer[serverId]
+                                if (latest != null) {
+                                    updateServerEntryLocked(
+                                        serverId,
+                                        latest.copy(
+                                            snapshot =
+                                                latest.snapshot.copy(
+                                                    mobilePlacesVersion = wire.snapshot.mobilePlacesVersion,
+                                                    placeableApps = wire.snapshot.placeableApps,
+                                                    serverSupportsMobileBarCount = wire.snapshot.serverSupportsMobileBarCount,
+                                                    confirmedMobileBarCount = wire.snapshot.confirmedMobileBarCount,
+                                                ),
+                                            loadedAtMs = now,
+                                        ),
+                                    )
+                                }
                             }
-                        updateServerEntry(
-                            serverId,
-                            latest.copy(
-                                snapshot =
-                                    latest.snapshot.copy(
-                                        mobilePlaces = beforeEntry.snapshot.mobilePlaces,
-                                        mobileBarCount = rollbackBarCount,
+                            RailPlacesSaveOutcome.Saved
+                        }
+                        is MobilePlacesSaveWireResult.Conflict -> {
+                            logLine =
+                                "mobile_places_save_result serverId=$serverId outcome=conflict " +
+                                    "version=${wire.payload.mobilePlacesVersion} barCount=${wire.payload.mobileBarCount}"
+                            val latest = mutableState.value.byServer[serverId] ?: currentEntry
+                            val effectiveBarCount =
+                                if (wire.payload.serverSupportsMobileBarCount) wire.payload.mobileBarCount else null
+                            updateServerEntryLocked(
+                                serverId,
+                                ServerMobilePlacesEntry(
+                                    snapshot =
+                                        latest.snapshot.copy(
+                                            mobilePlaces = wire.payload.mobilePlaces,
+                                            mobilePlacesVersion = wire.payload.mobilePlacesVersion,
+                                            mobileBarCount = effectiveBarCount,
+                                            serverSupportsMobileBarCount = wire.payload.serverSupportsMobileBarCount,
+                                            confirmedMobileBarCount = effectiveBarCount,
+                                        ),
+                                    loadedAtMs = now,
+                                ),
+                                effect = if (emitEffect) SharedRailPlacesEffect.Conflict(wire.traceId) else mutableState.value.effect,
+                            )
+                            RailPlacesSaveOutcome.Conflict
+                        }
+                        is MobilePlacesSaveWireResult.Failed -> {
+                            logLine = "mobile_places_save_result serverId=$serverId outcome=failed code=${wire.error.code}"
+                            if (gen == (saveGenerationByServer[serverId] ?: 0L)) {
+                                val latest = mutableState.value.byServer[serverId] ?: initialEntry
+                                val rollbackBarCount =
+                                    if (latest.snapshot.serverSupportsMobileBarCount) {
+                                        latest.snapshot.confirmedMobileBarCount
+                                    } else {
+                                        null
+                                    }
+                                updateServerEntryLocked(
+                                    serverId,
+                                    latest.copy(
+                                        snapshot =
+                                            latest.snapshot.copy(
+                                                mobilePlaces = initialEntry.snapshot.mobilePlaces,
+                                                mobileBarCount = rollbackBarCount,
+                                            ),
                                     ),
-                            ),
-                            effect = if (emitEffect) SharedRailPlacesEffect.SaveFailed(wire.error.traceId) else mutableState.value.effect,
-                        )
+                                    effect = if (emitEffect) SharedRailPlacesEffect.SaveFailed(wire.error.traceId) else mutableState.value.effect,
+                                )
+                            }
+                            RailPlacesSaveOutcome.Failed
+                        }
                     }
-                    RailPlacesSaveOutcome.Failed
                 }
-            }
+            logLine?.let(logger)
+            outcome
         }
     }
 
-    private fun updateServerEntry(
+    private fun updateServerEntryLocked(
         serverId: String,
         entry: ServerMobilePlacesEntry,
         effect: SharedRailPlacesEffect? = mutableState.value.effect,
