@@ -35,6 +35,7 @@ import build.raft.app.data.SecondFactorStepUpOutcome
 import build.raft.app.data.ScreenError
 import build.raft.app.data.ThreadActionCard
 import build.raft.app.data.ThreadActionCardInstallText
+import build.raft.app.data.actionCardHttpStatusOrNull
 import build.raft.app.data.appPrivacyReadsLines
 import build.raft.app.data.appPrivacySeesLines
 import build.raft.app.data.installSetBound
@@ -150,11 +151,13 @@ internal data class ThreadInstallAppActionDialogState(
             return installAppBeforeInstallStale(card, record, promptTextConsent)
         }
 
-    /** The card left `prepared` while the dialog was open (done, frozen, or to confirm again). */
+    /** The card left `prepared` while the dialog was open (done, withdrawn, closed, frozen, or to confirm again). */
     val cardChange: ThreadInstallAppCardChange?
         get() =
             when {
                 card.isExecuted -> ThreadInstallAppCardChange.Executed
+                card.isWithdrawn -> ThreadInstallAppCardChange.Withdrawn
+                card.isClosed -> ThreadInstallAppCardChange.Closed
                 card.needsReconfirmation -> ThreadInstallAppCardChange.NeedsReconfirmation
                 card.isFrozen -> ThreadInstallAppCardChange.Frozen
                 else -> null
@@ -172,7 +175,19 @@ internal data class ThreadInstallAppActionDialogState(
 }
 
 /** Why a card that changed while its confirmation was open can't be installed from it. */
-internal enum class ThreadInstallAppCardChange { Executed, NeedsReconfirmation, Frozen }
+internal enum class ThreadInstallAppCardChange { Executed, Withdrawn, Closed, NeedsReconfirmation, Frozen }
+
+/**
+ * 409 `CARD_WITHDRAWN` or `CARD_CLOSED` (web `InstallAppCardDialog` / `readActionCardEndedRefusal`,
+ * slock #18521): the agent withdrew the card or a person closed it meanwhile, so nothing is left to
+ * install and Add stays disabled while the server's sentence explains why.
+ */
+private fun ScreenError.isInstallCardEndedRefusal(): Boolean {
+    val httpStatus = actionCardHttpStatusOrNull()
+    if (httpStatus != null && httpStatus != 409) return false
+    val code = serverCode?.trim()?.uppercase()
+    return code == "CARD_WITHDRAWN" || code == "CARD_CLOSED"
+}
 
 /**
  * 409s from executing an install card that no retry can fix (web `STALE_CARD_MESSAGE_IDS`): the
@@ -372,12 +387,14 @@ internal class ThreadInstallAppActionDialogStore(
                     }
                     _state.value =
                         when {
-                            // The card moved on meanwhile (done elsewhere, frozen, to reconfirm): say that.
+                            // The card moved on meanwhile (done elsewhere, withdrawn, closed, frozen, to reconfirm): say that.
                             settled.cardChange != null -> settled
                             stale != null -> settled.copy(blocked = true, staleCode = stale)
                             else ->
                                 settled.copy(
-                                    blocked = result.error.code == "action_card_install_unbound",
+                                    blocked =
+                                        result.error.code == "action_card_install_unbound" ||
+                                            result.error.isInstallCardEndedRefusal(),
                                     failed = true,
                                     errorServerMessage = result.error.serverMessage?.takeIf { it.isNotBlank() },
                                 )
@@ -627,6 +644,9 @@ private fun ColumnScope.ThreadInstallAppActionDialogBody(
         val error =
             when (state.cardChange) {
                 ThreadInstallAppCardChange.Executed -> stringResource(Res.string.thread_action_card_install_dialog_card_done)
+                ThreadInstallAppCardChange.Withdrawn -> stringResource(Res.string.thread_action_card_withdrawn_line)
+                ThreadInstallAppCardChange.Closed ->
+                    card.actionCardEndedLine() ?: stringResource(Res.string.thread_action_card_status_closed)
                 ThreadInstallAppCardChange.NeedsReconfirmation ->
                     stringResource(Res.string.thread_action_card_install_dialog_card_reconfirm)
                 ThreadInstallAppCardChange.Frozen -> stringResource(Res.string.thread_action_card_install_dialog_card_frozen)

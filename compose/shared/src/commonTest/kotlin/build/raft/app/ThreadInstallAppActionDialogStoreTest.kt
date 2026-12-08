@@ -1,13 +1,16 @@
 package build.raft.app
 
+import build.raft.app.data.ACTION_CARD_HTTP_STATUS_SERVER_FIELD
 import build.raft.app.data.DataResult
 import build.raft.app.data.MarketplaceInstallRecord
 import build.raft.app.data.ScreenError
 import build.raft.app.data.ThreadActionCard
+import build.raft.app.data.ThreadActionCardClosedBy
 import build.raft.app.data.ThreadActionCardInstallText
 import build.raft.app.thread.ThreadInstallAppActionDialogStore
 import build.raft.app.thread.ThreadInstallAppActionIntent
 import build.raft.app.thread.ThreadInstallAppBeforeInstallStale
+import build.raft.app.thread.ThreadInstallAppCardChange
 import build.raft.app.thread.ThreadInstallAppRecordLoad
 import build.raft.app.thread.ThreadInstallAppStaleCode
 import build.raft.app.thread.dispatch
@@ -328,5 +331,171 @@ class ThreadInstallAppActionDialogStoreTest {
         assertNull(threadAppPromptTextLines(ThreadActionCardInstallText(name = "Linear"), service = null))
         // A service id that isn't a client-id slug is left out.
         assertEquals("- Linear", threadAppPromptTextLines(ThreadActionCardInstallText(name = "Linear", whenToUse = "x"), "Not A Slug")?.first())
+    }
+
+    @Test
+    fun realtimeWithdrawnAndClosedCardUpdatesBlockInstall() = runTest {
+        val recorder = Recorder()
+        val store =
+            ThreadInstallAppActionDialogStore(
+                scope = backgroundScope,
+                install = { id, _ -> recorder.installs += id; DataResult.Content(executed) },
+                loadRecord = { _, _ -> DataResult.Content(matchingRecord) },
+            )
+
+        // 1. Live update to withdrawn disables Install and reports Withdrawn.
+        store.dispatch(ThreadInstallAppActionIntent.Open("m-withdrawn", card))
+        runCurrent()
+        assertEquals(true, store.state.value?.canInstall)
+        assertNull(store.state.value?.cardChange)
+
+        store.dispatch(ThreadInstallAppActionIntent.CardUpdated("m-withdrawn", card.copy(state = "withdrawn")))
+        runCurrent()
+        assertEquals(ThreadInstallAppCardChange.Withdrawn, store.state.value?.cardChange)
+        assertEquals(false, store.state.value?.canInstall)
+        store.dispatch(ThreadInstallAppActionIntent.Confirm)
+        runCurrent()
+        assertTrue(recorder.installs.isEmpty())
+
+        // 2. Live update to closed (wire `expired` with `closedBy`) disables Install and reports Closed.
+        store.dispatch(ThreadInstallAppActionIntent.Open("m-closed-expired", card))
+        runCurrent()
+        assertEquals(true, store.state.value?.canInstall)
+
+        store.dispatch(
+            ThreadInstallAppActionIntent.CardUpdated(
+                "m-closed-expired",
+                card.copy(state = "expired", closedBy = ThreadActionCardClosedBy("u-ada", "ada")),
+            ),
+        )
+        runCurrent()
+        assertEquals(ThreadInstallAppCardChange.Closed, store.state.value?.cardChange)
+        assertEquals(false, store.state.value?.canInstall)
+        store.dispatch(ThreadInstallAppActionIntent.Confirm)
+        runCurrent()
+        assertTrue(recorder.installs.isEmpty())
+
+        // 3. Live update to explicit wire `closed` state also disables Install and reports Closed.
+        store.dispatch(ThreadInstallAppActionIntent.Open("m-closed", card))
+        runCurrent()
+        store.dispatch(
+            ThreadInstallAppActionIntent.CardUpdated(
+                "m-closed",
+                card.copy(state = "closed", closedBy = ThreadActionCardClosedBy("u-ada", "ada")),
+            ),
+        )
+        runCurrent()
+        assertEquals(ThreadInstallAppCardChange.Closed, store.state.value?.cardChange)
+        assertEquals(false, store.state.value?.canInstall)
+    }
+
+    @Test
+    fun ended409RefusalsBlockInstallAndShowServerMessage() = runTest {
+        val cases =
+            listOf(
+                "CARD_WITHDRAWN" to "The agent withdrew this card",
+                "CARD_CLOSED" to "This card was closed",
+            )
+        for ((serverCode, serverMessage) in cases) {
+            val recorder = Recorder()
+            val store =
+                ThreadInstallAppActionDialogStore(
+                    scope = backgroundScope,
+                    install = { id, _ ->
+                        recorder.installs += id
+                        DataResult.Error(
+                            ScreenError(
+                                code = "action_execute_contract_mismatch",
+                                retryable = false,
+                                serverMessage = serverMessage,
+                                serverCode = serverCode,
+                                serverFields = mapOf(ACTION_CARD_HTTP_STATUS_SERVER_FIELD to "409"),
+                            ),
+                        )
+                    },
+                    loadRecord = { _, _ -> DataResult.Content(matchingRecord) },
+                )
+
+            store.dispatch(ThreadInstallAppActionIntent.Open("m-ended", card))
+            runCurrent()
+            store.dispatch(ThreadInstallAppActionIntent.Confirm)
+            runCurrent()
+
+            val state = assertNotNull(store.state.value)
+            assertEquals(true, state.blocked, serverCode)
+            assertEquals(false, state.canInstall, serverCode)
+            assertEquals(true, state.failed, serverCode)
+            assertNull(state.staleCode, serverCode)
+            assertEquals(serverMessage, state.errorServerMessage, serverCode)
+
+            // Blocked: a second Confirm is ignored and does not re-execute.
+            store.dispatch(ThreadInstallAppActionIntent.Confirm)
+            runCurrent()
+            assertEquals(listOf("m-ended"), recorder.installs, serverCode)
+        }
+
+        // Transient non-409 failures do not block retry.
+        val transientRecorder = Recorder()
+        val transientStore =
+            ThreadInstallAppActionDialogStore(
+                scope = backgroundScope,
+                install = { id, _ ->
+                    transientRecorder.installs += id
+                    DataResult.Error(
+                        ScreenError(
+                            code = "action_execute_contract_mismatch",
+                            retryable = true,
+                            serverMessage = "Temporary server error",
+                            serverCode = "INTERNAL_ERROR",
+                            serverFields = mapOf(ACTION_CARD_HTTP_STATUS_SERVER_FIELD to "500"),
+                        ),
+                    )
+                },
+                loadRecord = { _, _ -> DataResult.Content(matchingRecord) },
+            )
+        transientStore.dispatch(ThreadInstallAppActionIntent.Open("m-transient", card))
+        runCurrent()
+        transientStore.dispatch(ThreadInstallAppActionIntent.Confirm)
+        runCurrent()
+        assertEquals(false, transientStore.state.value?.blocked)
+        assertEquals(true, transientStore.state.value?.canInstall)
+        assertEquals(true, transientStore.state.value?.failed)
+    }
+
+    @Test
+    fun realtimeWithdrawnDuringInflightConfirmPrefersCardChangeOverError() = runTest {
+        val gate = CompletableDeferred<DataResult<ThreadActionCard>>()
+        val store =
+            ThreadInstallAppActionDialogStore(
+                scope = backgroundScope,
+                install = { _, _ -> gate.await() },
+                loadRecord = { _, _ -> DataResult.Content(matchingRecord) },
+            )
+
+        store.dispatch(ThreadInstallAppActionIntent.Open("m-race", card))
+        runCurrent()
+        store.dispatch(ThreadInstallAppActionIntent.Confirm)
+        runCurrent()
+        assertEquals(true, store.state.value?.submitting)
+
+        store.dispatch(ThreadInstallAppActionIntent.CardUpdated("m-race", card.copy(state = "withdrawn")))
+        gate.complete(
+            DataResult.Error(
+                ScreenError(
+                    code = "action_execute_contract_mismatch",
+                    retryable = false,
+                    serverMessage = "The agent withdrew this card",
+                    serverCode = "CARD_WITHDRAWN",
+                    serverFields = mapOf(ACTION_CARD_HTTP_STATUS_SERVER_FIELD to "409"),
+                ),
+            ),
+        )
+        runCurrent()
+
+        val state = assertNotNull(store.state.value)
+        assertEquals(false, state.submitting)
+        assertEquals(ThreadInstallAppCardChange.Withdrawn, state.cardChange)
+        assertEquals(false, state.canInstall)
+        assertEquals(false, state.failed)
     }
 }
