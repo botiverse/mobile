@@ -7,6 +7,7 @@ import build.raft.app.RAFT_IN_APP_BROWSER_URL_KEY
 import build.raft.app.thread.THREAD_PAGE
 import build.raft.app.cmp.host.RaftPageRouteIdentities
 import build.raft.app.thread.threadLaunchPayloadOrNull
+import build.raft.app.thread.threadTraceSurfaceOrNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -51,6 +52,15 @@ internal fun raftPageRouteIdentity(pageName: String, pageData: JsonObject): Any 
     }
     return RaftPageRouteIdentities.default.identityOf(pageName, JsonObject(pageData - RaftPageRouteIgnoredKeys))
 }
+
+/**
+ * Allowlisted surface name of a stack page for frame-metrics telemetry (`mobile.frames.nav_transition`):
+ * conversation pages (`compose_thread`) resolve to `channel`, `dm`, `reply_thread`,
+ * `task_conversation`, or `other` for other conversation kinds; non-conversation pages or payloads
+ * without route identity return null.
+ */
+internal fun raftPageTraceSurfaceOf(pageName: String, pageData: JsonObject): String? =
+    if (pageName == THREAD_PAGE) threadTraceSurfaceOrNull(pageData) else null
 
 private data class RaftInAppBrowserRouteIdentity(
     val outbound: Boolean,

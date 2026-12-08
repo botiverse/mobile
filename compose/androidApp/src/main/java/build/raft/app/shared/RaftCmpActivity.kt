@@ -88,6 +88,8 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import build.raft.app.R
@@ -896,7 +898,12 @@ internal open class RaftCmpActivity :
     // Navigation 3 page stack of the app shell window; null with the switch off or on any other page.
     private var nav3Stack: RaftPageStack? = null
     // nav_transition_frames: one line per push, pop and predictive back gesture of that stack.
-    private val nav3TransitionProbe by lazy { RaftNavTransitionFrameProbe(this) }
+    private val nav3TransitionProbe by lazy {
+        RaftNavTransitionFrameProbe(
+            activity = this,
+            isImeOpenForActivity = { activity -> (activity as? RaftCmpActivity)?.isHostImeOpen() },
+        )
+    }
     // The page keys saved before this instance was recreated (process death, recreation).
     private var nav3SavedKeysText: String? = null
     // The shell tab under the stack's pages: written by the shell, saved with the keys.
@@ -3457,6 +3464,20 @@ internal open class RaftCmpActivity :
             publishWindowInsets(insets)
             insets
         }
+    }
+
+    private fun isHostImeOpen(): Boolean? {
+        if (Build.VERSION.SDK_INT >= 30) {
+            val imePx = hostImeInsets?.imeBottomPx ?: 0
+            if (imePx > 0) return true
+            val rootInsets = findViewById<View>(android.R.id.content)?.rootWindowInsets ?: return null
+            return rootInsets.isVisible(WindowInsets.Type.ime()) ||
+                rootInsets.getInsets(WindowInsets.Type.ime()).bottom > 0
+        }
+        val content = findViewById<View>(android.R.id.content) ?: return null
+        val compatInsets = ViewCompat.getRootWindowInsets(content) ?: return null
+        return compatInsets.isVisible(WindowInsetsCompat.Type.ime()) ||
+            compatInsets.getInsets(WindowInsetsCompat.Type.ime()).bottom > 0
     }
 
     // Hands 1af517cc / 5f4a14be: drives hostImeInsets.imeBottomPx as the single authoritative IME

@@ -608,6 +608,39 @@ internal fun threadLaunchPayloadOrNull(pageData: JsonObject): WireThreadLaunchPa
     return runCatching { threadPageJson.decodeFromString<WireThreadLaunchPayload>(payload) }.getOrNull()
 }
 
+/**
+ * Allowlisted conversation surface for `mobile.frames.nav_transition` telemetry (`channel`, `dm`,
+ * `reply_thread`, or `task_conversation`; `other` for other conversation kinds; null when
+ * [pageData] carries no valid thread launch payload). Never emits channel/thread IDs or titles.
+ */
+internal fun threadTraceSurfaceOrNull(pageData: JsonObject): String? {
+    val launch = threadLaunchPayloadOrNull(pageData) ?: return null
+    if (!launch.hasRouteIdentity()) return null
+    val explicitSurfaceKind = launch.surfaceKind.nonBlank() ?: return null
+    val surfaceConversationKind = parseConversationKindOrNull(explicitSurfaceKind) ?: return null
+    val channelConversationKind =
+        launch.channelKind.nonBlank()?.let { rawKind ->
+            parseConversationKindOrNull(rawKind) ?: return null
+        }
+    val routeKind =
+        if (surfaceConversationKind == ConversationKind.Channel && channelConversationKind != null) {
+            channelConversationKind
+        } else {
+            surfaceConversationKind
+        }
+    return when (routeKind) {
+        ConversationKind.Thread -> "reply_thread"
+        ConversationKind.Task -> "task_conversation"
+        ConversationKind.DirectMessage -> "dm"
+        ConversationKind.Channel,
+        ConversationKind.Joint,
+        -> "channel"
+        ConversationKind.Inbox,
+        ConversationKind.System,
+        -> "other"
+    }
+}
+
 internal fun parseThreadScreenPayload(
     payload: String,
     instanceId: String

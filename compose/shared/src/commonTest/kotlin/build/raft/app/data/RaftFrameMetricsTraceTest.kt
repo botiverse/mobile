@@ -8,6 +8,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
@@ -285,6 +286,9 @@ class RaftFrameMetricsTraceTest {
         assertEquals("completed", span.attrs["outcome"]?.jsonPrimitive?.content)
         assertEquals("compose_slock_app_shell", span.attrs["from_page"]?.jsonPrimitive?.content)
         assertEquals("compose_thread", span.attrs["to_page"]?.jsonPrimitive?.content)
+        assertNull(span.attrs["from_surface"])
+        assertNull(span.attrs["to_surface"])
+        assertNull(span.attrs["ime_open_at_navigate"])
         assertEquals(36L, span.attrs["first_frame_ms"]?.jsonPrimitive?.longOrNull)
         assertEquals(545L, span.attrs["duration_ms"]?.jsonPrimitive?.longOrNull)
         assertEquals(9, span.attrs["frames"]?.jsonPrimitive?.intOrNull)
@@ -490,5 +494,72 @@ class RaftFrameMetricsTraceTest {
         assertNull(cancelledNav.attrs["first_frame_ms"])
         assertNull(cancelledNav.attrs["device_model"])
         assertNull(cancelledNav.attrs["os_version"])
+    }
+
+    @Test
+    fun navTransitionSpanNormalizesSurfacesAndRecordsImeStateAtNavigate() {
+        assertEquals("channel", normalizeFrameTraceNavSurface("channel"))
+        assertEquals("dm", normalizeFrameTraceNavSurface("dm"))
+        assertEquals("reply_thread", normalizeFrameTraceNavSurface("reply_thread"))
+        assertEquals("task_conversation", normalizeFrameTraceNavSurface("task_conversation"))
+        assertNull(normalizeFrameTraceNavSurface(null))
+        assertNull(normalizeFrameTraceNavSurface("   "))
+        assertEquals("other", normalizeFrameTraceNavSurface("channel_12345"))
+
+        val span =
+            buildNavTransitionFrameTraceSpan(
+                navKind = "push",
+                outcome = "completed",
+                fromPage = "compose_thread",
+                toPage = "compose_thread",
+                firstFrameMs = 14L,
+                durationMs = 310L,
+                frames = 18,
+                jankFrames = 1,
+                longestFrameMs = 104L,
+                p95FrameMs = 104L,
+                refreshRateHz = 120,
+                refreshRateEndHz = 120,
+                deviceModel = "Pixel 9",
+                osVersion = "15",
+                sampleRate = 1.0,
+                recordCondition = FRAME_METRICS_CONDITION_JANK,
+                endEpochMillis = 1_763_784_003_000L,
+                random = Random(8),
+                fromSurface = "channel",
+                toSurface = "reply_thread",
+                imeOpenAtNavigate = true,
+            )
+        assertEquals("channel", span.attrs["from_surface"]?.jsonPrimitive?.content)
+        assertEquals("reply_thread", span.attrs["to_surface"]?.jsonPrimitive?.content)
+        assertEquals(true, span.attrs["ime_open_at_navigate"]?.jsonPrimitive?.booleanOrNull)
+
+        val unknownSurfaceSpan =
+            buildNavTransitionFrameTraceSpan(
+                navKind = "push",
+                outcome = "completed",
+                fromPage = "compose_thread",
+                toPage = "compose_thread",
+                firstFrameMs = 10L,
+                durationMs = 200L,
+                frames = 12,
+                jankFrames = 0,
+                longestFrameMs = 16L,
+                p95FrameMs = 16L,
+                refreshRateHz = 60,
+                refreshRateEndHz = 60,
+                deviceModel = "Pixel 9",
+                osVersion = "15",
+                sampleRate = 0.05,
+                recordCondition = FRAME_METRICS_CONDITION_TRACE_SAMPLE,
+                endEpochMillis = 1_763_784_003_500L,
+                random = Random(9),
+                fromSurface = "secret-channel-uuid",
+                toSurface = "  ",
+                imeOpenAtNavigate = false,
+            )
+        assertEquals("other", unknownSurfaceSpan.attrs["from_surface"]?.jsonPrimitive?.content)
+        assertNull(unknownSurfaceSpan.attrs["to_surface"])
+        assertEquals(false, unknownSurfaceSpan.attrs["ime_open_at_navigate"]?.jsonPrimitive?.booleanOrNull)
     }
 }
