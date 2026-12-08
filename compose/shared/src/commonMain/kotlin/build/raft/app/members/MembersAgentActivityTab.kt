@@ -35,8 +35,11 @@ import build.raft.app.data.parseAgentBackgroundOomActivityText
 import build.raft.app.fill
 import build.raft.app.localizedErrorPresentationStrings
 import build.raft.app.data.AgentDetailSnapshot
+import build.raft.app.data.defaultNowMillis
+import build.raft.app.formatAgentDeliveryHoldReason
 import build.raft.app.markdown.RaftMarkdownBody
 import build.raft.app.messageRes
+import build.raft.app.model.AgentDeliveryHoldLogState
 import build.raft.app.model.AgentStatus
 import build.raft.app.model.MemberId
 import build.raft.app.data.AgentActivityDetailKindClaudeRootPrivileges
@@ -426,6 +429,8 @@ internal fun MembersAgentActivityTab(
                         timeContext = timeContext,
                         onOpenUrl = onOpenUrl,
                         subagentLink = subagentLink,
+                        agentRuntime = detail?.summary?.runtime,
+                        agentModel = detail?.summary?.model,
                         bottomSafeArea = bottomSafeArea,
                     )
             }
@@ -443,6 +448,8 @@ private fun ColumnScope.MembersAgentActivityRawLog(
     timeContext: RaftTimeContext,
     onOpenUrl: (String) -> Unit,
     subagentLink: MembersAgentActivitySubagentLink?,
+    agentRuntime: String? = null,
+    agentModel: String? = null,
     bottomSafeArea: androidx.compose.ui.unit.Dp = 0.dp,
 ) {
     val errorStrings = localizedErrorPresentationStrings()
@@ -503,7 +510,15 @@ private fun ColumnScope.MembersAgentActivityRawLog(
                 .fillMaxWidth()
                 .weight(1f),
         ) { index, entry ->
-            MembersAgentActivityRow(entry, timeContext, onOpenUrl, last = index == rows.lastIndex, subagentLink = subagentLink)
+            MembersAgentActivityRow(
+                activity = entry,
+                timeContext = timeContext,
+                onOpenUrl = onOpenUrl,
+                last = index == rows.lastIndex,
+                subagentLink = subagentLink,
+                agentRuntime = agentRuntime,
+                agentModel = agentModel,
+            )
         }
     }
 }
@@ -539,12 +554,19 @@ internal fun MembersAgentActivityRow(
     onOpenUrl: (String) -> Unit,
     last: Boolean = false,
     /** The raw log's links into the Sub-agents view; null in a sub-agent's own page. */
-    subagentLink: MembersAgentActivitySubagentLink? = null
+    subagentLink: MembersAgentActivitySubagentLink? = null,
+    /** The log's agent runtime/model so delivery-hold rows localize their runtime name (slock #18636). */
+    agentRuntime: String? = null,
+    agentModel: String? = null,
 ) {
     val key = activity.activityTimelineKey()
     var expanded by remember(key) { mutableStateOf(false) }
-    val memoryLimit = membersActivityRowMemoryLimitText(activity)
-    val body = memoryLimit?.body ?: membersActivityLocalizedDetail(activity, activity.activityPrimaryDetail().orEmpty())
+    val deliveryHoldRow = membersActivityRowDeliveryHoldText(activity, agentRuntime, agentModel, timeContext)
+    val memoryLimit = if (deliveryHoldRow == null) membersActivityRowMemoryLimitText(activity) else null
+    val body =
+        deliveryHoldRow?.body
+            ?: memoryLimit?.body
+            ?: membersActivityLocalizedDetail(activity, activity.activityPrimaryDetail().orEmpty())
     val longBody = body.length > 200 || body.count { it == '\n' } > 2
     val displayBody =
         if (!expanded && longBody) {
@@ -555,15 +577,19 @@ internal fun MembersAgentActivityRow(
     val colors = RaftTheme.colors
     val detailStyle = RaftTheme.typography.monoMeta
     val titleText =
-        memoryLimit?.title ?: membersActivityStatusTitle(activity) ?: membersActivityTrajectoryTitle(activity)
-            ?: membersActivityFixedTitleRes(activity)?.let { stringResource(it) } ?: activity.title
+        deliveryHoldRow?.title
+            ?: memoryLimit?.title
+            ?: membersActivityStatusTitle(activity)
+            ?: membersActivityTrajectoryTitle(activity)
+            ?: membersActivityFixedTitleRes(activity)?.let { stringResource(it) }
+            ?: activity.title
     // raft-ui Timeline as an activity log: presence-coloured pixels, title and detail in
     // Space Mono, the time on the right, a `subagent` tag on a subagent's step. The title is
     // web LOG_TITLE_CLASS: `text-foreground-muted wrap-anywhere`, wrapping instead of clipping.
     // Web SystemEntry (#13383): a sub-agent's lifecycle system row reads as its state, not an error.
     val subagentPresence = if (activity.type == "system") agentActivitySubagentRowPresence(activity.subagent) else null
     RaftTimelineItem(
-        color = (subagentPresence ?: activity.statusActivity ?: activity.type).membersActivityAccentColor(),
+        color = (deliveryHoldRow?.presence ?: subagentPresence ?: activity.statusActivity ?: activity.type).membersActivityAccentColor(),
         last = last,
         time = activity.timestamp.membersActivityDisplayTime(timeContext),
         title = {
@@ -604,7 +630,9 @@ internal fun MembersAgentActivityRow(
             // its line box is exactly the other rows' (the markdown body's inline-chip line floor
             // would push it down); one that may hold a ref keeps the ref-rendering body.
             val markdownDetail =
-                activity.refTextEnabled && (activity.type != "status" || displayBody.membersActivityMayHoldRef())
+                deliveryHoldRow == null &&
+                    activity.refTextEnabled &&
+                    (activity.type != "status" || displayBody.membersActivityMayHoldRef())
             if (markdownDetail) {
                 RaftMarkdownBody(
                     body = displayBody,
@@ -646,7 +674,57 @@ internal fun MembersAgentActivityRow(
     }
 }
 
-private data class MembersActivityRowText(val title: String, val body: String)
+private data class MembersActivityRowText(
+    val title: String,
+    val body: String,
+    val presence: String? = null,
+)
+
+/**
+ * Web `DeliveryHoldEntry` (`packages/web/src/components/agent/AgentActivityLog.tsx`,
+ * botiverse/slock #18636): localizes a `system` activity log entry carrying a valid `deliveryHold`
+ * event into "Paused" (with the hold reason formatted as of the row's own timestamp) or "Resumed".
+ * Returns null for any other entry or invalid/unrecognized hold so the entry's own text is shown.
+ */
+@Composable
+private fun membersActivityRowDeliveryHoldText(
+    activity: AgentActivityEntry,
+    agentRuntime: String?,
+    agentModel: String?,
+    timeContext: RaftTimeContext,
+): MembersActivityRowText? {
+    if (activity.type != "system") return null
+    val event = activity.deliveryHold ?: return null
+    return when (event.state) {
+        AgentDeliveryHoldLogState.Held -> {
+            val hold = event.hold ?: return null
+            // Web: format the hold's end as of the row's timestamp so a historical "Paused" row
+            // read after the wait ended still says until when.
+            val rowTimestampMs =
+                parseRaftTimestampEpochMillisOrNull(activity.timestamp)
+                    ?: timeContext.nowEpochMillis
+                    ?: defaultNowMillis()
+            MembersActivityRowText(
+                title = stringResource(Res.string.member_activity_log_delivery_hold_paused),
+                body =
+                    formatAgentDeliveryHoldReason(
+                        hold = hold,
+                        runtime = agentRuntime,
+                        model = agentModel,
+                        timeContext = timeContext,
+                        nowMs = rowTimestampMs,
+                    ),
+                presence = "error",
+            )
+        }
+        AgentDeliveryHoldLogState.Released ->
+            MembersActivityRowText(
+                title = stringResource(Res.string.member_activity_log_delivery_hold_resumed),
+                body = stringResource(Res.string.member_activity_log_delivery_hold_resumed_detail),
+                presence = "online",
+            )
+    }
+}
 
 /**
  * Web AgentActivityLog (#10860): a runtime stopped at the Computer's per-agent memory limit reads

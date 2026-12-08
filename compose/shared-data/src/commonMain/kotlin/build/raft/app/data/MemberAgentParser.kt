@@ -519,6 +519,7 @@ private data class WireActivityEntry(
     val text: String? = null,
     val callId: String? = null,
     val subagent: WireSubagentLineage? = null,
+    val deliveryHold: JsonElement? = null,
 )
 
 private val WireActivityEntry.resolvedActivity: String?
@@ -654,7 +655,8 @@ private fun WireActivityLogEntry.toDomain(rowKey: String): AgentActivityEntry? =
                 isSubagent = entry.subagent != null,
                 subagentType = entry.subagent?.subagentType?.takeIf { it.isNotBlank() },
                 expandable = true,
-                refTextEnabled = true
+                refTextEnabled = true,
+                deliveryHold = parseAgentDeliveryHoldLogEvent(entry.deliveryHold),
             )
         "compaction_started" ->
             trajectoryEntry(
@@ -719,7 +721,8 @@ private fun WireActivityLogEntry.trajectoryEntry(
     isSubagent: Boolean = false,
     subagentType: String? = null,
     expandable: Boolean = false,
-    refTextEnabled: Boolean = false
+    refTextEnabled: Boolean = false,
+    deliveryHold: build.raft.app.model.AgentDeliveryHoldLogEvent? = null,
 ): AgentActivityEntry =
     AgentActivityEntry(
         id = "$timestamp:$rowKey",
@@ -738,7 +741,8 @@ private fun WireActivityLogEntry.trajectoryEntry(
         expandable = expandable,
         refTextEnabled = refTextEnabled,
         callId = callId,
-        subagent = entry.subagent?.toDomain()
+        subagent = entry.subagent?.toDomain(),
+        deliveryHold = deliveryHold,
     )
 
 fun parseSharedCurrentAgentActivityEntries(

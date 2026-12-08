@@ -6504,6 +6504,9 @@
     <string name="member_activity_subagents_detail_type">Type</string>
     <string name="member_activity_subagents_detail_started">Started</string>
     <string name="member_activity_subagents_detail_time">Duration</string>
+    <string name="member_activity_log_delivery_hold_paused">Paused</string>
+    <string name="member_activity_log_delivery_hold_resumed">Resumed</string>
+    <string name="member_activity_log_delivery_hold_resumed_detail">Messages are delivered again</string>
     <string name="member_activity_log_subagent">Subagent</string>
     <string name="member_activity_log_no_time">No time</string>
     <string name="member_activity_log_thinking">Thinking</string>

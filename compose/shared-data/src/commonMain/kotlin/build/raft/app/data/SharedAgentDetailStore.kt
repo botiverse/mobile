@@ -1053,7 +1053,8 @@ private fun RealtimeAgentActivityEntry.toAgentActivityEntry(
         expandable = expandable,
         refTextEnabled = refTextEnabled,
         callId = callId,
-        subagent = subagent
+        subagent = subagent,
+        deliveryHold = deliveryHold,
     )
 }
 

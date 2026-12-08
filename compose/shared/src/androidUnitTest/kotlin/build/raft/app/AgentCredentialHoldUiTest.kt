@@ -305,11 +305,13 @@ class AgentCredentialHoldUiTest {
         }
 
     @Test
-    fun deliveryHoldClearsOnceUntilMsHasPassed() =
+    fun deliveryHoldStaysShownPastUntilMsWithoutClockUntilServerClears() =
         runRobolectricComposeUiTest {
+            // slock #18636: no client-side expiry; a passed untilMs drops the time clock while the
+            // server-owned hold stays shown until released.
             val nowMs = 1_795_424_400_000L
             val clock = RaftTimeContext(nowEpochMillis = nowMs, localOffsetMinutes = 0, timeFormat = RaftTimeFormat24Hour)
-            val expired =
+            val passedEnd =
                 AgentDeliveryHold(
                     reason = AgentDeliveryHoldReason.ProviderLimit,
                     providerLimitDetail = AgentProviderLimitHoldKind.TransientRateLimit,
@@ -317,14 +319,14 @@ class AgentCredentialHoldUiTest {
                     since = nowMs - 120_000L,
                 )
             showHero(
-                state = live(AgentStatus.Working, "Running tests", "running_command", runtime = "claude", deliveryHold = expired, nowMs = nowMs),
-                summary = summary("working", "Running tests", "running_command", runtime = "claude", deliveryHold = expired),
+                state = live(AgentStatus.Working, "Running tests", "running_command", runtime = "claude", deliveryHold = passedEnd, nowMs = nowMs),
+                summary = summary("working", "Running tests", "running_command", runtime = "claude", deliveryHold = passedEnd),
                 onRetry = {},
                 showActivityDetail = true,
                 timeContext = clock,
             )
-            onAllNodesWithText("Can't respond", substring = true).assertCountEquals(0)
-            onNodeWithText("Running tests").assertExists()
+            onNodeWithText("Can't respond: Claude Code rate limit, retrying soon").assertExists()
+            onAllNodesWithText("Running tests").assertCountEquals(0)
         }
 
     @Test
@@ -524,5 +526,95 @@ class AgentCredentialHoldUiTest {
             cases.forEach { (_, expected) ->
                 onNodeWithText(expected).assertExists()
             }
+        }
+
+    @Test
+    fun deliveryHoldActivityLogRowsRenderLocalizedPausedAndResumedAndFallbackWhenUnknown() =
+        runRobolectricComposeUiTest {
+            // Mirrors web agentWorkersObservability.behavior.test.tsx (slock #18636):
+            // Paused row formats the hold end as of the row's own timestamp (even when read after untilMs),
+            // Resumed row localizes title + detail, and unrecognized deliveryHold falls back to raw text.
+            val holdAtMs = 1_796_652_840_000L // 2026-12-07 14:14:00Z
+            val resetAtMs = 1_796_670_000_000L // 2026-12-07 19:00:00Z
+            val laterNowMs = resetAtMs + 3_600_000L
+            val clock = RaftTimeContext(nowEpochMillis = laterNowMs, localOffsetMinutes = 0, timeFormat = RaftTimeFormat24Hour)
+            val heldEntry =
+                build.raft.app.data.AgentActivityEntry(
+                    id = "hold-1",
+                    type = "system",
+                    title = "Paused",
+                    body = "Raw English fallback",
+                    timestamp = holdAtMs.toString(),
+                    deliveryHold =
+                        build.raft.app.model.AgentDeliveryHoldLogEvent(
+                            state = build.raft.app.model.AgentDeliveryHoldLogState.Held,
+                            hold =
+                                AgentDeliveryHold(
+                                    reason = AgentDeliveryHoldReason.ProviderLimit,
+                                    providerLimitDetail = AgentProviderLimitHoldKind.QuotaExhausted,
+                                    untilMs = resetAtMs,
+                                    since = holdAtMs,
+                                    model = "Fable",
+                                    window = AgentProviderLimitWindow.SevenDay,
+                                    resetsAtMs = resetAtMs,
+                                ),
+                        ),
+                )
+            val resumedEntry =
+                build.raft.app.data.AgentActivityEntry(
+                    id = "hold-2",
+                    type = "system",
+                    title = "Resumed",
+                    body = "Raw resumed fallback",
+                    timestamp = (holdAtMs + 60_000L).toString(),
+                    deliveryHold =
+                        build.raft.app.model.AgentDeliveryHoldLogEvent(
+                            state = build.raft.app.model.AgentDeliveryHoldLogState.Released,
+                            hold = null,
+                        ),
+                )
+            val unknownFallbackEntry =
+                build.raft.app.data.AgentActivityEntry(
+                    id = "hold-3",
+                    type = "system",
+                    title = "Paused",
+                    body = "Claude Code usage limit reached",
+                    timestamp = (holdAtMs + 120_000L).toString(),
+                    deliveryHold = null,
+                )
+            StringDesc.localeType = AppLocale.SimplifiedChinese.stringDescLocaleType
+            setContent {
+                RaftDesignSystemTheme {
+                    Column(Modifier.fillMaxSize()) {
+                        build.raft.app.members.MembersAgentActivityRow(
+                            activity = heldEntry,
+                            timeContext = clock,
+                            onOpenUrl = {},
+                            agentRuntime = "claude",
+                            agentModel = "sonnet",
+                        )
+                        build.raft.app.members.MembersAgentActivityRow(
+                            activity = resumedEntry,
+                            timeContext = clock,
+                            onOpenUrl = {},
+                            agentRuntime = "claude",
+                            agentModel = "sonnet",
+                        )
+                        build.raft.app.members.MembersAgentActivityRow(
+                            activity = unknownFallbackEntry,
+                            timeContext = clock,
+                            onOpenUrl = {},
+                            last = true,
+                            agentRuntime = "claude",
+                            agentModel = "sonnet",
+                        )
+                    }
+                }
+            }
+            onNodeWithText("已暂停").assertExists()
+            onNodeWithText("Claude Code Fable 每周额度已用完，19:00 重置").assertExists()
+            onNodeWithText("已恢复").assertExists()
+            onNodeWithText("消息恢复投递").assertExists()
+            onNodeWithText("Claude Code usage limit reached").assertExists()
         }
 }

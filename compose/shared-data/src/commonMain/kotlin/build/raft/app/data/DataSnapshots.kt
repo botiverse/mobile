@@ -1663,7 +1663,9 @@ data class AgentActivityEntry(
     /** A `tool_start`'s call id (`callId`); a sub-agent's lineage names the call that started it. */
     val callId: String? = null,
     /** The row's sub-agent lineage marker (`subagent`); null for the agent's own rows. */
-    val subagent: build.raft.app.model.AgentActivitySubagentLineage? = null
+    val subagent: build.raft.app.model.AgentActivitySubagentLineage? = null,
+    /** Typed server delivery-hold log event (`system` rows, slock #18636); null otherwise. */
+    val deliveryHold: build.raft.app.model.AgentDeliveryHoldLogEvent? = null,
 )
 
 data class ChannelMemberSnapshot(

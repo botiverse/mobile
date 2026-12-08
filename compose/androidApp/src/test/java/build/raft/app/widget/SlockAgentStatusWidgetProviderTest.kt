@@ -19,9 +19,10 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 /**
- * Widget agent parsing parity with `agentRunningWorkersDisplayOf` / `agentDeliveryHoldOf`:
- * - expired `provider_limit` `deliveryHold` (`untilMs <= nowMs`) does NOT keep suppressing `runningWorkers`;
- * - active `provider_limit` and `credential_invalid` `deliveryHold` suppress `runningWorkers`;
+ * Widget agent parsing parity with `agentRunningWorkersDisplayOf` / `agentDeliveryHoldOf` (slock #18636):
+ * - server-sent `provider_limit` `deliveryHold` keeps suppressing `runningWorkers` even past `untilMs`
+ *   until the server releases the hold;
+ * - `credential_invalid` `deliveryHold` suppresses `runningWorkers`;
  * - idle `credentialHold` (`activityDetailKind == "idle"`) suppresses `runningWorkers`.
  */
 @RunWith(RobolectricTestRunner::class)
@@ -52,21 +53,21 @@ class SlockAgentStatusWidgetProviderTest {
             SlockAgentStatusWidgetProvider.parseAgentWidgetSummaries(payload, nowEpochMillis = nowMs)
                 .associateBy { it.id }
 
-        // Expired provider_limit (untilMs <= nowMs): Workers show through and dot is Yellow.
-        val expiredLimit = byId.getValue("a-expired-limit")
-        assertEquals(2, expiredLimit.runningWorkers)
-        assertNotNull(expiredLimit.deliveryHold)
-        assertEquals(Res.string.agent_status_working_through_workers.format(2), expiredLimit.detail)
+        // Server-owned provider_limit past untilMs (slock #18636): still suppresses runningWorkers and dot is Orange.
+        val pastUntilLimit = byId.getValue("a-expired-limit")
+        assertNull(pastUntilLimit.runningWorkers)
+        assertNotNull(pastUntilLimit.deliveryHold)
+        assertEquals(Res.string.member_row_status_online.desc(), pastUntilLimit.detail)
         assertEquals(
-            RaftAgentStatusDotKind.Yellow,
+            RaftAgentStatusDotKind.Orange,
             raftAgentStatusDotKind(
-                expiredLimit.statusWireValue,
-                external = expiredLimit.external,
+                pastUntilLimit.statusWireValue,
+                external = pastUntilLimit.external,
                 nowEpochMillis = nowMs,
-                blockedReason = expiredLimit.blockedReason,
-                deliveryHold = expiredLimit.deliveryHold,
-                runningWorkers = expiredLimit.runningWorkers,
-                runtime = expiredLimit.runtime,
+                blockedReason = pastUntilLimit.blockedReason,
+                deliveryHold = pastUntilLimit.deliveryHold,
+                runningWorkers = pastUntilLimit.runningWorkers,
+                runtime = pastUntilLimit.runtime,
             ),
         )
 

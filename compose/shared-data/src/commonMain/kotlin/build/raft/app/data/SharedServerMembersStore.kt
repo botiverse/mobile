@@ -19,7 +19,6 @@ import build.raft.app.model.ChannelId
 import build.raft.app.model.AgentAttention
 import build.raft.app.model.AgentCredentialHoldReason
 import build.raft.app.model.AgentDeliveryHold
-import build.raft.app.model.AgentDeliveryHoldReason
 import build.raft.app.model.AgentReadiness
 import build.raft.app.model.AgentSpawnFailure
 import build.raft.app.model.AgentStatus
@@ -61,7 +60,6 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.transformLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.atomicfu.locks.SynchronizedObject
@@ -1501,56 +1499,36 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
         return combine(state, factsFlow, viewerServerRoleFlow(scopedServerId)) { snapshot, facts, role ->
             val viewerIsGuest =
                 isGuestServerRole(role?.takeIf { it.isNotBlank() } ?: snapshot.entriesByServerId[serverKey]?.server?.role)
-            Triple(facts, currentKnownMemberProfilesById(scopedServerId), viewerIsGuest)
-        }.transformLatest { (facts, profiles, viewerIsGuest) ->
-            var clockFloorMs = Long.MIN_VALUE
-            while (true) {
-                val nowMs = maxOf(defaultNowMillis(), clockFloorMs)
-                var nextExpiryMs: Long? = null
-                val busy =
-                    facts.mapNotNull { (memberId, fact) ->
-                        if (fact.agentStatus != AgentStatus.Online) return@mapNotNull null
-                        val count = normalizeAgentRunningWorkers(fact.runningWorkers) ?: return@mapNotNull null
-                        if (fact.credentialHold != null) return@mapNotNull null
-                        val profile = profiles[memberId.trim()] ?: return@mapNotNull null
-                        val otherServer = profile.isOtherServerFor(serverKey)
-                        if (
-                            profile.kind != MemberKind.Agent ||
-                            profile.isExternal ||
-                            !profile.managedByAppInstallId.isNullOrBlank() ||
-                            !profile.agentDeletedAt.isNullOrBlank() ||
-                            profile.isDeletedAgentProfile(serverKey) ||
-                            otherServer ||
-                            !profile.assistantPausedAt.isNullOrBlank() ||
-                            profile.blockedMemberStatusOrNull() != null ||
-                            profile.agentReadiness?.holds() == true
-                        ) {
-                            return@mapNotNull null
-                        }
-                        val hold = fact.deliveryHold
-                        if (hold != null) {
-                            val untilMs =
-                                if (hold.reason == AgentDeliveryHoldReason.ProviderLimit) hold.untilMs else null
-                            if (untilMs == null || untilMs > nowMs) {
-                                if (untilMs != null) {
-                                    nextExpiryMs = nextExpiryMs?.let { minOf(it, untilMs) } ?: untilMs
-                                }
-                                return@mapNotNull null
-                            }
-                        }
-                        RaftWorkingAgent(
-                            agentId = memberId.trim(),
-                            name = profile.displayName.ifBlank { profile.handle },
-                            avatarWireValue = profile.avatarWireValueForRenderedAvatar(),
-                            status = AgentStatus.Online,
-                            runningWorkers = if (viewerIsGuest) 1 else count,
-                            runningWorkersPresenceOnly = viewerIsGuest,
-                        )
-                    }
-                emit(busy)
-                val waitMs = nextExpiryMs?.let { (it - nowMs).coerceAtLeast(1L) } ?: break
-                delay(waitMs)
-                clockFloorMs = maxOf(clockFloorMs, nowMs + waitMs)
+            val profiles = currentKnownMemberProfilesById(scopedServerId)
+            facts.mapNotNull { (memberId, fact) ->
+                if (fact.agentStatus != AgentStatus.Online) return@mapNotNull null
+                val count = normalizeAgentRunningWorkers(fact.runningWorkers) ?: return@mapNotNull null
+                if (fact.credentialHold != null) return@mapNotNull null
+                // slock #18636: the server's hold record is the sole source of truth (no client-side expiry).
+                if (fact.deliveryHold != null) return@mapNotNull null
+                val profile = profiles[memberId.trim()] ?: return@mapNotNull null
+                val otherServer = profile.isOtherServerFor(serverKey)
+                if (
+                    profile.kind != MemberKind.Agent ||
+                    profile.isExternal ||
+                    !profile.managedByAppInstallId.isNullOrBlank() ||
+                    !profile.agentDeletedAt.isNullOrBlank() ||
+                    profile.isDeletedAgentProfile(serverKey) ||
+                    otherServer ||
+                    !profile.assistantPausedAt.isNullOrBlank() ||
+                    profile.blockedMemberStatusOrNull() != null ||
+                    profile.agentReadiness?.holds() == true
+                ) {
+                    return@mapNotNull null
+                }
+                RaftWorkingAgent(
+                    agentId = memberId.trim(),
+                    name = profile.displayName.ifBlank { profile.handle },
+                    avatarWireValue = profile.avatarWireValueForRenderedAvatar(),
+                    status = AgentStatus.Online,
+                    runningWorkers = if (viewerIsGuest) 1 else count,
+                    runningWorkersPresenceOnly = viewerIsGuest,
+                )
             }
         }.distinctUntilChanged()
     }

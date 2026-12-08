@@ -4,6 +4,8 @@ import build.raft.app.RaftCoreInternalApi
 
 import build.raft.app.model.AgentCredentialHoldReason
 import build.raft.app.model.AgentDeliveryHold
+import build.raft.app.model.AgentDeliveryHoldLogEvent
+import build.raft.app.model.AgentDeliveryHoldLogState
 import build.raft.app.model.AgentDeliveryHoldReason
 import build.raft.app.model.AgentProviderLimitHoldKind
 import build.raft.app.model.AgentProviderLimitWindow
@@ -61,6 +63,24 @@ import kotlinx.serialization.json.longOrNull
                 resetsAtMs = obj.finiteNonNegativeMsOrNull("resetsAtMs"),
             )
         }
+    }
+}
+
+/**
+ * Shared `readDeliveryHoldLogEvent` (`packages/shared/src/index.ts`, botiverse/slock #18636):
+ * reads a `deliveryHold` object on a `system` activity log entry; null when absent or invalid
+ * (the caller then shows the entry's own English words).
+ */
+@RaftCoreInternalApi fun parseAgentDeliveryHoldLogEvent(element: JsonElement?): AgentDeliveryHoldLogEvent? {
+    val obj = element as? JsonObject ?: return null
+    val stateStr = (obj["state"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return null
+    return when (stateStr) {
+        "released" -> AgentDeliveryHoldLogEvent(state = AgentDeliveryHoldLogState.Released, hold = null)
+        "held" -> {
+            val hold = parseAgentDeliveryHold(obj["hold"]) ?: return null
+            AgentDeliveryHoldLogEvent(state = AgentDeliveryHoldLogState.Held, hold = hold)
+        }
+        else -> null
     }
 }
 
