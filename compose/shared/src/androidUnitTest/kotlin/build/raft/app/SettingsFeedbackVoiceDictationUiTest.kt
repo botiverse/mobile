@@ -48,6 +48,7 @@ import build.raft.app.data.StoredAuthServer
 import build.raft.app.data.StoredAuthSession
 import build.raft.app.data.StoredAuthUser
 import build.raft.app.data.VOICE_DICTATION_CLOSE_REASON_SUBMIT
+import build.raft.app.data.VOICE_DICTATION_SUBMIT_FLUSH_MAX_WAIT_MS
 import build.raft.app.data.VOICE_DICTATION_V1_FEATURE_FLAG_KEY
 import build.raft.app.data.VoiceDictationAudioStartResult
 import build.raft.app.data.VoiceDictationSessionMode
@@ -390,9 +391,10 @@ class SettingsFeedbackVoiceDictationUiTest {
                     .isNotEmpty()
             }
 
-            // Case 1: Tapping Send while actively listening dispatches visible text immediately
-            // (0 ms wait, zero spinner), stops/releases the mic (0 ms post-roll), closes WS with
-            // `submit`, clears provisional underline, and ignores late frames.
+            // Case 1: Tapping Send while actively listening with in-flight provisional text enters
+            // Option A short-wait submit flush (<= 700 ms): stops/releases mic with 0 ms post-roll,
+            // sends `stop` frame, shows "Finishing dictation…" on Send button, applies tail words,
+            // sends latest text on `Done`, and drops late frames.
             val hasComposingRange = SemanticsMatcher.keyIsDefined(VoiceDictationProvisionalRangeSemanticsKey)
             onNodeWithContentDescription("Voice dictation").performClick()
             waitForIdle()
@@ -410,17 +412,25 @@ class SettingsFeedbackVoiceDictationUiTest {
 
             onNodeWithContentDescription("Send").assertIsEnabled().performClick()
             waitForIdle()
-            assertEquals(listOf("Missing mic in feedback"), sentMessages)
+            assertTrue(sentMessages.isEmpty())
+            assertEquals(VoiceDictationV2Phase.Idle, controller.state.value.phase)
+            assertTrue(controller.state.value.awaitingSubmitFinal)
+            assertTrue(recorder.stopCount >= 1)
+            assertTrue(firstConnection.stopSent)
+            onNodeWithContentDescription("Finishing dictation…").assertExists().assertIsNotEnabled()
+
+            firstConnection.emitFrame(VoiceDictationV2ServerFrame.Text(text = "Missing mic in feedback form", stableLen = 28, refined = true))
+            firstConnection.emitFrame(VoiceDictationV2ServerFrame.Done)
+            waitForIdle()
+            assertEquals(listOf("Missing mic in feedback form"), sentMessages)
             assertEquals(VoiceDictationV2Phase.Idle, controller.state.value.phase)
             assertFalse(controller.state.value.hasBackgroundDrain)
             assertFalse(controller.state.value.awaitingSubmitFinal)
             assertNull(controller.state.value.provisionalRange)
             onNode(hasComposingRange, useUnmergedTree = true).assertDoesNotExist()
+            onNodeWithContentDescription("Finishing dictation…").assertDoesNotExist()
             onNodeWithContentDescription("Loading").assertDoesNotExist()
-            assertTrue(recorder.stopCount >= 1)
             assertTrue(firstConnection.closed)
-            assertEquals(VOICE_DICTATION_CLOSE_REASON_SUBMIT, firstConnection.closeReason)
-            assertFalse(firstConnection.stopSent)
 
             // Late frame after submit must never pollute the cleared composer.
             firstConnection.emitFrame(VoiceDictationV2ServerFrame.Text(text = "STALE LATE TEXT", stableLen = 15, refined = true))
@@ -681,13 +691,20 @@ class SettingsFeedbackVoiceDictationUiTest {
             waitForIdle()
             assertEquals("Works great now", replyDraft)
 
+            // Text arrived within 600 ms -> tapping Send enters short-wait flush, stops mic
+            // immediately (0 ms post-roll), sends `stop`, and finishes cleanly at the 700 ms ceiling.
             onNodeWithContentDescription("Send").assertIsEnabled().performClick()
             waitForIdle()
-            assertEquals(listOf("Works great now"), sentReplies)
             assertTrue(recorder.stopCount >= 1)
-            assertFalse(connection.stopSent)
+            assertTrue(connection.stopSent)
+            onNodeWithContentDescription("Finishing dictation…").assertExists().assertIsNotEnabled()
+
+            mainClock.advanceTimeBy(VOICE_DICTATION_SUBMIT_FLUSH_MAX_WAIT_MS + 32L)
+            waitForIdle()
+            assertEquals(listOf("Works great now"), sentReplies)
             assertTrue(connection.closed)
             assertEquals(VOICE_DICTATION_CLOSE_REASON_SUBMIT, connection.closeReason)
+            onNodeWithContentDescription("Finishing dictation…").assertDoesNotExist()
             onNodeWithContentDescription("Loading").assertDoesNotExist()
         }
 

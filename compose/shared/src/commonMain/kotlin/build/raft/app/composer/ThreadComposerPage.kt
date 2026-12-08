@@ -26,6 +26,7 @@ import build.raft.app.thread.displaySizeLabel
 import build.raft.app.thread.eligiblePendingMentionActionBatch
 import build.raft.app.thread.focusThreadComposerForVoiceDictation
 import build.raft.app.thread.icon
+import build.raft.app.thread.rememberThreadVoiceDictationSubmitFlushCoordinator
 import build.raft.app.thread.rememberVoiceDictationComposingUnderlineModifier
 import build.raft.app.thread.startThreadComposerVoiceDictation
 import build.raft.app.thread.threadComposerDraftKey
@@ -99,6 +100,7 @@ import build.raft.app.components.raftControlSurface
 import build.raft.app.components.raftLookOverlaySurface
 import build.raft.app.data.RaftComposerSendKey
 import build.raft.app.data.SharedMembersLoadStatus
+import build.raft.app.data.VoiceDictationStopReason
 import build.raft.app.displaySizeLabel
 import build.raft.app.format.RaftFormat
 import build.raft.app.localized
@@ -2842,6 +2844,12 @@ private fun ThreadComposerContentLeafBody(
     val quoteReplyHost = LocalThreadQuoteReplyHost.current
     val voiceDictationHost = LocalThreadVoiceDictationHost.current
     val currentVoiceDictationHost by rememberUpdatedState(voiceDictationHost)
+    val voiceSubmitFlush =
+        rememberThreadVoiceDictationSubmitFlushCoordinator(
+            host = voiceDictationHost,
+            instanceId = state.instanceId,
+            editorOwner = editorOwner,
+        )
     // Personal dictionary: the composer text when dictation ended, diffed once on an actual send.
     val voiceDictionarySnapshot = rememberThreadVoiceDictationDictionarySnapshot(voiceDictationHost, state.instanceId) { editorOwner.text }
     var voiceDictationQuoteBlockId by remember(state.instanceId) { mutableStateOf<String?>(null) }
@@ -3390,6 +3398,7 @@ private fun ThreadComposerContentLeafBody(
     val hasReplyTextForSend = if (isSegmentedQuoteComposer) quoteController.hasReplyText else text.isNotBlank()
     val canSend =
         composerEnabled &&
+            !voiceSubmitFlush.awaitingSubmitFlush &&
             state.composerMode != "sending" &&
             state.composerMode != "uploading" &&
             state.composerMode != "no_permission" &&
@@ -3712,77 +3721,81 @@ private fun ThreadComposerContentLeafBody(
     }
 
     fun sendComposerMessage(forceAsTask: Boolean = false) {
-        currentVoiceDictationHost?.controller?.finishForSubmit()
         val sourceSessionId = editorOwner.editorSessionId
-        if (!editorOwner.isActiveSession(sourceSessionId)) return
-        val effectiveAsTask = currentAsTask || (forceAsTask && surface.sendsAsTask)
-        val segmentedAtSend = quoteController.isSegmented
-        val (sendFieldValue, optimisticQuotes) =
-            if (segmentedAtSend) {
-                val activeState = quoteController.activeTextFieldState()
-                val activeSnapshot = activeState?.toRaftTextFieldValue() ?: quoteController.activeFieldValue()
-                ThreadComposerProgrammaticEditLog.record(
-                    ThreadComposerProgrammaticEditKind.SendSnapshot,
-                    composing = activeSnapshot.composition != null,
-                    deferred = false,
-                )
-                if (activeState != null && activeSnapshot.composition != null) {
-                    activeState.edit {
-                        selection = activeSnapshot.selection.coercedToLength(length)
+        voiceSubmitFlush.submit(
+            controller = currentVoiceDictationHost?.controller,
+            isStillActive = { editorOwner.isActiveSession(sourceSessionId) },
+            dispatchNow = {
+                val effectiveAsTask = currentAsTask || (forceAsTask && surface.sendsAsTask)
+                val segmentedAtSend = quoteController.isSegmented
+                val (sendFieldValue, optimisticQuotes) =
+                    if (segmentedAtSend) {
+                        val activeState = quoteController.activeTextFieldState()
+                        val activeSnapshot = activeState?.toRaftTextFieldValue() ?: quoteController.activeFieldValue()
+                        ThreadComposerProgrammaticEditLog.record(
+                            ThreadComposerProgrammaticEditKind.SendSnapshot,
+                            composing = activeSnapshot.composition != null,
+                            deferred = false,
+                        )
+                        if (activeState != null && activeSnapshot.composition != null) {
+                            activeState.edit {
+                                selection = activeSnapshot.selection.coercedToLength(length)
+                            }
+                        }
+                        val committedActive = activeSnapshot.copy(composition = null)
+                        val (serialized, quotes) = quoteController.buildSendPayload(activeBlockOverride = committedActive)
+                        TextFieldValue(serialized, selection = TextRange(serialized.length)) to quotes
+                    } else {
+                        val rawComposition = editorOwner.composition
+                        ThreadComposerProgrammaticEditLog.record(
+                            ThreadComposerProgrammaticEditKind.SendSnapshot,
+                            composing = rawComposition != null,
+                            deferred = false,
+                        )
+                        editorOwner.finishCompositionForActionBoundary() to null
+                    }
+                if (segmentedAtSend) {
+                    if (!editorOwner.applyProgrammaticText(
+                            sourceSessionId = sourceSessionId,
+                            nextText = sendFieldValue.text,
+                            cursor = sendFieldValue.selection.end,
+                            publishAsSynced = true,
+                        )
+                    ) {
+                        return@submit
                     }
                 }
-                val committedActive = activeSnapshot.copy(composition = null)
-                val (serialized, quotes) = quoteController.buildSendPayload(activeBlockOverride = committedActive)
-                TextFieldValue(serialized, selection = TextRange(serialized.length)) to quotes
-            } else {
-                val rawComposition = editorOwner.composition
-                ThreadComposerProgrammaticEditLog.record(
-                    ThreadComposerProgrammaticEditKind.SendSnapshot,
-                    composing = rawComposition != null,
-                    deferred = false,
+                val activeAfterSend = if (segmentedAtSend) quoteController.activeFieldValue() else sendFieldValue
+                suggestionSelectionDispatcher.updateDraft(
+                    text = activeAfterSend.text,
+                    selectionStart = activeAfterSend.selection.start,
+                    selectionEnd = activeAfterSend.selection.end,
+                    composition = null,
                 )
-                editorOwner.finishCompositionForActionBoundary() to null
-            }
-        if (segmentedAtSend) {
-            if (!editorOwner.applyProgrammaticText(
-                    sourceSessionId = sourceSessionId,
-                    nextText = sendFieldValue.text,
-                    cursor = sendFieldValue.selection.end,
-                    publishAsSynced = true,
-                )
-            ) {
-                return
-            }
-        }
-        val activeAfterSend = if (segmentedAtSend) quoteController.activeFieldValue() else sendFieldValue
-        suggestionSelectionDispatcher.updateDraft(
-            text = activeAfterSend.text,
-            selectionStart = activeAfterSend.selection.start,
-            selectionEnd = activeAfterSend.selection.end,
-            composition = null,
+                val request =
+                    ThreadComposerSendRequest(
+                        editorSessionId = sourceSessionId,
+                        value = sendFieldValue,
+                        asTask = effectiveAsTask,
+                        optimisticResolvedQuotes = optimisticQuotes,
+                    )
+                if (onSendRequest != null) {
+                    val admission = onSendRequest.invoke(request)
+                    if (admission != ThreadComposerSendAdmission.Rejected) {
+                        currentVoiceDictationHost?.controller?.reportComposerSubmitted(sendFieldValue.text)
+                        voiceDictionarySnapshot.onSent(currentVoiceDictationHost, sendFieldValue.text)
+                        expandState?.collapse()
+                    }
+                } else {
+                    if (sendFieldValue.text.isNotBlank()) {
+                        currentVoiceDictationHost?.controller?.reportComposerSubmitted(sendFieldValue.text)
+                        voiceDictionarySnapshot.onSent(currentVoiceDictationHost, sendFieldValue.text)
+                    }
+                    expandState?.collapse()
+                    currentOnEvent("send", sendFieldValue.text, effectiveAsTask, null)
+                }
+            },
         )
-        val request =
-            ThreadComposerSendRequest(
-                editorSessionId = sourceSessionId,
-                value = sendFieldValue,
-                asTask = effectiveAsTask,
-                optimisticResolvedQuotes = optimisticQuotes,
-            )
-        if (onSendRequest != null) {
-            val admission = onSendRequest.invoke(request)
-            if (admission != ThreadComposerSendAdmission.Rejected) {
-                currentVoiceDictationHost?.controller?.reportComposerSubmitted(sendFieldValue.text)
-                voiceDictionarySnapshot.onSent(currentVoiceDictationHost, sendFieldValue.text)
-                expandState?.collapse()
-            }
-        } else {
-            if (sendFieldValue.text.isNotBlank()) {
-                currentVoiceDictationHost?.controller?.reportComposerSubmitted(sendFieldValue.text)
-                voiceDictionarySnapshot.onSent(currentVoiceDictationHost, sendFieldValue.text)
-            }
-            expandState?.collapse()
-            currentOnEvent("send", sendFieldValue.text, effectiveAsTask, null)
-        }
     }
 
     fun handleKeyboardSend(fromHardwareEnter: Boolean, forceAsTask: Boolean = false) {
@@ -3862,10 +3875,14 @@ private fun ThreadComposerContentLeafBody(
                 }
             }
         }
-        // Esc cancels active voice dictation (discarding uncommitted provisional tail, matching web)
-        // before collapsing an expanded composer.
+        // Esc cancels active voice dictation (or a pending short-wait submit flush without
+        // discarding already-visible text) before collapsing an expanded composer.
         if (key == Key.Escape && currentActiveFieldState().composition == null) {
             val activeDictation = currentVoiceDictationHost?.controller
+            if (activeDictation != null && activeDictation.isAwaitingSubmitFinal()) {
+                activeDictation.cancelSubmitFlush(stoppedBy = VoiceDictationStopReason.Esc)
+                return true
+            }
             if (activeDictation != null && activeDictation.state.value.isActive) {
                 // Ends only this dictation; an earlier utterance's HTTP fallback upload keeps going.
                 activeDictation.cancel(discardProvisional = true, clearFallbacks = false)
@@ -4101,6 +4118,16 @@ private fun ThreadComposerContentLeafBody(
                         )
                         .testTag(ThreadComposerCardTestTag)
                         .raftSlot("composer-frame")
+                        .onPreviewKeyEvent { event ->
+                            if (event.type == KeyEventType.KeyDown && event.key == Key.Escape) {
+                                val activeDictation = currentVoiceDictationHost?.controller
+                                if (activeDictation != null && activeDictation.isAwaitingSubmitFinal()) {
+                                    activeDictation.cancelSubmitFlush(stoppedBy = VoiceDictationStopReason.Esc)
+                                    return@onPreviewKeyEvent true
+                                }
+                            }
+                            false
+                        }
                         // Blank-area tap only forwards focus to the editor. No indication: the
                         // default one paints the whole card gray (pressed/focused overlay); raft-ui
                         // shows composer focus through the editor caret, not a fill.
@@ -4565,6 +4592,7 @@ private fun ThreadComposerContentLeafBody(
                             }
                         },
                         canSend = canSend,
+                        voiceDictationFinishingSubmit = voiceSubmitFlush.awaitingSubmitFlush,
                         onSend = { sendComposerMessage() },
                         onEvent = onEvent,
                     )
@@ -4723,6 +4751,7 @@ private fun ThreadComposerToolbarRow(
     canExpandComposer: Boolean,
     onExpandToggle: () -> Unit,
     canSend: Boolean,
+    voiceDictationFinishingSubmit: Boolean = false,
     onSend: () -> Unit,
     onEvent: (action: String, value: String?, asTask: Boolean?, attachmentId: String?) -> Unit,
 ) {
@@ -4871,7 +4900,11 @@ private fun ThreadComposerToolbarRow(
                 }
                 ComposerSendButton(
                     enabled = canSend,
-                    sending = state.composerMode == "sending" || state.composerMode == "uploading",
+                    sending =
+                        state.composerMode == "sending" ||
+                            state.composerMode == "uploading" ||
+                            voiceDictationFinishingSubmit,
+                    finishingDictation = voiceDictationFinishingSubmit,
                     tooltipShortcut =
                         if (hardwareKeyboardConnected && activeComposerSendKey == RaftComposerSendKey.ModEnter) {
                             modEnterKeyLabel
@@ -6931,10 +6964,16 @@ internal fun ComposerIconButton(
 private fun ComposerSendButton(
     enabled: Boolean,
     sending: Boolean,
+    finishingDictation: Boolean = false,
     tooltipShortcut: String? = null,
     onClick: () -> Unit
 ) {
-    val sendLabel = stringResource(Res.string.common_send)
+    val sendLabel =
+        if (finishingDictation) {
+            stringResource(Res.string.thread_voice_dictation_finishing)
+        } else {
+            stringResource(Res.string.common_send)
+        }
     // Busy keeps the pink under the spinner and ignores taps (raft-ui Button > States).
     ComposerIconButton(
         icon = RaftLucideIconName.Send,
@@ -6943,7 +6982,7 @@ private fun ComposerSendButton(
         variant = RaftButtonVariant.Primary,
         loading = sending,
         loadingLabel = sendLabel,
-        tooltipShortcut = tooltipShortcut,
+        tooltipShortcut = if (finishingDictation) null else tooltipShortcut,
         onClick = onClick
     )
 }

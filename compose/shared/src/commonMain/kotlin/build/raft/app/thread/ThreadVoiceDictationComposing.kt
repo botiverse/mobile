@@ -2,8 +2,14 @@ package build.raft.app.thread
 
 import androidx.compose.foundation.ScrollState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
@@ -24,7 +30,9 @@ import build.raft.app.RaftInputFocusOwnerRegistry
 import build.raft.app.ThreadComposerEditorOwner
 import build.raft.app.ThreadComposerQuoteController
 import build.raft.app.ThreadComposerSuggestionSelectionDispatcher
+import build.raft.app.data.VoiceDictationStopReason
 import build.raft.app.data.VoiceDictationTextRange
+import build.raft.app.data.VoiceDictationV2Controller
 import build.raft.app.data.VoiceDictationV2State
 import build.raft.app.data.extractVoiceDictationDraftAfterCaret
 import build.raft.app.data.extractVoiceDictationDraftBeforeCaret
@@ -34,7 +42,11 @@ import build.raft.designsystem.focus.RaftFocusCoordinator
 import build.raft.designsystem.focus.RaftFocusRegion
 import build.raft.designsystem.focus.RaftFocusRequestSource
 import build.raft.designsystem.theme.RaftTheme
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 // Composing dotted-underline visual state and composer text-session bridge for uncommitted
@@ -521,4 +533,99 @@ internal fun startThreadComposerVoiceDictation(
             }
         },
     )
+}
+
+/**
+ * Coordinates Option A conditional submit-flush (`#wg-live:#71`) for a composer instance:
+ * - Zero overhead on the 0 ms settled WYSIWYG path (`finishForSubmit()` + synchronous [dispatchNow]).
+ * - Enforces single-flight re-entrancy while a `<= 700 ms` short-wait flush is pending.
+ * - Cancels the pending submit flush cleanly if the composer switches instance/editor or unmounts.
+ */
+internal class ThreadVoiceDictationSubmitFlushCoordinator(
+    private val scope: CoroutineScope,
+) {
+    var awaitingSubmitFlush by mutableStateOf(false)
+        private set
+
+    private var activeJob: Job? = null
+
+    fun syncAwaiting(value: Boolean) {
+        if (awaitingSubmitFlush != value) {
+            awaitingSubmitFlush = value
+        }
+    }
+
+    fun submit(
+        controller: VoiceDictationV2Controller?,
+        isStillActive: () -> Boolean,
+        dispatchNow: () -> Unit,
+    ) {
+        if (activeJob?.isActive == true || controller?.isAwaitingSubmitFinal() == true) {
+            return
+        }
+        if (!isStillActive()) return
+        if (controller != null && controller.shouldWaitForSubmitFlush()) {
+            val flushDeferred = controller.beginSubmitFlush()
+            if (flushDeferred != null) {
+                awaitingSubmitFlush = true
+                val job =
+                    scope.launch {
+                        var shouldSend = false
+                        try {
+                            shouldSend = flushDeferred.await()
+                        } catch (cancellation: CancellationException) {
+                            controller.cancelSubmitFlush(stoppedBy = VoiceDictationStopReason.Reset)
+                            throw cancellation
+                        } finally {
+                            if (activeJob === coroutineContext[Job]) {
+                                activeJob = null
+                            }
+                            awaitingSubmitFlush = controller.isAwaitingSubmitFinal()
+                        }
+                        if (!shouldSend || !isStillActive()) return@launch
+                        dispatchNow()
+                    }
+                if (job.isActive) {
+                    activeJob = job
+                }
+                return
+            }
+        }
+        controller?.finishForSubmit()
+        dispatchNow()
+    }
+
+    fun cancel(controller: VoiceDictationV2Controller? = null) {
+        activeJob?.cancel()
+        activeJob = null
+        controller?.cancelSubmitFlush(stoppedBy = VoiceDictationStopReason.Reset)
+        awaitingSubmitFlush = false
+    }
+}
+
+@Composable
+internal fun rememberThreadVoiceDictationSubmitFlushCoordinator(
+    host: ThreadVoiceDictationHost?,
+    instanceId: String,
+    editorOwner: ThreadComposerEditorOwner,
+): ThreadVoiceDictationSubmitFlushCoordinator {
+    val scope = rememberCoroutineScope()
+    val controller = host?.controller
+    val coordinator = remember(instanceId, editorOwner, scope) { ThreadVoiceDictationSubmitFlushCoordinator(scope) }
+    LaunchedEffect(coordinator, controller) {
+        if (controller == null) {
+            coordinator.syncAwaiting(false)
+        } else {
+            controller.state
+                .map { it.awaitingSubmitFinal }
+                .distinctUntilChanged()
+                .collect { coordinator.syncAwaiting(it) }
+        }
+    }
+    DisposableEffect(coordinator, controller) {
+        onDispose {
+            coordinator.cancel(controller)
+        }
+    }
+    return coordinator
 }
