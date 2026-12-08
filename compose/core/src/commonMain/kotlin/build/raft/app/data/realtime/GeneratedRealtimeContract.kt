@@ -13,6 +13,7 @@ object GeneratedRealtimeContract {
         const val RejoinChannel = "rejoinChannel"
         const val AgentActivitySubscribe = "agentActivitySubscribe"
         const val AgentActivityUnsubscribe = "agentActivityUnsubscribe"
+        const val HeartbeatScopes = "heartbeatScopes"
     }
 
     object PayloadKey {
@@ -69,6 +70,7 @@ object GeneratedRealtimeContract {
         const val JoinChannel = "join:channel"
         const val LeaveChannel = "leave:channel"
         const val Heartbeat = "heartbeat"
+        const val HeartbeatScopes = "heartbeat:scopes"
         const val MessageNew = "message:new"
         const val MessageUpdated = "message:updated"
         const val MessageHidden = "message:hidden"

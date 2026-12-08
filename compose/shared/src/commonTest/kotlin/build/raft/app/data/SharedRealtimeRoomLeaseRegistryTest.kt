@@ -160,6 +160,39 @@ class SharedRealtimeRoomLeaseRegistryTest {
         assertTrue(registry.release(page).isEmpty())
     }
 
+    @Test
+    fun activeLeasedRoomIdsAndOnActiveRoomsChangedExcludeRetainedMemberRooms() {
+        val directory = FakeDirectory(mapOf("member-ch" to projection("member-ch", joined = true)))
+        val updates = mutableListOf<Pair<String, List<String>>>()
+        val registry =
+            SharedRealtimeRoomLeaseRegistry(
+                shellInstanceId = "shell-a",
+                leaveAllowed = { serverId, roomId -> realtimeRoomLeaveAllowed(directory, serverId, roomId) },
+                onActiveRoomsChanged = { serverId, roomIds -> updates += serverId to roomIds },
+            )
+        val page = owner("thread-pager-1", generation = 1)
+
+        registry.acquire(page, listOf("member-ch", "preview-ch"))
+        assertEquals(listOf("member-ch", "preview-ch"), registry.activeLeasedRoomIds("server-a"))
+
+        // Releasing drops both from activeLeasedRoomIds even though member-ch stays subscribed in the socket.
+        val transitions = registry.release(page)
+        assertEquals(listOf(leave("preview-ch")), transitions)
+        assertEquals(emptyList(), registry.activeLeasedRoomIds("server-a"))
+        assertEquals(
+            listOf(
+                "server-a" to listOf("member-ch", "preview-ch"),
+                "server-a" to emptyList(),
+            ),
+            updates,
+        )
+
+        // No-op release / clearServer when already empty must not emit spurious empty updates.
+        registry.release(owner("unknown", generation = 1))
+        registry.clearServer("server-a")
+        assertEquals(2, updates.size)
+    }
+
     private class FakeDirectory(
         private val rows: Map<String, SharedConversationDirectoryProjection>,
     ) : SharedConversationIdentityProvider {

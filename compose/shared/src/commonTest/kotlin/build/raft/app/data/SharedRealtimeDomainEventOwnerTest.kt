@@ -508,6 +508,31 @@ class SharedRealtimeDomainEventOwnerTest {
         )
     }
 
+    @Test
+    fun repeatedSameSeqHeartbeatsReachActiveThreadSinkForScopeFallbackAndUpdates() {
+        val owner = SharedRealtimeDomainEventOwner()
+        val delivered = mutableListOf<RealtimeEventRecord>()
+        owner.registerActiveThreadSink { serverId, event ->
+            delivered += RealtimeEventRecord(serverId, event)
+        }
+        val first = Heartbeat(seq = 120L, scopeSeqs = mapOf("ch-1" to 50L))
+        val second = Heartbeat(seq = 120L, scopeSeqs = mapOf("ch-1" to 50L))
+        val third = Heartbeat(seq = 120L, scopeSeqs = mapOf("ch-1" to 120L))
+
+        owner.accept("server-1", first, source = "app_shell")
+        owner.accept("server-1", second, source = "app_shell")
+        owner.accept("server-1", third, source = "app_shell")
+
+        assertEquals(
+            listOf(
+                RealtimeEventRecord("server-1", first),
+                RealtimeEventRecord("server-1", second),
+                RealtimeEventRecord("server-1", third),
+            ),
+            delivered
+        )
+    }
+
     private data class RealtimeEventRecord(
         val serverId: String,
         val event: Any

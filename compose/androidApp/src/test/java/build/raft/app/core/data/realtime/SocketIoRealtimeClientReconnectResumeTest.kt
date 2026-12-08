@@ -180,4 +180,70 @@ class SocketIoRealtimeClientReconnectResumeTest {
         harness.transport.receive(RealtimeSocketEvents.RoomsJoined)
         assertEquals(listOf<Any?>(89L), harness.resumeSeqs())
     }
+
+    @Test
+    fun heartbeatScopesEmitDeduplicatesAndReEmitsOnReconnectAndClearsOnServerSwitch() {
+        val harness = Harness()
+        harness.connect("server-1")
+
+        harness.client.emitHeartbeatScopes(listOf("ch-1", "ch-2", "ch-1"))
+        // Identical set on same connection is deduplicated.
+        harness.client.emitHeartbeatScopes(listOf("ch-1", "ch-2"))
+        // Empty set clears visible scopes on the server.
+        harness.client.emitHeartbeatScopes(emptyList())
+        harness.client.emitHeartbeatScopes(listOf("ch-3"))
+
+        assertEquals(
+            listOf(
+                listOf("ch-1", "ch-2"),
+                emptyList(),
+                listOf("ch-3"),
+            ),
+            harness.transport.emitted
+                .filter { it.first == RealtimeSocketEvents.HeartbeatScopes }
+                .map { it.second["channelIds"] },
+        )
+
+        // Transport reconnect re-emits the latest visible scopes.
+        harness.transport.emitted.clear()
+        harness.transport.receive(RealtimeSocketEvents.Reconnect)
+        assertEquals(
+            listOf(listOf("ch-3")),
+            harness.transport.emitted
+                .filter { it.first == RealtimeSocketEvents.HeartbeatScopes }
+                .map { it.second["channelIds"] },
+        )
+
+        // Switching servers clears the remembered scopes so server-1's channels never leak into server-2.
+        harness.transport.emitted.clear()
+        harness.connect("server-2")
+        assertEquals(
+            emptyList<Any?>(),
+            harness.transport.emitted
+                .filter { it.first == RealtimeSocketEvents.HeartbeatScopes }
+                .map { it.second["channelIds"] },
+        )
+    }
+
+    @Test
+    fun heartbeatWithScopeSeqsFansOutRawEvenWhenGlobalCursorIsNotBehind() {
+        val harness = Harness()
+        val rawEvents = mutableListOf<String>()
+        harness.client.observeRawEvents { _, eventName, _ -> rawEvents += eventName }
+        harness.connect("server-1")
+        harness.receiveMessage(seq = 100)
+        rawEvents.clear()
+
+        // Plain heartbeat at global seq == appliedLastSeq (100) is not fanned out.
+        harness.transport.receive(RealtimeSocketEvents.Heartbeat, mapOf("seq" to 100))
+        assertEquals(emptyList<String>(), rawEvents)
+
+        // Heartbeat with non-empty scopeSeqs IS fanned out even when global cursor == 100,
+        // so an open conversation that missed an earlier frame can still heal via scopeSeqs.
+        harness.transport.receive(
+            RealtimeSocketEvents.Heartbeat,
+            mapOf("seq" to 100, "scopeSeqs" to mapOf("ch-a" to 80)),
+        )
+        assertEquals(listOf(RealtimeSocketEvents.Heartbeat), rawEvents)
+    }
 }

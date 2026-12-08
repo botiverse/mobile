@@ -1708,6 +1708,8 @@ internal class RaftSharedStoreProvider private constructor(
             realtimeDomainEventOwner.noteTransportEpoch(grant, transportEpoch)
             // A new socket has no agent activity subscriptions: ask for the open screens' agents again.
             agentActivitySubscriptions.onConnected(grant.serverId)
+            // A new socket has no visible-scope heartbeat registration: re-send all active leased rooms.
+            postCombinedHeartbeatScopes(grant.serverId)
             val afterDrop = RaftRealtimeConnectionCauses.connectedAfterDrop(grant.serverId)
             // #proj-mobile:#504: a reconnect after a drop sets off every page's catch-up at once.
             if (afterDrop) networkRequestScheduler.limitBackgroundFor()
@@ -4809,8 +4811,23 @@ internal class RaftSharedStoreProvider private constructor(
                 // Task #168: the socket stops receiving that room's frames; its offline-cache window must
                 // not be appended onto any more.
                 onLeave = canonicalMessageV2Canary::noteRoomLeft,
+                // botiverse/slock #18418: keep the server's per-socket visible scopes list in sync so
+                // heartbeat frames carry `scopeSeqs` for currently open conversations.
+                onActiveRoomsChanged = { serverId, _ ->
+                    postCombinedHeartbeatScopes(serverId)
+                },
             )
         }
+
+    private fun postCombinedHeartbeatScopes(serverId: String) {
+        val cleanServerId = serverId.trim()
+        if (cleanServerId.isEmpty()) return
+        val combined = linkedSetOf<String>()
+        shellRealtimeRoomLeaseRegistries.entries().forEach { (_, registry) ->
+            combined.addAll(registry.activeLeasedRoomIds(cleanServerId))
+        }
+        RaftRealtimeEvents(eventBus).postHeartbeatScopes(cleanServerId, combined.toList())
+    }
 
     /**
      * "My assistant" per server for this shell (web `assistantClient.ts`): one read per person and

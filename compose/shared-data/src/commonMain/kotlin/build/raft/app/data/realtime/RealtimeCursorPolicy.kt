@@ -253,6 +253,31 @@ data class RealtimeVisibleStreamGapRequest(
     val serverSeq: Long
 )
 
+/**
+ * Periodic server-wide fallback interval for per-scope heartbeat checks (botiverse/slock #18418,
+ * `HEARTBEAT_SCOPE_FALLBACK_INTERVAL_MS`): each visible scope falls back to the server-wide
+ * `serverSeq > visibleMaxSeq` check at most once every 5 minutes so a quiet conversation self-heals
+ * even if both a live broadcast and a best-effort Redis per-scope seq write were lost.
+ */
+const val HEARTBEAT_SCOPE_FALLBACK_INTERVAL_MS: Long = 5 * 60_000L
+
+/**
+ * Normalizes and bounds visible scope channel IDs for `heartbeat:scopes` (mirrors slock
+ * `parseHeartbeatScopeChannelIds`, #18418): trims, drops blank or >128-char IDs, deduplicates in
+ * order, and caps at [RealtimeSocketEvents.HeartbeatScopesMaxIds].
+ */
+fun normalizeHeartbeatScopeChannelIds(channelIds: Iterable<String>): List<String> {
+    val seen = LinkedHashSet<String>()
+    val out = ArrayList<String>()
+    for (raw in channelIds) {
+        val id = raw.trim()
+        if (id.isEmpty() || id.length > 128 || !seen.add(id)) continue
+        out += id
+        if (out.size >= RealtimeSocketEvents.HeartbeatScopesMaxIds) break
+    }
+    return out
+}
+
 object RealtimeVisibleStreamGapPolicy {
     fun syncRequest(
         channelId: ChannelId?,
@@ -269,6 +294,69 @@ object RealtimeVisibleStreamGapPolicy {
             sinceSeq = sinceSeq,
             serverSeq = serverSeq
         )
+    }
+
+    /**
+     * Per-visible-scope heartbeat gap decision (mirrors web `heartbeatScopesNeedingSync`,
+     * botiverse/slock #18418):
+     * - When [scopeSeqs] carries a valid non-negative seq for [channelId], sync immediately if
+     *   `scopeSeq > visibleMaxSeq`; otherwise skip until [fallbackIntervalMs] (5 min) elapses with
+     *   `serverSeq > visibleMaxSeq`.
+     * - When [scopeSeqs] is null or omits [channelId] (older server, Redis miss, cold replica),
+     *   fail safe to the server-wide `serverSeq > visibleMaxSeq` rule so no message is ever missed.
+     */
+    fun heartbeatSyncRequest(
+        channelId: ChannelId?,
+        visibleMaxSeq: Long,
+        serverSeq: Long,
+        scopeSeqs: Map<String, Long>?,
+        nowEpochMillis: Long,
+        lastFallbackAtMs: MutableMap<String, Long>,
+        fallbackIntervalMs: Long = HEARTBEAT_SCOPE_FALLBACK_INTERVAL_MS,
+        loading: Boolean = false,
+    ): RealtimeVisibleStreamGapRequest? {
+        if (loading) return null
+        val streamId = channelId ?: return null
+        val sinceSeq = visibleMaxSeq.takeIf { it > 0L } ?: return null
+        val key = streamId.value
+        val scopeSeq = scopeSeqs?.get(key)?.takeIf { it >= 0L }
+        if (scopeSeq != null) {
+            if (scopeSeq > sinceSeq) {
+                lastFallbackAtMs[key] = nowEpochMillis
+                return RealtimeVisibleStreamGapRequest(
+                    channelId = streamId,
+                    sinceSeq = sinceSeq,
+                    serverSeq = scopeSeq,
+                )
+            }
+            val lastAt = lastFallbackAtMs[key]
+            if (lastAt == null) {
+                lastFallbackAtMs[key] = nowEpochMillis
+                return null
+            }
+            if (nowEpochMillis - lastAt >= fallbackIntervalMs && serverSeq > sinceSeq) {
+                lastFallbackAtMs[key] = nowEpochMillis
+                return RealtimeVisibleStreamGapRequest(
+                    channelId = streamId,
+                    sinceSeq = sinceSeq,
+                    serverSeq = serverSeq,
+                )
+            }
+            return null
+        }
+        return if (serverSeq > sinceSeq) {
+            lastFallbackAtMs[key] = nowEpochMillis
+            RealtimeVisibleStreamGapRequest(
+                channelId = streamId,
+                sinceSeq = sinceSeq,
+                serverSeq = serverSeq,
+            )
+        } else {
+            if (key !in lastFallbackAtMs) {
+                lastFallbackAtMs[key] = nowEpochMillis
+            }
+            null
+        }
     }
 }
 

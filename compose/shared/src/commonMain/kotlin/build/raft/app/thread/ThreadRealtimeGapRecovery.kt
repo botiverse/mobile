@@ -21,6 +21,8 @@ import build.raft.app.network.sync.ThreadDurablePageDirection
 import build.raft.app.resolveThreadRouteIdentity
 import build.raft.messagesync.core.ScopeGapFetchPlan
 import build.raft.messagesync.core.ViewportGapRequest
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -61,6 +63,7 @@ internal class ThreadRealtimeGapRecovery(
     private val getRealtimeGapRecoveryJob: () -> Job?,
     private val setRealtimeGapRecoveryJob: (Job?) -> Unit,
     private val currentOnRealtimeGapRecoveryLaunchedForTest: () -> ((Job) -> Unit)?,
+    private val nowEpochMillis: () -> Long,
     reducePayloadPatch: (
         cachePayload: Boolean,
         patch: (RaftThreadScreenPayload) -> RaftThreadScreenPayload
@@ -104,9 +107,15 @@ internal class ThreadRealtimeGapRecovery(
     private var nextLoadNewerId: Long = 0L
     /** Unified Message Sync Engine Phase 2a: tracks a known newer tail seq when detached by a large realtime gap. */
     private var detachedTailNewerHintSeq: Long? = null
+    /** Per-scope last heartbeat fallback timestamp (ms) for 5-min self-heal (botiverse/slock #18418). */
+    private val heartbeatScopeFallbackLock = SynchronizedObject()
+    private val heartbeatScopeFallbackAtMs = mutableMapOf<String, Long>()
 
     fun resetNewerHint() {
         detachedTailNewerHintSeq = null
+        synchronized(heartbeatScopeFallbackLock) {
+            heartbeatScopeFallbackAtMs.clear()
+        }
     }
 
     /** The store's route stale token, read at each use. */
@@ -623,7 +632,10 @@ internal class ThreadRealtimeGapRecovery(
         return outcome
     }
 
-    suspend fun recoverRealtimeGap(serverSeq: Long) {
+    suspend fun recoverRealtimeGap(
+        serverSeq: Long,
+        scopeSeqs: Map<String, Long>? = null,
+    ) {
         val initial = currentState().payload
         val staleToken = routeStaleToken
         val streamChannelId =
@@ -633,13 +645,19 @@ internal class ThreadRealtimeGapRecovery(
                 ?: initial.streamChannelId
                     ?.takeIf { it.isNotBlank() }
                     ?.let(::ChannelId)
+        val visibleMaxSeq = initial.messages.mapNotNull { it.seq }.maxOrNull() ?: 0L
         val nextRequest =
-            RealtimeVisibleStreamGapPolicy.syncRequest(
-                channelId = streamChannelId,
-                visibleMaxSeq = initial.messages.mapNotNull { it.seq }.maxOrNull() ?: 0L,
-                serverSeq = serverSeq,
-                loading = false,
-            ) ?: return
+            synchronized(heartbeatScopeFallbackLock) {
+                RealtimeVisibleStreamGapPolicy.heartbeatSyncRequest(
+                    channelId = streamChannelId,
+                    visibleMaxSeq = visibleMaxSeq,
+                    serverSeq = serverSeq,
+                    scopeSeqs = scopeSeqs,
+                    nowEpochMillis = nowEpochMillis(),
+                    lastFallbackAtMs = heartbeatScopeFallbackAtMs,
+                    loading = false,
+                )
+            } ?: return
         // Heartbeats arrive through the realtime sink, under the realtime authority lock.
         recoverRealtimeGap(initial, nextRequest, staleToken, launchCatchUp = true)
     }

@@ -305,6 +305,37 @@ class RaftRealtimeAppScopePolicyTest {
     }
 
     @Test
+    fun coordinatorEmitsSharedHeartbeatScopesOnItsOwnServerOnlyIncludingEmptyClear() = runBlocking {
+        val connection = FakeAppScopeConnection()
+        val enhancedNotifyBus = FakeEnhancedNotifyBus()
+        RaftRealtimeAppScopeCoordinator(connection, FakeAppScopeSink(), enhancedNotifyBus)
+            .connect(ServerId("server-1"), "token-1", requestedLastSeq = 0, forceReconnect = false, witness = witness())
+        val events =
+            RaftRealtimeEvents(
+                object : RaftEventBus {
+                    override fun observe(eventName: String, crossProcess: Boolean, listener: (JsonObject?) -> Unit) =
+                        RealtimeSubscription { }
+
+                    override fun post(eventName: String, eventData: JsonObject, crossProcess: Boolean, source: String) =
+                        enhancedNotifyBus.emit(RaftEnhancedNotifyEvent(eventName, eventData, crossProcess, source))
+                }
+            )
+
+        events.postHeartbeatScopes("server-1", listOf("ch-1", "ch-2", "ch-1"))
+        events.postHeartbeatScopes("server-2", listOf("other-ch"))
+        events.postHeartbeatScopes("server-1", emptyList())
+
+        assertEquals(
+            listOf(
+                listOf("ch-1", "ch-2"),
+                emptyList(),
+            ),
+            connection.heartbeatScopes,
+        )
+        assertTrue(connection.roomCommands.isEmpty())
+    }
+
+    @Test
     fun perServerHostCursorsAdvanceMonotonicallyResumeIndependentlyAndResetOnIdentityReplacement() {
         val serverA = RaftRealtimeAppScopeEngine()
         val serverB = RaftRealtimeAppScopeEngine()
@@ -504,6 +535,12 @@ class RaftRealtimeAppScopePolicyTest {
 
         override fun emitAgentActivitySubscription(eventName: String, agentIds: List<String>) {
             agentActivitySubscriptions += eventName to agentIds
+        }
+
+        val heartbeatScopes = mutableListOf<List<String>>()
+
+        override fun emitHeartbeatScopes(channelIds: List<String>) {
+            heartbeatScopes += channelIds
         }
 
         override fun observeEvents(listener: (RealtimeEvent) -> Unit): RealtimeSubscription =

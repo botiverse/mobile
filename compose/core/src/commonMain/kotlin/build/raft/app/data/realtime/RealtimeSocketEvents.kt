@@ -33,6 +33,12 @@ object RealtimeSocketEvents {
     const val JoinChannel = GeneratedRealtimeContract.SocketEvent.JoinChannel
     const val LeaveChannel = GeneratedRealtimeContract.SocketEvent.LeaveChannel
     const val Heartbeat = GeneratedRealtimeContract.SocketEvent.Heartbeat
+    /**
+     * Per-visible-scope heartbeat seq registration (botiverse/slock #18418, `heartbeatScopes.ts`).
+     * Client-emitted `{ channelIds }` (at most [HeartbeatScopesMaxIds] ids); never in [ServerWireEvents].
+     */
+    const val HeartbeatScopes = GeneratedRealtimeContract.SocketEvent.HeartbeatScopes
+    const val HeartbeatScopesMaxIds = 12
     const val MessageNew = GeneratedRealtimeContract.SocketEvent.MessageNew
     const val MessageUpdated = GeneratedRealtimeContract.SocketEvent.MessageUpdated
     /** Delete for me (slock #18123): personal hide event emitted to the viewer's own sockets (`user:<id>`). */

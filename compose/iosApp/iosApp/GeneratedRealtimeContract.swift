@@ -11,6 +11,7 @@ enum GeneratedRealtimeContract {
         static let rejoinChannel = "rejoinChannel"
         static let agentActivitySubscribe = "agentActivitySubscribe"
         static let agentActivityUnsubscribe = "agentActivityUnsubscribe"
+        static let heartbeatScopes = "heartbeatScopes"
     }
 
     enum PayloadKey {
@@ -51,6 +52,7 @@ enum GeneratedRealtimeContract {
         static let joinChannel = "join:channel"
         static let leaveChannel = "leave:channel"
         static let heartbeat = "heartbeat"
+        static let heartbeatScopes = "heartbeat:scopes"
         static let messageNew = "message:new"
         static let messageUpdated = "message:updated"
         static let messageHidden = "message:hidden"

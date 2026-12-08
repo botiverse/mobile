@@ -502,5 +502,8 @@ internal sealed interface SharedThreadIntent {
     data object LoadOlder : SharedThreadIntent
     data object LoadNewer : SharedThreadIntent
     data object RefreshLatestAfterVisibleMaxSeq : SharedThreadIntent
-    data class RecoverRealtimeGap(val serverSeq: Long) : SharedThreadIntent
+    data class RecoverRealtimeGap(
+        val serverSeq: Long,
+        val scopeSeqs: Map<String, Long>? = null,
+    ) : SharedThreadIntent
 }
