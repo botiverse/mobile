@@ -20,6 +20,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -792,9 +793,10 @@ internal fun ThreadMessageActionSheet(
                 }
 
                 ThreadMessageSheetMode.SelectText -> {
-                    val selection = remember(message.id) { RaftNativeTextSelection() }
-                    val press = remember(message.id) { ThreadSelectTextPressSelection() }
-                    val shownText = remember(message.body) { threadSelectTextSheetText(message.body) }
+                    var selectTextMode by remember(message.id, message.body) { mutableStateOf(ThreadSelectTextMode.PlainText) }
+                    val selection = remember(message.id, selectTextMode) { RaftNativeTextSelection() }
+                    val press = remember(message.id, selectTextMode) { ThreadSelectTextPressSelection() }
+                    val shownText = remember(message.body, selectTextMode) { threadSelectTextSheetText(message.body, selectTextMode) }
                     val liveSelectedText = selection.selectedTextState
                     val hasSelection = liveSelectedText.isNotBlank()
                     val colors = RaftTheme.colors
@@ -841,15 +843,20 @@ internal fun ThreadMessageActionSheet(
                                 listOf(authorDisplayName, formattedTime)
                                     .filter { it.isNotBlank() }
                                     .joinToString(" · ")
-                            if (byline.isNotEmpty()) {
-                                RaftText(byline, style = typography.footnote, color = colors.foregroundMuted)
-                            }
-                            RaftNativeSelectableText(
-                                text = shownText,
-                                style = messageBodyTextStyle.copy(color = colors.foreground),
-                                modifier = Modifier.fillMaxWidth().padding(top = 6.dp).testTag("thread_message_selection_text"),
-                                selection = selection,
+                            ThreadSelectTextHeaderRow(
+                                byline = byline,
+                                bylineColor = colors.foregroundMuted,
+                                mode = selectTextMode,
+                                onModeChange = { selectTextMode = it },
                             )
+                            key(selectTextMode) {
+                                RaftNativeSelectableText(
+                                    text = shownText,
+                                    style = messageBodyTextStyle.copy(color = colors.foreground),
+                                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp).testTag("thread_message_selection_text"),
+                                    selection = selection,
+                                )
+                            }
                         }
                         RaftMenuSeparator(Modifier.padding(horizontal = 12.dp))
                         Row(
@@ -867,7 +874,7 @@ internal fun ThreadMessageActionSheet(
                                     ),
                                 onClick = {
                                     val picked = press.take(selection::selectedText)
-                                    onCopyCustomText(threadSelectTextSheetSource(picked, message.body))
+                                    onCopyCustomText(threadSelectTextSheetSource(picked, message.body, selectTextMode))
                                     haptics.result(true)
                                 },
                                 modifier = Modifier.weight(1f).sheetSelectTextPressSnapshot(press, selection),

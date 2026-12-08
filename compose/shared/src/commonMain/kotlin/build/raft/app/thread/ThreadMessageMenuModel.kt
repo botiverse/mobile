@@ -828,10 +828,8 @@ internal fun threadMessageMenuActions(
                 )
             )
         }
-        if (showQuoteAction && copyText) {
-            add(ThreadMessageMenuAction(Res.string.thread_action_quote.desc(), RaftLucideIconName.TextQuote, "copy", onClick = onQuote))
-        }
         add(ThreadMessageMenuAction(Res.string.thread_action_copy_markdown.desc(), RaftLucideIconName.Copy, "copy", enabled = copyText, onClick = onCopy))
+        add(ThreadMessageMenuAction(Res.string.thread_action_select_text.desc(), RaftLucideIconName.SquareDashedText, "copy", enabled = copyText, onClick = onSelectText))
         if (showCopyLinkAction) {
             add(
                 ThreadMessageMenuAction(
@@ -842,18 +840,20 @@ internal fun threadMessageMenuActions(
                 )
             )
         }
+        if (showQuoteAction && copyText) {
+            add(ThreadMessageMenuAction(Res.string.thread_action_quote.desc(), RaftLucideIconName.TextQuote, "share", onClick = onQuote))
+        }
         if (showForwardAction) {
             // Web uses the select-mode Forward glyph (lucide forward) for the per-message entry.
-            add(ThreadMessageMenuAction(Res.string.thread_action_forward.desc(), RaftLucideIconName.Forward, "copy", onClick = onForward))
+            add(ThreadMessageMenuAction(Res.string.thread_action_forward.desc(), RaftLucideIconName.Forward, "share", onClick = onForward))
         }
-        add(ThreadMessageMenuAction(Res.string.thread_action_select_text.desc(), RaftLucideIconName.SquareDashedText, "copy", enabled = copyText, onClick = onSelectText))
         if (showShareMessagesAction) {
             add(
                 ThreadMessageMenuAction(
                     label = Res.string.thread_action_select_message.desc(),
                     // web: ListChecks (SquareCheckBig is Mark as Done in the same menu).
                     icon = RaftLucideIconName.ListChecks,
-                    group = "copy",
+                    group = "share",
                     onClick = onShareMessages
                 )
             )
@@ -864,7 +864,7 @@ internal fun threadMessageMenuActions(
                 ThreadMessageMenuAction(
                     label = Res.string.file_preview_action_download.desc(),
                     icon = RaftLucideIconName.Download,
-                    group = "copy",
+                    group = "share",
                     onClick = onDownloadVideo
                 )
             )

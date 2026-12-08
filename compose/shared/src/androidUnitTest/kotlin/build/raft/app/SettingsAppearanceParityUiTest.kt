@@ -120,6 +120,8 @@ class SettingsAppearanceParityUiTest {
             onNodeWithText("Show each agent's model next to its name in chat.").assertDoesNotExist()
             // Soft-keyboard Enter to send toggle is replaced by Keyboard › Send messages with.
             onNodeWithText("Enter to send").assertDoesNotExist()
+            // Retired Beta toggle is no longer shown in Settings (#proj-mobile:#593).
+            onNodeWithText("New message menu").assertDoesNotExist()
 
             // Keyboard section with Send messages with (Enter / Ctrl+Enter) + Keyboard shortcuts.
             onNodeWithTag(SettingsAppearanceKeyboardSectionTag).assertExists()
@@ -229,6 +231,7 @@ class SettingsAppearanceParityUiTest {
 
             onNodeWithTag(SettingsAppearanceSectionTag).assertExists()
             onNodeWithText("Enter to send").assertExists()
+            onNodeWithText("New message menu").assertDoesNotExist()
             onNodeWithText("Open web links").assertDoesNotExist()
             onNodeWithTag(SettingsAppearanceKeyboardSectionTag).assertDoesNotExist()
             onNodeWithTag(SettingsAppearanceSendKeyRowTag).assertDoesNotExist()
