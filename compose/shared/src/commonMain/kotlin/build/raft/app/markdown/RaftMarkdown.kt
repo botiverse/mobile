@@ -1865,25 +1865,34 @@ private object RaftMarkdownTextProvider : TextProvider {
         // RaftText's rule, here because markdown text never goes through RaftText. Only the layout
         // style takes it; the span fonts above stay keyed on resolvedStyle.
         val layoutStyle = resolvedStyle.raftMarkdownCjkLineBox(resolvedText, fontSize, lineHeight)
-        val resolvedInlineContent =
+        val rawResolvedInlineContent =
             remember(resolvedText, inlineContent, permalinkContent, appLinkContent) {
                 resolvedText.filteredRaftMarkdownInlineContent(
                     inlineContent + permalinkContent.inlineContent + appLinkContent.inlineContent +
                         raftInlineGapInlineContent(resolvedText.raftMarkdownInlineContentIds())
                 )
             }
+        // Collapse resolved multi-char InlineTextContent placeholders (inline math TeX source,
+        // inline image URLs) to a single `\uFFFC` so Skia's Paragraph offsets stay 1-to-1 with
+        // AnnotatedString offsets on iOS & Desktop (#proj-mobile:#594 / Hands 8dcfe08e).
+        val collapsedPlaceholders =
+            remember(resolvedText, rawResolvedInlineContent) {
+                resolvedText.withCollapsedSingleCharInlinePlaceholders(rawResolvedInlineContent)
+            }
+        val layoutText = collapsedPlaceholders.text
+        val resolvedInlineContent = collapsedPlaceholders.inlineContent
         logMarkdownSpike(
             phase = "markdown.diagnostics.rich_text",
             durationUs = 0L,
-            bodyLength = resolvedText.length,
+            bodyLength = layoutText.length,
             extra = {
-                "textLength=${resolvedText.text.length} " +
-                    "spanStyles=${resolvedText.spanStyles.size} " +
-                    "stringAnnotations=${resolvedText.getStringAnnotations(0, resolvedText.length).size} " +
-                    "linkAnnotations=${resolvedText.getLinkAnnotations(0, resolvedText.length).size} " +
+                "textLength=${layoutText.text.length} " +
+                    "spanStyles=${layoutText.spanStyles.size} " +
+                    "stringAnnotations=${layoutText.getStringAnnotations(0, layoutText.length).size} " +
+                    "linkAnnotations=${layoutText.getLinkAnnotations(0, layoutText.length).size} " +
                     "incomingInlineContent=${inlineContent.size} " +
                     "resolvedInlineContent=${resolvedInlineContent.size} " +
-                    "inlineIds=${resolvedText.raftMarkdownInlineContentIds().size}"
+                    "inlineIds=${layoutText.raftMarkdownInlineContentIds().size}"
             }
         )
         var lastLayoutSignature by remember { mutableStateOf<RaftMarkdownTextLayoutSignature?>(null) }
@@ -1893,7 +1902,7 @@ private object RaftMarkdownTextProvider : TextProvider {
                     logMarkdownSpike(
                         phase = "markdown.diagnostics.rich_text_layout",
                         durationUs = 0L,
-                        bodyLength = resolvedText.length,
+                        bodyLength = layoutText.length,
                         extra = {
                             "size=${result.size.width}x${result.size.height} " +
                                 "placeholderRects=${result.placeholderRects.size} " +
@@ -1914,7 +1923,7 @@ private object RaftMarkdownTextProvider : TextProvider {
                         logMarkdownSpike(
                             phase = "markdown.diagnostics.rich_text_layout",
                             durationUs = 0L,
-                            bodyLength = resolvedText.length,
+                            bodyLength = layoutText.length,
                             extra = {
                                 "size=${result.size.width}x${result.size.height} " +
                                     "placeholderRects=${result.placeholderRects.size} " +
@@ -1927,21 +1936,21 @@ private object RaftMarkdownTextProvider : TextProvider {
                 }
             }
         val inlineDecorations =
-            remember(resolvedText, resolvedStyle.fontSize, fontSize) {
-                resolvedText.raftInlineDecorations(
+            remember(layoutText, resolvedStyle.fontSize, fontSize) {
+                layoutText.raftInlineDecorations(
                     if (fontSize.isSpecified) fontSize else resolvedStyle.fontSize
                 )
             }
-        var decorationLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
+        var decorationLayout by remember(layoutText) { mutableStateOf<TextLayoutResult?>(null) }
         // raft-ui markdown link hover (a mouse or trackpad, never a finger): the text deepens toward
         // the ink and its underline takes the text's full colour. Chips are never underlined
         // links, so they never change here.
-        var hoveredLink by remember(resolvedText) { mutableStateOf<IntRange?>(null) }
+        var hoveredLink by remember(layoutText) { mutableStateOf<IntRange?>(null) }
         val hoverInk = raftMarkdownLinkHoverInk()
         val findQuery = LocalRaftMarkdownFindQuery.current
         val displayText =
-            remember(resolvedText, hoveredLink, hoverInk, findQuery) {
-                resolvedText.withRaftMarkdownFindMarks(findQuery).withRaftMarkdownLinkHover(hoveredLink, hoverInk)
+            remember(layoutText, hoveredLink, hoverInk, findQuery) {
+                layoutText.withRaftMarkdownFindMarks(findQuery).withRaftMarkdownLinkHover(hoveredLink, hoverInk)
             }
         // The tint restyles the text, and Compose drops a selection in a text that changes: while
         // the body holds a selection (a mouse drag across a link included) the tint stays as it is.
@@ -1965,7 +1974,7 @@ private object RaftMarkdownTextProvider : TextProvider {
             }
         // An @mention's profile card under a mouse or trackpad pointer (web MentionLink), where the
         // page provides who mentions are (the Thread message list); otherwise the text as it was.
-        val mentionCards = rememberRaftMarkdownMentionPreviewCards(resolvedText)
+        val mentionCards = rememberRaftMarkdownMentionPreviewCards(layoutText)
         val externalMentionPinRegistry = LocalRaftExternalMentionPinRegistry.current
         if (externalMentionPinRegistry != null && mentionCards != null && mentionCards.hasExternalSpans) {
             DisposableEffect(externalMentionPinRegistry, mentionCards) {
@@ -1974,27 +1983,28 @@ private object RaftMarkdownTextProvider : TextProvider {
             }
         }
         // An App link card chip's item card under a mouse or trackpad pointer (web AppLinkHoverCard).
-        val appLinkCards = rememberRaftMarkdownAppLinkHoverCards(resolvedText)
+        val appLinkCards = rememberRaftMarkdownAppLinkHoverCards(layoutText)
         // The hovered link's destination in the page's link status (a browser's status bar).
-        val linkHoverStatus = rememberRaftMarkdownLinkHoverStatus(resolvedText)
+        val linkHoverStatus = rememberRaftMarkdownLinkHoverStatus(layoutText)
         val linkHoverStatusModifier = linkHoverStatus?.let { Modifier.raftMarkdownLinkHoverStatus(it) } ?: Modifier
         // In a selectable message body, a mouse drag from a link selects (RaftMarkdownLinkDragSelect.kt).
         val linkDrag = rememberRaftMarkdownLinkDragText()
         val linkDragModifier =
             linkDrag?.let { (selection, entry) ->
-                Modifier.raftMarkdownLinkDragSelect(selection, entry, hasLinks = resolvedText.hasLinkAnnotations(0, resolvedText.length))
+                Modifier.raftMarkdownLinkDragSelect(selection, entry, hasLinks = layoutText.hasLinkAnnotations(0, layoutText.length))
             } ?: Modifier
         // In a message row, a finger's long press on a link opens the message's menu with the link
         // (RaftMarkdownLinkLongPress.kt); elsewhere links keep only their own click.
         val linkLongPress = LocalRaftMarkdownLinkLongPress.current
         val linkLongPressText = remember { RaftMarkdownLinkLongPressText() }
         val linkLongPressModifier =
-            if (linkLongPress != null && resolvedText.hasLinkAnnotations(0, resolvedText.length)) {
+            if (linkLongPress != null && layoutText.hasLinkAnnotations(0, layoutText.length)) {
                 Modifier.raftMarkdownLinkLongPress(linkLongPress, linkLongPressText)
             } else {
                 Modifier
             }
-        // Screen readers and node finders read the source's characters, not the layout-only ones.
+        // Screen readers and node finders read the source's characters (including raw math source),
+        // not the layout-only gap or collapsed placeholder characters.
         val semanticsModifier = remember(resolvedText) { Modifier.raftMarkdownReadableSemantics(resolvedText) }
         val text: @Composable (Modifier) -> Unit = { textModifier ->
             KuiklyText(

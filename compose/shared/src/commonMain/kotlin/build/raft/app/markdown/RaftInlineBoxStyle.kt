@@ -409,6 +409,147 @@ internal fun raftInlineGapInlineContent(ids: Collection<String>): Map<String, In
     return result ?: emptyMap()
 }
 
+internal data class RaftCollapsedInlinePlaceholders(
+    val text: AnnotatedString,
+    val inlineContent: Map<String, InlineTextContent>,
+)
+
+private const val RaftCollapsedInlinePlaceholderPrefix = "raft-inline-collapsed:"
+private const val RaftInlinePlaceholderChar = '\uFFFC'
+
+/**
+ * Collapses every resolved multi-character `InlineTextContent` range (`end - start > 1` whose id
+ * is in [inlineContent], such as inline LaTeX formulas whose `alternateText` is the raw TeX source
+ * or inline Markdown images whose `alternateText` is the image URL) down to a single `\uFFFC`
+ * placeholder character before layout (#proj-mobile:#594 / Hands 8dcfe08e).
+ *
+ * Compose Multiplatform's Skia `ParagraphBuilder` skips all `L` characters of a placeholder range
+ * and appends a single `\uFFFC` into Skia's internal buffer, while `SkiaParagraph` passes
+ * unadjusted `AnnotatedString` offsets to `getBoundingBox` / `getLineForOffset` /
+ * `getOffsetForPosition`. Collapsing resolved placeholders to 1 character keeps `AnnotatedString`
+ * offsets 1-to-1 with Skia on iOS and Compose Desktop, while unresolved placeholders (such as
+ * inline math while KaTeX fonts are loading) keep their fallback text intact.
+ */
+internal fun AnnotatedString.withCollapsedSingleCharInlinePlaceholders(
+    inlineContent: Map<String, InlineTextContent>,
+): RaftCollapsedInlinePlaceholders {
+    if (isEmpty() || inlineContent.isEmpty()) {
+        return RaftCollapsedInlinePlaceholders(this, inlineContent)
+    }
+    val candidates =
+        getStringAnnotations(RaftInlineContentAnnotationTag, 0, length)
+            .asSequence()
+            .filter { range ->
+                val start = range.start.coerceIn(0, length)
+                val end = range.end.coerceIn(start, length)
+                end - start > 1 && range.item in inlineContent
+            }
+            .sortedWith(compareBy<AnnotatedString.Range<String>> { it.start }.thenByDescending { it.end })
+            .toList()
+    if (candidates.isEmpty()) {
+        return RaftCollapsedInlinePlaceholders(this, inlineContent)
+    }
+    val toCollapse = ArrayList<AnnotatedString.Range<String>>(candidates.size)
+    var lastEnd = 0
+    for (range in candidates) {
+        val start = range.start.coerceIn(0, length)
+        val end = range.end.coerceIn(start, length)
+        if (start < lastEnd || end - start <= 1) continue
+        toCollapse += AnnotatedString.Range(range.item, start, end)
+        lastEnd = end
+    }
+    if (toCollapse.isEmpty()) {
+        return RaftCollapsedInlinePlaceholders(this, inlineContent)
+    }
+
+    val offsetMap = IntArray(length + 1)
+    val newText = StringBuilder(length)
+    val collapsedBySpan = HashMap<Triple<String, Int, Int>, String>(toCollapse.size)
+    val wrappedEntries = LinkedHashMap<String, InlineTextContent>(toCollapse.size)
+    var cursor = 0
+    toCollapse.forEachIndexed { index, range ->
+        while (cursor < range.start) {
+            offsetMap[cursor] = newText.length
+            newText.append(text[cursor])
+            cursor++
+        }
+        val newStart = newText.length
+        val originalAlternate = text.substring(range.start, range.end)
+        offsetMap[range.start] = newStart
+        newText.append(RaftInlinePlaceholderChar)
+        val newEnd = newText.length
+        for (i in (range.start + 1) until range.end) {
+            offsetMap[i] = newEnd
+        }
+        offsetMap[range.end] = newEnd
+        cursor = range.end
+
+        val wrappedId = "$RaftCollapsedInlinePlaceholderPrefix$index:${range.item}"
+        val originalEntry = inlineContent.getValue(range.item)
+        collapsedBySpan[Triple(range.item, range.start, range.end)] = wrappedId
+        wrappedEntries[wrappedId] =
+            InlineTextContent(placeholder = originalEntry.placeholder) {
+                originalEntry.children(originalAlternate)
+            }
+    }
+    while (cursor < length) {
+        offsetMap[cursor] = newText.length
+        newText.append(text[cursor])
+        cursor++
+    }
+    offsetMap[length] = newText.length
+
+    val remapped =
+        AnnotatedString.Builder(newText.length)
+            .apply {
+                append(newText.toString())
+                spanStyles.forEach { range ->
+                    val start = offsetMap[range.start.coerceIn(0, length)]
+                    val end = offsetMap[range.end.coerceIn(0, length)]
+                    if (end > start) addStyle(range.item, start, end)
+                }
+                paragraphStyles.forEach { range ->
+                    val start = offsetMap[range.start.coerceIn(0, length)]
+                    val end = offsetMap[range.end.coerceIn(0, length)]
+                    if (end > start) addStyle(range.item, start, end)
+                }
+                getStringAnnotations(0, length).forEach { range ->
+                    val origStart = range.start.coerceIn(0, length)
+                    val origEnd = range.end.coerceIn(origStart, length)
+                    val start = offsetMap[origStart]
+                    val end = offsetMap[origEnd]
+                    if (end <= start) return@forEach
+                    val item =
+                        if (range.tag == RaftInlineContentAnnotationTag) {
+                            collapsedBySpan[Triple(range.item, origStart, origEnd)] ?: range.item
+                        } else {
+                            range.item
+                        }
+                    addStringAnnotation(range.tag, item, start, end)
+                }
+                getLinkAnnotations(0, length).forEach { range ->
+                    val start = offsetMap[range.start.coerceIn(0, length)]
+                    val end = offsetMap[range.end.coerceIn(0, length)]
+                    if (end <= start) return@forEach
+                    when (val link = range.item) {
+                        is LinkAnnotation.Url -> addLink(link, start, end)
+                        is LinkAnnotation.Clickable -> addLink(link, start, end)
+                    }
+                }
+            }
+            .toAnnotatedString()
+
+    val usedIds =
+        remapped.getStringAnnotations(RaftInlineContentAnnotationTag, 0, remapped.length)
+            .mapTo(HashSet()) { it.item }
+    val mergedInlineContent =
+        LinkedHashMap<String, InlineTextContent>(usedIds.size).apply {
+            inlineContent.forEach { (id, content) -> if (id in usedIds) put(id, content) }
+            wrappedEntries.forEach { (id, content) -> if (id in usedIds) put(id, content) }
+        }
+    return RaftCollapsedInlinePlaceholders(remapped, mergedInlineContent)
+}
+
 internal inline fun <R : Any> AnnotatedString.Builder.withRaftInlineUnderline(
     style: RaftInlineUnderlineStyle?,
     block: AnnotatedString.Builder.() -> R
