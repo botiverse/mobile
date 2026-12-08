@@ -63,6 +63,7 @@ internal val raftVisualFixturePageFactories: Map<String, () -> Pager> =
         "compose_markdown_rerender_visual" to { build.raft.app.ComposeMarkdownRerenderVisualPage() },
         "compose_members_agent_detail_state_visual" to { build.raft.app.ComposeMembersAgentDetailStateVisualPage() },
         "compose_members_agent_detail_visual" to { build.raft.app.ComposeMembersAgentDetailVisualPage() },
+        "compose_members_agent_usage_visual" to { build.raft.app.AgentUsageVisualPage() },
         "compose_members_restart_dialog_visual" to { build.raft.app.ComposeMembersRestartDialogVisualPage() },
         "compose_native_nav_proto_activity" to { build.raft.app.ComposeNativeNavProtoActivityPage() },
         "compose_native_nav_proto_agent" to { build.raft.app.ComposeNativeNavProtoAgentPage() },
