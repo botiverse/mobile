@@ -278,6 +278,7 @@ class RuntimeFormV3StateTest {
         val spec = Json.parseToJsonElement(CODEX_V3_SPEED_CONFORMANCE_JSON).jsonObject
         assertEquals("codex.form.v3.json", spec.getValue("form").jsonPrimitive.content)
         assertEquals("codex.option-source.speed.v3.json", spec.getValue("sources").jsonObject.getValue("speed").jsonPrimitive.content)
+        assertEquals("codex.option-source.codex-access.v3.json", spec.getValue("sources").jsonObject.getValue("codexAccess").jsonPrimitive.content)
         val src: RuntimeFormV2Sources = mapOf(
             "model" to RuntimeFormV2Source(
                 sourceId = "model",
@@ -300,7 +301,8 @@ class RuntimeFormV3StateTest {
                 status = "live",
                 optionsByValue = emptyMap()
             ),
-            "speed" to source(CODEX_V3_SPEED_SOURCE_JSON)
+            "speed" to source(CODEX_V3_SPEED_SOURCE_JSON),
+            "codexAccess" to source(CODEX_V3_ACCESS_SOURCE_JSON)
         )
         val base = Json.parseToJsonElement(CODEX_V3_FORM_JSON).jsonObject
         val cases = spec.getValue("cases").jsonArray.map { it.jsonObject }

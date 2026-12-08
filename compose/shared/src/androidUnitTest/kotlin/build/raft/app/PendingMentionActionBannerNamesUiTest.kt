@@ -214,7 +214,7 @@ class PendingMentionActionBannerNamesUiTest {
             }
             onNodeWithTag(PendingMentionActionRowTargetTestTag, useUnmergedTree = true).assertTextEquals("@WA kirby")
             onNodeWithTag(PendingMentionActionRowStatusTestTag, useUnmergedTree = true)
-                .assertTextEquals("Notified @WA kirby once — still not in #general")
+                .assertTextEquals("Notification sent to @WA kirby — still not in #general")
         }
 
     @Test

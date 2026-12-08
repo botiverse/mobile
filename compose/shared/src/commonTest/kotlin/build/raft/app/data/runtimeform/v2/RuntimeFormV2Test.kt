@@ -177,7 +177,7 @@ class RuntimeFormV2Test {
             .remove(listOf("uiSchema", "localization", "envVars"))
             .set(listOf("dataSchema", "properties", "bare"), buildJsonObject { put("type", "string") })
         val parsed = parseRuntimeFormV2(form)!!
-        assertEquals("Environment Variables", parsed.field("envVars").label)
+        assertEquals("Environment variables", parsed.field("envVars").label)
         assertEquals("bare", parsed.field("bare").label)
     }
 
