@@ -12,6 +12,8 @@ import build.raft.app.thread.dispatch
 import build.raft.app.thread.threadInstallAppActionDialogStore
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.first
@@ -153,6 +155,61 @@ class SharedThreadStoreInstallActionCardTest {
             assertEquals(expected, state?.staleCode, errorCode)
             assertEquals(true to false, state?.blocked to state?.canInstall, errorCode)
             assertEquals(1, forgets, errorCode)
+        }
+    }
+
+    @Test
+    fun endedCard409RefusalsBlockInstallWithServerMessage() = runTest {
+        val withdrawnMeta =
+            """{"kind":"action-card","state":"withdrawn","withdrawnAt":"2026-12-08T04:00:00Z","action":{"type":"integration:install_marketplace_app"}}"""
+        val closedMeta =
+            """{"kind":"action-card","state":"expired","closedAt":"2026-12-08T04:01:00Z","closedBy":{"userId":"u-ada","handle":"ada"},"action":{"type":"integration:install_marketplace_app"}}"""
+        val refusals =
+            listOf(
+                Triple("CARD_WITHDRAWN", "The agent withdrew this card", withdrawnMeta),
+                Triple("CARD_CLOSED", "This card was closed", closedMeta),
+            )
+        for ((errorCode, serverMessage, meta) in refusals) {
+            val actionCardsApi =
+                SharedThreadStoreMembersAndActionCardsTest.RecordingActionCardsApi(
+                    executeResponse =
+                        HomeNetworkResponse(
+                            code = 409,
+                            bodyText = null,
+                            errorBodyText = """{"error":"$serverMessage","code":"$errorCode","errorCode":"$errorCode","metadata":$meta}""",
+                        ),
+                )
+            val dataSource =
+                testSharedThreadDataSource(
+                    storeScope = backgroundScope,
+                    networkApi = SharedThreadStoreTest.FakeThreadApi(),
+                    sessionStore = InMemoryRaftAuthSessionStore(SharedThreadStoreTest.sampleSession()),
+                    cacheEnvironmentIdProvider = { TestThreadEnvironmentId },
+                    actionCardsApiClient = RaftIntegrationsActionsPushApiClient(actionCardsApi),
+                )
+            val store =
+                threadInstallAppActionDialogStore(
+                    scope = backgroundScope,
+                    dataSource = dataSource,
+                    loadRecord = { _, _ -> DataResult.Content(linearRecord) },
+                    applyCard = { _, _ -> },
+                    toastInstalled = {},
+                    routeAuthRequired = { false },
+                )
+            store.dispatch(ThreadInstallAppActionIntent.Open("m-install", installCard()))
+            store.state.first { it?.loadedRecord != null }
+            store.dispatch(ThreadInstallAppActionIntent.Confirm)
+            val state = store.state.first { it == null || (!it.submitting && (it.staleCode != null || it.failed)) }
+
+            assertNull(state?.staleCode, errorCode)
+            assertEquals(true, state?.blocked, errorCode)
+            assertFalse(state?.canInstall ?: true, errorCode)
+            assertEquals(true, state?.failed, errorCode)
+            assertEquals(serverMessage, state?.errorServerMessage, errorCode)
+
+            // Blocked: pressing Confirm again does not send another execute request.
+            store.dispatch(ThreadInstallAppActionIntent.Confirm)
+            assertEquals(1, actionCardsApi.calls.size, errorCode)
         }
     }
 }

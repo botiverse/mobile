@@ -5,6 +5,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -17,6 +18,7 @@ import build.raft.app.data.AppLocale
 import build.raft.app.data.MarketplaceAppAgentAccessMode
 import build.raft.app.data.MarketplaceInstallRecord
 import build.raft.app.data.ThreadActionCard
+import build.raft.app.data.ThreadActionCardClosedBy
 import build.raft.app.data.ThreadActionCardInstallText
 import build.raft.app.data.ThreadActionCardMetadataItem
 import build.raft.app.data.stringDescLocaleType
@@ -405,6 +407,66 @@ class ThreadActionCardTypedTitleUiTest {
         onNode(hasText("Try again") and hasClickAction()).performClick()
         waitForIdle()
         assertEquals<List<ThreadInstallAppActionIntent>>(listOf(ThreadInstallAppActionIntent.RetryRecordLoad), intents)
+    }
+
+    @Test
+    fun installAppDialogShowsWithdrawnAndClosedBannersAndDisablesAdd() = runRobolectricComposeUiTest {
+        val notionHash = raftSha256Hex("Notion".encodeToByteArray()).lowercase()
+        val baseCard =
+            ThreadActionCard(
+                type = "integration:install_marketplace_app",
+                clientId = "app-notion",
+                clientKey = "notion",
+                clientName = "Notion",
+                clientNameSha256 = notionHash,
+                agentName = "scout",
+                installScopes = listOf("openid"),
+                installGroups = emptyList(),
+            )
+        val notionRecord =
+            MarketplaceInstallRecord(
+                id = "app-notion",
+                clientKey = "notion",
+                rawName = "Notion",
+                displayName = "Notion",
+                rawNameSha256 = notionHash,
+                scopes = listOf("openid"),
+                groups = emptyList(),
+            )
+        val closedLookup =
+            ThreadActionCardNameLookup { kind, id ->
+                if (kind == ThreadActionCardEntityKind.Human && id == "u-ada") "Ada" else null
+            }
+        setContent {
+            RaftDesignSystemTheme {
+                CompositionLocalProvider(LocalThreadActionCardNames provides closedLookup) {
+                    Column {
+                        ThreadInstallAppActionSheetSurfaceForFixture(
+                            state =
+                                ThreadInstallAppActionDialogState(
+                                    messageId = "m-withdrawn",
+                                    card = baseCard.copy(state = "withdrawn"),
+                                    recordLoad = ThreadInstallAppRecordLoad.Loaded(notionRecord),
+                                ),
+                        )
+                        ThreadInstallAppActionSheetSurfaceForFixture(
+                            state =
+                                ThreadInstallAppActionDialogState(
+                                    messageId = "m-closed",
+                                    card = baseCard.copy(state = "expired", closedBy = ThreadActionCardClosedBy("u-ada", "ada")),
+                                    recordLoad = ThreadInstallAppRecordLoad.Loaded(notionRecord),
+                                ),
+                        )
+                    }
+                }
+            }
+        }
+        waitForIdle()
+        onNodeWithText("Its agent withdrew this card. Nothing ran.", useUnmergedTree = true).assertIsDisplayed()
+        onNodeWithText("Closed by Ada", useUnmergedTree = true).assertIsDisplayed()
+        onAllNodes(hasText("Add Notion") and hasClickAction()).assertCountEquals(2)
+        onAllNodes(hasText("Add Notion") and hasClickAction())[0].assertIsNotEnabled()
+        onAllNodes(hasText("Add Notion") and hasClickAction())[1].assertIsNotEnabled()
     }
 
     private val names = ThreadActionCardNameLookup { kind, id -> if (kind == ThreadActionCardEntityKind.Agent && id == SCOUT_ID) "Kai" else null }
