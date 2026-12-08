@@ -1879,6 +1879,26 @@ private data class ThreadProducerContextState(
     val captured: Boolean,
 )
 
+private fun ensureThreadViewModelStarted(
+    threadViewModel: SharedThreadViewModel,
+    initialPayload: RaftThreadScreenPayload,
+    sharedHomeState: SharedHomeState,
+    dataSource: SharedThreadDataSource,
+    storeScope: RaftShellStoreScope,
+) {
+    val expectedServerId = dataSource.currentReplyCacheProvenance()?.serverId ?: storeScope.initialServerId
+    val initialHint =
+        resolveReplyParentDirectoryHint(
+            payload = initialPayload,
+            homeState = sharedHomeState,
+            expectedServerId = expectedServerId,
+        )?.takeIf { it.present && it.joined && it.canSend }
+    threadViewModel.ensureStarted(
+        initialParentDirectoryHint = initialHint,
+        initialParentDirectoryHintServerId = if (initialHint != null) expectedServerId else null,
+    )
+}
+
 @Composable
 private fun rememberThreadProducerContext(
     threadViewModel: SharedThreadViewModel,
@@ -2179,7 +2199,7 @@ private fun rememberThreadTaskConversationState(
         }
     val taskConversationDetailsState by taskConversationDetailsViewModel.state.collectAsState()
     if (currentServerId != null && taskConversationTask != null) {
-        LaunchedEffect(taskConversationDetailsViewModel, taskConversationTask, currentServerId) {
+        ThreadAfterMotionEffect(taskConversationDetailsViewModel, taskConversationTask, currentServerId) {
             taskConversationDetailsViewModel.onTask(taskConversationTask)
         }
     }
@@ -2338,7 +2358,15 @@ private fun SharedThreadRouteContentContent(
     // provider-assigned pagerId, which exists only after viewModel() returns. Dispatch it here,
     // still inside the same composition pass, so the warm path completes inline and the first
     // frame renders the cached timeline.
-    remember(threadViewModel) { threadViewModel.ensureStarted() }
+    remember(threadViewModel) {
+        ensureThreadViewModelStarted(
+            threadViewModel = threadViewModel,
+            initialPayload = initialPayload,
+            sharedHomeState = sharedHomeState,
+            dataSource = dataSource,
+            storeScope = storeScope,
+        )
+    }
     val renderSliceState = remember(threadViewModel) {
         threadViewModel.renderSliceFlow()
     }.collectAsState(threadViewModel.currentRenderSlice)

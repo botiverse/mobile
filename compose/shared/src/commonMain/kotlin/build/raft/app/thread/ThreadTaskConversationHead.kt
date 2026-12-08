@@ -43,7 +43,6 @@ import build.raft.app.taskConversationHeaderChrome
 import build.raft.app.taskViewInChannelAnchor
 import build.raft.app.thread.toRaftTimeCapabilities
 import build.raft.app.toRaftTimeCapabilities
-import kotlinx.coroutines.flow.onStart
 
 /**
  * The task conversation's head: the task channel's members and whether the reader may write it, the
@@ -101,19 +100,19 @@ internal fun rememberThreadTaskConversationHead(
             taskConversationMembersServerId != null &&
             taskConversationParentChannelId != null
         ) {
+            ThreadAfterMotionEffect(serverMembersStore, taskConversationMembersServerId, taskConversationParentChannelId) {
+                serverMembersStore.loadChannelMembers(
+                    taskConversationMembersServerId,
+                    taskConversationParentChannelId,
+                    DataRequestPriority.Visible,
+                )
+            }
             remember(serverMembersStore, taskConversationMembersServerId, taskConversationParentChannelId) {
                 serverMembersStore.channelMemberSliceFlow(taskConversationMembersServerId, taskConversationParentChannelId)
-                    .onStart {
-                        serverMembersStore.loadChannelMembers(
-                            taskConversationMembersServerId,
-                            taskConversationParentChannelId,
-                            DataRequestPriority.Visible,
-                        )
-                    }
             }.collectAsState(
-                SharedServerChannelMembersSlice(
-                    serverId = currentServerId,
-                    channelId = taskConversationParentChannelId.value,
+                serverMembersStore.currentChannelMemberSlice(
+                    taskConversationMembersServerId,
+                    taskConversationParentChannelId,
                 )
             ).value
         } else {

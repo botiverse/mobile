@@ -164,6 +164,80 @@ internal fun resolveReplyParentDirectoryHint(
     )
 }
 
+internal data class InitialReplyParentAccessSeed(
+    val payload: RaftThreadScreenPayload,
+    val candidate: ConversationAccessCandidate,
+    val writeActionsEnabled: Boolean,
+)
+
+/**
+ * Synchronously seeds optimistic writable access on Frame 1 (or the first durable commit) for a
+ * reply thread when the caller already holds a positive parent-directory hint for the verified
+ * active server. Eliminates the Frame-1 `Loading` -> Frame-2 `Resolved` composer mount and
+ * full-thread recomposition cascade while keeping `canonicalAccessResolved = false` so the
+ * canonical refresh still enforces `NoPermission` / membership downgrades.
+ */
+internal fun resolveInitialReplyParentAccessSeed(
+    visiblePayload: RaftThreadScreenPayload,
+    routeIdentity: ThreadRouteIdentity,
+    hint: SharedThreadIntent.ApplyParentDirectoryHint?,
+    hintServerId: String?,
+    sessionServerId: String?,
+): InitialReplyParentAccessSeed? {
+    if (routeIdentity.surfaceKind != RaftThreadSurfaceKind.ReplyThread) return null
+    if (visiblePayload.surfaceKind != RaftThreadSurfaceKind.ReplyThread) return null
+    if (visiblePayload.channelArchived) return null
+    if (visiblePayload.status !in ThreadResolvedContentStatuses) return null
+    if (hint == null || !hint.present || !hint.joined || !hint.canSend) return null
+    val normalizedSessionServerId = sessionServerId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val normalizedHintServerId = hintServerId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    if (normalizedSessionServerId != normalizedHintServerId) return null
+    val parentChannelId = visiblePayload.parentChannelId?.takeIf { it.isNotBlank() } ?: return null
+    if (parentChannelId != hint.parentChannelId) return null
+    val parentMessageId =
+        visiblePayload.parentMessageId?.takeIf { it.isNotBlank() }
+            ?: visiblePayload.originParentMessageId?.takeIf { it.isNotBlank() }
+            ?: return null
+    if (parentMessageId != hint.parentMessageId) return null
+    if (routeIdentity.parentKey != "$parentChannelId:$parentMessageId") return null
+    val conversationKind = routeIdentity.parentConversationKind ?: ConversationKind.Channel
+    val candidate =
+        ConversationAccessCandidate(
+            ids = setOf(parentChannelId),
+            conversationKind = conversationKind,
+            surfaceKind = "channel",
+            joined = hint.joined,
+            archived = false,
+            permissions =
+                ConversationPermissions(
+                    canRead = true,
+                    canSend = hint.canSend,
+                    canAttach = hint.canSend,
+                    canCreateTask = hint.canSend,
+                ),
+        )
+    if (!visiblePayload.acceptsInitialConversationAccessCandidate(candidate)) return null
+    val projected =
+        visiblePayload
+            .withInitialHomeConversationAccessFallbackUnlessCanonical(
+                canonicalAccessResolved = false,
+                candidate = candidate,
+            )
+            .withTerminalAccessWriteAuthorityClosed(ThreadAccessResolution.Resolved)
+    val writeActions =
+        projected.hasWriteAuthorityForAccess(
+            accessResolution = ThreadAccessResolution.Resolved,
+            homeLookupComplete = true,
+            homeAccessCandidate = candidate,
+        )
+    if (!writeActions) return null
+    return InitialReplyParentAccessSeed(
+        payload = projected,
+        candidate = candidate,
+        writeActionsEnabled = true,
+    )
+}
+
 /**
  * Keeps [existingCandidate] synchronized when the user explicitly joins or leaves [channelId]
  * from this page so a subsequent [SharedThreadIntent.Refresh] cannot re-apply a stale pre-join

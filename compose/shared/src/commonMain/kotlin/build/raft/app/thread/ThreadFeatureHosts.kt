@@ -2,7 +2,6 @@ package build.raft.app.thread
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.ProvidedValue
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -667,10 +666,12 @@ internal fun rememberThreadProvidedValues(
             // web MessageMarkdownBody: a Raft message permalink in a message body is a
             // PermalinkReferenceChip (link icon, the conversation, a mono "msg"), not a bare URL.
             LocalRaftMarkdownRenderConfig provides
-                RaftMarkdownRenderConfig(
-                    renderMessagePermalinksAsTag = true,
-                    singleParagraphLightPath = singleParagraphLightPathEnabled,
-                ),
+                remember(singleParagraphLightPathEnabled) {
+                    RaftMarkdownRenderConfig(
+                        renderMessagePermalinksAsTag = true,
+                        singleParagraphLightPath = singleParagraphLightPathEnabled,
+                    )
+                },
             LocalThreadReverseLayout provides threadReverseLayoutEnabled,
             LocalThreadFeedbackCardEntryEnabled provides feedbackCardEntryEnabled,
             LocalThreadViewerServerId provides currentServerId,
@@ -699,10 +700,15 @@ internal fun rememberThreadProvidedValues(
             LocalRaftMemberAppBotResolver provides memberAppBotResolver,
             LocalRaftTimeContextProvider provides timeContextProvider,
             LocalSharedFollowedTaskUnread provides
-                SharedFollowedTaskUnreadContext(
-                    serverId = currentServerId ?: headerProjectionServerId?.value,
-                    state = sharedStores.followedTaskUnreadStore.state.collectAsState().value,
-                )
+                run {
+                    val unreadServerId = currentServerId ?: headerProjectionServerId?.value
+                    remember(unreadServerId, sharedStores.followedTaskUnreadStore) {
+                        SharedFollowedTaskUnreadContext(
+                            serverId = unreadServerId,
+                            store = sharedStores.followedTaskUnreadStore,
+                        )
+                    }
+                }
         ),
         LocalRaftMarkdownPlainCandidateSession,
         plainCandidateCensusSession

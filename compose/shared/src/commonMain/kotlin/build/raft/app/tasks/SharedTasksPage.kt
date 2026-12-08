@@ -66,6 +66,7 @@ import build.raft.app.data.loungeSlugAgent
 import build.raft.app.model.avatarWireValueForRenderedAvatar
 import build.raft.app.data.SharedConversationDirectoryState
 import build.raft.app.data.SharedFollowedTaskUnreadState
+import build.raft.app.data.SharedFollowedTaskUnreadStore
 import build.raft.app.data.SharedTasksRouteIntent
 import build.raft.app.data.taskStatusChoices
 import build.raft.app.data.taskStatusPickAsksBacklogReason
@@ -117,9 +118,11 @@ import build.raft.app.model.MemberProfile
 import build.raft.app.model.RaftTimeContext
 import build.raft.app.model.TaskStatus
 import build.raft.app.model.TaskSummary
+import build.raft.app.model.showsConversationUnread
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.key
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -184,6 +187,7 @@ import build.raft.app.components.rememberRaftStorePullRefreshState
 import androidx.compose.ui.unit.sp
 import build.raft.app.compat.pager.Pager
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import build.raft.designsystem.components.raftClickable
 import build.raft.designsystem.components.RaftHoverTier
 import build.raft.designsystem.components.RaftCheckboxIndicator
@@ -281,9 +285,31 @@ internal val LocalSharedTasksOpenTaskId = compositionLocalOf<String?> { null }
 internal data class SharedFollowedTaskUnreadContext(
     val serverId: String? = null,
     val state: SharedFollowedTaskUnreadState = SharedFollowedTaskUnreadState(),
+    val store: SharedFollowedTaskUnreadStore? = null,
 ) {
     fun showsConversationUnread(task: TaskSummary, fallbackServerId: String? = null): Boolean =
-        state.showsConversationUnread(fallbackServerId ?: serverId, task)
+        (store?.state?.value ?: state).showsConversationUnread(fallbackServerId ?: serverId, task)
+
+    @Composable
+    fun rememberShowsConversationUnread(task: TaskSummary, fallbackServerId: String? = null): Boolean {
+        if (task.conversationFollowed == false) return false
+        val liveStore = store ?: return showsConversationUnread(task, fallbackServerId)
+        val resolvedServerId = fallbackServerId ?: serverId
+        val taskId = task.id
+        val conversationChannelId = task.conversationChannelId
+        val fallbackUnread = task.showsConversationUnread
+        return key(liveStore, resolvedServerId, taskId, conversationChannelId, fallbackUnread) {
+            val unreadFlow =
+                remember(liveStore, resolvedServerId, taskId, conversationChannelId, fallbackUnread) {
+                    liveStore.state
+                        .map { unreadState -> unreadState.showsConversationUnread(resolvedServerId, task) }
+                        .distinctUntilChanged()
+                }
+            unreadFlow.collectAsState(
+                initial = liveStore.state.value.showsConversationUnread(resolvedServerId, task)
+            ).value
+        }
+    }
 }
 
 internal val LocalSharedFollowedTaskUnread = compositionLocalOf { SharedFollowedTaskUnreadContext() }
@@ -2566,7 +2592,7 @@ private fun SharedTaskCard(
                     assigneePicker()
                 }
                 val replyCount = task.taskCardReplyCount()
-                val repliesUnread = LocalSharedFollowedTaskUnread.current.showsConversationUnread(task)
+                val repliesUnread = LocalSharedFollowedTaskUnread.current.rememberShowsConversationUnread(task)
                 if (replyCount != null || repliesUnread) {
                     Spacer(Modifier.weight(1f))
                     SharedTaskReplyCount(replyCount ?: 0, repliesUnread)
