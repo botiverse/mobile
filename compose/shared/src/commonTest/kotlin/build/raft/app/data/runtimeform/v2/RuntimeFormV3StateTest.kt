@@ -53,7 +53,8 @@ class RuntimeFormV3StateTest {
     private val codex = form(CODEX_V3_FORM_JSON)
     private val codexSources: RuntimeFormV2Sources = mapOf(
         "model" to source(CODEX_MODEL_LIVE_SOURCE_JSON),
-        "reasoningEffort" to source(CODEX_V3_REASONING_EFFORT_SOURCE_JSON)
+        "reasoningEffort" to source(CODEX_V3_REASONING_EFFORT_SOURCE_JSON),
+        "codexAccess" to source(CODEX_V3_ACCESS_SOURCE_JSON)
     )
 
     @Test
