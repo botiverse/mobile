@@ -4607,6 +4607,7 @@
     <string name="runtime_picker_show_installed_only">インストール済みのみ表示</string>
     <string name="runtime_suffix_deprecated">（非推奨）</string>
     <string name="member_runtime_deprecated_warning">このエージェントは非推奨のランタイムを使用しています。引き続き実行できますが、新しいエージェントではこのランタイムを選択できません。</string>
+    <string name="member_runtime_pi_sdk_warning">このエージェントは旧バンドル版の Pi ランタイム（現在の名称は Pi (Legacy SDK)）を使用しています。これまでどおり動作します。移行するには、この Computer に pi CLI（v1.4.0 以降）をインストールして Pi（CLI 自身のログインを使用）に切り替えるか、インストール不要で API キーを Raft で設定できる Built-in Pi に切り替えてください。切り替えると新しいセッションが始まります。ワークスペースのファイルは保持されます。</string>
     <string name="runtime_picker_recommended">おすすめ</string>
     <string name="runtime_picker_limited">機能制限あり</string>
     <string name="runtime_capability_hint_no_subagents">作業を並列のタスクに分けられないため、Raft では複雑なタスクに時間がかかることがあります。</string>
@@ -4615,6 +4616,7 @@
     <string name="runtime_capability_hint_no_steering_compaction_unreported">Raft ではトークンを多く使うことがあり、現在のタスクが終わるまで新しい指示を受け付けられません。</string>
     <string name="runtime_capability_hint_no_steering_no_subagents">Raft では軌道修正しにくいことがあります。タスクの途中で新しい指示を受け付けられず、作業を並列のタスクに分けることもできません。</string>
     <string name="runtime_capability_hint_no_steering_no_subagents_compaction_unreported">Raft では軌道修正しにくく、トークンも多く使うことがあります。タスクの途中で新しい指示を受け付けられず、並列で作業することもできません。</string>
+    <string name="runtime_deprecated_hint_pi_sdk">旧バンドル版の Pi ランタイムです。これまでどおり動作します。Pi を使うには、Computer のページから、または npm install -g @earendil-works/pi-coding-agent で pi CLI（v1.4.0 以降）をインストールしてください。Built-in Pi はインストール不要です。</string>
     <string name="auth_private_deployment_title">プライベートデプロイ</string>
     <string name="auth_private_deployment_hint">セルフホストの Raft のアドレスを入力してください。サーバーはバージョン 1.13.0 以降が必要です。</string>
     <string name="auth_private_deployment_web_label">Web アドレス</string>

@@ -4399,6 +4399,7 @@
     <string name="runtime_picker_show_installed_only">只顯示已安裝的項目</string>
     <string name="runtime_suffix_deprecated">（已淘汰）</string>
     <string name="member_runtime_deprecated_warning">這個 Agent 使用的執行環境已淘汰。它可以繼續執行，但新的 Agent 無法選擇這個執行環境。</string>
+    <string name="member_runtime_pi_sdk_warning">這個 Agent 使用的是舊版內建 Pi 執行環境，現已更名為 Pi (Legacy SDK)，仍可正常執行。如需遷移，可在這台 Computer 上安裝 pi CLI（v1.4.0 或更新版本）後切換為 Pi（使用 CLI 自己的登入憑證），或切換為 Built-in Pi：無需安裝，可直接在 Raft 中設定 API 金鑰。切換執行環境會開啟新的工作階段，工作區檔案會保留。</string>
     <string name="runtime_picker_recommended">推薦</string>
     <string name="runtime_picker_limited">能力有限</string>
     <string name="runtime_capability_hint_no_subagents">在 Raft 中處理複雜任務可能會比較久，因為它無法把工作拆成平行任務。</string>
@@ -4407,6 +4408,7 @@
     <string name="runtime_capability_hint_no_steering_compaction_unreported">在 Raft 中可能消耗更多 token，而且在完成目前任務前無法接收新指示。</string>
     <string name="runtime_capability_hint_no_steering_no_subagents">在 Raft 中可能比較難及時修正：它無法在任務進行中接收新指示，也無法把工作拆成平行任務。</string>
     <string name="runtime_capability_hint_no_steering_no_subagents_compaction_unreported">在 Raft 中可能比較難及時修正，也可能消耗更多 token：它無法在任務進行中接收新指示，也無法平行工作。</string>
+    <string name="runtime_deprecated_hint_pi_sdk">舊版內建 Pi 執行環境，仍可正常執行。如需改用 Pi，請在 Computer 頁面安裝 pi CLI（v1.4.0 或更新版本），或執行 npm install -g @earendil-works/pi-coding-agent。Built-in Pi 無需安裝。</string>
     <string name="auth_private_deployment_title">自架伺服器</string>
     <string name="auth_private_deployment_hint">請輸入你自架 Raft 伺服器的 Web 與 API 位址。伺服器版本需為 1.13.0 或更新版本。</string>
     <string name="auth_private_deployment_web_label">Web 位址</string>

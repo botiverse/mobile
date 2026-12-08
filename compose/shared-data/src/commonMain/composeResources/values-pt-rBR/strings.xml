@@ -4399,6 +4399,7 @@
     <string name="runtime_picker_show_installed_only">Mostrar só os instalados</string>
     <string name="runtime_suffix_deprecated">&#160;(descontinuado)</string>
     <string name="member_runtime_deprecated_warning">Este agente usa um runtime descontinuado. Ele pode continuar em execução, mas novos agentes não podem usar esse runtime.</string>
+    <string name="member_runtime_pi_sdk_warning">Este agente usa o antigo runtime Pi incluído, agora chamado Pi (Legacy SDK). Ele continua funcionando como antes. Para migrar, instale a CLI do pi (v1.4.0 ou posterior) neste Computer e mude para Pi (ele usa o login da própria CLI), ou mude para Built-in Pi, que não precisa de instalação e permite configurar as chaves de API no Raft. Mudar inicia uma nova sessão; os arquivos do workspace são mantidos.</string>
     <string name="runtime_picker_recommended">Recomendados</string>
     <string name="runtime_picker_limited">Limitado</string>
     <string name="runtime_capability_hint_no_subagents">Pode demorar mais em tarefas complexas no Raft, porque não consegue dividir o trabalho em tarefas paralelas.</string>
@@ -4407,6 +4408,7 @@
     <string name="runtime_capability_hint_no_steering_compaction_unreported">Pode usar mais tokens no Raft e não consegue receber novas instruções até terminar a tarefa atual.</string>
     <string name="runtime_capability_hint_no_steering_no_subagents">Pode ser mais difícil de corrigir no Raft: não consegue receber novas instruções no meio de uma tarefa nem dividir o trabalho em tarefas paralelas.</string>
     <string name="runtime_capability_hint_no_steering_no_subagents_compaction_unreported">Pode ser mais difícil de corrigir e usar mais tokens no Raft: não consegue receber novas instruções no meio de uma tarefa nem trabalhar em paralelo.</string>
+    <string name="runtime_deprecated_hint_pi_sdk">O antigo runtime Pi incluído. Continua funcionando como antes. Para usar o Pi, instale a CLI do pi (v1.4.0 ou posterior) pela página do Computer ou com npm install -g @earendil-works/pi-coding-agent. O Built-in Pi não precisa de instalação.</string>
     <string name="auth_private_deployment_title">Servidor auto-hospedado</string>
     <string name="auth_private_deployment_hint">Insira os endereços web e da API do seu servidor Raft auto-hospedado. O servidor precisa estar na versão 1.13.0 ou posterior.</string>
     <string name="auth_private_deployment_web_label">Endereço web</string>

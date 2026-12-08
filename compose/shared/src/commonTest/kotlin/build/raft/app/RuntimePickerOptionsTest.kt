@@ -158,6 +158,10 @@ class RuntimePickerOptionsTest {
         assertEquals("Pi (Legacy SDK)", piSdkRow.name)
         assertTrue(piSdkRow.enabled)
         assertTrue(piSdkRow.deprecated)
+        assertEquals(RuntimeCapabilityHint.DeprecatedPiSdk, piSdkRow.guidance.hint)
+        assertFalse(piSdkRow.guidance.recommended)
+        assertFalse(piSdkRow.guidance.limited)
+        assertEquals(RuntimeCapabilityHint.DeprecatedPiSdk, existingPicker.selectedCapabilityHint("pi-sdk"))
 
         val piCliRow = existingPicker.rows.single { it.id == "pi" }
         assertEquals(RuntimePickerGroup.Ready, piCliRow.group)
