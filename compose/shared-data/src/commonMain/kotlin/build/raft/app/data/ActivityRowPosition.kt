@@ -27,6 +27,9 @@ import build.raft.app.RaftCoreInternalApi
  * it is (its @ does not follow the read cursor on every server path). A Mark as Unread clears it and keeps the
  * old value as a ceiling: a later read at or below it (a late ack of a read from before the mark) does not
  * raise it again (`mark_unread_then_late_read_ack`).
+ * A live message that moves the row's shown position forward notes it ([ActivityRowState.liveMovedSeq])
+ * until an answer delivers that position: a first-window answer that leaves the row out meanwhile is
+ * silent on it (kept, one row re-read; [activityRowLeftOut]), and the row read's answer decides.
  *
  * Seqs are canonical decimal strings (`^(0|[1-9][0-9]*)$`), taken and returned as such and compared
  * exactly (`messages.seq` is a 64-bit bigserial; contract case `seq_above_2_53`).
@@ -62,6 +65,13 @@ import build.raft.app.RaftCoreInternalApi
      * `readSeqCeiling`.
      */
     val readSeqCeiling: String? = null,
+    /**
+     * The position a live message on this client moved the row forward to (a row inserted from a live
+     * event, or a listed row lifted by a live message: no distinction), until an answer covers it
+     * (delivers a position at or past it). While non-null, a list answer that leaves the row out says
+     * nothing about it ([activityRowLeftOut]). Null: no live move outstanding. Web `liveMovedSeq`.
+     */
+    val liveMovedSeq: String? = null,
 )
 
 /**
@@ -95,8 +105,8 @@ import build.raft.app.RaftCoreInternalApi
     data object MarkUnread : ActivityRowEvent
 }
 
-/** Web `ActivityRowRereadReason` (`ambiguous_seq`, `inversion`, `null_position`, `unjudged`, `partial_read`). */
-@RaftCoreInternalApi enum class ActivityRowRereadReason { AmbiguousSeq, Inversion, NullPosition, Unjudged, PartialRead }
+/** Web `ActivityRowRereadReason` (`ambiguous_seq`, `inversion`, `null_position`, `unjudged`, `partial_read`, `live_moved`). */
+@RaftCoreInternalApi enum class ActivityRowRereadReason { AmbiguousSeq, Inversion, NullPosition, Unjudged, PartialRead, LiveMoved }
 
 /** Web `ActivityRowResult`: [reread] asks to re-read this one row (`?ids=`), never the list. */
 @RaftCoreInternalApi data class ActivityRowResult(
@@ -169,10 +179,56 @@ private fun applyLive(row: ActivityRowState, event: ActivityRowEvent.Live): Acti
     val inversion = compareActivityRowSeq(event.seq, highest) < 0
     val entry = ActivityRowAppliedSeq(event.seq, counts = counts, mention = event.mentionsViewer, moves = !stays)
     val applied = (row.applied + entry).sortedWith { a, b -> compareActivityRowSeq(a.seq, b.seq) }
-    return keep(
+    val next =
         row.withVerdict(entry.counts, entry.mention).copy(applied = applied, inversionObserved = row.inversionObserved || inversion)
-    )
+    return keep(if (stays) next else next.withLiveMoved())
 }
+
+/** The row's shown position is a live message's: note it as moved there (the highest such position). Web `withLiveMoved`. */
+private fun ActivityRowState.withLiveMoved(): ActivityRowState {
+    val shown = activityRowDisplayPosition(this) ?: return this
+    if (liveMovedSeq != null && compareActivityRowSeq(liveMovedSeq, shown) >= 0) return this
+    return copy(liveMovedSeq = shown)
+}
+
+/** An answer at [pa] (null: no position) covers the live move when it delivers a position at or past it. Web `liveMovedAfter`. */
+private fun ActivityRowState.liveMovedAfter(pa: String?): String? {
+    val moved = liveMovedSeq ?: return null
+    if (pa == null || compareActivityRowSeq(pa, moved) >= 0) return null
+    return moved
+}
+
+/** Web `ActivityRowLeftOutBy` (`first_window` / `row_read`, #raft-architecture:#66). */
+@RaftCoreInternalApi enum class ActivityRowLeftOutBy {
+    /** A first-window list answer (offset 0): it answers for the top of the list, so for every row it leaves out. */
+    FirstWindow,
+    /**
+     * A single-row re-read (`?ids=<row>`) asked for this row that the client accepts as decisive
+     * (after retries while the read model may still be behind the write).
+     */
+    RowRead,
+}
+
+/** Web `activityRowLeftOut` result: [row] null = not kept (removed). */
+@RaftCoreInternalApi data class ActivityRowLeftOutResult(
+    val row: ActivityRowState?,
+    val reread: Boolean,
+    val rereadReason: ActivityRowRereadReason? = null,
+)
+
+/**
+ * An answer that leaves the row out (#raft-architecture:#66, contract cases `left_out_*`). Web `activityRowLeftOut`.
+ * - A first window that leaves out a row a live message moved forward ([ActivityRowState.liveMovedSeq])
+ *   is silent on it: kept as it is (at its place by time) and that one row is re-read (`live_moved`);
+ * - A decisive row read (`RowRead`) that leaves the row out says it is not listed: removed (null);
+ * - A first window that leaves out a row with no live move outstanding: not kept by this rule (null).
+ */
+@RaftCoreInternalApi fun activityRowLeftOut(row: ActivityRowState, by: ActivityRowLeftOutBy): ActivityRowLeftOutResult =
+    if (by == ActivityRowLeftOutBy.FirstWindow && row.liveMovedSeq != null) {
+        ActivityRowLeftOutResult(row = row, reread = true, rereadReason = ActivityRowRereadReason.LiveMoved)
+    } else {
+        ActivityRowLeftOutResult(row = null, reread = false)
+    }
 
 private fun mergeAnswer(row: ActivityRowState, served: ActivityRowAnswer): ActivityRowResult {
     // A position that is not a canonical seq is no position (fail closed: no live patches).
@@ -184,6 +240,7 @@ private fun mergeAnswer(row: ActivityRowState, served: ActivityRowAnswer): Activ
     val pa =
         answer.position
             ?: return keep(activityRowFromAnswer(answer).copy(readSeq = read.readSeq, readSeqCeiling = read.readSeqCeiling))
+    val moved = row.liveMovedAfter(pa)
     val above = row.applied.filter { compareActivityRowSeq(it.seq, pa) > 0 }
     val trusted = row.applied.size - above.size
     // Everything the answer counted is at or below Pa: at or below the read, it is all read (the server
@@ -201,6 +258,7 @@ private fun mergeAnswer(row: ActivityRowState, served: ActivityRowAnswer): Activ
             inversionObserved = row.inversionObserved && above.isNotEmpty(),
             readSeq = read.readSeq,
             readSeqCeiling = read.readSeqCeiling,
+            liveMovedSeq = moved,
         )
     for (entry in above) next = next.withVerdict(entry.counts, entry.mention)
     return if (trusted > 0 && row.inversionObserved) reread(next, ActivityRowRereadReason.Inversion) else keep(next)

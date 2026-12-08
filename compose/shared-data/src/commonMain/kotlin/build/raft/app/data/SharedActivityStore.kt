@@ -748,7 +748,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
      */
     private val inPlaceDriftCheck = ActivityInPlaceDriftCheck(nowMillis)
     /** `inbox_row_position_v1`: what the position rule keeps per row beyond the row shown. */
-    private val rowPositions = ActivityRowPositionLedger()
+    private val rowPositions = ActivityRowPositionLedger(nowMillis = nowMillis)
     /**
      * `inbox_row_position_v1` (guarded by realtimeOwnerLock): rows waiting for their re-read (`?ids=`,
      * by scope id: the first trigger each was asked for with, and how many asks it stands for), the
@@ -2953,7 +2953,8 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                         val live = reduceActivityRow(before, ActivityRowEvent.Live(incomingSeq, counts = false, mentionsViewer = false, moves = true))
                         if (!live.reread) {
                             val read = reduceActivityRow(live.row, ActivityRowEvent.Read(incomingSeq))
-                            rowPositions.keep(scopeId, if (read.reread) live.row else read.row)
+                            val baseline = if (before.liveMovedSeq == null) before.unreadCount else null
+                            rowPositions.keep(scopeId, if (read.reread) live.row else read.row, baseline = baseline)
                         }
                     }
                 }
@@ -3706,7 +3707,9 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             }
         }
         if (after == before) return RealtimeRowPatch.Unchanged
-        rowPositions.keep(scopeId, after)
+        // #raft-architecture:#66: a live move starts from the unread the row had before it
+        // (what the server's totals count for it until they catch up); one already outstanding keeps its own.
+        rowPositions.keep(scopeId, after, baseline = if (before.liveMovedSeq == null) before.unreadCount else null)
         val shown = existing.latestActivitySeq
         // Not past a mute, or a mention-only row: the row's shown position is now this message (web).
         val advances =
@@ -3924,13 +3927,15 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         if (built !is ActivityThreadInsertResult.Inserted) return false
         val index = insertedActivityRowIndex(snapshot.items, built.row, snapshot.hasMore) ?: return false
         val scopeId = event.threadChannelId.value
-        rowPositions.keep(scopeId, built.state)
         val baseline =
             if (snapshot.hasMore && context.followed != null && context.followed.unreadCount > 0) {
                 context.followed.unreadCount
             } else {
                 0
             }
+        // #raft-architecture:#66: a live move — a first-window answer that leaves it out is silent on it
+        // until an answer delivers this position (mergeAnswerByPositionLocked).
+        rowPositions.keep(scopeId, built.state.copy(liveMovedSeq = built.row.latestActivitySeq), baseline = baseline)
         val unreadDelta = built.row.unreadCount - baseline
         val items = snapshot.items.toMutableList().apply { add(index, built.row) }
         reduceState(
@@ -4078,9 +4083,19 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                     trigger = pending?.trigger.foldWith(trigger),
                     serverId = _state.value.ownerServerId,
                     insertRetries = pending?.insertRetries,
+                    leftOutRetries = pending?.leftOutRetries,
                 )
             }
         scheduleRowRereadFlushLocked()
+    }
+
+    /** #raft-architecture:#66 (web `requestLeftOutReread`): re-ask a live-moved row [omitted] row reads left out. */
+    private fun requestLeftOutRereadLocked(scopeId: String, trigger: InboxRefreshTrigger, omitted: Int) {
+        val priorOmitted = rowRereadPending[scopeId]?.leftOutRetries
+        requestRowRereadLocked(scopeId, trigger)
+        rowRereadPending[scopeId]?.let { entry ->
+            rowRereadPending[scopeId] = entry.copy(leftOutRetries = maxOf(omitted, priorOmitted ?: 0))
+        }
     }
 
     /**
@@ -4216,6 +4231,8 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                     recordAuditNotJudgedLocked(entry, ActivityAuditNotJudgedCause.ReadChanged, backend)
                 } else if (entry.insertRetries != null) {
                     requestRowInsertLocked(scopeId, entry.trigger.trigger, entry.insertRetries)
+                } else if (entry.leftOutRetries != null) {
+                    requestLeftOutRereadLocked(scopeId, entry.trigger.trigger, entry.leftOutRetries)
                 } else {
                     requestRowRereadLocked(scopeId, entry.trigger.trigger)
                 }
@@ -4286,7 +4303,38 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 .items
         val returned = answered.mapNotNullTo(mutableSetOf()) { it.activityRowScopeId() }
         val listed = snapshot.items.mapNotNullTo(mutableSetOf()) { it.activityRowScopeId() }
-        val missing = askedByScope.keys.any { it !in returned && it in listed }
+        val listedPositionByScope =
+            snapshot.items
+                .filter { it.isActivityPositionRow() }
+                .mapNotNull { item -> item.activityRowScopeId()?.let { it to item } }
+                .toMap()
+        val missingScopes = askedByScope.keys.filter { it !in returned && it in listed }
+        // #raft-architecture:#66 (web applyRowAnswer): an asked-for listed row left out of the answer —
+        // one a live message moved forward is asked again while the view may be behind the write
+        // (ActivityRowInsertMaxRetries), then removed (activityRowLeftOut RowRead) with no list re-read;
+        // any other re-reads the list (`row_missing`).
+        val movedMissingScopes =
+            if (rowPositionOn) {
+                missingScopes.filter { scopeId ->
+                    listedPositionByScope[scopeId]?.let { rowPositions.stateOf(it).liveMovedSeq != null } == true
+                }
+            } else {
+                emptyList()
+            }
+        val removedLeftOutScopes = mutableSetOf<String>()
+        for (scopeId in movedMissingScopes) {
+            val entry = askedByScope[scopeId] ?: continue
+            val omitted = entry.leftOutRetries ?: 0
+            if (omitted < ActivityRowInsertMaxRetries) {
+                requestLeftOutRereadLocked(scopeId, entry.trigger.trigger, omitted + 1)
+            } else {
+                val row = listedPositionByScope[scopeId] ?: continue
+                if (activityRowLeftOut(rowPositions.stateOf(row), ActivityRowLeftOutBy.RowRead).row == null) {
+                    removedLeftOutScopes += scopeId
+                }
+            }
+        }
+        val missing = movedMissingScopes.size < missingScopes.size
         // An insert ask left out by a lagging view: retry up to ActivityRowInsertMaxRetries times, then stop.
         for ((scopeId, entry) in asked) {
             val retries = entry.insertRetries
@@ -4408,6 +4456,23 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                     "index=$insertIndex unread=${row.unreadCount} mention=${row.hasMention}"
             )
         }
+        var removedCount = 0
+        val removedKeys = mutableSetOf<String>()
+        if (removedLeftOutScopes.isNotEmpty()) {
+            val removedBaselines = removedLeftOutScopes.associateWith { rowPositions.liveMovedBaseline(it) }
+            removedLeftOutScopes.forEach(rowPositions::forget)
+            val iterator = workingItems.iterator()
+            while (iterator.hasNext()) {
+                val row = iterator.next()
+                val scopeId = if (row.isActivityPositionRow()) row.activityRowScopeId() else null
+                if (scopeId != null && scopeId in removedLeftOutScopes) {
+                    iterator.remove()
+                    removedCount += 1
+                    removedKeys += row.key
+                    delta -= maxOf(0, row.unreadCount - (removedBaselines[scopeId] ?: 0))
+                }
+            }
+        }
         if (workingItems != snapshot.items) {
             val loadedConversationCount =
                 if (insertedOffPageCandidate) {
@@ -4429,12 +4494,14 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                     snapshot =
                         snapshot.copy(
                             items = workingItems,
-                            totalCount = maxOf(0, snapshot.totalCount + insertedCount, loadedConversationCount),
+                            totalCount = maxOf(0, snapshot.totalCount + insertedCount - removedCount, loadedConversationCount),
                             totalUnreadCount = maxOf(0, snapshot.totalUnreadCount + delta, loadedConversationUnread)
-                        )
+                        ),
+                    retainedReadRowKeys = current.retainedReadRowKeys - removedKeys,
+                    pendingDeferredHide = current.pendingDeferredHide?.takeUnless { it.itemKey in removedKeys },
                 ),
                 summarySource = "activity_row_reread",
-                invalidateOtherFilters = insertedCount > 0 || insertedOffPageCandidate,
+                invalidateOtherFilters = insertedCount > 0 || removedCount > 0 || insertedOffPageCandidate,
                 unreadFlipSource = ActivityUnreadFlipSource.BackgroundReread,
             )
         }
@@ -4641,7 +4708,26 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 delta += next.row.unreadCount - answered.unreadCount
                 if (next.kept) kept += next.row.key
                 next.row
+            }.toMutableList()
+        if (!append) {
+            // #raft-architecture:#66 (web mergeAnswerByPosition): a row a live message moved forward
+            // that a first-window answer leaves out is one the answer is silent on (view lags write).
+            // Kept as shown, at its place by time, and re-read alone (`catch_up_retry`); its row read
+            // decides (`applyRowAnswerLocked`). Only a first window answers for the top of the list.
+            for (row in shown) {
+                if (!row.isActivityPositionRow() || row.key in servedByKey) continue
+                val scopeId = row.activityRowScopeId() ?: continue
+                val left = activityRowLeftOut(rowPositions.leftOutStateOf(row), ActivityRowLeftOutBy.FirstWindow)
+                if (left.row == null) continue
+                items.removeAll { it.key == row.key }
+                items += row
+                kept += row.key
+                delta += row.unreadCount - rowPositions.liveMovedBaseline(scopeId)
+                if (left.reread) {
+                    requestRowRereadLocked(scopeId, left.rereadReason.rereadTrigger())
+                }
             }
+        }
         val evaluated = keptCount + mergedCount
         if (evaluated > 0 || startedCount > 0) {
             diagnosticsLogger(
@@ -4792,7 +4878,8 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         }
         val readBehind = servedReadBehindScopes(answered, acceptedReadStateLookupLocked(current))
         val read = ActivityInPlaceRead(fetchReason = loadFetchLabel.first?.wireValue, resumed = loadResumed)
-        for (check in inPlaceDriftCheck.check(current.items, served, readBehind, backend, read)) {
+        val liveMoved: (InboxItem) -> Boolean = { it.isActivityPositionRow() && rowPositions.isLiveMovedRow(it) }
+        for (check in inPlaceDriftCheck.check(current.items, served, readBehind, backend, read, liveMoved)) {
             emitInPlaceCheckLocked(serverId, check)
         }
     }

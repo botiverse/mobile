@@ -11,16 +11,9 @@
       "packages/web/src/store/inboxStore.ts (markDone, armInboxLocalDoneHold, applyInboxLocalDoneSuppressions, receiveChannelMessage, receiveThreadReply)"
     ],
     "app": [
-      "botiverse/mobile#6351 (ActivityDoneFrontierHold, port of slock#17912; capMs 10000 until ported)"
+      "botiverse/mobile#6609 (ActivityDoneFrontierHold, capMs 90000, port of slock#18637 + slock#18641)"
     ]
   },
-  "knownGaps": [
-    {
-      "client": "app",
-      "reason": "capMs is still 10000 in ActivityDoneFrontierHold (mobile#6351).",
-      "followUp": "#triage:#767 mobile port"
-    }
-  ],
   "given": {
     "row": {
       "kind": "channel",

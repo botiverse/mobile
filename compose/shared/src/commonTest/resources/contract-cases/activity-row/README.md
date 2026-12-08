@@ -28,6 +28,10 @@ schema.
   `inboxRowReadSeq.ts` `takeLedgerReadEvents`, the app's ledger); there is no
   shared function, so the shared check validates these cases and the client
   loaders run them. See [The fold rule](#the-fold-rule-read_state_fold).
+- **`left_out`**: what an answer that leaves the row out does to it, after a
+  live message on this client may have moved it forward
+  (#raft-architecture:#66). Shared: `activityRowLeftOut`. See
+  [The left-out rule](#the-left-out-rule-left_out).
 
 Shared implementation: [`reduceActivityRow`](../../src/activityRowPosition.ts)
 and [`activityLiveUnread`](../../src/activityUnreadPredicate.ts) in
@@ -61,15 +65,15 @@ case per file in `cases/`.
 | --- | --- |
 | `formatVersion` | `1`. See [Versioning](#versioning). |
 | `id` | The file name without `.json`, `snake_case`. Predicate cases start with `predicate_`. |
-| `rule` | `position`, `predicate`, `sync_inbox_row` or `read_state_fold`. |
+| `rule` | `position`, `predicate`, `sync_inbox_row`, `read_state_fold` or `left_out`. |
 | `title`, `why` | What the case says, and why the rule is so. |
 | `status` | `agreed`, or `pending-product-decision`: not agreed between the sides yet (see [Not agreed yet](#not-agreed-yet)). |
 | `sources` | Where web / app / server implement it today. Documentation only. |
 | `knownGaps` | An agreed rule a side does not follow yet: `{client, reason, followUp}` (`client`: `web`, `app`, `server`). That side skips the case and reports the reason. |
-| `given` | `position`, `sync_inbox_row`, `read_state_fold`: `row`, the row as its last answer delivered it (nothing applied yet). `predicate`: `viewer {type, id}`, `scope`, `message`. |
-| `steps` | `position`, `sync_inbox_row`, `read_state_fold`: acts in order. `predicate`: always `[]`. |
-| `checkpoints` | `position`, `sync_inbox_row`: `{afterStep (1-based), row?, reread?}`; `sync_inbox_row` also `removed?`. `read_state_fold`: `{afterStep, row?, events?}`. |
-| `expect` | `position`: `{row?, reread}`. `sync_inbox_row`: `{row?, reread, removed?}`. `read_state_fold`: `{row?}`. `predicate`: `{verdict}`. |
+| `given` | `position`, `sync_inbox_row`, `read_state_fold`, `left_out`: `row`, the row as its last answer delivered it (nothing applied yet). `predicate`: `viewer {type, id}`, `scope`, `message`. |
+| `steps` | `position`, `sync_inbox_row`, `read_state_fold`, `left_out`: acts in order. `predicate`: always `[]`. |
+| `checkpoints` | `position`, `sync_inbox_row`, `left_out`: `{afterStep (1-based), row?, reread?}`; `sync_inbox_row` and `left_out` also `removed?`. `read_state_fold`: `{afterStep, row?, events?}`. |
+| `expect` | `position`: `{row?, reread}`. `sync_inbox_row`, `left_out`: `{row?, reread, removed?}`. `read_state_fold`: `{row?}`. `predicate`: `{verdict}`. |
 | `decision` | Pending cases only: `{question, owner, candidates[]}`. |
 
 ### The row (`given.row`, an `answer`'s `row`)
@@ -106,6 +110,7 @@ mention seq as its position.
 | `read` | `seq` | The viewer's read up to `seq` is applied (a persisted read, a read change's `refSeq`). |
 | `markUnread` | none | The viewer marks the conversation unread (the read cursor moves back). |
 | `syncDelete` | `position` (seq or `null`), `reason` (`done`/`left`) | `sync_inbox_row` only: an `inbox_row` delete arrives. |
+| `leftOut` | `by` (`firstWindow`/`rowRead`) | `left_out` only: an answer that leaves the row out arrives: a first-window list answer (offset 0), or a single-row re-read asked for this row that the client accepts as decisive (rule `left_out` 3: after its retries while the view may be behind). |
 | `readState` | `readStateVersion`, `maxReadSeq`, `markedUnread?` (only `true`) | `read_state_fold` only: the ledger is offered this read state (a `read_state:updated`, a sync read change, a served row's `readState`); a version at or below the one held is stale. Then the fold runs. |
 | `readStateGone` | none | `read_state_fold` only: the ledger holds no read state for the conversation any more (a served row's `readState` absent: the cursor row was deleted, e.g. access lost). Then the fold runs. |
 
@@ -168,6 +173,44 @@ The rule, in full (design doc "Fact 1"):
    (`sync_delete_done_below_activity_kept`).
 3. The server sends at most one change per row id per response, so a client
    never has to order an upsert against a delete of the same row.
+
+### The left-out rule (`left_out`)
+
+A list answer speaks only for the rows it covers (Tenny, #raft-architecture:#66).
+
+1. A live message that moves the row's shown position forward on this client
+   (a row inserted from a live event, or a listed row lifted by a live
+   message: no distinction) notes that position (the row's
+   **live-moved seq**, the highest such). An answer that delivers a position
+   at or past it covers the move and clears the note; an older one (rule 5)
+   leaves it.
+2. A first-window answer that leaves out a row with a live-moved seq is
+   silent on it: the row is neither demoted nor removed. The client keeps it
+   once per such answer, as it shows, at its place by its activity time, and
+   re-reads that one row (`?ids=`; web: trigger `catch_up_retry`)
+   (`left_out_lifted_row_kept_and_reread`).
+3. The row read decides: listed, the row merges as any answer (rule 5) and
+   stays (`left_out_row_read_lists_it_stays`); left out, the row is not
+   listed for the viewer any more and is removed, with no list re-read
+   (`left_out_row_read_omits_it_removed`). `rowRead` here means a row read
+   the client accepts as decisive. A row read alone cannot tell "not listed
+   for this viewer" from "the view has not caught up with the write yet" (an
+   inserted row, or a Done row a message brings back, is simply absent from a
+   lagging view), so while the view may still be behind the client re-asks
+   the row instead of removing it (web: up to `ROW_INSERT_RETRIES` more row
+   reads, as for an inserted row; the inbox answer carries no position the
+   view has read up to that could decide sooner). The row read that leaves
+   it out after the last retry is the decisive one.
+4. A first window that leaves out a row with no live move outstanding: the
+   rule does not keep it (the case's `removed: true`); the answer's list
+   stands, and a client that keeps its loaded tail past the window still does.
+5. The criterion is the position, not time. A client keeps a fallback time
+   bound of its own so a row whose re-read keeps failing is not kept forever
+   (web: the stale-list bound, 90 s from the latest move,
+   `LIVE_MOVED_KEEP_MS`); the cases have no clock.
+
+This replaces web's earlier keep of rows inserted from `thread:updated` only
+(`takeInsertedRowKeep`, kept once, then a list re-read on `row_missing`).
 
 ### The fold rule (`read_state_fold`)
 
@@ -276,6 +319,7 @@ while the flag is off) differs, web's loader lists the case in its own
 | 2026-11-17 | Tenny | #triage:#244 (sync inbox rows, PR1) | `sync_upsert_equal_position_replaces`, `sync_upsert_below_ignored`, `sync_delete_done_below_activity_kept`, `sync_delete_left_unconditional` | An `inbox_row` upsert goes through the answer merge (read seq and ceiling: the higher of old and new; other fields from the new row). A delete applies at a null position or at or past the shown position. One change per row id per response. | no client applies `inbox_row` yet (web and app: capability not sent) |
 | 2026-11-26 | Kirby | #proj-raft-ui:bcf8659e (71732dab), #proj-raft-ui:#319 | `predicate_thread_quiet_line_stays`, `predicate_thread_quiet_line_mentioning_viewer`, `predicate_channel_quiet_line_stays`, `predicate_channel_quiet_line_mentioning_viewer` | One quiet-line rule for every row kind: a line quiet for people (`quietForPeople`) does not move a person's thread, channel or DM row unless it personally mentions them, as on a task row (shared `peopleRowMessageMoves`). Other kinds that do not count still move those rows. | RisingWave people views until Ray's rebuild (#proj-notification:#5); web flag-off live patch for thread rows until #proj-raft-ui:#318 |
 | 2026-11-27 | Kirby, Tenny | raft-chat README (line 69), #proj-raft-ui:#321 (Tenny 7ecafaa4) | `predicate_channel_uncounted_subtype`, `predicate_channel_self_unfollow_subtype`, `predicate_thread_self_unfollow_subtype`, `predicate_thread_task_deleted_summary_subtype`, `predicate_channel_history_only_notice`, `predicate_thread_history_only_notice`, `predicate_channel_agent_only_line`, `predicate_channel_history_only_mentioning_viewer` | Kirby's rule on every row: order a row by the last message of a kind that counts as unread. With `people_activity_rows_v0` on, a person's thread, channel and DM rows follow the whole people predicate, as task rows: a history-only, agents-only or noise line does not move the row, preview it or bring back its Done (`flagOn`: `moves: false`); their own message and a personal mention still do. The earlier `moves: true` only mirrored RisingWave (`rw_target_latest_v4`), it was not a product decision. Flag off: `moves: true` as before. Agents' rows are not affected. | RisingWave people views until Ray's `_full` variants (#proj-notification:#5) |
+| 2026-12-08 | Tenny | #raft-architecture:01d79dc0 (551b7bcc), #raft-architecture:#66 | `left_out_lifted_row_kept_and_reread`, `left_out_row_read_lists_it_stays`, `left_out_row_read_omits_it_removed` | A list answer speaks only for the rows it covers: a row a live message moved forward (inserted or lifted) that a first window leaves out is kept as it shows and re-read alone; the row read decides, "not listed" included (removed). Keyed on the position the live message moved it to; a time bound only as the client's fallback. One rule for inserted and lifted rows. | app (knownGaps, follow-up #raft-architecture:#66 mobile port) |
 | 2026-12-07 | Scout, Lagoon, Tenny | #raft-architecture:#60 | `fold_read_and_applied_live_seqs` | A folded read goes through the row reducer: it reads the live seqs applied at or below it, and an answer below them does not count them again (`fold-reads-applied-seqs`). The app already did this (`ActivityRowPositionLedger.foldLedgerRead`, mobile#4924); the case had listed it as differing by mistake. | none |
 
 Web's gaps closed in step 2 for the flag-on path (`inbox_row_position_v1`);
@@ -318,11 +362,13 @@ as passed without its expectations being checked.
 - **Shared**: [`packages/shared/src/activityRowContractCases.test.ts`](../../src/activityRowContractCases.test.ts):
   the schema (Ajv strict), every file, `id` = file name, checkpoints in range,
   the named cases present, and every agreed case through `reduceActivityRow` /
-  `activityLiveUnread`. `read_state_fold` cases are checked for shape only
+  `activityLiveUnread` (`left_out`: also `activityRowLeftOut`). `read_state_fold` cases are checked for shape only
   (the fold is each client's), and each case not agreed yet must name web's
   and the app's current behaviour.
 - **Web**: [`packages/web/tests/contractCases.activityRow.test.ts`](../../../web/tests/contractCases.activityRow.test.ts):
-  every agreed case against the shared rule through the package path, and
+  every agreed case against the shared rule through the package path (the
+  `left_out` cases' store path is pinned by `tests/inboxThreadRowInsert.test.ts`,
+  "a listed row a live message lifted"), and
   each `read_state_fold` case through the real read-state ledger and web's
   fold (`takeLedgerReadEvents`, applied as `foldLedgerReadByPosition` does),
   a case not agreed yet against web's candidate; each

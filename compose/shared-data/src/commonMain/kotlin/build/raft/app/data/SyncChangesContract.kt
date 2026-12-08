@@ -416,7 +416,7 @@ fun parseSyncChangesPage(
     )
 }
 
-private val SyncInboxResetReasons = setOf("init", "too_many", "held_too_long")
+private val SyncInboxResetReasons = setOf("init", "too_many", "held_too_long", "rows_unavailable")
 
 private sealed interface ParsedSyncChange {
     data class Known(val change: RaftSyncChange) : ParsedSyncChange
