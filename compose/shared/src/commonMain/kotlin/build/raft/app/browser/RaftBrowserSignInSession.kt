@@ -145,7 +145,7 @@ internal data class RaftBrowserSignInUiState(
     val sheet: RaftBrowserSignInSheetState? = null,
     /** True while an intercepted sign-in request is resolving before consent shows or finishes. */
     val resolving: Boolean = false,
-    /** Set when a caught authorize navigation was declined; ↗ opens this original authorize URL in the system browser. */
+    /** Set when a caught authorize navigation was declined; hosts resolve the external-browser target to the App's own page or `redirect_uri` origin (never handing OAuth `state` to the system browser). */
     val declinedAuthorizeUrl: String? = null,
     /** Reason [declinedAuthorizeUrl] was declined so the UI can distinguish cooldown from unsupported flows. */
     val declinedReason: RaftBrowserSignInDropReason? = null,
@@ -392,7 +392,7 @@ internal class RaftBrowserSignInSession(
         logEvent("cancelled", active, unloaded)
     }
 
-    /** Non-ready state's ↗ "Open in browser": opens the original authorize URL in the system browser without `access_denied`. */
+    /** Non-ready state's ↗ "Open in browser": dismisses the sheet without `access_denied` and notifies [onOpenInBrowser] (hosts resolve the safe App page / `redirect_uri` origin). */
     fun openOriginalAuthorizeInBrowser() {
         if (stepUp?.state?.value != null) return
         val active = pending ?: return

@@ -87,6 +87,9 @@ internal fun raftAuthorizeOrigin(apiBaseUrl: String, allowLoopback: Boolean): St
  * none). An App may send a person there directly, with no authorize request first.
  */
 private val RaftSetupEntryPath = Regex("/login-with-(?:raft|slock|slock-human)/setup/?", RegexOption.IGNORE_CASE)
+
+/** Any Login-with-Raft consent/setup route prefix on Raft's web app (slock shared `isRaftAuthorizeUrl`). */
+private val RaftSignInConsentPathPrefix = Regex("^/login-with-(?:raft|slock|slock-human)(?:/.*)?$", RegexOption.IGNORE_CASE)
 private val RaftSetupEntryOptionalParams = listOf("scope", "state", "server")
 
 /** Common contract of [RaftAuthorizeRequest] and [RaftSetupEntryRequest]. */
@@ -232,6 +235,171 @@ private fun isRaftAuthorizePath(path: String): Boolean {
     val mount = RaftScopedAuthorizeMount.find(path) ?: return false
     val rest = path.substring(mount.range.last + 1)
     return rest == "/authorize" || rest == "/authorize/"
+}
+
+private fun isRaftAuthorizeOrSetupPath(path: String): Boolean {
+    if (path.any { it.code >= 0x80 }) return false
+    val normalizedPath = path.trimEnd('/').ifEmpty { "/" }
+    return isRaftAuthorizePath(path) ||
+        isRaftSetupEntryPath(path) ||
+        normalizedPath.equals("/oauth/authorize", ignoreCase = true) ||
+        RaftSignInConsentPathPrefix.matches(path)
+}
+
+/**
+ * Whether [url] is a Raft OAuth authorize endpoint or Login-with-Raft setup/consent URL on
+ * [authorizeOrigin], [setupOrigin], or any host in [raftHosts] (aligned with [raftAuthorizeRequest],
+ * [raftSetupEntryRequest], and slock shared `isRaftAuthorizeUrl`).
+ */
+internal fun isRaftBrowserSignInAuthorizeUrl(
+    url: String,
+    authorizeOrigin: String? = null,
+    setupOrigin: String? = null,
+    raftHosts: Collection<String> = emptyList(),
+): Boolean {
+    val parsed = raftBrowserUrlOf(url.trim()) ?: return false
+    if (
+        raftAuthorizeRequest(parsed.href, authorizeOrigin, raftHosts) != null ||
+        raftSetupEntryRequest(parsed.href, setupOrigin, raftHosts) != null
+    ) {
+        return true
+    }
+    val onAuthorizeOrigin = authorizeOrigin != null && parsed.origin == authorizeOrigin
+    val onSetupOrigin = setupOrigin != null && parsed.origin == setupOrigin
+    val onRaftHost = raftHosts.isNotEmpty() && raftBrowserIsRaftHost(parsed.host, raftHosts)
+    if (!onAuthorizeOrigin && !onSetupOrigin && !onRaftHost) return false
+    return isRaftAuthorizeOrSetupPath(parsed.path)
+}
+
+/**
+ * Resolves the safe external-browser URL when the user taps "Open in default browser" /
+ * "Open in browser" from a declined or non-ready "Log in with Raft" prompt.
+ *
+ * Never hands a Raft OAuth authorize/setup URL (which carries the in-app WebView's OAuth `state`
+ * parameter whose CSRF cookie does not exist in the system browser) to the external browser:
+ * 1. Prefer [currentUrl] if it is a valid http(s) URL (without credentials) and NOT a Raft
+ *    authorize/setup URL.
+ * 2. Otherwise try each URL in [fallbackUrls] (e.g. last committed non-authorize URL, initial
+ *    panel/tab entry URL) under the same rule.
+ * 3. Otherwise parse `redirect_uri` / `return_to` from [declinedAuthorizeUrl] and return its
+ *    origin (`scheme://authority/`, stripping path, query, and OAuth `state`) when it is a valid
+ *    non-Raft http(s) URL without credentials.
+ * 4. Returns null if no safe non-authorize http(s) target exists.
+ */
+internal fun resolveRaftBrowserSignInExternalBrowserUrl(
+    currentUrl: String?,
+    fallbackUrls: List<String?> = emptyList(),
+    declinedAuthorizeUrl: String? = null,
+    authorizeOrigin: String? = null,
+    setupOrigin: String? = null,
+    raftHosts: Collection<String> = emptyList(),
+): String? {
+    val declinedParsed = declinedAuthorizeUrl?.trim()?.takeIf { it.isNotEmpty() }?.let(::raftBrowserUrlOf)
+
+    fun safeAppPageUrl(candidate: String?): String? {
+        val trimmed = candidate?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val parsed = raftBrowserUrlOf(trimmed) ?: return null
+        if (parsed.userInfo != null) return null
+        if (
+            isRaftBrowserSignInAuthorizeUrl(
+                url = parsed.href,
+                authorizeOrigin = authorizeOrigin,
+                setupOrigin = setupOrigin,
+                raftHosts = raftHosts,
+            )
+        ) {
+            return null
+        }
+        if (declinedParsed != null) {
+            if (parsed.href == declinedParsed.href) return null
+            if (
+                parsed.origin == declinedParsed.origin &&
+                isRaftAuthorizeOrSetupPath(parsed.path) &&
+                isRaftAuthorizeOrSetupPath(declinedParsed.path)
+            ) {
+                return null
+            }
+        }
+        return parsed.href
+    }
+
+    safeAppPageUrl(currentUrl)?.let { return it }
+    for (fallback in fallbackUrls) {
+        safeAppPageUrl(fallback)?.let { return it }
+    }
+    return extractRaftSignInRedirectOriginUrl(
+        authorizeUrl = declinedAuthorizeUrl,
+        authorizeOrigin = authorizeOrigin,
+        setupOrigin = setupOrigin,
+        raftHosts = raftHosts,
+    )
+}
+
+/**
+ * Convenience wrapper around [resolveRaftBrowserSignInExternalBrowserUrl] deriving
+ * `authorizeOrigin`, `setupOrigin`, and `raftHosts` from the active API/web base URLs.
+ */
+internal fun resolveRaftBrowserSignInExternalBrowserUrlForEnvironment(
+    currentUrl: String?,
+    fallbackUrls: List<String?> = emptyList(),
+    declinedAuthorizeUrl: String? = null,
+    activeApiBaseUrl: String?,
+    activeWebBaseUrl: String?,
+    allowLoopback: Boolean,
+): String? =
+    resolveRaftBrowserSignInExternalBrowserUrl(
+        currentUrl = currentUrl,
+        fallbackUrls = fallbackUrls,
+        declinedAuthorizeUrl = declinedAuthorizeUrl,
+        authorizeOrigin = activeApiBaseUrl?.let { raftAuthorizeOrigin(it, allowLoopback = allowLoopback) },
+        setupOrigin = activeWebBaseUrl?.let { raftAuthorizeOrigin(it, allowLoopback = allowLoopback) },
+        raftHosts = raftBrowserRaftHosts(activeWebBaseUrl, activeApiBaseUrl),
+    )
+
+private fun extractRaftSignInRedirectOriginUrl(
+    authorizeUrl: String?,
+    authorizeOrigin: String?,
+    setupOrigin: String?,
+    raftHosts: Collection<String>,
+): String? {
+    val trimmed = authorizeUrl?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val entryRedirect =
+        raftAuthorizeRequest(trimmed, authorizeOrigin, raftHosts)?.redirectUri
+            ?: raftSetupEntryRequest(trimmed, setupOrigin, raftHosts)?.redirectUri
+    val redirectCandidate =
+        entryRedirect ?: run {
+            val parsed = raftBrowserUrlOf(trimmed)?.takeIf { it.userInfo == null } ?: return null
+            val query = RaftBrowserQuery.parse(parsed.query) ?: return null
+            val returnTos = query.all("return_to")
+            val redirectUris = query.all("redirect_uri")
+            when {
+                isRaftSetupEntryPath(parsed.path) || RaftSignInConsentPathPrefix.matches(parsed.path) -> {
+                    when {
+                        returnTos.isEmpty() -> redirectUris.singleOrNull()?.trim()
+                        returnTos.size == 1 && redirectUris.size <= 1 -> {
+                            val candidate = returnTos[0].trim()
+                            if (redirectUris.size == 1 && redirectUris[0].trim() != candidate) null else candidate
+                        }
+                        else -> null
+                    }
+                }
+                else -> redirectUris.singleOrNull()?.trim() ?: returnTos.singleOrNull()?.trim()
+            }
+        }
+    val redirectParsed = redirectCandidate?.takeIf { it.isNotEmpty() }?.let(::raftBrowserUrlOf) ?: return null
+    if (redirectParsed.userInfo != null) return null
+    if (raftHosts.isNotEmpty() && raftBrowserIsRaftHost(redirectParsed.host, raftHosts)) return null
+    if (
+        isRaftBrowserSignInAuthorizeUrl(
+            url = redirectParsed.href,
+            authorizeOrigin = authorizeOrigin,
+            setupOrigin = setupOrigin,
+            raftHosts = raftHosts,
+        )
+    ) {
+        return null
+    }
+    return "${redirectParsed.origin}/"
 }
 
 /** An address the page may be sent to (slock desktop `webPreviewUrl`): http(s), no credentials, not on a Raft host. */

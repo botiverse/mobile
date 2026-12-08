@@ -85,6 +85,7 @@ import build.raft.app.raftOwnWebUrlForLog
 import build.raft.app.raftPlatformFollowsAppStoreBillingRules
 import build.raft.app.raftPlatformSupportsIsolatedWebViewProfile
 import build.raft.app.rememberInAppBrowserSignInHost
+import build.raft.app.resolveRaftBrowserSignInExternalBrowserUrlForEnvironment
 import build.raft.app.resolveRaftMobileWebPanelReloadTargetUrl
 import build.raft.app.resolveRaftMobileWebPanelStorage
 import build.raft.app.resources.*
@@ -1380,38 +1381,6 @@ private fun AppShellMobileAppTabWebView(
             }
         }
     val authSnapshot = rememberSettingsWebViewAuthSnapshot(authStore, authEvents, initialSession = initialSession)
-    val signInHost =
-        rememberInAppBrowserSignInHost(
-            pager = pager,
-            bridge = bridge,
-            sharedStores = sharedStores,
-            storeScope = storeScope,
-            entryContext = entryContext,
-            activeWebBaseUrl = activeWebBaseUrl,
-            activeApiBaseUrl = activeApiBaseUrl,
-            controller = webController,
-            sessionKey = sessionKey,
-            panelVisible = surfaceVisible,
-            onOpenInBrowser = { authorizeUrl ->
-                externalNavigator.open(authorizeUrl, RaftLinkOpenIntent.RaftWebPageInBrowser)
-            },
-        )
-    val signInUiState by signInHost.session.uiState.collectAsState()
-    val stepUpState by signInHost.stepUp.state.collectAsState()
-    val coroutineScope = rememberCoroutineScope()
-
-    var pendingExternalAppLaunch by remember(sessionKey) {
-        mutableStateOf<RaftExternalAppLaunchDecision.ConfirmExternalApp?>(null)
-    }
-    LaunchedEffect(surfaceVisible) {
-        if (!surfaceVisible) pendingExternalAppLaunch = null
-    }
-    val jsDialogsEnabled = surfaceVisible && signInUiState.sheet == null && pendingExternalAppLaunch == null
-    val jsDialogState = remember(sessionKey) { RaftWebJsDialogState(initialVisible = jsDialogsEnabled) }
-    LaunchedEffect(jsDialogState, jsDialogsEnabled) {
-        jsDialogState.onVisibilityChanged(jsDialogsEnabled)
-    }
-
     var navigationState by
         remember(sessionKey, effectiveLaunchUrl) {
             mutableStateOf(
@@ -1429,6 +1398,63 @@ private fun AppShellMobileAppTabWebView(
     var lastObservedUrl by remember(sessionKey, effectiveLaunchUrl) { mutableStateOf(effectiveLaunchUrl.orEmpty()) }
     var lastDeflectedNavigationKey by remember(sessionKey, effectiveLaunchUrl) { mutableStateOf<String?>(null) }
     var lastCommittedGeneration by remember(sessionKey, effectiveLaunchUrl) { mutableIntStateOf(-1) }
+    val latestHomepageUrl by rememberUpdatedState(slot.app.homepageUrl)
+
+    fun handleAppStoreRestrictedPurchase(targetUrl: String): Boolean {
+        if (!raftInAppBrowserShouldBlockUrl(targetUrl, activeWebBaseUrl, appStoreBillingRules)) return false
+        bridge.logWarn("mobile_app_tab_appstore_purchase_blocked url=${raftOwnWebUrlForLog(targetUrl)}")
+        if (
+            raftUrlIsOwnBillingPath(targetUrl, activeWebBaseUrl) &&
+            settingsBillingOpenTarget() != SettingsBillingOpenTarget.ExternalBrowser
+        ) {
+            pager.openSettingsBillingPage(storeScope, replaceCurrentPage = false)
+        }
+        return true
+    }
+
+    fun openSignInInSystemBrowser(authorizeUrl: String) {
+        val targetUrl =
+            resolveRaftBrowserSignInExternalBrowserUrlForEnvironment(
+                currentUrl = navigationState.url,
+                fallbackUrls = listOf(committedDocumentUrl, effectiveLaunchUrl, latestHomepageUrl),
+                declinedAuthorizeUrl = authorizeUrl,
+                activeApiBaseUrl = activeApiBaseUrl,
+                activeWebBaseUrl = activeWebBaseUrl,
+                allowLoopback = RaftCmpRouter.isDebugBuild,
+            ) ?: return
+        if (handleAppStoreRestrictedPurchase(targetUrl)) return
+        externalNavigator.open(targetUrl, RaftLinkOpenIntent.ForceExternal)
+    }
+
+    val signInHost =
+        rememberInAppBrowserSignInHost(
+            pager = pager,
+            bridge = bridge,
+            sharedStores = sharedStores,
+            storeScope = storeScope,
+            entryContext = entryContext,
+            activeWebBaseUrl = activeWebBaseUrl,
+            activeApiBaseUrl = activeApiBaseUrl,
+            controller = webController,
+            sessionKey = sessionKey,
+            panelVisible = surfaceVisible,
+            onOpenInBrowser = ::openSignInInSystemBrowser,
+        )
+    val signInUiState by signInHost.session.uiState.collectAsState()
+    val stepUpState by signInHost.stepUp.state.collectAsState()
+    val coroutineScope = rememberCoroutineScope()
+
+    var pendingExternalAppLaunch by remember(sessionKey) {
+        mutableStateOf<RaftExternalAppLaunchDecision.ConfirmExternalApp?>(null)
+    }
+    LaunchedEffect(surfaceVisible) {
+        if (!surfaceVisible) pendingExternalAppLaunch = null
+    }
+    val jsDialogsEnabled = surfaceVisible && signInUiState.sheet == null && pendingExternalAppLaunch == null
+    val jsDialogState = remember(sessionKey) { RaftWebJsDialogState(initialVisible = jsDialogsEnabled) }
+    LaunchedEffect(jsDialogState, jsDialogsEnabled) {
+        jsDialogState.onVisibilityChanged(jsDialogsEnabled)
+    }
 
     LaunchedEffect(sessionKey, effectiveLaunchUrl) {
         if (effectiveLaunchUrl == null) return@LaunchedEffect
@@ -1438,7 +1464,6 @@ private fun AppShellMobileAppTabWebView(
 
     val latestSurfaceVisible by rememberUpdatedState(surfaceVisible)
     val latestOnNavigationChanged by rememberUpdatedState(onNavigationChanged)
-    val latestHomepageUrl by rememberUpdatedState(slot.app.homepageUrl)
 
     // On iOS, let edge-swipe navigate WebView history when canGoBack is true.
     RaftBlockBackSwipe(enabled = surfaceVisible && navigationState.canGoBack)
@@ -1487,18 +1512,6 @@ private fun AppShellMobileAppTabWebView(
     DisposableEffect(slot.placeKey, actionsHandle) {
         onRegisterActions(actionsHandle)
         onDispose { onUnregisterActions(actionsHandle) }
-    }
-
-    fun handleAppStoreRestrictedPurchase(targetUrl: String): Boolean {
-        if (!raftInAppBrowserShouldBlockUrl(targetUrl, activeWebBaseUrl, appStoreBillingRules)) return false
-        bridge.logWarn("mobile_app_tab_appstore_purchase_blocked url=${raftOwnWebUrlForLog(targetUrl)}")
-        if (
-            raftUrlIsOwnBillingPath(targetUrl, activeWebBaseUrl) &&
-            settingsBillingOpenTarget() != SettingsBillingOpenTarget.ExternalBrowser
-        ) {
-            pager.openSettingsBillingPage(storeScope, replaceCurrentPage = false)
-        }
-        return true
     }
 
     fun routeRaftHostOut(targetUrl: String) {
