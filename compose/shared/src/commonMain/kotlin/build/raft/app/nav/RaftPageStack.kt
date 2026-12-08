@@ -26,6 +26,11 @@ class RaftStackPage internal constructor(
     val contentKey: String
         get() = key.contentKey
 
+    /** Allowlisted conversation surface for frame-metrics telemetry, or null for non-thread pages. */
+    val traceSurface: String? by lazy(LazyThreadSafetyMode.NONE) {
+        raftPageTraceSurfaceOf(key.pageName, key.pageData)
+    }
+
     override fun toString(): String = "RaftStackPage($contentKey)"
 }
 

@@ -19,34 +19,59 @@ import java.lang.ref.WeakReference
  * One warn line per Navigation 3 stack transition of the shell window (push, pop, predictive back
  * gesture completed or cancelled), the [RaftScrollFrameProbe] measure applied to page motion:
  * vsync cadence from the transition's start to its settled motion (frames, late frames that missed
- * at least one vsync, longest and p95 frame gap, refresh rate at start and end). Page names only.
+ * at least one vsync, longest and p95 frame gap, refresh rate at start and end). Page names,
+ * allowlisted conversation surfaces, and navigate-time IME state only.
  *
  * Cost: one Choreographer callback per vsync only while a transition runs; no allocation per frame.
  * Transitions are user driven (one at a time, each a few hundred ms), so every one gets its line.
  */
-class RaftNavTransitionFrameProbe(activity: Activity) : RaftStackTransitionListener {
+class RaftNavTransitionFrameProbe(
+    activity: Activity,
+    private val isImeOpenForActivity: (Activity) -> Boolean? = { null },
+) : RaftStackTransitionListener {
     private val activityRef = WeakReference(activity)
     private var active: ActiveTransition? = null
     private var navigateNanos = -1L
+    private var navigateImeOpen: Boolean? = null
+
+    private fun readImeOpen(): Boolean? = activityRef.get()?.let(isImeOpenForActivity)
 
     /** The stack was asked to change (open / close): the start of the next push or pop's first frame latency. */
     fun onNavigate() {
-        if (navigateNanos < 0L) navigateNanos = System.nanoTime()
+        // Predictive-back release calls stack.back() -> onNavigate() without starting a new transition;
+        // do not stamp a pending navigate while that release animation is already open.
+        if (active?.kind == RaftStackTransitionKind.PredictiveBack) return
+        val now = System.nanoTime()
+        if (navigateNanos < 0L || now - navigateNanos >= StaleNavigateNanos) {
+            navigateNanos = now
+            navigateImeOpen = readImeOpen()
+        }
     }
 
-    override fun onTransitionStarted(kind: RaftStackTransitionKind, fromPage: String, toPage: String) {
+    override fun onTransitionStarted(
+        kind: RaftStackTransitionKind,
+        fromPage: String,
+        toPage: String,
+        fromSurface: String?,
+        toSurface: String?,
+    ) {
         active?.finish(RaftStackTransitionOutcome.Interrupted)
         val now = System.nanoTime()
         // A push / pop starts at the navigate call (its first frame may have to build the page); a
         // gesture preview at its first seek. A stale stamp (no transition followed it) is dropped.
         val requested = navigateNanos.takeIf { it >= 0L && kind != RaftStackTransitionKind.PredictiveBack && now - it < StaleNavigateNanos }
+        val imeOpenAtNavigate = if (requested != null) navigateImeOpen else readImeOpen()
         navigateNanos = -1L
+        navigateImeOpen = null
         val initialInterval = frameIntervalNanos()
         val transition =
             ActiveTransition(
                 kind = kind,
                 fromPage = fromPage,
                 toPage = toPage,
+                fromSurface = fromSurface,
+                toSurface = toSurface,
+                imeOpenAtNavigate = imeOpenAtNavigate,
                 initialDisplayIntervalNanos = initialInterval,
                 stats = RaftScrollFrameStats(startNanos = requested ?: now, frameIntervalNanos = initialInterval),
             )
@@ -55,12 +80,19 @@ class RaftNavTransitionFrameProbe(activity: Activity) : RaftStackTransitionListe
     }
 
     override fun onTransitionEnded(outcome: RaftStackTransitionOutcome) {
-        navigateNanos = -1L
+        // An interrupted transition is immediately followed by the interrupting onTransitionStarted(),
+        // which consumes the navigateNanos / navigateImeOpen stamped before clearFocus ran.
+        if (outcome != RaftStackTransitionOutcome.Interrupted) {
+            navigateNanos = -1L
+            navigateImeOpen = null
+        }
         active?.finish(outcome)
     }
 
     /** The window left the screen mid transition: its line ends there. */
     fun onPaused() {
+        navigateNanos = -1L
+        navigateImeOpen = null
         active?.finish(RaftStackTransitionOutcome.Interrupted)
     }
 
@@ -71,9 +103,12 @@ class RaftNavTransitionFrameProbe(activity: Activity) : RaftStackTransitionListe
     }
 
     private inner class ActiveTransition(
-        private val kind: RaftStackTransitionKind,
+        val kind: RaftStackTransitionKind,
         private val fromPage: String,
         private val toPage: String,
+        private val fromSurface: String?,
+        private val toSurface: String?,
+        private val imeOpenAtNavigate: Boolean?,
         initialDisplayIntervalNanos: Long,
         private val stats: RaftScrollFrameStats,
     ) : Choreographer.FrameCallback, DisplayManager.DisplayListener {
@@ -213,6 +248,9 @@ class RaftNavTransitionFrameProbe(activity: Activity) : RaftStackTransitionListe
                     firstFrameMs = firstFrameMs,
                     summary = summary,
                     endFrameIntervalNanos = endFrameIntervalNanos,
+                    fromSurface = fromSurface,
+                    toSurface = toSurface,
+                    imeOpenAtNavigate = imeOpenAtNavigate,
                 ),
             )
             RaftFrameMetricsTraceReporter.reportNavTransition(
@@ -230,6 +268,9 @@ class RaftNavTransitionFrameProbe(activity: Activity) : RaftStackTransitionListe
                 endFrameIntervalNanos = endFrameIntervalNanos,
                 deviceModel = Build.MODEL,
                 osVersion = Build.VERSION.RELEASE,
+                fromSurface = fromSurface,
+                toSurface = toSurface,
+                imeOpenAtNavigate = imeOpenAtNavigate,
             )
         }
     }
@@ -242,9 +283,10 @@ class RaftNavTransitionFrameProbe(activity: Activity) : RaftStackTransitionListe
 }
 
 /**
- * The `nav_transition_frames` line: kind, outcome, the two page names, [firstFrameMs] (navigate call
- * or gesture start to the first frame after it; -1 with none), then the scroll_frames fields.
- * durationMs runs from the same start, so it includes the first frame's latency.
+ * The `nav_transition_frames` line: kind, outcome, the two page names, optional conversation
+ * surfaces and navigate-time IME state, [firstFrameMs] (navigate call or gesture start to the first
+ * frame after it; -1 with none), then the scroll_frames fields. durationMs runs from the same start,
+ * so it includes the first frame's latency.
  */
 internal fun raftNavTransitionFramesLine(
     kind: RaftStackTransitionKind,
@@ -254,9 +296,19 @@ internal fun raftNavTransitionFramesLine(
     firstFrameMs: Long,
     summary: RaftScrollFrameStats.Summary,
     endFrameIntervalNanos: Long = summary.endFrameIntervalNanos,
-): String =
-    "nav_transition_frames kind=${kind.wire} outcome=${outcome.wire} from=$fromPage to=$toPage " +
+    fromSurface: String? = null,
+    toSurface: String? = null,
+    imeOpenAtNavigate: Boolean? = null,
+): String {
+    val extras =
+        buildString {
+            fromSurface?.let { append(" fromSurface=").append(it) }
+            toSurface?.let { append(" toSurface=").append(it) }
+            imeOpenAtNavigate?.let { append(" imeOpen=").append(it) }
+        }
+    return "nav_transition_frames kind=${kind.wire} outcome=${outcome.wire} from=$fromPage to=$toPage$extras " +
         "firstFrameMs=$firstFrameMs " + summary.wireFields(endFrameIntervalNanos = endFrameIntervalNanos)
+}
 
 /** Start to first frame in whole ms (a vsync stamped just before the start counts 0); -1 when no frame came. */
 internal fun raftNavTransitionFirstFrameMs(startNanos: Long, firstFrameNanos: Long): Long =

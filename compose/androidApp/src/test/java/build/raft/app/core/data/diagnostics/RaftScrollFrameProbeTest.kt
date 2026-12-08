@@ -98,4 +98,35 @@ class RaftScrollFrameProbeTest {
         val summary = stats.summary(start + 100L * ms)
         assertEquals(interval90Hz, summary.endFrameIntervalNanos)
     }
+
+    @Test
+    fun navTransitionFramesLineIncludesOptionalSurfacesAndImeStateWhenPresent() {
+        val start = 40_000L * ms
+        val stats = RaftScrollFrameStats(startNanos = start, frameIntervalNanos = interval60Hz)
+        val summary = stats.summary(start + 100L * ms)
+        val withExtras =
+            raftNavTransitionFramesLine(
+                kind = build.raft.app.nav.RaftStackTransitionKind.Push,
+                outcome = build.raft.app.nav.RaftStackTransitionOutcome.Completed,
+                fromPage = "compose_thread",
+                toPage = "compose_thread",
+                firstFrameMs = 12L,
+                summary = summary,
+                fromSurface = "channel",
+                toSurface = "reply_thread",
+                imeOpenAtNavigate = true,
+            )
+        assertTrue(withExtras.contains("from=compose_thread to=compose_thread fromSurface=channel toSurface=reply_thread imeOpen=true firstFrameMs=12"))
+
+        val withoutExtras =
+            raftNavTransitionFramesLine(
+                kind = build.raft.app.nav.RaftStackTransitionKind.Push,
+                outcome = build.raft.app.nav.RaftStackTransitionOutcome.Completed,
+                fromPage = "compose_slock_app_shell",
+                toPage = "compose_thread",
+                firstFrameMs = 12L,
+                summary = summary,
+            )
+        assertTrue(withoutExtras.contains("from=compose_slock_app_shell to=compose_thread firstFrameMs=12"))
+    }
 }

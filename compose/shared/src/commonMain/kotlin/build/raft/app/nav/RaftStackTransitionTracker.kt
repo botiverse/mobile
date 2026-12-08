@@ -20,10 +20,17 @@ enum class RaftStackTransitionOutcome(val wire: String) {
 
 /**
  * A host's view of its stack's transitions (Android: the frame probe of each one). One
- * [onTransitionStarted] is followed by exactly one [onTransitionEnded]. Page names only (identity).
+ * [onTransitionStarted] is followed by exactly one [onTransitionEnded]. Page names and optional
+ * allowlisted conversation surfaces only (no channel/thread IDs or titles).
  */
 interface RaftStackTransitionListener {
-    fun onTransitionStarted(kind: RaftStackTransitionKind, fromPage: String, toPage: String)
+    fun onTransitionStarted(
+        kind: RaftStackTransitionKind,
+        fromPage: String,
+        toPage: String,
+        fromSurface: String? = null,
+        toSurface: String? = null,
+    )
 
     fun onTransitionEnded(outcome: RaftStackTransitionOutcome)
 }
@@ -47,12 +54,23 @@ class RaftStackTransitionTracker(var listener: RaftStackTransitionListener? = nu
     }
 
     private var keys: List<String> = emptyList()
+    private var surfaces: Map<String, String?> = emptyMap()
     private var active: Active? = null
 
-    fun onStack(contentKeys: List<String>) {
+    fun onStack(
+        contentKeys: List<String>,
+        surfacesByKey: Map<String, String?> = emptyMap(),
+    ) {
         val previous = keys
-        if (contentKeys == previous) return
+        val previousSurfaces = surfaces
+        if (contentKeys == previous) {
+            if (surfacesByKey.isNotEmpty() && surfacesByKey != previousSurfaces) {
+                surfaces = surfacesByKey
+            }
+            return
+        }
         keys = contentKeys
+        surfaces = surfacesByKey
         val oldTop = previous.lastOrNull() ?: return
         val newTop = contentKeys.lastOrNull() ?: return
         if (oldTop == newTop) return
@@ -62,7 +80,13 @@ class RaftStackTransitionTracker(var listener: RaftStackTransitionListener? = nu
             return
         }
         val kind = if (newTop in previous) RaftStackTransitionKind.Pop else RaftStackTransitionKind.Push
-        start(kind, oldTop, newTop)
+        start(
+            kind = kind,
+            fromKey = oldTop,
+            toKey = newTop,
+            fromSurface = previousSurfaces[oldTop],
+            toSurface = surfacesByKey[newTop],
+        )
     }
 
     fun onBackPreview(topKey: String) {
@@ -70,7 +94,13 @@ class RaftStackTransitionTracker(var listener: RaftStackTransitionListener? = nu
         val current = active
         if (current != null && current.kind == RaftStackTransitionKind.PredictiveBack && current.fromKey == topKey && !current.popped) return
         val below = keys.getOrNull(keys.lastIndex - 1) ?: return
-        start(RaftStackTransitionKind.PredictiveBack, topKey, below)
+        start(
+            kind = RaftStackTransitionKind.PredictiveBack,
+            fromKey = topKey,
+            toKey = below,
+            fromSurface = surfaces[topKey],
+            toSurface = surfaces[below],
+        )
     }
 
     fun onSettled(topKey: String) {
@@ -87,10 +117,22 @@ class RaftStackTransitionTracker(var listener: RaftStackTransitionListener? = nu
         end(outcome)
     }
 
-    private fun start(kind: RaftStackTransitionKind, fromKey: String, toKey: String) {
+    private fun start(
+        kind: RaftStackTransitionKind,
+        fromKey: String,
+        toKey: String,
+        fromSurface: String?,
+        toSurface: String?,
+    ) {
         if (active != null) end(RaftStackTransitionOutcome.Interrupted)
         active = Active(kind, fromKey, toKey)
-        listener?.onTransitionStarted(kind, raftStackPageNameOf(fromKey), raftStackPageNameOf(toKey))
+        listener?.onTransitionStarted(
+            kind = kind,
+            fromPage = raftStackPageNameOf(fromKey),
+            toPage = raftStackPageNameOf(toKey),
+            fromSurface = fromSurface,
+            toSurface = toSurface,
+        )
     }
 
     private fun end(outcome: RaftStackTransitionOutcome) {

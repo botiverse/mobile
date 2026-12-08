@@ -68,11 +68,24 @@ fun RaftMobilePageStackDisplay(
     // The root page never leaves the stack; guard NavDisplay's non-empty requirement anyway.
     if (stack.pages.isEmpty()) return
     val motion = remember { RaftMobileStackMotion().apply { settledTop = stack.pages.last().contentKey } }
-    val contentKeys = stack.pages.map { it.contentKey }
+    val pagesSnapshot = stack.pages.toList()
+    val contentKeys = pagesSnapshot.map { it.contentKey }
     val tracker = remember { RaftStackTransitionTracker() }
     tracker.listener = transitions
     // After the change is applied, before the scenes' motion reports (their effects run later).
-    SideEffect { tracker.onStack(contentKeys) }
+    SideEffect {
+        val surfacesByKey =
+            if (transitions != null) {
+                buildMap(pagesSnapshot.size) {
+                    for (page in pagesSnapshot) {
+                        page.traceSurface?.let { put(page.contentKey, it) }
+                    }
+                }
+            } else {
+                emptyMap()
+            }
+        tracker.onStack(contentKeys, surfacesByKey)
+    }
 
     val topOpensWithoutMotion =
         (stack.pages.last().key.pageData[RAFT_OPEN_WITHOUT_ANIMATION] as? JsonPrimitive)?.booleanOrNull == true

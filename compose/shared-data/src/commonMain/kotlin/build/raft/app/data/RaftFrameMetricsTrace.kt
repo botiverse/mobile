@@ -98,6 +98,7 @@ private val ALLOWED_FRAME_TRACE_LISTS: Set<String> =
 
 private val ALLOWED_NAV_KINDS: Set<String> = setOf("push", "pop", "predictive_back")
 private val ALLOWED_NAV_OUTCOMES: Set<String> = setOf("completed", "cancelled", "interrupted")
+private val ALLOWED_NAV_SURFACES: Set<String> = setOf("channel", "dm", "reply_thread", "task_conversation")
 private val ALLOWED_RESUME_REASONS: Set<String> = setOf("window", "hidden", "paused", "superseded")
 private val ALLOWED_SCROLL_REASONS: Set<String> = setOf("stopped", "paused", "paused_skipped")
 
@@ -119,6 +120,12 @@ private val ALLOWED_SCROLL_REASONS: Set<String> = setOf("stopped", "paused", "pa
 @RaftCoreInternalApi fun normalizeFrameTraceNavOutcome(raw: String?): String {
     val trimmed = raw?.trim().orEmpty()
     return if (trimmed in ALLOWED_NAV_OUTCOMES) trimmed else "other"
+}
+
+@RaftCoreInternalApi fun normalizeFrameTraceNavSurface(raw: String?): String? {
+    val trimmed = raw?.trim().orEmpty()
+    if (trimmed.isEmpty()) return null
+    return if (trimmed in ALLOWED_NAV_SURFACES) trimmed else "other"
 }
 
 @RaftCoreInternalApi fun normalizeFrameTraceResumeReason(raw: String?): String {
@@ -263,6 +270,9 @@ private val ALLOWED_SCROLL_REASONS: Set<String> = setOf("stopped", "paused", "pa
     recordCondition: String,
     endEpochMillis: Long,
     random: Random = Random,
+    fromSurface: String? = null,
+    toSurface: String? = null,
+    imeOpenAtNavigate: Boolean? = null,
 ): RaftWebSpanRecord {
     val clampedDurationMs = durationMs.coerceAtLeast(0L)
     val startEpochMillis = (endEpochMillis - clampedDurationMs).coerceAtLeast(0L)
@@ -272,6 +282,9 @@ private val ALLOWED_SCROLL_REASONS: Set<String> = setOf("stopped", "paused", "pa
             put("outcome", JsonPrimitive(normalizeFrameTraceNavOutcome(outcome)))
             put("from_page", JsonPrimitive(normalizeFrameTracePageName(fromPage)))
             put("to_page", JsonPrimitive(normalizeFrameTracePageName(toPage)))
+            normalizeFrameTraceNavSurface(fromSurface)?.let { put("from_surface", JsonPrimitive(it)) }
+            normalizeFrameTraceNavSurface(toSurface)?.let { put("to_surface", JsonPrimitive(it)) }
+            imeOpenAtNavigate?.let { put("ime_open_at_navigate", JsonPrimitive(it)) }
             put("duration_ms", JsonPrimitive(clampedDurationMs))
             put("frames", JsonPrimitive(frames.coerceAtLeast(0)))
             put("jank_frames", JsonPrimitive(jankFrames.coerceAtLeast(0)))
@@ -442,6 +455,9 @@ object RaftFrameMetricsTraceReporter {
         endFrameIntervalNanos: Long,
         deviceModel: String?,
         osVersion: String?,
+        fromSurface: String? = null,
+        toSurface: String? = null,
+        imeOpenAtNavigate: Boolean? = null,
     ) {
         runCatching {
             val (serverId, flags) = currentServerAndFlags() ?: return
@@ -477,6 +493,9 @@ object RaftFrameMetricsTraceReporter {
                     sampleRate = decision.sampleRate,
                     recordCondition = decision.recordCondition,
                     endEpochMillis = ProcessRaftDatetimeFoundationOwner.nowEpochMillis(),
+                    fromSurface = fromSurface,
+                    toSurface = toSurface,
+                    imeOpenAtNavigate = imeOpenAtNavigate,
                 )
             RaftClientTraceEvents.emitSpan(serverId, span, emptyList())
         }

@@ -1,18 +1,39 @@
 package build.raft.app.nav
 
+import build.raft.app.RaftThreadSurfaceKind
+import build.raft.app.WireThreadLaunchPayload
+import build.raft.app.parseRaftJsonObjectOrNull
+import build.raft.app.thread.THREAD_PAGE
+import build.raft.app.thread.threadLaunchPageData
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 /**
  * nav_transition_frames sessions: one start and one end per push, pop and predictive back gesture,
- * page names only (RaftStackTransitionTracker, fed by RaftMobilePageStackDisplay).
+ * page names and optional allowlisted conversation surfaces only (RaftStackTransitionTracker, fed
+ * by RaftMobilePageStackDisplay).
  */
 class RaftStackTransitionTrackerTest {
     private class Recorder : RaftStackTransitionListener {
         val events = mutableListOf<String>()
 
-        override fun onTransitionStarted(kind: RaftStackTransitionKind, fromPage: String, toPage: String) {
-            events += "start ${kind.wire} $fromPage>$toPage"
+        override fun onTransitionStarted(
+            kind: RaftStackTransitionKind,
+            fromPage: String,
+            toPage: String,
+            fromSurface: String?,
+            toSurface: String?,
+        ) {
+            val surfaceSuffix =
+                if (fromSurface != null || toSurface != null) {
+                    " [${fromSurface.orEmpty()}>${toSurface.orEmpty()}]"
+                } else {
+                    ""
+                }
+            events += "start ${kind.wire} $fromPage>$toPage$surfaceSuffix"
         }
 
         override fun onTransitionEnded(outcome: RaftStackTransitionOutcome) {
@@ -90,9 +111,132 @@ class RaftStackTransitionTrackerTest {
         assertEquals(emptyList<String>(), recorder.events)
     }
 
+    @Test fun `push pop and predictive back propagate conversation surfaces across stack changes`() {
+        tracker.onStack(listOf(SHELL, CHAT), mapOf(CHAT to "channel"))
+        tracker.onSettled(CHAT)
+        tracker.onStack(listOf(SHELL, CHAT, REPLY), mapOf(CHAT to "channel", REPLY to "reply_thread"))
+        tracker.onSettled(REPLY)
+        tracker.onBackPreview(REPLY)
+        tracker.onStack(listOf(SHELL, CHAT), mapOf(CHAT to "channel"))
+        tracker.onSettled(CHAT)
+        tracker.onStack(listOf(SHELL, CHAT, TASK), mapOf(CHAT to "channel", TASK to "task_conversation"))
+        tracker.onSettled(TASK)
+        tracker.onStack(listOf(SHELL, CHAT), mapOf(CHAT to "channel"))
+        tracker.onSettled(CHAT)
+        assertEquals(
+            listOf(
+                "start push compose_slock_app_shell>compose_thread [>channel]",
+                "end completed",
+                "start push compose_thread>compose_thread [channel>reply_thread]",
+                "end completed",
+                "start predictive_back compose_thread>compose_thread [reply_thread>channel]",
+                "end completed",
+                "start push compose_thread>compose_thread [channel>task_conversation]",
+                "end completed",
+                "start pop compose_thread>compose_thread [task_conversation>channel]",
+                "end completed",
+            ),
+            recorder.events,
+        )
+    }
+
+    @Test fun `raftPageTraceSurfaceOf classifies thread launch payloads and returns null for other pages`() {
+        fun pageDataOf(payload: WireThreadLaunchPayload): JsonObject =
+            parseRaftJsonObjectOrNull(threadLaunchPageData(payload).toString())!!
+
+        assertEquals(
+            "channel",
+            raftPageTraceSurfaceOf(
+                THREAD_PAGE,
+                pageDataOf(WireThreadLaunchPayload(surfaceKind = RaftThreadSurfaceKind.Channel, channelKind = "public", threadId = "ch-1")),
+            ),
+        )
+        assertEquals(
+            "channel",
+            raftPageTraceSurfaceOf(
+                THREAD_PAGE,
+                pageDataOf(WireThreadLaunchPayload(surfaceKind = RaftThreadSurfaceKind.Channel, channelKind = "joint", threadId = "ch-2")),
+            ),
+        )
+        assertEquals(
+            "dm",
+            raftPageTraceSurfaceOf(
+                THREAD_PAGE,
+                pageDataOf(WireThreadLaunchPayload(surfaceKind = RaftThreadSurfaceKind.DirectMessage, threadId = "dm-1")),
+            ),
+        )
+        assertEquals(
+            "reply_thread",
+            raftPageTraceSurfaceOf(
+                THREAD_PAGE,
+                pageDataOf(
+                    WireThreadLaunchPayload(
+                        surfaceKind = RaftThreadSurfaceKind.ReplyThread,
+                        parentChannelId = "ch-1",
+                        parentMessageId = "msg-1",
+                        parentSurfaceKind = RaftThreadSurfaceKind.Channel,
+                    ),
+                ),
+            ),
+        )
+        assertEquals(
+            "task_conversation",
+            raftPageTraceSurfaceOf(
+                THREAD_PAGE,
+                pageDataOf(WireThreadLaunchPayload(surfaceKind = RaftThreadSurfaceKind.Channel, channelKind = "task", threadId = "task-ch-1")),
+            ),
+        )
+        assertEquals(
+            "other",
+            raftPageTraceSurfaceOf(
+                THREAD_PAGE,
+                pageDataOf(WireThreadLaunchPayload(surfaceKind = "inbox", threadId = "inbox-1")),
+            ),
+        )
+        assertEquals(
+            "other",
+            raftPageTraceSurfaceOf(
+                THREAD_PAGE,
+                pageDataOf(WireThreadLaunchPayload(surfaceKind = "system", threadId = "sys-1")),
+            ),
+        )
+        assertNull(raftPageTraceSurfaceOf(THREAD_PAGE, JsonObject(mapOf("payload" to JsonPrimitive("{}")))))
+        assertNull(raftPageTraceSurfaceOf(THREAD_PAGE, JsonObject(mapOf("payload" to JsonPrimitive("not-json")))))
+        assertNull(raftPageTraceSurfaceOf("compose_slock_app_shell", JsonObject(emptyMap())))
+        assertNull(raftPageTraceSurfaceOf(THREAD_PAGE, JsonObject(emptyMap())))
+    }
+
+    @Test fun `interrupted replace and clear to shell root transitions preserve surfaces`() {
+        tracker.onStack(listOf(SHELL, CHAT), mapOf(CHAT to "channel"))
+        // Interrupted push before CHAT settles: CHAT -> REPLY
+        tracker.onStack(listOf(SHELL, CHAT, REPLY), mapOf(CHAT to "channel", REPLY to "reply_thread"))
+        tracker.onSettled(REPLY)
+        // Replace current page: REPLY -> TASK at same depth
+        tracker.onStack(listOf(SHELL, CHAT, TASK), mapOf(CHAT to "channel", TASK to "task_conversation"))
+        tracker.onSettled(TASK)
+        // Clear to shell root: TASK -> SHELL
+        tracker.onStack(listOf(SHELL), emptyMap())
+        tracker.onSettled(SHELL)
+        assertEquals(
+            listOf(
+                "start push compose_slock_app_shell>compose_thread [>channel]",
+                "end interrupted",
+                "start push compose_thread>compose_thread [channel>reply_thread]",
+                "end completed",
+                "start push compose_thread>compose_thread [reply_thread>task_conversation]",
+                "end completed",
+                "start pop compose_thread>compose_slock_app_shell [task_conversation>]",
+                "end completed",
+            ),
+            recorder.events,
+        )
+    }
+
     private companion object {
         const val SHELL = "compose_slock_app_shell#0"
         const val ABOUT = "compose_settings_native_detail#1"
         const val CHAT = "compose_thread#2"
+        const val REPLY = "compose_thread#3"
+        const val TASK = "compose_thread#4"
     }
 }
