@@ -1,0 +1,74 @@
+{
+  "formatVersion": 1,
+  "id": "frontier_hold_long_cap_live_message_releases",
+  "rule": "done_frontier_hold",
+  "title": "Inside the 90 s cap, a live message that would bring the row back ends the hold",
+  "why": "#triage:#767 (Tenny 2953b445): the longer cap only masks lag; a new message arriving live still ends the hold early, before any answer carries it.",
+  "status": "agreed",
+  "sources": {
+    "web": [
+      "packages/web/src/store/inboxDoneFrontierHold.ts",
+      "packages/web/src/store/inboxStore.ts (markDone, armInboxLocalDoneHold, applyInboxLocalDoneSuppressions, receiveChannelMessage, receiveThreadReply)"
+    ],
+    "app": [
+      "botiverse/mobile#6351 (ActivityDoneFrontierHold, port of slock#17912; capMs 10000 until ported)"
+    ]
+  },
+  "knownGaps": [
+    {
+      "client": "app",
+      "reason": "capMs is still 10000 in ActivityDoneFrontierHold (mobile#6351): the answer at 20 s already shows.",
+      "followUp": "#triage:#767 mobile port"
+    }
+  ],
+  "given": {
+    "row": {
+      "kind": "thread",
+      "marker": null,
+      "doneFrontierSeq": "500",
+      "latestMessageId": "parent-1"
+    }
+  },
+  "steps": [
+    {
+      "act": "markDone",
+      "atMs": 0
+    },
+    {
+      "act": "writeCommits",
+      "atMs": 500
+    },
+    {
+      "act": "answer",
+      "atMs": 20000,
+      "row": {
+        "marker": null,
+        "doneFrontierSeq": "500",
+        "latestMessageId": "parent-1"
+      }
+    },
+    {
+      "act": "liveMessage",
+      "atMs": 30000,
+      "quiet": false
+    },
+    {
+      "act": "answer",
+      "atMs": 30500,
+      "row": {
+        "marker": null,
+        "doneFrontierSeq": "500",
+        "latestMessageId": "parent-1"
+      }
+    }
+  ],
+  "checkpoints": [
+    {
+      "afterStep": 3,
+      "shown": false
+    }
+  ],
+  "expect": {
+    "shown": true
+  }
+}

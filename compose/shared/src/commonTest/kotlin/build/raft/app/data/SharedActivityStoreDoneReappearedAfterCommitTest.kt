@@ -758,7 +758,7 @@ class SharedActivityStoreDoneReappearedAfterCommitTest {
         assertNull(traces.reappeared().single().hold)
         traces.clear()
 
-        // Lagging answers with the same frontier stay hidden inside the 10 s cap.
+        // Lagging answers with the same frontier stay hidden inside the 90 s cap.
         inbox.serving = snapshot(listOf(row))
         store.dispatch(SharedActivityIntent.PullRefresh)
         runCurrent()
@@ -767,10 +767,10 @@ class SharedActivityStoreDoneReappearedAfterCommitTest {
         advanceTimeBy(ActivityDoneFrontierHoldMillis / 2)
         store.dispatch(SharedActivityIntent.PullRefresh)
         runCurrent()
-        assertTrue(store.state.value.items.isEmpty(), "still held inside the 10 s cap")
+        assertTrue(store.state.value.items.isEmpty(), "still held inside the 90 s cap")
         assertTrue(traces.reappeared().isEmpty())
 
-        // Past the 10 s cap, the list shows what the server sent and reports hold=frontier once.
+        // Past the 90 s cap, the list shows what the server sent and reports hold=frontier once.
         advanceTimeBy(ActivityDoneFrontierHoldMillis / 2 + 1L)
         store.dispatch(SharedActivityIntent.PullRefresh)
         runCurrent()
@@ -859,20 +859,27 @@ class SharedActivityStoreDoneReappearedAfterCommitTest {
         store.dispatch(SharedActivityIntent.MarkDone(row))
         runCurrent()
 
-        // Write lands 8 s after the press; the 10 s cap restarts at commit.
-        advanceTimeBy(8_000L)
+        // Write lands 15 s after the press (past the old 10 s cap, inside the 90 s in-flight bound);
+        // an intervening refresh while in flight keeps the row hidden, and the 90 s cap restarts at commit.
+        advanceTimeBy(12_000L)
+        inbox.serving = snapshot(listOf(row))
+        store.dispatch(SharedActivityIntent.PullRefresh)
+        runCurrent()
+        assertTrue(store.state.value.items.isEmpty(), "held while write is in flight past old 10 s cap")
+
+        advanceTimeBy(3_000L)
         gate.complete(Unit)
         runCurrent()
         traces.clear()
 
-        // 13 s after press, 5 s after write: still hidden.
+        // 60 s after press, 45 s after write: still hidden.
         advanceTimeBy(ActivityDoneFrontierHoldMillis / 2)
         inbox.serving = snapshot(listOf(row))
         store.dispatch(SharedActivityIntent.PullRefresh)
         runCurrent()
-        assertTrue(store.state.value.items.isEmpty(), "held: within 10 s from write commit")
+        assertTrue(store.state.value.items.isEmpty(), "held: within 90 s from write commit")
 
-        // Past 10 s from write commit: shown.
+        // Past 90 s from write commit: shown.
         advanceTimeBy(ActivityDoneFrontierHoldMillis / 2 + 1L)
         store.dispatch(SharedActivityIntent.PullRefresh)
         runCurrent()
@@ -1239,8 +1246,8 @@ class SharedActivityStoreDoneReappearedAfterCommitTest {
         runCurrent()
         traces.clear()
 
-        // Past the 10 s frontier cap, marker-held Done stays hidden on its 90 s hold.
-        advanceTimeBy(ActivityDoneFrontierHoldMillis + 5_000L)
+        // Inside the 90 s marker hold, marker-held Done stays hidden on its own hold.
+        advanceTimeBy(ActivityLocalMutationHoldMillis / 2)
         inbox.serving = snapshot(listOf(row))
         store.dispatch(SharedActivityIntent.PullRefresh)
         runCurrent()
@@ -1255,5 +1262,42 @@ class SharedActivityStoreDoneReappearedAfterCommitTest {
         assertEquals(true, event.held)
         assertEquals(ActivityDoneHoldKind.Marker, event.hold)
         assertEquals("marker", event.toTraceAttrs()["hold"]?.jsonPrimitive?.content)
+    }
+
+    // #triage:#767: cap matches ActivityLocalMutationHoldMillis (90 s), survives 25 s burst lag,
+    // and still releases immediately inside the 90 s cap when a newer latest message arrives.
+    @Test
+    fun frontierHoldCapMatchesMarkerHoldSurvivesBurstLagAndReleasesEarlyOnNewMessage() = runTest {
+        assertEquals(ActivityLocalMutationHoldMillis, ActivityDoneFrontierHoldMillis)
+        val row = noReplyThreadRow(latestActivitySeq = "500", doneFrontierSeq = "500", latestActivityMessageId = "parent-767")
+        val inbox = MutableInboxRepository(snapshot(listOf(row)))
+        val traces = mutableListOf<Pair<String, ActivityDoneTraceEvent>>()
+        val store = testStore(inbox, traces)
+        store.dispatch(SharedActivityIntent.LoadInitial)
+        runCurrent()
+
+        inbox.serving = snapshot(emptyList())
+        store.dispatch(SharedActivityIntent.MarkDone(row))
+        runCurrent()
+        traces.clear()
+
+        // 25 s after write: same frontier and latest message stays hidden (past the old 10 s cap).
+        advanceTimeBy(25_000L)
+        inbox.serving = snapshot(listOf(row))
+        store.dispatch(SharedActivityIntent.PullRefresh)
+        runCurrent()
+        assertTrue(store.state.value.items.isEmpty(), "held through 25 s read-model lag")
+        assertTrue(traces.reappeared().isEmpty())
+
+        // 30 s after write: server reports a new latest message id -> hold ends immediately.
+        advanceTimeBy(5_000L)
+        val updated = noReplyThreadRow(latestActivitySeq = "500", doneFrontierSeq = "500", latestActivityMessageId = "reply-767")
+        inbox.serving = snapshot(listOf(updated))
+        store.dispatch(SharedActivityIntent.PullRefresh)
+        runCurrent()
+        assertEquals(listOf(row.key), store.state.value.items.map { it.key })
+        val event = traces.reappeared().single()
+        assertEquals(true, event.held)
+        assertEquals(ActivityDoneHoldKind.Frontier, event.hold)
     }
 }

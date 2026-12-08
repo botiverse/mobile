@@ -6,10 +6,11 @@ import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 
 /**
- * Cap for a no-marker Done's exact-frontier hold (`botiverse/slock` #17912, `#triage:#694`,
- * `INBOX_DONE_FRONTIER_HOLD_MS = 10_000`), restarted when the Done write succeeds.
+ * Cap for a no-marker Done's exact-frontier hold (`botiverse/slock` #17912 / #18637 / #18641,
+ * `#triage:#694` / `#triage:#767`, `INBOX_DONE_FRONTIER_HOLD_MS = 90_000`), matching
+ * [ActivityLocalMutationHoldMillis] both while the write is in flight and after the write succeeds.
  */
-@RaftCoreInternalApi const val ActivityDoneFrontierHoldMillis: Long = 10_000L
+@RaftCoreInternalApi const val ActivityDoneFrontierHoldMillis: Long = ActivityLocalMutationHoldMillis
 
 /**
  * The row's latest message id for frontier-hold equality (`botiverse/slock` #17912
