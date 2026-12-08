@@ -1052,7 +1052,7 @@ class ChannelSettingsStoreTest {
         val dataSource =
             RealChannelSettingsDataSource(
                 route = route(),
-                authStore = InMemoryRaftAuthSessionStore(sampleSession()),
+                authStore = authStore(),
                 owner = routeOwner(),
                 gateway = FixedChannelSettingsGateway(network),
             )
