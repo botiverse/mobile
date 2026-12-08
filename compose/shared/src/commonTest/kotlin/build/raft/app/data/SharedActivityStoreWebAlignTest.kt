@@ -843,4 +843,55 @@ class SharedActivityStoreWebAlignTest {
             failedIncrementalAttrs.getValue("meta").jsonObject.getValue("outcomeDetail").jsonPrimitive.content,
         )
     }
+
+    @Test
+    fun visibilityRefreshIsSkippedWhenSyncInboxRowsCoversFreshAllListButManualPullAndDownSocketStillRead() = runTest {
+        val row = activityItem("ch-1", unreadCount = 1).copy(latestActivitySeq = "10", readStateLatestActivitySeq = "10")
+        val inbox =
+            RecordingInbox(
+                listOf(
+                    snapshot(listOf(row)),
+                    snapshot(listOf(row.copy(latestActivitySeq = "11", unreadCount = 2))),
+                    snapshot(listOf(row.copy(latestActivitySeq = "12", unreadCount = 3))),
+                    snapshot(listOf(row.copy(latestActivitySeq = "13", unreadCount = 4))),
+                )
+            )
+        var socketDownMs: Long? = null
+        val logs = mutableListOf<String>()
+        val store =
+            activityStore(
+                scope = backgroundScope,
+                inboxRepository = inbox,
+                nowMillis = { testScheduler.currentTime },
+                diagnosticsLogger = { logs += it },
+                inboxInPlaceEnabled = { true },
+                inboxRowPositionEnabled = { true },
+                syncInboxRowsEnabled = { true },
+                socketDownForMillis = { socketDownMs },
+            )
+        store.dispatch(SharedActivityIntent.LoadInitial)
+        runCurrent()
+        assertEquals(1, inbox.listReads.size)
+
+        // Normal navigation return to Activity (active_edge -> Refresh) skips redundant full reload.
+        store.dispatch(SharedActivityIntent.Refresh)
+        runCurrent()
+        assertEquals(1, inbox.listReads.size, "visibility Refresh skipped while sync_inbox_rows_v0 keeps All fresh")
+        assertTrue(logs.any { "phase=skip reason=sync_inbox_rows_covered" in it }, logs.joinToString("\n"))
+
+        // Manual pull always reads.
+        store.dispatch(SharedActivityIntent.PullRefresh)
+        runCurrent()
+        assertEquals(2, inbox.listReads.size, "manual PullRefresh still reads")
+
+        // Explicit freshness catch-up (reconnect/gap) always reads.
+        assertTrue(store.refreshForFreshness())
+        assertEquals(3, inbox.listReads.size, "refreshForFreshness still reads")
+
+        // Socket down -> visibility Refresh falls back to reading.
+        socketDownMs = 5_000L
+        store.dispatch(SharedActivityIntent.Refresh)
+        runCurrent()
+        assertEquals(4, inbox.listReads.size, "visibility Refresh reads when socket is down")
+    }
 }
