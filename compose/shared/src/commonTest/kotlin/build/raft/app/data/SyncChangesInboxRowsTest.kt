@@ -221,13 +221,13 @@ class SyncChangesInboxRowsTest {
             calls += "activity:$reason"
         }
 
-        override fun applyInboxRows(serverId: String, changes: List<RaftSyncInboxRowChange>): RaftSyncInboxRowsOutcome {
+        override suspend fun applyInboxRows(serverId: String, changes: List<RaftSyncInboxRowChange>): RaftSyncInboxRowsOutcome {
             calls += "inbox_rows"
             applied += changes
             return outcome(changes)
         }
 
-        override fun applyRemoteDone(serverId: String, channelId: String, doneFrontierSeq: String?): ActivityRemoteDoneOutcome {
+        override suspend fun applyRemoteDone(serverId: String, channelId: String, doneFrontierSeq: String?): ActivityRemoteDoneOutcome {
             calls += "remote_done:$channelId"
             return ActivityRemoteDoneOutcome.Removed
         }

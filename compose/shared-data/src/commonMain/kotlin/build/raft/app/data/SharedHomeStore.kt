@@ -635,9 +635,11 @@ private data class HomeNotificationAuthority(
      * [SharedHomeShellStore]'s outcome-tracked [RaftFreshnessGate] (#wg-mobile-feedback:#274).
      */
     suspend fun refreshVisibleForegroundForFreshness(): Boolean {
-        dispatchVisibleForegroundRefresh()
-        val activeJob = loadJob
-        val activeOutcome = loadOutcome
+        val (activeJob, activeOutcome) =
+            scope.raftWithStoreScope {
+                dispatchVisibleForegroundRefresh()
+                loadJob to loadOutcome
+            }
         activeJob?.join()
         return activeOutcome?.await() ?: false
     }
@@ -713,6 +715,12 @@ private data class HomeNotificationAuthority(
      * snapshots are owned by the persistence slice and are deliberately left untouched.
      */
     fun reset() {
+        scope.raftRunOnStoreScope {
+            resetOnStore()
+        }
+    }
+
+    private fun resetOnStore() {
         homeSessionGeneration.incrementAndGet()
         clearRealtimeUnreadWatches()
         synchronized(realtimeRowGuardLock) {
@@ -945,6 +953,12 @@ private data class HomeNotificationAuthority(
     }
 
     suspend fun accept(intent: SharedHomeIntent) {
+        scope.raftWithStoreScope {
+            acceptOnStore(intent)
+        }
+    }
+
+    private suspend fun acceptOnStore(intent: SharedHomeIntent) {
         withStateDiagnosticsContext(intent) {
             when (intent) {
             SharedHomeIntent.Start -> {
@@ -1725,6 +1739,12 @@ private data class HomeNotificationAuthority(
     }
 
     @RaftCoreInternalApi fun applyReadStateV1Projection(owner: ReadStateV1ProductionOwner, fact: ReadStateV1Fact) {
+        scope.raftRunOnStoreScope {
+            applyReadStateV1ProjectionOnStore(owner, fact)
+        }
+    }
+
+    private fun applyReadStateV1ProjectionOnStore(owner: ReadStateV1ProductionOwner, fact: ReadStateV1Fact) {
         val content = _state.value.content as? SharedHomeContentState.Content ?: return
         val currentOwner =
             readReceiptOwnerFactory
@@ -5256,6 +5276,12 @@ private data class HomeNotificationAuthority(
     }
 
     @RaftCoreInternalApi fun applyReadReceiptPrediction(prediction: ReadReceiptPrediction) {
+        scope.raftRunOnStoreScope {
+            applyReadReceiptPredictionOnStore(prediction)
+        }
+    }
+
+    private fun applyReadReceiptPredictionOnStore(prediction: ReadReceiptPrediction) {
         synchronized(readProjectionOwnerLock) {
             onReadReceiptPredictionOwnerEntered()
             val current = _state.value.content as? SharedHomeContentState.Content ?: return@synchronized
@@ -5273,6 +5299,12 @@ private data class HomeNotificationAuthority(
     }
 
     @RaftCoreInternalApi fun handleReadReceiptFailure(request: ReadReceiptRequest) {
+        scope.raftRunOnStoreScope {
+            handleReadReceiptFailureOnStore(request)
+        }
+    }
+
+    private fun handleReadReceiptFailureOnStore(request: ReadReceiptRequest) {
         val shouldRefresh =
             synchronized(readProjectionOwnerLock) {
                 val current = _state.value.content as? SharedHomeContentState.Content ?: return@synchronized false
@@ -5285,6 +5317,12 @@ private data class HomeNotificationAuthority(
     }
 
     @RaftCoreInternalApi fun hydrateDirectMessagePreview(intent: SharedHomeIntent.HydrateDirectMessagePreview) {
+        scope.raftRunOnStoreScope {
+            hydrateDirectMessagePreviewOnStore(intent)
+        }
+    }
+
+    private fun hydrateDirectMessagePreviewOnStore(intent: SharedHomeIntent.HydrateDirectMessagePreview) {
         val current = _state.value.content as? SharedHomeContentState.Content ?: return
         if (current.snapshot.server.id != intent.serverId) return
         if (intent.accountId.isNotBlank() && current.snapshot.currentMember.id.value != intent.accountId) return
@@ -5323,8 +5361,10 @@ private data class HomeNotificationAuthority(
      * snapshot — whether it is currently active or cached in [contentByServer].
      */
     @RaftCoreInternalApi fun applyLocalMessageWrite(write: SyncCoreLocalMessageWrite) {
-        synchronized(readProjectionOwnerLock) {
-            applyLocalMessageWriteLocked(write)
+        scope.raftRunOnStoreScope {
+            synchronized(readProjectionOwnerLock) {
+                applyLocalMessageWriteLocked(write)
+            }
         }
     }
 
@@ -5528,6 +5568,12 @@ private data class HomeNotificationAuthority(
      * active state and cached [contentByServer].
      */
     @RaftCoreInternalApi fun applyLocalViewerStateWrite(write: SyncCoreViewerStateWrite) {
+        scope.raftRunOnStoreScope {
+            applyLocalViewerStateWriteOnStore(write)
+        }
+    }
+
+    private fun applyLocalViewerStateWriteOnStore(write: SyncCoreViewerStateWrite) {
         if (write is SyncCoreViewerStateWrite.ThreadFollowChanged) {
             if (write.following && write.parentChannelId != null) {
                 dispatch(

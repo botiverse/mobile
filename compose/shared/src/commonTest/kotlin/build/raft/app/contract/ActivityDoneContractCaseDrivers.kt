@@ -358,7 +358,7 @@ private class RemoteDoneSyncTargets(private val store: SharedActivityStore) : Ra
         activityRefreshed = true
     }
 
-    override fun applyRemoteDone(serverId: String, channelId: String, doneFrontierSeq: String?): ActivityRemoteDoneOutcome =
+    override suspend fun applyRemoteDone(serverId: String, channelId: String, doneFrontierSeq: String?): ActivityRemoteDoneOutcome =
         store.applyRemoteDone(channelId, doneFrontierSeq)
 
     override suspend fun refreshChannelMembers(

@@ -302,6 +302,7 @@ internal fun rememberThreadSettingsLinks(
                 payload.longMessageCollapseConversationId(
                     homeContent = sharedHomeState.content,
                     taskParentChannelId = taskConversationParentChannelId,
+                    serverId = currentSession?.currentServerId,
                 ),
             completePanel = { panel, homeContent, onLeave -> completeChannelSettingsPanel(panel, homeContent, onLeave) },
             onOpenMembers = { add ->

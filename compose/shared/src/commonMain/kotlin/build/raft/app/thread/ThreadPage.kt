@@ -3268,6 +3268,8 @@ private fun SharedThreadRouteContentContent(
                 payload.longMessageCollapseConversationId(
                     homeContent = sharedHomeState.content,
                     taskParentChannelId = taskConversation.parentChannelId,
+                    knownLounges = currentServerId?.let { knownLounges[it] },
+                    serverId = currentServerId,
                 )
         )
     val longMessageCollapseEnabled = longMessageCollapseConversationSetting.effective

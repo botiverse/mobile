@@ -1014,6 +1014,17 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
     }
 
     fun dispatch(intent: SharedActivityIntent) {
+        if (intent is SharedActivityIntent.SurfaceActive) {
+            panelActive = intent.active
+            panelActiveWake.value = intent.active
+            return
+        }
+        scope.raftRunOnStoreScope {
+            dispatchOnStore(intent)
+        }
+    }
+
+    private fun dispatchOnStore(intent: SharedActivityIntent) {
         when (intent) {
             // On the store scope: the shell dispatches from its UI thread, and the switch writes state.
             is SharedActivityIntent.ServerSelected -> scope.launch { selectServer(intent) }
@@ -1131,6 +1142,12 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
      * realtime event (feedback bc6e392e: up to 17 s).
      */
     suspend fun applyLiveRealtime(intent: SharedActivityIntent) {
+        scope.raftWithStoreScope {
+            applyLiveRealtimeOnStore(intent)
+        }
+    }
+
+    private suspend fun applyLiveRealtimeOnStore(intent: SharedActivityIntent) {
         val event =
             when (intent) {
                 is SharedActivityIntent.ApplyRealtimeEvent -> intent.event
@@ -1315,8 +1332,11 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         var succeeded = false
         var cancelled = false
         try {
-            dispatch(SharedActivityIntent.Refresh)
-            val (job, outcome) = synchronized(realtimeOwnerLock) { loadJob to loadOutcome }
+            val (job, outcome) =
+                scope.raftWithStoreScope {
+                    dispatchOnStore(SharedActivityIntent.Refresh)
+                    synchronized(realtimeOwnerLock) { loadJob to loadOutcome }
+                }
             job?.join()
             succeeded = outcome?.await() ?: false
             return succeeded
@@ -1353,18 +1373,21 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         var succeeded = false
         var cancelled = false
         try {
-            val activeExisting = synchronized(realtimeOwnerLock) { loadJob?.takeIf { it.isActive } }
-            if (activeExisting == null) {
-                load(
-                    refresh = true,
-                    pullRefresh = false,
-                    backgroundRefresh = true,
-                    headerIndicator = false,
-                    intent = SharedActivityIntent.SilentPull,
-                    fetchReason = InboxFetchReason.Visibility,
-                )
-            }
-            val (job, outcome) = synchronized(realtimeOwnerLock) { loadJob to loadOutcome }
+            val (job, outcome) =
+                scope.raftWithStoreScope {
+                    val activeExisting = synchronized(realtimeOwnerLock) { loadJob?.takeIf { it.isActive } }
+                    if (activeExisting == null) {
+                        load(
+                            refresh = true,
+                            pullRefresh = false,
+                            backgroundRefresh = true,
+                            headerIndicator = false,
+                            intent = SharedActivityIntent.SilentPull,
+                            fetchReason = InboxFetchReason.Visibility,
+                        )
+                    }
+                    synchronized(realtimeOwnerLock) { loadJob to loadOutcome }
+                }
             job?.join()
             succeeded = outcome?.await() ?: false
             return succeeded
@@ -1458,6 +1481,12 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
     }
 
     fun reset() {
+        scope.raftRunOnStoreScope {
+            resetOnStore()
+        }
+    }
+
+    private fun resetOnStore() {
         clear()
         presentationStore.clear()
         synchronized(realtimeOwnerLock) {
@@ -2616,11 +2645,13 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
      * responses until the server catches up.
      */
     fun applyLocalMessageWrite(write: SyncCoreLocalMessageWrite) {
-        val reconcileJob =
-            synchronized(realtimeOwnerLock) {
-                applyLocalMessageWriteLocked(write)
-            }
-        reconcileJob?.start()
+        scope.raftRunOnStoreScope {
+            val reconcileJob =
+                synchronized(realtimeOwnerLock) {
+                    applyLocalMessageWriteLocked(write)
+                }
+            reconcileJob?.start()
+        }
     }
 
     /**
@@ -2630,8 +2661,10 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
      * principalId)` Activity row at 0ms without waiting for WebSocket echo.
      */
     @RaftCoreInternalApi fun applyLocalViewerStateWrite(write: SyncCoreViewerStateWrite) {
-        synchronized(realtimeOwnerLock) {
-            applyLocalViewerStateWriteLocked(write)
+        scope.raftRunOnStoreScope {
+            synchronized(realtimeOwnerLock) {
+                applyLocalViewerStateWriteLocked(write)
+            }
         }
     }
 
@@ -5248,6 +5281,12 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
     }
 
     @RaftCoreInternalApi fun applyReadStateV1Projection(owner: ReadStateV1ProductionOwner, fact: ReadStateV1Fact) {
+        scope.raftRunOnStoreScope {
+            applyReadStateV1ProjectionOnStore(owner, fact)
+        }
+    }
+
+    private fun applyReadStateV1ProjectionOnStore(owner: ReadStateV1ProductionOwner, fact: ReadStateV1Fact) {
         val reconcileJob = synchronized(realtimeOwnerLock) {
             val current = _state.value
             val serverId = current.ownerServerId ?: return@synchronized null
@@ -7815,6 +7854,15 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         prediction: ReadReceiptPrediction,
         unreadFlipSource: ActivityUnreadFlipSource? = null,
     ) {
+        scope.raftRunOnStoreScope {
+            applyReadReceiptPredictionOnStore(prediction, unreadFlipSource)
+        }
+    }
+
+    private fun applyReadReceiptPredictionOnStore(
+        prediction: ReadReceiptPrediction,
+        unreadFlipSource: ActivityUnreadFlipSource? = null,
+    ) {
         synchronized(realtimeOwnerLock) {
             onReadReceiptPredictionOwnerEntered()
             val effectiveFlipSource =
@@ -7897,6 +7945,12 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
     }
 
     @RaftCoreInternalApi fun handleReadReceiptFailure(request: ReadReceiptRequest) {
+        scope.raftRunOnStoreScope {
+            handleReadReceiptFailureOnStore(request)
+        }
+    }
+
+    private fun handleReadReceiptFailureOnStore(request: ReadReceiptRequest) {
         val shouldRefresh =
             synchronized(realtimeOwnerLock) {
                 val current = _state.value
@@ -7924,6 +7978,17 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
      * pending backstop.
      */
     @RaftCoreInternalApi fun handleReadReceiptResult(
+        request: ReadReceiptRequest,
+        succeeded: Boolean,
+        maxReadSeq: Long? = null,
+        readSeq: Long? = null,
+    ) {
+        scope.raftRunOnStoreScope {
+            handleReadReceiptResultOnStore(request, succeeded, maxReadSeq, readSeq)
+        }
+    }
+
+    private fun handleReadReceiptResultOnStore(
         request: ReadReceiptRequest,
         succeeded: Boolean,
         maxReadSeq: Long? = null,
@@ -8211,6 +8276,12 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
      * conversation is held, no frontier, a thread row (a thread's Done comes as `follow`), or a row
      * without `latestActivitySeq`.
      */
+    @RaftCoreInternalApi suspend fun applyRemoteDoneOnStore(
+        channelId: String,
+        doneFrontierSeq: String?,
+    ): ActivityRemoteDoneOutcome =
+        scope.raftWithStoreScope { applyRemoteDone(channelId, doneFrontierSeq) }
+
     @RaftCoreInternalApi fun applyRemoteDone(channelId: String, doneFrontierSeq: String?): ActivityRemoteDoneOutcome =
         synchronized(realtimeOwnerLock) {
             val current = _state.value
@@ -8271,6 +8342,12 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
      *   shows; a `done` one is held against a lagging list like a Done made here.
      * A row that does not read (or is not the rule's: a joint row) re-reads the list.
      */
+    @RaftCoreInternalApi suspend fun applySyncInboxRowsOnStore(
+        serverId: String,
+        changes: List<RaftSyncInboxRowChange>,
+    ): RaftSyncInboxRowsOutcome =
+        scope.raftWithStoreScope { applySyncInboxRows(serverId, changes) }
+
     @RaftCoreInternalApi fun applySyncInboxRows(serverId: String, changes: List<RaftSyncInboxRowChange>): RaftSyncInboxRowsOutcome {
         var job: Job? = null
         val outcome =

@@ -5,6 +5,7 @@ import build.raft.app.data.HomeDirectMessageRow
 import build.raft.app.data.HomeSnapshot
 import build.raft.app.data.InMemoryRaftKeyValueStore
 import build.raft.app.data.KeyValueChatLayoutPreferenceStore
+import build.raft.app.data.RaftAgentLounge
 import build.raft.app.data.RaftLongMessageCollapsePreferenceStore
 import build.raft.app.data.SharedHomeContentState
 import build.raft.app.data.StoredAuthSession
@@ -461,6 +462,108 @@ class RaftLongMessageCollapseTest {
                 status = "content",
                 joined = true,
             ).longMessageCollapseConversationId(homeContent = homeContent)
+        )
+        // Durable stand-in frames and frames whose canonical membership is still unknown fail closed on Home membership.
+        assertNull(
+            RaftThreadScreenPayload(
+                surfaceKind = RaftThreadSurfaceKind.Channel,
+                sourceThreadId = "unjoined-ch",
+                status = "content",
+                durableLastKnown = true,
+                joined = true,
+            ).longMessageCollapseConversationId(homeContent = homeContent)
+        )
+        assertEquals(
+            "joined-ch",
+            RaftThreadScreenPayload(
+                surfaceKind = RaftThreadSurfaceKind.Channel,
+                sourceThreadId = "joined-ch",
+                status = "content",
+                durableLastKnown = true,
+                joined = true,
+            ).longMessageCollapseConversationId(homeContent = homeContent)
+        )
+        assertNull(
+            RaftThreadScreenPayload(
+                surfaceKind = RaftThreadSurfaceKind.Channel,
+                sourceThreadId = "unjoined-ch",
+                status = "content",
+                canonicalAccessKnown = false,
+                joined = true,
+            ).longMessageCollapseConversationId(homeContent = homeContent)
+        )
+    }
+
+    @Test
+    fun unjoinedAgentLoungeSkipsDisplaySettingsEvenWithSyntheticJoinedTrue() {
+        val knownLounges =
+            mapOf(
+                "lounge-unjoined" to
+                    RaftAgentLounge(
+                        channelId = ChannelId("lounge-unjoined"),
+                        agentId = "agent-1",
+                        joined = false,
+                        canPost = true,
+                    ),
+                "lounge-joined" to
+                    RaftAgentLounge(
+                        channelId = ChannelId("lounge-joined"),
+                        agentId = "agent-2",
+                        joined = true,
+                        canPost = true,
+                    ),
+            )
+        // Settled Lounge payloads stamp synthetic joined = true so the composer opens without a Join step,
+        // yet the server rejects /message-display-settings with 404 channel_not_found when joined == false.
+        assertNull(
+            RaftThreadScreenPayload(
+                surfaceKind = RaftThreadSurfaceKind.Channel,
+                sourceThreadId = "lounge-unjoined",
+                status = "content",
+                joined = true,
+            ).longMessageCollapseConversationId(homeContent = null, knownLounges = knownLounges)
+        )
+        assertEquals(
+            "lounge-joined",
+            RaftThreadScreenPayload(
+                surfaceKind = RaftThreadSurfaceKind.Channel,
+                sourceThreadId = "lounge-joined",
+                status = "content",
+                joined = true,
+            ).longMessageCollapseConversationId(homeContent = null, knownLounges = knownLounges)
+        )
+        // Reply threads and task conversations inside an unjoined Lounge also skip display settings.
+        assertNull(
+            RaftThreadScreenPayload(
+                surfaceKind = RaftThreadSurfaceKind.ReplyThread,
+                sourceThreadId = "reply-1",
+                parentChannelId = "lounge-unjoined",
+                status = "content",
+                joined = true,
+            ).longMessageCollapseConversationId(homeContent = null, knownLounges = knownLounges)
+        )
+        assertNull(
+            RaftThreadScreenPayload(
+                surfaceKind = RaftThreadSurfaceKind.Channel,
+                channelKind = RaftTaskConversationChannelKind,
+                sourceThreadId = "task-conv-1",
+                status = "content",
+                joined = true,
+            ).longMessageCollapseConversationId(
+                homeContent = null,
+                taskParentChannelId = ChannelId("lounge-unjoined"),
+                knownLounges = knownLounges,
+            )
+        )
+        assertEquals(
+            "lounge-joined",
+            RaftThreadScreenPayload(
+                surfaceKind = RaftThreadSurfaceKind.ReplyThread,
+                sourceThreadId = "reply-2",
+                parentChannelId = "lounge-joined",
+                status = "content",
+                joined = true,
+            ).longMessageCollapseConversationId(homeContent = null, knownLounges = knownLounges)
         )
     }
 
