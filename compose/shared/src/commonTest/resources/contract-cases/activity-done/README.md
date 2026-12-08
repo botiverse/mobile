@@ -30,10 +30,27 @@ schema.
   marker hold; a row with neither (older server) takes no hold.
   slock#17912 ↔ mobile#6351.
 
-**`capMs` = 10000**, from the successful write (not the press). It is a
+**`capMs` = 90000**, from the successful write (not the press). It is a
 constant of the rule, not a case field. The bound is inclusive: an answer is
 kept out while `now <= writeAt + capMs` (web `inboxDoneFrontierHoldKeepsOut`,
 the app's `ActivityDoneFrontierHold`), so at `writeAt + capMs + 1` it shows.
+It is the marker hold's bound (the 60 s stale-cache copy + RisingWave lag).
+It was 10000 (relists measured up to ~9 s) until #triage:#767: under a burst
+of Dones (one tab, 189 in 2.5 min) RisingWave lagged 21-30 s behind the write
+and 30 rows were listed again. The hold only covers an answer with exactly the
+frontier and latest message Done covered, so the longer cap only keeps out a
+server still serving what Done covered. While the write is in flight
+(between `markDone` and `writeCommits`) the hold stands too, bounded by the
+same 90000 from the press so a write that never settles does not hide the row
+for good (web since #triage:#767, slock#18637).
+The 90 s cap only masks read-model lag (Tenny, #triage:#767; the lag itself
+is tracked separately): the hold still ends early when the served row changes
+(another frontier or latest message) or a live message would bring the row
+back, and a reconnect reads the list again, so a message missed while
+disconnected shows through that read. Cases
+`frontier_hold_long_cap_new_message_shows` and
+`frontier_hold_long_cap_live_message_releases` pin the early end past the
+old 10 s.
 
 Plain JSON: `case.schema.json` (JSON Schema 2020-12) and one case per file in
 `cases/`.
