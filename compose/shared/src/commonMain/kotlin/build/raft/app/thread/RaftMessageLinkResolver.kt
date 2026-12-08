@@ -1008,7 +1008,7 @@ private fun List<HomeDirectMessageWireDto>.findDmChannelForThreadRefHandoff(
         when (parsed.peerKind) {
             MemberKind.Human -> "user"
             MemberKind.Agent -> "agent"
-            null -> null
+            else -> null
         }
     return firstOrNull { dm ->
         (
