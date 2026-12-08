@@ -2671,6 +2671,30 @@ class KmpVisualScreenshotCaptureTest {
         )
     }
 
+    // The Agent page's Usage tab over slock's agent-usage fixture (AgentUsageVisualFixture.kt,
+    // web AgentUsageTabCases.tsx): the Codex agent, and the mixed-model agent.
+    @Test
+    fun captureMembersAgentDetailUsage() {
+        captureKmpComponentCase(
+            caseId = "components.members.agent-detail.usage",
+            pageName = "compose_members_agent_usage_visual",
+            pageData = JSONObject().put("agent", "codex"),
+            crop = FULL_VIEWPORT_CROP,
+            settleMs = 2_000
+        )
+    }
+
+    @Test
+    fun captureMembersAgentDetailUsageMixed() {
+        captureKmpComponentCase(
+            caseId = "components.members.agent-detail.usage.mixed",
+            pageName = "compose_members_agent_usage_visual",
+            pageData = JSONObject().put("agent", "mixed"),
+            crop = FULL_VIEWPORT_CROP,
+            settleMs = 2_000
+        )
+    }
+
     @Test
     fun captureMembersHumanDetailProfileScreen() {
         captureKmpComponentCase(

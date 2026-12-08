@@ -2,6 +2,7 @@ package build.raft.app.data
 
 import build.raft.app.members.AgentUsagePluralForm
 import build.raft.app.MemberDetailAccessMode
+import build.raft.app.format.RaftFormatLocale
 import build.raft.app.members.MembersAgentDetailTab
 import build.raft.app.members.agentUsagePluralForm
 import build.raft.app.members.membersAgentDetailTabsForAccess
@@ -304,5 +305,16 @@ class AgentUsageTest {
         assertEquals(MembersAgentDetailTab.Usage, "usage".toMembersAgentDetailTabOrNull())
         val reordered = membersOrderedAgentTabs(visibleTabs, listOf("usage", "profile"))
         assertEquals(MembersAgentDetailTab.Usage, reordered.first())
+    }
+
+    @Test
+    fun countsGroupLikeIntlNumberFormat() {
+        assertEquals("3,775", formatAgentUsageCount(3775L, RaftFormatLocale.English))
+        assertEquals("1,234,567", formatAgentUsageCount(1_234_567L, RaftFormatLocale.SimplifiedChinese))
+        assertEquals("999", formatAgentUsageCount(999L, RaftFormatLocale.Japanese))
+        assertEquals("3.775", formatAgentUsageCount(3775L, RaftFormatLocale.BrazilianPortuguese))
+        assertEquals("3\u00A0775", formatAgentUsageCount(3775L, RaftFormatLocale.Russian))
+        assertEquals("3775", formatAgentUsageCount(3775L, RaftFormatLocale.Spanish))
+        assertEquals("13.775", formatAgentUsageCount(13_775L, RaftFormatLocale.Spanish))
     }
 }

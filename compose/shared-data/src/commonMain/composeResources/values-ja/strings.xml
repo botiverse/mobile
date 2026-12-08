@@ -7133,9 +7133,9 @@
     <string name="agent_usage_context">コンテキスト</string>
     <string name="agent_usage_cache_share">入力の %1$s</string>
     <string name="agent_usage_per_turn">1 ターンあたり</string>
-    <string name="agent_usage_per_turn_value_one">%1$s · %2$d ターン</string>
-    <string name="agent_usage_per_turn_value_few">%1$s · %2$d ターン</string>
-    <string name="agent_usage_per_turn_value_other">%1$s · %2$d ターン</string>
+    <string name="agent_usage_per_turn_value_one">%1$s · %2$s ターン</string>
+    <string name="agent_usage_per_turn_value_few">%1$s · %2$s ターン</string>
+    <string name="agent_usage_per_turn_value_other">%1$s · %2$s ターン</string>
     <string name="agent_usage_context_window">コンテキストウィンドウ</string>
     <string name="agent_usage_context_used">%1$s 使用</string>
     <string name="agent_usage_models">モデル</string>

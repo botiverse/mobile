@@ -343,6 +343,7 @@ internal fun MembersAgentUsageDayBars(
                                 sumLabel = sumLabel,
                                 primaryXLabel = primaryXLabel,
                                 secondaryXLabel = secondaryXLabel,
+                                edgeXLabels = n > 14,
                                 dense = n > 14,
                                 accessibleName = accessibleName,
                                 onClick = { onSelectDay(if (isSelected) null else day.day) },
@@ -401,6 +402,7 @@ private fun AgentUsageDayColumn(
     sumLabel: String,
     primaryXLabel: String?,
     secondaryXLabel: String?,
+    edgeXLabels: Boolean,
     dense: Boolean,
     accessibleName: String,
     onClick: () -> Unit,
@@ -419,6 +421,11 @@ private fun AgentUsageDayColumn(
             index == lastIndex -> Alignment.BottomEnd
             else -> Alignment.BottomCenter
         }
+    // Web AgentUsageDayBars: the first / last sum label is anchored at its bar's edge (not the
+    // slot's); day labels are centred under the bar unless 30 bars show one date a week, where the
+    // first / today's sit on the chart's edges.
+    val barInset = (slotWidth - barWidth) / 2
+    val xLabelAlign = if (edgeXLabels) edgeAlign else Alignment.CenterHorizontally
     val totalBarHeightDp =
         if (!day.noData && kinds.isNotEmpty() && maxSum > 0L) {
             var yDp = 0f
@@ -492,22 +499,22 @@ private fun AgentUsageDayColumn(
                         val rawHeight = (plotPx * amount.toFloat() / maxSum.toFloat()).coerceAtLeast(minSegPx)
                         val clampedTop = (y - rawHeight).coerceAtLeast(0f)
                         val segHeight = (y - clampedTop - gapPx).coerceAtLeast(1f)
+                        // SVG `<rect rx=3 stroke-width=1.5>`: the ink is centred on the segment's
+                        // edge (half outside), so a 3dp minimum segment still reads as an inked sliver.
+                        val corner = CornerRadius(minOf(radiusPx, segHeight / 2f), minOf(radiusPx, segHeight / 2f))
                         drawRoundRect(
                             color = kind.color,
                             topLeft = Offset(0f, clampedTop),
                             size = Size(size.width, segHeight),
-                            cornerRadius = CornerRadius(radiusPx, radiusPx),
+                            cornerRadius = corner,
                         )
-                        if (size.width > strokePx * 2f && segHeight > strokePx * 2f) {
-                            val half = strokePx / 2f
-                            drawRoundRect(
-                                color = inkColor,
-                                topLeft = Offset(half, clampedTop + half),
-                                size = Size(size.width - strokePx, segHeight - strokePx),
-                                cornerRadius = CornerRadius((radiusPx - half).coerceAtLeast(0f)),
-                                style = Stroke(width = strokePx),
-                            )
-                        }
+                        drawRoundRect(
+                            color = inkColor,
+                            topLeft = Offset(0f, clampedTop),
+                            size = Size(size.width, segHeight),
+                            cornerRadius = corner,
+                            style = Stroke(width = strokePx),
+                        )
                         y = clampedTop
                     }
                 }
@@ -530,7 +537,11 @@ private fun AgentUsageDayColumn(
                     modifier =
                         Modifier
                             .align(edgeBottomAlign)
-                            .padding(bottom = labelBottom)
+                            .padding(
+                                start = if (index == 0) barInset else 0.dp,
+                                end = if (index == lastIndex && index != 0) barInset else 0.dp,
+                                bottom = labelBottom,
+                            )
                             .wrapContentWidth(align = edgeAlign, unbounded = true)
                             .clearAndSetSemantics {},
                 )
@@ -538,7 +549,7 @@ private fun AgentUsageDayColumn(
         }
         Column(
             modifier = Modifier.fillMaxWidth().height(ChartBottom).padding(top = 2.dp).clearAndSetSemantics {},
-            horizontalAlignment = edgeAlign,
+            horizontalAlignment = xLabelAlign,
             verticalArrangement = Arrangement.Top,
         ) {
             if (primaryXLabel != null) {
@@ -568,7 +579,7 @@ private fun AgentUsageDayColumn(
                     softWrap = false,
                     overflow = TextOverflow.Visible,
                     textAlign = TextAlign.Center,
-                    modifier = Modifier.wrapContentWidth(align = edgeAlign, unbounded = true),
+                    modifier = Modifier.wrapContentWidth(align = xLabelAlign, unbounded = true),
                 )
             }
             if (secondaryXLabel != null) {
@@ -580,7 +591,7 @@ private fun AgentUsageDayColumn(
                     softWrap = false,
                     overflow = TextOverflow.Visible,
                     textAlign = TextAlign.Center,
-                    modifier = Modifier.wrapContentWidth(align = edgeAlign, unbounded = true),
+                    modifier = Modifier.wrapContentWidth(align = xLabelAlign, unbounded = true),
                 )
             }
         }

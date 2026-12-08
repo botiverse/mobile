@@ -7132,9 +7132,9 @@
     <string name="agent_usage_context">上下文</string>
     <string name="agent_usage_cache_share">占輸入的 %1$s</string>
     <string name="agent_usage_per_turn">每輪</string>
-    <string name="agent_usage_per_turn_value_one">%1$s · %2$d 輪</string>
-    <string name="agent_usage_per_turn_value_few">%1$s · %2$d 輪</string>
-    <string name="agent_usage_per_turn_value_other">%1$s · %2$d 輪</string>
+    <string name="agent_usage_per_turn_value_one">%1$s · %2$s 輪</string>
+    <string name="agent_usage_per_turn_value_few">%1$s · %2$s 輪</string>
+    <string name="agent_usage_per_turn_value_other">%1$s · %2$s 輪</string>
     <string name="agent_usage_context_window">上下文視窗</string>
     <string name="agent_usage_context_used">已用 %1$s</string>
     <string name="agent_usage_models">模型</string>

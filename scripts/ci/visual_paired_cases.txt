@@ -18,6 +18,8 @@ components.home.search.channel-dropdown
 components.home.search.results
 components.home.titlebar.states
 components.members.agent-detail.profile
+components.members.agent-detail.usage
+components.members.agent-detail.usage.mixed
 components.members.agent-lifecycle-actions
 components.members.agent-now-card.held-retry-narrow
 components.members.avatar-management
