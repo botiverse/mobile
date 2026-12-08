@@ -662,92 +662,159 @@ class MessageSyncRetentionEvictionAccessLostTest {
     }
 
     @Test
-    fun activelyObservedScopesArePinnedAgainstFactCapAndByteCapPruning() = withFreshDatabase { db ->
-        var clock = 100L
-        val store =
-            SqlDelightCanonicalMessageV2Store(
-                database = db,
-                now = { clock },
-                retention =
-                    CanonicalMessageV2RetentionPolicy(
-                        maxFactsPerScope = 2,
-                        maxScopesPerPartition = 10,
-                        maxThreadScopesPerPartition = 10,
-                        maxFactsPerPartition = 2L,
-                        maxBytesPerPartition = 3_200.0,
-                    ),
-            )
-        val engine =
-            CanonicalMessageV2GenerationEngine(
-                coordinator = CanonicalMessageV2BaselineCoordinator(),
-                store = store,
-                snapshotCommitObserver = CanonicalMessageV2SnapshotCommitObserver {},
-            )
+    fun activelyObservedScopesArePinnedAgainstFactCapAndByteCapPruning() {
         val part = partition()
         val parentScope = SyncScopeKey(part, "ch-parent", "channel")
         val openThread = SyncScopeKey(part, "t-open", "thread")
         val bgThread = SyncScopeKey(part, "t-bg", "thread")
         val otherChannel = SyncScopeKey(part, "ch-other", "channel")
 
-        store.applyCoverage(
-            scope = parentScope,
-            envelopes = listOf(channelEnvelope("ch-parent", "m-parent", 1L, content = "p".repeat(1_000))),
-            coverage = CanonicalMessageV2Coverage(1L, 1L, true, true, CanonicalMessageV2SegmentSource.Latest),
-            revAtRequest = 0L,
-            userDriven = false,
-        )
-        store.applyCoverage(
-            scope = openThread,
-            envelopes = listOf(replyEnvelope("t-open", "ch-parent", "m-parent", "r-open", 1L, content = "r".repeat(1_000))),
-            coverage = CanonicalMessageV2Coverage(1L, 1L, true, true, CanonicalMessageV2SegmentSource.Latest),
-            revAtRequest = 0L,
-            userDriven = false,
-            threadParent = CanonicalMessageV2ThreadParent("channel", "ch-parent", "m-parent"),
-        )
-        assertTrue(store.restore(parentScope).envelopes.isNotEmpty(), "parentScope must be stored before observation starts")
-        assertTrue(store.restore(openThread).envelopes.isNotEmpty(), "openThread must be stored before observation starts")
+        suspend fun verifyPinnedUnderPressure(
+            store: SqlDelightCanonicalMessageV2Store,
+            logs: CopyOnWriteArrayList<String>,
+            expectedReason: String,
+            setClock: (Long) -> Unit,
+        ) {
+            assertTrue(store.restore(parentScope).envelopes.isNotEmpty(), "parentScope must be stored before observation starts")
+            assertTrue(store.restore(openThread).envelopes.isNotEmpty(), "openThread must be stored before observation starts")
+            val engine =
+                CanonicalMessageV2GenerationEngine(
+                    coordinator = CanonicalMessageV2BaselineCoordinator(),
+                    store = store,
+                    snapshotCommitObserver = CanonicalMessageV2SnapshotCommitObserver {},
+                )
+            val job = SupervisorJob()
+            val coro = CoroutineScope(Dispatchers.Default + job)
+            val observer = engine.createScopeObserver(defaultDbDispatcher = Dispatchers.Unconfined)
+            val obsJob =
+                coro.launch(start = CoroutineStart.UNDISPATCHED) {
+                    observer.observeScopeProjection(
+                        scope = openThread,
+                        unifiedMessageStoreEnabled = true,
+                        emitInitialSnapshot = false,
+                    ).collect {}
+                }
+            try {
+                setClock(200L)
+                val threadPressure =
+                    store.applyCoverage(
+                        scope = bgThread,
+                        envelopes = listOf(replyEnvelope("t-bg", "ch-parent", "m-parent", "r-bg", 1L, content = "b".repeat(1_000))),
+                        coverage = CanonicalMessageV2Coverage(1L, 1L, true, true, CanonicalMessageV2SegmentSource.Latest),
+                        revAtRequest = 0L,
+                        userDriven = true,
+                        threadParent = CanonicalMessageV2ThreadParent("channel", "ch-parent", "m-parent"),
+                    )
+                assertFalse(openThread in threadPressure.evictedScopes, "pinned thread must survive $expectedReason")
+                assertFalse(parentScope in threadPressure.evictedScopes, "pinned thread's parent must survive $expectedReason")
+                assertTrue(bgThread in threadPressure.evictedScopes, "unpinned thread relieves $expectedReason instead")
+                assertTrue(
+                    logs.any { "scope=t-bg" in it && "reason=$expectedReason" in it },
+                    "expected $expectedReason eviction for bgThread, logs=$logs",
+                )
 
-        val job = SupervisorJob()
-        val coro = CoroutineScope(Dispatchers.Default + job)
-        val observer = engine.createScopeObserver(defaultDbDispatcher = Dispatchers.Unconfined)
-        val obsJob =
-            coro.launch(start = CoroutineStart.UNDISPATCHED) {
-                observer.observeScopeProjection(
-                    scope = openThread,
-                    unifiedMessageStoreEnabled = true,
-                    emitInitialSnapshot = false,
-                ).collect {}
+                setClock(300L)
+                val channelPressure =
+                    store.applyCoverage(
+                        scope = otherChannel,
+                        envelopes = listOf(channelEnvelope("ch-other", "m-other", 1L, content = "o".repeat(1_000))),
+                        coverage = CanonicalMessageV2Coverage(1L, 1L, true, true, CanonicalMessageV2SegmentSource.Latest),
+                        revAtRequest = 0L,
+                        userDriven = true,
+                    )
+                assertFalse(openThread in channelPressure.evictedScopes, "pinned thread must survive top-level $expectedReason")
+                assertFalse(parentScope in channelPressure.evictedScopes, "pinned parent must survive top-level $expectedReason")
+                assertTrue(otherChannel in channelPressure.evictedScopes, "unpinned channel relieves $expectedReason instead")
+                assertTrue(
+                    logs.any { "scope=ch-other" in it && "reason=$expectedReason" in it },
+                    "expected $expectedReason eviction for otherChannel, logs=$logs",
+                )
+            } finally {
+                obsJob.cancelAndJoin()
+                job.cancelAndJoin()
             }
-        try {
-            clock = 200L
-            val threadPressure =
-                store.applyCoverage(
-                    scope = bgThread,
-                    envelopes = listOf(replyEnvelope("t-bg", "ch-parent", "m-parent", "r-bg", 1L, content = "b".repeat(1_000))),
-                    coverage = CanonicalMessageV2Coverage(1L, 1L, true, true, CanonicalMessageV2SegmentSource.Latest),
-                    revAtRequest = 0L,
-                    userDriven = true,
-                    threadParent = CanonicalMessageV2ThreadParent("channel", "ch-parent", "m-parent"),
-                )
-            assertFalse(openThread in threadPressure.evictedScopes, "pinned thread must survive fact_cap/byte_cap")
-            assertFalse(parentScope in threadPressure.evictedScopes, "pinned thread's parent must survive fact_cap/byte_cap")
-            assertTrue(bgThread in threadPressure.evictedScopes, "unpinned thread relieves fact_cap/byte_cap instead")
+        }
 
-            clock = 300L
-            val channelPressure =
-                store.applyCoverage(
-                    scope = otherChannel,
-                    envelopes = listOf(channelEnvelope("ch-other", "m-other", 1L, content = "o".repeat(1_000))),
-                    coverage = CanonicalMessageV2Coverage(1L, 1L, true, true, CanonicalMessageV2SegmentSource.Latest),
-                    revAtRequest = 0L,
-                    userDriven = true,
+        // 1. Pure fact_cap pressure
+        withFreshDatabase { db ->
+            var clock = 100L
+            val logs = CopyOnWriteArrayList<String>()
+            val store =
+                SqlDelightCanonicalMessageV2Store(
+                    database = db,
+                    now = { clock },
+                    retention =
+                        CanonicalMessageV2RetentionPolicy(
+                            maxFactsPerScope = 2,
+                            maxScopesPerPartition = 10,
+                            maxThreadScopesPerPartition = 10,
+                            maxFactsPerPartition = 2L,
+                            maxBytesPerPartition = 10_000_000.0,
+                        ),
+                    logger = logs::add,
                 )
-            assertFalse(openThread in channelPressure.evictedScopes)
-            assertFalse(parentScope in channelPressure.evictedScopes)
-            assertTrue(otherChannel in channelPressure.evictedScopes)
-        } finally {
-            obsJob.cancelAndJoin()
-            job.cancelAndJoin()
+            store.applyCoverage(
+                scope = parentScope,
+                envelopes = listOf(channelEnvelope("ch-parent", "m-parent", 1L, content = "p".repeat(1_000))),
+                coverage = CanonicalMessageV2Coverage(1L, 1L, true, true, CanonicalMessageV2SegmentSource.Latest),
+                revAtRequest = 0L,
+                userDriven = false,
+            )
+            store.applyCoverage(
+                scope = openThread,
+                envelopes = listOf(replyEnvelope("t-open", "ch-parent", "m-parent", "r-open", 1L, content = "r".repeat(1_000))),
+                coverage = CanonicalMessageV2Coverage(1L, 1L, true, true, CanonicalMessageV2SegmentSource.Latest),
+                revAtRequest = 0L,
+                userDriven = false,
+                threadParent = CanonicalMessageV2ThreadParent("channel", "ch-parent", "m-parent"),
+            )
+            verifyPinnedUnderPressure(store = store, logs = logs, expectedReason = "fact_cap", setClock = { clock = it })
+        }
+
+        // 2. Pure byte_cap pressure (budget derived from exact stored SQLite byteCount so setup never self-evicts)
+        withFreshDatabase { db ->
+            var clock = 100L
+            val seedStore = SqlDelightCanonicalMessageV2Store(database = db, now = { clock })
+            seedStore.applyCoverage(
+                scope = parentScope,
+                envelopes = listOf(channelEnvelope("ch-parent", "m-parent", 1L, content = "p".repeat(1_000))),
+                coverage = CanonicalMessageV2Coverage(1L, 1L, true, true, CanonicalMessageV2SegmentSource.Latest),
+                revAtRequest = 0L,
+                userDriven = false,
+            )
+            seedStore.applyCoverage(
+                scope = openThread,
+                envelopes = listOf(replyEnvelope("t-open", "ch-parent", "m-parent", "r-open", 1L, content = "r".repeat(1_000))),
+                coverage = CanonicalMessageV2Coverage(1L, 1L, true, true, CanonicalMessageV2SegmentSource.Latest),
+                revAtRequest = 0L,
+                userDriven = false,
+                threadParent = CanonicalMessageV2ThreadParent("channel", "ch-parent", "m-parent"),
+            )
+            val initialBytes =
+                db.queries.selectCanonicalScopeRetentionStats(
+                    environmentId = part.environmentId,
+                    serverId = part.serverId,
+                    principalId = part.principalId,
+                    consumerId = part.consumerId,
+                ).executeAsList().sumOf { it.byteCount }
+            assertTrue(initialBytes > 2_000.0, "expected seeded SQLite byte count > 2000, got $initialBytes")
+
+            val logs = CopyOnWriteArrayList<String>()
+            val store =
+                SqlDelightCanonicalMessageV2Store(
+                    database = db,
+                    now = { clock },
+                    retention =
+                        CanonicalMessageV2RetentionPolicy(
+                            maxFactsPerScope = 10,
+                            maxScopesPerPartition = 10,
+                            maxThreadScopesPerPartition = 10,
+                            maxFactsPerPartition = 100L,
+                            maxBytesPerPartition = initialBytes + 200.0,
+                        ),
+                    logger = logs::add,
+                )
+            verifyPinnedUnderPressure(store = store, logs = logs, expectedReason = "byte_cap", setClock = { clock = it })
         }
     }
 
