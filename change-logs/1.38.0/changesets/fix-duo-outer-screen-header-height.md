@@ -2,7 +2,7 @@
 type: fixed
 area: layout
 platforms: [ios]
-pull_request: PRNUM
+pull_request: 6618
 rollout: full
 ---
 

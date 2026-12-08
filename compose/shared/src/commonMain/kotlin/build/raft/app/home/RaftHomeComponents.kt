@@ -62,6 +62,7 @@ import build.raft.app.shell.raftNativeNavBarPrimaryList
 import build.raft.app.shell.raftNativeNavBarPublish
 import build.raft.app.shell.raftServerMenuModel
 import build.raft.app.shell.raftServerMenuUnreadCount
+import build.raft.app.shell.raftHeadTopInsetOverlap
 import build.raft.app.shell.raftSideColumnControls
 import build.raft.app.shell.raftSideColumnLucideAction
 import build.raft.app.shell.raftTopSafeAreaPadding
@@ -2903,6 +2904,8 @@ private fun RaftStructuralHomeShellContent(
                         }
                     ),
             )
+    // #595: beside the side column on a phone, its 12pt top inset is the head's air above.
+    val homeHeadTopOverlap = if (bellInColumn) raftHeadTopInsetOverlap(overlayTopSafeArea) else 0.dp
     val dismissNotificationCenterForFocusLoss = {
         if (notificationCenterExpanded) {
             notificationCenterExpanded = false
@@ -4087,7 +4090,7 @@ private fun RaftStructuralHomeShellContent(
                             pendingServerId = pendingServerId,
                             prefersChineseCommunity = prefersChineseCommunity,
                             labels = labels,
-                            anchorTopPt = homeServerSwitcherPanelTopOffset(overlayTopSafeArea, bellInColumn).value.toDouble(),
+                            anchorTopPt = homeServerSwitcherPanelTopOffset(overlayTopSafeArea, homeHeadTopOverlap).value.toDouble(),
                             anchorStartPt = HomeServerSwitcherMenuInset.value.toDouble(),
                             onServerSelected = onServerSelected,
                             onServerOrderChange = onServerOrderChange,
@@ -4116,7 +4119,7 @@ private fun RaftStructuralHomeShellContent(
                                 modifier =
                                     Modifier
                                         .padding(
-                                            top = homeServerSwitcherPanelTopOffset(overlayTopSafeArea, bellInColumn),
+                                            top = homeServerSwitcherPanelTopOffset(overlayTopSafeArea, homeHeadTopOverlap),
                                             start = HomeServerSwitcherMenuInset,
                                             end = HomeServerSwitcherMenuInset
                                         )
@@ -5655,12 +5658,15 @@ internal fun homeServerSwitcherJoinCommunityActions(
         }
     }
 
-internal fun homeServerSwitcherPanelTopOffset(topSafeArea: Dp, sideColumnTitleLine: Boolean = false): Dp =
-    homeShellHeaderHeight(topSafeArea, sideColumnTitleLine) + HomeServerSwitcherTopGap
+internal fun homeServerSwitcherPanelTopOffset(topSafeArea: Dp, topInsetOverlap: Dp = 0.dp): Dp =
+    homeShellHeaderHeight(topSafeArea, topInsetOverlap) + HomeServerSwitcherTopGap
 
-/** The Home head: the 56dp row, on the yellow frame, or beside the Duo side column on paper. */
-internal fun homeShellHeaderHeight(topSafeArea: Dp, sideColumnTitleLine: Boolean = false): Dp =
-    topSafeArea + RaftAppSize.PageHeaderHeight
+/**
+ * The Home head: the 56dp row, on the yellow frame, or beside the Duo side column on paper, where
+ * [topInsetOverlap] of the column's 12pt top inset is the row's air above ([raftHeadTopInsetOverlap]).
+ */
+internal fun homeShellHeaderHeight(topSafeArea: Dp, topInsetOverlap: Dp = 0.dp): Dp =
+    topSafeArea + RaftAppSize.PageHeaderHeight - topInsetOverlap.coerceAtLeast(0.dp)
 
 /**
  * From the window's bottom to the bottom of the bell's popover beside the Duo side column: level
@@ -6580,13 +6586,14 @@ private fun HomeTitlebar(
     onNotificationToggle: () -> Unit
 ) {
     val background = if (bellInColumn) RaftColor.Canvas else RaftColor.Frame
+    val topInsetOverlap = if (bellInColumn) raftHeadTopInsetOverlap(topSafeArea) else 0.dp
     // raft-ui phone head: the frame layer (Source Yellow in light) with a 1dp seam. The seam is
     // flattened onto the canvas like RaftTopPageHeader's, so it reads the same grey on every tab
     // (an alpha seam over the yellow frame came out yellow-brown).
     // The frame runs up under the status bar: the host's status bar icons follow it.
     RaftStatusBarBackdropClaim(background, enabled = topSafeArea > 0.dp)
     // Web names (`data-slot`/`data-testid`) on the head's parts, for the visual-testing component comparison.
-    Box(modifier = Modifier.raftSlot("panel-section-header").fillMaxWidth().height(homeShellHeaderHeight(topSafeArea, bellInColumn)).background(background)) {
+    Box(modifier = Modifier.raftSlot("panel-section-header").fillMaxWidth().height(homeShellHeaderHeight(topSafeArea, topInsetOverlap)).background(background)) {
         // Beside the Duo side column the switcher line is the page's first line, on paper, with the
         // same seam as every top-level head.
         Box(
@@ -6600,7 +6607,7 @@ private fun HomeTitlebar(
             modifier =
                 Modifier
                     .padding(top = topSafeArea)
-                    .height(RaftAppSize.PageHeaderContentHeight)
+                    .height(RaftAppSize.PageHeaderContentHeight - topInsetOverlap)
                     // The frame runs edge to edge; the identity and bell stay in the safe area.
                     .raftSafeAreaHorizontalPadding()
                     .padding(horizontal = RaftAppSpacing.Md),
