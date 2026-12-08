@@ -914,7 +914,7 @@ class ThreadOptimisticComposerAccessTest {
         val scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
         val route = replyThreadInitialAccessPayload()
         val session = authSessionFixture(userId = "u1")
-        val neverCompleteChannels = CompletableDeferred<DataResult<List<ChannelSnapshot>>>()
+        val neverCompleteChannels = CompletableDeferred<DataResult<ChannelSnapshot>>()
         var initialAccessLookupStarted = false
         val releaseCanonicalReply = CompletableDeferred<Unit>()
         val diagnostics = mutableListOf<String>()
