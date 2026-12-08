@@ -43,6 +43,7 @@ internal data class ChannelImBridgeReadSnapshot(
 internal class ChannelImBridgeReadController(
     private val client: ImBridgeChannelClient,
     private val scope: CoroutineScope,
+    private val onSnapshotChanged: (snapshot: ChannelImBridgeReadSnapshot, enabled: Boolean) -> Unit = { _, _ -> },
 ) {
     private data class Ask(
         val channelId: ChannelId? = null,
@@ -61,6 +62,11 @@ internal class ChannelImBridgeReadController(
     val isEnabled: Boolean
         get() = currentAsk.enabled && currentAsk.channelId != null
 
+    private fun publish(snapshot: ChannelImBridgeReadSnapshot) {
+        mutableState.value = snapshot
+        onSnapshotChanged(snapshot, isEnabled)
+    }
+
     /** Updates the current ask; any change drops the previous answer and starts a fresh read if enabled. */
     fun setAsk(channelId: ChannelId?, enabled: Boolean, readKey: String = "") {
         val nextAsk = Ask(channelId = channelId, enabled = enabled, readKey = readKey)
@@ -70,7 +76,7 @@ internal class ChannelImBridgeReadController(
         readJob?.cancel()
         readJob = null
         shownForAsk = nextAsk
-        mutableState.value = ChannelImBridgeReadSnapshot(loadState = ChannelImBridgeLoadState.Loading, stale = false)
+        publish(ChannelImBridgeReadSnapshot(loadState = ChannelImBridgeLoadState.Loading, stale = false))
         if (nextAsk.enabled && nextAsk.channelId != null) {
             readJob = scope.launch { readNow() }
         }
@@ -86,7 +92,7 @@ internal class ChannelImBridgeReadController(
         if (channelId == null || !asked.enabled) {
             if (shownForAsk != asked || mutableState.value.loadState != ChannelImBridgeLoadState.Loading || mutableState.value.stale) {
                 shownForAsk = asked
-                mutableState.value = ChannelImBridgeReadSnapshot(ChannelImBridgeLoadState.Loading, stale = false)
+                publish(ChannelImBridgeReadSnapshot(ChannelImBridgeLoadState.Loading, stale = false))
             }
             return null
         }
@@ -96,11 +102,12 @@ internal class ChannelImBridgeReadController(
             is ImBridgeApiResult.Success -> {
                 if (startedGeneration != mine || currentAsk != asked) return null
                 shownForAsk = asked
-                mutableState.value =
+                publish(
                     ChannelImBridgeReadSnapshot(
                         loadState = ChannelImBridgeLoadState.Ready(result.data),
                         stale = false,
                     )
+                )
                 result.data
             }
             is ImBridgeApiResult.Failure -> {
@@ -112,7 +119,7 @@ internal class ChannelImBridgeReadController(
                             ChannelImBridgeLoadState.Failed
                         }
                     shownForAsk = asked
-                    mutableState.value = ChannelImBridgeReadSnapshot(loadState = kept, stale = true)
+                    publish(ChannelImBridgeReadSnapshot(loadState = kept, stale = true))
                 }
                 null
             }
@@ -132,7 +139,7 @@ internal class ChannelImBridgeReadController(
         readJob = null
         currentAsk = Ask()
         shownForAsk = Ask()
-        mutableState.value = ChannelImBridgeReadSnapshot()
+        publish(ChannelImBridgeReadSnapshot())
     }
 }
 
@@ -164,27 +171,21 @@ internal class ChannelImBridgeRowController(
     private val scope: CoroutineScope,
     private val onChannelMutated: () -> Unit = {},
 ) {
-    private val reader = ChannelImBridgeReadController(client, scope)
     private val mutableState = MutableStateFlow(ChannelImBridgeRowUiState())
     val state: StateFlow<ChannelImBridgeRowUiState> = mutableState.asStateFlow()
 
-    private var latestActionGeneration: Long = 0L
-    private var readerObserveJob: Job? = null
-    private var activeActionJob: Job? = null
+    private val reader =
+        ChannelImBridgeReadController(client, scope) { readSnapshot, enabled ->
+            mutableState.value =
+                mutableState.value.copy(
+                    readable = enabled,
+                    loadState = readSnapshot.loadState,
+                    stale = readSnapshot.stale,
+                )
+        }
 
-    init {
-        readerObserveJob =
-            scope.launch {
-                reader.state.collect { readSnapshot ->
-                    mutableState.value =
-                        mutableState.value.copy(
-                            readable = reader.isEnabled,
-                            loadState = readSnapshot.loadState,
-                            stale = readSnapshot.stale,
-                        )
-                }
-            }
-    }
+    private var latestActionGeneration: Long = 0L
+    private var activeActionJob: Job? = null
 
     fun setAsk(channelId: ChannelId?, enabled: Boolean, readKey: String = "") {
         val wasEnabled = reader.isEnabled
@@ -304,8 +305,6 @@ internal class ChannelImBridgeRowController(
         latestActionGeneration += 1L
         activeActionJob?.cancel()
         activeActionJob = null
-        readerObserveJob?.cancel()
-        readerObserveJob = null
         reader.clear()
         mutableState.value = ChannelImBridgeRowUiState()
     }
@@ -476,29 +475,28 @@ internal class ImBridgeLinkDialogController(
         val seen: ImBridgeLink?,
     )
 
-    private val reader = ChannelImBridgeReadController(client, scope)
     private val mutableState = MutableStateFlow(ImBridgeLinkDialogUiState())
     val state: StateFlow<ImBridgeLinkDialogUiState> = mutableState.asStateFlow()
 
     private var alive: Boolean = true
-    private var readerObserveJob: Job? = null
     private var conversationsJob: Job? = null
     private var conversationsGeneration: Long = 0L
     private var lastLoadedConversationsKey: String? = null
     private var unsettled: UnsettledSave? = null
 
-    init {
-        readerObserveJob =
-            scope.launch {
-                reader.state.collect { readSnapshot ->
-                    mutableState.value =
-                        mutableState.value.copy(
-                            loadState = readSnapshot.loadState,
-                            stale = readSnapshot.stale,
-                        )
-                    syncConversationsLoadIfNeeded()
-                }
+    private val reader =
+        ChannelImBridgeReadController(client, scope) { readSnapshot, _ ->
+            mutableState.value =
+                mutableState.value.copy(
+                    loadState = readSnapshot.loadState,
+                    stale = readSnapshot.stale,
+                )
+            if (alive) {
+                syncConversationsLoadIfNeeded()
             }
+        }
+
+    init {
         reader.setAsk(channelId = channelId, enabled = true, readKey = channelId.value)
     }
 
@@ -648,8 +646,6 @@ internal class ImBridgeLinkDialogController(
         conversationsGeneration += 1L
         conversationsJob?.cancel()
         conversationsJob = null
-        readerObserveJob?.cancel()
-        readerObserveJob = null
         reader.clear()
     }
 
