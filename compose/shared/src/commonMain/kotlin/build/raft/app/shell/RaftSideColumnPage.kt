@@ -1,6 +1,8 @@
 package build.raft.app.shell
 
 import build.raft.designsystem.components.LocalRaftFrameInsets
+import build.raft.designsystem.theme.RaftScale
+import build.raft.designsystem.theme.RaftTheme
 import build.raft.designsystem.components.RaftFrameInsets
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -133,6 +135,22 @@ internal val LocalRaftSideColumnPosture = staticCompositionLocalOf { RaftSideCol
  * column's header out of the screen's rounded corner (Kirby, #proj-raft-ui 2026-11-01).
  */
 internal val RaftSideColumnTopInset: Dp = 12.dp
+
+/**
+ * How much of a head's [topSafeArea] its own height takes in (#proj-mobile:#595): on a phone-sized
+ * window beside the system's side column (iPhone Duo's outer screen), [RaftSideColumnTopInset]
+ * stands in for the head's air above its content instead of adding to it, so the head is 56 tall
+ * in all and its first control still starts 12pt below the screen's top edge (artin: the 12 + 56
+ * head read as a blank band). 0 everywhere else; a wide window (the inner screen held sideways)
+ * keeps its heads as they are, so the rail's header and the columns' heads stay on one seam.
+ */
+@Composable
+internal fun raftHeadTopInsetOverlap(topSafeArea: Dp): Dp =
+    if (LocalRaftSideColumnPosture.current.sideColumn && RaftTheme.scale != RaftScale.Wide) {
+        minOf(topSafeArea.coerceAtLeast(0.dp), RaftSideColumnTopInset)
+    } else {
+        0.dp
+    }
 
 /** What the page shows in the side column: [primary] (Back) and its [actions]. */
 @Immutable
