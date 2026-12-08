@@ -26,6 +26,18 @@ const val DICTATION_DEFAULT_MIN_RECORDING_MS: Long = 500L
 /** Default final-seconds countdown window before session or daily quota cap. */
 const val DICTATION_DEFAULT_DURATION_WARNING_THRESHOLD_SECONDS: Int = 60
 
+/** Normalized raw PCM16 RMS threshold above which recent speech counts as in-flight on Send (`#wg-live:#71`). */
+const val DICTATION_SUBMIT_FLUSH_SPEECH_RMS_THRESHOLD: Float = 0.022f
+
+/** Recency window (ms) for normalized raw RMS >= [DICTATION_SUBMIT_FLUSH_SPEECH_RMS_THRESHOLD] (`#wg-live:#71`). */
+const val DICTATION_SUBMIT_FLUSH_SPEECH_WINDOW_MS: Long = 800L
+
+/** Recency window (ms) for an effective transcript update that changed text (`#wg-live:#71`). */
+const val DICTATION_SUBMIT_FLUSH_TRANSCRIPT_WINDOW_MS: Long = 600L
+
+/** Hard ceiling (ms) for conditional submit-flush short wait before forcing send (`#wg-live:#71`). */
+const val DICTATION_SUBMIT_FLUSH_MAX_WAIT_MS: Long = 700L
+
 // Short ASCII RFC 6455 close reasons sent with DICTATION_WS_NORMAL_CLOSURE (1000).
 const val DICTATION_CLOSE_REASON_DONE: String = "done"
 const val DICTATION_CLOSE_REASON_USER_CANCEL: String = "user_cancel"
@@ -216,6 +228,7 @@ data class DictationState(
     val audioLevel: Float = 0f,
     val durationWarning: DictationDurationWarning? = null,
     val hasBackgroundDrain: Boolean = false,
+    val awaitingSubmitFlush: Boolean = false,
     val keptRecordings: Int = 0,
     val fallbackUploading: Boolean = false,
     val fallbackRetry: DictationFallbackRetryOffer? = null,
@@ -251,6 +264,7 @@ sealed interface DictationEvent {
         override val key: DictationSessionKey,
         val kept: Boolean,
         val hasBackgroundDrain: Boolean,
+        val forSubmitFlush: Boolean = false,
     ) : DictationEvent
 
     data class DurationWarning(
@@ -347,6 +361,8 @@ data class DictationConfig(
     val deadMicSilenceMs: Long = DICTATION_DEFAULT_DEAD_MIC_SILENCE_MS,
     val minRecordingMs: Long = DICTATION_DEFAULT_MIN_RECORDING_MS,
     val durationWarningThresholdSeconds: Int = DICTATION_DEFAULT_DURATION_WARNING_THRESHOLD_SECONDS,
+    /** Hard upper bound (ms) for conditional submit-flush short wait (`#wg-live:#71`). */
+    val submitFlushMaxWaitMs: Long = DICTATION_SUBMIT_FLUSH_MAX_WAIT_MS,
     /** Whether whole-utterance HTTP fallback uploads are enabled (requires [DictationDeps.httpTransport]). */
     val enableHttpFallback: Boolean = true,
     /** Whether `GET /health` Opus capability probing is enabled (requires [DictationDeps.httpTransport]). */

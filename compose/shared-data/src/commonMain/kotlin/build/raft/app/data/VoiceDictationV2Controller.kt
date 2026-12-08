@@ -19,6 +19,7 @@ import build.raft.dictation.core.DICTATION_DEFAULT_MIN_RECORDING_MS
 import build.raft.dictation.core.DICTATION_DEFAULT_STOP_DRAIN_TIMEOUT_MS
 import build.raft.dictation.core.DICTATION_DEFAULT_STOP_POST_ROLL_MS
 import build.raft.dictation.core.DICTATION_MAX_PRE_READY_CHUNKS
+import build.raft.dictation.core.DICTATION_SUBMIT_FLUSH_MAX_WAIT_MS
 import build.raft.dictation.core.DictationApplyResult
 import build.raft.dictation.core.DictationAudioSource
 import build.raft.dictation.core.DictationClock
@@ -41,8 +42,10 @@ import kotlin.time.Clock
 import kotlin.time.Instant
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -70,6 +73,10 @@ const val VOICE_DICTATION_MAX_PRE_READY_CHUNKS: Int = DICTATION_MAX_PRE_READY_CH
 /** Default composer Send wait before dispatching visible text (0 ms; WYSIWYG instant submit). */
 @RaftCoreInternalApi
 const val VOICE_DICTATION_DEFAULT_SUBMIT_FINAL_WAIT_MS: Long = 0L
+
+/** Hard upper bound (ms) for conditional submit-flush short wait before forcing send (`#wg-live:#71`). */
+@RaftCoreInternalApi
+const val VOICE_DICTATION_SUBMIT_FLUSH_MAX_WAIT_MS: Long = DICTATION_SUBMIT_FLUSH_MAX_WAIT_MS
 
 /** Default leading all-zero audio duration (ms) before stopping with [VoiceDictationV2Error.MicrophoneSilent] (`slock#17797`). */
 @RaftCoreInternalApi
@@ -511,7 +518,7 @@ data class VoiceDictationV2State(
      * haptic follows it (#proj-mobile #467).
      */
     val keptRecordings: Int = 0,
-    /** Always `false` under WYSIWYG instant submit; retained on state for source compatibility. */
+    /** True while a conditional short-wait submit flush (`<= 700 ms`) is in flight before Send dispatches. */
     val awaitingSubmitFinal: Boolean = false,
     /** True when daily dictation quota was exhausted in this owner (persists across [VoiceDictationV2Controller.clearError]). */
     val quotaExhausted: Boolean = false,
@@ -542,19 +549,25 @@ data class VoiceDictationV2State(
     val isActive: Boolean
         get() = phase == VoiceDictationV2Phase.Connecting || phase == VoiceDictationV2Phase.Listening
 
+    /** Returns `true` when [provisionalRange] covers non-whitespace uncommitted composing text. */
+    fun hasVisibleProvisionalRange(): Boolean {
+        val range = provisionalRange ?: return false
+        if (range.isEmpty) return false
+        val text = lastUpdate?.composerText ?: return true
+        return trimVoiceDictationProvisionalRange(text, range) != null
+    }
+
     /**
-     * True while a just-stopped dictation session is still draining in the background with an
-     * active uncommitted composing underline ([provisionalRange]). Bound to the same signal as
-     * the composer's dotted composing underline so the voice button's finishing spinner ring and
-     * the composing underline appear and exit on the exact same frame (`#proj-mobile:#532`).
+     * True while a just-stopped dictation session is draining in the background with an active
+     * uncommitted composing underline ([provisionalRange]), or while a conditional short-wait
+     * submit flush ([awaitingSubmitFinal]) is in flight (`#proj-mobile:#532`, `#wg-live:#71`).
      */
     val isFinishing: Boolean
         get() {
-            if (isActive || !hasBackgroundDrain) return false
-            val range = provisionalRange ?: return false
-            if (range.isEmpty) return false
-            val text = lastUpdate?.composerText ?: return true
-            return trimVoiceDictationProvisionalRange(text, range) != null
+            if (isActive) return false
+            if (awaitingSubmitFinal) return true
+            if (!hasBackgroundDrain) return false
+            return hasVisibleProvisionalRange()
         }
 
     /**
@@ -701,6 +714,7 @@ class VoiceDictationV2Controller(
     private val fallbackAppKeys = LinkedHashSet<DictationSessionKey>()
     private var activeAppKey: DictationSessionKey? = null
     private var backgroundAppKey: DictationSessionKey? = null
+    private var submitFlushAppKey: DictationSessionKey? = null
     private var pendingStartTag: RaftDictationSessionTag? = null
     private var pendingReRecordSignal: Boolean = false
 
@@ -794,11 +808,73 @@ class VoiceDictationV2Controller(
         }
     }
 
-    /** Always `false` under WYSIWYG instant submit (Send never blocks waiting on a post-stop final). */
-    fun isAwaitingSubmitFinal(): Boolean = false
+    /** Returns `true` while a conditional short-wait submit flush is pending. */
+    fun isAwaitingSubmitFinal(): Boolean =
+        legacy?.isAwaitingSubmitFinal() ?: (stateFlow.value.awaitingSubmitFinal || engine!!.isAwaitingSubmitFlush())
 
-    /** Always `false` under WYSIWYG instant submit ("所见即所发"). */
+    /** Always `false` for legacy [awaitPendingFinalBeforeSend]; see [shouldWaitForSubmitFlush]. */
     fun needsSubmitFinalWait(): Boolean = false
+
+    /**
+     * Returns `true` when composer Send should enter a conditional short-wait submit flush
+     * (`<= 700 ms`, `#wg-live:#71`) rather than 0 ms synchronous WYSIWYG send.
+     */
+    fun shouldWaitForSubmitFlush(): Boolean {
+        if (legacy != null) return false
+        val hasProvisional =
+            synchronized(appLock) {
+                val activeKey = activeAppKey ?: return false
+                val tag = sessionsByKey[activeKey] ?: return false
+                if (tag.span.ignoreSubsequentText) return false
+                stateFlow.value.hasVisibleProvisionalRange()
+            }
+        return engine!!.shouldWaitForSubmitFlush(hasProvisionalRange = hasProvisional)
+    }
+
+    /**
+     * Starts a bounded short-wait submit flush synchronously (`stopReason = Submit`, 0 ms post-roll,
+     * hard ceiling [maxWaitMs]). Returns `null` when no wait is needed or one is already pending.
+     */
+    fun beginSubmitFlush(maxWaitMs: Long = VOICE_DICTATION_SUBMIT_FLUSH_MAX_WAIT_MS): Deferred<Boolean>? {
+        if (legacy != null) return null
+        if (isAwaitingSubmitFinal()) return null
+        if (!shouldWaitForSubmitFlush()) return null
+        return engine!!.beginSubmitFlush(maxWaitMs = maxWaitMs)
+    }
+
+    /**
+     * Suspends through conditional submit flush (`<= 700 ms`) when in-flight speech/provisional text
+     * is active, or completes in 0 ms via [finishForSubmit] when settled. Returns `true` when the
+     * caller should proceed to send with the latest composer text, or `false` when cancelled/re-entrant.
+     */
+    suspend fun awaitSubmitFlush(maxWaitMs: Long = VOICE_DICTATION_SUBMIT_FLUSH_MAX_WAIT_MS): Boolean {
+        legacy?.let {
+            it.finishForSubmit()
+            return true
+        }
+        if (isAwaitingSubmitFinal()) return false
+        if (!shouldWaitForSubmitFlush()) {
+            finishForSubmit()
+            return true
+        }
+        val deferred = beginSubmitFlush(maxWaitMs = maxWaitMs)
+        if (deferred == null) {
+            finishForSubmit()
+            return true
+        }
+        return try {
+            deferred.await()
+        } catch (cancellation: CancellationException) {
+            cancelSubmitFlush(stoppedBy = VoiceDictationStopReason.Reset)
+            throw cancellation
+        }
+    }
+
+    /** Cancels a pending short-wait submit flush without sending, preserving visible composer text. */
+    fun cancelSubmitFlush(stoppedBy: VoiceDictationStopReason = VoiceDictationStopReason.Esc): Boolean {
+        if (legacy != null) return false
+        return engine!!.cancelSubmitFlush(stoppedBy = stoppedBy)
+    }
 
     /** Updates and settles the active foreground session's gesture mode (`Tap` or `Hold`). */
     fun setSessionMode(mode: VoiceDictationSessionMode) {
@@ -977,6 +1053,7 @@ class VoiceDictationV2Controller(
         synchronized(appLock) {
             activeAppKey = null
             backgroundAppKey = null
+            submitFlushAppKey = null
             stateFlow.value =
                 stateFlow.value.copy(
                     phase = VoiceDictationV2Phase.Idle,
@@ -1074,6 +1151,7 @@ class VoiceDictationV2Controller(
         synchronized(appLock) {
             activeAppKey = null
             backgroundAppKey = null
+            submitFlushAppKey = null
             stateFlow.value =
                 stateFlow.value.copy(
                     phase = VoiceDictationV2Phase.Idle,
@@ -1095,6 +1173,7 @@ class VoiceDictationV2Controller(
             return
         }
         var hasLiveSession = false
+        var cancelPendingSubmitFlush = false
         val editedFallbacks =
             synchronized(appLock) {
                 val activeTag = activeAppKey?.let(sessionsByKey::get)
@@ -1106,12 +1185,18 @@ class VoiceDictationV2Controller(
                         stateFlow.value = stateFlow.value.copy(provisionalRange = null)
                     }
                 }
-                val bgTag = backgroundAppKey?.let(sessionsByKey::get)
+                val bgKey = backgroundAppKey
+                val bgTag = bgKey?.let(sessionsByKey::get)
                 if (bgTag != null) {
                     hasLiveSession = true
                     bgTag.span.onUserEditedComposer(currentComposerText)
-                    if (bgTag.span.ignoreSubsequentText && activeAppKey == null && stateFlow.value.provisionalRange != null) {
-                        stateFlow.value = stateFlow.value.copy(provisionalRange = null)
+                    if (bgTag.span.ignoreSubsequentText) {
+                        if (submitFlushAppKey != null && submitFlushAppKey == bgKey) {
+                            cancelPendingSubmitFlush = true
+                        }
+                        if (activeAppKey == null && stateFlow.value.provisionalRange != null) {
+                            stateFlow.value = stateFlow.value.copy(provisionalRange = null)
+                        }
                     }
                 }
                 fallbackAppKeys.filter { key ->
@@ -1120,6 +1205,9 @@ class VoiceDictationV2Controller(
                     tag.span.ignoreSubsequentText
                 }
             }
+        if (cancelPendingSubmitFlush) {
+            engine!!.cancelSubmitFlush(stoppedBy = VoiceDictationStopReason.Reset)
+        }
         editedFallbacks.forEach { key -> engine!!.discardFallback(key) }
         if (!hasLiveSession && currentComposerText != null) {
             val candidate = outcomeTracker.onComposerTextChanged(currentComposerText)
@@ -1192,6 +1280,7 @@ class VoiceDictationV2Controller(
             synchronized(appLock) {
                 activeAppKey = null
                 backgroundAppKey = null
+                submitFlushAppKey = null
                 val engState = engine.state.value
                 stateFlow.value =
                     VoiceDictationV2State(
@@ -1464,6 +1553,7 @@ class VoiceDictationV2Controller(
                         tag?.span?.markStopping()
                         activeAppKey = null
                         backgroundAppKey = event.key
+                        submitFlushAppKey = if (event.forSubmitFlush) event.key else null
                         val provisional = tag?.span?.let { if (it.ignoreSubsequentText) null else it.lastProvisionalRange }
                         stateFlow.value =
                             stateFlow.value.copy(
@@ -1472,7 +1562,13 @@ class VoiceDictationV2Controller(
                                 error = null,
                                 durationWarning = null,
                                 hasBackgroundDrain = event.hasBackgroundDrain,
-                                keptRecordings = stateFlow.value.keptRecordings + 1,
+                                awaitingSubmitFinal = event.forSubmitFlush,
+                                keptRecordings =
+                                    if (event.forSubmitFlush) {
+                                        stateFlow.value.keptRecordings
+                                    } else {
+                                        stateFlow.value.keptRecordings + 1
+                                    },
                                 provisionalRange = provisional,
                             )
                     }
@@ -1508,6 +1604,7 @@ class VoiceDictationV2Controller(
 
             is DictationEvent.Failed -> {
                 val v2Error = mapDictationErrorToV2Error(event.error)
+                var submitFlushFailedTag: RaftDictationSessionTag? = null
                 synchronized(appLock) {
                     when {
                         event.key == DictationSessionKey.None -> {
@@ -1531,18 +1628,33 @@ class VoiceDictationV2Controller(
                             }
                         }
                         event.fromBackground -> {
+                            val wasSubmitFlush = submitFlushAppKey == event.key
                             if (backgroundAppKey == event.key) backgroundAppKey = null
-                            if (event.key !in fallbackAppKeys) sessionsByKey.remove(event.key)
-                            stateFlow.value =
-                                applyErrorToStateLocked(
-                                    base =
-                                        stateFlow.value.copy(
-                                            hasBackgroundDrain = false,
-                                            provisionalRange = if (activeAppKey == null) null else stateFlow.value.provisionalRange,
-                                        ),
-                                    error = v2Error,
-                                    surfaceErrorBanner = event.surface,
-                                )
+                            if (wasSubmitFlush) submitFlushAppKey = null
+                            val tag = if (event.key !in fallbackAppKeys) sessionsByKey.remove(event.key) else sessionsByKey[event.key]
+                            if (wasSubmitFlush) {
+                                if (tag != null) {
+                                    tag.usedFallback = engine!!.usedFallbackFor(event.key)
+                                    submitFlushFailedTag = tag
+                                }
+                                stateFlow.value =
+                                    stateFlow.value.copy(
+                                        hasBackgroundDrain = false,
+                                        awaitingSubmitFinal = false,
+                                        provisionalRange = if (activeAppKey == null) null else stateFlow.value.provisionalRange,
+                                    )
+                            } else {
+                                stateFlow.value =
+                                    applyErrorToStateLocked(
+                                        base =
+                                            stateFlow.value.copy(
+                                                hasBackgroundDrain = false,
+                                                provisionalRange = if (activeAppKey == null) null else stateFlow.value.provisionalRange,
+                                            ),
+                                        error = v2Error,
+                                        surfaceErrorBanner = event.surface,
+                                    )
+                            }
                         }
                         else -> {
                             if (activeAppKey == event.key) activeAppKey = null
@@ -1562,6 +1674,7 @@ class VoiceDictationV2Controller(
                         }
                     }
                 }
+                submitFlushFailedTag?.let { captureSessionOutcome(it, sentBeforeRefineDone = true) }
             }
 
             is DictationEvent.SessionCompleted -> {
@@ -1587,9 +1700,11 @@ class VoiceDictationV2Controller(
                                 )
                         } else if (event.wasBackground) {
                             if (backgroundAppKey == event.key) backgroundAppKey = null
+                            if (submitFlushAppKey == event.key) submitFlushAppKey = null
                             stateFlow.value =
                                 stateFlow.value.copy(
                                     hasBackgroundDrain = false,
+                                    awaitingSubmitFinal = false,
                                     provisionalRange = if (activeAppKey == null) null else stateFlow.value.provisionalRange,
                                 )
                         }
@@ -1605,12 +1720,19 @@ class VoiceDictationV2Controller(
 
             is DictationEvent.SessionAborted -> {
                 var clearOutcome = false
+                var submitTimeoutOutcomeTag: RaftDictationSessionTag? = null
                 synchronized(appLock) {
                     val wasActive = activeAppKey == event.key
                     val wasBackground = backgroundAppKey == event.key
+                    val wasSubmitFlush = submitFlushAppKey == event.key
                     if (wasActive) activeAppKey = null
                     if (wasBackground) backgroundAppKey = null
-                    if (event.key !in fallbackAppKeys) sessionsByKey.remove(event.key)
+                    if (wasSubmitFlush) submitFlushAppKey = null
+                    val tag = if (event.key !in fallbackAppKeys) sessionsByKey.remove(event.key) else sessionsByKey[event.key]
+                    if (wasSubmitFlush && event.closeReason == DICTATION_CLOSE_REASON_SUBMIT && tag != null) {
+                        tag.usedFallback = engine!!.usedFallbackFor(event.key)
+                        submitTimeoutOutcomeTag = tag
+                    }
                     if (event.closeReason == DICTATION_CLOSE_REASON_USER_CANCEL) {
                         pendingReRecordSignal = false
                         clearOutcome = true
@@ -1638,6 +1760,7 @@ class VoiceDictationV2Controller(
                     }
                 }
                 if (clearOutcome) outcomeTracker.clear()
+                submitTimeoutOutcomeTag?.let { captureSessionOutcome(it, sentBeforeRefineDone = true) }
             }
 
             is DictationEvent.FallbackEntryStarted -> {

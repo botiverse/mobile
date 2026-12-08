@@ -45,6 +45,7 @@ import build.raft.app.data.VOICE_DICTATION_CLOSE_REASON_SUBMIT
 import build.raft.app.data.VOICE_DICTATION_FEEDBACK_AUTO_DISMISS_MS
 import build.raft.app.data.VOICE_DICTATION_FEEDBACK_HARD_COOLDOWN_MS
 import build.raft.app.data.VOICE_DICTATION_FEEDBACK_THANKS_DISMISS_MS
+import build.raft.app.data.VOICE_DICTATION_SUBMIT_FLUSH_MAX_WAIT_MS
 import build.raft.app.data.VOICE_DICTATION_V1_FEATURE_FLAG_KEY
 import build.raft.app.data.VOICE_FEEDBACK_SAMPLE_V0_FEATURE_FLAG_KEY
 import build.raft.app.data.VoiceDictationAudioStartResult
@@ -1004,8 +1005,9 @@ class VoiceFeedbackUiTest {
             assertEquals(false, reports[0].clientMetrics.sentBeforeRefineDone)
             assertEquals("Ship it now", assertNotNull(controllerRef).state.value.recentFeedbackTarget?.sent)
 
-            // Second dictation sent while still actively listening -> sends immediately (0 ms wait,
-            // never sets awaitingSubmitFinal), closes WS with `submit`, and reports sentBeforeRefineDone = true.
+            // Second dictation sent while still actively listening (within 600 ms of text update) ->
+            // enters short-wait flush; when server does not send Done within 700 ms, ceiling aborts
+            // cleanly with `submit`, dispatches visible text, and reports sentBeforeRefineDone = true.
             onNodeWithContentDescription("Voice dictation").performClick()
             waitForIdle()
             secondConnection.emitFrame(VoiceDictationV2ServerFrame.Ready)
@@ -1014,6 +1016,9 @@ class VoiceFeedbackUiTest {
             assertEquals(VoiceDictationV2Phase.Listening, assertNotNull(controllerRef).state.value.phase)
 
             onNodeWithContentDescription("Send").assertIsEnabled().performClick()
+            waitForIdle()
+            assertTrue(assertNotNull(controllerRef).state.value.awaitingSubmitFinal)
+            mainClock.advanceTimeBy(VOICE_DICTATION_SUBMIT_FLUSH_MAX_WAIT_MS + 32L)
             waitForIdle()
             assertEquals(VoiceDictationV2Phase.Idle, assertNotNull(controllerRef).state.value.phase)
             assertFalse(assertNotNull(controllerRef).state.value.awaitingSubmitFinal)

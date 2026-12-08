@@ -156,6 +156,14 @@ class DictationEngine(
         var heardNonZeroAudio: Boolean = false
         var leadingZeroSamples: Long = 0L
 
+        // Conditional submit-flush tracking (#wg-live:#71); protected by [stateLock].
+        var lastSpeechActivityAtMs: Long? = null
+        var lastEffectiveTranscriptAtMs: Long? = null
+        var lastEffectiveTranscriptText: String = ""
+        var hasProvisionalText: Boolean = false
+        var submitFlush: Boolean = false
+        var submitFlushDeferred: CompletableDeferred<Boolean>? = null
+
         // Weak-network HTTP fallback; protected by [stateLock].
         var retained: DictationRetainedAudio? = null
         var retainedOpusInputPcmBytes: Long = 0L
@@ -416,10 +424,19 @@ class DictationEngine(
      * Safe to call from inside [DictationTranscriptSink.onTranscript].
      */
     fun ignoreFurtherText(key: DictationSessionKey) {
+        var cancelPendingSubmitFlush = false
         synchronized(stateLock) {
             if (activeSession?.key == key) activeSession?.ignoredFurtherText = true
-            if (backgroundSession?.key == key) backgroundSession?.ignoredFurtherText = true
+            if (backgroundSession?.key == key) {
+                backgroundSession?.ignoredFurtherText = true
+                if (backgroundSession?.submitFlush == true && backgroundSession?.aborted == false) {
+                    cancelPendingSubmitFlush = true
+                }
+            }
             fallbackEntries.firstOrNull { it.ctx.key == key }?.ignoredFurtherText = true
+        }
+        if (cancelPendingSubmitFlush) {
+            cancelSubmitFlush(stoppedBy = DictationStopReason.Reset)
         }
     }
 
@@ -727,7 +744,7 @@ class DictationEngine(
                                 session.opusWanted = policy.opusAllowed
                                 session.preReadyMaxChunks = dictationPreReadyMaxChunks(policy.preReadyBufferMs)
                                 applyHttpFallbackGateLocked(session, permit)
-                                if (session.stopping && config.stopDrainTimeoutMs == null) {
+                                if (session.stopping && !session.submitFlush && config.stopDrainTimeoutMs == null) {
                                     val stopAt = session.metrics.stopRequestedAtMs ?: nowMillis()
                                     val elapsed = (nowMillis() - stopAt).coerceAtLeast(0L)
                                     oldDrainTimeoutJob = session.drainTimeoutJob
@@ -846,6 +863,19 @@ class DictationEngine(
                         when (outcome) {
                             DialAttemptOutcome.Completed -> return@launch
                             DialAttemptOutcome.RetryWithPcm -> {
+                                if (synchronized(stateLock) { session.submitFlush }) {
+                                    failSession(
+                                        session,
+                                        error =
+                                            DictationError(
+                                                code = DictationErrorCode.ConnectionLost,
+                                                reason = "submit_flush_codec_refused",
+                                                isNetworkFailure = false,
+                                            ),
+                                        closeReason = DICTATION_CLOSE_REASON_ERROR,
+                                    )
+                                    return@launch
+                                }
                                 if (currentPermit.reusable) {
                                     // Reusable 1-hour token can open another stream in PCM16 with 0 extra permit mints (holt-live#50).
                                     continue
@@ -871,8 +901,10 @@ class DictationEngine(
                                 continue
                             }
                             is DialAttemptOutcome.TerminalError -> {
-                                val reachedReady = synchronized(stateLock) { session.transportReady }
+                                val (reachedReady, isSubmitFlush) =
+                                    synchronized(stateLock) { session.transportReady to session.submitFlush }
                                 if (
+                                    !isSubmitFlush &&
                                     currentPermit.reusable &&
                                     !reachedReady &&
                                     !recoveredReusableInvalidPermit &&
@@ -900,11 +932,19 @@ class DictationEngine(
                                 return@launch
                             }
                             is DialAttemptOutcome.TransportFailure -> {
-                                val (reachedReady, alreadySwitched) =
+                                val (reachedReady, alreadySwitched, isSubmitFlush) =
                                     synchronized(stateLock) {
                                         if (session.aborted || !isLiveLocked(session)) return@launch
-                                        session.transportReady to session.usedFallback
+                                        Triple(session.transportReady, session.usedFallback, session.submitFlush)
                                     }
+                                if (isSubmitFlush) {
+                                    failSession(
+                                        session,
+                                        error = outcome.error,
+                                        closeReason = DICTATION_CLOSE_REASON_ERROR,
+                                    )
+                                    return@launch
+                                }
                                 // Pre-ready warm socket death (e.g. raced with server 60 s idle timeout): redial
                                 // once with the cached reusable 1-hour token before switching to fallbackUrl.
                                 if (warmSocketForAttempt != null && !reachedReady && currentPermit.reusable) {
@@ -1008,6 +1048,7 @@ class DictationEngine(
         var previousBgHelperJobs: List<Job> = emptyList()
         var previousBgRunJob: Job? = null
         var previousBgHasSocket = false
+        var previousBgSubmitFlush: CompletableDeferred<Boolean>? = null
 
         // A released utterance in its post-roll gets its own upload instead of being superseded below.
         handOffReleasedFallbackSession()
@@ -1058,6 +1099,8 @@ class DictationEngine(
                     existingBg.recordCloseReasonLocked(DICTATION_CLOSE_REASON_SUPERSEDED)
                     existingBg.aborted = true
                     existingBg.releaseRetentionLocked()
+                    previousBgSubmitFlush = existingBg.submitFlushDeferred
+                    existingBg.submitFlushDeferred = null
                     val bgReason = existingBg.metrics.stoppedBy ?: DictationStopReason.Button
                     val bgFinishingMs = existingBg.metrics.stopRequestedAtMs?.let { (stopAt - it).coerceAtLeast(0L) }
                     previousBgSummary =
@@ -1098,6 +1141,7 @@ class DictationEngine(
                         error = null,
                         durationWarning = null,
                         hasBackgroundDrain = true,
+                        awaitingSubmitFlush = false,
                         keptRecordings = stateFlow.value.keptRecordings + 1,
                     )
             }
@@ -1126,6 +1170,7 @@ class DictationEngine(
         previousBg?.let { stale ->
             emitEvent(DictationEvent.SessionAborted(key = stale.key, closeReason = DICTATION_CLOSE_REASON_SUPERSEDED))
             emitSessionTelemetrySafely(stale.key, stale.scopeKey, previousBgSummary, previousBgTiming)
+            previousBgSubmitFlush?.complete(false)
             stale.liveAudioChannel.close()
             previousBgHelperJobs.forEach { it.cancel() }
             if (!previousBgHasSocket) {
@@ -1203,6 +1248,358 @@ class DictationEngine(
         }
     }
 
+    /**
+     * Returns `true` when composer Send should enter a bounded short-wait submit flush (`<= 700 ms`)
+     * instead of 0 ms WYSIWYG immediate submit (`#wg-live:#71`):
+     * - Strictly requires `phase == Listening` with a confirmed-live microphone (`micReady`),
+     *   not ignored/detached, and not already in HTTP fallback mode;
+     * - AND at least one in-flight signal:
+     *   1. Uncommitted provisional text (`hasProvisionalRange` when supplied, else engine's `hasProvisionalText`);
+     *   2. Normalized raw PCM16 RMS `>= 0.022` within the last `800 ms`;
+     *   3. An effective transcript update that actually changed text within the last `600 ms`.
+     */
+    fun shouldWaitForSubmitFlush(hasProvisionalRange: Boolean? = null): Boolean =
+        synchronized(stateLock) {
+            val session = activeSession ?: return@synchronized false
+            if (
+                session.aborted ||
+                session.stopping ||
+                session.ignoredFurtherText ||
+                session.fallbackReason != null
+            ) {
+                return@synchronized false
+            }
+            if (stateFlow.value.phase != DictationPhase.Listening) return@synchronized false
+            if (session.metrics.micReadyAtMs == null || !session.recorderNeedsStop) return@synchronized false
+            val provisional = hasProvisionalRange ?: session.hasProvisionalText
+            if (provisional) return@synchronized true
+            val now = nowMillis()
+            val lastSpeech = session.lastSpeechActivityAtMs
+            if (lastSpeech != null && (now - lastSpeech).coerceAtLeast(0L) <= DICTATION_SUBMIT_FLUSH_SPEECH_WINDOW_MS) {
+                return@synchronized true
+            }
+            val lastText = session.lastEffectiveTranscriptAtMs
+            if (lastText != null && (now - lastText).coerceAtLeast(0L) <= DICTATION_SUBMIT_FLUSH_TRANSCRIPT_WINDOW_MS) {
+                return@synchronized true
+            }
+            false
+        }
+
+    /** Returns `true` while a short-wait submit flush is currently pending. */
+    fun isAwaitingSubmitFlush(): Boolean =
+        synchronized(stateLock) {
+            backgroundSession?.let { !it.aborted && it.submitFlush } == true
+        }
+
+    /**
+     * Starts a bounded short-wait submit flush synchronously on the currently active live-mic
+     * session (`stopReason = Submit`, `skipPostRoll = true`, hard ceiling [maxWaitMs]):
+     * - Immediately exits `Listening` (`phase = Idle`, `awaitingSubmitFlush = true`) and stops
+     *   capture with 0 ms post-roll so the `<100 ms` trailing packet flushes and `stop` is sent.
+     * - Resolves the returned [Deferred] with `true` (`shouldSend`) when the server finishes
+     *   (`done`), when [maxWaitMs] elapses, or when a WS error occurs (suppressing error/fallback UI).
+     * - Resolves with `false` (keep text in composer, do not send) if cancelled via Esc, a new
+     *   mic start, `ignoreFurtherText`, conversation change, or `cancelSubmitFlush`.
+     * - Returns `null` if no eligible live-mic session is active or a submit flush is already pending.
+     */
+    fun beginSubmitFlush(maxWaitMs: Long = config.submitFlushMaxWaitMs): Deferred<Boolean>? {
+        val effectiveMaxWaitMs = maxWaitMs.coerceAtLeast(0L)
+        var sessionToFlush: Session? = null
+        var durationWarningJobToCancel: Job? = null
+        var modeToSettle: Pair<CompletableDeferred<DictationSessionMode>, DictationSessionMode>? = null
+        var previousBg: Session? = null
+        var previousBgSummary: DictationSessionSummary? = null
+        var previousBgTiming = DictationSessionTiming()
+        var previousBgHelperJobs: List<Job> = emptyList()
+        var previousBgRunJob: Job? = null
+        var previousBgHasSocket = false
+        var previousBgSubmitFlush: CompletableDeferred<Boolean>? = null
+
+        val stopAt = nowMillis()
+        val deferred = CompletableDeferred<Boolean>()
+
+        synchronized(stateLock) {
+            if (backgroundSession?.let { !it.aborted && it.submitFlush } == true) return null
+            val session = activeSession ?: return null
+            if (
+                session.aborted ||
+                session.stopping ||
+                session.ignoredFurtherText ||
+                session.fallbackReason != null ||
+                stateFlow.value.phase != DictationPhase.Listening ||
+                session.metrics.micReadyAtMs == null ||
+                !session.recorderNeedsStop
+            ) {
+                return null
+            }
+
+            val existingBg = backgroundSession
+            if (existingBg != null && existingBg !== session) {
+                markFallbackAbortedLocked(existingBg, DICTATION_CLOSE_REASON_SUPERSEDED)
+                existingBg.recordCloseReasonLocked(DICTATION_CLOSE_REASON_SUPERSEDED)
+                existingBg.aborted = true
+                existingBg.releaseRetentionLocked()
+                previousBgSubmitFlush = existingBg.submitFlushDeferred
+                existingBg.submitFlushDeferred = null
+                val bgReason = existingBg.metrics.stoppedBy ?: DictationStopReason.Button
+                val bgFinishingMs = existingBg.metrics.stopRequestedAtMs?.let { (stopAt - it).coerceAtLeast(0L) }
+                previousBgSummary =
+                    existingBg.metrics.buildSummary(
+                        stoppedBy = bgReason,
+                        finishingMs = bgFinishingMs,
+                        errorCode = null,
+                        nowMs = stopAt,
+                    )
+                previousBgTiming = existingBg.timingSnapshotLocked()
+                previousBg = existingBg
+                previousBgRunJob = existingBg.runJob
+                previousBgHasSocket = existingBg.socket != null
+                previousBgHelperJobs = collectHelperJobsLocked(existingBg)
+            }
+
+            // Submit flush never enters weak-network HTTP fallback.
+            session.releaseRetentionLocked()
+            session.stopping = true
+            session.submitFlush = true
+            session.submitFlushDeferred = deferred
+            durationWarningJobToCancel = session.durationWarningJob
+            session.durationWarningJob = null
+            session.metrics.freezeStop(stoppedBy = DictationStopReason.Submit, stopAtMs = stopAt)
+            modeToSettle = session.startModeDeferred to session.metrics.mode
+            activeSession = null
+            backgroundSession = session
+            sessionToFlush = session
+            stateFlow.value =
+                stateFlow.value.copy(
+                    phase = DictationPhase.Idle,
+                    audioLevel = 0f,
+                    error = null,
+                    durationWarning = null,
+                    hasBackgroundDrain = true,
+                    awaitingSubmitFlush = true,
+                )
+        }
+
+        durationWarningJobToCancel?.cancel()
+        modeToSettle?.let { (modeDeferred, mode) -> modeDeferred.complete(mode) }
+
+        previousBg?.let { stale ->
+            emitEvent(DictationEvent.SessionAborted(key = stale.key, closeReason = DICTATION_CLOSE_REASON_SUPERSEDED))
+            emitSessionTelemetrySafely(stale.key, stale.scopeKey, previousBgSummary, previousBgTiming)
+            previousBgSubmitFlush?.complete(false)
+            stale.liveAudioChannel.close()
+            previousBgHelperJobs.forEach { it.cancel() }
+            if (!previousBgHasSocket) {
+                previousBgRunJob?.cancel()
+            }
+            scheduleCleanup(
+                session = stale,
+                runJob = previousBgRunJob,
+                cancelRunJobAfterClose = previousBgHasSocket,
+                trackRecorderCleanup = false,
+            )
+        }
+
+        val session = sessionToFlush ?: return null
+        emitEvent(
+            DictationEvent.Stopped(
+                key = session.key,
+                kept = true,
+                hasBackgroundDrain = true,
+                forSubmitFlush = true,
+            ),
+        )
+
+        if (effectiveMaxWaitMs == 0L) {
+            onSubmitFlushTimeout(session)
+            return deferred
+        }
+
+        val timeoutJob =
+            scope.launch {
+                delay(effectiveMaxWaitMs)
+                onSubmitFlushTimeout(session)
+            }
+        val stopJob =
+            scope.launch {
+                // 0 ms post-roll (skipPostRoll = true): stop capture immediately to flush trailing
+                // <100 ms packet and send {"deck":"stop"} as soon as transport is ready.
+                if (!isLive(session)) return@launch
+                session.stopRecorderOnce()
+                val shouldSendStopNow =
+                    synchronized(stateLock) {
+                        if (session.aborted || backgroundSession !== session) {
+                            false
+                        } else {
+                            session.micFlushed = true
+                            if (session.transportReady) {
+                                session.liveAudioChannel.close()
+                                if (!session.stopDispatchStarted) {
+                                    session.stopDispatchStarted = true
+                                    true
+                                } else {
+                                    false
+                                }
+                            } else {
+                                false
+                            }
+                        }
+                    }
+                if (shouldSendStopNow) {
+                    sendStopAfterSenderDrains(session)
+                }
+            }
+
+        synchronized(stateLock) {
+            if (session.aborted || backgroundSession !== session) {
+                timeoutJob.cancel()
+                stopJob.cancel()
+            } else {
+                session.drainTimeoutJob = timeoutJob
+                session.stopJob = stopJob
+            }
+        }
+        return deferred
+    }
+
+    /**
+     * Convenience suspending submit-flush gate:
+     * - Returns `false` if a submit flush is already pending (re-entrancy guard).
+     * - Executes 0 ms WYSIWYG [finishForSubmit] and returns `true` when [shouldWaitForSubmitFlush] is `false`.
+     * - Otherwise starts [beginSubmitFlush], awaits its result (`shouldSend`), and cancels the
+     *   submit flush cleanly if the caller's coroutine is cancelled.
+     */
+    suspend fun awaitSubmitFlush(
+        maxWaitMs: Long = config.submitFlushMaxWaitMs,
+        hasProvisionalRange: Boolean? = null,
+    ): Boolean {
+        if (isAwaitingSubmitFlush()) return false
+        if (!shouldWaitForSubmitFlush(hasProvisionalRange = hasProvisionalRange)) {
+            finishForSubmit()
+            return true
+        }
+        val deferred = beginSubmitFlush(maxWaitMs = maxWaitMs)
+        if (deferred == null) {
+            finishForSubmit()
+            return true
+        }
+        return try {
+            deferred.await()
+        } catch (cancellation: CancellationException) {
+            cancelSubmitFlush(stoppedBy = DictationStopReason.Reset)
+            throw cancellation
+        }
+    }
+
+    /**
+     * Cancels a pending short-wait submit flush without sending (`shouldSend = false`), preserving
+     * already-visible composer text and any unrelated earlier fallback entries.
+     */
+    fun cancelSubmitFlush(stoppedBy: DictationStopReason = DictationStopReason.Esc): Boolean {
+        var target: Session? = null
+        var summary: DictationSessionSummary? = null
+        var timing = DictationSessionTiming()
+        var submitFlushDeferred: CompletableDeferred<Boolean>? = null
+        var helperJobs: List<Job> = emptyList()
+        var runJob: Job? = null
+        var hasSocket = false
+        val cancelledAt = nowMillis()
+        synchronized(stateLock) {
+            val bg = backgroundSession ?: return false
+            if (bg.aborted || !bg.submitFlush) return false
+            bg.recordCloseReasonLocked(DICTATION_CLOSE_REASON_USER_CANCEL)
+            bg.aborted = true
+            backgroundSession = null
+            submitFlushDeferred = bg.submitFlushDeferred
+            bg.submitFlushDeferred = null
+            val finishingMs = bg.metrics.stopRequestedAtMs?.let { (cancelledAt - it).coerceAtLeast(0L) }
+            summary =
+                bg.metrics.buildSummary(
+                    stoppedBy = stoppedBy,
+                    finishingMs = finishingMs,
+                    errorCode = null,
+                    nowMs = cancelledAt,
+                )
+            timing = bg.timingSnapshotLocked()
+            bg.releaseRetentionLocked()
+            helperJobs = collectHelperJobsLocked(bg)
+            runJob = bg.runJob
+            hasSocket = bg.socket != null
+            target = bg
+            stateFlow.value =
+                stateFlow.value.copy(
+                    hasBackgroundDrain = false,
+                    awaitingSubmitFlush = false,
+                )
+        }
+        val session = target ?: return false
+        emitEvent(DictationEvent.SessionAborted(key = session.key, closeReason = DICTATION_CLOSE_REASON_USER_CANCEL))
+        emitSessionTelemetrySafely(session.key, session.scopeKey, summary, timing)
+        submitFlushDeferred?.complete(false)
+        session.liveAudioChannel.close()
+        helperJobs.forEach { it.cancel() }
+        if (!hasSocket) {
+            runJob?.cancel()
+        }
+        scheduleCleanup(
+            session = session,
+            runJob = runJob,
+            cancelRunJobAfterClose = hasSocket,
+            trackRecorderCleanup = !session.recorderReleased.isCompleted,
+        )
+        return true
+    }
+
+    private fun onSubmitFlushTimeout(session: Session) {
+        var summary: DictationSessionSummary? = null
+        var timing = DictationSessionTiming()
+        var submitFlushDeferred: CompletableDeferred<Boolean>? = null
+        val timedOutAt = nowMillis()
+        val termination =
+            synchronized(stateLock) {
+                if (session.aborted || backgroundSession !== session || !session.submitFlush) return
+                session.recordCloseReasonLocked(DICTATION_CLOSE_REASON_SUBMIT)
+                session.aborted = true
+                backgroundSession = null
+                submitFlushDeferred = session.submitFlushDeferred
+                session.submitFlushDeferred = null
+                val reason = session.metrics.stoppedBy ?: DictationStopReason.Submit
+                val finishingMs = session.metrics.stopRequestedAtMs?.let { (timedOutAt - it).coerceAtLeast(0L) }
+                summary =
+                    session.metrics.buildSummary(
+                        stoppedBy = reason,
+                        finishingMs = finishingMs,
+                        errorCode = null,
+                        nowMs = timedOutAt,
+                    )
+                timing = session.timingSnapshotLocked()
+                stateFlow.value =
+                    stateFlow.value.copy(
+                        hasBackgroundDrain = false,
+                        awaitingSubmitFlush = false,
+                        error = null,
+                    )
+                session.releaseRetentionLocked()
+                Triple(collectHelperJobsLocked(session), session.runJob, session.socket != null)
+            }
+        clearFallbackEntries(DictationFallbackResult.DiscardedUserEdited)
+        emitEvent(DictationEvent.SessionAborted(key = session.key, closeReason = DICTATION_CLOSE_REASON_SUBMIT))
+        emitSessionTelemetrySafely(session.key, session.scopeKey, summary, timing)
+        submitFlushDeferred?.complete(true)
+        val (helperJobs, runJob, hasSocket) = termination
+        session.liveAudioChannel.close()
+        helperJobs.forEach { it.cancel() }
+        if (!hasSocket) {
+            runJob?.cancel()
+        }
+        scheduleCleanup(
+            session = session,
+            runJob = runJob,
+            cancelRunJobAfterClose = hasSocket,
+            trackRecorderCleanup = !session.recorderReleased.isCompleted,
+        )
+    }
+
     /** Ends any active, background, and pending fallback sessions for instant composer submit. */
     fun finishForSubmit() {
         clearFallbackEntries(DictationFallbackResult.DiscardedUserEdited)
@@ -1210,6 +1607,7 @@ class DictationEngine(
             resetState = true,
             closeReason = DICTATION_CLOSE_REASON_SUBMIT,
             activeStopReason = DictationStopReason.Submit,
+            submitFlushResult = true,
         )
     }
 
@@ -1516,6 +1914,7 @@ class DictationEngine(
         var uploadNow = false
         synchronized(stateLock) {
             if (session.aborted || !isLiveLocked(session)) return false
+            if (session.submitFlush) return false
             if (session.fallbackReason != null) return true
             if (!httpFallbackAllowedLocked(session)) return false
             session.fallbackReason = reason
@@ -2146,12 +2545,26 @@ class DictationEngine(
         val copy = bytes.copyOf()
         val sampleCount = (copy.size / DICTATION_PCM16_BYTES_PER_SAMPLE).toLong()
         val isAllZeroChunk = sampleCount > 0L && isDictationPcm16LeAllZero(copy)
+        val speechActivityAtMs =
+            if (sampleCount > 0L && computeDictationPcm16LeRawRms(copy) >= DICTATION_SUBMIT_FLUSH_SPEECH_RMS_THRESHOLD) {
+                nowMillis()
+            } else {
+                -1L
+            }
         var overflow = false
         var stopAtCap = false
         var deadMicTriggered = false
         var retentionOverflowBufferedMs: Long? = null
         synchronized(stateLock) {
             if (session.aborted || session.micFlushed || !isLiveLocked(session)) return
+            if (
+                activeSession === session &&
+                !session.stopping &&
+                session.metrics.micReadyAtMs != null &&
+                speechActivityAtMs >= 0L
+            ) {
+                session.lastSpeechActivityAtMs = speechActivityAtMs
+            }
             if (
                 activeSession === session &&
                 !session.stopping &&
@@ -3053,7 +3466,21 @@ class DictationEngine(
                 }
                 val transcript = deliverTranscript ?: return false
                 // NEVER hold stateLock while invoking TranscriptSink (Tenny decision #5).
-                return session.sink.onTranscript(transcript) == DictationApplyResult.Applied
+                val applied = session.sink.onTranscript(transcript) == DictationApplyResult.Applied
+                if (applied) {
+                    synchronized(stateLock) {
+                        if (!session.aborted && isLiveLocked(session) && session.activeAttemptId == attemptId) {
+                            val clampedStable = frame.stableLen.coerceIn(0, frame.text.length)
+                            session.hasProvisionalText =
+                                clampedStable < frame.text.length && frame.text.substring(clampedStable).isNotBlank()
+                            if (frame.text != session.lastEffectiveTranscriptText) {
+                                session.lastEffectiveTranscriptText = frame.text
+                                session.lastEffectiveTranscriptAtMs = textAt
+                            }
+                        }
+                    }
+                }
+                return applied
             }
 
             DictationV2ServerFrame.Done -> {
@@ -3156,11 +3583,13 @@ class DictationEngine(
         var timing = DictationSessionTiming()
         var wasActive = false
         var wasBackground = false
+        var wasSubmitFlush = false
         var usedFallback = false
         var sessionId: String? = null
         var connectedAtMs: Long? = null
         var firstPartialAtMs: Long? = null
         var deferTelemetry = false
+        var submitFlushDeferred: CompletableDeferred<Boolean>? = null
         val completedAt = nowMillis()
         val termination =
             synchronized(stateLock) {
@@ -3196,6 +3625,9 @@ class DictationEngine(
                     }
                     backgroundSession === session -> {
                         wasBackground = true
+                        wasSubmitFlush = session.submitFlush
+                        submitFlushDeferred = session.submitFlushDeferred
+                        session.submitFlushDeferred = null
                         backgroundSession = null
                         val reason = session.metrics.stoppedBy ?: DictationStopReason.Button
                         val finishingMs = session.metrics.stopRequestedAtMs?.let { (completedAt - it).coerceAtLeast(0L) }
@@ -3207,7 +3639,11 @@ class DictationEngine(
                                 nowMs = completedAt,
                             )
                         timing = session.timingSnapshotLocked()
-                        stateFlow.value = stateFlow.value.copy(hasBackgroundDrain = false)
+                        stateFlow.value =
+                            stateFlow.value.copy(
+                                hasBackgroundDrain = false,
+                                awaitingSubmitFlush = false,
+                            )
                     }
                 }
                 session.emittedSummary = summary
@@ -3215,6 +3651,9 @@ class DictationEngine(
                 session.releaseRetentionLocked()
                 Triple(collectHelperJobsLocked(session), session.runJob, session.socket != null)
             }
+        if (wasSubmitFlush) {
+            clearFallbackEntries(DictationFallbackResult.DiscardedUserEdited)
+        }
         emitEvent(
             DictationEvent.SessionCompleted(
                 key = session.key,
@@ -3230,6 +3669,7 @@ class DictationEngine(
         if (!deferTelemetry) {
             emitSessionTelemetrySafely(session.key, session.scopeKey, summary, timing)
         }
+        submitFlushDeferred?.complete(true)
         val (helperJobs, runJob, hasSocket) = termination
         session.liveAudioChannel.close()
         helperJobs.forEach { it.cancel() }
@@ -3253,7 +3693,9 @@ class DictationEngine(
         var timing = DictationSessionTiming()
         var surfaceBanner = false
         var fromBackground = false
+        var wasSubmitFlush = false
         var hasBackgroundDrain = false
+        var submitFlushDeferred: CompletableDeferred<Boolean>? = null
         val failedAt = nowMillis()
         val termination =
             synchronized(stateLock) {
@@ -3285,9 +3727,12 @@ class DictationEngine(
                         )
                 } else if (wasBackground) {
                     fromBackground = true
+                    wasSubmitFlush = session.submitFlush
+                    submitFlushDeferred = session.submitFlushDeferred
+                    session.submitFlushDeferred = null
                     backgroundSession = null
                     summary =
-                        if (!wasReady) {
+                        if (!wasReady && !wasSubmitFlush) {
                             session.metrics.buildSummary(
                                 stoppedBy = DictationStopReason.Error,
                                 finishingMs = null,
@@ -3295,7 +3740,7 @@ class DictationEngine(
                                 nowMs = failedAt,
                             )
                         } else {
-                            val reason = session.metrics.stoppedBy ?: DictationStopReason.Button
+                            val reason = session.metrics.stoppedBy ?: if (wasSubmitFlush) DictationStopReason.Submit else DictationStopReason.Button
                             val finishingMs = session.metrics.stopRequestedAtMs?.let { (failedAt - it).coerceAtLeast(0L) }
                             session.metrics.buildSummary(
                                 stoppedBy = reason,
@@ -3305,17 +3750,21 @@ class DictationEngine(
                             )
                         }
                     timing = session.timingSnapshotLocked()
-                    surfaceBanner = !wasReady && activeSession == null
+                    surfaceBanner = !wasSubmitFlush && !wasReady && activeSession == null
                     hasBackgroundDrain = false
                     stateFlow.value =
                         stateFlow.value.copy(
                             hasBackgroundDrain = false,
+                            awaitingSubmitFlush = false,
                             error = if (surfaceBanner) error else stateFlow.value.error,
                         )
                 }
                 session.releaseRetentionLocked()
                 Triple(collectHelperJobsLocked(session), session.runJob, session.socket != null)
             }
+        if (wasSubmitFlush) {
+            clearFallbackEntries(DictationFallbackResult.DiscardedUserEdited)
+        }
         emitEvent(
             DictationEvent.Failed(
                 key = session.key,
@@ -3327,6 +3776,7 @@ class DictationEngine(
             ),
         )
         emitSessionTelemetrySafely(session.key, session.scopeKey, summary, timing)
+        submitFlushDeferred?.complete(true)
         val (helperJobs, runJob, hasSocket) = termination
         session.liveAudioChannel.close()
         helperJobs.forEach { it.cancel() }
@@ -3345,6 +3795,7 @@ class DictationEngine(
         resetState: Boolean,
         closeReason: String = DICTATION_CLOSE_REASON_USER_CANCEL,
         activeStopReason: DictationStopReason = DictationStopReason.Reset,
+        submitFlushResult: Boolean = false,
     ): Job? {
         val sessionsToClean = mutableListOf<Triple<Session, Job?, Boolean>>()
         val helperJobsToCancel = mutableListOf<Job>()
@@ -3353,6 +3804,7 @@ class DictationEngine(
         val abortedKeys = mutableListOf<DictationSessionKey>()
         var existingRecorderCleanup: Job? = null
         var fallbackEvent: DictationEvent.FallbackChanged? = null
+        var bgSubmitFlushDeferred: CompletableDeferred<Boolean>? = null
 
         synchronized(stateLock) {
             val abortAt = if (activeSession != null || backgroundSession != null) nowMillis() else 0L
@@ -3401,6 +3853,8 @@ class DictationEngine(
                 bg.recordCloseReasonLocked(closeReason)
                 bg.aborted = true
                 bg.releaseRetentionLocked()
+                bgSubmitFlushDeferred = bg.submitFlushDeferred
+                bg.submitFlushDeferred = null
                 backgroundSession = null
                 helperJobsToCancel += collectHelperJobsLocked(bg)
                 val hasSocket = bg.socket != null
@@ -3418,9 +3872,14 @@ class DictationEngine(
                         error = null,
                         durationWarning = null,
                         hasBackgroundDrain = false,
+                        awaitingSubmitFlush = false,
                     )
-            } else if (stateFlow.value.hasBackgroundDrain) {
-                stateFlow.value = stateFlow.value.copy(hasBackgroundDrain = false)
+            } else if (stateFlow.value.hasBackgroundDrain || stateFlow.value.awaitingSubmitFlush) {
+                stateFlow.value =
+                    stateFlow.value.copy(
+                        hasBackgroundDrain = false,
+                        awaitingSubmitFlush = false,
+                    )
             }
             fallbackEvent = publishFallbackUiLocked(abortedKeys.firstOrNull() ?: DictationSessionKey.None)
             existingRecorderCleanup = pendingRecorderCleanupJob
@@ -3433,6 +3892,7 @@ class DictationEngine(
         telemetryToEmit.forEach { (session, summary, timing) ->
             emitSessionTelemetrySafely(session.key, session.scopeKey, summary, timing)
         }
+        bgSubmitFlushDeferred?.complete(submitFlushResult)
         if (sessionsToClean.isEmpty()) {
             return existingRecorderCleanup
         }

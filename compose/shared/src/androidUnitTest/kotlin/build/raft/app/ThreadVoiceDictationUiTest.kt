@@ -19,6 +19,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.SoftwareKeyboardController
@@ -40,8 +41,10 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.unit.dp
 import build.raft.app.components.RaftDesignSystemTheme
 import build.raft.designsystem.focus.RaftFocusCoordinator
@@ -61,6 +64,7 @@ import build.raft.app.data.VoiceDictationQuotaWarningLevel
 import build.raft.app.data.VOICE_DICTATION_CLOSE_REASON_SUBMIT
 import build.raft.app.data.VOICE_DICTATION_DEFAULT_STOP_POST_ROLL_MS
 import build.raft.app.data.VOICE_DICTATION_HOLD_THRESHOLD_MS
+import build.raft.app.data.VOICE_DICTATION_SUBMIT_FLUSH_MAX_WAIT_MS
 import build.raft.app.data.VoiceDictationSessionMode
 import build.raft.app.data.VoiceDictationTextRange
 import build.raft.app.data.VoiceDictationV2Controller
@@ -578,6 +582,7 @@ class ThreadVoiceDictationUiTest {
                 }
             val sentMessages = mutableListOf<String>()
             var controllerRef: VoiceDictationV2Controller? = null
+            var fakeNowMs = 1_700_000_000_000L
             var pendingAttachments by mutableStateOf<List<RaftPendingAttachmentItem>>(emptyList())
 
             setContent {
@@ -590,6 +595,7 @@ class ThreadVoiceDictationUiTest {
                         streamConnector = streamConnector,
                         scope = scope,
                         audioRecorderProvider = { recorder },
+                        nowMillis = { fakeNowMs },
                     ).also { controllerRef = it }
                 }
                 val host = remember(controller) {
@@ -647,14 +653,12 @@ class ThreadVoiceDictationUiTest {
             onNodeWithContentDescription("Send").assertIsNotEnabled()
             assertTrue(sentMessages.isEmpty())
 
-            // Provisional text arrives -> Send becomes enabled; tapping Send while mic is still live
-            // dispatches visible text IMMEDIATELY (0 ms wait, zero spinner), stops mic (0 ms post-roll),
-            // closes WS with `submit`, clears provisional underline, and drops late frames.
-            firstConnection.emitFrame(VoiceDictationV2ServerFrame.Text(text = "Testing one two", stableLen = 0, refined = false))
+            // Settled text (stableLen == text.length, > 600 ms idle, no recent speech):
+            // tapping Send while mic is still live dispatches visible text IMMEDIATELY (0 ms wait,
+            // zero spinner), stops mic (0 ms post-roll), closes WS with `submit`, and drops late frames.
+            firstConnection.emitFrame(VoiceDictationV2ServerFrame.Text(text = "Testing one two", stableLen = 15, refined = false))
             waitForIdle()
-            onNode(hasComposingRange, useUnmergedTree = true)
-                .assertExists()
-                .assert(SemanticsMatcher.expectValue(VoiceDictationProvisionalRangeSemanticsKey, TextRange(0, 15)))
+            fakeNowMs += 700L
 
             onNodeWithContentDescription("Send").assertIsEnabled().performClick()
             waitForIdle()
@@ -668,6 +672,7 @@ class ThreadVoiceDictationUiTest {
             assertEquals(VOICE_DICTATION_CLOSE_REASON_SUBMIT, firstConnection.closeReason)
             assertFalse(firstConnection.stopSent)
             onNode(hasComposingRange, useUnmergedTree = true).assertDoesNotExist()
+            onNodeWithContentDescription("Finishing dictation…").assertDoesNotExist()
             onNodeWithContentDescription("Loading").assertDoesNotExist()
             onNodeWithText("Testing one two").assertDoesNotExist()
 
@@ -2580,6 +2585,187 @@ class ThreadVoiceDictationUiTest {
             hidden += 1
         }
     }
+
+    @Test
+    fun shortWaitSubmitFlushShowsFinishingSpinnerReceivesTailWordsAndRespectsCeilingAndCancels() =
+        runRobolectricComposeUiTest {
+            val recorder = FakeRecorder()
+            val connections = List(5) { FakeStreamConnection() }
+            var connectIndex = 0
+            val streamConnector =
+                object : VoiceDictationV2StreamConnector {
+                    override suspend fun connect(url: String, permit: String): VoiceDictationV2StreamConnection =
+                        connections[connectIndex++]
+                }
+            val sentMessages = mutableListOf<String>()
+            var controllerRef: VoiceDictationV2Controller? = null
+
+            setContent {
+                val scope = rememberCoroutineScope()
+                var commandNonce by remember { mutableStateOf(0) }
+                var clearCommand by remember { mutableStateOf<ThreadComposerEditorCommand?>(null) }
+                val controller =
+                    remember {
+                        VoiceDictationV2Controller(
+                            permitApi = FakePermitApi { VoiceDictationV2PermitOutcome.Issued(samplePermit()) },
+                            streamConnector = streamConnector,
+                            scope = scope,
+                            audioRecorderProvider = { recorder },
+                        ).also { controllerRef = it }
+                    }
+                val host =
+                    remember(controller) {
+                        ThreadVoiceDictationHost(
+                            flagEnabled = true,
+                            viewerIsGuest = false,
+                            recorderAvailable = true,
+                            serverId = "srv-1",
+                            channelId = "550e8400-e29b-41d4-a716-446655440000",
+                            threadId = null,
+                            languageHint = "en",
+                            controller = controller,
+                        )
+                    }
+                RaftDesignSystemTheme {
+                    CompositionLocalProvider(LocalThreadVoiceDictationHost provides host) {
+                        ThreadComposerContent(
+                            surface = ThreadComposerSurface(channelId = "chan-submit-flush"),
+                            state =
+                                ThreadComposerUiState(
+                                    instanceId = "voice-submit-flush",
+                                    enabled = true,
+                                    editorCommand = clearCommand,
+                                ),
+                            onEvent = { action, value, _, _ ->
+                                if (action == "send" && value != null) {
+                                    sentMessages += value
+                                    commandNonce += 1
+                                    clearCommand =
+                                        ThreadComposerEditorCommand(
+                                            id = commandNonce,
+                                            kind = ThreadComposerEditorCommandKind.Clear,
+                                            expectedText = value,
+                                        )
+                                }
+                            },
+                            contentPaddingTop = 0.dp,
+                            contentPaddingBottom = 0.dp,
+                            attachmentPreviewEnabled = false,
+                        )
+                    }
+                }
+            }
+
+            val controller = assertNotNull(controllerRef)
+
+            // 1. In-flight short-wait flush: Send shows "Finishing dictation…" spinner (disabled),
+            //    mic exits Listening halo into neutral finishing spinner ring, tail words land,
+            //    and Done releases Send immediately with the latest composer text.
+            onNodeWithContentDescription("Voice dictation").performClick()
+            waitForIdle()
+            connections[0].emitFrame(VoiceDictationV2ServerFrame.Ready)
+            connections[0].emitFrame(VoiceDictationV2ServerFrame.Text(text = "Please ship", stableLen = 0, refined = false))
+            waitForIdle()
+            onNodeWithTag(ThreadVoiceDictationHaloTestTag, useUnmergedTree = true).assertExists()
+
+            onNodeWithContentDescription("Send").assertIsEnabled().performClick()
+            waitForIdle()
+            assertTrue(sentMessages.isEmpty(), "in-flight Send must wait for short flush")
+            assertEquals(VoiceDictationV2Phase.Idle, controller.state.value.phase)
+            assertTrue(controller.state.value.awaitingSubmitFinal)
+            assertTrue(controller.state.value.isFinishing)
+            assertTrue(connections[0].stopSent)
+            assertTrue(recorder.stopCount >= 1)
+            onNodeWithTag(ThreadVoiceDictationHaloTestTag, useUnmergedTree = true).assertDoesNotExist()
+            onNodeWithTag(ThreadVoiceDictationSpinnerRingTestTag, useUnmergedTree = true).assertExists()
+            onNodeWithContentDescription("Finishing dictation…").assertExists().assertIsNotEnabled()
+            onNodeWithContentDescription("Send").assertDoesNotExist()
+
+            // Duplicate tap while pending is ignored; tail words + Done dispatch latest text once.
+            onNodeWithContentDescription("Finishing dictation…").performClick()
+            waitForIdle()
+            connections[0].emitFrame(VoiceDictationV2ServerFrame.Text(text = "Please ship tonight", stableLen = 19, refined = true))
+            connections[0].emitFrame(VoiceDictationV2ServerFrame.Done)
+            waitForIdle()
+
+            assertEquals(listOf("Please ship tonight"), sentMessages)
+            assertFalse(controller.state.value.awaitingSubmitFinal)
+            onNodeWithContentDescription("Finishing dictation…").assertDoesNotExist()
+            onNodeWithContentDescription("Send").assertExists()
+
+            // 2. Esc during short-wait cancels submit and preserves text safely in composer.
+            onNodeWithContentDescription("Voice dictation").performClick()
+            waitForIdle()
+            connections[1].emitFrame(VoiceDictationV2ServerFrame.Ready)
+            connections[1].emitFrame(VoiceDictationV2ServerFrame.Text(text = "Keep via esc", stableLen = 0, refined = false))
+            waitForIdle()
+            onNodeWithContentDescription("Send").assertIsEnabled().performClick()
+            waitForIdle()
+            assertTrue(controller.state.value.awaitingSubmitFinal)
+
+            onNode(hasSetTextAction()).performKeyInput { pressKey(Key.Escape) }
+            waitForIdle()
+            assertFalse(controller.state.value.awaitingSubmitFinal)
+            assertEquals(listOf("Please ship tonight"), sentMessages)
+            onNodeWithText("Keep via esc").assertExists()
+
+            // 3. Manual edit during short-wait cancels submit and preserves user edit.
+            onNodeWithContentDescription("Send").assertIsEnabled().performClick()
+            waitForIdle()
+            assertEquals(listOf("Please ship tonight", "Keep via esc"), sentMessages)
+
+            onNodeWithContentDescription("Voice dictation").performClick()
+            waitForIdle()
+            connections[2].emitFrame(VoiceDictationV2ServerFrame.Ready)
+            connections[2].emitFrame(VoiceDictationV2ServerFrame.Text(text = "Edit me", stableLen = 0, refined = false))
+            waitForIdle()
+            onNodeWithContentDescription("Send").assertIsEnabled().performClick()
+            waitForIdle()
+            assertTrue(controller.state.value.awaitingSubmitFinal)
+
+            onNode(hasSetTextAction()).performTextInput(" now")
+            waitForIdle()
+            assertFalse(controller.state.value.awaitingSubmitFinal)
+            assertEquals(2, sentMessages.size)
+            onNodeWithText("Edit me now").assertExists()
+
+            // 4. Tapping mic again during short-wait cancels submit without losing text and starts a new session.
+            onNodeWithContentDescription("Send").assertIsEnabled().performClick()
+            waitForIdle()
+            assertEquals(3, sentMessages.size)
+
+            onNodeWithContentDescription("Voice dictation").performClick()
+            waitForIdle()
+            connections[3].emitFrame(VoiceDictationV2ServerFrame.Ready)
+            connections[3].emitFrame(VoiceDictationV2ServerFrame.Text(text = "Mic retap", stableLen = 0, refined = false))
+            waitForIdle()
+            onNodeWithContentDescription("Send").assertIsEnabled().performClick()
+            waitForIdle()
+            assertTrue(controller.state.value.awaitingSubmitFinal)
+
+            onNodeWithContentDescription("Voice dictation").performClick()
+            waitForIdle()
+            assertFalse(controller.state.value.awaitingSubmitFinal)
+            assertEquals(3, sentMessages.size)
+            assertEquals(VoiceDictationV2Phase.Listening, controller.state.value.phase)
+            onNodeWithText("Mic retap").assertExists()
+
+            // 5. Hard 700 ms ceiling releases Send with currently visible text and zero error banner.
+            connections[4].emitFrame(VoiceDictationV2ServerFrame.Ready)
+            connections[4].emitFrame(VoiceDictationV2ServerFrame.Text(text = "more", stableLen = 0, refined = false))
+            waitForIdle()
+            onNodeWithContentDescription("Send").assertIsEnabled().performClick()
+            waitForIdle()
+            assertTrue(controller.state.value.awaitingSubmitFinal)
+
+            mainClock.advanceTimeBy(VOICE_DICTATION_SUBMIT_FLUSH_MAX_WAIT_MS + 32L)
+            waitForIdle()
+            assertFalse(controller.state.value.awaitingSubmitFinal)
+            assertNull(controller.state.value.error)
+            onNodeWithTag(ThreadVoiceDictationErrorTestTag, useUnmergedTree = true).assertDoesNotExist()
+            assertEquals(4, sentMessages.size)
+            assertEquals("Mic retap more", sentMessages.last())
+        }
 
     private fun samplePermit(): VoiceDictationV2Permit =
         VoiceDictationV2Permit(
