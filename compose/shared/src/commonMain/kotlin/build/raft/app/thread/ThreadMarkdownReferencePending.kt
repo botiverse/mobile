@@ -219,39 +219,40 @@ internal class ThreadMarkdownRefOpenStore(
      * chip without waiting for [settleMillis]. Returns true when an open or job was cancelled.
      */
     fun cancel(reason: ThreadMarkdownRefCancelReason): Boolean {
-        val jobsToCancel: List<Job>
-        val hadActive: Boolean
-        synchronized(lock) {
-            navigationEpoch += 1L
-            val currentActive = mutableState.value.active
-            val currentActiveJob = activeJob
-            val currentTimerJob = timerJob
-            val currentTracked = trackedNavigationJobs.toList()
-            hadActive =
-                currentActive != null ||
-                    currentActiveJob?.isActive == true ||
-                    currentTracked.any { it.isActive }
-            activeJob = null
-            timerJob = null
-            trackedNavigationJobs.clear()
-            jobsToCancel = buildList {
-                currentTimerJob?.let(::add)
-                currentActiveJob?.let(::add)
-                addAll(currentTracked)
+        val (jobsToCancel, hadActive) =
+            synchronized(lock) {
+                navigationEpoch += 1L
+                val currentActive = mutableState.value.active
+                val currentActiveJob = activeJob
+                val currentTimerJob = timerJob
+                val currentTracked = trackedNavigationJobs.toList()
+                val activeFlag =
+                    currentActive != null ||
+                        currentActiveJob?.isActive == true ||
+                        currentTracked.any { it.isActive }
+                activeJob = null
+                timerJob = null
+                trackedNavigationJobs.clear()
+                val jobs =
+                    buildList {
+                        currentTimerJob?.let(::add)
+                        currentActiveJob?.let(::add)
+                        addAll(currentTracked)
+                    }
+                mutableState.update { current ->
+                    if (current.active == null) current else current.copy(active = null)
+                }
+                jobs to activeFlag
             }
-            mutableState.update { current ->
-                if (current.active == null) current else current.copy(active = null)
-            }
-        }
         jobsToCancel.forEach { it.cancel() }
         return hadActive
     }
 
     /**
      * Updates route visibility and host foreground state. Leaving either cancels in-flight opens
-     * immediately and returns the cancel reason when something was cancelled.
+     * immediately and returns true when something was cancelled.
      */
-    fun updateRouteInteractive(routeActive: Boolean, hostForeground: Boolean): ThreadMarkdownRefCancelReason? {
+    fun updateRouteInteractive(routeActive: Boolean, hostForeground: Boolean): Boolean {
         val cancelReason =
             synchronized(lock) {
                 this.routeActive = routeActive
@@ -262,7 +263,7 @@ internal class ThreadMarkdownRefOpenStore(
                     else -> null
                 }
             }
-        return if (cancelReason != null && cancel(cancelReason)) cancelReason else null
+        return cancelReason != null && cancel(cancelReason)
     }
 
     /** Marks an attachment / photo / camera picker as active; entering it cancels in-flight opens. */
