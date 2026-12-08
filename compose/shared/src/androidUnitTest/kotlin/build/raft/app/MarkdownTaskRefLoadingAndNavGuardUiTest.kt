@@ -201,7 +201,7 @@ class MarkdownTaskRefLoadingAndNavGuardUiTest {
             // Late 200 response after returning to foreground must NEVER push the destination.
             store.updateRouteInteractive(routeActive = true, hostForeground = true)
             conversationGate.complete(
-                HomeNetworkResponse(code = 200, bodyText = """{"conversationChannelId":"dd879521-task-conv"}""")
+                HomeNetworkResponse(code = 200, bodyText = """{"conversationChannelId":"dd879521-task-conv","canonicalConversationChannelId":"dd879521-task-conv","created":false}""")
             )
             waitForIdle()
             assertTrue(openedPayloads.isEmpty(), "late response after host pause must never navigate")
@@ -293,7 +293,7 @@ class MarkdownTaskRefLoadingAndNavGuardUiTest {
                 store.updateRouteInteractive(routeActive = true, hostForeground = true)
                 store.setAttachmentPickerActive(false)
                 responseGate.complete(
-                    HomeNetworkResponse(code = 200, bodyText = """{"conversationChannelId":"dd879521-task-conv"}""")
+                    HomeNetworkResponse(code = 200, bodyText = """{"conversationChannelId":"dd879521-task-conv","canonicalConversationChannelId":"dd879521-task-conv","created":false}""")
                 )
                 waitForIdle()
                 assertTrue(navigated.isEmpty(), "scenario=$scenario must never mutate/push navigation")
@@ -346,7 +346,7 @@ class MarkdownTaskRefLoadingAndNavGuardUiTest {
             assertEquals("msg:foreground:#71", store.state.value.busyActionId)
 
             responseGate.complete(
-                HomeNetworkResponse(code = 200, bodyText = """{"conversationChannelId":"dd879521-task-conv"}""")
+                HomeNetworkResponse(code = 200, bodyText = """{"conversationChannelId":"dd879521-task-conv","canonicalConversationChannelId":"dd879521-task-conv","created":false}""")
             )
             waitForIdle()
             assertEquals(1, navigated.size)

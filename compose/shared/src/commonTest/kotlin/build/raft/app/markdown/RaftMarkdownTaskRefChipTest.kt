@@ -161,8 +161,10 @@ class RaftMarkdownTaskRefChipTest {
         val busyPixel = assertNotNull(busyStyle.pixel)
         assertEquals(basePixel.fill.alpha * RaftOpacity.Dimmed, busyPixel.fill.alpha, 0.001f)
         assertEquals(basePixel.stroke.alpha * RaftOpacity.Dimmed, busyPixel.stroke.alpha, 0.001f)
-        assertNull(busyStyle.linkStyles(busy = true).pressedStyle)
-        assertNotNull(baseStyle.linkStyles(busy = false).pressedStyle)
+        val busyLinkStyles = busyStyle.linkStyles(busy = true)
+        val idleLinkStyles = baseStyle.linkStyles(busy = false)
+        assertEquals(busyLinkStyles.style, busyLinkStyles.pressedStyle)
+        assertNotEquals(idleLinkStyles.style, idleLinkStyles.pressedStyle)
 
         val boxes = annotated.raftInlineBoxRanges()
         assertEquals(2, boxes.size)
