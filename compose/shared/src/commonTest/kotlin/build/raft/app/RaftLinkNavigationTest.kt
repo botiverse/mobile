@@ -13,6 +13,8 @@ import build.raft.app.shell.resolveRaftLinkOpenDecision
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class RaftLinkNavigationTest {
@@ -582,5 +584,173 @@ class RaftLinkNavigationTest {
                 targetUrl = "https://stamp.build/pulls/7",
             ),
         )
+    }
+
+    @Test
+    fun openInstalledAppSetupUrlOpensInRaftEvenBeforeInstalledCacheRefreshesAndRespectsGuards() {
+        val entryOpens = mutableListOf<Pair<String, RaftAppEntryRequest>>()
+        val externalOpens = mutableListOf<String>()
+        val raftWebInAppOpens = mutableListOf<String>()
+        val restrictedOpens = mutableListOf<String>()
+        val rejections = mutableListOf<RaftLinkRejectReason>()
+        val registry = RaftAppEntryRegistry()
+
+        val mobileNavigator =
+            RaftLinkNavigator(
+                modeProvider = { LinkOpenMode.SystemBrowser },
+                openInAppBrowser = { true },
+                openExternalBrowser = { externalOpens += it },
+                onRejected = { rejections += it },
+                isRaftWebPage = { it.startsWith("https://app.raft.build/") },
+                openRaftWebPageInApp = { url ->
+                    raftWebInAppOpens += url
+                    true
+                },
+                isAppStoreRestrictedPurchaseUrl = { it.contains("stripe.com") },
+                openAppStoreRestrictedPurchaseUrl = { url ->
+                    restrictedOpens += url
+                    true
+                },
+                openInAppBrowserWithEntryRequest = { url, _, request ->
+                    entryOpens += url to request
+                    true
+                },
+                supportsInAppBrowser = { true },
+                raftHostsProvider = { setOf("app.raft.build") },
+                debugBuild = false,
+                appEntryRegistry = registry,
+                lookupInstalledAppSync = { origin ->
+                    if (origin == "https://stamp.build") {
+                        RaftInstalledAppSyncLookup.Matched(
+                            RaftInstalledAppOriginMatch(
+                                origin = "https://stamp.build",
+                                appName = "Stamp",
+                                logoUrl = "https://stamp.build/logo.png",
+                            ),
+                            "srv-cached",
+                        )
+                    } else {
+                        RaftInstalledAppSyncLookup.KnownNotInstalled
+                    }
+                },
+            )
+
+        // 1. Newly installed App not yet in installed-Apps cache still opens via openAppEntry in Raft.
+        val freshDecision =
+            mobileNavigator.openInstalledAppSetupUrl(
+                rawUrl = "https://linear.app/raft/setup",
+                appName = "Linear",
+                preferredServerId = "srv-1",
+            )
+        assertEquals(RaftLinkOpenTarget.InAppBrowser, freshDecision.target)
+        assertEquals(1, entryOpens.size)
+        assertEquals("https://linear.app/raft/setup", entryOpens.single().first)
+        assertEquals("https://linear.app", entryOpens.single().second.scopeOrigin)
+        assertEquals("Linear", entryOpens.single().second.appName)
+        assertEquals("srv-1", entryOpens.single().second.preferredServerId)
+        assertTrue(externalOpens.isEmpty())
+
+        // 2. Warm cache enriches logo/appName when absent on the card.
+        val cachedDecision =
+            mobileNavigator.openInstalledAppSetupUrl(
+                rawUrl = "https://stamp.build/setup",
+                appName = null,
+                preferredServerId = null,
+            )
+        assertEquals(RaftLinkOpenTarget.InAppBrowser, cachedDecision.target)
+        assertEquals(2, entryOpens.size)
+        assertEquals("Stamp", entryOpens[1].second.appName)
+        assertEquals("srv-cached", entryOpens[1].second.preferredServerId)
+        assertEquals("https://stamp.build/logo.png", entryOpens[1].second.appLogoUrl)
+
+        // 3. Own Raft host falls through to ordinary open() instead of minting an App entry.
+        val raftDecision = mobileNavigator.openInstalledAppSetupUrl("https://app.raft.build/settings/apps")
+        assertEquals(RaftLinkOpenTarget.InAppDestination, raftDecision.target)
+        assertEquals(listOf("https://app.raft.build/settings/apps"), raftWebInAppOpens)
+
+        // 4. App Store 3.1.1 restricted URL is intercepted before in-app browser:
+        //    - Own billing path opens in-app destination;
+        //    - External Stripe checkout returns false in production and rejects cleanly with RouteUnavailable.
+        val restrictedDecision = mobileNavigator.openInstalledAppSetupUrl("https://checkout.stripe.com/setup")
+        assertEquals(RaftLinkOpenTarget.InAppDestination, restrictedDecision.target)
+        assertEquals(listOf("https://checkout.stripe.com/setup"), restrictedOpens)
+
+        val blockedStripeOpens = mutableListOf<String>()
+        val blockedStripeRejections = mutableListOf<RaftLinkRejectReason>()
+        val stripeBlockingNavigator =
+            RaftLinkNavigator(
+                modeProvider = { LinkOpenMode.InAppBrowser },
+                openInAppBrowser = { false },
+                openExternalBrowser = { externalOpens += it },
+                onRejected = { blockedStripeRejections += it },
+                supportsInAppBrowser = { true },
+                raftHostsProvider = { setOf("app.raft.build") },
+                isAppStoreRestrictedPurchaseUrl = { it.contains("stripe.com") },
+                openAppStoreRestrictedPurchaseUrl = {
+                    blockedStripeOpens += it
+                    false
+                },
+                debugBuild = false,
+            )
+        val blockedStripeDecision = stripeBlockingNavigator.openInstalledAppSetupUrl("https://checkout.stripe.com/c/pay_1")
+        assertEquals(RaftLinkOpenTarget.Rejected, blockedStripeDecision.target)
+        assertEquals(RaftLinkRejectReason.RouteUnavailable, blockedStripeDecision.rejectReason)
+        assertEquals(listOf("https://checkout.stripe.com/c/pay_1"), blockedStripeOpens)
+        assertEquals(listOf(RaftLinkRejectReason.RouteUnavailable), blockedStripeRejections)
+
+        // 5. Failed in-app browser open releases the registered RaftAppEntryRegistry token.
+        var failedToken: String? = null
+        val failedRegistry = RaftAppEntryRegistry(newToken = { "tok-fail" })
+        val failingEntryNavigator =
+            RaftLinkNavigator(
+                modeProvider = { LinkOpenMode.InAppBrowser },
+                openInAppBrowser = { false },
+                openInAppBrowserWithEntryRequest = { _, token, _ ->
+                    failedToken = token
+                    false
+                },
+                openExternalBrowser = {},
+                onRejected = {},
+                supportsInAppBrowser = { true },
+                raftHostsProvider = { setOf("app.raft.build") },
+                appEntryRegistry = failedRegistry,
+                debugBuild = false,
+            )
+        val failedDecision =
+            failingEntryNavigator.openInstalledAppSetupUrl(
+                rawUrl = "https://linear.app/raft/setup",
+                appName = "Linear",
+                preferredServerId = "srv-1",
+            )
+        assertEquals(RaftLinkOpenTarget.Rejected, failedDecision.target)
+        assertEquals(RaftLinkRejectReason.RouteUnavailable, failedDecision.rejectReason)
+        val capturedToken = assertNotNull(failedToken)
+        assertNull(failedRegistry.claim(capturedToken, "https://linear.app/raft/setup", "pager-1"))
+
+        // 6. Unsafe scheme is rejected cleanly.
+        val rejectedDecision = mobileNavigator.openInstalledAppSetupUrl("javascript:alert(1)")
+        assertEquals(RaftLinkOpenTarget.Rejected, rejectedDecision.target)
+        assertEquals(listOf(RaftLinkRejectReason.UnsupportedScheme), rejections)
+
+        // 7. Desktop (no in-app browser) falls back to system browser via open().
+        val desktopExternal = mutableListOf<String>()
+        val desktopNavigator =
+            RaftLinkNavigator(
+                modeProvider = { LinkOpenMode.SystemBrowser },
+                openInAppBrowser = { false },
+                openExternalBrowser = { desktopExternal += it },
+                onRejected = {},
+                supportsInAppBrowser = { false },
+                raftHostsProvider = { setOf("app.raft.build") },
+                debugBuild = false,
+            )
+        val desktopDecision =
+            desktopNavigator.openInstalledAppSetupUrl(
+                rawUrl = "https://linear.app/raft/setup",
+                appName = "Linear",
+                preferredServerId = "srv-1",
+            )
+        assertEquals(RaftLinkOpenTarget.ExternalBrowser, desktopDecision.target)
+        assertEquals(listOf("https://linear.app/raft/setup"), desktopExternal)
     }
 }

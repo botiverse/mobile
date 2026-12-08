@@ -3634,6 +3634,7 @@ private fun SharedThreadRouteContentContent(
             currentServerId = currentServerId,
             threadServerMembersEntry = threadServerMembersEntry,
             feedbackCardEntryEnabled = feedbackCardEntryEnabled,
+            linkNavigator = linkNavigator,
             taskParentChannelId = taskParentChannelId,
         )
     val actionCardStepUp = threadRouteActionCards.actionCardStepUp
@@ -4864,6 +4865,7 @@ private fun SharedThreadRouteContentContent(
                 timeContextProvider = timeContextProvider,
                 plainCandidateCensusSession = plainCandidateCensusSession,
                 messageMutationHost = messageMutationHost,
+                linkNavigator = linkNavigator,
             )
         val threadTaskConversationHead =
             rememberThreadTaskConversationHead(

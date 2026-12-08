@@ -1,5 +1,6 @@
 package build.raft.app.thread
 
+import build.raft.app.shell.rememberRaftAppLinkCardLeavesRaft
 import build.raft.app.resources.*
 import build.raft.app.isSafeOAuthReturnUrl
 import build.raft.app.MemberDetailIdentity
@@ -122,8 +123,14 @@ internal data class ThreadActionCardSpecHost(
     val state: StateFlow<ThreadActionCardSpecState> = MutableStateFlow(ThreadActionCardSpecState()),
     val onIntent: (ThreadActionCardSpecIntent) -> Unit = {},
     val openInWeb: (messageId: String) -> Unit = {},
-    /** Opens an external browser URL (e.g. a done `install_marketplace_app` card's `setupUrl`). */
+    /** Opens an external URL fallback (or setup URL in test fixtures that do not wire [openInstalledAppSetupUrl]). */
     val openExternalUrl: (String) -> Unit = {},
+    /**
+     * Opens a completed `integration:install_marketplace_app` card's `setupUrl` through
+     * `RaftLinkNavigator.openInstalledAppSetupUrl` (slock #18503). Falls back to [openExternalUrl]
+     * when null.
+     */
+    val openInstalledAppSetupUrl: ((url: String, appName: String?, serverId: String?) -> Unit)? = null,
     val isDirectMessageChannel: (channelId: String) -> Boolean = { false },
     val viewerUserId: String? = null,
     /** Current server's billing plan (`"free"`, `"pro"`, etc.) for auto-marking `plan:upgrade` cards Done. */
@@ -844,7 +851,23 @@ internal fun ThreadActionCardSpecView(
                 }
                 continueSetupUrl != null -> {
                     {
-                        ThreadActionCardContinueSetup(onClick = { host.openExternalUrl(continueSetupUrl) })
+                        val setupAppName =
+                            effectiveCard.resultName?.trim()?.takeIf { it.isNotEmpty() }
+                                ?: effectiveCard.clientName?.trim()?.takeIf { it.isNotEmpty() }
+                        val setupServerId =
+                            effectiveCard.sourceServerId?.trim()?.takeIf { it.isNotEmpty() }
+                                ?: viewerServerId
+                        ThreadActionCardContinueSetup(
+                            setupUrl = continueSetupUrl,
+                            onClick = {
+                                val openSetup = host.openInstalledAppSetupUrl
+                                if (openSetup != null) {
+                                    openSetup(continueSetupUrl, setupAppName, setupServerId)
+                                } else {
+                                    host.openExternalUrl(continueSetupUrl)
+                                }
+                            },
+                        )
                     }
                 }
                 canOpenRunningBatch && !resultHasProgress -> {
@@ -888,14 +911,21 @@ internal fun ThreadActionCardViewProgressButton(
 internal fun ThreadActionCardContinueSetup(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    setupUrl: String? = null,
 ) {
+    val leavesRaft =
+        if (setupUrl != null) {
+            rememberRaftAppLinkCardLeavesRaft(cardUrl = setupUrl, targetUrl = setupUrl)
+        } else {
+            true
+        }
     RaftMessageActionCardActions(modifier = modifier) {
         RaftButton(
             text = stringResource(Res.string.app_setup_continue),
             onClick = onClick,
             variant = RaftButtonVariant.Default,
             size = RaftButtonSize.Md,
-            trailingIcon = { RaftSlotIcon(RaftLucideIconName.ArrowUpRight) },
+            trailingIcon = if (leavesRaft) { { RaftSlotIcon(RaftLucideIconName.ArrowUpRight) } } else null,
             modifier = Modifier.testTag("action-card-continue-setup"),
         )
     }

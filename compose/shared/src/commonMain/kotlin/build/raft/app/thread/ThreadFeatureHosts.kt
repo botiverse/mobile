@@ -60,6 +60,8 @@ import build.raft.app.data.TaskConversationHeaderViewModel
 import build.raft.app.data.TasksUiState
 import build.raft.app.data.appLinkViewerKey
 import build.raft.app.data.homeStateForPage
+import build.raft.app.shell.LocalRaftLinkNavigator
+import build.raft.app.shell.RaftLinkNavigator
 import build.raft.app.markdown.LocalRaftMarkdownPlainCandidateSession
 import build.raft.app.markdown.LocalRaftMarkdownRenderConfig
 import build.raft.app.markdown.LocalRaftMarkdownTaskRefStatuses
@@ -595,9 +597,11 @@ internal fun rememberThreadProvidedValues(
     timeContextProvider: RaftTimeContextProvider,
     plainCandidateCensusSession: RaftMarkdownPlainCandidateSession?,
     messageMutationHost: ThreadMessageMutationHost? = null,
+    linkNavigator: RaftLinkNavigator? = null,
 ): Array<ProvidedValue<*>> {
     val threadProvidedValues = raftMarkdownProvidedValuesWith(
-        arrayOf(
+        listOfNotNull<ProvidedValue<*>>(
+            linkNavigator?.let { LocalRaftLinkNavigator provides it },
             LocalPhoneConversationHeaderPrimaryConfig provides
                 rememberPhoneConversationHeaderPrimaryConfig(
                     flags = sharedStores.serverFeatureFlags,
@@ -709,7 +713,7 @@ internal fun rememberThreadProvidedValues(
                         )
                     }
                 }
-        ),
+        ).toTypedArray(),
         LocalRaftMarkdownPlainCandidateSession,
         plainCandidateCensusSession
     )
