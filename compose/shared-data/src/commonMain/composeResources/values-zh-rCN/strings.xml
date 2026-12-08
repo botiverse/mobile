@@ -1070,7 +1070,7 @@
     <string name="thread_settings_delete_detail">永久删除此频道</string>
     <string name="thread_settings_visibility_question">要更新 #%1$s 的可见性吗？</string>
     <string name="thread_settings_visibility_detail">这会改变哪些人可以找到并加入此频道。</string>
-    <string name="thread_settings_archive_question">要归档 #%1$s 吗？成员仍可查看历史记录，但频道将禁止发言并从侧边栏隐藏。</string>
+    <string name="thread_settings_archive_question">要归档 #%1$s 吗？成员还能查看历史消息，但不能再发言，频道也会从侧栏隐藏。</string>
     <string name="thread_settings_delete_warning">确定要删除“%1$s”吗？\n所有消息都将丢失。</string>
     <string name="channel_settings_status_public">公开</string>
     <string name="channel_settings_status_private">私密</string>
@@ -1205,7 +1205,7 @@
     <string name="thread_action_card_reconfirm_failed">重新确认失败</string>
     <string name="thread_action_card_blocked_target_server">只有 %1$s 的成员可以使用这张卡片。</string>
     <string name="thread_action_card_blocked_switch_to_target_server">切换到 %1$s 后即可使用这张卡片。</string>
-    <string name="thread_action_card_blocked_source_workspace">这是历史操作卡片，只能在来源工作空间执行。</string>
+    <string name="thread_action_card_blocked_source_workspace">这张卡片只能在发出它的服务器上使用。</string>
     <string name="thread_action_card_blocked_need_migrate_agents">只有 %1$s 的创建者或有迁移 Agent 权限的人可以操作。</string>
     <string name="thread_action_card_prepared_request_waiting">等待 %1$s 确认。</string>
     <string name="thread_action_card_blocked_need_federate_channels">只有服务器所有者或管理员可以邀请服务器以外的人。</string>
@@ -1240,7 +1240,7 @@
     <string name="thread_action_card_scope_openid">用 Raft 为你登录，并给应用一个固定不变的身份 ID。不访问任何内容。</string>
     <string name="thread_action_card_scope_profile">读取显示名称等基本资料，不访问消息、文件或 Agent。</string>
     <string name="thread_action_card_scope_other">允许应用向 Raft 请求此项命名权限。</string>
-    <string name="thread_action_card_committed_by">由 %1$s 提交</string>
+    <string name="thread_action_card_committed_by">由 %1$s 完成</string>
     <string name="thread_action_card_result">结果：%1$s</string>
     <string name="thread_action_card_members_added">已将 %1$d 名成员添加到 #%2$s</string>
     <string name="thread_action_card_service_approved_for">已批准 %1$s 用于 %2$s</string>
@@ -1299,7 +1299,7 @@
     <string name="apps_add_dialog_card_usage_selected">使用范围：选定的 Agent（先都不开）</string>
     <string name="apps_add_dialog_card_bot_later">@%1$s 添加后在详情里决定</string>
     <string name="thread_action_card_install_dialog_confirm">安装</string>
-    <string name="thread_action_card_install_dialog_unbound">这个请求是在 Raft 记录应用权限之前准备的，无法在这里安装。请让 %1$s 重新准备一个。</string>
+    <string name="thread_action_card_install_dialog_unbound">这个请求已经不能安装了。请让 %1$s 重新准备一个。</string>
     <string name="thread_action_card_install_dialog_permissions_changed">准备这个请求之后 %1$s 改了权限，所以没有安装。重试也没用，请让 %2$s 重新准备请求，再重新查看。</string>
     <string name="thread_action_card_install_dialog_app_changed">%1$s 已无法通过这个请求安装，所以没有安装。重试也没用，请让 %2$s 重新准备请求。</string>
     <string name="thread_action_card_install_dialog_scopes_changed">%1$s 已不再允许这个请求申请的权限，所以没有安装。重试也没用，请让 %2$s 重新准备请求。</string>
@@ -2491,7 +2491,6 @@
     <string name="tasks_empty_filtered">没有匹配此筛选条件的任务</string>
     <string name="tasks_create_hint">使用新建任务按钮创建一个。</string>
     <string name="tasks_empty_filtered_detail">请尝试其他组合，或清除当前筛选条件。</string>
-    <string name="tasks_empty_server_detail">此服务器级视图不包含私信和 Agent 任务看板。</string>
     <string name="tasks_empty_backlog">暂无暂缓的任务</string>
     <string name="tasks_empty_unknown">暂无此状态的任务</string>
     <string name="tasks_empty_todo">暂无待办任务</string>
@@ -2566,18 +2565,16 @@
     <string name="task_conversation_send_failed">消息发送失败</string>
     <string name="task_conversation_join_to_reply">加入频道以回复</string>
     <string name="task_conversation_empty_title">这个任务还没有讨论</string>
-    <string name="task_conversation_empty_body">之前的讨论在它来源消息的回复里。在这里发言，开始任务自己的讨论。</string>
-    <string name="task_conversation_read_only_notice">这个任务创建于其他服务器连接之前，它的讨论在这里只读。</string>
+    <string name="task_conversation_empty_body">在这里发言，开始这个任务的讨论。</string>
+    <string name="task_conversation_read_only_notice">这个任务的讨论在这里只读。</string>
     <string name="task_conversation_elsewhere_title">这段讨论保留在托管服务器上</string>
-    <string name="task_conversation_elsewhere_body">这个任务创建于其他服务器连接之前，它的讨论只能在托管服务器上查看。</string>
     <string name="task_conversation_composer_placeholder">在任务里发消息</string>
-    <string name="task_legacy_heading">任务 #%1$s · Legacy</string>
+    <string name="task_legacy_heading">任务 #%1$s · 旧版</string>
     <string name="task_legacy_title">标题</string>
     <string name="task_legacy_description">描述</string>
     <string name="task_legacy_created_by">创建者</string>
     <string name="task_legacy_assignee">负责人</string>
-    <string name="task_legacy_read_only">只读面板</string>
-    <string name="task_legacy_read_only_hint">旧版任务不会映射到消息列。此面板仅显示任务元数据，且无法发帖。</string>
+    <string name="task_legacy_read_only_hint">这个任务来自旧版任务列表，没有讨论。</string>
     <string name="task_legacy_no_description">没有描述</string>
     <string name="task_legacy_unknown">未知</string>
     <string name="task_legacy_unknown_channel">未知</string>
@@ -3260,7 +3257,7 @@
     <string name="in_app_browser_unable_to_open_link">无法打开链接</string>
     <string name="in_app_browser_sign_in_notice">这个浏览器里有一个页面请求使用 Raft 登录。如果继续，Raft 会把结果发送到 %1$s。</string>
     <string name="in_app_browser_sign_in_signed_in_toast">已用 Raft 登录 %1$s</string>
-    <string name="in_app_browser_sign_in_declined">内置浏览器暂不支持使用 Raft 登录。请在你的浏览器中打开此页面后登录。</string>
+    <string name="in_app_browser_sign_in_declined">请在你的浏览器中打开此页面，再用 Raft 登录。</string>
     <string name="in_app_browser_sign_in_declined_recently">刚刚尝试过使用 Raft 登录，请稍等几秒后重试，或在默认浏览器中打开此页面登录。</string>
     <string name="in_app_browser_sign_in_resolving">正在使用 Raft 登录…</string>
     <string name="in_app_browser_sign_in_open_in_browser">在浏览器中打开</string>
@@ -3281,14 +3278,12 @@
     <string name="in_app_browser_sign_in_server_status_unavailable">无法加载安装状态。请刷新页面重试。</string>
     <string name="in_app_browser_sign_in_install_required_can_install">此服务器尚未安装；你可以在这里安装。</string>
     <string name="in_app_browser_sign_in_install_required_ask_admin">此服务器尚未安装；请让服务器所有者或管理员安装。</string>
-    <string name="in_app_browser_sign_in_scope_not_allowed">%1$s 请求了尚未获准的权限：%2$s。请让应用负责人先把这些 scope 加到 OAuth client，再重试。</string>
-    <string name="in_app_browser_sign_in_scope_unsupported">%1$s 请求了 Raft 不支持的 OAuth scope：%2$s。请先修改应用请求的 scope，再重试。</string>
-    <string name="in_app_browser_sign_in_scope_invalid">%1$s 请求的 scope 中包含 Raft 不支持或该 OAuth client 尚未获准的项：%2$s。请先修改应用请求或 client 权限，再重试。</string>
+    <string name="in_app_browser_sign_in_scope_not_allowed">%1$s 请求了不能给它的权限：%2$s。请联系它的开发者。</string>
     <string name="in_app_browser_sign_in_agent_inbound_notice">Agent 消息需要 Raft Agent Login。不能以你的身份发消息、以该 Agent 的身份发言、读取消息，或代你执行操作。</string>
     <string name="in_app_browser_sign_in_account_body">使用你的 Raft 账户登录 %1$s。这个 App 会知道你是谁；它在每个服务器上能看到什么，由该服务器的所有者和管理员决定。</string>
     <string name="in_app_browser_sign_in_account_install_help">在你的某个服务器上安装 %1$s 后即可继续。</string>
     <string name="in_app_browser_sign_in_account_suspended">这个 App 在你所在服务器上的安装已被暂停。请联系服务器所有者或管理员恢复。</string>
-    <string name="in_app_browser_sign_in_account_root_issuer_required">这个 App 使用了服务器专属的登录地址，无法用它登录。请让 App 开发者改用 Raft 的主登录地址。</string>
+    <string name="in_app_browser_sign_in_account_root_issuer_required">这个 App 的「使用 Raft 登录」没有设置好。请联系它的开发者。</string>
     <string name="in_app_browser_sign_in_account_login_mode_changed">%1$s 现在改用你的 Raft 账户登录。请确认下方信息，然后重新登录。</string>
     <string name="in_app_browser_sign_in_requested_access">请求的权限</string>
     <string name="in_app_browser_sign_in_step_up_description">授权 App 访问你的账户前，这次登录需要先通过第二步验证。</string>
@@ -4531,7 +4526,7 @@
     <string name="home_dm_agent_activity_working">工作中…</string>
     <string name="agent_activity_starting">启动中…</string>
     <string name="agent_activity_compacting_context">正在压缩上下文…</string>
-    <string name="agent_activity_delivery_unconsumed">消息已投递，运行时未响应</string>
+    <string name="agent_activity_delivery_unconsumed">没有回应消息</string>
     <string name="agent_activity_tool_read_file">正在读取文件…</string>
     <string name="agent_activity_tool_write_file">正在写入文件…</string>
     <string name="agent_activity_tool_upload_file">正在上传文件…</string>
@@ -4739,7 +4734,7 @@
     <string name="member_activity_overview_reply_loading">正在加载回复…</string>
     <string name="member_activity_overview_reply_unavailable">这条回复所在的对话你看不到。</string>
     <string name="member_activity_overview_empty_title">还没有概览</string>
-    <string name="member_activity_overview_empty_upgrade_desc">每完成一轮，这里就显示一行。如果新的一轮没有出现，请在电脑页面里更新这个 Agent 所在电脑上的 Raft。</string>
+    <string name="member_activity_overview_empty_upgrade_desc">如果新的一轮没有出现，请更新这个 Agent 所在电脑上的 Raft。</string>
     <string name="member_activity_overview_empty_external_desc">概览按轮显示，每完成一轮记一行。这个 agent 还没有报告过完成的一轮。</string>
     <string name="member_activity_overview_empty_open_computer">打开计算机页面升级</string>
     <string name="member_activity_overview_empty_show_raw">看原始日志</string>
@@ -5566,7 +5561,7 @@
     <string name="artifacts_card_deleted">已删除</string>
     <string name="artifacts_chip_deleted">已删除</string>
     <string name="artifacts_chip_placeholder">Artifact</string>
-    <string name="artifacts_chip_description_unavailable_hint">你看不到这个 Artifact，点开可以查看原因。</string>
+    <string name="artifacts_chip_description_unavailable_hint">你看不到这个 Artifact。如果需要，请联系分享它的人。</string>
     <string name="artifacts_facts_bytes">%1$s B</string>
     <string name="artifacts_facts_kilobytes">%1$s KB</string>
     <string name="artifacts_facts_megabytes">%1$s MB</string>
@@ -6388,7 +6383,7 @@
     <string name="member_activity_subagents_now">正在：%1$s</string>
     <string name="member_activity_subagents_group_running">工作中</string>
     <string name="member_activity_subagents_group_ended">已结束</string>
-    <string name="member_activity_subagents_recent_only">列出这个 Agent 最近动态里的子 Agent。</string>
+    <string name="member_activity_subagents_recent_only">只列出最近的子 Agent。</string>
     <string name="member_activity_workers_title">Worker</string>
     <string name="member_activity_workers_runtime_subagent">运行时子 Agent</string>
     <string name="member_activity_workers_starting">启动中</string>
@@ -7669,7 +7664,7 @@
     <string name="tasks_create_message_placeholder">要做什么？</string>
     <string name="tasks_create_send_and_create">发送并建任务</string>
     <string name="tasks_create_sending">发送中…</string>
-    <string name="tasks_create_error_join_first">先加入这个频道才能在这里建任务：新建任务会把标题以你的身份发到这里。</string>
+    <string name="tasks_create_error_join_first">加入这个频道后才能在这里建任务。</string>
     <string name="tasks_create_error_read_only">按你当前的套餐，这个频道是只读的，不能在这里建任务。</string>
     <string name="tasks_create_error_archived">这个频道已归档：取消归档后才能在这里建任务。</string>
     <string name="tasks_create_error_access_changed">你在这个频道的权限刚刚变了。刷新后再试。</string>

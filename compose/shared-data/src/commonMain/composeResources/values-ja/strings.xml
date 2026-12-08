@@ -1070,7 +1070,7 @@
     <string name="thread_settings_delete_detail">このチャンネルを完全に削除します</string>
     <string name="thread_settings_visibility_question">#%1$s の公開設定を変更しますか？</string>
     <string name="thread_settings_visibility_detail">チャンネルを見つけて参加できる人が変わります。</string>
-    <string name="thread_settings_archive_question">#%1$s をアーカイブしますか？メンバーは読み取りと履歴にアクセスできますが、書き込みは凍結され、チャンネルはサイドバーに表示されなくなります。</string>
+    <string name="thread_settings_archive_question">#%1$s をアーカイブしますか？メンバーは引き続き閲覧できますが、投稿はできなくなり、チャンネルはサイドバーに表示されなくなります。</string>
     <string name="thread_settings_delete_warning">「%1$s」を削除してもよろしいですか？\nすべてのメッセージが失われます。</string>
     <string name="channel_settings_status_public">公開</string>
     <string name="channel_settings_status_private">非公開</string>
@@ -1205,7 +1205,7 @@
     <string name="thread_action_card_reconfirm_failed">再確認に失敗しました</string>
     <string name="thread_action_card_blocked_target_server">このカードを使えるのは %1$s のメンバーだけです。</string>
     <string name="thread_action_card_blocked_switch_to_target_server">このカードを使うには %1$s に切り替えてください。</string>
-    <string name="thread_action_card_blocked_source_workspace">これは履歴として残されたコピーです。この操作は元のワークスペースでのみ実行できます。</string>
+    <string name="thread_action_card_blocked_source_workspace">このカードは、送信元のサーバーでのみ使えます。</string>
     <string name="thread_action_card_blocked_need_migrate_agents">この操作を実行できるのは、%1$s の作成者か、エージェントを移行する権限を持つメンバーのみです。</string>
     <string name="thread_action_card_prepared_request_waiting">%1$s の確認を待っています。</string>
     <string name="thread_action_card_blocked_need_federate_channels">サーバー外の人を招待できるのは、サーバーのオーナーまたは管理者のみです。</string>
@@ -1240,7 +1240,7 @@
     <string name="thread_action_card_scope_openid">Raft でログインし、あなたを表す変わらない ID をアプリに渡します。コンテンツにはアクセスしません。</string>
     <string name="thread_action_card_scope_profile">表示名など、基本的なプロフィール項目を読み取ります。メッセージ、ファイル、エージェントへのアクセスはありません。</string>
     <string name="thread_action_card_scope_other">アプリがこの名前付き権限を Raft にリクエストすることを許可します。</string>
-    <string name="thread_action_card_committed_by">%1$s が実行</string>
+    <string name="thread_action_card_committed_by">%1$s が完了</string>
     <string name="thread_action_card_result">結果: %1$s</string>
     <string name="thread_action_card_members_added">%1$d 人を #%2$s に追加しました</string>
     <string name="thread_action_card_service_approved_for">%2$s の %1$s を承認しました</string>
@@ -1299,7 +1299,7 @@
     <string name="apps_add_dialog_card_usage_selected">使用できるエージェント：選択したエージェント（最初はすべてオフ）</string>
     <string name="apps_add_dialog_card_bot_later">@%1$s：追加後にアプリの詳細で決めます</string>
     <string name="thread_action_card_install_dialog_confirm">インストール</string>
-    <string name="thread_action_card_install_dialog_unbound">このリクエストは Raft がアプリの権限を記録する前に作成されたため、ここからはインストールできません。%1$s にリクエストを作り直すよう依頼してください。</string>
+    <string name="thread_action_card_install_dialog_unbound">このリクエストはもうインストールできません。%1$s にリクエストを作り直すよう依頼してください。</string>
     <string name="thread_action_card_install_dialog_permissions_changed">このリクエストの作成後に %1$s の権限が変更されたため、インストールは行われませんでした。再試行しても解決しません。%2$s にリクエストを作り直してもらい、改めて内容を確認してください。</string>
     <string name="thread_action_card_install_dialog_app_changed">%1$s はこのリクエストからインストールできなくなったため、インストールは行われませんでした。再試行しても解決しません。%2$s にリクエストを作り直すよう依頼してください。</string>
     <string name="thread_action_card_install_dialog_scopes_changed">このリクエストで要求されたスコープを %1$s が許可しなくなったため、インストールは行われませんでした。再試行しても解決しません。%2$s にリクエストを作り直すよう依頼してください。</string>
@@ -2493,7 +2493,6 @@
     <string name="tasks_empty_filtered">このフィルターに一致するタスクはありません</string>
     <string name="tasks_create_hint">「新規タスク」ボタンで作成できます。</string>
     <string name="tasks_empty_filtered_detail">別の組み合わせを試すか、現在の選択をクリアしてください。</string>
-    <string name="tasks_empty_server_detail">DM とエージェントのタスクボードは、このサーバー全体ビューには意図的に含まれていません。</string>
     <string name="tasks_empty_backlog">保留中のタスクはありません</string>
     <string name="tasks_empty_unknown">このステータスのタスクはありません</string>
     <string name="tasks_empty_todo">未着手のタスクはありません</string>
@@ -2568,18 +2567,16 @@
     <string name="task_conversation_send_failed">メッセージを送信できませんでした</string>
     <string name="task_conversation_join_to_reply">チャンネルに参加して返信</string>
     <string name="task_conversation_empty_title">このタスクにはまだ議論がありません</string>
-    <string name="task_conversation_empty_body">以前の議論は元のメッセージの返信にあります。ここに書くとタスク自身の議論が始まります。</string>
-    <string name="task_conversation_read_only_notice">このタスクは他のサーバーが接続される前に作成されました。ここでの議論は読み取り専用です。</string>
+    <string name="task_conversation_empty_body">ここに書くと、このタスクの議論が始まります。</string>
+    <string name="task_conversation_read_only_notice">ここではこのタスクの議論は閲覧のみです。</string>
     <string name="task_conversation_elsewhere_title">この議論はホストサーバーに残ります</string>
-    <string name="task_conversation_elsewhere_body">このタスクは他のサーバーが接続される前に作成されました。その議論はホストサーバー上でのみ閲覧できます。</string>
     <string name="task_conversation_composer_placeholder">このタスクにメッセージ</string>
     <string name="task_legacy_heading">タスク #%1$s · レガシー</string>
     <string name="task_legacy_title">タイトル</string>
     <string name="task_legacy_description">説明</string>
     <string name="task_legacy_created_by">作成者</string>
     <string name="task_legacy_assignee">担当者</string>
-    <string name="task_legacy_read_only">読み取り専用パネル</string>
-    <string name="task_legacy_read_only_hint">レガシータスクはスレッドに対応付けられていません。このパネルにはタスクのメタデータのみが表示され、投稿はできません。</string>
+    <string name="task_legacy_read_only_hint">このタスクは旧タスクリストのもので、議論はありません。</string>
     <string name="task_legacy_no_description">説明はありません</string>
     <string name="task_legacy_unknown">不明</string>
     <string name="task_legacy_unknown_channel">不明</string>
@@ -3260,7 +3257,7 @@
     <string name="in_app_browser_unable_to_open_link">リンクを開けませんでした</string>
     <string name="in_app_browser_sign_in_notice">このブラウザーのページが、Raft でのログインを求めています。続行すると、Raft は応答を %1$s に送信します。</string>
     <string name="in_app_browser_sign_in_signed_in_toast">Raft で %1$s にログインしました</string>
-    <string name="in_app_browser_sign_in_declined">内蔵ブラウザーでは、まだ Raft でログインできません。ログインするには、このページをお使いのブラウザーで開いてください。</string>
+    <string name="in_app_browser_sign_in_declined">Raft でログインするには、このページをお使いのブラウザーで開いてください。</string>
     <string name="in_app_browser_sign_in_declined_recently">直前に Raft でログインを試しました。数秒待ってからもう一度お試しいただくか、お使いのブラウザーでこのページを開いてログインしてください。</string>
     <string name="in_app_browser_sign_in_resolving">Raft でログインしています…</string>
     <string name="in_app_browser_sign_in_open_in_browser">ブラウザーで開く</string>
@@ -3281,14 +3278,12 @@
     <string name="in_app_browser_sign_in_server_status_unavailable">インストール状況を読み込めませんでした。ページを再読み込みして、もう一度お試しください。</string>
     <string name="in_app_browser_sign_in_install_required_can_install">このサーバーにはインストールされていません。ここでインストールできます。</string>
     <string name="in_app_browser_sign_in_install_required_ask_admin">このサーバーにはインストールされていません。サーバーのオーナーまたは管理者にインストールを依頼してください。</string>
-    <string name="in_app_browser_sign_in_scope_not_allowed">%1$s が、許可されていないアクセスを要求しています：%2$s。アプリのオーナーにこれらのスコープを OAuth クライアントに追加するよう依頼してから、もう一度お試しください。</string>
-    <string name="in_app_browser_sign_in_scope_unsupported">%1$s が、Raft でサポートされていない OAuth スコープを要求しました：%2$s。アプリが要求するスコープを更新してから、もう一度お試しください。</string>
-    <string name="in_app_browser_sign_in_scope_invalid">%1$s が要求したスコープに、サポートされていないもの、またはこの OAuth クライアントに許可されていないものが含まれています：%2$s。アプリのリクエストまたはクライアントの権限を更新してから、もう一度お試しください。</string>
+    <string name="in_app_browser_sign_in_scope_not_allowed">%1$s が、許可できないアクセスを要求しています：%2$s。アプリの開発者にお問い合わせください。</string>
     <string name="in_app_browser_sign_in_agent_inbound_notice">エージェントへのメッセージには Raft Agent Login が必要です。本人としてのチャット送信、エージェントとしての発言、メッセージの読み取り、操作の実行はできません。</string>
     <string name="in_app_browser_sign_in_account_body">Raft アカウントで %1$s にログインします。アプリには本人の識別情報が共有されます。各サーバーでアプリが何を閲覧できるかは、そのサーバーのオーナーと管理者が決定します。</string>
     <string name="in_app_browser_sign_in_account_install_help">続行するには、いずれかのサーバーに %1$s をインストールしてください。</string>
     <string name="in_app_browser_sign_in_account_suspended">所属するサーバーでのこのアプリのインストールは一時停止されています。サーバーのオーナーまたは管理者に再開を依頼してください。</string>
-    <string name="in_app_browser_sign_in_account_root_issuer_required">このアプリはサーバー固有のアドレス経由でログインするよう設定されていますが、このアドレスは使用できません。Raft のメインのログインアドレスを使うよう、アプリの開発者に依頼してください。</string>
+    <string name="in_app_browser_sign_in_account_root_issuer_required">このアプリは「Raft でログイン」が正しく設定されていません。アプリの開発者にお問い合わせください。</string>
     <string name="in_app_browser_sign_in_account_login_mode_changed">%1$s は Raft アカウントでログインする方式に変わりました。以下の内容を確認してから、もう一度ログインしてください。</string>
     <string name="in_app_browser_sign_in_requested_access">要求されたアクセス権</string>
     <string name="in_app_browser_sign_in_step_up_description">アプリにアカウントへのアクセスを許可するには、2 段階目の認証を済ませたログインが必要です。</string>
@@ -4531,7 +4526,7 @@
     <string name="home_dm_agent_activity_working">作業中…</string>
     <string name="agent_activity_starting">起動中…</string>
     <string name="agent_activity_compacting_context">コンテキストを圧縮中…</string>
-    <string name="agent_activity_delivery_unconsumed">メッセージは配信済みですが、ランタイムが応答していません</string>
+    <string name="agent_activity_delivery_unconsumed">メッセージに応答していません</string>
     <string name="agent_activity_tool_read_file">ファイルを読み込み中…</string>
     <string name="agent_activity_tool_write_file">ファイルを書き込み中…</string>
     <string name="agent_activity_tool_upload_file">ファイルをアップロード中…</string>
@@ -4739,7 +4734,7 @@
     <string name="member_activity_overview_reply_loading">返信を読み込み中…</string>
     <string name="member_activity_overview_reply_unavailable">この返信は、あなたが見られない会話にあります。</string>
     <string name="member_activity_overview_empty_title">まだ概要はありません</string>
-    <string name="member_activity_overview_empty_upgrade_desc">完了したターンごとに、ここに 1 行ずつ表示されます。新しいターンが表示されない場合は、コンピューターのページでこのエージェントのコンピューター上の Raft を更新してください。</string>
+    <string name="member_activity_overview_empty_upgrade_desc">新しいターンが表示されない場合は、このエージェントのコンピューター上の Raft を更新してください。</string>
     <string name="member_activity_overview_empty_external_desc">概要には、完了したターンごとに 1 行が表示されます。このエージェントはまだ完了したターンを報告していません。</string>
     <string name="member_activity_overview_empty_open_computer">コンピューターを開いてアップグレード</string>
     <string name="member_activity_overview_empty_show_raw">生ログを表示</string>
@@ -5566,7 +5561,7 @@
     <string name="artifacts_card_deleted">削除済み</string>
     <string name="artifacts_chip_deleted">削除済み</string>
     <string name="artifacts_chip_placeholder">Artifact</string>
-    <string name="artifacts_chip_description_unavailable_hint">この Artifact は表示できません。開くと理由を確認できます。</string>
+    <string name="artifacts_chip_description_unavailable_hint">この Artifact は表示できません。必要な場合は、共有した人に問い合わせてください。</string>
     <string name="artifacts_facts_bytes">%1$s B</string>
     <string name="artifacts_facts_kilobytes">%1$s KB</string>
     <string name="artifacts_facts_megabytes">%1$s MB</string>
@@ -6388,7 +6383,7 @@
     <string name="member_activity_subagents_now">実行中：%1$s</string>
     <string name="member_activity_subagents_group_running">作業中</string>
     <string name="member_activity_subagents_group_ended">終了</string>
-    <string name="member_activity_subagents_recent_only">このエージェントの最近のアクティビティにあるサブエージェントを表示します。</string>
+    <string name="member_activity_subagents_recent_only">最近のサブエージェントのみ表示しています。</string>
     <string name="member_activity_workers_title">Worker</string>
     <string name="member_activity_workers_runtime_subagent">ランタイムのサブエージェント</string>
     <string name="member_activity_workers_starting">起動中</string>
@@ -7669,7 +7664,7 @@
     <string name="tasks_create_message_placeholder">何をしますか？</string>
     <string name="tasks_create_send_and_create">送信してタスクを作成</string>
     <string name="tasks_create_sending">送信中…</string>
-    <string name="tasks_create_error_join_first">このチャンネルでタスクを作成するには参加してください。新しいタスクはタイトルをあなたのメッセージとしてここに投稿します。</string>
+    <string name="tasks_create_error_join_first">このチャンネルでタスクを作成するには参加してください。</string>
     <string name="tasks_create_error_read_only">現在のプランではこのチャンネルは読み取り専用のため、タスクを作成できません。</string>
     <string name="tasks_create_error_archived">このチャンネルはアーカイブされています。タスクを作成するにはアーカイブを解除してください。</string>
     <string name="tasks_create_error_access_changed">このチャンネルへのアクセス権が変わりました。再読み込みしてもう一度お試しください。</string>

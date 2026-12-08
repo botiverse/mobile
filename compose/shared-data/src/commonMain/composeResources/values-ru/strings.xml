@@ -1070,7 +1070,7 @@
     <string name="thread_settings_delete_detail">Безвозвратно удалить этот канал</string>
     <string name="thread_settings_visibility_question">Изменить видимость канала #%1$s?</string>
     <string name="thread_settings_visibility_detail">От этого зависит, кто сможет найти канал и присоединиться к нему.</string>
-    <string name="thread_settings_archive_question">Архивировать канал #%1$s? Участники сохранят доступ к нему и истории сообщений, но писать в канал будет нельзя, а из боковых панелей он исчезнет.</string>
+    <string name="thread_settings_archive_question">Архивировать канал #%1$s? Участники смогут его читать, но не писать в него, а из боковой панели он исчезнет.</string>
     <string name="thread_settings_delete_warning">Удалить канал «%1$s»?\nВсе сообщения будут потеряны.</string>
     <string name="channel_settings_status_public">Публичный</string>
     <string name="channel_settings_status_private">Закрытый</string>
@@ -1205,7 +1205,7 @@
     <string name="thread_action_card_reconfirm_failed">Не удалось подтвердить повторно</string>
     <string name="thread_action_card_blocked_target_server">Этой карточкой могут пользоваться только участники сервера %1$s.</string>
     <string name="thread_action_card_blocked_switch_to_target_server">Чтобы воспользоваться этой карточкой, перейдите на сервер %1$s.</string>
-    <string name="thread_action_card_blocked_source_workspace">Это копия из истории. Выполнить это действие можно только в исходном рабочем пространстве.</string>
+    <string name="thread_action_card_blocked_source_workspace">Эту карточку можно использовать только на сервере, откуда она пришла.</string>
     <string name="thread_action_card_blocked_need_migrate_agents">Это может сделать только создатель агента %1$s или тот, у кого есть разрешение на перенос агентов.</string>
     <string name="thread_action_card_prepared_request_waiting">Ожидается подтверждение: %1$s.</string>
     <string name="thread_action_card_blocked_need_federate_channels">Приглашать людей не с этого сервера может только владелец или администратор сервера.</string>
@@ -1240,7 +1240,7 @@
     <string name="thread_action_card_scope_openid">Выполняет вход через Raft и передаёт приложению ваш постоянный ID. Без доступа к содержимому.</string>
     <string name="thread_action_card_scope_profile">Читает основные поля вашего профиля, например отображаемое имя. Без доступа к сообщениям, файлам и агентам.</string>
     <string name="thread_action_card_scope_other">Позволяет приложению запрашивать у Raft это именованное разрешение.</string>
-    <string name="thread_action_card_committed_by">Подтверждено: %1$s</string>
+    <string name="thread_action_card_committed_by">Выполнено: %1$s</string>
     <string name="thread_action_card_result">Результат: %1$s</string>
     <string name="thread_action_card_members_added">В канал #%2$s добавлено участников: %1$d</string>
     <string name="thread_action_card_service_approved_for">Приложение %1$s одобрено для агента %2$s</string>
@@ -1299,7 +1299,7 @@
     <string name="apps_add_dialog_card_usage_selected">Кто может пользоваться: выбранные агенты (поначалу ни одного)</string>
     <string name="apps_add_dialog_card_bot_later">@%1$s: решите в сведениях о приложении после добавления</string>
     <string name="thread_action_card_install_dialog_confirm">Установить</string>
-    <string name="thread_action_card_install_dialog_unbound">Этот запрос подготовлен до того, как Raft начал сохранять в запросах разрешения приложений, поэтому установить его отсюда нельзя. Попросите агента %1$s подготовить новый запрос.</string>
+    <string name="thread_action_card_install_dialog_unbound">Этот запрос больше нельзя установить. Попросите агента %1$s подготовить новый запрос.</string>
     <string name="thread_action_card_install_dialog_permissions_changed">После подготовки запроса приложение %1$s изменило свои разрешения, поэтому ничего не установлено. Повторная попытка не поможет: попросите агента %2$s подготовить новый запрос, а затем проверьте его ещё раз.</string>
     <string name="thread_action_card_install_dialog_app_changed">Приложение %1$s больше нельзя установить по этому запросу, поэтому ничего не установлено. Повторная попытка не поможет: попросите агента %2$s подготовить новый запрос.</string>
     <string name="thread_action_card_install_dialog_scopes_changed">Приложение %1$s больше не разрешает запрошенные области доступа, поэтому ничего не установлено. Повторная попытка не поможет: попросите агента %2$s подготовить новый запрос.</string>
@@ -2490,7 +2490,6 @@
     <string name="tasks_empty_filtered">Нет задач, подходящих под этот фильтр</string>
     <string name="tasks_create_hint">Создайте задачу кнопкой «Новая задача».</string>
     <string name="tasks_empty_filtered_detail">Попробуйте другое сочетание фильтров или сбросьте выбор.</string>
-    <string name="tasks_empty_server_detail">Доски задач личных чатов и агентов намеренно не входят в это общее представление сервера.</string>
     <string name="tasks_empty_backlog">Нет отложенных задач</string>
     <string name="tasks_empty_unknown">Нет задач с этим статусом</string>
     <string name="tasks_empty_todo">Нет задач к выполнению</string>
@@ -2565,18 +2564,16 @@
     <string name="task_conversation_send_failed">Не удалось отправить сообщение</string>
     <string name="task_conversation_join_to_reply">Присоединиться к каналу, чтобы ответить</string>
     <string name="task_conversation_empty_title">В этой задаче пока нет обсуждения</string>
-    <string name="task_conversation_empty_body">Предыдущее обсуждение — в ответах на исходное сообщение. Напишите здесь, чтобы начать обсуждение в самой задаче.</string>
-    <string name="task_conversation_read_only_notice">Эта задача была создана до подключения других серверов. Её обсуждение здесь доступно только для чтения.</string>
+    <string name="task_conversation_empty_body">Напишите здесь, чтобы начать обсуждение задачи.</string>
+    <string name="task_conversation_read_only_notice">Здесь обсуждение этой задачи доступно только для чтения.</string>
     <string name="task_conversation_elsewhere_title">Это обсуждение остаётся на сервере-хосте</string>
-    <string name="task_conversation_elsewhere_body">Эта задача была создана до подключения других серверов. Её обсуждение можно просматривать только на сервере-хосте.</string>
     <string name="task_conversation_composer_placeholder">Написать в задаче</string>
     <string name="task_legacy_heading">Задача #%1$s · старый формат</string>
     <string name="task_legacy_title">Название</string>
     <string name="task_legacy_description">Описание</string>
     <string name="task_legacy_created_by">Автор</string>
     <string name="task_legacy_assignee">Исполнитель</string>
-    <string name="task_legacy_read_only">Панель только для чтения</string>
-    <string name="task_legacy_read_only_hint">Задачи старого формата не привязаны к ветке сообщения. На этой панели видны только метаданные задачи, публиковать сообщения нельзя.</string>
+    <string name="task_legacy_read_only_hint">Эта задача из старого списка задач, у неё нет обсуждения.</string>
     <string name="task_legacy_no_description">Нет описания</string>
     <string name="task_legacy_unknown">Неизвестно</string>
     <string name="task_legacy_unknown_channel">неизвестно</string>
@@ -3257,7 +3254,7 @@
     <string name="in_app_browser_unable_to_open_link">Не удалось открыть ссылку</string>
     <string name="in_app_browser_sign_in_notice">Страница в этом браузере запросила вход через Raft. Если вы продолжите, Raft отправит ответ на %1$s.</string>
     <string name="in_app_browser_sign_in_signed_in_toast">Вы вошли в %1$s через Raft</string>
-    <string name="in_app_browser_sign_in_declined">Вход через Raft пока недоступен во встроенном браузере. Откройте эту страницу в своём браузере, чтобы войти.</string>
+    <string name="in_app_browser_sign_in_declined">Откройте эту страницу в своём браузере, чтобы войти через Raft.</string>
     <string name="in_app_browser_sign_in_declined_recently">Вы только что пытались войти через Raft. Подождите несколько секунд и попробуйте снова или откройте эту страницу в браузере.</string>
     <string name="in_app_browser_sign_in_resolving">Вход через Raft…</string>
     <string name="in_app_browser_sign_in_open_in_browser">Открыть в браузере</string>
@@ -3278,14 +3275,12 @@
     <string name="in_app_browser_sign_in_server_status_unavailable">Не удалось загрузить статус установки. Перезагрузите страницу, чтобы попробовать ещё раз.</string>
     <string name="in_app_browser_sign_in_install_required_can_install">Не установлено на этом сервере. Вы можете установить его здесь.</string>
     <string name="in_app_browser_sign_in_install_required_ask_admin">Не установлено на этом сервере. Попросите владельца или администратора сервера установить его.</string>
-    <string name="in_app_browser_sign_in_scope_not_allowed">Приложение %1$s запрашивает доступ, который ему не предоставлен: %2$s. Попросите владельца приложения добавить эти области доступа в OAuth-клиент и повторите попытку.</string>
-    <string name="in_app_browser_sign_in_scope_unsupported">Приложение %1$s запросило области доступа OAuth, которые Raft не поддерживает: %2$s. Измените запрашиваемые приложением области доступа и повторите попытку.</string>
-    <string name="in_app_browser_sign_in_scope_invalid">Приложение %1$s запросило области доступа, которые не поддерживаются или не предоставлены этому OAuth-клиенту: %2$s. Измените запрос приложения или разрешения клиента и повторите попытку.</string>
+    <string name="in_app_browser_sign_in_scope_not_allowed">Приложение %1$s запрашивает доступ, который нельзя предоставить: %2$s. Обратитесь к его разработчику.</string>
     <string name="in_app_browser_sign_in_agent_inbound_notice">Для сообщений агентам требуется Raft Agent Login. Приложение не может писать в чат от вашего имени, говорить от имени агента, читать сообщения и выполнять действия.</string>
     <string name="in_app_browser_sign_in_account_body">Войдите в %1$s с аккаунтом Raft. Приложение узнает, кто вы. А что оно увидит на каждом сервере, решают владельцы и администраторы этого сервера.</string>
     <string name="in_app_browser_sign_in_account_install_help">Чтобы продолжить, установите %1$s на один из своих серверов.</string>
     <string name="in_app_browser_sign_in_account_suspended">Установки этого приложения на ваших серверах приостановлены. Попросите владельца или администратора сервера восстановить их.</string>
-    <string name="in_app_browser_sign_in_account_root_issuer_required">Это приложение настроено на вход через адрес конкретного сервера, а такой адрес использовать нельзя. Попросите разработчика приложения использовать основной адрес входа Raft.</string>
+    <string name="in_app_browser_sign_in_account_root_issuer_required">Вход через Raft для этого приложения настроен неправильно. Обратитесь к его разработчику.</string>
     <string name="in_app_browser_sign_in_account_login_mode_changed">Теперь вход в %1$s выполняется через ваш аккаунт Raft. Проверьте данные ниже и войдите снова.</string>
     <string name="in_app_browser_sign_in_requested_access">Запрашиваемый доступ</string>
     <string name="in_app_browser_sign_in_step_up_description">Чтобы дать приложению доступ к аккаунту, нужен вход, подтверждённый вторым шагом.</string>
@@ -4323,7 +4318,7 @@
     <string name="home_dm_agent_activity_working">Работает…</string>
     <string name="agent_activity_starting">Запуск…</string>
     <string name="agent_activity_compacting_context">Сжатие контекста…</string>
-    <string name="agent_activity_delivery_unconsumed">Сообщения доставлены, но среда выполнения не отвечает</string>
+    <string name="agent_activity_delivery_unconsumed">Не отвечает на сообщения</string>
     <string name="agent_activity_tool_read_file">Чтение файла…</string>
     <string name="agent_activity_tool_write_file">Запись файла…</string>
     <string name="agent_activity_tool_upload_file">Загрузка файла…</string>
@@ -4531,7 +4526,7 @@
     <string name="member_activity_overview_reply_loading">Загрузка ответа…</string>
     <string name="member_activity_overview_reply_unavailable">Ответ — в чате, к которому у вас нет доступа.</string>
     <string name="member_activity_overview_empty_title">Обзора пока нет</string>
-    <string name="member_activity_overview_empty_upgrade_desc">Здесь появляется по строке на каждый завершённый ход. Если новые ходы не появляются, обновите Raft на компьютере этого агента на странице компьютера.</string>
+    <string name="member_activity_overview_empty_upgrade_desc">Если новые ходы не появляются, обновите Raft на компьютере этого агента.</string>
     <string name="member_activity_overview_empty_external_desc">В обзоре — по строке на каждый завершённый ход. Этот агент пока не сообщил ни об одном завершённом ходе.</string>
     <string name="member_activity_overview_empty_open_computer">Открыть страницу компьютера</string>
     <string name="member_activity_overview_empty_show_raw">Показать подробный журнал</string>
@@ -5300,7 +5295,7 @@
     <string name="artifacts_card_deleted">Удалено</string>
     <string name="artifacts_chip_deleted">удалено</string>
     <string name="artifacts_chip_placeholder">Artifact</string>
-    <string name="artifacts_chip_description_unavailable_hint">Вы не можете просмотреть этот Artifact. Откройте его, чтобы узнать почему.</string>
+    <string name="artifacts_chip_description_unavailable_hint">Вы не можете просмотреть этот Artifact. Если он нужен, обратитесь к тому, кто им поделился.</string>
     <string name="artifacts_facts_bytes">%1$s Б</string>
     <string name="artifacts_facts_kilobytes">%1$s КБ</string>
     <string name="artifacts_facts_megabytes">%1$s МБ</string>
@@ -6175,7 +6170,7 @@
     <string name="member_activity_subagents_now">сейчас: %1$s</string>
     <string name="member_activity_subagents_group_running">Работают</string>
     <string name="member_activity_subagents_group_ended">Завершённые</string>
-    <string name="member_activity_subagents_recent_only">Здесь показаны субагенты из недавней активности этого агента.</string>
+    <string name="member_activity_subagents_recent_only">Показаны только недавние субагенты.</string>
     <string name="member_activity_workers_title">Workers</string>
     <string name="member_activity_workers_runtime_subagent">субагент среды выполнения</string>
     <string name="member_activity_workers_starting">запускается</string>
@@ -7668,7 +7663,7 @@
     <string name="tasks_create_message_placeholder">Что нужно сделать?</string>
     <string name="tasks_create_send_and_create">Отправить и создать задачу</string>
     <string name="tasks_create_sending">Отправка…</string>
-    <string name="tasks_create_error_join_first">Вступите в этот канал, чтобы создавать в нём задачи: новая задача публикует заголовки здесь как ваше сообщение.</string>
+    <string name="tasks_create_error_join_first">Вступите в этот канал, чтобы создавать в нём задачи.</string>
     <string name="tasks_create_error_read_only">На вашем текущем тарифе этот канал доступен только для чтения, поэтому задачи в нём создать нельзя.</string>
     <string name="tasks_create_error_archived">Этот канал в архиве: разархивируйте его, чтобы создавать в нём задачи.</string>
     <string name="tasks_create_error_access_changed">Ваш доступ к этому каналу только что изменился. Обновите страницу и попробуйте снова.</string>

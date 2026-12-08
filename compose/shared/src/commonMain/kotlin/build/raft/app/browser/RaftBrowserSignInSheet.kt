@@ -635,17 +635,12 @@ private fun RaftBrowserSignInNonReadySection(
                 } else {
                     stringResource(Res.string.in_app_browser_sign_in_installation_suspended)
                 }
-            is RaftBrowserSignInSheetMode.DisallowedScopes -> {
-                val scopeList = mode.disallowedScopes.joinToString(", ")
-                when (mode.reason) {
-                    "not_allowed" ->
-                        stringResource(Res.string.in_app_browser_sign_in_scope_not_allowed, displayAppName, scopeList)
-                    "unsupported" ->
-                        stringResource(Res.string.in_app_browser_sign_in_scope_unsupported, displayAppName, scopeList)
-                    else ->
-                        stringResource(Res.string.in_app_browser_sign_in_scope_invalid, displayAppName, scopeList)
-                }
-            }
+            is RaftBrowserSignInSheetMode.DisallowedScopes ->
+                stringResource(
+                    Res.string.in_app_browser_sign_in_scope_not_allowed,
+                    displayAppName,
+                    mode.disallowedScopes.joinToString(", "),
+                )
             RaftBrowserSignInSheetMode.AgentInboundScopes ->
                 stringResource(Res.string.in_app_browser_sign_in_agent_inbound_notice)
             RaftBrowserSignInSheetMode.RootIssuerRequired ->
