@@ -9,6 +9,20 @@ import build.raft.app.data.ChannelActivityMuteSettings
 import build.raft.app.data.ChannelSlackBridgeOption
 import build.raft.app.data.ChannelSlackBridgeState
 import build.raft.app.data.ChannelProfileUpdateResult
+import build.raft.app.data.IM_BRIDGE_PROVIDER_FEISHU
+import build.raft.app.data.IM_BRIDGE_PROVIDER_SLACK
+import build.raft.app.data.ImBridgeApiResult
+import build.raft.app.data.ImBridgeChannelLinkOutcome
+import build.raft.app.data.ImBridgeChannelLinkRequest
+import build.raft.app.data.ImBridgeChannelLinkResult
+import build.raft.app.data.ImBridgeChannelProvider
+import build.raft.app.data.ImBridgeChannelState
+import build.raft.app.data.ImBridgeConversationOption
+import build.raft.app.data.ImBridgeConversationsPage
+import build.raft.app.data.ImBridgeLink
+import build.raft.app.data.ImBridgeLinkRef
+import build.raft.app.data.ImBridgeLinkStatus
+import build.raft.app.data.ImBridgeRemoteConversation
 import build.raft.app.data.DataRequestPriority
 import build.raft.app.data.DataResult
 import build.raft.app.data.HomeChannelRow
@@ -960,6 +974,96 @@ class ChannelSettingsStoreTest {
         store.clear()
     }
 
+    @Test
+    fun unifiedImBridgeGateSkipsGuestsReloadsOnProviderFlagChangeAndClearsOnAuthorityLoss() = runTest {
+        val slackProvider = ImBridgeChannelProvider(IM_BRIDGE_PROVIDER_SLACK, "Slack", usable = true)
+        val feishuProvider = ImBridgeChannelProvider(IM_BRIDGE_PROVIDER_FEISHU, "Feishu", usable = true)
+        val dataSource = FakeChannelSettingsDataSource(loadResult = DataResult.Content(snapshot()))
+        dataSource.imBridgeStateResult =
+            ImBridgeApiResult.Success(ImBridgeChannelState("channel-1", true, null, listOf(slackProvider)))
+        val store = store(dataSource = dataSource)
+        store.dispatch(ChannelSettingsIntent.Load)
+        runCurrent()
+
+        // Guest never fires GET /api/channels/:id/im-bridge.
+        store.updateImBridgeGate(enabledProviders = listOf(IM_BRIDGE_PROVIDER_SLACK), serverRole = "guest")
+        runCurrent()
+        assertEquals(0, dataSource.imBridgeLoadCalls)
+        assertFalse(store.imBridge.state.value.readable)
+
+        // Owner with Slack enabled fetches once.
+        store.updateImBridgeGate(enabledProviders = listOf(IM_BRIDGE_PROVIDER_SLACK), serverRole = "owner")
+        runCurrent()
+        assertEquals(1, dataSource.imBridgeLoadCalls)
+        assertIs<ChannelImBridgeLoadState.Ready>(store.imBridge.state.value.loadState)
+
+        // Enabling Feishu updates readKey -> triggers fresh read.
+        dataSource.imBridgeStateResult =
+            ImBridgeApiResult.Success(ImBridgeChannelState("channel-1", true, null, listOf(slackProvider, feishuProvider)))
+        store.updateImBridgeGate(
+            enabledProviders = listOf(IM_BRIDGE_PROVIDER_SLACK, IM_BRIDGE_PROVIDER_FEISHU),
+            serverRole = "owner",
+        )
+        runCurrent()
+        assertEquals(2, dataSource.imBridgeLoadCalls)
+        assertEquals(2, store.imBridge.state.value.channel?.providers?.size)
+
+        // Dialog mutation propagates back to the store's row controller and refreshes.
+        val linked =
+            ImBridgeLink(
+                provider = IM_BRIDGE_PROVIDER_SLACK,
+                raftChannelId = "channel-1",
+                remoteConversation = ImBridgeRemoteConversation("C1", "canonical"),
+                status = ImBridgeLinkStatus.Syncing,
+                bindingId = "b-1",
+                bindingEpoch = 1L,
+            )
+        dataSource.imBridgeConversationsResult =
+            ImBridgeApiResult.Success(
+                ImBridgeConversationsPage(
+                    IM_BRIDGE_PROVIDER_SLACK,
+                    listOf(ImBridgeConversationOption("C1", "canonical", available = true)),
+                )
+            )
+        dataSource.imBridgeLinkResult =
+            ImBridgeApiResult.Success(ImBridgeChannelLinkResult(ImBridgeChannelLinkOutcome.Linked, null, linked))
+
+        val dialog = store.createImBridgeDialogController(this)
+        runCurrent()
+        dialog.chooseConversation("C1", "#canonical")
+        dataSource.imBridgeStateResult =
+            ImBridgeApiResult.Success(ImBridgeChannelState("channel-1", true, linked, listOf(slackProvider, feishuProvider)))
+        dialog.submit()
+        runCurrent()
+        assertEquals("C1", store.imBridge.state.value.channel?.link?.remoteConversation?.id)
+        dialog.clear()
+
+        // Losing route authority clears IM bridge state cleanly.
+        store.invalidateAuthority()
+        runCurrent()
+        assertFalse(store.imBridge.state.value.readable)
+        assertEquals(ChannelImBridgeLoadState.Loading, store.imBridge.state.value.loadState)
+        store.clear()
+    }
+
+    @Test
+    fun realDataSourceLoadDoesNotCallLegacySlackProvisioningEndpoint() = runBlocking {
+        val network = RecordingChannelSettingsNetworkClient()
+        val dataSource =
+            RealChannelSettingsDataSource(
+                route = route(),
+                authStore = authStore(),
+                owner = routeOwner(),
+                gateway = FixedChannelSettingsGateway(network),
+            )
+
+        val result = dataSource.load()
+
+        assertIs<DataResult.Content<ChannelSettingsSnapshot>>(result)
+        assertNull(result.data.slackBridge)
+        assertFalse(network.paths.any { it.contains("slack-bridge") }, "paths=${network.paths}")
+    }
+
     private fun ownerMemberSlice(): SharedServerChannelMembersSlice =
         SharedServerChannelMembersSlice(
             environmentId = "https://api.raft.build/api",
@@ -1101,6 +1205,31 @@ private class FakeChannelSettingsDataSource(
         disconnectCalls += 1
         return disconnectResult
     }
+
+    var imBridgeLoadCalls = 0
+    var imBridgeStateResult: ImBridgeApiResult<ImBridgeChannelState>? = null
+    var imBridgeConversationsResult: ImBridgeApiResult<ImBridgeConversationsPage>? = null
+    var imBridgeLinkResult: ImBridgeApiResult<ImBridgeChannelLinkResult>? = null
+
+    override suspend fun loadImBridge(): ImBridgeApiResult<ImBridgeChannelState> {
+        imBridgeLoadCalls += 1
+        return imBridgeStateResult ?: super.loadImBridge()
+    }
+
+    override suspend fun listImBridgeConversations(provider: String): ImBridgeApiResult<ImBridgeConversationsPage> =
+        imBridgeConversationsResult ?: super.listImBridgeConversations(provider)
+
+    override suspend fun linkImBridge(request: ImBridgeChannelLinkRequest): ImBridgeApiResult<ImBridgeChannelLinkResult> =
+        imBridgeLinkResult ?: super.linkImBridge(request)
+
+    override suspend fun unlinkImBridge(seen: ImBridgeLinkRef): ImBridgeApiResult<ImBridgeChannelLinkResult> =
+        imBridgeLinkResult ?: super.unlinkImBridge(seen)
+
+    override suspend fun pauseImBridge(seen: ImBridgeLinkRef): ImBridgeApiResult<ImBridgeChannelLinkResult> =
+        imBridgeLinkResult ?: super.pauseImBridge(seen)
+
+    override suspend fun resumeImBridge(seen: ImBridgeLinkRef): ImBridgeApiResult<ImBridgeChannelLinkResult> =
+        imBridgeLinkResult ?: super.resumeImBridge(seen)
 }
 
 private class FixedChannelSettingsGateway(
