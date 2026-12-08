@@ -118,6 +118,7 @@ import build.raft.app.data.SharedConversationIdentityProvider
 import build.raft.app.data.RaftSharedStoreProvider
 import build.raft.app.data.SharedHomeContentState
 import build.raft.app.data.SharedHomeIntent
+import build.raft.app.data.SharedHomeState
 import build.raft.app.data.SharedHomeStore
 import build.raft.app.data.SharedServerChannelMembersSlice
 import build.raft.app.data.unfollowThreadProjectingHome
