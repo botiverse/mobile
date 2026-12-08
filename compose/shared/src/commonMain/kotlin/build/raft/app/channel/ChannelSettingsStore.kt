@@ -44,6 +44,15 @@ import build.raft.app.data.StoredConversationDetailOwner
 import build.raft.app.data.StoredConversationDetails
 import build.raft.app.data.RaftOwnerScopedCacheOwner
 import build.raft.app.data.ChannelSlackBridgeState
+import build.raft.app.data.ImBridgeApiError
+import build.raft.app.data.ImBridgeApiResult
+import build.raft.app.data.ImBridgeChannelClient
+import build.raft.app.data.ImBridgeChannelLinkRequest
+import build.raft.app.data.ImBridgeChannelLinkResult
+import build.raft.app.data.ImBridgeChannelState
+import build.raft.app.data.ImBridgeConversationsPage
+import build.raft.app.data.ImBridgeLinkRef
+import build.raft.app.data.RealImBridgeChannelClient
 import build.raft.app.data.SlackBridgeChannelPairingRepository
 import build.raft.app.data.map
 import build.raft.app.data.normalizedOrNull
@@ -414,6 +423,18 @@ internal interface ChannelSettingsDataSource {
     suspend fun archive(): DataResult<Unit>
     suspend fun delete(): DataResult<Unit>
     suspend fun disconnect(): DataResult<Unit>
+    suspend fun loadImBridge(): ImBridgeApiResult<ImBridgeChannelState> =
+        ImBridgeApiResult.Failure(ImBridgeApiError(httpStatus = 404, code = "im_bridge_not_configured"))
+    suspend fun listImBridgeConversations(provider: String): ImBridgeApiResult<ImBridgeConversationsPage> =
+        ImBridgeApiResult.Failure(ImBridgeApiError(httpStatus = 404, code = "im_bridge_not_configured"))
+    suspend fun linkImBridge(request: ImBridgeChannelLinkRequest): ImBridgeApiResult<ImBridgeChannelLinkResult> =
+        ImBridgeApiResult.Failure(ImBridgeApiError(httpStatus = 404, code = "im_bridge_not_configured"))
+    suspend fun unlinkImBridge(seen: ImBridgeLinkRef): ImBridgeApiResult<ImBridgeChannelLinkResult> =
+        ImBridgeApiResult.Failure(ImBridgeApiError(httpStatus = 404, code = "im_bridge_not_configured"))
+    suspend fun pauseImBridge(seen: ImBridgeLinkRef): ImBridgeApiResult<ImBridgeChannelLinkResult> =
+        ImBridgeApiResult.Failure(ImBridgeApiError(httpStatus = 404, code = "im_bridge_not_configured"))
+    suspend fun resumeImBridge(seen: ImBridgeLinkRef): ImBridgeApiResult<ImBridgeChannelLinkResult> =
+        ImBridgeApiResult.Failure(ImBridgeApiError(httpStatus = 404, code = "im_bridge_not_configured"))
 }
 
 internal class RealChannelSettingsDataSource(
@@ -451,21 +472,16 @@ internal class RealChannelSettingsDataSource(
                 priority = DataRequestPriority.Visible,
                 channelId = route.channelId,
             )
-            val permissions = channelSettingsPermissions(channel, receipt.canManageSettings)
-            val slackBridge =
-                if (channelSettingsSlackBridgeApplies(channel, permissions)) {
-                    SlackBridgeChannelPairingRepository(networkClient, route.serverId)
-                        .loadState(route.channelId, channelSettingsSlackVisibility(channel))
-                } else {
-                    null
-                }
+            // Unified IM bridges are fetched on demand through `GET /api/channels/:id/im-bridge`
+            // only when the channel & server flags allow it (`ChannelImBridgeRowController`),
+            // never through the legacy `slack-bridge/provisioning` endpoint.
             DataResult.Content(
                 ChannelSettingsSnapshot(
                     channel = channel,
                     sidebarOrder = sidebarOrder,
                     canManage = receipt.canManageSettings,
                     memberSlice = memberResult.toChannelSettingsMemberSlice(route),
-                    slackBridge = slackBridge,
+                    slackBridge = null,
                 )
             )
         }
@@ -568,6 +584,59 @@ internal class RealChannelSettingsDataSource(
                 .disconnect(route.channelId)
         }
 
+    override suspend fun loadImBridge(): ImBridgeApiResult<ImBridgeChannelState> =
+        runImBridgeCall { client -> client.channelState(route.channelId) }
+
+    override suspend fun listImBridgeConversations(provider: String): ImBridgeApiResult<ImBridgeConversationsPage> =
+        runImBridgeCall { client -> client.conversations(route.channelId, provider) }
+
+    override suspend fun linkImBridge(request: ImBridgeChannelLinkRequest): ImBridgeApiResult<ImBridgeChannelLinkResult> =
+        runImBridgeCall { client -> client.link(route.channelId, request) }
+
+    override suspend fun unlinkImBridge(seen: ImBridgeLinkRef): ImBridgeApiResult<ImBridgeChannelLinkResult> =
+        runImBridgeCall { client -> client.unlink(route.channelId, seen) }
+
+    override suspend fun pauseImBridge(seen: ImBridgeLinkRef): ImBridgeApiResult<ImBridgeChannelLinkResult> =
+        runImBridgeCall { client -> client.pause(route.channelId, seen) }
+
+    override suspend fun resumeImBridge(seen: ImBridgeLinkRef): ImBridgeApiResult<ImBridgeChannelLinkResult> =
+        runImBridgeCall { client -> client.resume(route.channelId, seen) }
+
+    private suspend fun <T> runImBridgeCall(
+        call: suspend (ImBridgeChannelClient) -> ImBridgeApiResult<T>,
+    ): ImBridgeApiResult<T> =
+        when (val wrapped = runner.run { _, networkClient -> DataResult.Content(call(RealImBridgeChannelClient(networkClient, route.serverId))) }) {
+            is DataResult.Content -> wrapped.data
+            is DataResult.Error ->
+                ImBridgeApiResult.Failure(
+                    ImBridgeApiError(
+                        httpStatus = if (wrapped.error.code == AUTHENTICATED_ROUTE_AUTHORITY_CHANGED) 401 else 0,
+                        code = wrapped.error.code,
+                        serverMessage = wrapped.error.serverMessage,
+                        traceId = wrapped.error.traceId,
+                        retryable = wrapped.error.retryable,
+                    )
+                )
+            is DataResult.NoPermission ->
+                ImBridgeApiResult.Failure(
+                    ImBridgeApiError(
+                        httpStatus = 403,
+                        code = wrapped.blocker.code,
+                        serverMessage = wrapped.blocker.serverMessage,
+                        traceId = wrapped.blocker.traceId,
+                        retryable = false,
+                    )
+                )
+            is DataResult.Empty ->
+                ImBridgeApiResult.Failure(
+                    ImBridgeApiError(
+                        httpStatus = 0,
+                        code = wrapped.reason.name,
+                        retryable = false,
+                    )
+                )
+        }
+
     private fun channelRepository(networkClient: build.raft.app.data.RaftNetworkClient): RealChannelRepository =
         RealChannelRepository(
             sessionStore = authStore,
@@ -632,6 +701,93 @@ internal class ChannelSettingsStore(
     private var loadJob: Job? = null
     private var actionJob: Job? = null
     private var authorityObserveJob: Job? = null
+    private var imBridgeEnabledProviders: List<String> = emptyList()
+    private var imBridgeServerRole: String? = null
+    private var imBridgeAuthorityActive: Boolean = initialAuthorityAccepted
+
+    private val imBridgeClient: ImBridgeChannelClient =
+        object : ImBridgeChannelClient {
+            override suspend fun channelState(channelId: ChannelId): ImBridgeApiResult<ImBridgeChannelState> =
+                dataSource.loadImBridge()
+
+            override suspend fun conversations(
+                channelId: ChannelId,
+                provider: String,
+            ): ImBridgeApiResult<ImBridgeConversationsPage> =
+                dataSource.listImBridgeConversations(provider)
+
+            override suspend fun link(
+                channelId: ChannelId,
+                request: ImBridgeChannelLinkRequest,
+            ): ImBridgeApiResult<ImBridgeChannelLinkResult> =
+                dataSource.linkImBridge(request)
+
+            override suspend fun unlink(
+                channelId: ChannelId,
+                seen: ImBridgeLinkRef,
+            ): ImBridgeApiResult<ImBridgeChannelLinkResult> =
+                dataSource.unlinkImBridge(seen)
+
+            override suspend fun pause(
+                channelId: ChannelId,
+                seen: ImBridgeLinkRef,
+            ): ImBridgeApiResult<ImBridgeChannelLinkResult> =
+                dataSource.pauseImBridge(seen)
+
+            override suspend fun resume(
+                channelId: ChannelId,
+                seen: ImBridgeLinkRef,
+            ): ImBridgeApiResult<ImBridgeChannelLinkResult> =
+                dataSource.resumeImBridge(seen)
+        }
+
+    /** Unified IM bridge row read & inline action state machine (`ChannelImBridgeRowController`). */
+    val imBridge: ChannelImBridgeRowController = ChannelImBridgeRowController(client = imBridgeClient, scope = scope)
+
+    /**
+     * Updates the IM bridge gate (`enabledProviders` from server flags + viewer's server role) and
+     * starts, refreshes, or clears `GET /api/channels/:id/im-bridge` accordingly.
+     */
+    fun updateImBridgeGate(
+        enabledProviders: List<String>,
+        serverRole: String?,
+        authorityAccepted: Boolean = true,
+    ) {
+        imBridgeEnabledProviders = enabledProviders
+        imBridgeServerRole = serverRole
+        imBridgeAuthorityActive = authorityAccepted
+        syncImBridgeAsk()
+    }
+
+    /** Creates a dialog controller backed by this store's authority-checked IM bridge client. */
+    fun createImBridgeDialogController(
+        dialogScope: CoroutineScope,
+        onChanged: () -> Unit = {},
+    ): ImBridgeLinkDialogController =
+        ImBridgeLinkDialogController(
+            client = imBridgeClient,
+            channelId = route.channelId,
+            scope = dialogScope,
+            onChanged = { answer ->
+                imBridge.onDialogChanged(answer)
+                onChanged()
+            },
+        )
+
+    private fun syncImBridgeAsk() {
+        val current = mutableState.value
+        val channel = current.channel
+        val readable =
+            imBridgeAuthorityActive &&
+                current.status != ChannelSettingsLoadStatus.AuthorityRejected &&
+                channel != null &&
+                channelImBridgeReadable(channel, imBridgeEnabledProviders, imBridgeServerRole)
+        imBridge.setAsk(
+            channelId = route.channelId,
+            enabled = readable,
+            readKey = imBridgeEnabledProviders.joinToString(","),
+        )
+    }
 
     init {
         if (initialAuthorityAccepted && channelAuthorityStore != null) {
@@ -864,6 +1020,8 @@ internal class ChannelSettingsStore(
     fun invalidateAuthority() {
         loadGeneration += 1L
         actionGeneration += 1L
+        imBridgeAuthorityActive = false
+        imBridge.clear()
         loadJob?.cancel()
         actionJob?.cancel()
         authorityObserveJob?.cancel()
@@ -988,6 +1146,7 @@ internal class ChannelSettingsStore(
                             terminalReadFailureState(result.reason.name)
                         }
                     }
+        syncImBridgeAsk()
     }
 
     private fun ChannelSettingsSnapshot.toRecord(): ChannelSettingsRecord =
@@ -1319,6 +1478,7 @@ internal class ChannelSettingsStore(
                     current.copy(actionInFlight = null, effect = ChannelSettingsEffect.Close, closedBy = action)
             }
         mutableState.value = next
+        syncImBridgeAsk()
         if (next.effect == ChannelSettingsEffect.Close) {
             snapshotCache.remove(owner, route)
         } else {
@@ -1439,6 +1599,7 @@ internal class ChannelSettingsStore(
     fun clear() {
         loadGeneration += 1L
         actionGeneration += 1L
+        imBridge.clear()
         loadJob?.cancel()
         actionJob?.cancel()
         authorityObserveJob?.cancel()

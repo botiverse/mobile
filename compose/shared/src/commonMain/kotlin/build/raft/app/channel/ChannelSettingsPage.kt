@@ -1,11 +1,14 @@
 package build.raft.app
 
 import build.raft.app.resources.*
+import build.raft.app.settings.ImBridgeConnectionSection
 import build.raft.app.settings.RaftUpgradeGate
 import build.raft.app.settings.buildStandaloneConversationThreadLaunchPayload
 import build.raft.app.settings.openRaftUpgradeDialog
 import build.raft.app.settings.openSettingsBillingPage
+import build.raft.app.settings.openSettingsImBridgesPage
 import build.raft.app.settings.settingsBillingOffersUpgrade
+import build.raft.app.settings.settingsImBridgesEnabledProviders
 import build.raft.app.shell.authenticatedRouteOwnerOrNull
 import build.raft.app.shell.openRaftPage
 import build.raft.app.shell.raftBottomSafeAreaPadding
@@ -59,6 +62,8 @@ import build.raft.app.data.errorPresentation
 import build.raft.app.data.usableServerRefusalMessage
 import build.raft.app.members.RaftMemberAvatar
 import build.raft.app.members.RaftMemberAvatarIdentity
+import build.raft.app.data.ImBridgeLink
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import build.raft.designsystem.components.RaftTextFieldDefaults
 import build.raft.designsystem.components.RaftButton
@@ -953,6 +958,26 @@ private fun ChannelSettingsPageScreen() {
             channelId = route.channelId.value,
             channelType = channel?.let(::channelSettingsAnnouncementChannelType),
         )
+    // Unified IM bridge row (`EditChannelDialog.tsx`): gated by per-provider server flags (`slack_bridge_v0`,
+    // `feishu_bridge_v0`) and non-guest role, re-reading whenever the enabled provider set changes.
+    val imBridgeFlagRevision by sharedStores.serverFeatureFlags.snapshotRevision.collectAsState()
+    LaunchedEffect(sharedStores.serverFeatureFlags, route.serverId, authorityAccepted) {
+        if (authorityAccepted) {
+            sharedStores.serverFeatureFlags.prefetch(route.serverId)
+        }
+    }
+    val enabledImBridgeProviders =
+        remember(sharedStores.serverFeatureFlags, route.serverId, viewerServerRole, imBridgeFlagRevision) {
+            settingsImBridgesEnabledProviders(sharedStores.serverFeatureFlags, route.serverId.value, viewerServerRole)
+        }
+    LaunchedEffect(settingsStore, enabledImBridgeProviders, viewerServerRole, authorityAccepted) {
+        settingsStore.updateImBridgeGate(
+            enabledProviders = enabledImBridgeProviders,
+            serverRole = viewerServerRole,
+            authorityAccepted = authorityAccepted,
+        )
+    }
+    val imBridgeState by settingsStore.imBridge.state.collectAsState()
     Box(modifier = Modifier.fillMaxSize()) {
         ChannelSettingsScaffold(refreshing = settingsState.refreshing, onBack = router::closePage) {
             when {
@@ -988,6 +1013,7 @@ private fun ChannelSettingsPageScreen() {
                                 profileErrorTraceId = settingsState.profileErrorTraceId,
                                 profileCollision = settingsState.archivedCollisionFor(settingsStore),
                                 slackBridge = settingsState.slackBridge,
+                                imBridge = imBridgeState,
                                 section = section,
                                 privateMemberConnect = connectWiring.offersPrivateConnect,
                                 guestConnectEntry = connectWiring.offersGuestConnect,
@@ -1097,6 +1123,18 @@ private fun ChannelSettingsPageScreen() {
                                 onGuestConnectServers = {
                                     connectedServers.store.dispatch(JointChannelConnectionsIntent.OpenGuestMemberConnect)
                                 },
+                                onRetryImBridge = { settingsStore.imBridge.reload() },
+                                onRunImBridgeStep = { action, link -> settingsStore.imBridge.runStep(action, link) },
+                                onOpenImBridgeSettings = { pager.openSettingsImBridgesPage(storeScope) },
+                                onOpenImBridgeConnection = { provider, sectionAnchor ->
+                                    pager.openSettingsImBridgesPage(storeScope, provider = provider, section = sectionAnchor)
+                                },
+                                onCreateImBridgeDialogController = { dialogScope ->
+                                    settingsStore.createImBridgeDialogController(dialogScope) {
+                                        homeStore?.dispatch(SharedHomeIntent.Refresh)
+                                    }
+                                },
+                                onImBridgeToast = { message -> bridge.toast(message) },
                             ),
                     )
                 }
@@ -1272,8 +1310,10 @@ internal data class ChannelSettingsUiModel(
     val profileErrorTraceId: String? = null,
     /** A rename refused for an archived channel's name (web `archivedCollision`); null hides the warning. */
     val profileCollision: ChannelInfoArchivedCollision? = null,
-    /** The Slack channel pick (web ChannelSlackBridgeField); null hides it. */
+    /** Legacy Slack bridge state (kept for non-Settings callers); Channel Settings uses [imBridge]. */
     val slackBridge: ChannelSlackBridgeState? = null,
+    /** Unified IM bridge row state (`ChannelImBridgeRow.tsx`). */
+    val imBridge: ChannelImBridgeRowUiState = ChannelImBridgeRowUiState(),
     /** Move to section (web ChannelSectionSelect, Pinned included); null keeps the Pin switch. */
     val section: ChannelSectionPlacement? = null,
     /**
@@ -1319,6 +1359,12 @@ internal class ChannelSettingsCallbacks(
     val onCreateSection: (name: String, emoji: String?) -> Unit = { _, _ -> },
     val onConnectServers: () -> Unit = {},
     val onGuestConnectServers: () -> Unit = {},
+    val onRetryImBridge: () -> Unit = {},
+    val onRunImBridgeStep: (ImBridgeLinkAction, ImBridgeLink) -> Unit = { _, _ -> },
+    val onOpenImBridgeSettings: () -> Unit = {},
+    val onOpenImBridgeConnection: (provider: String, section: ImBridgeConnectionSection?) -> Unit = { _, _ -> },
+    val onCreateImBridgeDialogController: ((CoroutineScope) -> ImBridgeLinkDialogController)? = null,
+    val onImBridgeToast: (String) -> Unit = {},
 )
 
 /** The rename's archived-name warning as [ChannelInfoForm] shows it, with its store hooks. */
@@ -1646,7 +1692,7 @@ internal fun channelSettingsActionRows(model: ChannelSettingsUiModel): List<Chan
 internal fun channelSettingsIsVisibilityAction(row: ChannelSettingsActionRow): Boolean =
     row == ChannelSettingsActionRow.MakePrivate || row == ChannelSettingsActionRow.MakePublic
 
-/** Whether the Channel settings group has a row: visibility, Visible to visitors, Slack, or Connect your servers. */
+/** Whether the Channel settings group has a row: visibility, Visible to visitors, IM bridge, or Connect your servers. */
 internal fun channelDetailsHasChannelSettings(
     model: ChannelSettingsUiModel,
     visitorVisibleShown: Boolean =
@@ -1654,7 +1700,7 @@ internal fun channelDetailsHasChannelSettings(
 ): Boolean =
     channelSettingsActionRows(model).any(::channelSettingsIsVisibilityAction) ||
         visitorVisibleShown ||
-        (model.slackBridge != null && channelSettingsSlackBridgeApplies(model.channel, model.permissions)) ||
+        model.imBridge.isRowShown(model.permissions.canEditChannel) ||
         model.privateMemberConnect
 
 /**
@@ -2285,11 +2331,8 @@ private fun ChannelDetailsChannelSettingsSection(
 ) {
     val channel = model.channel
     val visibility = channelSettingsActionRows(model).firstOrNull(::channelSettingsIsVisibilityAction)
-    val slack = model.slackBridge?.takeIf { channelSettingsSlackBridgeApplies(channel, model.permissions) }
-    var slackDialogOpen by remember(channel.channelId) { mutableStateOf(false) }
-    LaunchedEffect(model.profileStatus) {
-        if (model.profileStatus == ChannelProfileUpdateStatus.Succeeded && slackDialogOpen) slackDialogOpen = false
-    }
+    val imBridgeShown = model.imBridge.isRowShown(model.permissions.canEditChannel)
+    var imBridgeDialogOpen by remember(channel.channelId) { mutableStateOf(false) }
     ChannelDetailsSection(
         title = stringResource(Res.string.channel_details_channel_settings),
         icon = RaftLucideIconName.SlidersHorizontal,
@@ -2374,47 +2417,17 @@ private fun ChannelDetailsChannelSettingsSection(
             }
             rowAfterFirst = true
         }
-        if (slack != null) {
-            val paired = slack.options.firstOrNull { it.slackChannelId == slack.pairedSlackChannelId }
-            val invalidReasonText = slack.invalidReason?.localizedPairNoLongerValid()
-            val warningColor = RaftTheme.colors.warningStrong
-            RaftListRow(
-                title = stringResource(Res.string.channel_details_slack_title),
-                variant = RaftListRowVariant.Plain,
+        if (imBridgeShown) {
+            ChannelImBridgeRow(
+                state = model.imBridge,
+                canManageHint = model.permissions.canEditChannel,
+                disabled = !model.writeActionsEnabled || model.actionInFlight != null,
                 divider = rowAfterFirst,
-                description =
-                    if (invalidReasonText == null) {
-                        when {
-                            slack.pairedSlackChannelId == null -> stringResource(Res.string.channel_details_slack_not_connected)
-                            paired != null -> stringResource(Res.string.channel_details_slack_connected, paired.name)
-                            else -> stringResource(Res.string.channel_details_slack_connected_unnamed)
-                        }
-                    } else {
-                        null
-                    },
-                richDescription =
-                    invalidReasonText?.let { reason ->
-                        buildAnnotatedString {
-                            withStyle(SpanStyle(color = warningColor)) {
-                                append(reason)
-                            }
-                        }
-                    },
-                wrapDescription = true,
-                trailing = {
-                    RaftButton(
-                        text =
-                            stringResource(
-                                if (slack.pairedSlackChannelId == null) Res.string.channel_details_slack_connect else Res.string.channel_details_slack_change
-                            ),
-                        onClick = {
-                            callbacks.onClearProfileStatus()
-                            slackDialogOpen = true
-                        },
-                        size = RaftButtonSize.Md,
-                        enabled = model.writeActionsEnabled && model.actionInFlight == null,
-                    )
-                },
+                onRetry = callbacks.onRetryImBridge,
+                onOpenDialog = { imBridgeDialogOpen = true },
+                onOpenSettings = callbacks.onOpenImBridgeSettings,
+                onOpenConnection = callbacks.onOpenImBridgeConnection,
+                onRunStep = callbacks.onRunImBridgeStep,
             )
             rowAfterFirst = true
         }
@@ -2439,28 +2452,15 @@ private fun ChannelDetailsChannelSettingsSection(
             )
         }
     }
-    if (slack != null && slackDialogOpen) {
-        ChannelSlackBridgeDialog(
-            channel = channel,
-            state = slack,
-            saving = model.profileStatus == ChannelProfileUpdateStatus.InFlight,
-            failed = model.profileStatus == ChannelProfileUpdateStatus.Failed,
-            errorCode = model.profileErrorCode,
-            errorServerCode = model.profileErrorServerCode,
-            errorMessage = model.profileErrorMessage,
-            errorTraceId = model.profileErrorTraceId,
-            enabled = model.writeActionsEnabled,
-            onDismiss = {
-                if (model.profileStatus != ChannelProfileUpdateStatus.InFlight) {
-                    slackDialogOpen = false
-                    callbacks.onClearProfileStatus()
-                }
-            },
-            onSubmit = { pick ->
-                // Name and description unchanged: the Save sends the Slack pair alone.
-                callbacks.onSaveProfile(channel.name.removePrefix("#"), channel.subtitle.orEmpty(), ChannelSlackBridgeSelection(pick))
-            },
-            onRefresh = callbacks.onRefreshSlackBridge,
+    val createImBridgeDialogController = callbacks.onCreateImBridgeDialogController
+    if (imBridgeDialogOpen && createImBridgeDialogController != null) {
+        ChannelImBridgeLinkDialog(
+            channelId = channel.channelId,
+            channelLabel = channelSettingsHeaderName(channel.name),
+            createController = createImBridgeDialogController,
+            onClose = { imBridgeDialogOpen = false },
+            onOpenConnection = callbacks.onOpenImBridgeConnection,
+            onLinkedToast = callbacks.onImBridgeToast,
         )
     }
 }

@@ -3,19 +3,34 @@ package build.raft.app
 import build.raft.app.data.FEATURE_FLAG_EVALUATE_MAX_BATCH_SIZE
 import build.raft.app.data.FEISHU_BRIDGE_FEATURE_FLAG_KEY
 import build.raft.app.data.HomeNetworkResponse
+import build.raft.app.data.IM_BRIDGE_PROVIDER_FEISHU
+import build.raft.app.data.IM_BRIDGE_PROVIDER_SLACK
 import build.raft.app.data.REGISTERED_SERVER_FEATURE_FLAG_KEYS
 import build.raft.app.data.RaftFeatureFlagsApi
+import build.raft.app.data.RaftShellStoreScope
 import build.raft.app.data.SharedServerFeatureFlags
+import build.raft.app.data.StoredAuthServer
+import build.raft.app.data.StoredAuthSession
+import build.raft.app.data.StoredAuthUser
 import build.raft.app.model.ServerId
+import build.raft.app.settings.ImBridgeConnectionSection
+import build.raft.app.settings.SETTINGS_IM_BRIDGES_FEISHU_STATEMENT_ANCHOR
 import build.raft.app.settings.SettingsDestinationAdministration
 import build.raft.app.settings.SettingsDestinationComputers
 import build.raft.app.settings.SettingsDestinationImBridges
+import build.raft.app.settings.SettingsWebViewSurface
 import build.raft.app.settings.settingsHomeRowKeys
+import build.raft.app.settings.settingsImBridgeProviderFromPageData
+import build.raft.app.settings.settingsImBridgeSectionFromPageData
 import build.raft.app.settings.settingsImBridgesEnabled
+import build.raft.app.settings.settingsImBridgesEnabledProviders
+import build.raft.app.settings.settingsImBridgesWebViewUrl
+import build.raft.app.settings.settingsWebViewPageData
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -106,5 +121,59 @@ class SettingsImBridgesTest {
         val none = providerFlags(slack = false, feishu = false)
         none.prefetch(ServerId("s1"))
         assertFalse(settingsImBridgesEnabled(none, "s1", "owner"))
+    }
+
+    @Test
+    fun enabledProvidersOrderAndDeepLinkUrlsMatchWebRoutes() = runBlocking {
+        val both = providerFlags(slack = true, feishu = true)
+        both.prefetch(ServerId("s1"))
+        assertEquals(listOf(IM_BRIDGE_PROVIDER_SLACK, IM_BRIDGE_PROVIDER_FEISHU), settingsImBridgesEnabledProviders(both, "s1", "owner"))
+        assertEquals(listOf(IM_BRIDGE_PROVIDER_SLACK), settingsImBridgesEnabledProviders(both, "s1", "guest"))
+
+        val session =
+            StoredAuthSession(
+                user = StoredAuthUser(id = "u1", email = "a@b.com", displayName = "A"),
+                accessToken = "t",
+                refreshToken = "r",
+                selectedServerId = "s1",
+                servers = listOf(StoredAuthServer(id = "s1", name = "Botiverse", slug = "botiverse")),
+            )
+        val baseUrl = settingsImBridgesWebViewUrl("https://raft.build", session, localeTag = "en")
+        assertTrue(baseUrl.contains("/s/botiverse/settings/im-bridges"), baseUrl)
+        assertFalse(baseUrl.contains("#"), baseUrl)
+
+        val slackUrl =
+            settingsImBridgesWebViewUrl(
+                webBaseUrl = "https://raft.build",
+                session = session,
+                localeTag = "en",
+                provider = IM_BRIDGE_PROVIDER_SLACK,
+            )
+        assertTrue(slackUrl.contains("/s/botiverse/settings/im-bridges/slack"), slackUrl)
+
+        val feishuStatementUrl =
+            settingsImBridgesWebViewUrl(
+                webBaseUrl = "https://raft.build",
+                session = session,
+                localeTag = "zh-CN",
+                provider = IM_BRIDGE_PROVIDER_FEISHU,
+                section = ImBridgeConnectionSection.GroupMsgStatement,
+            )
+        assertTrue(feishuStatementUrl.contains("/s/botiverse/settings/im-bridges/feishu"), feishuStatementUrl)
+        assertTrue(feishuStatementUrl.endsWith("#$SETTINGS_IM_BRIDGES_FEISHU_STATEMENT_ANCHOR"), feishuStatementUrl)
+
+        val params =
+            settingsWebViewPageData(
+                surface = SettingsWebViewSurface.ImBridges,
+                storeScope = RaftShellStoreScope.Legacy,
+                imBridgeProvider = IM_BRIDGE_PROVIDER_FEISHU,
+                imBridgeSection = ImBridgeConnectionSection.GroupMsgStatement.wireName,
+            )
+        assertEquals(IM_BRIDGE_PROVIDER_FEISHU, settingsImBridgeProviderFromPageData(params))
+        assertEquals(ImBridgeConnectionSection.GroupMsgStatement, settingsImBridgeSectionFromPageData(params))
+
+        val emptyParams = settingsWebViewPageData(SettingsWebViewSurface.ImBridges, RaftShellStoreScope.Legacy)
+        assertNull(settingsImBridgeProviderFromPageData(emptyParams))
+        assertNull(settingsImBridgeSectionFromPageData(emptyParams))
     }
 }

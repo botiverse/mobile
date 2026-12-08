@@ -8,8 +8,12 @@ import build.raft.app.compat.pager.LocalActivity
 import build.raft.app.compat.pager.PageData
 import build.raft.app.compat.pager.Pager
 import build.raft.app.compat.pager.RaftPageActivity
-import build.raft.app.data.ChannelSlackBridgeOption
-import build.raft.app.data.ChannelSlackBridgeState
+import build.raft.app.data.IM_BRIDGE_PROVIDER_SLACK
+import build.raft.app.data.ImBridgeChannelProvider
+import build.raft.app.data.ImBridgeChannelState
+import build.raft.app.data.ImBridgeLink
+import build.raft.app.data.ImBridgeLinkStatus
+import build.raft.app.data.ImBridgeRemoteConversation
 import build.raft.app.data.HomeChannelRow
 import build.raft.app.data.RaftLongMessageCollapseConversationPreference
 import build.raft.app.data.SharedServerChannelMembersSlice
@@ -140,14 +144,35 @@ internal fun ChannelSettingsVisualContent() {
                     permissions = channelSettingsPermissions(triage, canManage = true),
                     writeActionsEnabled = true,
                     canStopAllAgents = true,
-                    slackBridge =
-                        ChannelSlackBridgeState(
-                            options =
-                                listOf(
-                                    ChannelSlackBridgeOption("C1", "triage", membershipRequired = false, pairedElsewhere = false),
-                                    ChannelSlackBridgeOption("C2", "general", membershipRequired = false, pairedElsewhere = true),
+                    imBridge =
+                        ChannelImBridgeRowUiState(
+                            readable = true,
+                            loadState =
+                                ChannelImBridgeLoadState.Ready(
+                                    ImBridgeChannelState(
+                                        channelId = "triage",
+                                        canManage = true,
+                                        link =
+                                            ImBridgeLink(
+                                                provider = IM_BRIDGE_PROVIDER_SLACK,
+                                                raftChannelId = "triage",
+                                                remoteConversation = ImBridgeRemoteConversation(id = "C1", name = "triage"),
+                                                status = ImBridgeLinkStatus.Syncing,
+                                                reason = null,
+                                                bindingId = "00000000-0000-4000-8000-000000000001",
+                                                bindingEpoch = 1L,
+                                            ),
+                                        providers =
+                                            listOf(
+                                                ImBridgeChannelProvider(
+                                                    id = IM_BRIDGE_PROVIDER_SLACK,
+                                                    displayName = "Slack",
+                                                    usable = true,
+                                                    accountName = "Botiverse",
+                                                ),
+                                            ),
+                                    )
                                 ),
-                            pairedSlackChannelId = "C1",
                         ),
                     // Move to section (web parity): #triage is pinned.
                     section = ChannelSectionPlacement(customSections = emptyList(), pinned = true, placementSectionId = null),

@@ -119,6 +119,8 @@ internal const val SETTINGS_WEB_VIEW_MCP_APP_ID = "mcpAppId"
 internal const val SETTINGS_WEB_VIEW_MCP_ACCOUNT_PARAM = "mcpAccountParam"
 internal const val SETTINGS_WEB_VIEW_DATA_EXPORT_ID = "dataExportId"
 internal const val SETTINGS_WEB_VIEW_DATA_EXPORT_SERVER_ID = "dataExportServerId"
+internal const val SETTINGS_WEB_VIEW_IM_BRIDGE_PROVIDER = "imBridgeProvider"
+internal const val SETTINGS_WEB_VIEW_IM_BRIDGE_SECTION = "imBridgeSection"
 
 @Page(SETTINGS_WEB_VIEW_PAGE, supportInLocal = true)
 internal class ComposeSettingsWebViewPage : AuthenticatedProductPager(AuthenticatedProductRoute.SettingsWebView) {
@@ -144,6 +146,10 @@ internal fun settingsWebViewPageData(
     dataExportId: String? = null,
     /** Optional server UUID for a server data-export deep link (`&data_export_server=<id>`, botiverse/slock #15451). */
     dataExportServerId: String? = null,
+    /** Optional provider slug (`slack`, `feishu`) for Settings › IM bridges deep links. */
+    imBridgeProvider: String? = null,
+    /** Optional section wire name (`groupMsgStatement`) for Settings › IM bridges deep links. */
+    imBridgeSection: String? = null,
     replaceCurrentPage: Boolean = false,
     clearToShellRoot: Boolean = false,
 ): JSONObject =
@@ -175,6 +181,10 @@ internal fun settingsWebViewPageData(
             dataExportUuidOrNull(dataExportId)?.let { put(SETTINGS_WEB_VIEW_DATA_EXPORT_ID, it) }
             dataExportUuidOrNull(dataExportServerId)?.let { put(SETTINGS_WEB_VIEW_DATA_EXPORT_SERVER_ID, it) }
         }
+        if (surface == SettingsWebViewSurface.ImBridges) {
+            sanitizeImBridgeProviderSegment(imBridgeProvider)?.let { put(SETTINGS_WEB_VIEW_IM_BRIDGE_PROVIDER, it) }
+            ImBridgeConnectionSection.fromWire(imBridgeSection)?.let { put(SETTINGS_WEB_VIEW_IM_BRIDGE_SECTION, it.wireName) }
+        }
     }
 
 internal fun settingsInstalledAppIdFromPageData(params: JSONObject): String? =
@@ -192,6 +202,12 @@ internal fun settingsDataExportIdFromPageData(params: JSONObject): String? =
 internal fun settingsDataExportServerIdFromPageData(params: JSONObject): String? =
     dataExportUuidOrNull(params.optString(SETTINGS_WEB_VIEW_DATA_EXPORT_SERVER_ID))
 
+internal fun settingsImBridgeProviderFromPageData(params: JSONObject): String? =
+    sanitizeImBridgeProviderSegment(params.optString(SETTINGS_WEB_VIEW_IM_BRIDGE_PROVIDER))
+
+internal fun settingsImBridgeSectionFromPageData(params: JSONObject): ImBridgeConnectionSection? =
+    ImBridgeConnectionSection.fromWire(params.optString(SETTINGS_WEB_VIEW_IM_BRIDGE_SECTION))
+
 internal fun settingsWebViewSurfaceFromPageData(params: JSONObject): SettingsWebViewSurface? {
     val surfaceName = params.optString(SETTINGS_WEB_VIEW_SURFACE).trim()
     return SettingsWebViewSurface.entries.firstOrNull { it.diagnosticsName == surfaceName }
@@ -207,6 +223,8 @@ internal fun Pager.openSettingsWebViewPage(
     mcpAccountParam: String? = null,
     dataExportId: String? = null,
     dataExportServerId: String? = null,
+    imBridgeProvider: String? = null,
+    imBridgeSection: String? = null,
     replaceCurrentPage: Boolean = false,
     clearToShellRoot: Boolean = false,
 ) {
@@ -222,6 +240,8 @@ internal fun Pager.openSettingsWebViewPage(
             mcpAccountParam = mcpAccountParam,
             dataExportId = dataExportId,
             dataExportServerId = dataExportServerId,
+            imBridgeProvider = imBridgeProvider,
+            imBridgeSection = imBridgeSection,
             replaceCurrentPage = replaceCurrentPage,
             clearToShellRoot = clearToShellRoot,
         ),
@@ -340,13 +360,24 @@ private fun SettingsWebViewScreen() {
                 iconName = RaftLucideIconName.Shield,
                 spec = remember(searchAnchor) { settingsAdministrationWebViewSpec.withSettingsSearchAnchor(searchAnchor) },
             )
-        SettingsWebViewSurface.ImBridges ->
+        SettingsWebViewSurface.ImBridges -> {
+            val imBridgeProvider =
+                remember(pager.pageData.params) { settingsImBridgeProviderFromPageData(pager.pageData.params) }
+            val imBridgeSection =
+                remember(pager.pageData.params) { settingsImBridgeSectionFromPageData(pager.pageData.params) }
             StandaloneSettingsWebViewPage(
                 pager = pager,
                 title = stringResource(Res.string.settings_im_bridges_title),
                 iconName = RaftLucideIconName.ArrowLeftRight,
-                spec = settingsImBridgesWebViewSpec,
+                spec =
+                    remember(imBridgeProvider, imBridgeSection) {
+                        settingsImBridgesWebViewSpec(
+                            provider = imBridgeProvider,
+                            section = imBridgeSection,
+                        )
+                    },
             )
+        }
         SettingsWebViewSurface.AppAuthorizations ->
             StandaloneSettingsWebViewPage(
                 pager = pager,

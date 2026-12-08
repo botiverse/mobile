@@ -2,6 +2,13 @@ package build.raft.app
 
 import build.raft.app.data.ErrorPresentationKey
 import build.raft.app.data.HomeChannelRow
+import build.raft.app.data.IM_BRIDGE_PROVIDER_SLACK
+import build.raft.app.data.ImBridgeChannelProvider
+import build.raft.app.data.ImBridgeChannelState
+import build.raft.app.data.ImBridgeChannelUnusableReason
+import build.raft.app.data.ImBridgeLink
+import build.raft.app.data.ImBridgeLinkStatus
+import build.raft.app.data.ImBridgeRemoteConversation
 import build.raft.app.data.SharedHomeIntent
 import build.raft.app.data.SharedServerChannelMembersSlice
 import build.raft.app.data.SharedServerMembersLoadStatus
@@ -543,6 +550,105 @@ class ChannelSettingsPageTest {
                 knownCopy = { "KNOWN" },
                 fallback = "Save failed",
             ),
+        )
+    }
+
+    @Test
+    fun channelSettingsSectionCountsUnifiedImBridgeRowByReadStateAndViewerRole() {
+        val channel =
+            HomeChannelRow(
+                threadId = ThreadId("c-1"),
+                channelId = ChannelId("c-1"),
+                channelType = "channel",
+                name = "general",
+            )
+        val memberPermissions = ChannelSettingsPermissions()
+        val managerPermissions = ChannelSettingsPermissions(editMetadata = true)
+        val baseModel =
+            ChannelSettingsUiModel(
+                channel = channel,
+                memberSlice = SharedServerChannelMembersSlice(channelId = "c-1"),
+                pinned = false,
+                muted = false,
+                permissions = memberPermissions,
+                writeActionsEnabled = true,
+                canStopAllAgents = false,
+            )
+
+        // Loading never draws an empty Channel settings section.
+        assertFalse(
+            channelDetailsHasChannelSettings(
+                baseModel.copy(
+                    permissions = managerPermissions,
+                    imBridge = ChannelImBridgeRowUiState(readable = true, loadState = ChannelImBridgeLoadState.Loading),
+                ),
+                visitorVisibleShown = false,
+            )
+        )
+
+        // Linked channel shows the section to a regular member even with no other management rows.
+        val linkedState =
+            ChannelImBridgeLoadState.Ready(
+                ImBridgeChannelState(
+                    channelId = "c-1",
+                    canManage = false,
+                    link =
+                        ImBridgeLink(
+                            provider = IM_BRIDGE_PROVIDER_SLACK,
+                            raftChannelId = "c-1",
+                            remoteConversation = ImBridgeRemoteConversation("C1", "general"),
+                            status = ImBridgeLinkStatus.Syncing,
+                            bindingId = "b-1",
+                            bindingEpoch = 1L,
+                        ),
+                    providers = listOf(ImBridgeChannelProvider(IM_BRIDGE_PROVIDER_SLACK, "Slack", usable = true)),
+                )
+            )
+        assertTrue(
+            channelDetailsHasChannelSettings(
+                baseModel.copy(imBridge = ChannelImBridgeRowUiState(readable = true, loadState = linkedState)),
+                visitorVisibleShown = false,
+            )
+        )
+
+        // Unlinked channel shows nothing to a member, and shows to a manager when a provider is connectable.
+        val unlinkedNotConnected =
+            ChannelImBridgeLoadState.Ready(
+                ImBridgeChannelState(
+                    channelId = "c-1",
+                    canManage = true,
+                    link = null,
+                    providers =
+                        listOf(
+                            ImBridgeChannelProvider(
+                                IM_BRIDGE_PROVIDER_SLACK,
+                                "Slack",
+                                usable = false,
+                                unusableReason = ImBridgeChannelUnusableReason.NotConnected,
+                            )
+                        ),
+                )
+            )
+        assertFalse(
+            channelDetailsHasChannelSettings(
+                baseModel.copy(
+                    imBridge =
+                        ChannelImBridgeRowUiState(
+                            readable = true,
+                            loadState = ChannelImBridgeLoadState.Ready(unlinkedNotConnected.channel.copy(canManage = false)),
+                        )
+                ),
+                visitorVisibleShown = false,
+            )
+        )
+        assertTrue(
+            channelDetailsHasChannelSettings(
+                baseModel.copy(
+                    permissions = managerPermissions,
+                    imBridge = ChannelImBridgeRowUiState(readable = true, loadState = unlinkedNotConnected),
+                ),
+                visitorVisibleShown = false,
+            )
         )
     }
 }
