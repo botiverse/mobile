@@ -6289,6 +6289,9 @@
     <string name="member_activity_subagents_detail_type">Tipo</string>
     <string name="member_activity_subagents_detail_started">Início</string>
     <string name="member_activity_subagents_detail_time">Duração</string>
+    <string name="member_activity_log_delivery_hold_paused">Pausado</string>
+    <string name="member_activity_log_delivery_hold_resumed">Retomado</string>
+    <string name="member_activity_log_delivery_hold_resumed_detail">As mensagens voltaram a ser entregues</string>
     <string name="member_activity_log_subagent">Subagente</string>
     <string name="member_activity_log_no_time">Sem horário</string>
     <string name="member_activity_log_thinking">Pensando</string>

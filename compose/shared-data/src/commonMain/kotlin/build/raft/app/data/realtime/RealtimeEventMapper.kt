@@ -28,6 +28,7 @@ import build.raft.app.data.AgentActivityStatusProjection
 import build.raft.app.data.AgentRuntimeErrorCode
 import build.raft.app.data.parseAgentAppliedReasoningEffort
 import build.raft.app.data.parseAgentDeliveryHold
+import build.raft.app.data.parseAgentDeliveryHoldLogEvent
 import build.raft.app.data.parseAgentRunningWorkers
 import build.raft.app.data.parseAgentServiceTier
 import build.raft.app.commentHostTypeOrNull
@@ -2319,7 +2320,8 @@ private fun JsonObject.toRealtimeAgentActivityEntry(
         isSubagent: Boolean = false,
         subagentType: String? = null,
         expandable: Boolean = false,
-        refTextEnabled: Boolean = false
+        refTextEnabled: Boolean = false,
+        deliveryHold: build.raft.app.model.AgentDeliveryHoldLogEvent? = null,
     ): RealtimeAgentActivityEntry =
         RealtimeAgentActivityEntry(
             id = id,
@@ -2340,7 +2342,8 @@ private fun JsonObject.toRealtimeAgentActivityEntry(
             refTextEnabled = refTextEnabled,
             statusDetailKind = statusDetailKind,
             callId = callId,
-            subagent = subagentLineage()
+            subagent = subagentLineage(),
+            deliveryHold = deliveryHold,
         )
     return when (normalizedKind) {
         "thinking" ->
@@ -2399,7 +2402,8 @@ private fun JsonObject.toRealtimeAgentActivityEntry(
                 isSubagent = hasSubagentLineage(),
                 subagentType = subagentType(),
                 expandable = true,
-                refTextEnabled = true
+                refTextEnabled = true,
+                deliveryHold = parseAgentDeliveryHoldLogEvent(this["deliveryHold"]),
             )
         "compaction_started" ->
             entry(

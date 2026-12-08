@@ -6289,6 +6289,9 @@
     <string name="member_activity_subagents_detail_type">Тип</string>
     <string name="member_activity_subagents_detail_started">Начало</string>
     <string name="member_activity_subagents_detail_time">Длительность</string>
+    <string name="member_activity_log_delivery_hold_paused">Приостановлен</string>
+    <string name="member_activity_log_delivery_hold_resumed">Возобновлён</string>
+    <string name="member_activity_log_delivery_hold_resumed_detail">Сообщения снова доставляются</string>
     <string name="member_activity_log_subagent">Субагент</string>
     <string name="member_activity_log_no_time">Время неизвестно</string>
     <string name="member_activity_log_thinking">Рассуждения</string>

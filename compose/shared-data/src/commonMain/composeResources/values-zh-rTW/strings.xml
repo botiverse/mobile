@@ -6289,6 +6289,9 @@
     <string name="member_activity_subagents_detail_type">類型</string>
     <string name="member_activity_subagents_detail_started">開始於</string>
     <string name="member_activity_subagents_detail_time">用時</string>
+    <string name="member_activity_log_delivery_hold_paused">已暫停</string>
+    <string name="member_activity_log_delivery_hold_resumed">已恢復</string>
+    <string name="member_activity_log_delivery_hold_resumed_detail">訊息恢復傳送</string>
     <string name="member_activity_log_subagent">子 Agent</string>
     <string name="member_activity_log_no_time">無時間</string>
     <string name="member_activity_log_thinking">思考中</string>

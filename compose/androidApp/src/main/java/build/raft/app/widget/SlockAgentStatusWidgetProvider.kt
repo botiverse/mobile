@@ -354,21 +354,14 @@ class SlockAgentStatusWidgetProvider : AppWidgetProvider() {
 
         private fun AgentDeliveryHold?.isActiveDeliveryHold(
             status: AgentStatus?,
-            nowEpochMillis: Long,
+            @Suppress("UNUSED_PARAMETER") nowEpochMillis: Long,
             external: Boolean,
             blocked: Boolean,
             appBot: Boolean,
         ): Boolean {
             if (this == null || appBot || external || blocked) return false
             if (status == null || status == AgentStatus.Offline || status == AgentStatus.Disconnected) return false
-            val holdUntilMs = untilMs
-            if (
-                reason == AgentDeliveryHoldReason.ProviderLimit &&
-                holdUntilMs != null &&
-                holdUntilMs <= nowEpochMillis
-            ) {
-                return false
-            }
+            // slock #18636: no client-side provider_limit expiry; the server's hold record decides release.
             return true
         }
 

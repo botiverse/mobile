@@ -1704,7 +1704,9 @@ data class RealtimeAgentActivityEntry(
     /** A `tool_start`'s call id; a sub-agent's lineage names the call that started it. */
     val callId: String? = null,
     /** The row's sub-agent lineage marker; null for the agent's own rows. */
-    val subagent: AgentActivitySubagentLineage? = null
+    val subagent: AgentActivitySubagentLineage? = null,
+    /** Typed server delivery-hold log event (`system` rows, slock #18636); null otherwise. */
+    val deliveryHold: AgentDeliveryHoldLogEvent? = null,
 )
 
 /**
@@ -1943,6 +1945,24 @@ data class AgentDeliveryHold(
 /** Shared `sameDeliveryHold` (absent equals absent). */
 fun sameAgentDeliveryHold(a: AgentDeliveryHold?, b: AgentDeliveryHold?): Boolean =
     if (a == null || b == null) a == null && b == null else a.sameHoldAs(b)
+
+/** State of a delivery-hold activity log entry (`DeliveryHoldLogEvent.state`, botiverse/slock #18636). */
+@Serializable
+enum class AgentDeliveryHoldLogState {
+    Held,
+    Released,
+}
+
+/**
+ * Shared `DeliveryHoldLogEvent` (`packages/shared/src/index.ts`, botiverse/slock #18636):
+ * a delivery hold beginning (or naming another cause: [AgentDeliveryHoldLogState.Held] with [hold])
+ * or ending ([AgentDeliveryHoldLogState.Released]), riding a `system` activity log entry.
+ */
+@Serializable
+data class AgentDeliveryHoldLogEvent(
+    val state: AgentDeliveryHoldLogState,
+    val hold: AgentDeliveryHold? = null,
+)
 
 /**
  * Why an agent's start failed (shared `SpawnFailureActivityDiagnostic`, botiverse/slock task #1123):

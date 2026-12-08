@@ -6289,6 +6289,9 @@
     <string name="member_activity_subagents_detail_type">유형</string>
     <string name="member_activity_subagents_detail_started">시작</string>
     <string name="member_activity_subagents_detail_time">걸린 시간</string>
+    <string name="member_activity_log_delivery_hold_paused">일시 중지됨</string>
+    <string name="member_activity_log_delivery_hold_resumed">재개됨</string>
+    <string name="member_activity_log_delivery_hold_resumed_detail">메시지가 다시 전달됩니다</string>
     <string name="member_activity_log_subagent">서브에이전트</string>
     <string name="member_activity_log_no_time">시간 없음</string>
     <string name="member_activity_log_thinking">생각 중</string>

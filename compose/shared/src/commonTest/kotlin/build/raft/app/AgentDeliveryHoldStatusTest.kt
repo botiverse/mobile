@@ -5,12 +5,19 @@ import build.raft.app.data.AgentDetailSummary
 import build.raft.app.data.DeliveryHoldModelMaxLength
 import build.raft.app.data.SharedServerMemberStatus
 import build.raft.app.data.parseAgentDeliveryHold
+import build.raft.app.data.parseAgentDeliveryHoldLogEvent
+import build.raft.app.data.parseSharedAgentActivity
+import build.raft.app.data.realtime.RealtimeEventMapper
 import build.raft.app.model.AgentCredentialHoldReason
 import build.raft.app.model.AgentDeliveryHold
+import build.raft.app.model.AgentDeliveryHoldLogEvent
+import build.raft.app.model.AgentDeliveryHoldLogState
 import build.raft.app.model.AgentDeliveryHoldReason
 import build.raft.app.model.AgentProviderLimitHoldKind
 import build.raft.app.model.AgentProviderLimitWindow
 import build.raft.app.model.AgentStatus
+import build.raft.app.model.MemberId
+import build.raft.app.model.MemberPresenceUpdated
 import build.raft.app.model.sameAgentDeliveryHold
 import build.raft.app.resources.*
 import kotlinx.serialization.json.Json
@@ -255,7 +262,7 @@ class AgentDeliveryHoldStatusTest {
         assertEquals(
             30_000L,
             agentDeliveryHoldNextChangeInMs(scoped, nowMs = resetsAtMs, localOffsetMinutes = 0),
-            "after resetsAtMs passes, wakes at untilMs to clear the hold",
+            "after resetsAtMs passes, wakes at untilMs to drop the time clock",
         )
         assertEquals(
             60_000L,
@@ -274,12 +281,13 @@ class AgentDeliveryHoldStatusTest {
     }
 
     @Test
-    fun deliveryHoldOfAppliesWhileWorkingOrOnlineAndNotOfflineOrExpired() {
+    fun deliveryHoldOfShowsServerHoldWithoutClientSideExpiry() {
         assertEquals(signIn, agentDeliveryHoldOf(AgentStatus.Working, signIn, nowMs = 5_000L))
         assertEquals(signIn, agentDeliveryHoldOf(AgentStatus.Thinking, signIn, nowMs = 5_000L))
         assertEquals(signIn, agentDeliveryHoldOf(AgentStatus.Idle, signIn, nowMs = 5_000L))
         assertEquals(quota, agentDeliveryHoldOf(AgentStatus.Online, quota, nowMs = 9_999L))
-        assertNull(agentDeliveryHoldOf(AgentStatus.Online, quota, nowMs = 10_000L), "wait ended at untilMs")
+        // slock #18636: no client-side expiry; the server's hold record decides when a hold ends.
+        assertEquals(quota, agentDeliveryHoldOf(AgentStatus.Online, quota, nowMs = 10_000L), "server hold stays shown past untilMs")
         assertNull(agentDeliveryHoldOf(AgentStatus.Offline, signIn, nowMs = 5_000L))
         assertNull(agentDeliveryHoldOf(AgentStatus.Disconnected, signIn, nowMs = 5_000L))
         assertNull(agentDeliveryHoldOf(null, signIn, nowMs = 5_000L))
@@ -357,7 +365,7 @@ class AgentDeliveryHoldStatusTest {
     }
 
     @Test
-    fun indicatorAndWidgetDotsPaintErrorOrangeWhileHeldAndRestoreWhenExpired() {
+    fun indicatorAndWidgetDotsPaintErrorOrangeWhileServerHoldsEvenPastUntilMs() {
         val workingHeld =
             SharedServerMemberStatus(
                 status = AgentStatus.Working,
@@ -371,14 +379,24 @@ class AgentDeliveryHoldStatusTest {
         assertEquals(AgentStatus.Working, workingHeld.status, "real activity status stays Working")
         assertEquals(quota, workingHeld.withoutActivityDetail().deliveryHold, "coarse strip keeps deliveryHold")
 
-        val workingExpired =
+        // slock #18636: stays error orange past untilMs until the server releases deliveryHold.
+        val workingPastUntil =
             SharedServerMemberStatus(
                 status = AgentStatus.Working,
                 presence = AgentStatus.Working.presence,
                 external = false,
                 deliveryHold = quota,
             ).toRaftAgentStatusIndicatorState(nowEpochMillis = 10_000L)
-        assertEquals(RaftColor.BrandYellow, workingExpired.color, "expired hold restores busy yellow")
+        assertEquals(RaftColor.AccentOrange, workingPastUntil.color, "server hold stays orange past untilMs")
+
+        val workingReleased =
+            SharedServerMemberStatus(
+                status = AgentStatus.Working,
+                presence = AgentStatus.Working.presence,
+                external = false,
+                deliveryHold = null,
+            ).toRaftAgentStatusIndicatorState(nowEpochMillis = 10_000L)
+        assertEquals(RaftColor.BrandYellow, workingReleased.color, "clearing hold restores busy yellow")
 
         val offlineHeld =
             SharedServerMemberStatus(
@@ -394,12 +412,80 @@ class AgentDeliveryHoldStatusTest {
             raftAgentStatusDotKind("working", external = false, nowEpochMillis = 5_000L, deliveryHold = quota),
         )
         assertEquals(
-            RaftAgentStatusDotKind.Yellow,
+            RaftAgentStatusDotKind.Orange,
             raftAgentStatusDotKind("working", external = false, nowEpochMillis = 10_000L, deliveryHold = quota),
+        )
+        assertEquals(
+            RaftAgentStatusDotKind.Yellow,
+            raftAgentStatusDotKind("working", external = false, nowEpochMillis = 10_000L, deliveryHold = null),
         )
         assertEquals(
             RaftAgentStatusDotKind.Gray,
             raftAgentStatusDotKind("offline", external = false, nowEpochMillis = 5_000L, deliveryHold = signIn),
         )
+    }
+
+    @Test
+    fun parseAgentDeliveryHoldLogEventReadsHeldAndReleasedAndRejectsInvalid() {
+        // Mirrors packages/shared/src/deliveryHold.test.ts (`readDeliveryHoldLogEvent`, slock #18636).
+        val heldJson = """{"state":"held","hold":{"reason":"credential_invalid","detail":"billing","since":5,"account":"x"}}"""
+        assertEquals(
+            AgentDeliveryHoldLogEvent(
+                state = AgentDeliveryHoldLogState.Held,
+                hold =
+                    AgentDeliveryHold(
+                        reason = AgentDeliveryHoldReason.CredentialInvalid,
+                        credentialDetail = AgentCredentialHoldReason.Billing,
+                        since = 5L,
+                    ),
+            ),
+            parseAgentDeliveryHoldLogEvent(json.parseToJsonElement(heldJson)),
+        )
+        assertEquals(
+            AgentDeliveryHoldLogEvent(state = AgentDeliveryHoldLogState.Released, hold = null),
+            parseAgentDeliveryHoldLogEvent(json.parseToJsonElement("""{"state":"released"}""")),
+        )
+        for (raw in listOf(
+            "null",
+            """"held"""",
+            "[]",
+            """{"state":"held"}""",
+            """{"state":"held","hold":{"reason":"maintenance","since":1}}""",
+            """{"state":"paused"}""",
+        )) {
+            assertNull(parseAgentDeliveryHoldLogEvent(json.parseToJsonElement(raw)), raw)
+        }
+    }
+
+    @Test
+    fun activityLogRestAndRealtimeParsersPreserveDeliveryHoldLogEvent() {
+        val heldAt = 1_796_652_840_000L
+        val untilAt = 1_797_257_640_000L
+        val entriesJson =
+            """[""" +
+                """{"timestamp":$heldAt,"entry":{"kind":"system","title":"Paused","text":"Claude Code Fable usage limit reached","deliveryHold":{"state":"held","hold":{"reason":"provider_limit","detail":"quota_exhausted","untilMs":$untilAt,"since":$heldAt,"model":"Fable","window":"seven_day","resetsAtMs":$untilAt}}}},""" +
+                """{"timestamp":${heldAt + 60_000L},"entry":{"kind":"system","title":"Resumed","text":"Messages are delivered again","deliveryHold":{"state":"released"}}},""" +
+                """{"timestamp":${heldAt + 120_000L},"entry":{"kind":"system","title":"Paused","text":"Unknown reason fallback","deliveryHold":{"state":"held","hold":{"reason":"maintenance","since":$heldAt}}}}""" +
+                """]"""
+        val rest = parseSharedAgentActivity(entriesJson, MemberId("agent-1"))!!.activity
+        assertEquals(3, rest.size)
+        assertEquals(AgentDeliveryHoldLogState.Held, rest[0].deliveryHold?.state)
+        assertEquals("Fable", rest[0].deliveryHold?.hold?.model)
+        assertEquals(AgentProviderLimitWindow.SevenDay, rest[0].deliveryHold?.hold?.window)
+        assertEquals(AgentDeliveryHoldLogState.Released, rest[1].deliveryHold?.state)
+        assertNull(rest[1].deliveryHold?.hold)
+        assertNull(rest[2].deliveryHold, "invalid hold falls back to entry text")
+        assertEquals("Unknown reason fallback", rest[2].body)
+
+        val realtimePayload =
+            """{"agentId":"agent-1","activity":"online","timestamp":$heldAt,"entries":[""" +
+                """{"kind":"system","title":"Paused","text":"Claude Code Fable usage limit reached","deliveryHold":{"state":"held","hold":{"reason":"provider_limit","detail":"quota_exhausted","untilMs":$untilAt,"since":$heldAt,"model":"Fable","window":"seven_day","resetsAtMs":$untilAt}}},""" +
+                """{"kind":"system","title":"Resumed","text":"Messages are delivered again","deliveryHold":{"state":"released"}}""" +
+                """]}"""
+        val mapped = RealtimeEventMapper().map("agent:activity", realtimePayload) as MemberPresenceUpdated
+        assertEquals(2, mapped.activityEntries.size)
+        assertEquals(AgentDeliveryHoldLogState.Held, mapped.activityEntries[0].deliveryHold?.state)
+        assertEquals(untilAt, mapped.activityEntries[0].deliveryHold?.hold?.untilMs)
+        assertEquals(AgentDeliveryHoldLogState.Released, mapped.activityEntries[1].deliveryHold?.state)
     }
 }

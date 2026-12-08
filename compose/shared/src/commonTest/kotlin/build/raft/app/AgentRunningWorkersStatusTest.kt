@@ -165,7 +165,8 @@ class AgentRunningWorkersStatusTest {
         assertEquals(RaftColor.PresenceOffline, offline.color)
         assertNull(offline.busyThroughWorkers(nowMs = 5_000L))
 
-        // Active delivery hold wins (orange light); once provider_limit expires, busy-through-Workers applies.
+        // Active delivery hold wins (orange light), even past untilMs (slock #18636: server owns release);
+        // clearing deliveryHold restores busy-through-Workers.
         val heldStatus =
             SharedServerMemberStatus(
                 status = AgentStatus.Online,
@@ -178,9 +179,13 @@ class AgentRunningWorkersStatusTest {
         assertEquals(RaftColor.AccentOrange, whileHeld.color)
         assertNull(whileHeld.busyThroughWorkers(nowMs = 5_000L))
 
-        val afterHoldExpired = heldStatus.toRaftAgentStatusIndicatorState(nowEpochMillis = 10_000L)
-        assertEquals(RaftColor.BrandYellow, afterHoldExpired.color)
-        assertEquals(AgentRunningWorkersDisplay(count = 2), afterHoldExpired.busyThroughWorkers(nowMs = 10_000L))
+        val stillHeldPastUntil = heldStatus.toRaftAgentStatusIndicatorState(nowEpochMillis = 10_000L)
+        assertEquals(RaftColor.AccentOrange, stillHeldPastUntil.color)
+        assertNull(stillHeldPastUntil.busyThroughWorkers(nowMs = 10_000L))
+
+        val afterHoldReleased = heldStatus.copy(deliveryHold = null).toRaftAgentStatusIndicatorState(nowEpochMillis = 10_000L)
+        assertEquals(RaftColor.BrandYellow, afterHoldReleased.color)
+        assertEquals(AgentRunningWorkersDisplay(count = 2), afterHoldReleased.busyThroughWorkers(nowMs = 10_000L))
 
         // Older daemon idle credentialHold suppresses Workers — including after withoutActivityDetail().
         val credHeld =
@@ -372,7 +377,8 @@ class AgentRunningWorkersStatusTest {
         assertTrue(isMembersWorkingCountAgent(selfThinking, nowMs = 5_000L))
         assertTrue(isMembersWorkingCountAgent(workerBusy, nowMs = 5_000L))
         assertFalse(isMembersWorkingCountAgent(heldWorkerBusy, nowMs = 5_000L))
-        assertTrue(isMembersWorkingCountAgent(heldWorkerBusy, nowMs = 10_000L))
+        // slock #18636: server-owned hold stays active past untilMs until released.
+        assertFalse(isMembersWorkingCountAgent(heldWorkerBusy, nowMs = 10_000L))
         assertEquals(10_000L, nextMembersWorkingCountHoldExpiryMs(arrayOf(selfWorking, heldWorkerBusy, plainOnline), nowMs = 5_000L))
         assertNull(nextMembersWorkingCountHoldExpiryMs(arrayOf(selfWorking, heldWorkerBusy, plainOnline), nowMs = 10_000L))
         assertFalse(isMembersWorkingCountAgent(pausedWorkerBusy, nowMs = 5_000L))
@@ -429,8 +435,12 @@ class AgentRunningWorkersStatusTest {
             raftAgentStatusDotKind("online", external = false, deliveryHold = signInHold, runningWorkers = 2, nowEpochMillis = 5_000L),
         )
         assertEquals(
-            RaftAgentStatusDotKind.Yellow,
+            RaftAgentStatusDotKind.Orange,
             raftAgentStatusDotKind("online", external = false, deliveryHold = quota, runningWorkers = 2, nowEpochMillis = 10_000L),
+        )
+        assertEquals(
+            RaftAgentStatusDotKind.Yellow,
+            raftAgentStatusDotKind("online", external = false, deliveryHold = null, runningWorkers = 2, nowEpochMillis = 10_000L),
         )
         assertEquals(
             Res.string.agent_status_working_through_worker.desc(),
