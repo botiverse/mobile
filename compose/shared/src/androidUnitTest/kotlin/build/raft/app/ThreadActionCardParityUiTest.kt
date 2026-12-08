@@ -273,7 +273,10 @@ class ThreadActionCardParityUiTest {
         waitForIdle()
 
         onNodeWithTag("action-card-continue-setup").assertExists().performClick()
-        assertEquals(listOf(Triple("https://linear.app/raft/setup", "Linear", "s-1")), setupOpens)
+        assertEquals(
+            listOf(Triple<String, String?, String?>("https://linear.app/raft/setup", "Linear", "s-1")),
+            setupOpens,
+        )
         assertEquals(emptyList<String>(), externalFallbacks)
     }
 }
