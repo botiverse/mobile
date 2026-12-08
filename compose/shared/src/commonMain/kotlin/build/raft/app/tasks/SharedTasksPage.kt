@@ -565,7 +565,7 @@ internal fun tasksHeaderSubtitle(totalTasks: Int, visibleTasks: Int = totalTasks
 
 internal data class SharedTasksEmptyStateCopy(
     val title: String,
-    val description: String
+    val description: String? = null
 )
 
 @Composable
@@ -584,11 +584,7 @@ private fun localizedSharedTasksEmptyStateCopy(
                 title = stringResource(Res.string.tasks_empty),
                 description = stringResource(Res.string.tasks_create_hint)
             )
-        else ->
-            SharedTasksEmptyStateCopy(
-                title = stringResource(Res.string.tasks_empty),
-                description = stringResource(Res.string.tasks_empty_server_detail)
-            )
+        else -> SharedTasksEmptyStateCopy(title = stringResource(Res.string.tasks_empty))
     }
 
 internal fun sharedTasksEmptyToolbarVisible(createTasksChannelId: ChannelId?): Boolean =

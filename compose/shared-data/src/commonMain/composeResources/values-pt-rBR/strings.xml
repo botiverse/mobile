@@ -1070,7 +1070,7 @@
     <string name="thread_settings_delete_detail">Exclui este canal permanentemente</string>
     <string name="thread_settings_visibility_question">Atualizar a visibilidade de #%1$s?</string>
     <string name="thread_settings_visibility_detail">Isso muda quem pode encontrar e entrar no canal.</string>
-    <string name="thread_settings_archive_question">Arquivar #%1$s? Os membros mantêm o acesso de leitura e o histórico, mas não será mais possível publicar nele, e o canal ficará oculto nas barras laterais.</string>
+    <string name="thread_settings_archive_question">Arquivar #%1$s? Os membros ainda podem lê-lo, mas não podem publicar, e ele fica oculto na barra lateral.</string>
     <string name="thread_settings_delete_warning">Tem certeza de que deseja excluir “%1$s”?\nTodas as mensagens serão perdidas.</string>
     <string name="channel_settings_status_public">Público</string>
     <string name="channel_settings_status_private">Privado</string>
@@ -1205,7 +1205,7 @@
     <string name="thread_action_card_reconfirm_failed">Não foi possível reconfirmar</string>
     <string name="thread_action_card_blocked_target_server">Só membros de %1$s podem usar este cartão.</string>
     <string name="thread_action_card_blocked_switch_to_target_server">Mude para %1$s para usar este cartão.</string>
-    <string name="thread_action_card_blocked_source_workspace">Esta é uma cópia do histórico. Somente o espaço de trabalho de origem pode executar esta ação.</string>
+    <string name="thread_action_card_blocked_source_workspace">Este cartão só pode ser usado no servidor de onde veio.</string>
     <string name="thread_action_card_blocked_need_migrate_agents">Só quem criou %1$s ou alguém com permissão para migrar agentes pode fazer isso.</string>
     <string name="thread_action_card_prepared_request_waiting">Aguardando %1$s confirmar.</string>
     <string name="thread_action_card_blocked_need_federate_channels">Só um proprietário ou administrador do servidor pode convidar pessoas de fora do servidor.</string>
@@ -1240,7 +1240,7 @@
     <string name="thread_action_card_scope_openid">Faz seu login com o Raft e dá ao app um ID seu que não muda. Sem acesso a conteúdo.</string>
     <string name="thread_action_card_scope_profile">Lê os campos básicos do seu perfil, como o nome de exibição. Sem acesso a mensagens, arquivos ou agentes.</string>
     <string name="thread_action_card_scope_other">Permite que o app solicite esta permissão específica ao Raft.</string>
-    <string name="thread_action_card_committed_by">Executado por %1$s</string>
+    <string name="thread_action_card_committed_by">Tratado por %1$s</string>
     <string name="thread_action_card_result">Resultado: %1$s</string>
     <string name="thread_action_card_members_added">Adicionados a #%2$s: %1$d</string>
     <string name="thread_action_card_service_approved_for">%1$s aprovado para %2$s</string>
@@ -1299,7 +1299,7 @@
     <string name="apps_add_dialog_card_usage_selected">Quem pode usar: Agentes selecionados (nenhum no início)</string>
     <string name="apps_add_dialog_card_bot_later">@%1$s: decida nos detalhes depois de adicionar</string>
     <string name="thread_action_card_install_dialog_confirm">Instalar</string>
-    <string name="thread_action_card_install_dialog_unbound">Esta solicitação foi preparada antes de o Raft registrar nela as permissões do app, então não é possível instalá-lo por aqui. Peça a %1$s que prepare uma nova.</string>
+    <string name="thread_action_card_install_dialog_unbound">Esta solicitação não pode mais ser instalada. Peça a %1$s que prepare uma nova.</string>
     <string name="thread_action_card_install_dialog_permissions_changed">%1$s alterou as permissões depois que esta solicitação foi preparada, então nada foi instalado. Tentar novamente não vai adiantar: peça a %2$s que prepare uma nova solicitação e revise-a de novo.</string>
     <string name="thread_action_card_install_dialog_app_changed">%1$s não pode mais ser instalado a partir desta solicitação, então nada foi instalado. Tentar novamente não vai adiantar: peça a %2$s que prepare uma nova solicitação.</string>
     <string name="thread_action_card_install_dialog_scopes_changed">%1$s não permite mais os escopos que esta solicitação pediu, então nada foi instalado. Tentar novamente não vai adiantar: peça a %2$s que prepare uma nova solicitação.</string>
@@ -2490,7 +2490,6 @@
     <string name="tasks_empty_filtered">Nenhuma tarefa corresponde a este filtro</string>
     <string name="tasks_create_hint">Crie uma com o botão Nova tarefa.</string>
     <string name="tasks_empty_filtered_detail">Tente outra combinação ou limpe a seleção atual.</string>
-    <string name="tasks_empty_server_detail">Esta visão do servidor inteiro não inclui, intencionalmente, os quadros de tarefas de mensagens diretas e de agentes.</string>
     <string name="tasks_empty_backlog">Nenhuma tarefa em espera</string>
     <string name="tasks_empty_unknown">Nenhuma tarefa com este status</string>
     <string name="tasks_empty_todo">Nenhuma tarefa a fazer</string>
@@ -2565,18 +2564,16 @@
     <string name="task_conversation_send_failed">Não foi possível enviar a mensagem</string>
     <string name="task_conversation_join_to_reply">Entrar no canal para responder</string>
     <string name="task_conversation_empty_title">Nenhuma discussão nesta tarefa ainda</string>
-    <string name="task_conversation_empty_body">A discussão anterior está nas respostas da mensagem de origem. Escreva aqui para começar a discussão da própria tarefa.</string>
-    <string name="task_conversation_read_only_notice">Esta tarefa foi criada antes que outros servidores fossem conectados. A discussão dela é somente leitura aqui.</string>
+    <string name="task_conversation_empty_body">Escreva aqui para começar a discussão dela.</string>
+    <string name="task_conversation_read_only_notice">A discussão desta tarefa é somente leitura aqui.</string>
     <string name="task_conversation_elsewhere_title">Esta discussão permanece no servidor anfitrião</string>
-    <string name="task_conversation_elsewhere_body">Esta tarefa foi criada antes que outros servidores fossem conectados. A discussão dela só pode ser lida no servidor anfitrião.</string>
     <string name="task_conversation_composer_placeholder">Escrever nesta tarefa</string>
     <string name="task_legacy_heading">Tarefa #%1$s · Legada</string>
     <string name="task_legacy_title">Título</string>
     <string name="task_legacy_description">Descrição</string>
     <string name="task_legacy_created_by">Criada por</string>
     <string name="task_legacy_assignee">Responsável</string>
-    <string name="task_legacy_read_only">Painel somente leitura</string>
-    <string name="task_legacy_read_only_hint">Tarefas legadas não estão vinculadas a uma thread de mensagens. Este painel mostra apenas os metadados da tarefa, e não é possível publicar.</string>
+    <string name="task_legacy_read_only_hint">Esta tarefa vem da antiga lista de tarefas e não tem discussão.</string>
     <string name="task_legacy_no_description">Sem descrição</string>
     <string name="task_legacy_unknown">Desconhecido</string>
     <string name="task_legacy_unknown_channel">desconhecido</string>
@@ -3257,7 +3254,7 @@
     <string name="in_app_browser_unable_to_open_link">Não foi possível abrir o link</string>
     <string name="in_app_browser_sign_in_notice">Uma página neste navegador pediu para entrar com o Raft. Se você continuar, o Raft enviará a resposta para %1$s.</string>
     <string name="in_app_browser_sign_in_signed_in_toast">Você entrou em %1$s com o Raft</string>
-    <string name="in_app_browser_sign_in_declined">Entrar com o Raft ainda não está disponível no navegador integrado. Abra esta página no seu navegador para entrar.</string>
+    <string name="in_app_browser_sign_in_declined">Abra esta página no seu navegador para entrar com o Raft.</string>
     <string name="in_app_browser_sign_in_declined_recently">Você acabou de tentar entrar com o Raft. Aguarde alguns segundos e tente novamente, ou abra esta página no seu navegador.</string>
     <string name="in_app_browser_sign_in_resolving">Entrando com o Raft…</string>
     <string name="in_app_browser_sign_in_open_in_browser">Abrir no navegador</string>
@@ -3278,14 +3275,12 @@
     <string name="in_app_browser_sign_in_server_status_unavailable">Não foi possível carregar o status da instalação. Recarregue a página para tentar novamente.</string>
     <string name="in_app_browser_sign_in_install_required_can_install">Não instalado neste servidor. Você pode instalá-lo aqui.</string>
     <string name="in_app_browser_sign_in_install_required_ask_admin">Não instalado neste servidor. Peça a um proprietário ou administrador do servidor para instalá-lo.</string>
-    <string name="in_app_browser_sign_in_scope_not_allowed">%1$s está solicitando um acesso que não foi concedido: %2$s. Peça a quem gerencia o app para adicionar esses escopos ao cliente OAuth antes de tentar novamente.</string>
-    <string name="in_app_browser_sign_in_scope_unsupported">%1$s solicitou escopos OAuth que o Raft não suporta: %2$s. Atualize os escopos solicitados pelo app antes de tentar novamente.</string>
-    <string name="in_app_browser_sign_in_scope_invalid">%1$s solicitou escopos não suportados ou não concedidos a este cliente OAuth: %2$s. Atualize a solicitação do app ou as permissões do cliente antes de tentar novamente.</string>
+    <string name="in_app_browser_sign_in_scope_not_allowed">%1$s pede um acesso que não pode ser concedido: %2$s. Fale com o desenvolvedor dele.</string>
     <string name="in_app_browser_sign_in_agent_inbound_notice">Mensagens para agentes exigem o Raft Agent Login. Não pode enviar mensagens em seu nome, falar como o agente, ler mensagens nem executar ações.</string>
     <string name="in_app_browser_sign_in_account_body">Entre em %1$s com sua conta do Raft. O app fica sabendo quem você é. O que ele pode ver em cada servidor é decidido pelos proprietários e administradores desse servidor.</string>
     <string name="in_app_browser_sign_in_account_install_help">Para continuar, instale %1$s em um dos seus servidores.</string>
     <string name="in_app_browser_sign_in_account_suspended">As instalações deste app nos seus servidores estão suspensas. Peça a um proprietário ou administrador do servidor para restaurá-las.</string>
-    <string name="in_app_browser_sign_in_account_root_issuer_required">Este app está configurado para fazer login por um endereço específico de servidor, que ele não pode usar. Peça ao desenvolvedor do app para usar o endereço de login principal do Raft.</string>
+    <string name="in_app_browser_sign_in_account_root_issuer_required">Este app não está configurado corretamente para Entrar com o Raft. Fale com o desenvolvedor dele.</string>
     <string name="in_app_browser_sign_in_account_login_mode_changed">%1$s agora faz seu login com a sua conta do Raft. Confira os detalhes abaixo e entre novamente.</string>
     <string name="in_app_browser_sign_in_requested_access">Acesso solicitado</string>
     <string name="in_app_browser_sign_in_step_up_description">Para dar a um app acesso à sua conta, é preciso um login que tenha passado pela segunda etapa.</string>
@@ -4323,7 +4318,7 @@
     <string name="home_dm_agent_activity_working">Processando…</string>
     <string name="agent_activity_starting">Iniciando…</string>
     <string name="agent_activity_compacting_context">Compactando o contexto…</string>
-    <string name="agent_activity_delivery_unconsumed">Mensagens entregues, runtime não responde</string>
+    <string name="agent_activity_delivery_unconsumed">Não está respondendo às mensagens</string>
     <string name="agent_activity_tool_read_file">Lendo arquivo…</string>
     <string name="agent_activity_tool_write_file">Gravando arquivo…</string>
     <string name="agent_activity_tool_upload_file">Enviando arquivo…</string>
@@ -4531,7 +4526,7 @@
     <string name="member_activity_overview_reply_loading">Carregando a resposta…</string>
     <string name="member_activity_overview_reply_unavailable">A resposta está em uma conversa que você não pode ver.</string>
     <string name="member_activity_overview_empty_title">Nenhuma visão geral ainda</string>
-    <string name="member_activity_overview_empty_upgrade_desc">Cada turno concluído aparece aqui como uma linha. Se os novos turnos não aparecerem, atualize o Raft no computador deste agente pela página do computador.</string>
+    <string name="member_activity_overview_empty_upgrade_desc">Se os novos turnos não aparecerem, atualize o Raft no computador deste agente.</string>
     <string name="member_activity_overview_empty_external_desc">A visão geral mostra uma linha por turno concluído. Este agente ainda não informou nenhum turno concluído.</string>
     <string name="member_activity_overview_empty_open_computer">Abrir página do computador para atualizar</string>
     <string name="member_activity_overview_empty_show_raw">Mostrar registro bruto</string>
@@ -5330,7 +5325,7 @@
     <string name="artifacts_card_deleted">Excluído</string>
     <string name="artifacts_chip_deleted">excluído</string>
     <string name="artifacts_chip_placeholder">Artifact</string>
-    <string name="artifacts_chip_description_unavailable_hint">Você não pode ver este Artifact. Abra para ver por quê.</string>
+    <string name="artifacts_chip_description_unavailable_hint">Você não pode ver este Artifact. Se precisar dele, fale com quem o compartilhou.</string>
     <string name="artifacts_facts_bytes">%1$s B</string>
     <string name="artifacts_facts_kilobytes">%1$s KB</string>
     <string name="artifacts_facts_megabytes">%1$s MB</string>
@@ -6175,7 +6170,7 @@
     <string name="member_activity_subagents_now">agora: %1$s</string>
     <string name="member_activity_subagents_group_running">Trabalhando</string>
     <string name="member_activity_subagents_group_ended">Encerrados</string>
-    <string name="member_activity_subagents_recent_only">Mostra os subagentes da atividade recente deste agente.</string>
+    <string name="member_activity_subagents_recent_only">Só os subagentes recentes aparecem aqui.</string>
     <string name="member_activity_workers_title">Workers</string>
     <string name="member_activity_workers_runtime_subagent">subagente do runtime</string>
     <string name="member_activity_workers_starting">iniciando</string>
@@ -7668,7 +7663,7 @@
     <string name="tasks_create_message_placeholder">O que precisa ser feito?</string>
     <string name="tasks_create_send_and_create">Enviar e criar tarefa</string>
     <string name="tasks_create_sending">Enviando…</string>
-    <string name="tasks_create_error_join_first">Entre neste canal para criar tarefas nele: uma tarefa nova publica os títulos aqui como mensagem sua.</string>
+    <string name="tasks_create_error_join_first">Entre neste canal para criar tarefas nele.</string>
     <string name="tasks_create_error_read_only">Este canal é somente leitura no seu plano atual, então não é possível criar tarefas nele.</string>
     <string name="tasks_create_error_archived">Este canal está arquivado: desarquive-o para criar tarefas nele.</string>
     <string name="tasks_create_error_access_changed">Seu acesso a este canal acabou de mudar. Atualize e tente de novo.</string>

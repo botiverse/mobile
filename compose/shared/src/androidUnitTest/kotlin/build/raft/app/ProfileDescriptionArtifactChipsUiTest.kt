@@ -342,7 +342,7 @@ class ProfileDescriptionArtifactChipsUiTest {
                 "hovering an unavailable chip opens its hint card",
             )
             assertTrue(
-                onAllNodes(hasText("You can't see this Artifact. Open it to see why.", substring = true), useUnmergedTree = true)
+                onAllNodes(hasText("You can't see this Artifact. If you need it, ask whoever shared it.", substring = true), useUnmergedTree = true)
                     .fetchSemanticsNodes()
                     .isNotEmpty(),
                 "hint card displays unavailable guidance",

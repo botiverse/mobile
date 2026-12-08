@@ -343,7 +343,7 @@ class ThreadActionCardInviteExternalUiTest {
         onNodeWithTag(ThreadActionCardInviteExternalOpenTag).assertDoesNotExist()
         onNodeWithTag(ThreadActionCardInviteExternalDeclineTag).assertDoesNotExist()
 
-        // Done with addresses == 0 shows "Handled by Ada" (never "Committed by") and hides "0 addresses".
+        // Done with addresses == 0 shows "Handled by Ada" and hides "0 addresses".
         current =
             inviteCard(
                 state = "executed",
@@ -356,7 +356,6 @@ class ThreadActionCardInviteExternalUiTest {
         advance(50)
         onNodeWithText("Done").assertExists()
         onNodeWithText("Handled by Ada", substring = true).assertExists()
-        onNodeWithText("Committed by Ada", substring = true).assertDoesNotExist()
         onNodeWithText("0 addresses", substring = true).assertDoesNotExist()
     }
 

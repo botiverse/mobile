@@ -1211,7 +1211,6 @@ internal fun TaskLegacyPanelBody(task: TaskSummary, modifier: Modifier = Modifie
                 )
             }
             RaftBanner(
-                title = stringResource(Res.string.task_legacy_read_only),
                 description = stringResource(Res.string.task_legacy_read_only_hint),
                 status = RaftBannerStatus.Info,
             )

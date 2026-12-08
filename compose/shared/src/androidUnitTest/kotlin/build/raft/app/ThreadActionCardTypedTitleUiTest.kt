@@ -161,7 +161,7 @@ class ThreadActionCardTypedTitleUiTest {
         }
         waitForIdle()
         onNodeWithText("Approve Linear for lumen", useUnmergedTree = true).assertIsDisplayed()
-        onNodeWithText("Committed by Ada · 10:42", useUnmergedTree = true).assertIsDisplayed()
+        onNodeWithText("Handled by Ada · 10:42", useUnmergedTree = true).assertIsDisplayed()
         onNodeWithText("Done", useUnmergedTree = true).assertIsDisplayed()
         onNodeWithText("Create #launch", useUnmergedTree = true).assertIsDisplayed()
         onNodeWithText("Frozen", useUnmergedTree = true).assertIsDisplayed()

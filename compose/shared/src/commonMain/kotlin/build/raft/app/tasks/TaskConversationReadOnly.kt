@@ -118,12 +118,6 @@ internal fun TaskConversationEmptyState(
                     color = colors.foreground,
                     textAlign = TextAlign.Center,
                 )
-                RaftText(
-                    text = stringResource(Res.string.task_conversation_elsewhere_body),
-                    style = typography.callout,
-                    color = colors.foregroundMuted,
-                    textAlign = TextAlign.Center,
-                )
             }
             TaskDiscussionAccess.ReadOnly -> {
                 RaftText(
