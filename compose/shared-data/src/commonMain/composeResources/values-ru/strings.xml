@@ -1240,7 +1240,7 @@
     <string name="thread_action_card_scope_openid">Выполняет вход через Raft и передаёт приложению ваш постоянный ID. Без доступа к содержимому.</string>
     <string name="thread_action_card_scope_profile">Читает основные поля вашего профиля, например отображаемое имя. Без доступа к сообщениям, файлам и агентам.</string>
     <string name="thread_action_card_scope_other">Позволяет приложению запрашивать у Raft это именованное разрешение.</string>
-    <string name="thread_action_card_committed_by">Выполнено: %1$s</string>
+    <string name="thread_action_card_committed_by">Обработано: %1$s</string>
     <string name="thread_action_card_result">Результат: %1$s</string>
     <string name="thread_action_card_members_added">В канал #%2$s добавлено участников: %1$d</string>
     <string name="thread_action_card_service_approved_for">Приложение %1$s одобрено для агента %2$s</string>

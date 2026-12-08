@@ -1240,7 +1240,7 @@
     <string name="thread_action_card_scope_openid">Faz seu login com o Raft e dá ao app um ID seu que não muda. Sem acesso a conteúdo.</string>
     <string name="thread_action_card_scope_profile">Lê os campos básicos do seu perfil, como o nome de exibição. Sem acesso a mensagens, arquivos ou agentes.</string>
     <string name="thread_action_card_scope_other">Permite que o app solicite esta permissão específica ao Raft.</string>
-    <string name="thread_action_card_committed_by">Concluído por %1$s</string>
+    <string name="thread_action_card_committed_by">Tratado por %1$s</string>
     <string name="thread_action_card_result">Resultado: %1$s</string>
     <string name="thread_action_card_members_added">Adicionados a #%2$s: %1$d</string>
     <string name="thread_action_card_service_approved_for">%1$s aprovado para %2$s</string>

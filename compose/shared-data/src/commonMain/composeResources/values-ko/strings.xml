@@ -1240,7 +1240,7 @@
     <string name="thread_action_card_scope_openid">Raft로 로그인하고 앱에 바뀌지 않는 내 ID를 줘요. 콘텐츠에는 접근하지 않아요.</string>
     <string name="thread_action_card_scope_profile">표시 이름 등 기본 프로필 정보를 읽어요. 메시지, 파일, 에이전트에는 접근할 수 없어요.</string>
     <string name="thread_action_card_scope_other">앱이 Raft에 이 권한을 요청할 수 있게 허용해요.</string>
-    <string name="thread_action_card_committed_by">%1$s 님이 완료함</string>
+    <string name="thread_action_card_committed_by">%1$s 님이 처리함</string>
     <string name="thread_action_card_result">결과: %1$s</string>
     <string name="thread_action_card_members_added">#%2$s에 %1$d명 추가됨</string>
     <string name="thread_action_card_service_approved_for">%2$s의 %1$s 로그인 승인됨</string>

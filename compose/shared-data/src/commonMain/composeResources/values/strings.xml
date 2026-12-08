@@ -1240,7 +1240,7 @@
     <string name="thread_action_card_scope_openid">Signs you in with Raft and gives the app an ID that stays the same for you. No content access.</string>
     <string name="thread_action_card_scope_profile">Reads your basic profile fields, such as display name. No access to messages, files, or agents.</string>
     <string name="thread_action_card_scope_other">Allows the app to request this named permission from Raft.</string>
-    <string name="thread_action_card_committed_by">Done by %1$s</string>
+    <string name="thread_action_card_committed_by">Handled by %1$s</string>
     <string name="thread_action_card_result">Result: %1$s</string>
     <string name="thread_action_card_members_added">%1$d added to #%2$s</string>
     <string name="thread_action_card_service_approved_for">%1$s approved for %2$s</string>

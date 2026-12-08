@@ -1240,7 +1240,7 @@
     <string name="thread_action_card_scope_openid">用 Raft 為你登入，並給應用程式一個固定不變的身分 ID。不存取任何內容。</string>
     <string name="thread_action_card_scope_profile">讀取你的基本個人檔案欄位，例如顯示名稱。無法存取訊息、檔案或 Agent。</string>
     <string name="thread_action_card_scope_other">允許應用程式向 Raft 要求此項具名權限。</string>
-    <string name="thread_action_card_committed_by">由 %1$s 完成</string>
+    <string name="thread_action_card_committed_by">由 %1$s 處理</string>
     <string name="thread_action_card_result">結果：%1$s</string>
     <string name="thread_action_card_members_added">已將 %1$d 位成員新增至 #%2$s</string>
     <string name="thread_action_card_service_approved_for">已核准 %2$s 登入 %1$s</string>

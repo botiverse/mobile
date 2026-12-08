@@ -1240,7 +1240,7 @@
     <string name="thread_action_card_scope_openid">用 Raft 为你登录，并给应用一个固定不变的身份 ID。不访问任何内容。</string>
     <string name="thread_action_card_scope_profile">读取显示名称等基本资料，不访问消息、文件或 Agent。</string>
     <string name="thread_action_card_scope_other">允许应用向 Raft 请求此项命名权限。</string>
-    <string name="thread_action_card_committed_by">由 %1$s 完成</string>
+    <string name="thread_action_card_committed_by">由 %1$s 处理</string>
     <string name="thread_action_card_result">结果：%1$s</string>
     <string name="thread_action_card_members_added">已将 %1$d 名成员添加到 #%2$s</string>
     <string name="thread_action_card_service_approved_for">已批准 %1$s 用于 %2$s</string>

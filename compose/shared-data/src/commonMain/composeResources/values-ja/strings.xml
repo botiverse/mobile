@@ -1240,7 +1240,7 @@
     <string name="thread_action_card_scope_openid">Raft でログインし、あなたを表す変わらない ID をアプリに渡します。コンテンツにはアクセスしません。</string>
     <string name="thread_action_card_scope_profile">表示名など、基本的なプロフィール項目を読み取ります。メッセージ、ファイル、エージェントへのアクセスはありません。</string>
     <string name="thread_action_card_scope_other">アプリがこの名前付き権限を Raft にリクエストすることを許可します。</string>
-    <string name="thread_action_card_committed_by">%1$s が完了</string>
+    <string name="thread_action_card_committed_by">%1$s が対応</string>
     <string name="thread_action_card_result">結果: %1$s</string>
     <string name="thread_action_card_members_added">%1$d 人を #%2$s に追加しました</string>
     <string name="thread_action_card_service_approved_for">%2$s の %1$s を承認しました</string>
