@@ -4399,6 +4399,7 @@
     <string name="runtime_picker_show_installed_only">Показать только установленные</string>
     <string name="runtime_suffix_deprecated">&#160;(устарело)</string>
     <string name="member_runtime_deprecated_warning">Этот агент использует устаревшую среду выполнения. Он может продолжать работу, но для новых агентов её выбрать нельзя.</string>
+    <string name="member_runtime_pi_sdk_warning">Этот агент использует старую встроенную среду Pi, теперь она называется Pi (Legacy SDK). Он работает как прежде. Чтобы перейти, установите pi CLI (v1.4.0 или новее) на этот Computer и выберите Pi (он использует вход самой CLI), или выберите Built-in Pi: он не требует установки, а API-ключи задаются в Raft. Смена среды начинает новую сессию; файлы рабочей области сохраняются.</string>
     <string name="runtime_picker_recommended">Рекомендуемые</string>
     <string name="runtime_picker_limited">С ограничениями</string>
     <string name="runtime_capability_hint_no_subagents">В Raft сложные задачи могут выполняться дольше: работу нельзя разбить на параллельные задачи.</string>
@@ -4407,6 +4408,7 @@
     <string name="runtime_capability_hint_no_steering_compaction_unreported">В Raft может уходить больше токенов, а новые инструкции не принимаются, пока не завершена текущая задача.</string>
     <string name="runtime_capability_hint_no_steering_no_subagents">В Raft работу может быть сложнее скорректировать: новые инструкции не принимаются посреди задачи, а работу нельзя разбить на параллельные задачи.</string>
     <string name="runtime_capability_hint_no_steering_no_subagents_compaction_unreported">В Raft работу может быть сложнее скорректировать и на неё может уходить больше токенов: новые инструкции не принимаются посреди задачи, а параллельная работа недоступна.</string>
+    <string name="runtime_deprecated_hint_pi_sdk">Старая встроенная среда Pi. Работает как прежде. Чтобы использовать Pi, установите pi CLI (v1.4.0 или новее) со страницы Computer или командой npm install -g @earendil-works/pi-coding-agent. Built-in Pi не требует установки.</string>
     <string name="auth_private_deployment_title">Собственный сервер</string>
     <string name="auth_private_deployment_hint">Введите веб-адрес и адрес API вашего собственного сервера Raft. На сервере должна быть версия 1.13.0 или новее.</string>
     <string name="auth_private_deployment_web_label">Веб-адрес</string>

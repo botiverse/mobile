@@ -4399,6 +4399,7 @@
     <string name="runtime_picker_show_installed_only">설치된 항목만 표시</string>
     <string name="runtime_suffix_deprecated">&#160;(지원 중단)</string>
     <string name="member_runtime_deprecated_warning">이 에이전트는 지원 중단된 런타임을 사용해요. 계속 실행할 수는 있지만 새 에이전트에서는 이 런타임을 선택할 수 없어요.</string>
+    <string name="member_runtime_pi_sdk_warning">이 에이전트는 예전 번들 Pi 런타임(현재 이름: Pi (Legacy SDK))을 사용해요. 이전처럼 계속 실행돼요. 옮기려면 이 Computer에 pi CLI(v1.4.0 이상)를 설치하고 Pi(CLI 자체 로그인 사용)로 전환하거나, 설치가 필요 없고 API 키를 Raft에서 설정하는 Built-in Pi로 전환하세요. 전환하면 새 세션이 시작되고, 작업 공간 파일은 유지돼요.</string>
     <string name="runtime_picker_recommended">추천</string>
     <string name="runtime_picker_limited">기능 제한</string>
     <string name="runtime_capability_hint_no_subagents">작업을 나눠 병렬로 처리할 수 없어서, Raft에서 복잡한 작업에 시간이 더 걸릴 수 있어요.</string>
@@ -4407,6 +4408,7 @@
     <string name="runtime_capability_hint_no_steering_compaction_unreported">Raft에서 토큰을 더 많이 쓸 수 있고, 현재 작업을 마칠 때까지 새 지시를 받을 수 없어요.</string>
     <string name="runtime_capability_hint_no_steering_no_subagents">Raft에서 방향을 바로잡기 더 어려울 수 있어요: 작업 도중에 새 지시를 받거나 작업을 나눠 병렬로 처리할 수 없어요.</string>
     <string name="runtime_capability_hint_no_steering_no_subagents_compaction_unreported">Raft에서 방향을 바로잡기 더 어렵고 토큰을 더 많이 쓸 수 있어요: 작업 도중에 새 지시를 받거나 병렬로 작업할 수 없어요.</string>
+    <string name="runtime_deprecated_hint_pi_sdk">예전 번들 Pi 런타임이에요. 이전처럼 계속 실행돼요. Pi를 쓰려면 Computer 페이지에서 또는 npm install -g @earendil-works/pi-coding-agent로 pi CLI(v1.4.0 이상)를 설치하세요. Built-in Pi는 설치가 필요 없어요.</string>
     <string name="auth_private_deployment_title">자체 호스팅 서버</string>
     <string name="auth_private_deployment_hint">자체 호스팅 Raft 서버의 웹 주소와 API 주소를 입력하세요. 서버 버전이 1.13.0 이상이어야 해요.</string>
     <string name="auth_private_deployment_web_label">웹 주소</string>

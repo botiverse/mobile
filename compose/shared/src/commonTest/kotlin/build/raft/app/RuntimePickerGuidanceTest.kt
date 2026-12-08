@@ -50,6 +50,44 @@ class RuntimePickerGuidanceTest {
     }
 
     @Test
+    fun piSdkDeprecatedGuidanceExplainsMigrationAndProfileWarningMatchesWeb() {
+        val guidance = runtimePickerGuidance("pi-sdk", deprecated = true)
+        assertEquals(
+            RuntimePickerGuidance(
+                recommended = false,
+                limited = false,
+                hint = RuntimeCapabilityHint.DeprecatedPiSdk,
+            ),
+            guidance,
+        )
+        assertEquals(Res.string.runtime_deprecated_hint_pi_sdk, guidance.hint?.text)
+        // Non-deprecated pi-sdk keeps normal capability hint instead of the deprecated guidance.
+        assertEquals(
+            RuntimePickerGuidance(hint = RuntimeCapabilityHint.NoSubagents),
+            runtimePickerGuidance("pi-sdk", deprecated = false),
+        )
+        // Machine-reported capabilities do not add Limited/Recommended badges when deprecated.
+        assertEquals(
+            RuntimePickerGuidance(hint = RuntimeCapabilityHint.DeprecatedPiSdk),
+            runtimePickerGuidance(
+                runtimeId = "pi-sdk",
+                deprecated = true,
+                capabilities =
+                    ResolvedRuntimeRaftCapabilities(
+                        midTurnSteering = false,
+                        subagents = false,
+                        compactionReported = false,
+                        source = RuntimeCapabilitySource.Machine,
+                    ),
+            ),
+        )
+        assertEquals(Res.string.member_runtime_pi_sdk_warning, deprecatedRuntimeWarningResource("pi-sdk"))
+        assertEquals(Res.string.member_runtime_pi_sdk_warning, deprecatedRuntimeWarningResource(" pi-sdk "))
+        assertEquals(Res.string.member_runtime_deprecated_warning, deprecatedRuntimeWarningResource("cursor"))
+        assertEquals(Res.string.member_runtime_deprecated_warning, deprecatedRuntimeWarningResource("pi"))
+    }
+
+    @Test
     fun liveRaftCapabilitiesDriveLimitedAndHintsAndRecommendedShowsHintsOnlyForMachineReportedGaps() {
         // OpenCode on OAR steers mid-turn -> Limited badge clears and hint updates automatically.
         val opencodeOar =

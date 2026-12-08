@@ -1,5 +1,6 @@
 package build.raft.app.members
 
+import build.raft.app.deprecatedRuntimeWarningResource
 import build.raft.app.resources.*
 import build.raft.app.runtimeLabelWithStatus
 import build.raft.app.thread.label
@@ -877,7 +878,7 @@ internal fun MembersAgentRuntimeConfigRows(
     if (deprecated && !build.raft.app.model.isRuntimeRetired(runtimeConfig.runtime)) {
         RaftUiBanner(
             status = RaftUiBannerStatus.Warning,
-            description = stringResource(Res.string.member_runtime_deprecated_warning),
+            description = stringResource(deprecatedRuntimeWarningResource(runtimeConfig.runtime)),
             size = RaftUiBannerSize.Small,
             modifier = Modifier.testTag(MEMBERS_RUNTIME_DEPRECATED_BANNER_TAG)
         )
