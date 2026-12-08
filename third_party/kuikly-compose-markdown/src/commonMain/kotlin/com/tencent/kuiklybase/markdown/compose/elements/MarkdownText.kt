@@ -143,7 +143,13 @@ fun MarkdownText(
         modifier.drawBehind(extendedSpans)
     } else modifier
 
-    MarkdownText(content = extendedStyledText, modifier = extendedModifier, style = style, onTextLayout = onTextLayout)
+    MarkdownText(
+        content = extendedStyledText,
+        modifier = extendedModifier,
+        style = style,
+        onTextLayout = onTextLayout,
+        annotatorSettings = annotatorSettings,
+    )
 }
 
 @Composable

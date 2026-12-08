@@ -210,10 +210,11 @@ internal class ThreadMarkdownRefLaunch(
     suspend fun markdownChannelLaunchPayload(
         currentPayload: RaftThreadScreenPayload,
         channelLabel: String,
-        requiredKind: ConversationKind? = null
+        requiredKind: ConversationKind? = null,
+        actionId: String? = null,
     ): RaftThreadScreenPayload? {
         val session = readSession() ?: return null
-        val home = currentHomeSnapshot(session) ?: return null
+        val home = referenceHomeSnapshot(session, actionId) ?: return null
         return buildMarkdownChannelLaunchPayload(
             currentPayload = currentPayload,
             home = home,

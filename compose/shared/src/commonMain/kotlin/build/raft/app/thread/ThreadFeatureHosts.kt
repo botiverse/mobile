@@ -168,6 +168,7 @@ internal fun rememberThreadFeatureHosts(
     composerDraftViewModel: SharedThreadComposerDraftViewModel,
     threadViewModel: SharedThreadViewModel,
     realtimeEvents: RaftRealtimeEvents? = null,
+    onUserDictationStart: (() -> Unit)? = null,
 ): ThreadFeatureHosts {
     // #proj-mobile:#425: in-place SelectionContainer stays on pointer-selectable desktops (mouse
     // drag, double-click, Cmd+C, like the web). On touch (Android/iOS), finger long-press always
@@ -496,6 +497,7 @@ internal fun rememberThreadFeatureHosts(
             headerProjectionServerId = headerProjectionServerId,
             renderedThread = renderedThread,
             viewerIsGuest = threadViewerIsGuest,
+            onUserDictationStart = onUserDictationStart,
         )
     return ThreadFeatureHosts(
         inPlaceTextSelectionHost = inPlaceTextSelectionHost,

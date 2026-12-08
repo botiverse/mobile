@@ -1641,9 +1641,10 @@ internal class SharedThreadDataSource(
     suspend fun markdownChannelLaunchPayload(
         currentPayload: RaftThreadScreenPayload,
         channelLabel: String,
-        requiredKind: ConversationKind? = null
+        requiredKind: ConversationKind? = null,
+        actionId: String? = null,
     ): RaftThreadScreenPayload? =
-        markdownRefLaunch.markdownChannelLaunchPayload(currentPayload, channelLabel, requiredKind)
+        markdownRefLaunch.markdownChannelLaunchPayload(currentPayload, channelLabel, requiredKind, actionId)
 
     suspend fun markdownTaskRefChannelId(
         currentPayload: RaftThreadScreenPayload,

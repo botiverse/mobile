@@ -1193,18 +1193,13 @@ private fun rememberThreadPageContentScaffoldSlotsContent(
                 suggestionPortal = composerSuggestionPortal,
                 agentLoungeComposerName = conversationLounge?.let { agentLoungeTitle(it.displayAgentName) },
                 dmAgentPeerId = headerDisplay.composerDmAgentPeerId(),
-                onFocusChanged =
-                    // Task v2 and reply thread pull-down: focus in the composer puts the pulled-down panel back up.
-                    if (data.taskConversationHead != null || isReplyThread) {
-                        { hasFocus ->
-                            if (hasFocus) {
-                                data.taskConversationHead?.closeFloat()
-                                originalPullController.state.close()
-                            }
-                        }
-                    } else {
-                        null
-                    },
+                onFocusChanged = { hasFocus ->
+                    if (hasFocus) {
+                        onThreadEvent(ThreadCancelPendingMarkdownRefAction, "composer_focus")
+                        data.taskConversationHead?.closeFloat()
+                        if (isReplyThread) originalPullController.state.close()
+                    }
+                },
             )
         } else {
             null

@@ -9,17 +9,22 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import build.raft.app.raftFontFamilyForWeight
 import build.raft.app.model.TaskStatus
+import build.raft.designsystem.tokens.RaftOpacity
 import com.tencent.kuiklybase.markdown.annotator.DefaultAnnotatorSettings
 import com.tencent.kuiklybase.markdown.annotator.buildMarkdownAnnotatedString
 import com.tencent.kuiklybase.markdown.model.MarkdownAnnotator
 import com.tencent.kuiklybase.markdown.model.MarkdownParserContent
 import com.tencent.kuiklybase.markdown.model.RaftGFMFlavourDescriptor
 import org.intellij.markdown.MarkdownElementTypes
+import org.intellij.markdown.ast.ASTNode
 import org.intellij.markdown.parser.MarkdownParser
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertNotSame
+import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
@@ -111,8 +116,96 @@ class RaftMarkdownTaskRefChipTest {
         assertTrue(raftMarkdownTaskChipRevision(actions.drop(1), mapOf(92 to TaskStatus.Done), dark = true).isEmpty())
     }
 
+    @Test
+    fun busyTaskChipDimsBoxPixelTextAndAppendsGluedSpinnerInOrderedListBoldItem() {
+        val body =
+            "2. **语音听写「方案 A」对齐（#wg-live:#71）**：按你拍板的方案 A 完成了移动端实现，同步到 #wg-live:#71 。"
+        val parserContent = MarkdownParserContent.from(body).parserContent
+        val tokenPlan =
+            RaftMarkdownInlineTokenRegistry.plan(
+                content = parserContent,
+                isTagValid = knownTaskRefs,
+                inlineContentScope = "msg-f69f1a4f",
+            )
+        val taskTokens = tokenPlan.tagTokens().filter { it.tag?.kind == ThreadMarkdownTagKind.Task }
+        assertEquals(2, taskTokens.size, "expected both #wg-live:#71 occurrences to be planned")
+        val firstActionId = taskTokens.first().id
+        val secondActionId = taskTokens.last().id
+        assertNotEquals(firstActionId, secondActionId)
+
+        val document =
+            buildRaftRichTextDocumentFromMarkdownPlan(
+                source = body,
+                content = parserContent,
+                tokenPlan = tokenPlan,
+                activeActionId = firstActionId,
+            )
+        val refStatuses = mapOf("#wg-live:#71" to TaskStatus.InProgress)
+        val annotator =
+            raftMarkdownAnnotator(
+                document = document,
+                taskStatuses = { emptyMap() },
+                taskRefStatuses = { refStatuses },
+            )
+        val annotated = firstParagraphInAst(parserContent, annotator)
+
+        val baseStyle = raftMarkdownTaskChipStyle(TaskStatus.InProgress)
+        val busyStyle = baseStyle.raftBusyDimmed()
+        assertEquals(baseStyle.box.raftBusyDimmed(), busyStyle.box)
+        assertEquals(
+            baseStyle.textColor.alpha * RaftOpacity.Dimmed,
+            busyStyle.textColor.alpha,
+            0.001f,
+        )
+        val basePixel = assertNotNull(baseStyle.pixel)
+        val busyPixel = assertNotNull(busyStyle.pixel)
+        assertEquals(basePixel.fill.alpha * RaftOpacity.Dimmed, busyPixel.fill.alpha, 0.001f)
+        assertEquals(basePixel.stroke.alpha * RaftOpacity.Dimmed, busyPixel.stroke.alpha, 0.001f)
+        assertNull(busyStyle.linkStyles(busy = true).pressed)
+        assertNotNull(baseStyle.linkStyles(busy = false).pressed)
+
+        val boxes = annotated.raftInlineBoxRanges()
+        assertEquals(2, boxes.size)
+        assertEquals(busyStyle.box, boxes[0].item, "tapped #wg-live:#71 must render dimmed busy box")
+        assertEquals(baseStyle.box, boxes[1].item, "second #wg-live:#71 must stay undimmed")
+
+        val marks = annotated.raftInlineMarkRanges()
+        assertEquals(2, marks.size)
+        assertEquals(busyPixel.toInlineMark(), marks[0].item, "tapped chip status pixel must dim")
+        assertEquals(basePixel.toInlineMark(), marks[1].item, "second chip status pixel must stay undimmed")
+
+        val spinnerId = raftMarkdownActionSpinnerInlineId(firstActionId)
+        val inlineIds = annotated.raftMarkdownInlineContentIds()
+        assertTrue(spinnerId in inlineIds, "tapped chip must embed spinner inline placeholder")
+        assertFalse(
+            raftMarkdownActionSpinnerInlineId(secondActionId) in inlineIds,
+            "untapped second occurrence must not embed a spinner",
+        )
+        val spinnerInlineContent = annotator.inlineContent?.invoke().orEmpty()
+        assertEquals(setOf(spinnerId), spinnerInlineContent.keys)
+
+        // Spinner stays glued inside the first chip box with no breakable ASCII space.
+        val firstBoxText = annotated.text.substring(boxes[0].start, boxes[0].end)
+        assertFalse(firstBoxText.contains(' '), "busy task chip must use glued spacer instead of space: $firstBoxText")
+        assertTrue(firstBoxText.contains(RaftMarkdownTaskChipWordJoiner))
+    }
+
     /** The refs here are known tasks of the conversation (no tag context knows none). */
     private val knownTaskRefs: (ThreadMarkdownTag) -> Boolean = { tag -> tag.kind == ThreadMarkdownTagKind.Task }
+
+    private fun firstParagraphInAst(parserContent: String, annotator: MarkdownAnnotator): AnnotatedString {
+        val tree = MarkdownParser(RaftGFMFlavourDescriptor()).buildMarkdownTreeFromString(parserContent)
+        val node = findFirstParagraph(tree) ?: error("No PARAGRAPH node in AST")
+        return buildAnnotatedString { buildMarkdownAnnotatedString(parserContent, node, settings(annotator)) }
+    }
+
+    private fun findFirstParagraph(node: ASTNode): ASTNode? {
+        if (node.type == MarkdownElementTypes.PARAGRAPH) return node
+        node.children.forEach { child ->
+            findFirstParagraph(child)?.let { return it }
+        }
+        return null
+    }
 
     private fun paragraph(content: String, annotator: MarkdownAnnotator): AnnotatedString {
         val parserContent = MarkdownParserContent.from(content).parserContent

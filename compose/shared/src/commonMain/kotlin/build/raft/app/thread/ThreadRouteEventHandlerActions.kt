@@ -1,6 +1,8 @@
 package build.raft.app.thread
 
 import build.raft.app.TaskCreateSourceMessage
+import build.raft.app.TaskOpenTarget
+import build.raft.app.taskOpenTarget
 import build.raft.app.settings.buildAppShellThreadPayload
 import build.raft.app.canRetainThreadPageFor
 import build.raft.app.currentRevisionForReplyCacheOwner
@@ -310,6 +312,7 @@ internal fun ThreadRouteEventHandler.handleOpenSourceTask(itemId: String) {
 internal fun ThreadRouteEventHandler.handleOpenTask(itemId: String, markdownActionId: String?): Unit = run ThreadPageContent@{
                     val markdownPendingToken = markdownActionId?.let(::beginMarkdownReferencePending)
                     if (markdownActionId != null && markdownPendingToken == null) return@ThreadPageContent
+                    var tokenHandedOff = false
                     try {
                         markdownTaskOpenRequestGate.nextRequest()
                         val canonicalTask = linkedTasksProjection.taskById(itemId)
@@ -349,10 +352,19 @@ internal fun ThreadRouteEventHandler.handleOpenTask(itemId: String, markdownActi
                                     "thread_task_open result=fallback_to_canonical reason=${reason.diagnosticValue} " +
                                         "taskId=$itemId"
                                 )
-                                openCanonicalTask(
-                                    task,
-                                    if (markdownActionId == null) "inline_task" else "markdown_task"
-                                )
+                                val source = if (markdownActionId == null) "inline_task" else "markdown_task"
+                                val openWithAction = openCanonicalTaskWithAction
+                                if (
+                                    openWithAction != null &&
+                                    markdownActionId != null &&
+                                    markdownPendingToken != null &&
+                                    task.taskOpenTarget() == TaskOpenTarget.ResolveConversation
+                                ) {
+                                    tokenHandedOff = true
+                                    openWithAction(task, source, markdownActionId, markdownPendingToken)
+                                } else {
+                                    openCanonicalTask(task, source)
+                                }
                             },
                             onFailClosed = { reason ->
                                 bridge.logWarn(
@@ -387,7 +399,7 @@ internal fun ThreadRouteEventHandler.handleOpenTask(itemId: String, markdownActi
                         )
                         onOpenThreadPayload(loadingPayload)
                     } finally {
-                        finishMarkdownReferencePending(markdownPendingToken)
+                        if (!tokenHandedOff) finishMarkdownReferencePending(markdownPendingToken)
                     }
 }
 
@@ -402,100 +414,112 @@ internal fun ThreadRouteEventHandler.handleOpenMarkdownTaskNumber(itemId: String
                         bridge.log("thread_markdown_task_resolve result=unresolvable label=${itemId.take(32)}")
                         return@ThreadPageContent
                     }
+                    val startEpoch = markdownPendingToken?.epoch ?: markdownRefOpenStore.currentEpoch()
                     val requestGeneration = markdownTaskOpenRequestGate.nextRequest()
                     val resolveStartedAt = TimeSource.Monotonic.markNow()
                     bridge.log(
                         "thread_markdown_task_resolve result=start taskNumber=$taskNumber " +
                             "generation=$requestGeneration"
                     )
-                    coroutineScope.launch(start = CoroutineStart.UNDISPATCHED) {
-                        try {
-                            val resolveChannelId =
-                                if (qualifiedTaskRef == null) {
-                                    markdownTaskContextChannelId
-                                } else {
-                                    val conversationLabel = qualifiedTaskRef.conversationLabel.orEmpty()
-                                    prepareMarkdownRefLounge(conversationLabel)
-                                    dataSource.markdownTaskRefChannelId(
-                                        actionId = markdownActionId,
+                    val resolveJob =
+                        coroutineScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                            try {
+                                val resolveChannelId =
+                                    if (qualifiedTaskRef == null) {
+                                        markdownTaskContextChannelId
+                                    } else {
+                                        val conversationLabel = qualifiedTaskRef.conversationLabel.orEmpty()
+                                        prepareMarkdownRefLounge(conversationLabel, actionId = markdownActionId)
+                                        dataSource.markdownTaskRefChannelId(
+                                            actionId = markdownActionId,
+                                            currentPayload = renderedThread,
+                                            conversationLabel = conversationLabel,
+                                            requiredKind =
+                                                if (qualifiedTaskRef.directMessagePeerName != null) {
+                                                    ConversationKind.DirectMessage
+                                                } else {
+                                                    null
+                                                }
+                                        )
+                                    }
+                                val resolved =
+                                    openMarkdownTaskNumberPayload(
+                                        serverId = ServerId(currentServerId),
+                                        taskNumber = taskNumber,
                                         currentPayload = renderedThread,
-                                        conversationLabel = conversationLabel,
-                                        requiredKind =
-                                            if (qualifiedTaskRef.directMessagePeerName != null) {
-                                                ConversationKind.DirectMessage
-                                            } else {
-                                                null
-                                            }
+                                        currentTaskChannelId = resolveChannelId,
+                                        tasksDataSource = tasksDataSource,
+                                        tasksDataStore = tasksDataStore,
+                                        conversationIdentityProvider = conversationIdentityProvider,
+                                        referenceResolver = dataSource.referenceResolver,
+                                        actionId = markdownActionId
                                     )
+                                if (!canDispatchMarkdownRefNavigation(markdownPendingToken, startEpoch)) {
+                                    bridge.log(
+                                        "thread_markdown_task_resolve result=cancelled_inactive " +
+                                            "reason=background_or_superseded taskNumber=$taskNumber " +
+                                            "generation=$requestGeneration " +
+                                            "durationMs=${resolveStartedAt.elapsedNow().inWholeMilliseconds}"
+                                    )
+                                    return@launch
                                 }
-                            val resolved =
-                                openMarkdownTaskNumberPayload(
-                                    serverId = ServerId(currentServerId),
-                                    taskNumber = taskNumber,
-                                    currentPayload = renderedThread,
-                                    currentTaskChannelId = resolveChannelId,
-                                    tasksDataSource = tasksDataSource,
-                                    tasksDataStore = tasksDataStore,
-                                    conversationIdentityProvider = conversationIdentityProvider,
-                                    referenceResolver = dataSource.referenceResolver,
-                                    actionId = markdownActionId
-                                )
-                            val result = markdownTaskOpenRequestGate.accept(requestGeneration, resolved)
-                            if (result == null) {
-                                bridge.log(
-                                    "thread_markdown_task_resolve result=stale taskNumber=$taskNumber " +
-                                        "generation=$requestGeneration " +
-                                        "durationMs=${resolveStartedAt.elapsedNow().inWholeMilliseconds}"
-                                )
-                                return@launch
+                                val result = markdownTaskOpenRequestGate.accept(requestGeneration, resolved)
+                                if (result == null) {
+                                    bridge.log(
+                                        "thread_markdown_task_resolve result=stale taskNumber=$taskNumber " +
+                                            "generation=$requestGeneration " +
+                                            "durationMs=${resolveStartedAt.elapsedNow().inWholeMilliseconds}"
+                                    )
+                                    return@launch
+                                }
+                                when (result) {
+                                    is MarkdownTaskNumberOpenResult.Found -> {
+                                        bridge.log(
+                                            "thread_markdown_task_open taskNumber=$taskNumber taskId=${result.task.id.value} " +
+                                                "source=${result.source.name} generation=$requestGeneration " +
+                                                "resolveDurationMs=${resolveStartedAt.elapsedNow().inWholeMilliseconds} " +
+                                                "parentChannelId=${result.payload.parentChannelId.orEmpty()} " +
+                                                "parentMessageId=${result.payload.parentMessageId.orEmpty()} " +
+                                                "threadId=${result.payload.streamChannelId.orEmpty()}"
+                                        )
+                                        onOpenThreadPayload(result.payload)
+                                    }
+                                    is MarkdownTaskNumberOpenResult.OpensInPlace -> {
+                                        openCanonicalTask(result.task, "markdown_task")
+                                    }
+                                    MarkdownTaskNumberOpenResult.NotFound -> {
+                                        // Web `openTaskByChannelNumber`: a ref that names no task of
+                                        // its conversation opens nothing and says nothing.
+                                        bridge.log(
+                                            "thread_markdown_task_resolve result=not_found taskNumber=$taskNumber " +
+                                                "generation=$requestGeneration " +
+                                                "durationMs=${resolveStartedAt.elapsedNow().inWholeMilliseconds}"
+                                        )
+                                    }
+                                    MarkdownTaskNumberOpenResult.AuthRequired -> {
+                                        bridge.log(
+                                            "thread_markdown_task_resolve result=auth_required taskNumber=$taskNumber " +
+                                                "generation=$requestGeneration " +
+                                                "durationMs=${resolveStartedAt.elapsedNow().inWholeMilliseconds}"
+                                        )
+                                        routeAuthRequired(
+                                            DataResult.NoPermission(PermissionBlocker(code = "tasks_401"))
+                                        )
+                                    }
+                                    MarkdownTaskNumberOpenResult.Failed -> {
+                                        bridge.log(
+                                            "thread_markdown_task_resolve result=failed taskNumber=$taskNumber " +
+                                                "generation=$requestGeneration " +
+                                                "durationMs=${resolveStartedAt.elapsedNow().inWholeMilliseconds}"
+                                        )
+                                        bridge.errorToast(localizedUnableToOpenTaskNumber(taskNumber))
+                                    }
+                                }
+                            } finally {
+                                finishMarkdownReferencePending(markdownPendingToken)
                             }
-                            when (result) {
-                                is MarkdownTaskNumberOpenResult.Found -> {
-                                    bridge.log(
-                                        "thread_markdown_task_open taskNumber=$taskNumber taskId=${result.task.id.value} " +
-                                            "source=${result.source.name} generation=$requestGeneration " +
-                                            "resolveDurationMs=${resolveStartedAt.elapsedNow().inWholeMilliseconds} " +
-                                            "parentChannelId=${result.payload.parentChannelId.orEmpty()} " +
-                                            "parentMessageId=${result.payload.parentMessageId.orEmpty()} " +
-                                            "threadId=${result.payload.streamChannelId.orEmpty()}"
-                                    )
-                                    onOpenThreadPayload(result.payload)
-                                }
-                                is MarkdownTaskNumberOpenResult.OpensInPlace -> {
-                                    openCanonicalTask(result.task, "markdown_task")
-                                }
-                                MarkdownTaskNumberOpenResult.NotFound -> {
-                                    // Web `openTaskByChannelNumber`: a ref that names no task of
-                                    // its conversation opens nothing and says nothing.
-                                    bridge.log(
-                                        "thread_markdown_task_resolve result=not_found taskNumber=$taskNumber " +
-                                            "generation=$requestGeneration " +
-                                            "durationMs=${resolveStartedAt.elapsedNow().inWholeMilliseconds}"
-                                    )
-                                }
-                                MarkdownTaskNumberOpenResult.AuthRequired -> {
-                                    bridge.log(
-                                        "thread_markdown_task_resolve result=auth_required taskNumber=$taskNumber " +
-                                            "generation=$requestGeneration " +
-                                            "durationMs=${resolveStartedAt.elapsedNow().inWholeMilliseconds}"
-                                    )
-                                    routeAuthRequired(
-                                        DataResult.NoPermission(PermissionBlocker(code = "tasks_401"))
-                                    )
-                                }
-                                MarkdownTaskNumberOpenResult.Failed -> {
-                                    bridge.log(
-                                        "thread_markdown_task_resolve result=failed taskNumber=$taskNumber " +
-                                            "generation=$requestGeneration " +
-                                            "durationMs=${resolveStartedAt.elapsedNow().inWholeMilliseconds}"
-                                    )
-                                    bridge.errorToast(localizedUnableToOpenTaskNumber(taskNumber))
-                                }
-                            }
-                        } finally {
-                            finishMarkdownReferencePending(markdownPendingToken)
                         }
-                    }
+                    markdownRefOpenStore.attachJob(markdownPendingToken, resolveJob)
 }
 
 internal fun ThreadRouteEventHandler.handleOpenCommentHost(itemId: String): Unit = run ThreadPageContent@{
@@ -568,97 +592,120 @@ internal fun ThreadRouteEventHandler.handleOpenMarkdownTag(itemId: String): Unit
                         bridge.toast(localizedUnableToOpenTarget(itemId.take(32)))
                         return@ThreadPageContent
                     }
-                    coroutineScope.launch {
-                        val membersResult =
-                            serverMembersStore.refreshMembers(
-                                serverId = threadMembersServerId,
-                                priority = DataRequestPriority.Visible
-                            )
-                        if (membersResult is DataResult.NoPermission && routeAuthRequired(membersResult)) {
-                            return@launch
-                        }
-                        if (threadMembersChannelId != null) {
-                            val channelMembersResult =
-                                serverMembersStore.loadChannelMembers(
+                    val startEpoch = markdownRefOpenStore.currentEpoch()
+                    val resolveJob =
+                        coroutineScope.launch {
+                            val membersResult =
+                                serverMembersStore.refreshMembers(
                                     serverId = threadMembersServerId,
-                                    channelId = threadMembersChannelId,
                                     priority = DataRequestPriority.Visible
                                 )
-                            if (channelMembersResult is DataResult.NoPermission && routeAuthRequired(channelMembersResult)) {
+                            if (!canDispatchMarkdownRefNavigation(null, startEpoch)) {
+                                bridge.log("thread_markdown_tag_resolve result=cancelled_inactive reason=background_or_superseded label=${itemId.take(32)}")
                                 return@launch
                             }
+                            if (membersResult is DataResult.NoPermission && routeAuthRequired(membersResult)) {
+                                return@launch
+                            }
+                            if (threadMembersChannelId != null) {
+                                val channelMembersResult =
+                                    serverMembersStore.loadChannelMembers(
+                                        serverId = threadMembersServerId,
+                                        channelId = threadMembersChannelId,
+                                        priority = DataRequestPriority.Visible
+                                    )
+                                if (!canDispatchMarkdownRefNavigation(null, startEpoch)) {
+                                    bridge.log("thread_markdown_tag_resolve result=cancelled_inactive reason=background_or_superseded label=${itemId.take(32)}")
+                                    return@launch
+                                }
+                                if (channelMembersResult is DataResult.NoPermission && routeAuthRequired(channelMembersResult)) {
+                                    return@launch
+                                }
+                            }
+                            val serverMembers =
+                                serverMembersStore.currentServerMembers(threadMembersServerId) +
+                                    threadMembersChannelId
+                                        ?.let { channelId ->
+                                            serverMembersStore.currentChannelMembers(threadMembersServerId, channelId)
+                                        }
+                                        .orEmpty()
+                            val target =
+                                renderedThread.resolveMarkdownMentionOpenTarget(
+                                    label = itemId,
+                                    serverMembers = serverMembers
+                                )
+                            if (!canDispatchMarkdownRefNavigation(null, startEpoch)) {
+                                bridge.log("thread_markdown_tag_resolve result=cancelled_inactive reason=background_or_superseded label=${itemId.take(32)}")
+                                return@launch
+                            }
+                            if (target == null) {
+                                bridge.toast(localizedMemberNotFound(itemId.take(32)))
+                            } else {
+                                onOpenMemberProfile(renderedThread, renderedTimelineSlice, target.identity)
+                            }
                         }
-                        val serverMembers =
-                            serverMembersStore.currentServerMembers(threadMembersServerId) +
-                                threadMembersChannelId
-                                    ?.let { channelId ->
-                                        serverMembersStore.currentChannelMembers(threadMembersServerId, channelId)
-                                    }
-                                    .orEmpty()
-                        val target =
-                            renderedThread.resolveMarkdownMentionOpenTarget(
-                                label = itemId,
-                                serverMembers = serverMembers
-                            )
-                        if (target == null) {
-                            bridge.toast(localizedMemberNotFound(itemId.take(32)))
-                        } else {
-                            onOpenMemberProfile(renderedThread, renderedTimelineSlice, target.identity)
-                        }
-                    }
+                    markdownRefOpenStore.trackNavigationJob(resolveJob)
 }
 
 internal fun ThreadRouteEventHandler.handleOpenMarkdownChannel(action: String, itemId: String, markdownActionId: String?): Unit = run ThreadPageContent@{
                     val markdownPendingToken = markdownActionId?.let(::beginMarkdownReferencePending)
                     if (markdownActionId != null && markdownPendingToken == null) return@ThreadPageContent
+                    val startEpoch = markdownPendingToken?.epoch ?: markdownRefOpenStore.currentEpoch()
                     val openDirectMessage = action == "openMarkdownDirectMessage"
                     // `lounge:@agent` (slock #16279): [itemId] is that conversation.
                     val openLounge = action == "openMarkdownLounge"
-                    coroutineScope.launch {
-                        try {
-                            if (openLounge) prepareMarkdownRefLounge(itemId)
-                            val loadingPayload =
-                                dataSource.markdownChannelLaunchPayload(
-                                    currentPayload = renderedThread,
-                                    channelLabel = itemId,
-                                    requiredKind =
-                                        if (openDirectMessage) {
-                                            ConversationKind.DirectMessage
-                                        } else {
-                                            null
-                                        }
-                                )
-                            if (loadingPayload == null) {
-                                bridge.errorToast(
-                                    localizedUnableToOpenTarget(
-                                        when {
-                                            openDirectMessage -> "dm:@${itemId.take(28)}"
-                                            openLounge -> itemId.take(32)
-                                            else -> "#${itemId.removePrefix("#").take(31)}"
-                                        }
+                    val resolveJob =
+                        coroutineScope.launch {
+                            try {
+                                if (openLounge) prepareMarkdownRefLounge(itemId, actionId = markdownActionId)
+                                val loadingPayload =
+                                    dataSource.markdownChannelLaunchPayload(
+                                        currentPayload = renderedThread,
+                                        channelLabel = itemId,
+                                        requiredKind =
+                                            if (openDirectMessage) {
+                                                ConversationKind.DirectMessage
+                                            } else {
+                                                null
+                                            },
+                                        actionId = markdownActionId,
                                     )
-                                )
-                            } else {
-                                val currentRouteIdentity = renderedThread.resolveThreadRouteIdentity()
-                                val targetRouteIdentity = loadingPayload.resolveThreadRouteIdentity()
-                                if (currentRouteIdentity.canRetainThreadPageFor(targetRouteIdentity)) {
-                                    val targetFocusedMessageId = loadingPayload.focusedMessageId
-                                    if (!targetFocusedMessageId.isNullOrBlank()) {
-                                        threadViewModel.dispatch(
-                                            SharedThreadIntent.FocusMessage(
-                                                messageId = targetFocusedMessageId,
-                                                switchToTab = loadingPayload.selectedTab
-                                            )
-                                        )
-                                    }
-                                } else {
-                                    onOpenThreadPayload(loadingPayload)
+                                if (!canDispatchMarkdownRefNavigation(markdownPendingToken, startEpoch)) {
+                                    bridge.log("thread_markdown_channel_resolve result=cancelled_inactive reason=background_or_superseded label=${itemId.take(32)}")
+                                    return@launch
                                 }
+                                if (loadingPayload == null) {
+                                    bridge.errorToast(
+                                        localizedUnableToOpenTarget(
+                                            when {
+                                                openDirectMessage -> "dm:@${itemId.take(28)}"
+                                                openLounge -> itemId.take(32)
+                                                else -> "#${itemId.removePrefix("#").take(31)}"
+                                            }
+                                        )
+                                    )
+                                } else {
+                                    val currentRouteIdentity = renderedThread.resolveThreadRouteIdentity()
+                                    val targetRouteIdentity = loadingPayload.resolveThreadRouteIdentity()
+                                    if (currentRouteIdentity.canRetainThreadPageFor(targetRouteIdentity)) {
+                                        val targetFocusedMessageId = loadingPayload.focusedMessageId
+                                        if (!targetFocusedMessageId.isNullOrBlank()) {
+                                            threadViewModel.dispatch(
+                                                SharedThreadIntent.FocusMessage(
+                                                    messageId = targetFocusedMessageId,
+                                                    switchToTab = loadingPayload.selectedTab
+                                                )
+                                            )
+                                        }
+                                    } else {
+                                        onOpenThreadPayload(loadingPayload)
+                                    }
+                                }
+                            } finally {
+                                finishMarkdownReferencePending(markdownPendingToken)
                             }
-                        } finally {
-                            finishMarkdownReferencePending(markdownPendingToken)
                         }
-                    }
+                    markdownRefOpenStore.attachJob(markdownPendingToken, resolveJob)
 }
 
 internal fun ThreadRouteEventHandler.handleOpenMarkdownRef(action: String, itemId: String, tab: String?, markdownActionId: String?): Unit = run ThreadPageContent@{
@@ -675,26 +722,32 @@ internal fun ThreadRouteEventHandler.handleOpenMarkdownRef(action: String, itemI
                         }
                     val markdownPendingToken = markdownActionId?.let(::beginMarkdownReferencePending)
                     if (markdownActionId != null && markdownPendingToken == null) return@ThreadPageContent
+                    val startEpoch = markdownPendingToken?.epoch ?: markdownRefOpenStore.currentEpoch()
                     // How long the open waits for its target: a local hit opens with no spinner;
                     // only a miss fetches messages/context, and the chip is busy for that fetch alone.
                     val resolveStartedAt = TimeSource.Monotonic.markNow()
                     var resolveOutcome = "cancelled"
                     bridge.log("thread_markdown_ref_resolve result=start label=${itemId.take(32)}")
-                    coroutineScope.launch {
-                        try {
-                            // A ref into a Lounge opens once this client knows that Lounge.
-                            prepareMarkdownRefLounge(
-                                if (openMessageRef) parseRaftMarkdownMessageRefLabel(itemId)?.conversationLabel.orEmpty() else itemId
-                            )
-                            val provenance =
-                                dataSource.replyCacheProvenanceState.value
-                                    .currentRevisionForReplyCacheOwner(replyCacheProvenanceOwner)
-                            if (provenance == null) {
-                                resolveOutcome = "no_provenance"
-                                bridge.toast(unableToOpenRefLabel)
-                                return@launch
-                            }
-                            when (
+                    val resolveJob =
+                        coroutineScope.launch {
+                            try {
+                                // A ref into a Lounge opens once this client knows that Lounge.
+                                prepareMarkdownRefLounge(
+                                    if (openMessageRef) parseRaftMarkdownMessageRefLabel(itemId)?.conversationLabel.orEmpty() else itemId,
+                                    actionId = markdownActionId,
+                                )
+                                if (!canDispatchMarkdownRefNavigation(markdownPendingToken, startEpoch)) {
+                                    resolveOutcome = "cancelled_inactive"
+                                    return@launch
+                                }
+                                val provenance =
+                                    dataSource.replyCacheProvenanceState.value
+                                        .currentRevisionForReplyCacheOwner(replyCacheProvenanceOwner)
+                                if (provenance == null) {
+                                    resolveOutcome = "no_provenance"
+                                    bridge.toast(unableToOpenRefLabel)
+                                    return@launch
+                                }
                                 val result =
                                     if (openMessageRef) {
                                         parseRaftMarkdownMessageRefLabel(itemId)
@@ -722,72 +775,77 @@ internal fun ThreadRouteEventHandler.handleOpenMarkdownRef(action: String, itemI
                                             actionId = markdownActionId
                                         )
                                     }
-                            ) {
-                                is DataResult.Content -> {
-                                    resolveOutcome = "opened"
-                                    bridge.log(
-                                        "thread_markdown_ref_open label=${itemId.take(32)} " +
-                                            "parentChannelId=${result.data.parentChannelId.orEmpty()} " +
-                                            "parentMessageId=${result.data.parentMessageId.orEmpty()} " +
-                                            "threadId=${result.data.streamChannelId.orEmpty()} " +
-                                            "focusedMessageId=${result.data.focusedMessageId.orEmpty()}"
-                                    )
-                                    val currentRouteIdentity = renderedThread.resolveThreadRouteIdentity()
-                                    val targetRouteIdentity = result.data.resolveThreadRouteIdentity()
-                                    if (currentRouteIdentity.canRetainThreadPageFor(targetRouteIdentity)) {
-                                        val targetFocusedMessageId = result.data.focusedMessageId
-                                        if (!targetFocusedMessageId.isNullOrBlank()) {
-                                            threadViewModel.dispatch(
-                                                if (openMessageRef) {
-                                                    // The named message may be outside the loaded window.
-                                                    SharedThreadIntent.JumpToMessage(
-                                                        messageId = targetFocusedMessageId,
-                                                        switchToTab = result.data.selectedTab
-                                                    )
-                                                } else {
-                                                    SharedThreadIntent.FocusMessage(
-                                                        messageId = targetFocusedMessageId,
-                                                        switchToTab = result.data.selectedTab
-                                                    )
-                                                }
+                                if (!canDispatchMarkdownRefNavigation(markdownPendingToken, startEpoch)) {
+                                    resolveOutcome = "cancelled_inactive"
+                                    return@launch
+                                }
+                                when (result) {
+                                    is DataResult.Content -> {
+                                        resolveOutcome = "opened"
+                                        bridge.log(
+                                            "thread_markdown_ref_open label=${itemId.take(32)} " +
+                                                "parentChannelId=${result.data.parentChannelId.orEmpty()} " +
+                                                "parentMessageId=${result.data.parentMessageId.orEmpty()} " +
+                                                "threadId=${result.data.streamChannelId.orEmpty()} " +
+                                                "focusedMessageId=${result.data.focusedMessageId.orEmpty()}"
+                                        )
+                                        val currentRouteIdentity = renderedThread.resolveThreadRouteIdentity()
+                                        val targetRouteIdentity = result.data.resolveThreadRouteIdentity()
+                                        if (currentRouteIdentity.canRetainThreadPageFor(targetRouteIdentity)) {
+                                            val targetFocusedMessageId = result.data.focusedMessageId
+                                            if (!targetFocusedMessageId.isNullOrBlank()) {
+                                                threadViewModel.dispatch(
+                                                    if (openMessageRef) {
+                                                        // The named message may be outside the loaded window.
+                                                        SharedThreadIntent.JumpToMessage(
+                                                            messageId = targetFocusedMessageId,
+                                                            switchToTab = result.data.selectedTab
+                                                        )
+                                                    } else {
+                                                        SharedThreadIntent.FocusMessage(
+                                                            messageId = targetFocusedMessageId,
+                                                            switchToTab = result.data.selectedTab
+                                                        )
+                                                    }
+                                                )
+                                            }
+                                        } else {
+                                            onOpenThreadPayload(result.data)
+                                        }
+                                    }
+                                    // A failure never navigates: the toast names why and the page stays.
+                                    is DataResult.Empty -> {
+                                        val failure = result.sharedReferenceFailure()
+                                        resolveOutcome = if (failure == SharedReferenceFailure.OtherServer) "other_server" else "not_found"
+                                        bridge.errorToast(localizedReferenceFailure(failure, refToastTarget, unableToOpenRefLabel))
+                                    }
+                                    is DataResult.Error -> {
+                                        resolveOutcome = "error"
+                                        bridge.errorToast(unableToOpenRefLabel, result.error)
+                                    }
+                                    is DataResult.NoPermission -> {
+                                        resolveOutcome = "no_permission"
+                                        if (!routeAuthRequired(result)) {
+                                            bridge.errorToast(
+                                                localizedReferenceFailure(
+                                                    result.sharedReferenceFailure(),
+                                                    refToastTarget,
+                                                    unableToOpenRefLabel
+                                                ),
+                                                result.blocker
                                             )
                                         }
-                                    } else {
-                                        onOpenThreadPayload(result.data)
                                     }
                                 }
-                                // A failure never navigates: the toast names why and the page stays.
-                                is DataResult.Empty -> {
-                                    val failure = result.sharedReferenceFailure()
-                                    resolveOutcome = if (failure == SharedReferenceFailure.OtherServer) "other_server" else "not_found"
-                                    bridge.errorToast(localizedReferenceFailure(failure, refToastTarget, unableToOpenRefLabel))
-                                }
-                                is DataResult.Error -> {
-                                    resolveOutcome = "error"
-                                    bridge.errorToast(unableToOpenRefLabel, result.error)
-                                }
-                                is DataResult.NoPermission -> {
-                                    resolveOutcome = "no_permission"
-                                    if (!routeAuthRequired(result)) {
-                                        bridge.errorToast(
-                                            localizedReferenceFailure(
-                                                result.sharedReferenceFailure(),
-                                                refToastTarget,
-                                                unableToOpenRefLabel
-                                            ),
-                                            result.blocker
-                                        )
-                                    }
-                                }
+                            } finally {
+                                finishMarkdownReferencePending(markdownPendingToken)
+                                bridge.log(
+                                    "thread_markdown_ref_resolve result=$resolveOutcome label=${itemId.take(32)} " +
+                                        "durationMs=${resolveStartedAt.elapsedNow().inWholeMilliseconds}"
+                                )
                             }
-                        } finally {
-                            finishMarkdownReferencePending(markdownPendingToken)
-                            bridge.log(
-                                "thread_markdown_ref_resolve result=$resolveOutcome label=${itemId.take(32)} " +
-                                    "durationMs=${resolveStartedAt.elapsedNow().inWholeMilliseconds}"
-                            )
                         }
-                    }
+                    markdownRefOpenStore.attachJob(markdownPendingToken, resolveJob)
 }
 
 internal fun ThreadRouteEventHandler.handleSubmitAddMember(itemId: String, tab: String?) {

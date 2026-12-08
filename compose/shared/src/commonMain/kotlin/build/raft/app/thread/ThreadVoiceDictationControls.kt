@@ -592,7 +592,9 @@ internal fun rememberComposerVoiceDictationHost(
     audioSourceProvider: (() -> DictationAudioSource?)? = null,
     opusEncoderFactoryProvider: (() -> DictationOpusEncoderFactory?)? = null,
     usageMarker: VoiceDictationUsageMarkerRepository = VoiceDictationUsageMarker.repository,
+    onUserDictationStart: (() -> Unit)? = null,
 ): ThreadVoiceDictationHost {
+    val latestOnUserDictationStart by rememberUpdatedState(onUserDictationStart)
     val flagRevision = rememberServerFeatureFlagRevision(serverFeatureFlags)
     val effectiveServerId = serverId?.trim()?.takeIf { it.isNotEmpty() }
     val serverIdObj = remember(effectiveServerId) { effectiveServerId?.let(::ServerId) }
@@ -861,6 +863,7 @@ internal fun rememberComposerVoiceDictationHost(
         val onDictationInitiated: () -> Unit =
             if (dictationEligible && !viewerIsGuest && recorderAvailable) {
                 {
+                    latestOnUserDictationStart?.invoke()
                     val wasUsed = usageMarker.hasUsedCached()
                     usageMarker.markUsed()
                     val needsWarm =
@@ -937,6 +940,7 @@ internal fun rememberComposerVoiceDictationHost(
     audioSourceProvider: (() -> DictationAudioSource?)? = null,
     opusEncoderFactoryProvider: (() -> DictationOpusEncoderFactory?)? = null,
     usageMarker: VoiceDictationUsageMarkerRepository = VoiceDictationUsageMarker.repository,
+    onUserDictationStart: (() -> Unit)? = null,
 ): ThreadVoiceDictationHost {
     val networkClient = remember(sharedStores, storeScope) { sharedStores.networkClient(storeScope) }
     val permitApi = remember(networkClient) { RaftVoiceDictationV2PermitApi(networkClient) }
@@ -972,6 +976,7 @@ internal fun rememberComposerVoiceDictationHost(
         audioSourceProvider = audioSourceProvider,
         opusEncoderFactoryProvider = opusEncoderFactoryProvider,
         usageMarker = usageMarker,
+        onUserDictationStart = onUserDictationStart,
     )
 }
 
@@ -994,6 +999,7 @@ internal fun rememberThreadVoiceDictationHost(
     audioSourceProvider: (() -> DictationAudioSource?)? = null,
     opusEncoderFactoryProvider: (() -> DictationOpusEncoderFactory?)? = null,
     usageMarker: VoiceDictationUsageMarkerRepository = VoiceDictationUsageMarker.repository,
+    onUserDictationStart: (() -> Unit)? = null,
 ): ThreadVoiceDictationHost {
     val effectiveServerId = headerProjectionServerId?.value ?: currentServerId
     val effectiveChannelId =
@@ -1017,6 +1023,7 @@ internal fun rememberThreadVoiceDictationHost(
         audioSourceProvider = audioSourceProvider,
         opusEncoderFactoryProvider = opusEncoderFactoryProvider,
         usageMarker = usageMarker,
+        onUserDictationStart = onUserDictationStart,
     )
 }
 

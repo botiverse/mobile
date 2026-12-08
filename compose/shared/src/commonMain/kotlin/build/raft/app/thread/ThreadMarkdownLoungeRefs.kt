@@ -18,7 +18,10 @@ import build.raft.app.model.ServerId
  * "unable to open" toast, the failed request's trace id included. Any other [conversationLabel] (a
  * channel, a DM peer): nothing to do.
  */
-internal suspend fun ThreadRouteEventHandler.prepareMarkdownRefLounge(conversationLabel: String) {
+internal suspend fun ThreadRouteEventHandler.prepareMarkdownRefLounge(
+    conversationLabel: String,
+    actionId: String? = null,
+) {
     val agentName = raftLoungeConversationAgentName(conversationLabel) ?: return
     val serverId = currentServerId?.takeIf { it.isNotBlank() } ?: return
     val serverMembers =
@@ -33,12 +36,14 @@ internal suspend fun ThreadRouteEventHandler.prepareMarkdownRefLounge(conversati
         ) ?: return
     if (RaftAgentLounges.loungeOfAgent(serverId, agent.id) != null) return
     val looked =
-        lookupAgentLounge(
-            networkClient = sharedStores.networkClient(storeScope),
-            serverId = serverId,
-            agentId = agent.id,
-            agentName = agent.displayName ?: agent.name,
-        )
+        dataSource.referenceResolver.fetchPhase(actionId) {
+            lookupAgentLounge(
+                networkClient = sharedStores.networkClient(storeScope),
+                serverId = serverId,
+                agentId = agent.id,
+                agentName = agent.displayName ?: agent.name,
+            )
+        }
     bridge.log(
         "thread_markdown_lounge_lookup result=${if (looked is DataResult.Content) "found" else "not_found"} agentId=${agent.id}"
     )

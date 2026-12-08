@@ -101,6 +101,7 @@ fun MarkdownParagraph(
                 styledText,
                 modifier = resolvedModifier,
                 style = resolvedStyle,
+                annotatorSettings = annotatorSettings,
             )
             nodeTiming?.exitParagraphText()
         }
