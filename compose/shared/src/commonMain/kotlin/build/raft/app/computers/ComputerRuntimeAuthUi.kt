@@ -731,6 +731,9 @@ internal fun ComputerRuntimeSignInBody(
     val colors = RaftTheme.colors
     val typography = RaftTheme.typography
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        if (runtime == RuntimeAuthRuntime.Muse) {
+            MuseTrainingNotice(trainingOptIn = state.account?.trainingOptIn)
+        }
         when {
             state.choosingRegion -> {
                 RaftText(stringResource(Res.string.settings_computers_runtime_auth_region_prompt, runtimeName), style = typography.subhead, color = colors.foreground)

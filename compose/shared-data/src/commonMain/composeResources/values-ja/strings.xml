@@ -4584,6 +4584,8 @@
     <string name="runtime_picker_limited">機能制限あり</string>
     <string name="runtime_capability_hint_no_subagents">複雑なタスクでは時間がかかります。</string>
     <string name="runtime_capability_hint_compaction_unreported">同じ作業でも、Raft では推奨ランタイムより多くのトークンを使うことがあります。</string>
+    <string name="runtime_muse_training_notice">デフォルトではコードとコンテキストが Meta の学習に使用されます。Meta アカウントの設定からオフにできます。</string>
+    <string name="runtime_muse_training_notice_local_off">デフォルトではコードとコンテキストが Meta の学習に使用されます。Meta アカウントの設定からオフにできます（このコンピューターではローカルでオフになっています）。</string>
     <string name="runtime_capability_hint_no_subagents_compaction_unreported">複雑なタスクでは時間がかかり、トークンを多く使うことがあります。</string>
     <string name="runtime_capability_hint_no_steering_compaction_unreported">タスクの途中で指示を変えられず、トークンを多く使うことがあります。</string>
     <string name="runtime_capability_hint_no_steering_no_subagents">タスクの途中で指示を変えられず、複雑なタスクでは時間もかかります。</string>

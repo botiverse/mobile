@@ -1,5 +1,6 @@
 package build.raft.app
 
+import build.raft.app.data.RuntimeAuthAction
 import build.raft.app.data.RuntimeAuthAvailability
 import build.raft.app.data.RuntimeAuthCall
 import build.raft.app.data.RuntimeAuthLoginRegion
@@ -33,6 +34,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -233,6 +235,24 @@ class ComputerRuntimeAuthSessionTest {
         assertTrue(RuntimeAuthRuntime.Bottega.statusOnly)
         assertEquals(RuntimeAuthRuntime.Bottega, RuntimeAuthRuntime.forRaftRuntime("bottega"))
         assertEquals(RuntimeAuthRuntime.Bottega, RuntimeAuthRuntime.fromWire("bottega"))
+        // Muse Code (slock #18622): single sign-in + sign-out on the Computer.
+        assertFalse(RuntimeAuthRuntime.Muse.statusOnly)
+        assertTrue(RuntimeAuthRuntime.Muse.supports(RuntimeAuthAction.Login))
+        assertTrue(RuntimeAuthRuntime.Muse.supports(RuntimeAuthAction.Logout))
+        assertEquals(RuntimeAuthRuntime.Muse, RuntimeAuthRuntime.forRaftRuntime("muse"))
+        assertEquals(RuntimeAuthRuntime.Muse, RuntimeAuthRuntime.fromWire("muse"))
+        assertEquals(
+            ComputerRuntimeAuthAction.SignIn,
+            action(RuntimeAuthRuntime.Muse, RuntimeAuthStatus.LoggedOut(), VIEW.copy(runtimes = listOf(RuntimeAuthRuntime.Muse))),
+        )
+        assertEquals(
+            ComputerRuntimeAuthAction.SignOut,
+            action(
+                RuntimeAuthRuntime.Muse,
+                RuntimeAuthStatus.LoggedIn(RuntimeAuthAccountLabel(methodLabel = "accountLogin", trainingOptIn = false)),
+                VIEW.copy(runtimes = listOf(RuntimeAuthRuntime.Muse), logoutRuntimes = listOf(RuntimeAuthRuntime.Muse)),
+            ),
+        )
         assertEquals(
             ComputerRuntimeAuthAction.Unavailable(RuntimeAuthUnavailableReason.NotInstalled),
             action(RuntimeAuthRuntime.Claude, RuntimeAuthStatus.Unavailable(RuntimeAuthUnavailableReason.NotInstalled)),

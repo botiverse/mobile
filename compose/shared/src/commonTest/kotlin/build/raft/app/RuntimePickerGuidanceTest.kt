@@ -35,6 +35,7 @@ class RuntimePickerGuidanceTest {
                 "qoder" to RuntimePickerGuidance(hint = RuntimeCapabilityHint.CompactionUnreported),
                 "dsh" to RuntimePickerGuidance(),
                 "bottega" to RuntimePickerGuidance(hint = RuntimeCapabilityHint.NoSubagentsCompactionUnreported),
+                "muse" to RuntimePickerGuidance(hint = RuntimeCapabilityHint.CompactionUnreported),
                 // Raft doesn't know it: nothing, and not Limited.
                 "mystery" to RuntimePickerGuidance()
             )

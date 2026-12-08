@@ -4376,6 +4376,8 @@
     <string name="runtime_picker_limited">Limitado</string>
     <string name="runtime_capability_hint_no_subagents">Más lento en tareas complejas.</string>
     <string name="runtime_capability_hint_compaction_unreported">Puede usar más tokens en Raft que los runtimes recomendados para el mismo trabajo.</string>
+    <string name="runtime_muse_training_notice">De forma predeterminada, Meta usa tu código y contexto para entrenamiento; puedes desactivarlo en la configuración de tu cuenta de Meta.</string>
+    <string name="runtime_muse_training_notice_local_off">De forma predeterminada, Meta usa tu código y contexto para entrenamiento; puedes desactivarlo en la configuración de tu cuenta de Meta (desactivado localmente en esta computadora).</string>
     <string name="runtime_capability_hint_no_subagents_compaction_unreported">Más lento y puede usar más tokens en tareas complejas.</string>
     <string name="runtime_capability_hint_no_steering_compaction_unreported">No admite instrucciones nuevas a mitad de una tarea y puede usar más tokens.</string>
     <string name="runtime_capability_hint_no_steering_no_subagents">No admite instrucciones nuevas a mitad de una tarea y es más lento en tareas complejas.</string>

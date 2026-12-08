@@ -207,7 +207,12 @@ data class RuntimeInfo(
     val supported: Boolean,
     val deprecated: Boolean = false,
     val abbreviation: String = "",
-    val experimental: Boolean = false
+    val experimental: Boolean = false,
+    /**
+     * Admitted only behind a default-off server feature flag (`agent_runtime_oar_<id>`, slock #18622).
+     * Excluded from bundled fallback lists while the server runtime catalog loads.
+     */
+    val flagGated: Boolean = false
 )
 
 val RUNTIMES: List<RuntimeInfo> = listOf(
@@ -230,11 +235,14 @@ val RUNTIMES: List<RuntimeInfo> = listOf(
     RuntimeInfo(id = "qwen", displayName = "Qwen Code", abbreviation = "QW", binary = "qwen", supported = true, experimental = true),
     RuntimeInfo(id = "qoder", displayName = "Qoder", abbreviation = "QD", binary = "qodercli", supported = true, experimental = true),
     RuntimeInfo(id = "dsh", displayName = "DeepSeek Harness", abbreviation = "DS", binary = "dsh", supported = true, experimental = true),
-    RuntimeInfo(id = "bottega", displayName = "Bottega", abbreviation = "BG", binary = "bottega", supported = true, experimental = true)
+    RuntimeInfo(id = "bottega", displayName = "Bottega", abbreviation = "BG", binary = "bottega", supported = true, experimental = true, flagGated = true),
+    // Meta Muse Code (OAR `muse`, native MSP `muse serve`; slock #18622): admitted only behind
+    // default-off server feature flag `agent_runtime_oar_muse`.
+    RuntimeInfo(id = "muse", displayName = "Muse Code", abbreviation = "MS", binary = "muse", supported = true, experimental = true, flagGated = true)
 )
 
-/** Shared `OAR_ONLY_RUNTIME_IDS` (slock #17417): runtimes that only run through OAR. */
-val OAR_ONLY_RUNTIME_IDS: List<String> = listOf("qwen", "qoder", "dsh", "bottega")
+/** Shared `OAR_ONLY_RUNTIME_IDS` (slock #17417, #18622): runtimes that only run through OAR. */
+val OAR_ONLY_RUNTIME_IDS: List<String> = listOf("qwen", "qoder", "dsh", "bottega", "muse")
 
 /** The bundled table's name for [id], else [id] itself. Shared code goes through the catalog first. */
 fun getRuntimeDisplayName(id: String): String =
@@ -287,7 +295,7 @@ fun retiredRuntimeNeedsComputerUpdate(runtimeId: String?, machineRuntimeIds: Lis
  * Bottega's follow their model's reasoning effort, each offered only for a model whose levels the
  * Computer lists (slock #14619, #15549, #17417).
  */
-val REASONING_EFFORT_RUNTIMES: Set<String> = setOf("builtin", "claude", "codex", "grok", "antigravity", "copilot", "pi", "pi-sdk", "dsh", "bottega")
+val REASONING_EFFORT_RUNTIMES: Set<String> = setOf("builtin", "claude", "codex", "grok", "antigravity", "copilot", "pi", "pi-sdk", "dsh", "bottega", "muse")
 val RUNTIME_FAST_MODE_RUNTIMES: Set<String> = setOf("claude", "codex")
 
 // ── Runtime models ──
@@ -466,6 +474,12 @@ val RUNTIME_MODELS: Map<String, List<RuntimeModelInfo>> = mapOf(
     // Bottega's live list comes from OAR on the Computer; this fallback entry mirrors slock
     // `staticRuntimeModels.ts` (#17417) so getDefaultModel("bottega") does not fall through to "sonnet".
     "bottega" to listOf(
+        RuntimeModelInfo("default", "Configured Default / Auto", verified = "suggestion_only")
+    ),
+    // Meta Muse Code (OAR-only, flag-gated behind agent_runtime_oar_muse; slock #18622): live
+    // models and effort levels come from the Computer's `muse serve`. "default" passes no model
+    // so Muse starts on its own configured default.
+    "muse" to listOf(
         RuntimeModelInfo("default", "Configured Default / Auto", verified = "suggestion_only")
     )
 )

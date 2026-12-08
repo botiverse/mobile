@@ -4376,6 +4376,8 @@
     <string name="runtime_picker_limited">С ограничениями</string>
     <string name="runtime_capability_hint_no_subagents">На сложных задачах работает медленнее.</string>
     <string name="runtime_capability_hint_compaction_unreported">В Raft на ту же работу может уходить больше токенов, чем у рекомендуемых сред выполнения.</string>
+    <string name="runtime_muse_training_notice">По умолчанию Meta использует ваш код и контекст для обучения; это можно отключить в настройках аккаунта Meta.</string>
+    <string name="runtime_muse_training_notice_local_off">По умолчанию Meta использует ваш код и контекст для обучения; это можно отключить в настройках аккаунта Meta (локально отключено на этом компьютере).</string>
     <string name="runtime_capability_hint_no_subagents_compaction_unreported">На сложных задачах работает медленнее и может тратить больше токенов.</string>
     <string name="runtime_capability_hint_no_steering_compaction_unreported">Нельзя перенаправить посреди задачи; может тратить больше токенов.</string>
     <string name="runtime_capability_hint_no_steering_no_subagents">Нельзя перенаправить посреди задачи; на сложных задачах работает медленнее.</string>

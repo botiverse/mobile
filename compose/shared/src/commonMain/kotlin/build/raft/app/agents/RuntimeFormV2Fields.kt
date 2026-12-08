@@ -1491,6 +1491,11 @@ internal fun RuntimeFormV2RuntimeSection(
                 )
                 // Web slock #15551: what the chosen runtime lacks in Raft, under the field (never in the list).
                 RuntimeCapabilityHintText(hint, enabled = enabled)
+                // Web slock #18622: Meta Muse Code training notice is always visible whenever Muse Code is picked.
+                if (runtime.trim() == "muse") {
+                    val museTrainingOptIn = rememberMuseTrainingOptIn(runtime, quotaMachine)
+                    MuseTrainingNotice(trainingOptIn = museTrainingOptIn)
+                }
             }
         }
         if (runtimeAvailabilityError == null) content()

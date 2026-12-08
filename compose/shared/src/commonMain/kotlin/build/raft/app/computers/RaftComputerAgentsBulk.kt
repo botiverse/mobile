@@ -825,6 +825,14 @@ internal fun RaftComputerBulkChangeModelDialog(
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
+                    if (runtime.trim() == "muse") {
+                        val museTrainingOptIn =
+                            rememberMuseTrainingOptIn(
+                                runtimeId = runtime,
+                                quotaMachine = machineId?.trim()?.takeIf { it.isNotEmpty() }?.let(::RuntimeQuotaMachine),
+                            )
+                        MuseTrainingNotice(trainingOptIn = museTrainingOptIn)
+                    }
                     RaftField(label = stringResource(Res.string.settings_computers_bulk_model_model)) {
                         RaftSelect(
                             value = model,
