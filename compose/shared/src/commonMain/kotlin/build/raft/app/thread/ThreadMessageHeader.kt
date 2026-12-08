@@ -49,6 +49,7 @@ internal fun ThreadMessageHeaderRow(
     alignEnd: Boolean,
     modifier: Modifier = Modifier,
     time: @Composable (Modifier) -> Unit = {},
+    trailing: @Composable RowScope.() -> Unit = {},
     meta: @Composable RowScope.() -> Unit = {},
     name: @Composable RowScope.(inCluster: Modifier, text: Modifier) -> Unit,
 ) {
@@ -72,6 +73,7 @@ internal fun ThreadMessageHeaderRow(
         }
         // The time is a single text: reading its own baseline lays out no children.
         time(Modifier.alignByBaseline())
+        trailing()
     }
 }
 

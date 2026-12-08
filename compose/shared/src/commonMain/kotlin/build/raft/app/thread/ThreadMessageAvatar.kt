@@ -43,6 +43,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.layout
 import build.raft.designsystem.components.RaftAvatarBadgeBox
 import build.raft.designsystem.components.RaftAvatarSize
 import build.raft.designsystem.components.RaftAvatarTrigger
@@ -62,6 +63,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -161,6 +163,11 @@ internal fun ThreadMessageAvatarSlot(
      * [showTimestamp] shows it (it shows only while the row is pressed). Null: the header has it.
      */
     timestampAccessibilityLabel: String? = null,
+    /**
+     * Continuation row without a header: renders a compact refresh spinner in the already-reserved
+     * avatar gutter without adding height (`#6487`).
+     */
+    showSeedRefreshSpinner: Boolean = false,
 ) {
     val slotLayout = threadMessageMetadataSlotLayout(showAvatar, compactTimestampGutter, showTimestamp)
     // Wide enough for the whole compact clock at any font scale, the same on every row.
@@ -171,6 +178,8 @@ internal fun ThreadMessageAvatarSlot(
     val gutterTimeShowing =
         gutterReveal != null && gutterReveal.active && !showAvatar && compactTimestampGutter &&
             !slotLayout.timestampVisible && timestampLabel.isNotBlank()
+    val seedSpinnerShowing =
+        showSeedRefreshSpinner && !showAvatar && !slotLayout.timestampVisible && !gutterTimeShowing
     Box(
         modifier =
             Modifier
@@ -178,10 +187,16 @@ internal fun ThreadMessageAvatarSlot(
                 .height(slotLayout.heightDp.dp)
                 .then(
                     if (!showAvatar && timestampAccessibilityLabel != null) {
-                        Modifier.clearAndSetSemantics {
-                            contentDescription = timestampAccessibilityLabel
-                            // Tests only: the revealed time has no semantics of its own.
-                            if (gutterTimeShowing) testTag = ThreadTimeRevealLabelTestTag
+                        if (seedSpinnerShowing) {
+                            Modifier.semantics {
+                                contentDescription = timestampAccessibilityLabel
+                            }
+                        } else {
+                            Modifier.clearAndSetSemantics {
+                                contentDescription = timestampAccessibilityLabel
+                                // Tests only: the revealed time has no semantics of its own.
+                                if (gutterTimeShowing) testTag = ThreadTimeRevealLabelTestTag
+                            }
                         }
                     } else {
                         Modifier
@@ -254,6 +269,28 @@ internal fun ThreadMessageAvatarSlot(
                                     Modifier
                                 }
                             )
+                )
+            seedSpinnerShowing ->
+                ThreadMessageSeedRefreshLoadingIndicator(
+                    modifier =
+                        Modifier
+                            .align(Alignment.Center)
+                            .layout { measurable, constraints ->
+                                val placeable =
+                                    measurable.measure(
+                                        constraints.copy(minWidth = 0, minHeight = 0, maxHeight = Constraints.Infinity)
+                                    )
+                                val reportedHeight = placeable.height.coerceAtMost(constraints.maxHeight)
+                                val yOffset =
+                                    if (slotLayout.heightDp > 0f) {
+                                        (reportedHeight - placeable.height) / 2
+                                    } else {
+                                        4.dp.roundToPx()
+                                    }
+                                layout(placeable.width, reportedHeight) {
+                                    placeable.placeRelative(0, yOffset)
+                                }
+                            }
                 )
         }
     }

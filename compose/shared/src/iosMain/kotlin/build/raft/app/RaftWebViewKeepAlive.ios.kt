@@ -34,6 +34,7 @@ import platform.UIKit.UIApplication
 import platform.UIKit.UIApplicationDidBecomeActiveNotification
 import platform.UIKit.UIApplicationDidReceiveMemoryWarningNotification
 import platform.UIKit.UIApplicationState
+import platform.UIKit.UIApplicationWillEnterForegroundNotification
 import platform.UIKit.UIColor
 import platform.WebKit.WKNavigation
 import platform.WebKit.WKNavigationDelegateProtocol
@@ -63,15 +64,29 @@ internal object RaftIosWebViewKeepAlive {
      * If it has not finished by then, abort and dispose it so a stuck background load cannot linger.
      */
     internal const val PREWARM_LOAD_TIMEOUT_MS = 12_000L
+    /**
+     * Grace window after `UIApplicationWillEnterForegroundNotification` /
+     * `UIApplicationDidBecomeActiveNotification` during which overdue expiry, prewarm-timeout, and
+     * background-jetsam `WKWebView` disposals are deferred off the 0-3.0s resume frame window
+     * (`RaftIosResumeFrameSessionTracker`). Evicted entries are still unlinked immediately and
+     * strictly rejected on [take] / [kept] via monotonic time so expired containers are never reused.
+     */
+    internal const val RESUME_SETTLE_GRACE_MS = 3_500L
 
     private val monotonicClock = TimeSource.Monotonic.markNow()
     private val appTabPool = LinkedHashMap<String, RaftIosSandboxWebViewContainer>()
     private var parked: RaftIosSandboxWebViewContainer? = null
+    private var parkedAtMs: Long? = null
     private var expireTimer: NSTimer? = null
     private var prewarmLoadTimeoutTimer: NSTimer? = null
     private var parkedPrewarmStartedAtMs: Long = 0L
     private var parkedPrewarmTraceHandle: MobileWebViewLoadAttemptHandle? = null
     private var memoryWarningObserver: NSObjectProtocol? = null
+    private var willEnterForegroundObserver: NSObjectProtocol? = null
+    private var didBecomeActiveObserver: NSObjectProtocol? = null
+    private var resumeSettleUntilMs: Long? = null
+    private val deferredDisposeQueue = mutableListOf<RaftIosSandboxWebViewContainer>()
+    private var deferredDisposeTimer: NSTimer? = null
 
     private fun isAppTabKey(key: String?): Boolean =
         key != null && key.startsWith(RAFT_APP_BROWSER_KEEP_ALIVE_PREFIX)
@@ -79,6 +94,7 @@ internal object RaftIosWebViewKeepAlive {
     internal var nowMs: () -> Long = { monotonicClock.elapsedNow().inWholeMilliseconds }
     internal var keepAliveTtlMs: Long = KEEP_ALIVE_MS
     internal var prewarmLoadTimeoutMs: Long = PREWARM_LOAD_TIMEOUT_MS
+    internal var resumeSettleGraceMs: Long = RESUME_SETTLE_GRACE_MS
     internal var logInfo: (String) -> Unit = { message -> raftLogInfo(LOG_TAG, message) }
     internal var startPrewarmTrace: (diagnosticsSurface: String?) -> MobileWebViewLoadAttemptHandle = { surface ->
         MobileWebViewLoadTrace.startPrewarm(diagnosticsSurface = surface, useWebContainer = false)
@@ -93,16 +109,112 @@ internal object RaftIosWebViewKeepAlive {
     /** Parked installed Raft App containers. */
     val appTabCount: Int get() = appTabPool.size
 
-    private fun ensureMemoryWarningObserver() {
-        if (memoryWarningObserver != null) return
-        memoryWarningObserver =
-            NSNotificationCenter.defaultCenter.addObserverForName(
-                name = UIApplicationDidReceiveMemoryWarningNotification,
-                `object` = null,
-                queue = NSOperationQueue.mainQueue,
-            ) { _ ->
-                raftWebViewKeepAliveOnMemoryPressure(critical = true)
+    /** Evicted containers awaiting post-resume teardown once the settle window elapses. */
+    internal val deferredDisposeCount: Int get() = deferredDisposeQueue.size
+
+    private fun ensureLifecycleObservers() {
+        val center = NSNotificationCenter.defaultCenter
+        if (memoryWarningObserver == null) {
+            memoryWarningObserver =
+                center.addObserverForName(
+                    name = UIApplicationDidReceiveMemoryWarningNotification,
+                    `object` = null,
+                    queue = NSOperationQueue.mainQueue,
+                ) { _ ->
+                    raftWebViewKeepAliveOnMemoryPressure(critical = true)
+                }
+        }
+        if (willEnterForegroundObserver == null) {
+            willEnterForegroundObserver =
+                center.addObserverForName(
+                    name = UIApplicationWillEnterForegroundNotification,
+                    `object` = null,
+                    queue = NSOperationQueue.mainQueue,
+                ) { _ ->
+                    onAppResuming()
+                }
+        }
+        if (didBecomeActiveObserver == null) {
+            didBecomeActiveObserver =
+                center.addObserverForName(
+                    name = UIApplicationDidBecomeActiveNotification,
+                    `object` = null,
+                    queue = NSOperationQueue.mainQueue,
+                ) { _ ->
+                    onAppResuming()
+                }
+        }
+    }
+
+    internal fun onAppResuming() {
+        val graceMs = resumeSettleGraceMs.coerceAtLeast(0L)
+        if (graceMs <= 0L) return
+        val candidateUntil = nowMs() + graceMs
+        val currentUntil = resumeSettleUntilMs
+        resumeSettleUntilMs = if (currentUntil == null || candidateUntil > currentUntil) candidateUntil else currentUntil
+        if (deferredDisposeQueue.isNotEmpty()) {
+            rescheduleDeferredDisposeTimer()
+        }
+    }
+
+    private fun remainingResumeSettleMs(): Long {
+        val until = resumeSettleUntilMs ?: return 0L
+        val remaining = until - nowMs()
+        if (remaining <= 0L) {
+            resumeSettleUntilMs = null
+            return 0L
+        }
+        return remaining
+    }
+
+    private fun disposeContainer(
+        container: RaftIosSandboxWebViewContainer,
+        deferDuringResume: Boolean,
+    ) {
+        if (deferDuringResume && remainingResumeSettleMs() > 0L) {
+            if (!container.webViewHost.isDisposed && deferredDisposeQueue.none { it === container }) {
+                deferredDisposeQueue += container
             }
+            if (deferredDisposeTimer == null && deferredDisposeQueue.isNotEmpty()) {
+                rescheduleDeferredDisposeTimer()
+            }
+            return
+        }
+        container.webViewHost.dispose()
+    }
+
+    private fun rescheduleDeferredDisposeTimer() {
+        deferredDisposeTimer?.invalidate()
+        deferredDisposeTimer = null
+        if (deferredDisposeQueue.isEmpty()) return
+        val delaySeconds = (remainingResumeSettleMs().coerceAtLeast(50L)) / 1_000.0
+        deferredDisposeTimer =
+            NSTimer.scheduledTimerWithTimeInterval(delaySeconds, repeats = false) { _ ->
+                deferredDisposeTimer = null
+                flushDeferredDisposalsIfReady()
+            }
+    }
+
+    internal fun flushDeferredDisposalsIfReady() {
+        if (!NSThread.isMainThread) {
+            dispatch_async(dispatch_get_main_queue()) { flushDeferredDisposalsIfReady() }
+            return
+        }
+        if (deferredDisposeQueue.isEmpty()) return
+        if (remainingResumeSettleMs() > 0L) {
+            rescheduleDeferredDisposeTimer()
+            return
+        }
+        flushDeferredDisposalsNow()
+    }
+
+    private fun flushDeferredDisposalsNow() {
+        deferredDisposeTimer?.invalidate()
+        deferredDisposeTimer = null
+        if (deferredDisposeQueue.isEmpty()) return
+        val pending = deferredDisposeQueue.toList()
+        deferredDisposeQueue.clear()
+        pending.forEach { it.webViewHost.dispose() }
     }
 
     /** Takes the healthy container parked under [key] (now owned by the caller), or null. */
@@ -126,10 +238,12 @@ internal object RaftIosWebViewKeepAlive {
             return container
         }
         dropIfOtherThemeMode()
+        dropIfExpired()
         val container = parked ?: return null
         val prewarmHandle = parkedPrewarmTraceHandle
         cancelParkedTimers()
         parked = null
+        parkedAtMs = null
         parkedPrewarmStartedAtMs = 0L
         parkedPrewarmTraceHandle = null
         val host = container.webViewHost
@@ -166,7 +280,7 @@ internal object RaftIosWebViewKeepAlive {
         if (!NSThread.isMainThread) return false
         val host = container.webViewHost
         val key = host.keepAliveKey ?: return false
-        ensureMemoryWarningObserver()
+        ensureLifecycleObservers()
         if (isAppTabKey(key)) {
             if (
                 !host.isHealthyForKeepAlive(requireLoaded = true) ||
@@ -196,6 +310,7 @@ internal object RaftIosWebViewKeepAlive {
                 val prewarmHandle = parkedPrewarmTraceHandle
                 cancelParkedTimers()
                 parked = null
+                parkedAtMs = null
                 parkedPrewarmStartedAtMs = 0L
                 parkedPrewarmTraceHandle = null
                 val reason = if (host.mainFrameLoadFailed) "load_error" else "refused"
@@ -217,12 +332,13 @@ internal object RaftIosWebViewKeepAlive {
         }
         host.detachForKeepAlive()
         parked = container
+        parkedAtMs = nowMs()
         cancelParkedTimers()
         val ttlSeconds = (keepAliveTtlMs.coerceAtLeast(1L)) / 1_000.0
         expireTimer =
             NSTimer.scheduledTimerWithTimeInterval(ttlSeconds, repeats = false) { _ ->
                 expireTimer = null
-                drop("expired")
+                drop("expired", deferDisposeDuringResume = true)
             }
         if (host.isMainFrameLoadInFlight) {
             parkedPrewarmStartedAtMs = nowMs()
@@ -247,6 +363,7 @@ internal object RaftIosWebViewKeepAlive {
         if (config.effectiveStoragePartition != RaftWebViewStoragePartition.Default) return false
         if (isAppTabKey(key)) return false
         dropIfOtherThemeMode()
+        dropIfExpired()
         dropIfLoadFailed()
         val current = parked
         if (
@@ -307,6 +424,7 @@ internal object RaftIosWebViewKeepAlive {
         val prewarmHandle = parkedPrewarmTraceHandle
         cancelParkedTimers()
         parked = null
+        parkedAtMs = null
         parkedPrewarmStartedAtMs = 0L
         parkedPrewarmTraceHandle = null
         prewarmHandle?.finish(
@@ -352,6 +470,7 @@ internal object RaftIosWebViewKeepAlive {
         val prewarmHandle = parkedPrewarmTraceHandle
         cancelParkedTimers()
         parked = null
+        parkedAtMs = null
         parkedPrewarmStartedAtMs = 0L
         parkedPrewarmTraceHandle = null
         prewarmHandle?.finish(
@@ -359,13 +478,14 @@ internal object RaftIosWebViewKeepAlive {
             errorCode = MobileWebViewLoadErrorCode.Timeout,
             uiErrorShown = false,
         )
-        container.webViewHost.dispose()
+        disposeContainer(container, deferDuringResume = true)
         logInfo("keep_alive result=aborted_timeout reason=prewarm_load_timeout elapsedMs=$elapsedMs")
     }
 
     fun kept(key: String): RaftIosSandboxWebViewContainer? {
         if (!NSThread.isMainThread) return null
         dropIfOtherThemeMode()
+        dropIfExpired()
         dropIfLoadFailed()
         return parked?.takeIf {
             it.webViewHost.isHealthyForKeepAlive(requireLoaded = false) &&
@@ -378,6 +498,7 @@ internal object RaftIosWebViewKeepAlive {
         val trimmed = prefix.trim()
         if (trimmed.isEmpty()) return false
         dropIfOtherThemeMode()
+        dropIfExpired()
         dropIfLoadFailed()
         val key = parked?.takeIf { it.webViewHost.isHealthyForKeepAlive(requireLoaded = false) }?.webViewHost?.keepAliveKey
         return key != null && key.startsWith(trimmed)
@@ -388,10 +509,11 @@ internal object RaftIosWebViewKeepAlive {
             dispatch_async(dispatch_get_main_queue()) { dropIfSame(container, reason) }
             return
         }
+        val deferDuringResume = reason == "content_process_gone"
         val matchingTabKey = appTabPool.entries.firstOrNull { it.value === container }?.key
         if (matchingTabKey != null) {
             appTabPool.remove(matchingTabKey)
-            container.webViewHost.dispose()
+            disposeContainer(container, deferDuringResume = deferDuringResume)
             RaftMobileWebPanelCoordinator.process.onTabKeepAliveDropped(matchingTabKey)
             logInfo("ios_app_pool result=dropped reason=$reason")
             return
@@ -400,10 +522,11 @@ internal object RaftIosWebViewKeepAlive {
         val prewarmHandle = parkedPrewarmTraceHandle
         cancelParkedTimers()
         parked = null
+        parkedAtMs = null
         parkedPrewarmStartedAtMs = 0L
         parkedPrewarmTraceHandle = null
         finishPrewarmHandleForDrop(prewarmHandle, reason)
-        container.webViewHost.dispose()
+        disposeContainer(container, deferDuringResume = deferDuringResume)
         logInfo("keep_alive result=dropped reason=$reason")
     }
 
@@ -446,19 +569,26 @@ internal object RaftIosWebViewKeepAlive {
         logInfo("ios_app_pool result=cleared count=${containers.size} reason=$reason")
     }
 
-    fun drop(reason: String) {
+    fun drop(
+        reason: String,
+        deferDisposeDuringResume: Boolean = false,
+    ) {
         if (!NSThread.isMainThread) {
-            dispatch_async(dispatch_get_main_queue()) { drop(reason) }
+            dispatch_async(dispatch_get_main_queue()) { drop(reason, deferDisposeDuringResume) }
             return
+        }
+        if (reason == "memory_warning") {
+            flushDeferredDisposalsNow()
         }
         val prewarmHandle = parkedPrewarmTraceHandle
         cancelParkedTimers()
+        parkedAtMs = null
         parkedPrewarmStartedAtMs = 0L
         parkedPrewarmTraceHandle = null
         val container = parked ?: return
         parked = null
         finishPrewarmHandleForDrop(prewarmHandle, reason)
-        container.webViewHost.dispose()
+        disposeContainer(container, deferDuringResume = deferDisposeDuringResume)
         logInfo("keep_alive result=dropped reason=$reason")
     }
 
@@ -469,12 +599,17 @@ internal object RaftIosWebViewKeepAlive {
         }
         dropAppTabs(reason)
         drop(reason)
+        flushDeferredDisposalsNow()
     }
 
     internal fun resetTestHooks() {
+        flushDeferredDisposalsNow()
         nowMs = { monotonicClock.elapsedNow().inWholeMilliseconds }
         keepAliveTtlMs = KEEP_ALIVE_MS
         prewarmLoadTimeoutMs = PREWARM_LOAD_TIMEOUT_MS
+        resumeSettleGraceMs = RESUME_SETTLE_GRACE_MS
+        resumeSettleUntilMs = null
+        parkedAtMs = null
         logInfo = { message -> raftLogInfo(LOG_TAG, message) }
         parkedPrewarmTraceHandle = null
         startPrewarmTrace = { surface ->
@@ -496,6 +631,18 @@ internal object RaftIosWebViewKeepAlive {
         val container = parked ?: return
         if (container.webViewHost.builtDark != RaftAppThemeState.isDark) {
             drop("theme_mode_changed")
+        }
+    }
+
+    private fun isParkedExpired(): Boolean {
+        if (parked == null) return false
+        val startedAt = parkedAtMs ?: return false
+        return nowMs() - startedAt >= keepAliveTtlMs.coerceAtLeast(1L)
+    }
+
+    private fun dropIfExpired() {
+        if (isParkedExpired()) {
+            drop("expired", deferDisposeDuringResume = true)
         }
     }
 
@@ -860,7 +1007,12 @@ internal actual fun RaftWebViewPrewarmEffect(config: RaftWebViewConfig?) {
 internal object RaftIosWebViewSpare {
     /** The spare's own document (an empty one: it only starts WebKit). */
     const val BLANK_URL = RAFT_WEB_VIEW_SPARE_BLANK_URL
-    private const val WARM_DELAY_SECONDS = 2.0
+    /**
+     * Strictly past the 3.0s foreground-resume frame window (`RaftIosResumeFrameSessionTracker`)
+     * and staggered from `RAFT_ARTIFACT_VIEWER_PREWARM_DELAY_MS` (3.5s) so `WKWebView` allocation
+     * never competes with resume frames.
+     */
+    internal const val WARM_DELAY_SECONDS = 4.5
     private const val REFILL_DELAY_SECONDS = 5.0
     private const val LOG_TAG = "SlockWebViewWarmup"
 
@@ -885,7 +1037,11 @@ internal object RaftIosWebViewSpare {
             raftWebViewKeepAliveOnMemoryPressure(critical = true)
         }
         center.addObserverForName(UIApplicationDidBecomeActiveNotification, null, NSOperationQueue.mainQueue) { _ ->
-            refillLater(WARM_DELAY_SECONDS)
+            if (slot.isEmpty) {
+                timer?.invalidate()
+                timer = null
+                refillLater(WARM_DELAY_SECONDS)
+            }
         }
         refillLater(WARM_DELAY_SECONDS)
     }

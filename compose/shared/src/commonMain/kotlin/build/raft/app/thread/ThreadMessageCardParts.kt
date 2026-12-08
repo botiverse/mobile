@@ -283,13 +283,14 @@ internal fun ThreadMessageLocalSendStatus(
 /**
  * Reveal delay for an untruncated Activity preview stand-in ([RaftThreadMessageItem.activityPreviewSeed])
  * while canonical hydration is still in flight (Hands 60eace4a): fast prewarm hits stay quiet,
- * while slow fetches waiting on structured content (action cards, attachments) show the subtle
- * loading spinner beneath the preview text instead of leaving bare plain text.
+ * while slow fetches waiting on structured content (action cards, attachments) reveal a subtle
+ * loading spinner in an already-present header or continuation gutter slot
+ * ([ThreadMessageSeedRefreshLoadingIndicator]) without changing row height (`#6487`).
  */
 internal const val ThreadActivityPreviewSeedLoadingRevealDelayMs = 250L
 
 /**
- * Whether an untruncated Activity preview stand-in should display [ThreadMessageFullBodyLoadingIndicator]
+ * Whether an untruncated Activity preview stand-in should display [ThreadMessageSeedRefreshLoadingIndicator]
  * while the conversation refresh is still in flight (Hands 60eace4a). Cut previews keep their
  * immediate indicator via [hasActivityCutBody].
  */
@@ -302,6 +303,23 @@ internal fun threadMessageShowsSeedRefreshLoadingIndicator(
         !message.isRetracted &&
         !message.hiddenForMe &&
         activityPreviewRefreshing
+
+/**
+ * Compact loading spinner for an untruncated Activity preview stand-in
+ * ([RaftThreadMessageItem.activityPreviewSeed]) while canonical hydration is still in flight.
+ * Rendered inside an already-present header trailing slot or continuation gutter slot with no
+ * extra vertical padding so delayed reveal at [ThreadActivityPreviewSeedLoadingRevealDelayMs] and
+ * dismissal on hydration never shift message row height (`#6487`).
+ */
+@Composable
+internal fun ThreadMessageSeedRefreshLoadingIndicator(modifier: Modifier = Modifier) {
+    RaftSpinner(
+        modifier = modifier,
+        size = RaftSpinnerSize.Xs,
+        color = RaftColor.TextMutedGray,
+        contentDescription = stringResource(Res.string.thread_message_loading_full),
+    )
+}
 
 /**
  * artin 10-26: ends a message whose body is a cut Activity preview while the full message loads

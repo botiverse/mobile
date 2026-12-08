@@ -60,6 +60,7 @@ class WebContainerKeepAlivePool<T : WebPooledContainer>(
     private val ttlMs: Long = 10 * 60_000L,
     private val nowMs: () -> Long = ::webContainerMonotonicMillis,
     private val telemetrySink: WebContainerTelemetrySink? = null,
+    private val destroyExpired: (T) -> Unit = { it.destroy() },
 ) {
     init {
         require(maxEntries >= 0) { "maxEntries must be >= 0." }
@@ -254,6 +255,14 @@ class WebContainerKeepAlivePool<T : WebPooledContainer>(
         return true
     }
 
+    /** Removes the entry holding the exact [container] instance without calling [WebPooledContainer.destroy]. */
+    fun detachIfSame(container: T): Boolean {
+        val targetKey = entries.entries.firstOrNull { it.value.container === container }?.key ?: return false
+        entries.remove(targetKey) ?: return false
+        emitPoolEvent("dropped", targetKey.keepAliveKey)
+        return true
+    }
+
     /**
      * Evicts and destroys any parked containers whose main-frame load is still in flight
      * (except [exceptKey] when the foreground caller is adopting that exact entry). Already
@@ -337,7 +346,7 @@ class WebContainerKeepAlivePool<T : WebPooledContainer>(
         val expiredKeys = entries.entries.filter { now - it.value.parkedAtMs >= ttlMs }.map { it.key }
         for (key in expiredKeys) {
             entries.remove(key)?.let { removed ->
-                removed.container.destroy()
+                destroyExpired(removed.container)
                 emitPoolEvent("evict_ttl", key.keepAliveKey)
             }
         }

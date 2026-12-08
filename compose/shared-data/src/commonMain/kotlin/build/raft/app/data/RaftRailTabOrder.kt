@@ -3,6 +3,8 @@ package build.raft.app.data
 import build.raft.app.RaftCoreInternalApi
 import build.raft.app.data.realtime.ProcessRaftSocketDowntime
 
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -183,13 +185,15 @@ private val railTabOrderJson = Json { ignoreUnknownKeys = true }
  * it). A drop shows at once and sends one `PATCH auth/me` with the complete order; a failed save
  * puts the previous order back (unless a later drop replaced it) and says so once. The last save
  * wins, across devices too. Reads are single-flight, and a read that started before a drop never
- * overrides it. Main-thread confined: [scope] runs on the main dispatcher.
+ * overrides it. Internal bookkeeping and state transitions are guarded by [stateLock] so UI
+ * dispatches and off-main [scope] coroutines never race.
  */
 @RaftCoreInternalApi class SharedRailTabOrderStore(
     private val dataSource: RailTabOrderDataSource,
     private val scope: CoroutineScope,
     private val logger: (String) -> Unit = {},
 ) {
+    private val stateLock = SynchronizedObject()
     private val mutableState = MutableStateFlow(SharedRailTabOrderState())
     val state: StateFlow<SharedRailTabOrderState> = mutableState.asStateFlow()
 
@@ -204,11 +208,15 @@ private val railTabOrderJson = Json { ignoreUnknownKeys = true }
     fun dispatch(intent: SharedRailTabOrderIntent) {
         when (intent) {
             is SharedRailTabOrderIntent.SessionLoaded -> sessionLoaded(intent.accountId, intent.savedOrder)
-            is SharedRailTabOrderIntent.RailShown -> railShown = intent.shown
+            is SharedRailTabOrderIntent.RailShown -> synchronized(stateLock) { railShown = intent.shown }
             SharedRailTabOrderIntent.Refresh -> refresh()
             is SharedRailTabOrderIntent.Reorder -> reorder(intent.order)
             SharedRailTabOrderIntent.ConsumeEffect ->
-                if (mutableState.value.effect != null) mutableState.value = mutableState.value.copy(effect = null, effectTraceId = null)
+                synchronized(stateLock) {
+                    if (mutableState.value.effect != null) {
+                        mutableState.value = mutableState.value.copy(effect = null, effectTraceId = null)
+                    }
+                }
         }
     }
 
@@ -222,79 +230,116 @@ private val railTabOrderJson = Json { ignoreUnknownKeys = true }
             appForeground.collect { foreground ->
                 val returned = foreground && previous == false
                 previous = foreground
-                if (returned && railShown && !shouldSkipForegroundRefresh()) refresh()
+                val shown = synchronized(stateLock) { railShown }
+                if (returned && shown && !shouldSkipForegroundRefresh()) refresh()
             }
         }
 
     private fun sessionLoaded(accountId: String, savedOrder: List<String>?) {
-        val current = mutableState.value
-        if (current.accountId != accountId) {
-            // Another account: nothing of the last one's applies.
-            generation += 1
-            accountEpoch += 1
-            refreshJob?.cancel()
-            refreshJob = null
-            savesInFlight = 0
-            mutableState.value = SharedRailTabOrderState(accountId = accountId, order = normalizeRaftRailTabOrder(savedOrder))
-            return
-        }
-        // A save on its way answers with the newer order.
-        if (savesInFlight > 0) return
-        apply(normalizeRaftRailTabOrder(savedOrder))
+        val cancelledRefresh =
+            synchronized(stateLock) {
+                val current = mutableState.value
+                if (current.accountId != accountId) {
+                    // Another account: nothing of the last one's applies.
+                    generation += 1
+                    accountEpoch += 1
+                    val existingRefresh = refreshJob
+                    refreshJob = null
+                    savesInFlight = 0
+                    mutableState.value = SharedRailTabOrderState(accountId = accountId, order = normalizeRaftRailTabOrder(savedOrder))
+                    existingRefresh
+                } else {
+                    // A save on its way answers with the newer order.
+                    if (savesInFlight == 0) {
+                        applyLocked(normalizeRaftRailTabOrder(savedOrder))
+                    }
+                    null
+                }
+            }
+        cancelledRefresh?.cancel()
     }
 
     private fun refresh() {
-        if (mutableState.value.accountId == null || refreshJob?.isActive == true || savesInFlight > 0) return
-        val mine = generation
-        refreshJob =
+        val mine =
+            synchronized(stateLock) {
+                if (mutableState.value.accountId == null || refreshJob?.isActive == true || savesInFlight > 0) return
+                generation
+            }
+        val job =
             scope.launch {
                 val result = dataSource.readOrder()
-                if (mine != generation || savesInFlight > 0 || result !is DataResult.Content) return@launch
-                apply(normalizeRaftRailTabOrder(result.data))
+                synchronized(stateLock) {
+                    if (mine != generation || savesInFlight > 0 || result !is DataResult.Content) return@synchronized
+                    applyLocked(normalizeRaftRailTabOrder(result.data))
+                }
             }
+        synchronized(stateLock) {
+            if (mine == generation && savesInFlight == 0 && refreshJob?.isActive != true) {
+                refreshJob = job
+            } else {
+                job.cancel()
+            }
+        }
     }
 
     private fun reorder(requested: List<String>) {
-        val current = mutableState.value
-        if (current.accountId == null) return
         val order = normalizeRaftRailTabOrder(requested)
-        if (order == current.order) return
-        val previous = current.order
-        val mine = ++generation
-        val epoch = accountEpoch
-        refreshJob?.cancel()
-        refreshJob = null
-        savesInFlight += 1
-        mutableState.value = current.copy(order = order, effect = null, effectTraceId = null)
+        var previous: List<String> = emptyList()
+        var mine = 0L
+        var epoch = 0L
+        var cancelledRefresh: Job? = null
+        val accepted =
+            synchronized(stateLock) {
+                val current = mutableState.value
+                if (current.accountId == null || order == current.order) return@synchronized false
+                previous = current.order
+                mine = ++generation
+                epoch = accountEpoch
+                cancelledRefresh = refreshJob
+                refreshJob = null
+                savesInFlight += 1
+                mutableState.value = current.copy(order = order, effect = null, effectTraceId = null)
+                true
+            }
+        if (!accepted) return
+        cancelledRefresh?.cancel()
         logger("rail_tab_order_save_start order=${order.joinToString(",")}")
         scope.launch {
             val result =
                 try {
                     dataSource.saveOrder(order)
                 } finally {
-                    if (epoch == accountEpoch) savesInFlight -= 1
+                    synchronized(stateLock) {
+                        if (epoch == accountEpoch) savesInFlight -= 1
+                    }
                 }
-            // A later drop (or another account) replaced this one: its own answer decides.
-            if (mine != generation) return@launch
-            when (result) {
-                is DataResult.Content -> {
-                    logger("rail_tab_order_save_result result=content")
-                    apply(normalizeRaftRailTabOrder(result.data ?: order))
+            val outcomeLog =
+                synchronized(stateLock) {
+                    // A later drop (or another account) replaced this one: its own answer decides.
+                    if (mine != generation) return@synchronized null
+                    when (result) {
+                        is DataResult.Content -> {
+                            applyLocked(normalizeRaftRailTabOrder(result.data ?: order))
+                            "rail_tab_order_save_result result=content"
+                        }
+                        else -> {
+                            mutableState.value =
+                                mutableState.value.copy(
+                                    order = previous,
+                                    effect = SharedRailTabOrderEffect.SaveFailed,
+                                    effectTraceId = result.failureTraceIdOrNull(),
+                                )
+                            "rail_tab_order_save_result result=error"
+                        }
+                    }
                 }
-                else -> {
-                    logger("rail_tab_order_save_result result=error")
-                    mutableState.value =
-                        mutableState.value.copy(
-                            order = previous,
-                            effect = SharedRailTabOrderEffect.SaveFailed,
-                            effectTraceId = result.failureTraceIdOrNull(),
-                        )
-                }
+            if (outcomeLog != null) {
+                logger(outcomeLog)
             }
         }
     }
 
-    private fun apply(order: List<String>) {
+    private fun applyLocked(order: List<String>) {
         if (mutableState.value.order != order) mutableState.value = mutableState.value.copy(order = order)
     }
 }
