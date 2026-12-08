@@ -253,6 +253,18 @@ import kotlinx.coroutines.CancellationException
     suspend fun touchUserAccess(scope: SyncScopeKey) {}
 
     /**
+     * Best-effort user-access touch for a conversation identified by [channelId] and
+     * [allowedScopeKinds] when opened from in-memory cache (skipping a durable timeline read).
+     * Resolves the stored scope inside [allowedScopeKinds] and refreshes `lastUserAccessAtMs`
+     * (plus its parent channel/DM for reply threads). No-op when absent from SQLite.
+     */
+    suspend fun touchConversationUserAccess(
+        partition: DurablePartitionKey,
+        channelId: SyncScopeId,
+        allowedScopeKinds: Set<String>,
+    ) {}
+
+    /**
      * Unified Message Sync Engine Phase 2a: reactive scope observer backed by the SQLite store's
      * invalidation bus (`null` for minimal test fakes without an invalidation bus).
      */
@@ -485,6 +497,15 @@ const val CANONICAL_MESSAGE_V2_TASK_SCOPE_KIND: String = "task"
     }
 
     override suspend fun touchUserAccess(scope: SyncScopeKey) {
+        touchUserAccessBestEffort(scope)
+    }
+
+    override suspend fun touchConversationUserAccess(
+        partition: DurablePartitionKey,
+        channelId: SyncScopeId,
+        allowedScopeKinds: Set<String>,
+    ) {
+        val scope = resolveScope(partition, channelId, allowedScopeKinds) ?: return
         touchUserAccessBestEffort(scope)
     }
 

@@ -4,6 +4,7 @@ package build.raft.app.thread
 
 import build.raft.app.RaftThreadSurfaceKind
 import build.raft.app.network.sync.CanonicalMessageEnvelopeV2
+import build.raft.app.network.sync.MessageSyncScopeChangeReason
 import build.raft.app.network.sync.UnifiedScopeProjection
 import build.raft.app.network.sync.toThreadMessageItem
 
@@ -24,6 +25,9 @@ internal fun applyUnifiedScopeProjectionToPayload(
     diagnostics: (String) -> Unit = {},
 ): RaftThreadScreenPayload {
     if (projection.evicted) {
+        if (projection.lastChangeReason != MessageSyncScopeChangeReason.ScopeEvicted) {
+            return currentPayload
+        }
         val isReplyThread = currentPayload.surfaceKind == RaftThreadSurfaceKind.ReplyThread
         return currentPayload.copy(
             messages = emptyList(),

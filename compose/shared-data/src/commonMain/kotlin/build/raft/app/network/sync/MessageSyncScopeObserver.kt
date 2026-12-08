@@ -17,12 +17,18 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
  * Unified Message Sync Engine Phase 2a (RFC v9): why a scope's durable state changed.
+ *
+ * [ScopeEvicted] is strictly reserved for authoritative access revocation or server-confirmed scope
+ * removal (`clearScope` / `reconcileServerVisibleScopes`). Local LRU/TTL/cap cache pruning emits
+ * [RetentionPruned] so open conversation UIs never mistake cache eviction for lost access.
  */
 @RaftCoreInternalApi
 enum class MessageSyncScopeChangeReason {
@@ -30,6 +36,7 @@ enum class MessageSyncScopeChangeReason {
     PreviewWrite,
     ViewerOverlayWrite,
     ScopeEvicted,
+    RetentionPruned,
     PartitionCleared,
 }
 
@@ -56,8 +63,17 @@ data class MessageSyncScopeChangeEvent(
  */
 @RaftCoreInternalApi
 class MessageSyncScopeInvalidationBus {
+    private data class ActiveScopeRegistration(
+        val id: Long,
+        val partition: DurablePartitionKey,
+        val scopeId: SyncScopeId,
+        val scopeKinds: Set<String>?,
+    )
+
     private val lock = SynchronizedObject()
     private var revisionCounter: Long = 0L
+    private var nextRegistrationId: Long = 0L
+    private val activeRegistrations = LinkedHashMap<Long, ActiveScopeRegistration>()
     private val _events =
         MutableSharedFlow<MessageSyncScopeChangeEvent>(
             replay = 0,
@@ -67,6 +83,66 @@ class MessageSyncScopeInvalidationBus {
     val events: SharedFlow<MessageSyncScopeChangeEvent> = _events.asSharedFlow()
 
     fun currentRevision(): Long = synchronized(lock) { revisionCounter }
+
+    /**
+     * Pins an actively observed scope (or its watched parent channel/DM) against local LRU/TTL/cap
+     * cache retention while a UI surface is viewing it. Returns an idempotent release handle.
+     */
+    fun registerActiveObservation(
+        partition: DurablePartitionKey,
+        scopeId: SyncScopeId,
+        scopeKinds: Set<String>?,
+    ): () -> Unit {
+        val cleanId = scopeId.trim()
+        if (cleanId.isEmpty()) return {}
+        val normalizedKinds = scopeKinds?.mapNotNull { it.trim().takeIf(String::isNotEmpty) }?.toSet()?.takeIf { it.isNotEmpty() }
+        val registrationId =
+            synchronized(lock) {
+                nextRegistrationId += 1L
+                val id = nextRegistrationId
+                activeRegistrations[id] =
+                    ActiveScopeRegistration(
+                        id = id,
+                        partition = partition,
+                        scopeId = cleanId,
+                        scopeKinds = normalizedKinds,
+                    )
+                id
+            }
+        return {
+            synchronized(lock) {
+                activeRegistrations.remove(registrationId)
+            }
+        }
+    }
+
+    /** Returns whether [scope] currently has at least one active observer in this process. */
+    fun isScopeActivelyObserved(scope: SyncScopeKey): Boolean =
+        synchronized(lock) {
+            activeRegistrations.values.any { reg ->
+                reg.partition == scope.partition &&
+                    reg.scopeId == scope.scopeId &&
+                    (reg.scopeKinds == null || scope.scopeKind in reg.scopeKinds)
+            }
+        }
+
+    /**
+     * Captures a point-in-time matcher for actively observed scopes inside [partition] so SQLite
+     * retention transactions never hold the bus lock while running queries.
+     */
+    internal fun activeObservedMatcher(partition: DurablePartitionKey): (SyncScopeKey) -> Boolean {
+        val snapshot =
+            synchronized(lock) {
+                activeRegistrations.values.filter { it.partition == partition }
+            }
+        if (snapshot.isEmpty()) return { false }
+        return { scope ->
+            snapshot.any { reg ->
+                reg.scopeId == scope.scopeId &&
+                    (reg.scopeKinds == null || scope.scopeKind in reg.scopeKinds)
+            }
+        }
+    }
 
     fun emit(
         partition: DurablePartitionKey,
@@ -193,150 +269,193 @@ class MessageSyncScopeObserver(
                     parentScopeKind = parentWatch.parentScopeKind?.trim()?.takeIf { it.isNotEmpty() },
                 )
 
-        return channelFlow {
-            if (!isSessionCurrent()) return@channelFlow
+        return flow {
+            if (!isSessionCurrent()) return@flow
 
-            val pendingLock = SynchronizedObject()
-            var pendingEvicted = false
-            var pendingReason: MessageSyncScopeChangeReason? = null
-            var pendingRevision = 0L
-            val trigger = Channel<Unit>(Channel.CONFLATED)
-
-            fun matches(event: MessageSyncScopeChangeEvent): Boolean {
-                // Strict (environmentId, serverId, principalId, consumerId) partition isolation.
-                if (event.partition != partition) return false
-                if (event.reason == MessageSyncScopeChangeReason.PartitionCleared) return true
-                if (
-                    event.scopeId == cleanScopeId &&
-                    (event.scopeKind == null || event.scopeKind in allowedScopeKinds)
-                ) {
-                    return true
-                }
-                if (normalizedParentWatch != null) {
-                    val matchesParentChannel =
-                        event.scopeId == normalizedParentWatch.parentChannelId &&
-                            (
-                                normalizedParentWatch.parentScopeKind == null ||
-                                    event.scopeKind == null ||
-                                    event.scopeKind == normalizedParentWatch.parentScopeKind
-                                )
-                    if (matchesParentChannel) {
-                        if (event.reason == MessageSyncScopeChangeReason.ScopeEvicted) return true
-                        if (event.touchedMessageIds.isEmpty() || normalizedParentWatch.parentMessageId in event.touchedMessageIds) {
-                            return true
-                        }
-                    } else if (normalizedParentWatch.parentMessageId in event.touchedMessageIds) {
-                        return true
-                    }
-                }
-                return false
-            }
-
-            // Subscribe BEFORE reading the initial snapshot so zero invalidations can slip in between.
-            val listenerJob =
-                launch(start = CoroutineStart.UNDISPATCHED) {
-                    invalidationBus.events.collect { event ->
-                        if (!isSessionCurrent()) {
-                            trigger.close()
-                            return@collect
-                        }
-                        if (!matches(event)) return@collect
-                        val isEviction =
-                            event.reason == MessageSyncScopeChangeReason.ScopeEvicted ||
-                                event.reason == MessageSyncScopeChangeReason.PartitionCleared
-                        synchronized(pendingLock) {
-                            pendingEvicted = isEviction
-                            pendingReason = event.reason
-                            pendingRevision = maxOf(pendingRevision, event.revision)
-                        }
-                        trigger.trySend(Unit)
-                    }
+            // Pin the actively observed scope (and its parent channel/DM for reply threads)
+            // synchronously on collection start before any suspension so concurrent background
+            // resume/retention writes never evict a conversation currently on screen.
+            val releaseObservedScope =
+                invalidationBus.registerActiveObservation(
+                    partition = partition,
+                    scopeId = cleanScopeId,
+                    scopeKinds = allowedScopeKinds,
+                )
+            val releaseObservedParent =
+                normalizedParentWatch?.let { watch ->
+                    invalidationBus.registerActiveObservation(
+                        partition = partition,
+                        scopeId = watch.parentChannelId,
+                        scopeKinds = watch.parentScopeKind?.let(::setOf),
+                    )
                 }
 
             try {
-                if (emitInitialSnapshot) {
-                    val initialRevision = invalidationBus.currentRevision()
-                    val initialSnapshot =
-                        readProjectionSnapshot(
-                            partition = partition,
-                            scopeId = cleanScopeId,
-                            allowedScopeKinds = allowedScopeKinds,
-                            fallbackScopeKind = fallbackScopeKind,
-                            unifiedMessageStoreEnabled = true,
-                            parentWatch = normalizedParentWatch,
-                            historyLimited = historyLimited,
-                            lastChangeReason = null,
-                            revision = initialRevision,
-                            dbDispatcher = dbDispatcher,
-                        )
-                    if (!isSessionCurrent()) return@channelFlow
-                    send(initialSnapshot)
-                }
+                emitAll(
+                    channelFlow {
+                        if (!isSessionCurrent()) return@channelFlow
 
-                for (signal in trigger) {
-                    @Suppress("UNUSED_EXPRESSION")
-                    signal
-                    if (!isSessionCurrent()) break
-                    val (isEvicted, reason, revision) =
-                        synchronized(pendingLock) {
-                            val snapshot = Triple(pendingEvicted, pendingReason, pendingRevision)
-                            pendingEvicted = false
-                            snapshot
+                        val pendingLock = SynchronizedObject()
+                        var pendingEvicted = false
+                        var pendingReason: MessageSyncScopeChangeReason? = null
+                        var pendingRevision = 0L
+                        val trigger = Channel<Unit>(Channel.CONFLATED)
+
+                        fun matches(event: MessageSyncScopeChangeEvent): Boolean {
+                            // Strict (environmentId, serverId, principalId, consumerId) partition isolation.
+                            if (event.partition != partition) return false
+                            if (event.reason == MessageSyncScopeChangeReason.PartitionCleared) return true
+                            if (
+                                event.scopeId == cleanScopeId &&
+                                (event.scopeKind == null || event.scopeKind in allowedScopeKinds)
+                            ) {
+                                return true
+                            }
+                            if (normalizedParentWatch != null) {
+                                val matchesParentChannel =
+                                    event.scopeId == normalizedParentWatch.parentChannelId &&
+                                        (
+                                            normalizedParentWatch.parentScopeKind == null ||
+                                                event.scopeKind == null ||
+                                                event.scopeKind == normalizedParentWatch.parentScopeKind
+                                            )
+                                if (matchesParentChannel) {
+                                    if (
+                                        event.reason == MessageSyncScopeChangeReason.ScopeEvicted ||
+                                        event.reason == MessageSyncScopeChangeReason.RetentionPruned
+                                    ) {
+                                        return true
+                                    }
+                                    if (event.touchedMessageIds.isEmpty() || normalizedParentWatch.parentMessageId in event.touchedMessageIds) {
+                                        return true
+                                    }
+                                } else if (normalizedParentWatch.parentMessageId in event.touchedMessageIds) {
+                                    return true
+                                }
+                            }
+                            return false
                         }
-                    if (!isSessionCurrent()) break
-                    if (isEvicted) {
-                        val evictedScope =
-                            SyncScopeKey(
-                                partition = partition,
-                                scopeId = cleanScopeId,
-                                scopeKind = fallbackScopeKind,
-                            )
-                        send(
-                            UnifiedScopeProjection(
-                                scope = evictedScope,
-                                canonicalEnvelopes = emptyList(),
-                                unknownFieldsByFactId = emptyMap(),
-                                previews = emptyList(),
-                                segments = emptyList(),
-                                hiddenForMeMessageIds = emptySet(),
-                                knownReplyCount = null,
-                                coverageSummary =
-                                    deriveScopeCoverageSummary(
-                                        segments = emptyList(),
-                                        localCanonicalCount = 0,
-                                        localPreviewCount = 0,
-                                        knownReplyCount = null,
+
+                        // Subscribe BEFORE reading the initial snapshot so zero invalidations can slip in between.
+                        val listenerJob =
+                            launch(start = CoroutineStart.UNDISPATCHED) {
+                                invalidationBus.events.collect { event ->
+                                    if (!isSessionCurrent()) {
+                                        trigger.close()
+                                        return@collect
+                                    }
+                                    if (!matches(event)) return@collect
+                                    val isEviction =
+                                        event.reason == MessageSyncScopeChangeReason.ScopeEvicted ||
+                                            event.reason == MessageSyncScopeChangeReason.RetentionPruned ||
+                                            event.reason == MessageSyncScopeChangeReason.PartitionCleared
+                                    synchronized(pendingLock) {
+                                        val preserveAuthoritativeEviction =
+                                            pendingEvicted &&
+                                                pendingReason == MessageSyncScopeChangeReason.ScopeEvicted &&
+                                                event.reason == MessageSyncScopeChangeReason.RetentionPruned
+                                        if (!preserveAuthoritativeEviction) {
+                                            pendingEvicted = isEviction
+                                            pendingReason = event.reason
+                                        }
+                                        pendingRevision = maxOf(pendingRevision, event.revision)
+                                    }
+                                    trigger.trySend(Unit)
+                                }
+                            }
+
+                        try {
+                            if (emitInitialSnapshot) {
+                                val initialRevision = invalidationBus.currentRevision()
+                                val initialSnapshot =
+                                    readProjectionSnapshot(
+                                        partition = partition,
+                                        scopeId = cleanScopeId,
+                                        allowedScopeKinds = allowedScopeKinds,
+                                        fallbackScopeKind = fallbackScopeKind,
+                                        unifiedMessageStoreEnabled = true,
+                                        parentWatch = normalizedParentWatch,
                                         historyLimited = historyLimited,
-                                    ),
-                                parentCanonicalFact = null,
-                                parentPreview = null,
-                                parentHiddenForMe = false,
-                                evicted = true,
-                                lastChangeReason = reason,
-                                revision = revision,
-                            ),
-                        )
-                    } else {
-                        val refreshed =
-                            readProjectionSnapshot(
-                                partition = partition,
-                                scopeId = cleanScopeId,
-                                allowedScopeKinds = allowedScopeKinds,
-                                fallbackScopeKind = fallbackScopeKind,
-                                unifiedMessageStoreEnabled = true,
-                                parentWatch = normalizedParentWatch,
-                                historyLimited = historyLimited,
-                                lastChangeReason = reason,
-                                revision = revision,
-                                dbDispatcher = dbDispatcher,
-                            )
-                        if (!isSessionCurrent()) break
-                        send(refreshed)
-                    }
-                }
+                                        lastChangeReason = null,
+                                        revision = initialRevision,
+                                        dbDispatcher = dbDispatcher,
+                                    )
+                                if (!isSessionCurrent()) return@channelFlow
+                                send(initialSnapshot)
+                            }
+
+                            for (signal in trigger) {
+                                @Suppress("UNUSED_EXPRESSION")
+                                signal
+                                if (!isSessionCurrent()) break
+                                val (isEvicted, reason, revision) =
+                                    synchronized(pendingLock) {
+                                        val snapshot = Triple(pendingEvicted, pendingReason, pendingRevision)
+                                        pendingEvicted = false
+                                        pendingReason = null
+                                        snapshot
+                                    }
+                                if (!isEvicted && reason == null) continue
+                                if (!isSessionCurrent()) break
+                                if (isEvicted) {
+                                    val evictedScope =
+                                        SyncScopeKey(
+                                            partition = partition,
+                                            scopeId = cleanScopeId,
+                                            scopeKind = fallbackScopeKind,
+                                        )
+                                    send(
+                                        UnifiedScopeProjection(
+                                            scope = evictedScope,
+                                            canonicalEnvelopes = emptyList(),
+                                            unknownFieldsByFactId = emptyMap(),
+                                            previews = emptyList(),
+                                            segments = emptyList(),
+                                            hiddenForMeMessageIds = emptySet(),
+                                            knownReplyCount = null,
+                                            coverageSummary =
+                                                deriveScopeCoverageSummary(
+                                                    segments = emptyList(),
+                                                    localCanonicalCount = 0,
+                                                    localPreviewCount = 0,
+                                                    knownReplyCount = null,
+                                                    historyLimited = historyLimited,
+                                                ),
+                                            parentCanonicalFact = null,
+                                            parentPreview = null,
+                                            parentHiddenForMe = false,
+                                            evicted = true,
+                                            lastChangeReason = reason,
+                                            revision = revision,
+                                        ),
+                                    )
+                                } else {
+                                    val refreshed =
+                                        readProjectionSnapshot(
+                                            partition = partition,
+                                            scopeId = cleanScopeId,
+                                            allowedScopeKinds = allowedScopeKinds,
+                                            fallbackScopeKind = fallbackScopeKind,
+                                            unifiedMessageStoreEnabled = true,
+                                            parentWatch = normalizedParentWatch,
+                                            historyLimited = historyLimited,
+                                            lastChangeReason = reason,
+                                            revision = revision,
+                                            dbDispatcher = dbDispatcher,
+                                        )
+                                    if (!isSessionCurrent()) break
+                                    send(refreshed)
+                                }
+                            }
+                        } finally {
+                            listenerJob.cancel()
+                            trigger.close()
+                        }
+                    },
+                )
             } finally {
-                listenerJob.cancel()
-                trigger.close()
+                releaseObservedParent?.invoke()
+                releaseObservedScope()
             }
         }
     }

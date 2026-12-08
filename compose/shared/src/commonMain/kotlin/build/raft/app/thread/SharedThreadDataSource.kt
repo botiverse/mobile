@@ -969,6 +969,16 @@ internal class SharedThreadDataSource(
 
     internal suspend fun touchDurableUserAccess(scope: SyncScopeKey) = durableCacheGateway.touchDurableUserAccess(scope)
 
+    internal suspend fun touchDurableConversationUserAccessIfCurrent(
+        routePayload: RaftThreadScreenPayload,
+        routeIdentity: ThreadRouteIdentity,
+        context: ReplyCacheProducerContext,
+    ) = durableCacheGateway.touchDurableConversationUserAccessIfCurrent(
+        routePayload = routePayload,
+        routeIdentity = routeIdentity,
+        context = context,
+    )
+
     internal suspend fun durableLastKnownPayloadIfCurrent(
         routePayload: RaftThreadScreenPayload,
         routeIdentity: ThreadRouteIdentity,
