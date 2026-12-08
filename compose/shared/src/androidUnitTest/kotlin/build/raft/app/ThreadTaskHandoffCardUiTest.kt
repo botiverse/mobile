@@ -16,6 +16,7 @@ import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.text.LinkAnnotation
@@ -40,6 +41,7 @@ import build.raft.app.model.TaskSummary
 import build.raft.app.resources.StringDesc
 import build.raft.app.thread.LocalThreadActionCardNames
 import build.raft.app.thread.LocalThreadActionCardSpecHost
+import build.raft.app.thread.LocalThreadInPlaceTextSelectionHost
 import build.raft.app.thread.LocalThreadShareCaptureActive
 import build.raft.app.thread.LocalThreadTaskTitlesByNumber
 import build.raft.app.thread.RaftThreadMessageItem
@@ -53,13 +55,17 @@ import build.raft.app.thread.TaskHandoffMessageTag
 import build.raft.app.thread.ThreadActionCardEntityKind
 import build.raft.app.thread.ThreadActionCardNameLookup
 import build.raft.app.thread.ThreadActionCardSpecHost
+import build.raft.app.thread.ThreadInPlaceTextSelectionHost
 import build.raft.app.thread.ThreadMentionTarget
 import build.raft.app.thread.ThreadMessageAvatarTestTag
 import build.raft.app.thread.ThreadSystemMessageRow
 import build.raft.app.thread.ThreadTaskHandoffReasonMarkdown
+import build.raft.app.thread.taskHandoffSelectableText
 import build.raft.app.thread.threadSystemMessageCategory
 import build.raft.app.thread.threadSystemMessageFolds
 import build.raft.app.thread.threadTaskTitlesByNumber
+import build.raft.designsystem.components.LocalRaftCopyHandler
+import build.raft.designsystem.components.RaftCopyHandler
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -108,6 +114,8 @@ class ThreadTaskHandoffCardUiTest {
         onOpenMember: ((MemberDetailIdentity) -> Unit)? = null,
         onMentionAuthor: ((ThreadMentionTarget) -> Unit)? = null,
         shareCaptureActive: Boolean = false,
+        copyHandler: RaftCopyHandler? = null,
+        inPlaceSelectionHost: ThreadInPlaceTextSelectionHost? = null,
     ) {
         setContent {
             val pager = remember { object : Pager() {}.apply { pageData = PageData(JSONObject()) } }
@@ -117,19 +125,22 @@ class ThreadTaskHandoffCardUiTest {
                 LocalThreadTaskTitlesByNumber provides taskTitles,
                 LocalThreadActionCardNames provides names,
                 LocalThreadShareCaptureActive provides shareCaptureActive,
+                LocalThreadInPlaceTextSelectionHost provides inPlaceSelectionHost,
             ) {
                 RaftDesignSystemTheme {
-                    ThreadTaskHandoffFixtures.WithTime {
-                        Column(Modifier.fillMaxSize()) {
-                            show.forEach {
-                                ThreadSystemMessageRow(
-                                    message = it,
-                                    timestampValue = it.timestampLabel,
-                                    timeline = lines.toList(),
-                                    handoffReasonMarkdown = reasonMarkdown,
-                                    onOpenMember = onOpenMember,
-                                    onMentionAuthor = onMentionAuthor,
-                                )
+                    CompositionLocalProvider(LocalRaftCopyHandler provides copyHandler) {
+                        ThreadTaskHandoffFixtures.WithTime {
+                            Column(Modifier.fillMaxSize()) {
+                                show.forEach {
+                                    ThreadSystemMessageRow(
+                                        message = it,
+                                        timestampValue = it.timestampLabel,
+                                        timeline = lines.toList(),
+                                        handoffReasonMarkdown = reasonMarkdown,
+                                        onOpenMember = onOpenMember,
+                                        onMentionAuthor = onMentionAuthor,
+                                    )
+                                }
                             }
                         }
                     }
@@ -530,6 +541,95 @@ class ThreadTaskHandoffCardUiTest {
             waitForIdle()
             assertTrue(openedMembers.isEmpty())
             assertTrue(mentioned.isEmpty())
+            assertNull(
+                onNodeWithTag(TaskHandoffCardTag, useUnmergedTree = true)
+                    .fetchSemanticsNode().config.getOrNull(SemanticsActions.CustomActions),
+            )
+            onNodeWithTag(TaskHandoffCardTag, useUnmergedTree = true).performTouchInput { longClick() }
+            waitForIdle()
+            onNodeWithTag("thread_message_selection_text", useUnmergedTree = true).assertDoesNotExist()
+        }
+
+    @Test
+    fun taskHandoffSelectableTextFormatsHeaderTaskLineAndOptionalReason() {
+        assertEquals(
+            "Assigned to xxchan\n#51 Ship it\n\nYour call",
+            taskHandoffSelectableText("Assigned to xxchan", "#51 Ship it", "Your call"),
+        )
+        assertEquals(
+            "Assigned to xxchan\n#51",
+            taskHandoffSelectableText("Assigned to xxchan", "#51", null),
+        )
+        assertEquals(
+            "Assigned to xxchan\n#51",
+            taskHandoffSelectableText("  Assigned to xxchan  ", "  #51  ", "   "),
+        )
+    }
+
+    @Test
+    fun longPressingHandOffCardOpensSelectTextSheetToCopyAndQuoteWithoutInlineGapChars() =
+        runRobolectricComposeUiTest {
+            val f = ThreadTaskHandoffFixtures
+            val copied = mutableListOf<String>()
+            val quoted = mutableListOf<String>()
+            val host =
+                ThreadInPlaceTextSelectionHost(enabled = false, copyText = { copied += it }).apply {
+                    quoteIntoComposer = { quoted += it }
+                }
+            val handoff = f.line("h1", "2026-11-10T08:00:00.000Z", f.otter, f.xx, "Your call")
+            timeline(
+                handoff,
+                viewerUserId = f.xx.id,
+                taskTitles = mapOf(51 to "Ship it"),
+                copyHandler = RaftCopyHandler { copied += it },
+                inPlaceSelectionHost = host,
+            )
+
+            val cardActions =
+                onNodeWithTag(TaskHandoffCardTag, useUnmergedTree = true)
+                    .fetchSemanticsNode().config[SemanticsActions.CustomActions]
+            assertEquals(listOf("Select text"), cardActions.map { it.label })
+
+            onNodeWithTag(TaskHandoffCardTag, useUnmergedTree = true).performTouchInput { longClick() }
+            waitForIdle()
+
+            onNodeWithTag("thread_message_selection_text", useUnmergedTree = true).assertExists()
+            onNodeWithText("Copy", useUnmergedTree = true).performClick()
+            waitForIdle()
+            assertEquals(listOf("Assigned to xxchan\n#51 Ship it\n\nYour call"), copied)
+            assertTrue('\uFFFC' !in copied.single(), "copied text must not contain inline chip gap placeholders")
+
+            onNodeWithText("Quote", useUnmergedTree = true).performClick()
+            waitForIdle()
+            assertEquals(1, quoted.size)
+            assertTrue(quoted.single().contains("> Assigned to xxchan"))
+            assertTrue(quoted.single().contains("> Your call"))
+            onNodeWithTag("thread_message_selection_text", useUnmergedTree = true).assertDoesNotExist()
+        }
+
+    @Test
+    fun longPressingLinkInHandOffReasonOpensSelectTextWithoutOpeningLink() =
+        runRobolectricComposeUiTest {
+            val opened = mutableListOf<String>()
+            build.raft.app.data.RaftAndroidSqlDatabaseContext.init(org.robolectric.RuntimeEnvironment.getApplication())
+            timeline(
+                linkedReason,
+                reasonMarkdown =
+                    ThreadTaskHandoffReasonMarkdown(
+                        highlightedMentions = emptySet(),
+                        isTagValid = { true },
+                        resolveTagLabel = null,
+                        onOpenTag = { _, _ -> },
+                        onOpenUrl = { opened += it },
+                    ),
+            )
+            val text = reasonLayout().layoutInput.text
+            val at = reasonLayout().getBoundingBox(text.text.indexOf("the brief") + 1).center
+            onNode(hasText("before Friday", substring = true), useUnmergedTree = true).performTouchInput { longClick(at) }
+            waitForIdle()
+
+            assertTrue(opened.isEmpty(), "long-pressing a link in a handoff card must open Select text, not the link")
+            onNodeWithTag("thread_message_selection_text", useUnmergedTree = true).assertExists()
         }
 
     private companion object {

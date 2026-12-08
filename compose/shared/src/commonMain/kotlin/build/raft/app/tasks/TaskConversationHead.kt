@@ -36,6 +36,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.Composable
@@ -81,14 +82,22 @@ import build.raft.designsystem.components.RaftButtonSize
 import build.raft.designsystem.components.RaftButton
 import androidx.compose.ui.semantics.expand
 import androidx.compose.ui.semantics.collapse
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import build.raft.app.markdown.RaftCleanCopyClipboardScope
+import build.raft.app.thread.LocalThreadInPlaceTextSelectionHost
+import build.raft.app.thread.ThreadMessageSelectTextSheet
+import build.raft.app.thread.threadLongPressToSelectText
+import build.raft.designsystem.components.rememberRaftCopyAction
+import build.raft.designsystem.haptics.rememberRaftHaptics
 import build.raft.app.data.TaskConversationDetailsState
 import build.raft.app.data.formatTaskConversationRef
 import build.raft.app.data.taskConversationRefParts
@@ -707,17 +716,59 @@ private fun TaskHeadTitleRow(
     buttons: TaskHeadEditButtons,
     onBackToTop: (() -> Unit)? = null,
 ) {
-    // Follow / Unfollow Task is the header More menu's, as on web (ThreadOverflowMenu).
-    // Web TaskModalHead: the title block's `mb-2`; the frame's top is the section's own.
-    Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+    val pointerSelectable = raftPlatformMessageTextPointerSelectable()
+    val selectableTitle = model.title.trim()
+    val touchSelectTextEnabled = !pointerSelectable && selectableTitle.isNotEmpty()
+    val haptics = rememberRaftHaptics()
+    val selectTextSheetOpenState = remember(model.title) { mutableStateOf(false) }
+    var selectTextSheetOpen by selectTextSheetOpenState
+    val openSelectText =
+        remember(haptics, selectTextSheetOpenState) {
+            {
+                haptics.longPress()
+                selectTextSheetOpenState.value = true
+            }
+        }
+    val selectTextActionLabel = stringResource(Res.string.thread_action_select_text)
+    val titleText: @Composable (Modifier) -> Unit = { titleModifier ->
         RaftText(
             model.title,
-            Modifier.weight(1f).semantics { heading() },
+            titleModifier
+                .threadLongPressToSelectText(
+                    enabled = touchSelectTextEnabled,
+                    onLongPress = openSelectText,
+                )
+                .semantics {
+                    heading()
+                    if (touchSelectTextEnabled) {
+                        customActions =
+                            listOf(
+                                CustomAccessibilityAction(selectTextActionLabel) {
+                                    selectTextSheetOpen = true
+                                    true
+                                },
+                            )
+                    }
+                }
+                .testTag(TaskHeadTitleTestTag),
             style = RaftTheme.typography.headline.copy(fontWeight = FontWeight.SemiBold),
             color = RaftTheme.colors.foreground,
             maxLines = 3,
             overflow = TextOverflow.Ellipsis,
         )
+    }
+    // Follow / Unfollow Task is the header More menu's, as on web (ThreadOverflowMenu).
+    // Web TaskModalHead: the title block's `mb-2`; the frame's top is the section's own.
+    Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (pointerSelectable) {
+            RaftCleanCopyClipboardScope {
+                SelectionContainer(Modifier.weight(1f)) {
+                    titleText(Modifier.fillMaxWidth())
+                }
+            }
+        } else {
+            titleText(Modifier.weight(1f))
+        }
         if (editing != null) {
             // The pencil beside the title (web: shown on hover or focus, always by touch).
             if (buttons.editTitle) {
@@ -738,26 +789,86 @@ private fun TaskHeadTitleRow(
             )
         }
     }
+    if (selectTextSheetOpen && selectableTitle.isNotEmpty()) {
+        val copyAction = rememberRaftCopyAction()
+        val quoteIntoComposer = LocalThreadInPlaceTextSelectionHost.current?.quoteIntoComposer
+        ThreadMessageSelectTextSheet(
+            markdown = model.title,
+            senderName = "",
+            timeLabel = "",
+            textStyle = RaftTheme.typography.body,
+            onDismiss = { selectTextSheetOpen = false },
+            onCopy = copyAction,
+            onQuote =
+                quoteIntoComposer?.let { quote ->
+                    { quoteMarkdown ->
+                        selectTextSheetOpen = false
+                        quote(quoteMarkdown)
+                    }
+                },
+            quoteMessageId = null,
+        )
+    }
 }
 
 @Composable
 private fun TaskHeadDescription(description: String, initiallyExpanded: Boolean, editing: TaskHeadEditing? = null) {
     var expanded by remember(description) { mutableStateOf(initiallyExpanded) }
     var collapsible by remember(description) { mutableStateOf(false) }
+    val pointerSelectable = raftPlatformMessageTextPointerSelectable()
+    val touchSelectTextEnabled = !pointerSelectable && description.isNotBlank()
+    val haptics = rememberRaftHaptics()
+    val selectTextSheetOpenState = remember(description) { mutableStateOf(false) }
+    var selectTextSheetOpen by selectTextSheetOpenState
+    val openSelectText =
+        remember(haptics, selectTextSheetOpenState) {
+            {
+                haptics.longPress()
+                selectTextSheetOpenState.value = true
+            }
+        }
+    val selectTextActionLabel = stringResource(Res.string.thread_action_select_text)
+    val descriptionText: @Composable (Modifier) -> Unit = { descriptionModifier ->
+        RaftText(
+            description,
+            descriptionModifier
+                .threadLongPressToSelectText(
+                    enabled = touchSelectTextEnabled,
+                    onLongPress = openSelectText,
+                )
+                .semantics {
+                    if (touchSelectTextEnabled) {
+                        customActions =
+                            listOf(
+                                CustomAccessibilityAction(selectTextActionLabel) {
+                                    selectTextSheetOpen = true
+                                    true
+                                },
+                            )
+                    }
+                }
+                .testTag(TaskHeadDescriptionTestTag),
+            style = RaftTheme.typography.subhead,
+            color = RaftTheme.colors.foregroundMuted,
+            maxLines = if (expanded) Int.MAX_VALUE else TaskHeadDescriptionCollapsedLines,
+            overflow = TextOverflow.Ellipsis,
+            onTextLayout = { layout ->
+                if (!expanded && layout.hasVisualOverflow) collapsible = true
+            },
+        )
+    }
     // With a toggle, its 44dp target is the gap to the facts; without one, 12dp.
     Column(Modifier.padding(bottom = if (collapsible) 0.dp else 12.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            RaftText(
-                description,
-                Modifier.weight(1f),
-                style = RaftTheme.typography.subhead,
-                color = RaftTheme.colors.foregroundMuted,
-                maxLines = if (expanded) Int.MAX_VALUE else TaskHeadDescriptionCollapsedLines,
-                overflow = TextOverflow.Ellipsis,
-                onTextLayout = { layout ->
-                    if (!expanded && layout.hasVisualOverflow) collapsible = true
-                },
-            )
+            if (pointerSelectable) {
+                RaftCleanCopyClipboardScope {
+                    SelectionContainer(Modifier.weight(1f)) {
+                        descriptionText(Modifier.fillMaxWidth())
+                    }
+                }
+            } else {
+                descriptionText(Modifier.weight(1f))
+            }
             if (editing != null) {
                 TaskHeadEditButton(stringResource(Res.string.task_amend_edit_description), TaskHeadDescriptionEditTestTag) {
                     editing.state.open(editing.task, TaskHeadEditField.Description)
@@ -776,6 +887,26 @@ private fun TaskHeadDescription(description: String, initiallyExpanded: Boolean,
                 )
             }
         }
+    }
+    if (selectTextSheetOpen && description.isNotBlank()) {
+        val copyAction = rememberRaftCopyAction()
+        val quoteIntoComposer = LocalThreadInPlaceTextSelectionHost.current?.quoteIntoComposer
+        ThreadMessageSelectTextSheet(
+            markdown = description,
+            senderName = "",
+            timeLabel = "",
+            textStyle = RaftTheme.typography.body,
+            onDismiss = { selectTextSheetOpen = false },
+            onCopy = copyAction,
+            onQuote =
+                quoteIntoComposer?.let { quote ->
+                    { quoteMarkdown ->
+                        selectTextSheetOpen = false
+                        quote(quoteMarkdown)
+                    }
+                },
+            quoteMessageId = null,
+        )
     }
 }
 
@@ -1075,6 +1206,8 @@ private fun TaskHeadFactValue(content: @Composable () -> Unit) {
     Box(TaskHeadFactValueModifier, contentAlignment = Alignment.CenterStart) { content() }
 }
 
+internal const val TaskHeadTitleTestTag = "task-head-title"
+internal const val TaskHeadDescriptionTestTag = "task-head-description"
 internal const val TaskHeadStatusTestTag = "task-head-status"
 internal const val TaskHeadAssigneeTestTag = "task-head-assignee"
 internal const val TaskHeadAssigneeAvatarTestTag = "task-head-assignee-avatar"
