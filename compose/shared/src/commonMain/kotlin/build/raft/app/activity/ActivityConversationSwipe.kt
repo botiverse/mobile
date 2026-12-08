@@ -31,7 +31,10 @@ import build.raft.app.data.ActivityReappearCause
 import build.raft.app.data.ActivitySeqChange
 import build.raft.app.data.InboxItem
 import build.raft.app.data.RaftActivityMarkAction
+import build.raft.app.data.RaftAgentLounges
 import build.raft.app.data.SharedActivityIntent
+import build.raft.app.data.SharedActivitySenderProfile
+import build.raft.app.data.loungeAgentDisplayName
 import build.raft.app.data.activityDoneRequestFrontier
 import build.raft.app.data.compareActivitySeq
 import build.raft.app.data.isCanonicalActivitySeq
@@ -197,6 +200,8 @@ internal fun InboxItem.activitySwipeConversationLabel(
     resolvedDmPeerName: String? = null,
     resolvedLoungeTitle: String? = null,
     formatLoungeTitle: (String?) -> String = ::agentLoungeTitleNow,
+    senderProfiles: Map<String, SharedActivitySenderProfile> = emptyMap(),
+    liveAgentNamesById: Map<String, String> = emptyMap(),
 ): String {
     val isDirectMessage =
         if (kind == InboxItemKind.Thread) {
@@ -207,7 +212,17 @@ internal fun InboxItem.activitySwipeConversationLabel(
     if (!isDirectMessage) {
         resolvedLoungeTitle?.trim()?.takeIf { it.isNotBlank() }?.let { return it }
         val serverLounge = loungeAgent
-        if (serverLounge != null) return formatLoungeTitle(serverLounge.preferredName)
+        if (serverLounge != null) {
+            val targetChannelId = (if (kind == InboxItemKind.Thread) parentChannelId ?: channelId else channelId).value
+            val liveName =
+                serverLounge.resolveLiveDisplayName { agentId ->
+                    loungeAgentDisplayName(liveAgentNamesById[agentId])
+                        ?: loungeAgentDisplayName(senderProfiles[agentId]?.displayName)
+                        ?: RaftAgentLounges.loungeOfAgentAnyServer(agentId)?.displayAgentName?.let(::loungeAgentDisplayName)
+                        ?: RaftAgentLounges.loungeAnyServer(targetChannelId)?.takeIf { it.agentId == agentId }?.displayAgentName?.let(::loungeAgentDisplayName)
+                }
+            return formatLoungeTitle(liveName)
+        }
     }
     val name =
         if (kind == InboxItemKind.Thread) {

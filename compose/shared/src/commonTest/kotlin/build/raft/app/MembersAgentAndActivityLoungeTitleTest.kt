@@ -12,6 +12,7 @@ import build.raft.app.data.HomeChannelRow
 import build.raft.app.data.InboxFilter
 import build.raft.app.data.InboxItem
 import build.raft.app.data.RaftAgentLounges
+import build.raft.app.data.SharedActivitySenderProfile
 import build.raft.app.data.SharedServerMembersEntry
 import build.raft.app.data.SharedServerMembersState
 import build.raft.app.data.encodeStoredArtifactsHomeFilters
@@ -550,26 +551,34 @@ class MembersAgentAndActivityLoungeTitleTest {
         val snapshot = assertNotNull(parseSharedInboxSnapshot(pageJson))
         assertEquals(6, snapshot.items.size)
 
-        // 1. Channel lounge row: normalized loungeAgent, server name wins over stale local context while keeping avatar.
+        // 1. Channel lounge row: normalized loungeAgent; live local store name wins over stale payload while keeping avatar,
+        // and unloaded agents fall back to the payload's preferredName (slock #18506).
         val channelRow = snapshot.items[0]
         assertEquals(
             ChannelLoungeAgent(id = "agent-tenny", name = "tenny", displayName = "Tenny CTO"),
             channelRow.loungeAgent,
         )
-        val staleContext =
+        val unloadedChannelModel =
+            channelRow.activityConversationRowModel(
+                ActivityConversationListContext.Empty,
+                InboxFilter.All,
+                formatLoungeTitle = ::testLoungeTitle,
+            )
+        assertEquals("Tenny CTO", unloadedChannelModel.lounge?.agentName)
+        val liveContext =
             ActivityConversationListContext(
                 loungesByChannelId =
                     mapOf(
                         "ch-lounge" to
                             ActivityConversationLounge(
                                 agentId = "agent-tenny",
-                                agentName = "Old Tenny",
+                                agentName = "Tenny Live",
                                 avatarWireValue = "https://cdn.example/tenny.png",
                             )
                     )
             )
-        val channelModel = channelRow.activityConversationRowModel(staleContext, InboxFilter.All, formatLoungeTitle = ::testLoungeTitle)
-        assertEquals("Tenny CTO", channelModel.lounge?.agentName)
+        val channelModel = channelRow.activityConversationRowModel(liveContext, InboxFilter.All, formatLoungeTitle = ::testLoungeTitle)
+        assertEquals("Tenny Live", channelModel.lounge?.agentName)
         assertEquals("https://cdn.example/tenny.png", channelModel.lounge?.avatarWireValue)
         assertEquals("Tenny CTO's Lounge", channelRow.channelLabel(formatLoungeTitle = ::testLoungeTitle))
         assertEquals("Tenny CTO's Lounge", channelRow.activitySwipeConversationLabel(formatLoungeTitle = ::testLoungeTitle))
@@ -641,5 +650,307 @@ class MembersAgentAndActivityLoungeTitleTest {
         assertEquals("Tenny Renamed", updatedKept.loungeAgent?.preferredName)
         val olderServerRow = syncRow.copy(loungeAgent = null)
         assertEquals(updatedKept.loungeAgent, updatedKept.withServedLoungeAgent(olderServerRow).loungeAgent)
+    }
+
+    @Test
+    fun loungeAgentLiveRenamePriorityFollowsLoadedStoresAcrossActivityMembersAndArtifacts() {
+        val staleKirby = ChannelLoungeAgent(id = "agent-kirby", name = "kirby", displayName = "Kirby")
+        val goneWithStaleNames = ChannelLoungeAgent(id = null, name = "kirby", displayName = "Kirby")
+
+        // 1. Helper contract: live store wins when id != null; unloaded falls back to payload; id == null stays null.
+        assertEquals("Nova", staleKirby.resolveLiveDisplayName { id -> if (id == "agent-kirby") "Nova" else null })
+        assertEquals("Kirby", staleKirby.resolveLiveDisplayName { null })
+        assertNull(goneWithStaleNames.resolveLiveDisplayName { "Nova" })
+
+        // 2. Activity channel, thread, task, and object rows follow live store renames without holding the Lounge channel.
+        val liveContext =
+            ActivityConversationListContext(
+                liveAgentNamesById = mapOf("agent-kirby" to "Nova"),
+            )
+        val channelRow =
+            InboxItem(
+                key = "ch:not-held",
+                kind = InboxItemKind.Channel,
+                channelId = ChannelId("ch-not-held"),
+                channelName = "_lounge-kirby-ab12",
+                loungeAgent = staleKirby,
+            )
+        val threadRow =
+            InboxItem(
+                key = "th:not-held",
+                kind = InboxItemKind.Thread,
+                channelId = ChannelId("th-not-held"),
+                channelName = "_lounge-kirby-ab12",
+                parentChannelId = ChannelId("ch-not-held"),
+                parentChannelName = "_lounge-kirby-ab12",
+                parentMessagePreview = "Roadmap",
+                loungeAgent = staleKirby,
+            )
+        val objectRow =
+            InboxItem(
+                key = "obj:not-held",
+                kind = InboxItemKind.Object,
+                channelId = ChannelId("ch-not-held"),
+                channelName = "_lounge-kirby-ab12",
+                activityObject =
+                    ActivityObjectRow(
+                        title = "Spec",
+                        homeKind = "channel",
+                        homeChannelId = "ch-not-held",
+                        homeLabel = "_lounge-kirby-ab12",
+                        homeLoungeAgent = staleKirby,
+                        actorType = "agent",
+                        actorId = "agent-kirby",
+                        actorName = "Kirby",
+                        eventKind = "version",
+                    ),
+            )
+
+        // Unloaded agent: payload's preferredName renders.
+        assertEquals(
+            "Kirby",
+            channelRow.activityConversationRowModel(ActivityConversationListContext.Empty, InboxFilter.All, formatLoungeTitle = ::testLoungeTitle).lounge?.agentName,
+        )
+        assertEquals(
+            "Kirby's Lounge",
+            threadRow.activityConversationRowModel(ActivityConversationListContext.Empty, InboxFilter.All, formatLoungeTitle = ::testLoungeTitle).threadChannelLabel,
+        )
+        assertEquals(
+            "Kirby's Lounge",
+            objectRow.activityConversationRowModel(ActivityConversationListContext.Empty, InboxFilter.All, formatLoungeTitle = ::testLoungeTitle).objectLine?.home,
+        )
+
+        // Loaded renamed agent in liveAgentNamesById (even though Lounge channel itself is not in loungesByChannelId): Nova wins.
+        assertEquals(
+            "Nova",
+            channelRow.activityConversationRowModel(liveContext, InboxFilter.All, formatLoungeTitle = ::testLoungeTitle).lounge?.agentName,
+        )
+        assertEquals(
+            "Nova's Lounge",
+            threadRow.activityConversationRowModel(liveContext, InboxFilter.All, formatLoungeTitle = ::testLoungeTitle).threadChannelLabel,
+        )
+        assertEquals(
+            "Nova's Lounge",
+            objectRow.activityConversationRowModel(liveContext, InboxFilter.All, formatLoungeTitle = ::testLoungeTitle).objectLine?.home,
+        )
+        assertEquals(
+            "Nova's Lounge",
+            channelRow.channelLabel(formatLoungeTitle = ::testLoungeTitle, liveAgentNamesById = liveContext.liveAgentNamesById),
+        )
+        assertEquals(
+            "Nova's Lounge",
+            threadRow.activitySwipeConversationLabel(
+                formatLoungeTitle = ::testLoungeTitle,
+                senderProfiles = mapOf("agent-kirby" to SharedActivitySenderProfile(displayName = "Nova")),
+            ),
+        )
+
+        // Gone agent (id == null) always stays bare Lounge even if stale names or live map exist.
+        val goneChannelRow = channelRow.copy(loungeAgent = goneWithStaleNames)
+        val goneObjectRow =
+            objectRow.copy(activityObject = objectRow.activityObject?.copy(homeLoungeAgent = goneWithStaleNames))
+        assertEquals(
+            "",
+            goneChannelRow.activityConversationRowModel(liveContext, InboxFilter.All, formatLoungeTitle = ::testLoungeTitle).lounge?.agentName,
+        )
+        assertEquals(
+            "Lounge",
+            goneObjectRow.activityConversationRowModel(liveContext, InboxFilter.All, formatLoungeTitle = ::testLoungeTitle).objectLine?.home,
+        )
+        assertEquals(
+            "Lounge",
+            goneChannelRow.channelLabel(formatLoungeTitle = ::testLoungeTitle, liveAgentNamesById = liveContext.liveAgentNamesById),
+        )
+
+        // Blank fromContext.agentName does not short-circuit live fallback to RaftAgentLounges.
+        RaftAgentLounges.rememberRow(
+            serverId = "server-a",
+            row =
+                HomeChannelRow(
+                    threadId = ThreadId("ch-other-known"),
+                    channelId = ChannelId("ch-other-known"),
+                    name = "_lounge-kirby-ab12",
+                    loungeAgentId = "agent-kirby",
+                ),
+            agentName = "Nova Registry",
+        )
+        val blankContext =
+            ActivityConversationListContext(
+                loungesByChannelId =
+                    mapOf(
+                        "ch-not-held" to ActivityConversationLounge(agentId = "agent-kirby", agentName = ""),
+                    ),
+            )
+        assertEquals(
+            "Nova Registry",
+            channelRow.activityConversationRowModel(blankContext, InboxFilter.All, formatLoungeTitle = ::testLoungeTitle).lounge?.agentName,
+        )
+        assertEquals(
+            "Nova Registry's Lounge",
+            objectRow.activityConversationRowModel(blankContext, InboxFilter.All, formatLoungeTitle = ::testLoungeTitle).objectLine?.home,
+        )
+        RaftAgentLounges.clear()
+
+        // Task conversation row: live rename updates lounge.agentName while keeping handle ref; gone agent with stale names strips @handle.
+        val taskSnapshot =
+            assertNotNull(
+                parseSharedInboxSnapshot(
+                    """
+                    {
+                      "items": [
+                        {
+                          "kind": "task",
+                          "threadChannelId": "task-live",
+                          "parentChannelId": "ch-not-held",
+                          "parentChannelName": "_lounge-kirby-ab12",
+                          "parentChannelType": "channel",
+                          "taskId": "task-7",
+                          "taskNumber": 7,
+                          "taskTitle": "Ship parity",
+                          "taskStatus": "in_progress",
+                          "unreadCount": 0,
+                          "hasMention": false,
+                          "lastActivityAt": "2026-12-07T04:02:00.000Z",
+                          "loungeAgent": { "id": "agent-kirby", "name": "kirby", "displayName": "Kirby" }
+                        },
+                        {
+                          "kind": "task",
+                          "threadChannelId": "task-gone-stale",
+                          "parentChannelId": "ch-gone",
+                          "parentChannelName": "_lounge-kirby-ab12",
+                          "parentChannelType": "channel",
+                          "taskId": "task-8",
+                          "taskNumber": 8,
+                          "taskTitle": "Gone task",
+                          "taskStatus": "todo",
+                          "unreadCount": 0,
+                          "hasMention": false,
+                          "lastActivityAt": "2026-12-07T04:02:30.000Z",
+                          "loungeAgent": { "id": null, "name": "kirby", "displayName": "Kirby" }
+                        }
+                      ],
+                      "hasMore": false
+                    }
+                    """.trimIndent(),
+                )
+            )
+        val liveTaskModel =
+            taskSnapshot.items[0].activityConversationRowModel(liveContext, InboxFilter.All, formatLoungeTitle = ::testLoungeTitle)
+        assertEquals("Nova", liveTaskModel.lounge?.agentName)
+        assertEquals("lounge:@kirby:#7", liveTaskModel.threadChannelLabel)
+
+        val goneStaleTaskRow = taskSnapshot.items[1]
+        assertEquals("#8 Gone task", goneStaleTaskRow.parentMessagePreview)
+        val goneStaleTaskModel =
+            goneStaleTaskRow.activityConversationRowModel(liveContext, InboxFilter.All, formatLoungeTitle = ::testLoungeTitle)
+        assertEquals("#8", goneStaleTaskModel.threadChannelLabel)
+        assertEquals("", goneStaleTaskModel.lounge?.agentName)
+
+        // 3. Members agent profile channel rows prefer live serverMembersState over stale payload loungeAgent.
+        val serverId = "server-a"
+        val renamedMembersState =
+            SharedServerMembersState(
+                entriesByServerId =
+                    mapOf(
+                        serverId to
+                            SharedServerMembersEntry(
+                                serverId = serverId,
+                                members =
+                                    listOf(
+                                        MemberProfile(
+                                            id = MemberId("agent-kirby"),
+                                            displayName = "Nova",
+                                            handle = "kirby",
+                                            kind = MemberKind.Agent,
+                                            serverId = ServerId(serverId),
+                                        )
+                                    ),
+                            )
+                    )
+            )
+        val memberChannel =
+            AgentChannelSummary(
+                id = "ch-not-held",
+                name = "_lounge-kirby-ab12",
+                loungeAgentId = "agent-kirby",
+                loungeAgent = staleKirby,
+            )
+        assertEquals(
+            "Nova's Lounge",
+            membersAgentChannelRowTitleNow(memberChannel, null, serverId, renamedMembersState, ::testLoungeTitle),
+        )
+        assertEquals(
+            "Kirby's Lounge",
+            membersAgentChannelRowTitleNow(memberChannel, null, serverId, SharedServerMembersState(), ::testLoungeTitle),
+        )
+        assertEquals(
+            "Lounge",
+            membersAgentChannelRowTitleNow(
+                memberChannel.copy(loungeAgentId = null, loungeAgent = goneWithStaleNames),
+                null,
+                serverId,
+                renamedMembersState,
+                ::testLoungeTitle,
+            ),
+        )
+
+        // 4. Artifacts home and conversation filter labels follow live agent renames.
+        val artifactHome =
+            ArtifactHome.Conversation(
+                name = "_lounge-kirby-ab12",
+                dm = false,
+                private = false,
+                loungeAgent = staleKirby,
+            )
+        assertEquals(
+            "Nova's Lounge",
+            artifactHomeConversationLabelNow(
+                home = artifactHome,
+                sharedChannelLabel = "Shared channel",
+                formatLoungeTitle = ::testLoungeTitle,
+                resolveLiveAgentName = { id -> if (id == "agent-kirby") "Nova" else null },
+            ),
+        )
+        assertEquals(
+            "Kirby's Lounge",
+            artifactHomeConversationLabelNow(
+                home = artifactHome,
+                sharedChannelLabel = "Shared channel",
+                formatLoungeTitle = ::testLoungeTitle,
+            ),
+        )
+        assertEquals(
+            "Lounge",
+            artifactHomeConversationLabelNow(
+                home = artifactHome.copy(loungeAgent = goneWithStaleNames),
+                sharedChannelLabel = "Shared channel",
+                formatLoungeTitle = ::testLoungeTitle,
+                resolveLiveAgentName = { "Nova" },
+            ),
+        )
+        val dashboardConversation =
+            build.raft.app.data.ArtifactsHomeConversation(
+                id = "ch-not-held",
+                name = "_lounge-kirby-ab12",
+                type = "channel",
+                count = 1,
+                loungeAgent = staleKirby,
+            )
+        assertEquals(
+            "Nova's Lounge",
+            artifactsHomeConversationLabelNow(
+                conversation = dashboardConversation,
+                formatLoungeTitle = ::testLoungeTitle,
+                resolveLiveAgentName = { id -> if (id == "agent-kirby") "Nova" else null },
+            ),
+        )
+        assertEquals(
+            "Lounge",
+            artifactsHomeConversationLabelNow(
+                conversation = dashboardConversation.copy(loungeAgent = goneWithStaleNames),
+                formatLoungeTitle = ::testLoungeTitle,
+                resolveLiveAgentName = { "Nova" },
+            ),
+        )
     }
 }

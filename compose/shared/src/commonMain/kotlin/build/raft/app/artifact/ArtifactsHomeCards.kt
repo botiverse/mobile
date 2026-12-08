@@ -23,6 +23,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -63,6 +65,7 @@ import androidx.compose.ui.unit.dp
 import build.raft.app.components.RaftSlotIcon
 import build.raft.app.data.ArtifactHome
 import build.raft.app.data.ArtifactKind
+import build.raft.app.data.RaftAgentLounges
 import build.raft.app.data.isAgentLoungeSlug
 import build.raft.app.data.ArtifactSettled
 import build.raft.app.data.ArtifactsHomeActor
@@ -748,6 +751,13 @@ internal fun artifactHomeInlineIcon(home: ArtifactHome): RaftLucideIconName =
             }
     }
 
+/**
+ * Live `agentId -> displayName` map provided by `ArtifactsHomePage` from the live server-members
+ * and Lounge stores, so Lounge titles on Artifact cards and filter rows follow agent renames
+ * immediately instead of sticking to a stale `loungeAgent` payload snapshot (slock #18506).
+ */
+internal val LocalArtifactsLiveAgentNames = compositionLocalOf<Map<String, String>> { emptyMap() }
+
 @Composable
 internal fun ArtifactHomeInline(
     home: ArtifactHome,
@@ -757,6 +767,8 @@ internal fun ArtifactHomeInline(
     style: TextStyle = RaftTheme.typography.caption,
     color: Color = RaftTheme.colors.foregroundMuted,
 ) {
+    val liveAgentNames = LocalArtifactsLiveAgentNames.current
+    val knownLounges by RaftAgentLounges.lounges.collectAsState()
     val icon = artifactHomeInlineIcon(home)
     val text =
         when (home) {
@@ -769,7 +781,15 @@ internal fun ArtifactHomeInline(
                 }
             is ArtifactHome.Conversation ->
                 when {
-                    home.loungeAgent != null -> agentLoungeTitle(home.loungeAgent?.preferredName)
+                    home.loungeAgent != null ->
+                        agentLoungeTitle(
+                            home.loungeAgent?.resolveLiveDisplayName { agentId ->
+                                liveAgentNames[agentId]
+                                    ?: knownLounges.values.firstNotNullOfOrNull { byChannel ->
+                                        byChannel.values.firstOrNull { it.agentId == agentId }?.displayAgentName
+                                    }
+                            },
+                        )
                     !home.dm && !home.joint && isAgentLoungeSlug(home.name) -> agentLoungeTitle(null)
                     home.sharedChannelWithoutCopy -> stringResource(Res.string.artifacts_scope_shared_channel)
                     home.dm -> (home.peerDisplayName ?: home.name).ifBlank { "#" }

@@ -88,6 +88,7 @@ internal class HomeSearchArtifactsContext(
     val query: String,
     val serverName: String?,
     val timeContext: AppShellThreadTimeContext?,
+    val liveAgentNames: Map<String, String> = emptyMap(),
 )
 
 /** The page's (and the inline list's) section, between the destinations and the messages. */
@@ -262,14 +263,18 @@ internal fun HomeSearchArtifactHitRow(
         description =
             if (place != null) {
                 {
-                    ArtifactHomeInline(
-                        home = place.home,
-                        fromAnotherServer = place.fromAnotherServer,
-                        serverName = place.serverName,
-                        modifier = Modifier.testTag(HomeSearchArtifactsTags.Place),
-                        style = RaftTheme.typography.callout,
-                        color = colors.foregroundMuted,
-                    )
+                    androidx.compose.runtime.CompositionLocalProvider(
+                        LocalArtifactsLiveAgentNames provides context.liveAgentNames,
+                    ) {
+                        ArtifactHomeInline(
+                            home = place.home,
+                            fromAnotherServer = place.fromAnotherServer,
+                            serverName = place.serverName,
+                            modifier = Modifier.testTag(HomeSearchArtifactsTags.Place),
+                            style = RaftTheme.typography.callout,
+                            color = colors.foregroundMuted,
+                        )
+                    }
                 }
             } else {
                 null

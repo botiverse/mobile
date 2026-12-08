@@ -319,11 +319,24 @@ internal fun SharedHomeSearchPanel(
     deletedAgentIds: Set<String> = emptySet(),
 ) {
     val channelFilters = remember(homeState) { homeSearchChannelFilters(homeState) }
+    val searchLiveAgentNames =
+        remember(serverMembers) {
+            buildMap {
+                serverMembers.forEach { member ->
+                    if (member.kind != build.raft.app.model.MemberKind.Agent) return@forEach
+                    val name =
+                        build.raft.app.data.loungeAgentDisplayName(member.displayName)
+                            ?: build.raft.app.data.loungeAgentDisplayName(member.handle)
+                    if (name != null) put(member.id.value, name)
+                }
+            }
+        }
     val artifactsContext =
         HomeSearchArtifactsContext(
             query = artifacts?.query.orEmpty(),
             serverName = (homeState.content as? SharedHomeContentState.Content)?.snapshot?.server?.name,
             timeContext = timeContext,
+            liveAgentNames = searchLiveAgentNames,
         )
     val artifactHits = artifacts?.hits.orEmpty()
     val artifactsShown = artifacts?.shown == true

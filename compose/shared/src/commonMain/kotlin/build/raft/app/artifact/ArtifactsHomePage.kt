@@ -47,12 +47,14 @@ import build.raft.app.data.ArtifactsHomeSource
 import build.raft.app.data.ArtifactsHomeState
 import build.raft.app.data.ArtifactsHomeStatus
 import build.raft.app.data.NetworkRaftArtifactsDashboardApi
+import build.raft.app.data.RaftAgentLounges
 import build.raft.app.data.RaftSharedStoreRegistry
 import build.raft.app.data.RaftShellStoreScope
 import build.raft.app.data.RealtimeGuardedActiveThreadSink
 import build.raft.app.data.SharedArtifactsHomeStore
 import build.raft.app.data.WORKSPACE_ARTIFACTS_FEATURE_FLAG_KEY
 import build.raft.app.data.artifactWebUrl
+import build.raft.app.data.loungeAgentDisplayName
 import build.raft.app.data.asArtifactsHomeSource
 import build.raft.app.data.raftSharedPreferenceStore
 import build.raft.app.data.runCatchingPreservingCancellation
@@ -325,9 +327,35 @@ internal fun ArtifactsHomeRoute(pageVisibleResumeTick: Int = 0, pageVisible: Boo
         wasSplitOpen = openNow
     }
     val screenshots = remember(sharedStores, serverId) { serverId?.let { sharedStores.artifactScreenshotStore.reader(it) } }
+    val membersStore = remember(sharedStores, storeScope) { sharedStores.serverMembersStore(storeScope) }
+    val serverMembersState by membersStore.state.collectAsState()
+    val knownLounges by RaftAgentLounges.lounges.collectAsState()
+    val liveAgentNames =
+        remember(serverMembersState, knownLounges, serverId) {
+            val sid = serverId?.trim()?.takeIf { it.isNotEmpty() }
+            if (sid == null) {
+                emptyMap()
+            } else {
+                buildMap {
+                    knownLounges[sid]?.values?.forEach { lounge ->
+                        lounge.displayAgentName?.let { name -> put(lounge.agentId, name) }
+                    }
+                    serverMembersState.entriesByServerId[sid]?.members?.forEach { member ->
+                        if (member.kind != build.raft.app.model.MemberKind.Agent) return@forEach
+                        val name =
+                            loungeAgentDisplayName(member.displayName)
+                                ?: loungeAgentDisplayName(member.handle)
+                        if (name != null) put(member.id.value, name)
+                    }
+                }
+            }
+        }
     // A flag resolved off (or a 403) is the off state; nothing is read.
     val shown = if (!flagPending && !flagEnabled) state.copy(status = ArtifactsHomeStatus.Off) else state
-    CompositionLocalProvider(LocalArtifactScreenshotReader provides screenshots) {
+    CompositionLocalProvider(
+        LocalArtifactScreenshotReader provides screenshots,
+        LocalArtifactsLiveAgentNames provides liveAgentNames,
+    ) {
         ArtifactsHomeSplitLayout(
             wide = wide,
             artifact = { artifactPane },
