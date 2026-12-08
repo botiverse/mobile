@@ -810,7 +810,7 @@ internal fun InboxItem.activityConversationRowModel(
                 taskTitle != null && taskRef != null -> taskRef
                 // The Home DM row names the peer the face shows.
                 threadDmPeer?.displayName != null -> "@${threadDmPeer.displayName.stripActivityTitlePrefix()}"
-                resolvedLounge != null -> formatLoungeTitle(resolvedLounge.agentName.takeIf { it.isNotBlank() })
+                serverLounge != null && resolvedLounge != null -> formatLoungeTitle(resolvedLounge.agentName.takeIf { it.isNotBlank() })
                 else ->
                     channelLabel(
                         dmPeerNames,
