@@ -680,6 +680,7 @@ class MembersAgentAndActivityLoungeTitleTest {
                 key = "th:not-held",
                 kind = InboxItemKind.Thread,
                 channelId = ChannelId("th-not-held"),
+                channelName = "_lounge-kirby-ab12",
                 parentChannelId = ChannelId("ch-not-held"),
                 parentChannelName = "_lounge-kirby-ab12",
                 parentMessagePreview = "Roadmap",
@@ -896,7 +897,6 @@ class MembersAgentAndActivityLoungeTitleTest {
         // 4. Artifacts home and conversation filter labels follow live agent renames.
         val artifactHome =
             ArtifactHome.Conversation(
-                id = "ch-not-held",
                 name = "_lounge-kirby-ab12",
                 dm = false,
                 private = false,
