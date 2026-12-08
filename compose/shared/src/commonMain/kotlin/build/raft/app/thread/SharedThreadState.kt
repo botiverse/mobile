@@ -331,7 +331,11 @@ internal data class ThreadLocalSendComposerSeed(
 )
 
 internal sealed interface SharedThreadIntent {
-    data class Start(val payload: RaftThreadScreenPayload) : SharedThreadIntent
+    data class Start(
+        val payload: RaftThreadScreenPayload,
+        val initialParentDirectoryHint: ApplyParentDirectoryHint? = null,
+        val initialParentDirectoryHintServerId: String? = null,
+    ) : SharedThreadIntent
     data class ApplyRouteIntent(val payload: RaftThreadScreenPayload) : SharedThreadIntent
     data object Refresh : SharedThreadIntent
 

@@ -702,7 +702,12 @@ internal class SharedThreadStore(
 
     suspend fun accept(intent: SharedThreadIntent) {
         when (intent) {
-            is SharedThreadIntent.Start -> start(intent.payload)
+            is SharedThreadIntent.Start ->
+                start(
+                    initialPayload = intent.payload,
+                    initialParentDirectoryHint = intent.initialParentDirectoryHint,
+                    initialParentDirectoryHintServerId = intent.initialParentDirectoryHintServerId,
+                )
             is SharedThreadIntent.ApplyRouteIntent -> applyRouteIntent(intent.payload)
             SharedThreadIntent.Refresh -> {
                 markLoadingRevealElapsedImmediately()
@@ -1135,13 +1140,22 @@ internal class SharedThreadStore(
      * start/refresh finishes (content, failure, or early return), the load is cancelled, or the
      * page is cleared. Background Activity prewarm does not start new loads while it is held.
      */
-    private suspend fun start(initialPayload: RaftThreadScreenPayload) {
+    private suspend fun start(
+        initialPayload: RaftThreadScreenPayload,
+        initialParentDirectoryHint: SharedThreadIntent.ApplyParentDirectoryHint? = null,
+        initialParentDirectoryHintServerId: String? = null,
+    ) {
         armLoadingRevealTimer()
         val producerContext = dataSource.captureReplyCacheProducerContext()
         synchronized(initialProducerContextLock) { initialProducerContextRef = producerContext }
         val lease = acquireForegroundLoadLease(initialPayload, producerContext?.session?.currentServerId)
         try {
-            startRoute(initialPayload, producerContext)
+            startRoute(
+                initialPayload = initialPayload,
+                producerContext = producerContext,
+                initialParentDirectoryHint = initialParentDirectoryHint,
+                initialParentDirectoryHintServerId = initialParentDirectoryHintServerId,
+            )
         } finally {
             releaseForegroundLoadLease(expected = lease, reason = "start_finished")
         }
@@ -1201,6 +1215,8 @@ internal class SharedThreadStore(
     private suspend fun startRoute(
         initialPayload: RaftThreadScreenPayload,
         producerContext: ReplyCacheProducerContext?,
+        initialParentDirectoryHint: SharedThreadIntent.ApplyParentDirectoryHint? = null,
+        initialParentDirectoryHintServerId: String? = null,
     ) {
         focusedOriginHydrationJob?.cancel()
         focusedOriginHydrationJob = null
@@ -1440,6 +1456,14 @@ internal class SharedThreadStore(
                 threadId != null &&
                     routeIdentity.surfaceKind != RaftThreadSurfaceKind.ReplyThread &&
                     dataSource.hasResolvedThreadAccessIfCurrent(threadId, producerContext.provenance)
+            val immediateReplyParentSeed =
+                resolveInitialReplyParentAccessSeed(
+                    visiblePayload = immediateVisiblePayload,
+                    routeIdentity = routeIdentity,
+                    hint = initialParentDirectoryHint,
+                    hintServerId = initialParentDirectoryHintServerId,
+                    sessionServerId = producerContext.provenance.serverId,
+                )
             var immediateStale = false
             initialAccessStateMutex.withLock {
                 if (
@@ -1457,21 +1481,33 @@ internal class SharedThreadStore(
                     dataSource.withCurrentReplyCacheProvenance(producerContext.provenance) {
                         visiblePayloadOwnerScopeId = payloadOwnerScopeId
                         reduceState {
+                            val seededPayload = immediateReplyParentSeed?.payload ?: immediateVisiblePayload
+                            val seededAccessResolved = keptAccess || immediateReplyParentSeed != null
                             SharedThreadState(
-                                payload = immediateVisiblePayload,
+                                payload = seededPayload,
                                 highlightedMentions = initialHighlightedMentions,
                                 accessResolution =
-                                    if (keptAccess) ThreadAccessResolution.Resolved else ThreadAccessResolution.Loading,
+                                    if (seededAccessResolved) ThreadAccessResolution.Resolved else ThreadAccessResolution.Loading,
                                 canonicalAccessResolved = false,
-                                initialHomeAccessLookupComplete = false,
-                                initialHomeAccessCandidate = null,
+                                initialHomeAccessLookupComplete = immediateReplyParentSeed != null,
+                                initialHomeAccessCandidate = immediateReplyParentSeed?.candidate,
+                                replyParentAuthority =
+                                    if (immediateReplyParentSeed != null) {
+                                        ReplyParentAuthorityStatus.Writable
+                                    } else {
+                                        ReplyParentAuthorityStatus.Resolving
+                                    },
                                 writeActionsEnabled =
-                                    keptAccess &&
-                                        immediateVisiblePayload.hasWriteAuthorityForAccess(
-                                            accessResolution = ThreadAccessResolution.Resolved,
-                                            homeLookupComplete = false,
-                                            homeAccessCandidate = null,
-                                        ),
+                                    when {
+                                        immediateReplyParentSeed != null -> immediateReplyParentSeed.writeActionsEnabled
+                                        keptAccess ->
+                                            seededPayload.hasWriteAuthorityForAccess(
+                                                accessResolution = ThreadAccessResolution.Resolved,
+                                                homeLookupComplete = false,
+                                                homeAccessCandidate = null,
+                                            )
+                                        else -> false
+                                    },
                                 loadingIndicatorRevealed = false,
                             )
                         }
@@ -1882,6 +1918,18 @@ internal class SharedThreadStore(
             if (keptResolvedAccess) {
                 diagnosticsLogger?.invoke("thread_start_access_kept threadId=${threadId.orEmpty()}")
             }
+            val replyParentSeed =
+                if (rememberedAccessFailure == null) {
+                    resolveInitialReplyParentAccessSeed(
+                        visiblePayload = visiblePayload,
+                        routeIdentity = routeIdentity,
+                        hint = initialParentDirectoryHint,
+                        hintServerId = initialParentDirectoryHintServerId,
+                        sessionServerId = producerContext?.provenance?.serverId,
+                    )
+                } else {
+                    null
+                }
             val durableCandidateSelected =
                 !anchorPending &&
                     rememberedAccessFailure == null &&
@@ -1902,25 +1950,37 @@ internal class SharedThreadStore(
                                 adoptedDurableScope = durableLastKnownScope
                             }
                             reduceState {
+                                val seededPayload = replyParentSeed?.payload ?: visiblePayload
                                 SharedThreadState(
-                                    payload = visiblePayload,
+                                    payload = seededPayload,
                                     highlightedMentions = initialHighlightedMentions,
                                     accessResolution =
                                         when {
                                             rememberedAccessFailure != null -> ThreadAccessResolution.Error
-                                            keptResolvedAccess -> ThreadAccessResolution.Resolved
+                                            keptResolvedAccess || replyParentSeed != null -> ThreadAccessResolution.Resolved
                                             else -> ThreadAccessResolution.Loading
                                         },
                                     canonicalAccessResolved = false,
-                                    initialHomeAccessLookupComplete = false,
-                                    initialHomeAccessCandidate = null,
+                                    initialHomeAccessLookupComplete = replyParentSeed != null,
+                                    initialHomeAccessCandidate = replyParentSeed?.candidate,
+                                    replyParentAuthority =
+                                        if (replyParentSeed != null) {
+                                            ReplyParentAuthorityStatus.Writable
+                                        } else {
+                                            ReplyParentAuthorityStatus.Resolving
+                                        },
                                     writeActionsEnabled =
-                                        keptResolvedAccess &&
-                                            visiblePayload.hasWriteAuthorityForAccess(
-                                                accessResolution = ThreadAccessResolution.Resolved,
-                                                homeLookupComplete = false,
-                                                homeAccessCandidate = null,
-                                            ),
+                                        when {
+                                            rememberedAccessFailure != null -> false
+                                            replyParentSeed != null -> replyParentSeed.writeActionsEnabled
+                                            keptResolvedAccess ->
+                                                seededPayload.hasWriteAuthorityForAccess(
+                                                    accessResolution = ThreadAccessResolution.Resolved,
+                                                    homeLookupComplete = false,
+                                                    homeAccessCandidate = null,
+                                                )
+                                            else -> false
+                                        },
                                     loadingIndicatorRevealed = isLoadingRevealElapsedForCurrentGeneration(),
                                 )
                             }
@@ -4759,10 +4819,19 @@ internal class SharedThreadViewModel(
     // yields and the shell renders exactly as before. This is the only Start dispatch for a
     // fresh page; the page's LaunchedEffect only records markers and handles retained-route
     // intent updates.
-    fun ensureStarted() {
+    fun ensureStarted(
+        initialParentDirectoryHint: SharedThreadIntent.ApplyParentDirectoryHint? = null,
+        initialParentDirectoryHintServerId: String? = null,
+    ) {
         if (startDispatched) return
         startDispatched = true
-        dispatch(SharedThreadIntent.Start(initialPayload))
+        dispatch(
+            SharedThreadIntent.Start(
+                payload = initialPayload,
+                initialParentDirectoryHint = initialParentDirectoryHint,
+                initialParentDirectoryHintServerId = initialParentDirectoryHintServerId,
+            )
+        )
     }
 
     val state: StateFlow<SharedThreadState>

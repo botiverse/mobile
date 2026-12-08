@@ -11,6 +11,8 @@ import build.raft.designsystem.components.raftSafeAreaHorizontalPadding
 import build.raft.designsystem.components.RaftMessageListJumpControls
 import build.raft.designsystem.components.RaftMessageListJumpPill
 import build.raft.designsystem.components.RaftMessageListJumpSide
+import build.raft.designsystem.theme.RaftScale
+import build.raft.designsystem.theme.RaftTheme
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
@@ -128,7 +130,12 @@ internal fun BoxScope.ThreadMessagesListOverlays(
                 ?.takeIf { it.resolvedTodayEpochDay() != null }
                 ?: renderConfig.timeContext.refreshedAt(defaultNowMillis())
         val outlineMessageTime = rememberRaftMessageTimeFormat()
-        val listWidth = with(LocalDensity.current) { listWidthPxState.intValue.toDp() }
+        val listWidth =
+            if (RaftTheme.scale == RaftScale.Wide) {
+                with(LocalDensity.current) { listWidthPxState.intValue.toDp() }
+            } else {
+                0.dp
+            }
         ThreadOutlineHost(
             state = LocalThreadOutlineState.current,
             leadingMessageId = renderPayload.parentMessageId ?: outlineOriginId,

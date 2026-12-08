@@ -41,6 +41,8 @@ import build.raft.app.thread.composerSendTargetChannelId
 import build.raft.app.thread.dispatch
 import build.raft.app.thread.ensureThreadComposerDraftStarted
 import build.raft.app.thread.optimisticComposerChannelId
+import build.raft.app.thread.resolveInitialReplyParentAccessSeed
+import build.raft.app.thread.resolveThreadRouteIdentity
 import build.raft.app.thread.threadComposerDraftKey
 import build.raft.app.thread.threadComposerEditorReadyToMount
 import build.raft.app.thread.threadShowsOptimisticComposer
@@ -905,5 +907,142 @@ class ThreadOptimisticComposerAccessTest {
         assertEquals(resolvedJointKey, viewModel.state.value.draftKey)
         assertEquals("joint msg", viewModel.state.value.seedText)
         assertNull(viewModel.state.value.editorCommand)
+    }
+
+    @Test
+    fun startWithInitialReplyParentDirectoryHintResolvesAccessOnFirstFrameAndStillRevokesOnNoPermission() = runTest {
+        val scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
+        val route = replyThreadInitialAccessPayload()
+        val session = authSessionFixture(userId = "u1")
+        val neverCompleteChannels = CompletableDeferred<DataResult<ChannelSnapshot>>()
+        var initialAccessLookupStarted = false
+        val releaseCanonicalReply = CompletableDeferred<Unit>()
+        val diagnostics = mutableListOf<String>()
+        val conversationRepository =
+            ReplyThreadAccessConversationRepositoryRecorder(
+                replyResult = DataResult.NoPermission(PermissionBlocker(code = "thread_forbidden")),
+                releaseReply = releaseCanonicalReply,
+            )
+        val dataSource =
+            testSharedThreadDataSource(
+                storeScope = backgroundScope,
+                networkApi = ReplyThreadAccessNetworkApi,
+                sessionStore = InMemoryRaftAuthSessionStore(session),
+                cacheEnvironmentIdProvider = { TestThreadEnvironmentId },
+                conversationRepository = conversationRepository,
+                channelRepository = FakeChannelRepository(channelsResult = { neverCompleteChannels.await() }),
+            )
+        dataSource.cachePayloadForTest(
+            contentPayloadForRoute(route, "cached reply", channelId = "thread-m1").copy(
+                joined = false,
+                canSend = false,
+                composer = route.composer.copy(enabled = false),
+            )
+        )
+        val store =
+            SharedThreadStore(
+                dataSource = dataSource,
+                scope = scope,
+                diagnosticsLogger = { diagnostics.add(it) },
+                initialAccessLookupDeadline = {
+                    initialAccessLookupStarted = true
+                },
+            )
+        val positiveHint =
+            SharedThreadIntent.ApplyParentDirectoryHint(
+                parentChannelId = "channel-1",
+                parentMessageId = "m1",
+                present = true,
+                joined = true,
+                canSend = true,
+                authoritative = false,
+            )
+
+        store.dispatch(
+            SharedThreadIntent.Start(
+                payload = route,
+                initialParentDirectoryHint = positiveHint,
+                initialParentDirectoryHintServerId = session.currentServerId,
+            )
+        )
+        runCurrent()
+
+        val firstFrame = store.state.value
+        assertEquals(ThreadAccessResolution.Resolved, firstFrame.accessResolution, "seeded on Frame 1: $firstFrame")
+        assertEquals(ReplyParentAuthorityStatus.Writable, firstFrame.replyParentAuthority, "state=$firstFrame")
+        assertTrue(firstFrame.writeActionsEnabled, "state=$firstFrame")
+        assertTrue(firstFrame.payload.joined, "state=$firstFrame")
+        assertTrue(firstFrame.payload.canSend, "state=$firstFrame")
+        assertTrue(firstFrame.payload.composer.enabled, "state=$firstFrame")
+        assertFalse(firstFrame.canonicalAccessResolved, "canonical refresh has not landed yet")
+
+        // Follow-up identical parent directory hint on Frame 2 must be an exact no-op.
+        val beforeFollowUp = store.state.value
+        store.dispatch(positiveHint)
+        runCurrent()
+        assertEquals(beforeFollowUp, store.state.value, "identical follow-up hint must not mutate state")
+        assertFalse(
+            diagnostics.any { it.startsWith("thread_parent_authority_hint_applied") },
+            "idempotent follow-up hint must early-return without re-applying; diagnostics=$diagnostics",
+        )
+
+        // Because Frame 1 already seeded Resolved + Writable, refresh() skips a redundant initial
+        // home lookup while waiting for canonical reply verification.
+        advanceTimeBy(50)
+        runCurrent()
+        assertFalse(initialAccessLookupStarted, "seeded ReplyThread must skip redundant initial home lookup")
+        assertEquals(ReplyParentAuthorityStatus.Writable, store.state.value.replyParentAuthority)
+        assertTrue(store.state.value.writeActionsEnabled)
+
+        // Canonical NoPermission must still fail closed and revoke write access.
+        releaseCanonicalReply.complete(Unit)
+        advanceTimeBy(50)
+        runCurrent()
+        val revoked = store.state.value
+        assertEquals(ThreadAccessResolution.NoPermission, revoked.accessResolution, "state=$revoked")
+        assertFalse(revoked.writeActionsEnabled, "state=$revoked")
+        assertFalse(revoked.payload.joined, "state=$revoked")
+        assertFalse(revoked.payload.canSend, "state=$revoked")
+        assertFalse(revoked.payload.composer.enabled, "state=$revoked")
+        scope.cancel()
+    }
+
+    @Test
+    fun resolveInitialReplyParentAccessSeedRejectsMismatchedServerArchivedLoadingAndNegativeHints() {
+        val route = replyThreadInitialAccessPayload()
+        val content = contentPayloadForRoute(route, "cached reply", channelId = "thread-m1")
+        val identity = content.resolveThreadRouteIdentity()
+        val positiveHint =
+            SharedThreadIntent.ApplyParentDirectoryHint(
+                parentChannelId = "channel-1",
+                parentMessageId = "m1",
+                present = true,
+                joined = true,
+                canSend = true,
+                authoritative = true,
+            )
+
+        assertNull(
+            resolveInitialReplyParentAccessSeed(content, identity, positiveHint, hintServerId = "srv-other", sessionServerId = "srv-1"),
+            "mismatched server must be rejected",
+        )
+        assertNull(
+            resolveInitialReplyParentAccessSeed(content.copy(channelArchived = true), identity, positiveHint, "srv-1", "srv-1"),
+            "archived parent must be rejected",
+        )
+        assertNull(
+            resolveInitialReplyParentAccessSeed(content.copy(status = "loading"), identity, positiveHint, "srv-1", "srv-1"),
+            "loading status must not seed resolved access",
+        )
+        assertNull(
+            resolveInitialReplyParentAccessSeed(content, identity, positiveHint.copy(joined = false), "srv-1", "srv-1"),
+            "unjoined hint must not seed",
+        )
+        assertNull(
+            resolveInitialReplyParentAccessSeed(content, identity, positiveHint.copy(parentChannelId = "channel-2"), "srv-1", "srv-1"),
+            "mismatched parent channel must not seed",
+        )
+        val seeded = resolveInitialReplyParentAccessSeed(content, identity, positiveHint, "srv-1", "srv-1")
+        assertTrue(seeded != null && seeded.writeActionsEnabled && seeded.payload.joined && seeded.payload.canSend)
     }
 }

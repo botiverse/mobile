@@ -100,6 +100,7 @@ import build.raft.app.MemberDetailIdentity
 import build.raft.app.RAFT_ADAPTIVE_DETAIL_GENERATION
 import build.raft.app.compat.json.JSONObject
 import build.raft.app.compat.pager.Pager
+import build.raft.designsystem.theme.RaftScale
 import build.raft.designsystem.theme.RaftTheme
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -2720,6 +2721,7 @@ private fun ThreadMessagesListContent(
                                 run {
                                     val outlineHostActive =
                                         renderPayload.replyThreadSurface &&
+                                            RaftTheme.scale == RaftScale.Wide &&
                                             !shareSelectionActive &&
                                             !shareSelectionCaptureActive
                                     val reserveRail =

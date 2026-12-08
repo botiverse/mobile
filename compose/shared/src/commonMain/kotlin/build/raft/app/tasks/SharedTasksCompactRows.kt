@@ -243,7 +243,7 @@ internal fun SharedTasksCompactRow(
     val leadingRef = task.tasksCompactLeadingRef(showChannel = showChannel, narrow = narrow, dmPeerName = dmPeerName)
     val channelTag = task.tasksCompactChannelTag(showChannel = showChannel, narrow = narrow, dmPeerName = dmPeerName)
     val replyCount = task.taskCardReplyCount() ?: 0
-    val repliesUnread = LocalSharedFollowedTaskUnread.current.showsConversationUnread(task, fallbackServerId = serverId)
+    val repliesUnread = LocalSharedFollowedTaskUnread.current.rememberShowsConversationUnread(task, fallbackServerId = serverId)
     val statusLabel = task.status.localizedLabel()
     val assigneeName = task.tasksAssigneeDisplayName()
     val assignee = task.assignee?.takeIf { showAssignee && assigneeName != null }
