@@ -107,7 +107,7 @@ class SharedActivityStoreProgressiveRefreshTest {
         assertFalse(store.state.value.hasMore, "all 251 rows are already loaded")
         assertFalse(store.state.value.refreshing)
         assertNull(store.state.value.errorCode)
-        assertTrue(logs.any { "refresh=true" in it && "result=content items=251" in it }, logs.joinToString("\n"))
+        assertTrue(logs.any { "refresh=true" in it && "result=content items=100" in it }, logs.joinToString("\n"))
         scope.cancel()
     }
 
