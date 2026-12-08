@@ -796,13 +796,29 @@ internal class ThreadRouteEventHandler(
                             threadChannelId = parentReplyMetadata.threadChannelId,
                             focusedMessageId = parentReplyMetadata.firstUnreadReplyMessageId
                         )
-                    threadViewModel.dispatch(
-                        SharedThreadIntent.ApplyReplyThreadRead(
-                            parentMessageId = parentMessage.id,
-                            threadChannelId = parentReplyMetadata.threadChannelId
-                        )
+                    bridge.log(
+                        "thread_reply_open action=message_chip parentChannelId=${loadingPayload.parentChannelId.orEmpty()} " +
+                            "parentMessageId=${parentMessage.id} replyCount=${parentReplyMetadata.replyCount} " +
+                            "unreadReplyCount=${parentReplyMetadata.unreadReplyCount} " +
+                            "knownThreadChannelId=${parentReplyMetadata.threadChannelId.orEmpty()} " +
+                            "loadingInstance=${loadingPayload.resolveThreadRouteIdentity().instanceKey}"
                     )
-                    parentReplyMetadata.threadChannelId
+                    onOpenThreadPayload(loadingPayload)
+                    // Defer mutating the departing parent thread's inline unread badge until after
+                    // the 300ms push slide settles so the covered parent row does not recompose
+                    // concurrently with the incoming reply thread's slide frames (#proj-mobile:#269).
+                    val readParentMessageId = parentMessage.id
+                    val readThreadChannelId = parentReplyMetadata.threadChannelId
+                    coroutineScope.launch {
+                        kotlinx.coroutines.delay(350L)
+                        threadViewModel.dispatch(
+                            SharedThreadIntent.ApplyReplyThreadRead(
+                                parentMessageId = readParentMessageId,
+                                threadChannelId = readThreadChannelId
+                            )
+                        )
+                    }
+                    readThreadChannelId
                         ?.takeIf { it.isNotBlank() }
                         ?.let { threadChannelId ->
                             coroutineScope.launch {
@@ -816,14 +832,6 @@ internal class ThreadRouteEventHandler(
                                 )
                             }
                         }
-                    bridge.log(
-                        "thread_reply_open action=message_chip parentChannelId=${loadingPayload.parentChannelId.orEmpty()} " +
-                            "parentMessageId=${parentMessage.id} replyCount=${parentReplyMetadata.replyCount} " +
-                            "unreadReplyCount=${parentReplyMetadata.unreadReplyCount} " +
-                            "knownThreadChannelId=${parentReplyMetadata.threadChannelId.orEmpty()} " +
-                            "loadingInstance=${loadingPayload.resolveThreadRouteIdentity().instanceKey}"
-                    )
-                    onOpenThreadPayload(loadingPayload)
     }
 
     private fun handleFollowMessageThread(itemId: String): Unit = run ThreadPageContent@{

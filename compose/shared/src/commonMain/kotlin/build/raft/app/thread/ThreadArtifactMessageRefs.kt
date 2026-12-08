@@ -45,7 +45,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layout
-import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -1089,7 +1089,7 @@ internal fun ArtifactMessageCard(
         Modifier
             .testTag(ArtifactCardMenuTags.Card)
             .focusRequester(cardFocusRequester)
-            .onGloballyPositioned { coords ->
+            .onPlaced { coords ->
                 cardBounds.coordinates = coords
                 if (currentMenuEnabled) childContextMenus?.register(regionKey, coords)
             }
@@ -1151,7 +1151,7 @@ internal fun ArtifactMessageCard(
                                     ArtifactSettledTag(
                                         settled,
                                         readerId,
-                                        modifier = Modifier.onGloballyPositioned { tooltipRegions.settledTag = it },
+                                        modifier = Modifier.onPlaced { tooltipRegions.settledTag = it },
                                     )
                                 }
                             },

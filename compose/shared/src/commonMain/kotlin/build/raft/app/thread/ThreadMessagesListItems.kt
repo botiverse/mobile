@@ -22,6 +22,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.Dp
@@ -148,12 +149,10 @@ internal fun LazyListScope.threadMessageItems(
                 modifier =
                     Modifier
                         .fillMaxWidth()
-                        .onGloballyPositioned { coordinates ->
+                        .onPlaced { coordinates ->
                             renderPayload.originMessage?.id?.let { messageId ->
                                 recordMessageItemHeight(messageId, coordinates.size.height)
                             }
-                            alignInitialFocusedAfterLayout()
-                            keepReadingAnchorAfterLayout()
                         },
                 renderConfig = renderConfig,
                 messageBodyTextStyle = messageBodyTextStyle,
@@ -412,10 +411,8 @@ internal fun LazyListScope.threadMessageItems(
             // Folded into its group's closed summary row: the item stays (key and index
             // unchanged for anchoring and jumps) but draws nothing.
             Box(
-                Modifier.fillMaxWidth().onGloballyPositioned { coordinates ->
+                Modifier.fillMaxWidth().onPlaced { coordinates ->
                     recordMessageItemHeight(message.id, coordinates.size.height)
-                    alignInitialFocusedAfterLayout()
-                    keepReadingAnchorAfterLayout()
                 }
             )
             return@items
@@ -552,11 +549,9 @@ internal fun LazyListScope.threadMessageItems(
                 Modifier
                     .fillMaxWidth()
                     .zIndex(if (raisedForHoverToolbar) 1f else 0f)
-                    .onGloballyPositioned { coordinates ->
+                    .onPlaced { coordinates ->
                         recordMessageItemHeight(message.id, coordinates.size.height)
                         if (imeTailDrawProbe.enabled) imeTailDrawProbe.recordPlaced(message.id)
-                        alignInitialFocusedAfterLayout()
-                        keepReadingAnchorAfterLayout()
                     }
                     .let { baseModifier ->
                         if (imeTailDrawProbe.enabled) {
@@ -585,7 +580,7 @@ internal fun LazyListScope.threadMessageItems(
                     Modifier
                         .then(
                             if (firstViewportProbeActive) {
-                                Modifier.onGloballyPositioned {
+                                Modifier.onPlaced {
                                     firstViewportProbe.recordPlacedMessage(message.id, absoluteMessageIndex)
                                 }
                             } else {

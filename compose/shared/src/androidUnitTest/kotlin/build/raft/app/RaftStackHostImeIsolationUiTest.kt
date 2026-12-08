@@ -203,4 +203,82 @@ class RaftStackHostImeIsolationUiTest {
             assertEquals(640, lastRootObservedImePx)
             assertEquals(true, lastRootImeVisible)
         }
+
+    @Test
+    fun pushedThreadIgnoresDepartingImeHideFramesDuringSlideAndReconnectsOnSettle() =
+        runRobolectricComposeUiTest {
+            val stack = RaftPageStack()
+            val windowHostIme = RaftHostImeInsets().apply { imeBottomPx = 960 }
+            var replyCompositions = 0
+            var replyObservedImePx = -1
+            var replyProxyLatest: RaftHostImeInsets? = null
+
+            setContent {
+                val pager = remember { object : Pager() {}.apply { pageData = PageData(JSONObject()) } }
+                CompositionLocalProvider(
+                    LocalActivity provides RaftPageActivity(pager),
+                    LocalRaftHostImeInsets provides windowHostIme,
+                ) {
+                    RaftDesignSystemTheme {
+                        RaftMobilePageStackDisplay(stack) { page ->
+                            val density = LocalDensity.current
+                            val ime = WindowInsets.ime
+                            if (page.args.pageData["slot"] == JsonPrimitive("reply")) {
+                                val host = LocalRaftHostImeInsets.current
+                                replyProxyLatest = host
+                                replyObservedImePx = raftImeBottomPx(ime, host, density)
+                                SideEffect { replyCompositions += 1 }
+                            }
+                            Box(Modifier.fillMaxSize())
+                        }
+                    }
+                }
+            }
+            waitForIdle()
+
+            // Open parent thread and settle with keyboard open (960px).
+            runOnIdle {
+                stack.open(
+                    THREAD_PAGE,
+                    JsonObject(mapOf("slot" to JsonPrimitive("parent"))),
+                    from = stack.pages.last(),
+                )
+            }
+            mainClock.advanceTimeBy(600)
+            waitForIdle()
+            assertEquals(960, windowHostIme.imeBottomPx)
+
+            // Pause auto-advance so the push slide stays in motion while outgoing IME animates down.
+            mainClock.autoAdvance = false
+            runOnIdle {
+                stack.open(
+                    THREAD_PAGE,
+                    JsonObject(mapOf("slot" to JsonPrimitive("reply"))),
+                    from = stack.pages.last(),
+                )
+            }
+            mainClock.advanceTimeByFrame()
+            val compositionsAtSlideStart = replyCompositions
+            assertEquals(0, replyObservedImePx, "incoming pushed thread must start at 0px during slide")
+
+            // Stream 10 frames of departing IME dismissal (900 -> 0) mid-slide.
+            for (px in listOf(900, 810, 720, 630, 540, 450, 360, 240, 120, 0)) {
+                windowHostIme.imeBottomPx = px
+                mainClock.advanceTimeBy(16)
+                assertEquals(0, replyProxyLatest?.effectiveImeBottomPx, "sliding-in thread must stay at 0px during departing IME hide")
+            }
+            assertEquals(
+                compositionsAtSlideStart,
+                replyCompositions,
+                "sliding-in thread must not recompose for departing IME hide frames",
+            )
+
+            // Let the 300ms slide settle; opening the keyboard afterward connects synchronously.
+            mainClock.autoAdvance = true
+            mainClock.advanceTimeBy(600)
+            waitForIdle()
+            runOnIdle { windowHostIme.imeBottomPx = 780 }
+            waitForIdle()
+            assertEquals(780, replyObservedImePx)
+        }
 }

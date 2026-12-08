@@ -179,3 +179,13 @@ internal val RaftStackCoveredKeepsSizePages: Set<String> =
         build.raft.app.RAFT_ARTIFACT_VIEWER_PAGE,
         build.raft.app.RAFT_IN_APP_BROWSER_PAGE,
     )
+
+/**
+ * Pages that intentionally request text focus (and keep or open the software keyboard) immediately
+ * on push. All other pushed pages inherit `0px` host IME insets while sliding in so the departing
+ * page's keyboard hide animation never re-lays out the incoming page on every slide frame.
+ */
+internal val RaftStackAutoFocusImeOnPushPages: Set<String> =
+    setOf(
+        build.raft.app.settings.HOME_SEARCH_PAGE,
+    )

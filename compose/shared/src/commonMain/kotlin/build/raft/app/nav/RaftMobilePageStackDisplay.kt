@@ -121,11 +121,18 @@ fun RaftMobilePageStackDisplay(
                             // On top: resumed at once (its content renders through the slide), active (back
                             // handlers, viewDidAppear: read state, realtime interest, loads) once settled.
                             // Until then it is in motion (LocalRaftStackPageInMotion): heavy first builds wait.
+                            val hostImeActive =
+                                raftStackPageHostImeActive(
+                                    top = top,
+                                    settled = settled,
+                                    pushed = motion.isPushed(page.contentKey),
+                                    pageName = page.args.pageName,
+                                )
                             CompositionLocalProvider(
                                 LocalRaftStackPageInMotion provides (top && !settled),
                                 LocalRaftStackPageLeaving provides leaving,
                             ) {
-                                RaftProvideStackPageHostImeInsets(active = top) {
+                                RaftProvideStackPageHostImeInsets(active = hostImeActive) {
                                     RaftStackPageActivity(resumed = top, active = top && settled, toastAvoidActive = top) { pageContent(page) }
                                 }
                             }
@@ -224,6 +231,21 @@ internal fun <T : Any> raftMobileStackSaveableDecorator(holder: SaveableStateHol
     )
 
 private const val RaftMobileStackSettleFallbackMillis = 1_000L
+
+/**
+ * Whether a stack page's host IME proxy forwards live window IME progress frames.
+ *
+ * Covered pages stay inactive (`0px`). A newly pushed page that does not auto-focus an input on
+ * open also stays at `0px` until its push slide settles so the departing page's keyboard-dismiss
+ * animation (`focusManager.clearFocus`) does not resize the incoming page on every slide frame.
+ * Pops and auto-focus pages (e.g. Search) connect immediately.
+ */
+internal fun raftStackPageHostImeActive(
+    top: Boolean,
+    settled: Boolean,
+    pushed: Boolean,
+    pageName: String,
+): Boolean = top && (settled || !pushed || pageName in RaftStackAutoFocusImeOnPushPages)
 
 /**
  * True while the enclosing stack page is the top page and its motion (the push slide, a pop landing
