@@ -3,6 +3,7 @@ package build.raft.app.data
 import build.raft.app.RaftCoreInternalApi
 
 import build.raft.app.data.realtime.RaftRealtimeNotifyContract
+import build.raft.app.data.realtime.normalizeHeartbeatScopeChannelIds
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -112,6 +113,22 @@ import kotlinx.serialization.json.putJsonArray
                 putJsonArray(RaftRealtimeNotifyContract.KeyAgentIds) { agentIds.forEach { add(JsonPrimitive(it)) } }
             },
             source = "agent_activity_subscriptions"
+        )
+    }
+
+    /** One `heartbeat:scopes` `{ channelIds }` emit on [serverId]'s socket (botiverse/slock #18418). */
+    fun postHeartbeatScopes(serverId: String, channelIds: List<String>) {
+        val cleanServerId = serverId.trim()
+        if (cleanServerId.isEmpty()) return
+        val normalized = normalizeHeartbeatScopeChannelIds(channelIds)
+        eventBus.post(
+            RaftRealtimeNotifyContract.RoomsEventName,
+            buildJsonObject {
+                put(RaftRealtimeNotifyContract.KeyAction, RaftRealtimeNotifyContract.ActionHeartbeatScopes)
+                put(RaftRealtimeNotifyContract.KeyServerId, cleanServerId)
+                putJsonArray(RaftRealtimeNotifyContract.KeyChannelIds) { normalized.forEach { add(JsonPrimitive(it)) } }
+            },
+            source = "heartbeat_scopes"
         )
     }
 

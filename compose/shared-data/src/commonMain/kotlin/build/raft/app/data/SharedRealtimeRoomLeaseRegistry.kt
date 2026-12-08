@@ -4,6 +4,7 @@ import build.raft.app.RaftCoreInternalApi
 
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
+import build.raft.app.data.realtime.normalizeHeartbeatScopeChannelIds
 import build.raft.app.model.ServerId
 
 @RaftCoreInternalApi data class RealtimeRoomLeaseOwner(
@@ -47,6 +48,11 @@ import build.raft.app.model.ServerId
      */
     private val onLeave: (serverId: String, roomId: String) -> Unit = { _, _ -> },
     /**
+     * Per-visible-scope heartbeat tracking (botiverse/slock #18418): invoked after releasing [lock]
+     * whenever the actively leased room set (excluding [retainedAfterRelease]) changes for a server.
+     */
+    private val onActiveRoomsChanged: (serverId: String, activeRoomIds: List<String>) -> Unit = { _, _ -> },
+    /**
      * Whether the last release of a room may send `leave:channel`. The server subscribes every socket to
      * all channels and DMs the user belongs to when it connects (that is how unread counts arrive), so a
      * leave for one of those silently stops its realtime messages until the next reconnect. Only rooms the
@@ -57,6 +63,7 @@ import build.raft.app.model.ServerId
     private val lock = SynchronizedObject()
     private val ownersByRoom = mutableMapOf<RoomKey, MutableSet<RealtimeRoomLeaseOwner>>()
     private val roomsByOwner = mutableMapOf<RealtimeRoomLeaseOwner, MutableSet<RoomKey>>()
+    private val lastReportedActiveRoomsByServer = mutableMapOf<String, List<String>>()
     // Rooms the user joined from a page in this shell; the directory may not know about it yet.
     private val joinedByUser = mutableSetOf<RoomKey>()
 
@@ -82,54 +89,109 @@ import build.raft.app.model.ServerId
     fun acquire(
         owner: RealtimeRoomLeaseOwner,
         roomIds: Iterable<String>,
-    ): List<RealtimeRoomTransition> = synchronized(lock) {
-        require(owner.shellInstanceId == shellInstanceId) {
-            "Room lease owner does not belong to this shell"
-        }
-        val transitions = mutableListOf<RealtimeRoomTransition>()
-        roomIds
-            .asSequence()
-            .map(String::trim)
-            .filter(String::isNotBlank)
-            .distinct()
-            .forEach { roomId ->
-                val key = RoomKey(owner.serverId, roomId)
-                val owners = ownersByRoom.getOrPut(key) { mutableSetOf() }
-                if (owner in owners) return@forEach
-                // Still joined, but the join is sent again as before (idempotent on the server, which acks it).
-                retainedAfterRelease -= key
-                if (owners.isEmpty()) {
-                    transitions +=
-                        RealtimeRoomTransition(
-                            action = RealtimeRoomTransitionAction.Join,
-                            serverId = owner.serverId,
-                            roomId = roomId,
-                        )
+    ): List<RealtimeRoomTransition> {
+        var activeRoomsUpdate: Pair<String, List<String>>? = null
+        val transitions =
+            synchronized(lock) {
+                require(owner.shellInstanceId == shellInstanceId) {
+                    "Room lease owner does not belong to this shell"
                 }
-                owners += owner
-                roomsByOwner.getOrPut(owner) { mutableSetOf() } += key
+                val out = mutableListOf<RealtimeRoomTransition>()
+                roomIds
+                    .asSequence()
+                    .map(String::trim)
+                    .filter(String::isNotBlank)
+                    .distinct()
+                    .forEach { roomId ->
+                        val key = RoomKey(owner.serverId, roomId)
+                        val owners = ownersByRoom.getOrPut(key) { mutableSetOf() }
+                        if (owner in owners) return@forEach
+                        // Still joined, but the join is sent again as before (idempotent on the server, which acks it).
+                        retainedAfterRelease -= key
+                        if (owners.isEmpty()) {
+                            out +=
+                                RealtimeRoomTransition(
+                                    action = RealtimeRoomTransitionAction.Join,
+                                    serverId = owner.serverId,
+                                    roomId = roomId,
+                                )
+                        }
+                        owners += owner
+                        roomsByOwner.getOrPut(owner) { mutableSetOf() } += key
+                    }
+                activeRoomsUpdate = diffActiveRoomsLocked(owner.serverId)
+                out
             }
-        transitions
+        activeRoomsUpdate?.let { (serverId, ids) -> onActiveRoomsChanged(serverId, ids) }
+        return transitions
     }
 
-    fun release(owner: RealtimeRoomLeaseOwner): List<RealtimeRoomTransition> = synchronized(lock) {
-        releaseOwnerLocked(owner, teardown = false)
-    }
-
-    fun clearServer(serverId: String): List<RealtimeRoomTransition> = synchronized(lock) {
-        val owners =
-            roomsByOwner.keys.filter { owner ->
-                owner.shellInstanceId == shellInstanceId && owner.serverId == serverId
+    fun release(owner: RealtimeRoomLeaseOwner): List<RealtimeRoomTransition> {
+        var activeRoomsUpdate: Pair<String, List<String>>? = null
+        val transitions =
+            synchronized(lock) {
+                val out = releaseOwnerLocked(owner, teardown = false)
+                activeRoomsUpdate = diffActiveRoomsLocked(owner.serverId)
+                out
             }
-        val transitions = owners.flatMap { releaseOwnerLocked(it, teardown = true) }.toMutableList()
-        teardownKeptLocked(transitions) { it.serverId == serverId }
-        transitions.distinct()
+        activeRoomsUpdate?.let { (serverId, ids) -> onActiveRoomsChanged(serverId, ids) }
+        return transitions
     }
 
-    fun clear(): List<RealtimeRoomTransition> = synchronized(lock) {
-        val transitions = roomsByOwner.keys.toList().flatMap { releaseOwnerLocked(it, teardown = true) }.toMutableList()
-        teardownKeptLocked(transitions) { true }
-        transitions.distinct()
+    fun clearServer(serverId: String): List<RealtimeRoomTransition> {
+        var activeRoomsUpdate: Pair<String, List<String>>? = null
+        val transitions =
+            synchronized(lock) {
+                val owners =
+                    roomsByOwner.keys.filter { owner ->
+                        owner.shellInstanceId == shellInstanceId && owner.serverId == serverId
+                    }
+                val out = owners.flatMap { releaseOwnerLocked(it, teardown = true) }.toMutableList()
+                teardownKeptLocked(out) { it.serverId == serverId }
+                activeRoomsUpdate = diffActiveRoomsLocked(serverId)
+                out.distinct()
+            }
+        activeRoomsUpdate?.let { (sid, ids) -> onActiveRoomsChanged(sid, ids) }
+        return transitions
+    }
+
+    fun clear(): List<RealtimeRoomTransition> {
+        val activeRoomsUpdates = mutableListOf<Pair<String, List<String>>>()
+        val transitions =
+            synchronized(lock) {
+                val affectedServers =
+                    (roomsByOwner.keys.map { it.serverId } + lastReportedActiveRoomsByServer.keys).distinct()
+                val out = roomsByOwner.keys.toList().flatMap { releaseOwnerLocked(it, teardown = true) }.toMutableList()
+                teardownKeptLocked(out) { true }
+                affectedServers.forEach { sid ->
+                    diffActiveRoomsLocked(sid)?.let { activeRoomsUpdates += it }
+                }
+                out.distinct()
+            }
+        activeRoomsUpdates.forEach { (sid, ids) -> onActiveRoomsChanged(sid, ids) }
+        return transitions
+    }
+
+    /** Actively leased visible rooms for [serverId] (excludes [retainedAfterRelease]), normalized and capped for `heartbeat:scopes`. */
+    fun activeLeasedRoomIds(serverId: String): List<String> = synchronized(lock) {
+        activeLeasedRoomIdsLocked(serverId)
+    }
+
+    private fun activeLeasedRoomIdsLocked(serverId: String): List<String> =
+        normalizeHeartbeatScopeChannelIds(
+            ownersByRoom.keys.asSequence().filter { it.serverId == serverId }.map { it.roomId }.asIterable()
+        )
+
+    private fun diffActiveRoomsLocked(serverId: String): Pair<String, List<String>>? {
+        val next = activeLeasedRoomIdsLocked(serverId)
+        val previous = lastReportedActiveRoomsByServer[serverId].orEmpty()
+        if (next == previous) return null
+        if (next.isEmpty()) {
+            lastReportedActiveRoomsByServer.remove(serverId)
+        } else {
+            lastReportedActiveRoomsByServer[serverId] = next
+        }
+        return serverId to next
     }
 
     /**

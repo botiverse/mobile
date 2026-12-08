@@ -2451,7 +2451,15 @@ data class SyncResumeResponse(
 ) : RealtimeEvent
 
 @Serializable
-data class Heartbeat(val seq: Long) : RealtimeEvent
+data class Heartbeat(
+    val seq: Long,
+    /**
+     * Per-visible-scope max seqs reported by the server for the socket's registered `heartbeat:scopes`
+     * (botiverse/slock #18418). Null when omitted by an older server or Redis error; a missing key
+     * or null map must fail safe to the server-wide [seq].
+     */
+    val scopeSeqs: Map<String, Long>? = null,
+) : RealtimeEvent
 
 /**
  * RFC 041 per-receiver read-state push (server PR #4175,

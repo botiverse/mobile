@@ -518,7 +518,12 @@ class RealtimeEventMapper(
                 decodeOrNull(SyncResumeResponseDto.serializer(), element)?.toDomainOrRecovery(diagnosticsLogger)
                     ?.let { mapped -> if (mapped is SyncResumeResponse) mapped.withResumeCanonical(element) else mapped }
             RealtimeSocketEvents.Heartbeat ->
-                decodeOrNull(HeartbeatDto.serializer(), element)?.let { Heartbeat(it.seq) }
+                decodeOrNull(HeartbeatDto.serializer(), element)?.let { dto ->
+                    Heartbeat(
+                        seq = dto.seq,
+                        scopeSeqs = parseHeartbeatScopeSeqs(dto.scopeSeqs),
+                    )
+                }
             RealtimeSocketEvents.ReadStateUpdated ->
                 decodeOrNull(ReadStateUpdatedDto.serializer(), element)?.toDomain()
             RealtimeSocketEvents.ReadStateUpdatedBulk ->
@@ -1660,7 +1665,24 @@ private data class SyncResumeResponseDto(
 private data class HeartbeatDto(
     val seq: Long,
     val ts: Long? = null,
+    val scopeSeqs: JsonElement? = null,
 )
+
+private fun parseHeartbeatScopeSeqs(raw: JsonElement?): Map<String, Long>? {
+    val obj = raw as? JsonObject ?: return null
+    val parsed = LinkedHashMap<String, Long>(obj.size)
+    for ((key, value) in obj) {
+        val cleanKey = key.trim()
+        if (cleanKey.isEmpty() || cleanKey.length > 128) continue
+        val primitive = value as? JsonPrimitive ?: continue
+        if (primitive.isString) continue
+        val seq = primitive.longOrNull ?: continue
+        if (seq >= 0L) {
+            parsed[cleanKey] = seq
+        }
+    }
+    return parsed
+}
 
 // RFC 041 per-receiver state push (server PR #4175, `routes/channels.ts`
 // emit sites). `readStateVersion`/`prefsVersion` are required: an event we

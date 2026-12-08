@@ -172,6 +172,8 @@ class SocketIoRealtimeClient(
                 }
             if (!sameServerSession) {
                 joinedChannels.clear()
+                heartbeatScopeChannelIds = null
+                lastEmittedHeartbeatScopeChannelIds = null
                 connectedServerId = request.auth.serverId.value
             }
             connectedPrincipalId = requestPrincipalId ?: if (!sameServerSession) null else connectedPrincipalId
@@ -238,6 +240,8 @@ class SocketIoRealtimeClient(
             connectedServerId = null
             connectedPrincipalId = null
             joinedChannels.clear()
+            heartbeatScopeChannelIds = null
+            lastEmittedHeartbeatScopeChannelIds = null
             savedCursorByServer.clear()
             cursor = RealtimeCursorPolicy.fromAppliedSeq(0L)
             resumeProjectionRetryLastSeq = null
@@ -343,6 +347,34 @@ class SocketIoRealtimeClient(
     }
 
     /**
+     * `heartbeat:scopes` `{ channelIds }` (botiverse/slock #18418): tells the server which visible
+     * scopes to include in `heartbeat.scopeSeqs`. Remembered per server session and re-emitted on
+     * (re)connect, deduplicated per connection via [lastEmittedHeartbeatScopeChannelIds].
+     */
+    fun emitHeartbeatScopes(channelIds: List<String>) {
+        transport.linearize {
+            heartbeatScopeChannelIds = normalizeHeartbeatScopeChannelIds(channelIds)
+            emitHeartbeatScopesLocked(reason = "update")
+        }
+    }
+
+    // Guarded by the transport's linearization. Null until shared registers visible scopes.
+    private var heartbeatScopeChannelIds: List<String>? = null
+    private var lastEmittedHeartbeatScopeChannelIds: List<String>? = null
+
+    private fun emitHeartbeatScopesLocked(reason: String) {
+        val ids = heartbeatScopeChannelIds ?: return
+        val connected =
+            connectionState == RealtimeConnectionState.Connected ||
+                connectionState == RealtimeConnectionState.RoomsJoined
+        if (!connected) return
+        if (lastEmittedHeartbeatScopeChannelIds == ids) return
+        lastEmittedHeartbeatScopeChannelIds = ids
+        transport.emit(RealtimeSocketEvents.HeartbeatScopes, mapOf("channelIds" to ids))
+        logger("heartbeat_scopes_emit count=${ids.size} reason=$reason")
+    }
+
+    /**
      * `presence:activity` (slock docs/contracts/notifications.md §5): the app is (not) in the
      * foreground. Sent now when connected, again on every connect, and every
      * [RAFT_PRESENCE_HEARTBEAT_MILLIS] while connected and active; the server alerts only the
@@ -438,6 +470,8 @@ class SocketIoRealtimeClient(
             )
             requestStartingHorizon(capturedContext)
             rejoinChannels(reason = "connect")
+            lastEmittedHeartbeatScopeChannelIds = null
+            emitHeartbeatScopesLocked(reason = "connect")
             emitPresenceLocked(reason = "connect")
         }
         transportSubscriptions += transport.on(RealtimeSocketEvents.RoomsJoined) { capturedContext, _ ->
@@ -494,6 +528,7 @@ class SocketIoRealtimeClient(
         transportSubscriptions += transport.on(RealtimeSocketEvents.Disconnect) { capturedContext, _ ->
             if (!acceptConnectionCallback(capturedContext, RealtimeSocketEvents.Disconnect)) return@on
             stopHeartbeatWatchdog()
+            lastEmittedHeartbeatScopeChannelIds = null
             connectionState = RealtimeConnectionState.Disconnected
             diagnostics?.onDisconnected(
                     reason = "transport_disconnect",
@@ -514,6 +549,8 @@ class SocketIoRealtimeClient(
                     "appliedSeq=${cursor.appliedLastSeq} serverMaxSeq=${cursor.serverMaxSeq}"
             )
             rejoinChannels(reason = "reconnect")
+            lastEmittedHeartbeatScopeChannelIds = null
+            emitHeartbeatScopesLocked(reason = "reconnect")
         }
         transportSubscriptions += transport.on(RealtimeSocketEvents.ReconnectAttempt) { capturedContext, payload ->
             if (!acceptConnectionCallback(capturedContext, RealtimeSocketEvents.ReconnectAttempt)) return@on
@@ -581,7 +618,12 @@ class SocketIoRealtimeClient(
                             "horizon=${event.horizon != null} horizonReset=${event.horizonReset}"
                     )
                 }
-                val shouldFanOutRaw = shouldFanOutRawEvent(eventName, cursorUpdate.serverAhead)
+                val shouldFanOutRaw =
+                    shouldFanOutRawEvent(
+                        eventName = eventName,
+                        serverAhead = cursorUpdate.serverAhead,
+                        hasScopeSeqs = (event as? Heartbeat)?.scopeSeqs?.isNotEmpty() == true,
+                    )
                 if (shouldFanOutRaw) {
                     rawListeners.toList().forEach { it(capturedContext, eventName, payload) }
                 }
@@ -621,8 +663,12 @@ class SocketIoRealtimeClient(
         return accepted
     }
 
-    private fun shouldFanOutRawEvent(eventName: String, serverAhead: Boolean): Boolean =
-        eventName != RealtimeSocketEvents.Heartbeat || serverAhead
+    private fun shouldFanOutRawEvent(
+        eventName: String,
+        serverAhead: Boolean,
+        hasScopeSeqs: Boolean = false,
+    ): Boolean =
+        eventName != RealtimeSocketEvents.Heartbeat || serverAhead || hasScopeSeqs
 
     private fun emitRoomPayload(eventName: String, payload: String) {
         transport.emit(eventName, mapOf("channelId" to payload))
@@ -842,6 +888,8 @@ class SocketIoRealtimeClient(
         val serverChanged = previous?.serverId != null && previous.serverId != next.serverId
         if (serverChanged) {
             joinedChannels.clear()
+            heartbeatScopeChannelIds = null
+            lastEmittedHeartbeatScopeChannelIds = null
             cursor = RealtimeCursorPolicy.fromAppliedSeq(0L)
             resumeProjectionRetryLastSeq = null
             pendingCatchUpReason = null

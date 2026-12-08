@@ -1266,8 +1266,10 @@ private fun RealtimeEvent.realtimeDomainKey(serverId: String): String? =
             "agent:created:$serverId:${agent.id.value}"
         is SyncResumeResponse ->
             "sync:resume:$serverId:$currentSeq:${messages.joinToString("|") { it.id.value }}"
-        is Heartbeat ->
-            "heartbeat:$serverId:$seq"
+        // botiverse/slock #18418: heartbeats are periodic triggers carrying per-scope `scopeSeqs` and
+        // driving the 5-minute periodic fallback even when the server-wide `seq` does not change.
+        // Downstream ThreadRealtimeGapRecovery already gates by scopeSeq / timer and coalesces in-flight syncs.
+        is Heartbeat -> null
         else -> null
     }
 

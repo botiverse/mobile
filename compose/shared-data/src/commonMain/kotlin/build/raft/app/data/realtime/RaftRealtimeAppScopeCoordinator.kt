@@ -53,6 +53,12 @@ interface RaftRealtimeAppScopeConnection {
     fun emitAgentActivitySubscription(eventName: String, agentIds: List<String>) = Unit
 
     /**
+     * Emits `heartbeat:scopes` `{ channelIds }` on the current socket (botiverse/slock #18418).
+     * Hosts remember the latest list and re-emit on every (re)connect.
+     */
+    fun emitHeartbeatScopes(channelIds: List<String>) = Unit
+
+    /**
      * `presence:activity` (slock docs/contracts/notifications.md §5): whether the user is using the
      * app now (foreground). The connection re-sends it on every connect and as a heartbeat.
      */
@@ -643,6 +649,12 @@ class RaftRealtimeAppScopeCoordinator(
             return false
         }
         val action = event.eventData.optString(RaftRealtimeNotifyContract.KeyAction)
+        if (action == RaftRealtimeNotifyContract.ActionHeartbeatScopes) {
+            val channelIds = event.eventData.heartbeatScopeChannelIds()
+            connection.emitHeartbeatScopes(channelIds)
+            sink.log("heartbeat_scopes_emit count=${channelIds.size}")
+            return true
+        }
         val subscriptionEventName = agentActivitySubscriptionEventName(action)
         if (subscriptionEventName != null) {
             val agentIds = event.eventData.agentActivitySubscriptionIds()
@@ -838,3 +850,11 @@ enum class RaftRealtimeAppVisibility {
         .filter(String::isNotEmpty)
         .distinct()
         .take(RealtimeSocketEvents.AgentActivitySubscribeMaxIds)
+
+/** The normalized, bounded channel ids of a `heartbeat_scopes` command's [RaftRealtimeNotifyContract.KeyChannelIds]. */
+@RaftCoreInternalApi fun JsonObject.heartbeatScopeChannelIds(): List<String> =
+    normalizeHeartbeatScopeChannelIds(
+        (this[RaftRealtimeNotifyContract.KeyChannelIds] as? JsonArray)
+            .orEmpty()
+            .mapNotNull { (it as? JsonPrimitive)?.takeIf { primitive -> primitive.isString }?.contentOrNull }
+    )

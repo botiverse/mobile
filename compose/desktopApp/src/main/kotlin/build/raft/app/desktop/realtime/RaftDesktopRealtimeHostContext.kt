@@ -129,6 +129,10 @@ internal class RaftDesktopRealtimeHostContext private constructor(
         client.emitAgentActivitySubscription(eventName, agentIds)
     }
 
+    override fun emitHeartbeatScopes(channelIds: List<String>) {
+        client.emitHeartbeatScopes(channelIds)
+    }
+
     override fun observeEvents(listener: (RealtimeEvent) -> Unit): RealtimeSubscription = repository.observeEvents(listener)
 
     override fun observeRawEvents(

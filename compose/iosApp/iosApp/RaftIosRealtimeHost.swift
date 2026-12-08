@@ -70,6 +70,10 @@ final class RaftIosRealtimeHost: NSObject {
         var presenceTransportEpoch: Int64 = 0
         /// Last `presence:activity` `active` value sent on this connection; nil = none since connect.
         var presenceActiveSent: Bool?
+        /// Last registered `heartbeat:scopes` channel IDs for this server session (nil = none registered yet).
+        var heartbeatScopeChannelIds: [String]?
+        /// Last `heartbeat:scopes` channel IDs emitted on the current connection; nil = none since connect.
+        var lastEmittedHeartbeatScopeChannelIds: [String]?
 
         init(serverId: String) {
             self.serverId = serverId
@@ -303,6 +307,8 @@ final class RaftIosRealtimeHost: NSObject {
         let previousResumeLastSeq = runtime.resumeLastSeq
         if !sameBinding {
             runtime.joinedChannels.removeAll()
+            runtime.heartbeatScopeChannelIds = nil
+            runtime.lastEmittedHeartbeatScopeChannelIds = nil
             runtime.roomEngine.resetRoomStateForHost()
             runtime.resumeLastSeq = max(0, params.lastSeq)
         } else {
@@ -342,6 +348,8 @@ final class RaftIosRealtimeHost: NSObject {
         postPresenceTransportConnected(runtime: runtime)
         requestStartingHorizon(runtime: runtime, generation: generation)
         rejoinChannels(runtime: runtime, reason: "connect")
+        runtime.lastEmittedHeartbeatScopeChannelIds = nil
+        emitHeartbeatScopes(runtime: runtime, reason: "connect")
         runtime.presenceActiveSent = nil
         if shellVisible == true {
             emitPresenceActivity(runtime: runtime, active: true)
@@ -485,6 +493,7 @@ final class RaftIosRealtimeHost: NSObject {
         queue.async { [weak self] in
             guard let self, let runtime = self.currentRuntime(serverId: serverId, generation: generation) else { return }
             runtime.state = .disconnected
+            runtime.lastEmittedHeartbeatScopeChannelIds = nil
             self.record("warn", "kmp_socket_disconnected serverId=\(serverId) generation=\(generation) reason=\(reason)")
             self.updatePresenceTimerLocked()
         }
@@ -684,6 +693,13 @@ final class RaftIosRealtimeHost: NSObject {
             )
             return
         }
+        if action == GeneratedRealtimeContract.RoomAction.heartbeatScopes {
+            handleHeartbeatScopes(
+                channelIds: heartbeatScopeChannelIds(userInfo: userInfo),
+                targetServerId: targetServerId
+            )
+            return
+        }
         guard !channelId.isEmpty else {
             log("room_command_skip reason=missing_channel_id action=\(action)")
             return
@@ -760,6 +776,54 @@ final class RaftIosRealtimeHost: NSObject {
         return stringArray(object["agentIds"]).map { clean($0) }.filter { !$0.isEmpty }
     }
 
+    /// Shared `RaftRealtimeEvents.postHeartbeatScopes`: registers visible scopes for `heartbeat.scopeSeqs`
+    /// (`heartbeat:scopes` `{ channelIds }`, botiverse/slock #18418). Remembered per server session and
+    /// re-emitted on connect.
+    private func handleHeartbeatScopes(channelIds: [String], targetServerId: String) {
+        guard !targetServerId.isEmpty else {
+            log("heartbeat_scopes_skip reason=missing_server")
+            return
+        }
+        let normalized = normalizeHeartbeatScopeChannelIds(channelIds)
+        queue.async { [weak self] in
+            guard let self, let runtime = self.runtimes[targetServerId] else { return }
+            runtime.heartbeatScopeChannelIds = normalized
+            self.emitHeartbeatScopes(runtime: runtime, reason: "update")
+        }
+    }
+
+    private func emitHeartbeatScopes(runtime: Runtime, reason: String) {
+        guard let ids = runtime.heartbeatScopeChannelIds else { return }
+        guard runtime.state == .connected, runtime.kmpSocket != nil else { return }
+        if runtime.lastEmittedHeartbeatScopeChannelIds == ids { return }
+        runtime.lastEmittedHeartbeatScopeChannelIds = ids
+        log("heartbeat_scopes_emit serverId=\(runtime.serverId) count=\(ids.count) reason=\(reason)")
+        emit(runtime: runtime, eventName: GeneratedRealtimeContract.SocketEvent.heartbeatScopes, payload: ["channelIds": ids])
+    }
+
+    private func heartbeatScopeChannelIds(userInfo: [AnyHashable: Any]) -> [String] {
+        if
+            let json = userInfo["stringify"] as? String,
+            let data = json.data(using: .utf8),
+            let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        {
+            return stringArray(object["channelIds"])
+        }
+        return stringArray(userInfo["channelIds"])
+    }
+
+    private func normalizeHeartbeatScopeChannelIds(_ rawIds: [String]) -> [String] {
+        var seen: Set<String> = []
+        var result: [String] = []
+        for raw in rawIds {
+            let id = clean(raw)
+            if id.isEmpty || id.count > 128 || !seen.insert(id).inserted { continue }
+            result.append(id)
+            if result.count >= Self.heartbeatScopesMaxIds { break }
+        }
+        return result
+    }
+
     private func emitRoomCommand(runtime: Runtime, eventName: String, channelId: String) {
         // The server's join:channel / leave:channel handlers take the channel id itself, as Android
         // sends it. The previous {"channelId": …} object made both a silent no-op on iOS. Which
@@ -819,9 +883,11 @@ final class RaftIosRealtimeHost: NSObject {
         runtime.kmpBridge = nil
         runtime.state = .disconnected
         runtime.authRefreshInFlight = false
+        runtime.lastEmittedHeartbeatScopeChannelIds = nil
         if !keepSession {
             runtime.connectParams = nil
             runtime.joinedChannels.removeAll()
+            runtime.heartbeatScopeChannelIds = nil
             runtime.roomEngine.resetRoomStateForHost()
         }
         record("info", "disconnect serverId=\(runtime.serverId) reason=\(reason) keepSession=\(keepSession)")
@@ -1082,6 +1148,7 @@ final class RaftIosRealtimeHost: NSObject {
     private static let syncHorizonResetReason = "sync_resume_horizon_reset"
     private static let syncHasMoreReason = "sync_resume_has_more"
     private static let catchUpRequiredEvent = "raft:realtime:catch_up_required"
+    private static let heartbeatScopesMaxIds = 12
 
     /// Connection signals this host handles itself (`handleSocketEvent`); not domain events, so they
     /// are not in the contract's `serverWireEvents`, but the client must still deliver them.

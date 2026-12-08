@@ -37,6 +37,13 @@ object RaftRealtimeNotifyContract {
     const val ActionAgentActivitySubscribe = GeneratedRealtimeContract.RoomAction.AgentActivitySubscribe
     const val ActionAgentActivityUnsubscribe = GeneratedRealtimeContract.RoomAction.AgentActivityUnsubscribe
     const val KeyAgentIds = "agentIds"
+    /**
+     * Per-visible-scope heartbeat seq registration (botiverse/slock #18418): tells the host to emit
+     * `heartbeat:scopes` `{ channelIds }` on [KeyServerId]'s socket (at most
+     * `RealtimeSocketEvents.HeartbeatScopesMaxIds` ids; may be empty when no conversation is visible).
+     */
+    const val ActionHeartbeatScopes = GeneratedRealtimeContract.RoomAction.HeartbeatScopes
+    const val KeyChannelIds = "channelIds"
     const val KeyAction = GeneratedRealtimeContract.PayloadKey.Action
     const val KeyChannelId = GeneratedRealtimeContract.PayloadKey.ChannelId
     const val KeyServerId = GeneratedRealtimeContract.PayloadKey.ServerId

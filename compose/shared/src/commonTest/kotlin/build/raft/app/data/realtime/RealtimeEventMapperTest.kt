@@ -1728,4 +1728,30 @@ class RealtimeEventMapperTest {
         assertEquals("", placeholder.body)
         assertEquals(3, placeholder.replyCount)
     }
+
+    @Test
+    fun heartbeatMapsValidScopeSeqsAndDropsMalformedEntries() {
+        val mapper = RealtimeEventMapper()
+        val withScopes =
+            assertIs<build.raft.app.model.Heartbeat>(
+                mapper.map(
+                    RealtimeSocketEvents.Heartbeat,
+                    """{"seq":120,"scopeSeqs":{"ch-1":42,"ch-2":0,"bad-neg":-1,"bad-str":"5","bad-bool":true,"":9}}""",
+                )
+            )
+        assertEquals(120L, withScopes.seq)
+        assertEquals(mapOf("ch-1" to 42L, "ch-2" to 0L), withScopes.scopeSeqs)
+
+        val withoutScopes =
+            assertIs<build.raft.app.model.Heartbeat>(
+                mapper.map(RealtimeSocketEvents.Heartbeat, """{"seq":120}""")
+            )
+        assertNull(withoutScopes.scopeSeqs)
+
+        val nonObjectScopes =
+            assertIs<build.raft.app.model.Heartbeat>(
+                mapper.map(RealtimeSocketEvents.Heartbeat, """{"seq":120,"scopeSeqs":["ch-1"]}""")
+            )
+        assertNull(nonObjectScopes.scopeSeqs)
+    }
 }

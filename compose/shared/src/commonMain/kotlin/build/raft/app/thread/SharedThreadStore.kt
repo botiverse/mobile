@@ -503,6 +503,7 @@ internal class SharedThreadStore(
             getRealtimeGapRecoveryJob = { realtimeGapRecoveryJob },
             setRealtimeGapRecoveryJob = { realtimeGapRecoveryJob = it },
             currentOnRealtimeGapRecoveryLaunchedForTest = { onRealtimeGapRecoveryLaunchedForTest },
+            nowEpochMillis = freshnessNowMillis,
             reducePayloadPatch = ::reducePayloadPatch,
             staleTokenStillCurrent = ::staleTokenStillCurrent,
             routeStillCurrent = ::routeStillCurrent,
@@ -695,7 +696,7 @@ internal class SharedThreadStore(
                 scope.launch { refreshLatestAfterVisibleMaxSeq() }
             }
             is SharedThreadIntent.RecoverRealtimeGap -> {
-                scope.launch { recoverRealtimeGap(intent.serverSeq) }
+                scope.launch { recoverRealtimeGap(intent.serverSeq, intent.scopeSeqs) }
             }
         }
     }
@@ -808,7 +809,7 @@ internal class SharedThreadStore(
             SharedThreadIntent.LoadOlder -> loadOlder()
             SharedThreadIntent.LoadNewer -> loadNewer()
             SharedThreadIntent.RefreshLatestAfterVisibleMaxSeq -> { refreshLatestAfterVisibleMaxSeq() }
-            is SharedThreadIntent.RecoverRealtimeGap -> recoverRealtimeGap(intent.serverSeq)
+            is SharedThreadIntent.RecoverRealtimeGap -> recoverRealtimeGap(intent.serverSeq, intent.scopeSeqs)
         }
     }
 
@@ -3550,7 +3551,10 @@ internal class SharedThreadStore(
         return outcome
     }
 
-    private suspend fun recoverRealtimeGap(serverSeq: Long) = threadRealtimeGapRecovery.recoverRealtimeGap(serverSeq)
+    private suspend fun recoverRealtimeGap(
+        serverSeq: Long,
+        scopeSeqs: Map<String, Long>? = null,
+    ) = threadRealtimeGapRecovery.recoverRealtimeGap(serverSeq, scopeSeqs)
 
     private suspend fun refreshLatestAfterVisibleMaxSeq(): Boolean {
         if (messageJumpInFlightTarget != null || _state.value.unreadThreadJumpLoading) {

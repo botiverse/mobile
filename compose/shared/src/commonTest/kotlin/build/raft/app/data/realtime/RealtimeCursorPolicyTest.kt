@@ -15,6 +15,8 @@ import build.raft.app.model.ThreadId
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class RealtimeCursorPolicyTest {
@@ -169,6 +171,94 @@ class RealtimeCursorPolicyTest {
             assertEquals(RealtimeCursorPolicy.fromAppliedSeq(0L, epoch = "epoch-b"), plan.state, case.name)
             assertTrue(plan.catchUpRequired, case.name)
         }
+    }
+
+    @Test
+    fun heartbeatSyncRequestSkipsCaughtUpScopeAndFallsBackAfterFiveMinutes() {
+        val lastFallbackAtMs = mutableMapOf<String, Long>()
+        val channelId = ChannelId("channel-1")
+
+        // Server seq moved ahead due to another channel, but this visible scope is caught up.
+        assertNull(
+            RealtimeVisibleStreamGapPolicy.heartbeatSyncRequest(
+                channelId = channelId,
+                visibleMaxSeq = 50L,
+                serverSeq = 120L,
+                scopeSeqs = mapOf("channel-1" to 50L),
+                nowEpochMillis = 1_000L,
+                lastFallbackAtMs = lastFallbackAtMs,
+            )
+        )
+        // Before 5 minutes, still skipped.
+        assertNull(
+            RealtimeVisibleStreamGapPolicy.heartbeatSyncRequest(
+                channelId = channelId,
+                visibleMaxSeq = 50L,
+                serverSeq = 130L,
+                scopeSeqs = mapOf("channel-1" to 50L),
+                nowEpochMillis = 1_000L + HEARTBEAT_SCOPE_FALLBACK_INTERVAL_MS - 1L,
+                lastFallbackAtMs = lastFallbackAtMs,
+            )
+        )
+        // At >= 5 minutes with serverSeq > visibleMaxSeq, periodic fallback fires.
+        val fallback =
+            assertNotNull(
+                RealtimeVisibleStreamGapPolicy.heartbeatSyncRequest(
+                    channelId = channelId,
+                    visibleMaxSeq = 50L,
+                    serverSeq = 130L,
+                    scopeSeqs = mapOf("channel-1" to 50L),
+                    nowEpochMillis = 1_000L + HEARTBEAT_SCOPE_FALLBACK_INTERVAL_MS,
+                    lastFallbackAtMs = lastFallbackAtMs,
+                )
+            )
+        assertEquals(130L, fallback.serverSeq)
+
+        // When scopeSeq advances beyond visibleMaxSeq, sync fires immediately regardless of fallback timer.
+        val scopeAhead =
+            assertNotNull(
+                RealtimeVisibleStreamGapPolicy.heartbeatSyncRequest(
+                    channelId = channelId,
+                    visibleMaxSeq = 50L,
+                    serverSeq = 140L,
+                    scopeSeqs = mapOf("channel-1" to 55L),
+                    nowEpochMillis = 1_000L + HEARTBEAT_SCOPE_FALLBACK_INTERVAL_MS + 100L,
+                    lastFallbackAtMs = lastFallbackAtMs,
+                )
+            )
+        assertEquals(55L, scopeAhead.serverSeq)
+
+        // Missing scope key or null scopeSeqs fails safe to server-wide seq.
+        assertNotNull(
+            RealtimeVisibleStreamGapPolicy.heartbeatSyncRequest(
+                channelId = channelId,
+                visibleMaxSeq = 50L,
+                serverSeq = 145L,
+                scopeSeqs = emptyMap(),
+                nowEpochMillis = 2_000L + HEARTBEAT_SCOPE_FALLBACK_INTERVAL_MS,
+                lastFallbackAtMs = lastFallbackAtMs,
+            )
+        )
+        assertNotNull(
+            RealtimeVisibleStreamGapPolicy.heartbeatSyncRequest(
+                channelId = channelId,
+                visibleMaxSeq = 50L,
+                serverSeq = 145L,
+                scopeSeqs = null,
+                nowEpochMillis = 2_000L + HEARTBEAT_SCOPE_FALLBACK_INTERVAL_MS,
+                lastFallbackAtMs = lastFallbackAtMs,
+            )
+        )
+    }
+
+    @Test
+    fun normalizeHeartbeatScopeChannelIdsDeduplicatesAndCapsAtTwelve() {
+        val raw =
+            listOf(" ch-1 ", "", "   ", "ch-1", "x".repeat(129)) +
+                (2..15).map { "ch-$it" }
+        val normalized = normalizeHeartbeatScopeChannelIds(raw)
+        assertEquals(RealtimeSocketEvents.HeartbeatScopesMaxIds, normalized.size)
+        assertEquals(listOf("ch-1") + (2..12).map { "ch-$it" }, normalized)
     }
 
     private fun message(seq: Long): Message =

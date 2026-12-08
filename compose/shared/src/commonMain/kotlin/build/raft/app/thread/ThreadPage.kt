@@ -2683,7 +2683,12 @@ private fun SharedThreadRouteContentContent(
     val latestCoreThreadRealtimeEventHandlerState = rememberUpdatedState<suspend (RealtimeEvent) -> Unit>(
         { event ->
             if (event is Heartbeat) {
-                threadViewModel.accept(SharedThreadIntent.RecoverRealtimeGap(event.seq))
+                threadViewModel.accept(
+                    SharedThreadIntent.RecoverRealtimeGap(
+                        serverSeq = event.seq,
+                        scopeSeqs = event.scopeSeqs,
+                    )
+                )
             } else {
                 val activeReplyParentMessageId =
                     initialPayload.originParentMessageId
