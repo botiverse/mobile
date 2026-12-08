@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
@@ -21,7 +22,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -59,6 +62,8 @@ import build.raft.app.data.sameParty
 import build.raft.app.data.taskAssignmentNoticeOf
 import build.raft.app.data.taskHandoffTimeline
 import build.raft.app.members.explicitAvatarWireValue
+import build.raft.app.currentRaftDateTimeContext
+import build.raft.app.markdown.RaftCleanCopyClipboardScope
 import build.raft.app.markdown.RaftMarkdownBody
 import build.raft.app.markdown.RaftRichTextChromeKind
 import build.raft.app.markdown.ThreadMarkdownTag
@@ -70,6 +75,7 @@ import build.raft.app.markdown.raftMarkdownInlineContentIds
 import build.raft.app.markdown.raftMarkdownReadableSemantics
 import build.raft.app.markdown.raftMarkdownRichTextTagFontSizeStyle
 import build.raft.app.markdown.raftMarkdownTagSpanStyle
+import build.raft.app.markdown.raftTextWithoutInlineGaps
 import build.raft.app.markdown.withRaftInlineBox
 import build.raft.app.markdown.withRaftInlineChipGaps
 import build.raft.app.memberDetailIdentity
@@ -78,6 +84,7 @@ import build.raft.app.model.MemberKind
 import build.raft.app.model.appAvatarWireValueOrNull
 import build.raft.app.raftAvatarKind
 import build.raft.app.raftMemberAvatarCacheSubject
+import build.raft.app.raftPlatformMessageTextPointerSelectable
 import build.raft.app.members.raftMemberAvatarWireValue
 import build.raft.app.members.rememberRaftJointActor
 import build.raft.app.members.rememberRaftMemberAuthorFacts
@@ -90,6 +97,8 @@ import build.raft.app.thread.memberDetailIdentity
 import build.raft.designsystem.components.RaftMessageActionCardDefaults
 import build.raft.designsystem.components.RaftPreviewCardState
 import build.raft.designsystem.components.raftSafeAreaHorizontalPadding
+import build.raft.designsystem.components.rememberRaftCopyAction
+import build.raft.designsystem.haptics.rememberRaftHaptics
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
 import build.raft.designsystem.tokens.RaftRadius
@@ -381,6 +390,7 @@ internal fun ThreadTaskHandoffRow(
                     previous = resolvedTimeline?.previous,
                     back = resolvedTimeline?.back ?: false,
                     taskTitle = taskTitle,
+                    timestampLabel = message.timestampLabel,
                     messageBodyTextStyle = messageBodyTextStyle,
                     reasonMarkdown = reasonMarkdown,
                     inlineContentScope = "task-handoff-${message.id}",
@@ -393,6 +403,24 @@ internal fun ThreadTaskHandoffRow(
     return true
 }
 
+/**
+ * Full selectable text shown in the Select Text sheet for a task hand-off card (title without
+ * inline chip-gap placeholders, `#N` task line, and optional reason separated by a blank line).
+ */
+internal fun taskHandoffSelectableText(
+    title: String,
+    taskLine: String,
+    reason: String?,
+): String =
+    buildList {
+        title.trim().takeIf { it.isNotEmpty() }?.let(::add)
+        taskLine.trim().takeIf { it.isNotEmpty() }?.let(::add)
+        reason?.trim()?.takeIf { it.isNotEmpty() }?.let {
+            if (isNotEmpty()) add("")
+            add(it)
+        }
+    }.joinToString("\n")
+
 @Composable
 internal fun ThreadTaskHandoffCard(
     notice: TaskAssignmentNotice,
@@ -400,6 +428,7 @@ internal fun ThreadTaskHandoffCard(
     previous: TaskAssignmentNoticeParty?,
     back: Boolean,
     taskTitle: String? = null,
+    timestampLabel: String = "",
     modifier: Modifier = Modifier,
     messageBodyTextStyle: TextStyle = RaftTheme.typography.body,
     reasonMarkdown: ThreadTaskHandoffReasonMarkdown? = null,
@@ -407,6 +436,8 @@ internal fun ThreadTaskHandoffCard(
     memberAvatarResolver: RaftMemberAvatarResolver = EmptyRaftMemberAvatarResolver,
 ) {
     val assignee = notice.assignee ?: return
+    val shareCaptureActive = LocalThreadShareCaptureActive.current
+    val pointerSelectable = raftPlatformMessageTextPointerSelectable()
     val viewerUserId = LocalThreadActionCardSpecHost.current.viewerUserId?.trim()?.takeIf { it.isNotEmpty() }
     val heldBy = if (hasTimeline) previous else notice.previousAssignee
     // Someone else's task was moved: whoever held it was not the one moving it.
@@ -448,20 +479,27 @@ internal fun ThreadTaskHandoffCard(
             stringResource(Res.string.task_handoff_task_number, notice.taskNumber)
         }
     val reason = notice.reason?.takeIf { it.isNotBlank() }
+    val titlePlain = remember(titleAnnotated) { titleAnnotated.raftTextWithoutInlineGaps() }
+    val selectableText =
+        remember(titlePlain, taskLine, reason) {
+            taskHandoffSelectableText(title = titlePlain, taskLine = taskLine, reason = reason)
+        }
+    val touchSelectTextEnabled = !shareCaptureActive && !pointerSelectable && selectableText.isNotEmpty()
+    val haptics = rememberRaftHaptics()
+    val selectTextSheetOpenState = remember(inlineContentScope, notice.taskNumber, notice.reason) { mutableStateOf(false) }
+    var selectTextSheetOpen by selectTextSheetOpenState
+    val openSelectText =
+        remember(haptics, selectTextSheetOpenState) {
+            {
+                haptics.longPress()
+                selectTextSheetOpenState.value = true
+            }
+        }
+    val selectTextActionLabel = stringResource(Res.string.thread_action_select_text)
     val colors = RaftTheme.colors
     val typography = RaftTheme.typography
     val shape = RoundedCornerShape(RaftRadius.Container)
-    Column(
-        modifier =
-            modifier
-                .fillMaxWidth()
-                .widthIn(max = RaftMessageActionCardDefaults.MaxWidth)
-                .clip(shape)
-                .background(colors.layerCard, shape)
-                .border(RaftStroke.Hairline, colors.lineHairline, shape)
-                .semantics { contentDescription = label }
-                .testTag(TaskHandoffCardTag),
-    ) {
+    val cardContent: @Composable () -> Unit = {
         // Without a reason the card is its header alone, spaced as a folded card's is (pb-3 = 12dp).
         Column(
             modifier =
@@ -522,6 +560,72 @@ internal fun ThreadTaskHandoffCard(
                 }
             }
         }
+    }
+    Column(
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .widthIn(max = RaftMessageActionCardDefaults.MaxWidth)
+                .clip(shape)
+                .background(colors.layerCard, shape)
+                .border(RaftStroke.Hairline, colors.lineHairline, shape)
+                .threadLongPressToSelectText(
+                    enabled = touchSelectTextEnabled,
+                    onLongPress = openSelectText,
+                )
+                .semantics {
+                    contentDescription = label
+                    if (touchSelectTextEnabled) {
+                        customActions =
+                            listOf(
+                                CustomAccessibilityAction(selectTextActionLabel) {
+                                    selectTextSheetOpen = true
+                                    true
+                                },
+                            )
+                    }
+                }
+                .testTag(TaskHandoffCardTag),
+    ) {
+        if (pointerSelectable && !shareCaptureActive) {
+            RaftCleanCopyClipboardScope {
+                SelectionContainer {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        cardContent()
+                    }
+                }
+            }
+        } else {
+            cardContent()
+        }
+    }
+    if (selectTextSheetOpen && selectableText.isNotEmpty()) {
+        val copyAction = rememberRaftCopyAction()
+        val quoteIntoComposer = LocalThreadInPlaceTextSelectionHost.current?.quoteIntoComposer
+        val formattedTime =
+            if (timestampLabel.isNotBlank()) {
+                currentRaftDateTimeContext(null)?.let { ctx ->
+                    formatThreadCompactTimestampLabel(timestampLabel, ctx)
+                }.orEmpty()
+            } else {
+                ""
+            }
+        ThreadMessageSelectTextSheet(
+            markdown = selectableText,
+            senderName = actor.name,
+            timeLabel = formattedTime,
+            textStyle = messageBodyTextStyle,
+            onDismiss = { selectTextSheetOpen = false },
+            onCopy = copyAction,
+            onQuote =
+                quoteIntoComposer?.let { quote ->
+                    { quoteMarkdown ->
+                        selectTextSheetOpen = false
+                        quote(quoteMarkdown)
+                    }
+                },
+            quoteMessageId = null,
+        )
     }
 }
 

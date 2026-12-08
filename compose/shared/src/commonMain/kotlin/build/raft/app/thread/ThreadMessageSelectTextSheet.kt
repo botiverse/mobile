@@ -11,6 +11,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
@@ -126,6 +127,50 @@ private fun Modifier.threadSelectTextPressSnapshot(
             press.onGestureEnd()
         }
     }
+
+/**
+ * Touch long-press trigger that opens a Select Text sheet on non-message surfaces (task hand-off
+ * cards, task conversation title/description) without consuming short taps (links, mentions) or
+ * drags/scrolls (mirrors `RaftMarkdownLinkLongPress`). Passes [onLongPress] as the [pointerInput]
+ * key, so callers should remember it alongside the state it mutates.
+ */
+internal fun Modifier.threadLongPressToSelectText(
+    enabled: Boolean,
+    onLongPress: () -> Unit,
+): Modifier {
+    if (!enabled) return this
+    return pointerInput(onLongPress) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            // Leave mouse interactions to pointer selection and clicks.
+            if (down.type == PointerType.Mouse) return@awaitEachGesture
+            val touchSlop = viewConfiguration.touchSlop
+            // Non-null: the press became a tap, drag past touchSlop, or multi-touch before timeout.
+            val endedEarly =
+                withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                    var ended = false
+                    while (!ended) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        val change = event.changes.firstOrNull { it.id == down.id }
+                        ended =
+                            event.changes.size > 1 ||
+                                change == null ||
+                                !change.pressed ||
+                                (change.position - down.position).getDistance() > touchSlop
+                    }
+                    true
+                }
+            if (endedEarly != null) return@awaitEachGesture
+            onLongPress()
+            // Consume on Initial until pointer release so lifting the finger never clicks a link underneath.
+            while (true) {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                event.changes.forEach { it.consume() }
+                if (event.changes.none { it.pressed }) break
+            }
+        }
+    }
+}
 
 /**
  * The sheet in its window. [onCopy] gets the text to copy (the sheet stays open); [onQuote] gets

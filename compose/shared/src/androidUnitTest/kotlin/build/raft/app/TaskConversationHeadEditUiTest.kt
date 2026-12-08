@@ -18,9 +18,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import build.raft.app.compat.json.JSONObject
 import build.raft.app.compat.pager.LocalActivity
@@ -46,6 +49,8 @@ import build.raft.app.model.TaskStatus
 import build.raft.app.model.TaskSummary
 import build.raft.app.model.raftEpochDayForDate
 import build.raft.app.resources.StringDesc
+import build.raft.designsystem.components.LocalRaftCopyHandler
+import build.raft.designsystem.components.RaftCopyHandler
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
 import kotlin.test.AfterTest
@@ -193,6 +198,59 @@ class TaskConversationHeadEditUiTest {
             waitForIdle()
             onNodeWithText("14:26", useUnmergedTree = true).assertIsDisplayed()
             onNodeWithText("2026-11-21T21:26:57.189Z", useUnmergedTree = true).assertDoesNotExist()
+        }
+
+    @Test
+    fun longPressingTaskHeadTitleAndDescriptionOpensSelectTextSheetAndCopies() =
+        runRobolectricComposeUiTest {
+            val copied = mutableListOf<String>()
+            val taskWithDescription =
+                task.copy(
+                    title = "Verify iOS card text copy",
+                    description = "Line one of the task spec.\nLine two with details to copy.",
+                )
+            setContent {
+                Host {
+                    CompositionLocalProvider(LocalRaftCopyHandler provides RaftCopyHandler { copied += it }) {
+                        val scrollState = remember { TaskHeadScrollState() }
+                        TaskConversationHeadRoute(
+                            task = taskWithDescription,
+                            state = TaskConversationHeaderState(ChannelId("conv-35")),
+                            details = TaskConversationDetailsState(),
+                            statusUpdating = false,
+                            assigneeCandidates = listOf(artin, lagoon),
+                            timeContext = null,
+                            onUpdateStatus = {},
+                            onAssign = {},
+                            onOpenSource = {},
+                            onOpenEarlierDiscussion = {},
+                            scrollState = scrollState,
+                            placement = TaskHeadPlacement.FirstRow,
+                        )
+                    }
+                }
+            }
+            waitForIdle()
+
+            onNodeWithTag(TaskHeadTitleTestTag, useUnmergedTree = true).performTouchInput { longClick() }
+            waitForIdle()
+            onNodeWithTag("thread_message_selection_text", useUnmergedTree = true).assertExists()
+            onNodeWithText("Copy", useUnmergedTree = true).performClick()
+            waitForIdle()
+            assertEquals(listOf("Verify iOS card text copy"), copied)
+            onNodeWithContentDescription("Close", useUnmergedTree = true).performClick()
+            waitForIdle()
+            onNodeWithTag("thread_message_selection_text", useUnmergedTree = true).assertDoesNotExist()
+
+            onNodeWithTag(TaskHeadDescriptionTestTag, useUnmergedTree = true).performTouchInput { longClick() }
+            waitForIdle()
+            onNodeWithTag("thread_message_selection_text", useUnmergedTree = true).assertExists()
+            onNodeWithText("Copy", useUnmergedTree = true).performClick()
+            waitForIdle()
+            assertEquals(
+                listOf("Verify iOS card text copy", "Line one of the task spec.\nLine two with details to copy."),
+                copied,
+            )
         }
 
     @Composable
