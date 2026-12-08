@@ -86,7 +86,7 @@ class SyncChangesTasksTest {
             calls += "activity:$serverId"
         }
 
-        override fun applyRemoteDone(serverId: String, channelId: String, doneFrontierSeq: String?): ActivityRemoteDoneOutcome =
+        override suspend fun applyRemoteDone(serverId: String, channelId: String, doneFrontierSeq: String?): ActivityRemoteDoneOutcome =
             ActivityRemoteDoneOutcome.CannotTell
 
         override suspend fun refreshChannelMembers(

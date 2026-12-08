@@ -40,6 +40,8 @@ import build.raft.app.data.RaftLongMessageCollapsePreferenceRevision
 import build.raft.app.data.RaftLongMessageCollapsePreferenceStore
 import build.raft.app.data.raftSharedPreferenceStore
 import build.raft.app.get
+import build.raft.app.data.RaftAgentLounge
+import build.raft.app.data.RaftAgentLounges
 import build.raft.app.data.RaftMessageDisplayPrefsResult
 import build.raft.app.data.RaftMessageDisplayPrefsStore
 import build.raft.app.data.SharedHomeContentState
@@ -557,8 +559,11 @@ internal fun RaftThreadScreenPayload.longMessageCollapseConversationId(
     parentJoined: Boolean? = null,
     parentIsDirectMessage: Boolean = false,
     channelJoined: Boolean? = null,
+    parentIsUnjoinedLounge: Boolean = false,
+    channelIsUnjoinedLounge: Boolean = false,
 ): String? {
     if (status == "no_permission" || status == "error") return null
+    val membershipUnsettled = status == "loading" || durableLastKnown || !canonicalAccessKnown
     if (surfaceKind == RaftThreadSurfaceKind.ReplyThread || isTaskConversationSurface()) {
         val parentId =
             parentChannelId?.trim()?.takeIf { it.isNotEmpty() }
@@ -567,24 +572,31 @@ internal fun RaftThreadScreenPayload.longMessageCollapseConversationId(
             parentIsDirectMessage ||
                 parentSurfaceKind == RaftThreadSurfaceKind.DirectMessage ||
                 parentChannelKind.equals("dm", ignoreCase = true)
-        val effectiveParentJoined = if (status == "loading") parentJoined == true else joined
+        if (!parentIsDm && parentIsUnjoinedLounge) return null
+        val effectiveParentJoined = if (membershipUnsettled) parentJoined == true else joined
         return parentId?.takeIf { parentIsDm || effectiveParentJoined }
     }
-    val effectiveJoined = if (status == "loading") channelJoined == true else joined
+    if (surfaceKind != RaftThreadSurfaceKind.DirectMessage && channelIsUnjoinedLounge) return null
+    val effectiveJoined = if (membershipUnsettled) channelJoined == true else joined
     if (!effectiveJoined && surfaceKind != RaftThreadSurfaceKind.DirectMessage) return null
     return sourceThreadId?.trim()?.takeIf { it.isNotEmpty() } ?: streamChannelId?.trim()?.takeIf { it.isNotEmpty() }
 }
 
 /**
  * Resolves [longMessageCollapseConversationId] using Home snapshot facts (parent DM detection and
- * channel membership before the thread payload settles) and the async [taskParentChannelId] of a
- * task conversation.
+ * channel membership before the thread payload settles), known Agent Lounge membership (an
+ * unjoined Lounge stamps `payload.joined = true` so the composer stays open, yet the server
+ * rejects `/message-display-settings` with `404 channel_not_found` until the user joins), and the
+ * async [taskParentChannelId] of a task conversation.
  */
 internal fun RaftThreadScreenPayload.longMessageCollapseConversationId(
     homeContent: SharedHomeContentState?,
     taskParentChannelId: ChannelId? = null,
+    knownLounges: Map<String, RaftAgentLounge>? = null,
+    serverId: String? = null,
 ): String? {
     val snapshot = (homeContent as? SharedHomeContentState.Content)?.baseSnapshot
+    val effectiveServerId = serverId?.trim()?.takeIf { it.isNotEmpty() } ?: snapshot?.server?.id?.value
     val resolvedParentId =
         parentChannelId?.trim()?.takeIf { it.isNotEmpty() }
             ?: taskParentChannelId?.value?.trim()?.takeIf { it.isNotEmpty() }
@@ -593,15 +605,25 @@ internal fun RaftThreadScreenPayload.longMessageCollapseConversationId(
             snapshot?.directMessages?.any { it.channelId.value == resolvedParentId } == true
     val parentChannelRow =
         resolvedParentId?.let { id -> snapshot?.channels?.firstOrNull { it.channelId.value == id } }
+    val parentLounge =
+        resolvedParentId?.let { id ->
+            knownLounges?.get(id) ?: effectiveServerId?.let { RaftAgentLounges.lounge(it, id) }
+        }
     val ownChannelId =
         sourceThreadId?.trim()?.takeIf { it.isNotEmpty() } ?: streamChannelId?.trim()?.takeIf { it.isNotEmpty() }
     val ownChannelRow =
         ownChannelId?.let { id -> snapshot?.channels?.firstOrNull { it.channelId.value == id } }
+    val ownLounge =
+        ownChannelId?.let { id ->
+            knownLounges?.get(id) ?: effectiveServerId?.let { RaftAgentLounges.lounge(it, id) }
+        }
     return longMessageCollapseConversationId(
         resolvedParentChannelId = resolvedParentId,
-        parentJoined = parentChannelRow?.joined,
+        parentJoined = parentChannelRow?.joined ?: parentLounge?.joined,
         parentIsDirectMessage = parentDm,
-        channelJoined = ownChannelRow?.joined,
+        channelJoined = ownChannelRow?.joined ?: ownLounge?.joined,
+        parentIsUnjoinedLounge = parentLounge != null && !parentLounge.joined,
+        channelIsUnjoinedLounge = ownLounge != null && !ownLounge.joined,
     )
 }
 

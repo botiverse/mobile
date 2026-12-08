@@ -70,7 +70,7 @@ import kotlinx.serialization.json.JsonPrimitive
      * the server could take them (none, or none with a fresh All list kept by the position rule): the
      * caller then goes on as without the capability.
      */
-    fun applyInboxRows(serverId: String, changes: List<RaftSyncInboxRowChange>): RaftSyncInboxRowsOutcome =
+    suspend fun applyInboxRows(serverId: String, changes: List<RaftSyncInboxRowChange>): RaftSyncInboxRowsOutcome =
         RaftSyncInboxRowsOutcome.NotApplied
 
     /**
@@ -79,7 +79,7 @@ import kotlinx.serialization.json.JsonPrimitive
      * [doneFrontierSeq] covers it ([SharedActivityStore.applyRemoteDone]).
      * [ActivityRemoteDoneOutcome.CannotTell] from any of them (or no store): read the lists.
      */
-    fun applyRemoteDone(serverId: String, channelId: String, doneFrontierSeq: String?): ActivityRemoteDoneOutcome
+    suspend fun applyRemoteDone(serverId: String, channelId: String, doneFrontierSeq: String?): ActivityRemoteDoneOutcome
 
     /**
      * Loaded channel member rosters refresh: [channelIds], or every loaded one when null.
@@ -583,7 +583,7 @@ import kotlinx.serialization.json.JsonPrimitive
      * took it) needs no Activity read and no Done patch: the row change is the newer state. Home still
      * reads its lists for what it shows of it (a read, a follow, an undone, or no state at all).
      */
-    private fun applyConversationStates(serverId: String, plan: RaftSyncApplyPlan, settledRows: Set<String>): ConversationRefresh {
+    private suspend fun applyConversationStates(serverId: String, plan: RaftSyncApplyPlan, settledRows: Set<String>): ConversationRefresh {
         var home = false
         var activity = false
         var remoteDone = 0

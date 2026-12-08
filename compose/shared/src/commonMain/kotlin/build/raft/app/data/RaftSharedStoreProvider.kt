@@ -2357,12 +2357,12 @@ internal class RaftSharedStoreProvider private constructor(
                 activityUnreadSummaryStore.refresh(ServerId(serverId), reason = reason)
             }
 
-            override fun applyInboxRows(serverId: String, changes: List<RaftSyncInboxRowChange>): RaftSyncInboxRowsOutcome {
+            override suspend fun applyInboxRows(serverId: String, changes: List<RaftSyncInboxRowChange>): RaftSyncInboxRowsOutcome {
                 val activeScopes = scopesForServer(serverId).toSet()
                 val outcomes =
                     homeActivityStores.entries()
                         .filter { (scope, _) -> scope in activeScopes }
-                        .map { (_, store) -> store.applySyncInboxRows(serverId, changes) }
+                        .map { (_, store) -> store.applySyncInboxRowsOnStore(serverId, changes) }
                 // A store that could not take them reads its list through the `conversation` changes, as
                 // before the capability (and so do the others: a duplicate read is harmless).
                 val applied = outcomes.filterIsInstance<RaftSyncInboxRowsOutcome.Applied>()
@@ -2373,13 +2373,13 @@ internal class RaftSharedStoreProvider private constructor(
                 return RaftSyncInboxRowsOutcome.Applied(applied.map { it.settledIds }.reduce { a, b -> a intersect b })
             }
 
-            override fun applyRemoteDone(serverId: String, channelId: String, doneFrontierSeq: String?): ActivityRemoteDoneOutcome {
+            override suspend fun applyRemoteDone(serverId: String, channelId: String, doneFrontierSeq: String?): ActivityRemoteDoneOutcome {
                 val activeScopes = scopesForServer(serverId).toSet()
                 // Every store showing the server applies it; one that can't tell reads the lists (all of them).
                 val outcomes =
                     homeActivityStores.entries()
                         .filter { (scope, _) -> scope in activeScopes }
-                        .map { (_, store) -> store.applyRemoteDone(channelId, doneFrontierSeq) }
+                        .map { (_, store) -> store.applyRemoteDoneOnStore(channelId, doneFrontierSeq) }
                 return when {
                     outcomes.isEmpty() || ActivityRemoteDoneOutcome.CannotTell in outcomes -> ActivityRemoteDoneOutcome.CannotTell
                     ActivityRemoteDoneOutcome.KeptNewerActivity in outcomes -> ActivityRemoteDoneOutcome.KeptNewerActivity

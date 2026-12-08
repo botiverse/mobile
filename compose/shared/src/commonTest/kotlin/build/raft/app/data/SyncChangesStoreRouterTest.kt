@@ -68,7 +68,7 @@ class SyncChangesStoreRouterTest {
         /** Per conversation id; unlisted ids can't be told. */
         val remoteDoneOutcomes = mutableMapOf<String, ActivityRemoteDoneOutcome>()
 
-        override fun applyRemoteDone(serverId: String, channelId: String, doneFrontierSeq: String?): ActivityRemoteDoneOutcome {
+        override suspend fun applyRemoteDone(serverId: String, channelId: String, doneFrontierSeq: String?): ActivityRemoteDoneOutcome {
             calls += "remote_done:$channelId:$doneFrontierSeq"
             return remoteDoneOutcomes[channelId] ?: ActivityRemoteDoneOutcome.CannotTell
         }
