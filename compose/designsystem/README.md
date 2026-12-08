@@ -462,13 +462,19 @@ Internal modifiers every component draws its states with; none takes layout room
   media HUD. `haptic` / `longClickHaptic` (`RaftHapticRole`, `None` by default) play through
   `RaftHaptics` after the click or long press, only where the haptics foundation names the
   moment. `Role.Button` by default (or the role passed, `null` for none) and `onClickLabel`; no
-  ambient indication and no layout room. Not for scrims, tap sinks, drags, message rows or
+  ambient indication and no layout room. Not for scrims, tap sinks (`raftTapSink`), drags, message rows or
   hidden shortcuts that show no press. Outside the design system, CI
   (`scripts/ci/check_ds_bypass.py`) refuses `LocalHapticFeedback` / `performHapticFeedback` and a
   custom `indication =`: use this, a DS component, or `RaftHaptics`. Under 44dp it takes taps
   up to 44dp round it (`raftTouchTarget`, layout and look unchanged); `touchTargetOptOut =
   "<reason>"` drops the widening. CI (`scripts/ci/check_touch_targets.py`) refuses a raw tap
   on an element sized under 44dp that neither widens nor says why (`// touch-target: <reason>`).
+- `Modifier.raftTapSink()` (`RaftTapSink.kt`, public): a panel's, popover's or full-screen
+  surface's blank space keeps its taps from what is under it (a dismiss barrier, the shell, the
+  composer). It consumes a tap's down and up as `clickable` does, after its children (their
+  buttons still click), but never a move, so drags, scrolls and back swipes go on and end
+  normally; no click semantics (no "button" for TalkBack / VoiceOver, children not merged), no
+  press or hover, no focus stop. Use it, not `clickable(onClick = {})` or `detectTapGestures {}`.
 - `Modifier.raftPointerHoverPosition { offset -> }`: where that same kind of pointer hovers
   (local px; null when it leaves), never touch. For parts of one element that hover one at a
   time, such as the links in a markdown paragraph (underlined in full colour under the pointer).

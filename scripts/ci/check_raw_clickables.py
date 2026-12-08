@@ -10,10 +10,11 @@ screenshot tests shows the gap. So, over compose/shared/src/commonMain:
   are not used for clickable UI. Use `Modifier.raftClickable` (compose/designsystem
   .../components/RaftClickable.kt: hover, press and selected overlays on one interaction source,
   same role / label / long press) or a DS component (RaftButton, RaftIconButton, rows, menus).
-- A gesture that is genuinely not a tap on a control (a scrim that only dismisses, a tap sink that
-  keeps taps off what is under a popup, a drag or a seek, a message row's own tap / long press /
-  selection) says so with an `// raw-click: <reason>` comment on the same line or in the comment
-  block right above it.
+- A tap sink that keeps taps off what is under a popup or panel is `Modifier.raftTapSink()`
+  (compose/designsystem .../components/RaftTapSink.kt: no click semantics, no press).
+- A gesture that is genuinely not a tap on a control (a scrim that only dismisses, a drag or a
+  seek, a message row's own tap / long press / selection) says so with an `// raw-click: <reason>`
+  comment on the same line or in the comment block right above it.
 - Sites that predate this check are listed per file, with their count, in
   scripts/ci/raw_clickables_baseline.txt. A file may not gain a site; when a migration removes one,
   the count is lowered in the same change (`--write-baseline`), so the list is always the exact

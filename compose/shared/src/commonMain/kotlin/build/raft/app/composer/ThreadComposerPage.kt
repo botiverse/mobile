@@ -34,6 +34,7 @@ import build.raft.app.thread.threadSurfaceComposerPlaceholder
 import build.raft.app.threadComposerDraftKey
 import build.raft.app.rememberExternalProviderLabel
 import build.raft.app.RaftBridgeProviderSlack
+import build.raft.designsystem.components.raftTapSink
 import kotlinx.serialization.Transient
 import build.raft.app.transfer.raftComposerUploadDisplay
 import build.raft.app.transfer.RaftTransferProgress
@@ -535,12 +536,9 @@ internal fun ThreadComposerSuggestionPortalHost(
                     .width(panelWidth)
                     .height(panelHeight)
                     .retainInputFocusForInteractions()
-                    // Raw clickable on purpose: a tap sink, so a tap between suggestions stays in
-                    // the panel instead of reaching the composer under it. A press keeps the
-                    // editor's focus, as every clickable of the list does.
-                    .threadComposerSuggestionKeepsEditorFocus()
-                    // raw-click: tap sink, keeps taps on its blank space from reaching what is under it; not a control
-                    .clickable(onClick = {})
+                    // A tap between suggestions stays in the panel instead of reaching the
+                    // composer under it. The sink takes no focus, so the editor keeps it.
+                    .raftTapSink()
         ) {
             ComposerSuggestionPanelContent(
                 panelState = presentation.panelState,
@@ -5511,11 +5509,9 @@ private fun ComposerSuggestionStatusRow(message: String) {
             Modifier
                 .fillMaxWidth()
                 .heightIn(min = ComposerSuggestionStatusRowMinHeight)
-                // Raw clickable on purpose: a tap sink, so a tap on the status line stays in the
-                // suggestion panel instead of reaching what is under it.
-                .threadComposerSuggestionKeepsEditorFocus()
-                // raw-click: tap sink, keeps taps on its blank space from reaching what is under it; not a control
-                .clickable(onClick = {})
+                // A tap on the status line stays in the suggestion panel instead of reaching
+                // what is under it (the sink takes no focus, so the editor keeps it).
+                .raftTapSink()
                 .padding(horizontal = ComposerSuggestionPanelInset + ComposerSuggestionItemPaddingHorizontal),
         contentAlignment = Alignment.CenterStart
     ) {
@@ -5540,11 +5536,9 @@ private fun ComposerSuggestionHeader(
             Modifier
                 .fillMaxWidth()
                 .background(Color.Transparent)
-                // Raw clickable on purpose: a tap sink, so a tap on a group label stays in the
-                // suggestion panel instead of reaching what is under it.
-                .threadComposerSuggestionKeepsEditorFocus()
-                // raw-click: tap sink, keeps taps on its blank space from reaching what is under it; not a control
-                .clickable(onClick = {})
+                // A tap on a group label stays in the suggestion panel instead of reaching what
+                // is under it (the sink takes no focus, so the editor keeps it).
+                .raftTapSink()
     ) {
         if (topDivider) {
             // web: `<Separator className="mt-1" />` then `<ComposerSuggestionGroup

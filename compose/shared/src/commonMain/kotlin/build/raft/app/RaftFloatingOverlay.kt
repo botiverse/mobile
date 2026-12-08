@@ -1,5 +1,6 @@
 package build.raft.app
 
+import build.raft.designsystem.components.raftTapSink
 import build.raft.designsystem.focus.LocalRaftAutofocusGuard
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -8,7 +9,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -225,8 +225,7 @@ internal fun RaftFloatingOverlayHost(
 
 internal fun Modifier.raftFloatingContentClickTarget(): Modifier =
     raftFloatingContentPointerBarrier()
-        // raw-click: tap sink, keeps taps on its blank space from reaching what is under it; not a control
-        .clickable(interactionSource = null, indication = null, onClick = {})
+        .raftTapSink()
 
 private fun Modifier.raftFloatingContentPointerBarrier(): Modifier =
     raftNativeDispatchCapture()

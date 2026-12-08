@@ -1,6 +1,5 @@
 package build.raft.app
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -61,9 +60,9 @@ import build.raft.designsystem.components.RaftSpinnerVariant
 import build.raft.designsystem.components.RaftToast
 import build.raft.designsystem.components.RaftToastIntent
 import build.raft.designsystem.components.RaftToastSurface
+import build.raft.designsystem.components.raftTapSink
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
-import build.raft.designsystem.components.rememberRaftInteractionSource
 import kotlinx.coroutines.delay
 import org.jetbrains.compose.resources.StringResource
 
@@ -244,12 +243,8 @@ internal fun RaftBrowserSignInResolvingOverlay(
                 modifier
                     .fillMaxSize()
                     .testTag(RAFT_BROWSER_SIGN_IN_RESOLVING_OVERLAY_TAG)
-                    // raw-click: transparent tap sink preventing duplicate page taps while Raft sign-in resolves
-                    .clickable(
-                        interactionSource = rememberRaftInteractionSource(),
-                        indication = null,
-                        onClick = {},
-                    )
+                    // A transparent tap sink: no duplicate page taps while Raft sign-in resolves.
+                    .raftTapSink()
                     .padding(horizontal = 16.dp, vertical = 16.dp),
             contentAlignment = Alignment.BottomCenter,
         ) {

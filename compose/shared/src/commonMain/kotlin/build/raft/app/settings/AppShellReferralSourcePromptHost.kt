@@ -1,6 +1,5 @@
 package build.raft.app
 
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,7 +27,6 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -56,6 +54,7 @@ import build.raft.designsystem.components.RaftCloseButtonSize
 import build.raft.designsystem.components.RaftRadioGroup
 import build.raft.designsystem.components.RaftRadioRow
 import build.raft.designsystem.components.RaftTextField
+import build.raft.designsystem.components.raftTapSink
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
 
@@ -203,10 +202,8 @@ internal fun ReferralSourcePromptCard(
                     .widthIn(max = 400.dp)
                     .fillMaxWidth()
                     .testTag(ReferralSourcePromptTags.Card)
-                    .pointerInput(Unit) {
-                        // raw-click: tap sink on floating non-modal card body so blank-area taps do not fall through to chat; not a control
-                        detectTapGestures {}
-                    }
+                    // The floating non-modal card's blank space keeps its taps from the chat under it.
+                    .raftTapSink()
                     .onPreviewKeyEvent { event ->
                         if (event.type == KeyEventType.KeyDown && event.key == Key.Escape) {
                             onNotNow()

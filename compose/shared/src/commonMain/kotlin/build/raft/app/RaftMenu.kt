@@ -16,10 +16,10 @@ import androidx.compose.ui.semantics.Role
 import build.raft.designsystem.components.RaftHoverTier
 import build.raft.designsystem.components.raftPointerHover
 import build.raft.designsystem.components.raftStateOverlay
+import build.raft.designsystem.components.raftTapSink
 import build.raft.designsystem.components.rememberRaftStateOverlay
 import androidx.compose.runtime.setValue
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -309,8 +309,7 @@ internal fun RaftLookBaseMenuPanel(
             .raftLookOverlaySurface()
             // Keeps blank menu space out of the sibling dismiss barrier (see the
             // brutal surface).
-            // raw-click: tap sink, keeps taps on its blank space from reaching what is under it; not a control
-            .clickable(onClick = {})
+            .raftTapSink()
             .padding(vertical = RaftMetrics.PopupPadding)
     ) {
         items.forEach { item ->

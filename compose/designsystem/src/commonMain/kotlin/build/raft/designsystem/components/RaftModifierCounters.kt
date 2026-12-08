@@ -28,6 +28,7 @@ object RaftModifierCounters {
         PointerHoverPosition("raftPointerHoverPosition"),
         TouchTarget("raftTouchTarget"),
         SafeArea("raftSafeArea"),
+        TapSink("raftTapSink"),
         Scrollbar("raftScrollbar"),
         ToastAvoid("raftToastAvoid"),
         ThemeDecor("raftThemeDecor"),

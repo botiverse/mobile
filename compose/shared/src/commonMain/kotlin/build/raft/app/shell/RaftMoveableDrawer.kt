@@ -7,7 +7,6 @@ import androidx.compose.foundation.MutatePriority
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.DraggableState
 import androidx.compose.foundation.gestures.Orientation
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -27,7 +26,6 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.invisibleToUser
@@ -36,6 +34,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import build.raft.app.get
 import build.raft.app.settle
+import build.raft.designsystem.components.raftTapSink
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
@@ -189,8 +188,7 @@ internal fun RaftMoveableDrawer(
                 .offset { IntOffset((widthPx * (state.progress - 1f)).roundToInt(), 0) }
                 .then(drawerAccessibilityModifier)
                 // Swallow taps that land on empty drawer areas so they never reach the content.
-                // raw-click: tap sink, keeps taps on its blank space from reaching what is under it; not a control
-                .pointerInput(Unit) { detectTapGestures { } }
+                .raftTapSink()
         ) {
             drawerContent()
         }
