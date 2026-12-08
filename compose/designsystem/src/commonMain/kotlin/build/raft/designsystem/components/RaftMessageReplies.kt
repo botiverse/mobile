@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
@@ -75,6 +76,8 @@ fun RaftMessageReplies(
     newCount: Int = 0,
     newCountLabel: String? = null,
     draftLabel: String? = null,
+    /** Trailing inline slot on the summary row (e.g. "Needs your answer" badge after Draft). */
+    summaryTrailing: (@Composable RowScope.() -> Unit)? = null,
     interactionSource: MutableInteractionSource? = null,
     content: @Composable ColumnScope.() -> Unit = {},
 ) {
@@ -98,7 +101,7 @@ fun RaftMessageReplies(
                 .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        RaftMessageRepliesSummary(countLabel, newCount, newCountLabel, draftLabel)
+        RaftMessageRepliesSummary(countLabel, newCount, newCountLabel, draftLabel, summaryTrailing)
         content()
     }
 }
@@ -109,6 +112,7 @@ private fun RaftMessageRepliesSummary(
     newCount: Int,
     newCountLabel: String?,
     draftLabel: String?,
+    summaryTrailing: (@Composable RowScope.() -> Unit)? = null,
 ) {
     val colors = RaftTheme.colors
     val ink = if (newCount > 0) colors.foreground else colors.foregroundMuted
@@ -130,6 +134,7 @@ private fun RaftMessageRepliesSummary(
             }
             RaftText(draftLabel, style = style, color = ink, maxLines = 1, softWrap = false)
         }
+        if (summaryTrailing != null) summaryTrailing()
     }
 }
 

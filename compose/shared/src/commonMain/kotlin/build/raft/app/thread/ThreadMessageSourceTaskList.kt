@@ -40,6 +40,9 @@ import build.raft.app.model.TaskStatus
 import build.raft.app.raftTaskStatus
 import build.raft.app.rememberRaftAgentStatusIndicatorState
 import build.raft.app.members.rememberRaftJointActor
+import build.raft.app.LocalToAnswerWaitingIndex
+import build.raft.app.WaitingOnYouTag
+import build.raft.app.toAnswerWaitingTagText
 import build.raft.app.resources.*
 import build.raft.app.thread.localizedLabel
 import build.raft.designsystem.components.RaftAvatarSize
@@ -156,11 +159,23 @@ private fun ThreadMessageSourceTaskListRow(
 ) {
     key(task.taskId) {
         val number = task.taskNumber?.toString().orEmpty()
+        val waitingCount =
+            LocalToAnswerWaitingIndex.current.waitingInTask(
+                messageId = task.messageId,
+                conversationChannelId = task.conversationChannelId,
+            )
+        val waitingDescription = if (waitingCount > 0) toAnswerWaitingTagText(waitingCount) else null
         val replyCountDescription =
             if (task.replyCount == 1) {
                 stringResource(Res.string.tasks_source_list_reply_count_one)
             } else {
                 stringResource(Res.string.tasks_source_list_reply_count_many, task.replyCount)
+            }
+        val baseContentDescription =
+            if (number.isEmpty()) {
+                stringResource(Res.string.tasks_source_list_open_no_number, task.title)
+            } else {
+                stringResource(Res.string.tasks_source_list_open, number, task.title)
             }
         RaftTaskCompactRow(
             number = if (number.isEmpty()) "" else "#$number",
@@ -174,13 +189,20 @@ private fun ThreadMessageSourceTaskListRow(
                 },
             replyCount = task.replyCount,
             replyCountDescription = replyCountDescription,
+            titleTrailing =
+                if (waitingCount > 0) {
+                    {
+                        WaitingOnYouTag(
+                            count = waitingCount,
+                            testTag = "message-task-chip-waiting-on-you",
+                        )
+                    }
+                } else {
+                    null
+                },
             divider = divider,
             contentDescription =
-                if (number.isEmpty()) {
-                    stringResource(Res.string.tasks_source_list_open_no_number, task.title)
-                } else {
-                    stringResource(Res.string.tasks_source_list_open, number, task.title)
-                },
+                if (waitingDescription != null) "$baseContentDescription, $waitingDescription" else baseContentDescription,
         )
     }
 }
