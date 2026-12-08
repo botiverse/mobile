@@ -97,6 +97,15 @@ class DuoSideColumnScreenshotTest {
             HomeList(serverSwitcherInTopBar = false, topSafeArea = raftTopSafeAreaPadding())
         }
 
+    // #proj-mobile:#595 (artin): the side column's 12pt top inset is the head's air above, so the
+    // chat head is 56 in all, its avatar still 12pt+ below the screen's top edge.
+    @Test
+    @Config(sdk = [34], qualifiers = "w466dp-h678dp-xhdpi")
+    fun outerScreenChannelDark() =
+        capture("duo.outer.channel.dark", outerPosture, tabBarStandIn = 0.dp, RaftAppAppearance.Dark) {
+            ChannelPage(applyTopSafeArea = true)
+        }
+
     @Test
     @Config(sdk = [34], qualifiers = "w951dp-h669dp-mdpi")
     fun innerScreenLandscapeHome() = capture("duo.inner-landscape.home", innerPosture, tabBarStandIn = 0.dp) { WideShell() }

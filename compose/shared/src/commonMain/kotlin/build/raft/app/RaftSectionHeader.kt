@@ -21,6 +21,7 @@ import build.raft.app.shell.RaftNativeNavBarTitleImageCapture
 import build.raft.app.shell.RaftNativeTabBarAvatar
 import build.raft.app.shell.raftNativeNavBarHeadMapped
 import build.raft.app.shell.raftNativeNavBarPublish
+import build.raft.app.shell.raftHeadTopInsetOverlap
 import build.raft.app.shell.raftSideColumnActive
 import build.raft.app.shell.raftSideColumnBackAction
 import build.raft.app.shell.raftSideColumnControls
@@ -133,11 +134,16 @@ internal data class RaftTopPageHeaderFrameMetrics(
     val contentHeight: Dp,
 )
 
+/**
+ * [topInsetOverlap]: how much of [topSafeArea] the head takes into its own height
+ * ([raftHeadTopInsetOverlap]: the Duo side column's 12pt stands in for the head's air above).
+ */
 internal fun raftTopPageHeaderFrameMetrics(
     topSafeArea: Dp,
     headerHeight: Dp = RaftAppSize.PageHeaderHeight,
+    topInsetOverlap: Dp = 0.dp,
 ): RaftTopPageHeaderFrameMetrics {
-    val boundedHeaderHeight = headerHeight.coerceAtLeast(0.dp)
+    val boundedHeaderHeight = (headerHeight - topInsetOverlap.coerceAtLeast(0.dp)).coerceAtLeast(0.dp)
     val contentHeight = (boundedHeaderHeight - RaftAppStroke.Default).coerceAtLeast(0.dp)
     return RaftTopPageHeaderFrameMetrics(
         totalHeight = topSafeArea.coerceAtLeast(0.dp) + boundedHeaderHeight,
@@ -493,6 +499,8 @@ internal fun RaftPanelBackHeader(
     nativeActions: List<RaftNativeNavBarAction> = emptyList(),
 ) {
     val safeTop = topSafeArea.coerceAtLeast(0.dp)
+    // iPhone Duo's outer screen: the side column's 12pt top inset is the head's air above (#595).
+    val headHeight = RaftPanelHeaderHeight - raftHeadTopInsetOverlap(safeTop)
     // A wide side pane: Back only over a page of the pane's own stack, and the pane's Close ends the head (as
     // RaftTopPageHeader).
     val shownBack = onBack?.takeIf { raftSidePaneShowsBack() }
@@ -530,7 +538,7 @@ internal fun RaftPanelBackHeader(
                 // In a pane of the wide row laid out wider than it shows (#189 rule 2): what shows, never clipped.
                 .raftPaneGridFitHead()
                 .fillMaxWidth()
-                .height(safeTop + RaftPanelHeaderHeight)
+                .height(safeTop + headHeight)
                 .background(RaftColor.Canvas)
     ) {
         Row(
@@ -538,7 +546,7 @@ internal fun RaftPanelBackHeader(
                 Modifier
                     .fillMaxWidth()
                     .padding(top = safeTop)
-                    .height(RaftPanelHeaderHeight - RaftAppStroke.Thin)
+                    .height(headHeight - RaftAppStroke.Thin)
                     // The canvas and seam run edge to edge; the content stays out of the
                     // horizontal safe area.
                     .raftSafeAreaHorizontalPadding()
@@ -709,7 +717,12 @@ internal fun RaftTopPageHeaderFrame(
     val sideColumnTitleLine = raftSideColumnActive() && backgroundColor == RaftColor.Frame
     @Suppress("NAME_SHADOWING")
     val backgroundColor = if (sideColumnTitleLine) RaftColor.Canvas else backgroundColor
-    val metrics = raftTopPageHeaderFrameMetrics(topSafeArea = topSafeArea, headerHeight = headerHeight)
+    val metrics =
+        raftTopPageHeaderFrameMetrics(
+            topSafeArea = topSafeArea,
+            headerHeight = headerHeight,
+            topInsetOverlap = raftHeadTopInsetOverlap(topSafeArea),
+        )
     // A head that pads for the status bar paints under it: the host's status bar icons follow.
     RaftStatusBarBackdropClaim(backgroundColor, enabled = topSafeArea > 0.dp)
     Box(
