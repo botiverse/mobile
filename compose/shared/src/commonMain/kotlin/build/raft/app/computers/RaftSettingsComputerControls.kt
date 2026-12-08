@@ -556,14 +556,6 @@ internal fun RaftComputerServiceCard(context: RaftComputerControlsContext) {
                             leadingIcon = { RaftComputersIcon(RaftLucideIconName.RotateCcw) },
                         )
                     }
-                    if (card is RaftComputerCardState.UpToDate && upgrade.webUpgradeOn) {
-                        RaftButton(
-                            text = stringResource(Res.string.settings_computers_up_to_date),
-                            onClick = {},
-                            enabled = false,
-                            leadingIcon = { RaftComputersIcon(RaftLucideIconName.CircleCheck) },
-                        )
-                    }
                     if (card is RaftComputerCardState.OneClick) {
                         // The one pink action on this page: the upgrade the computer is waiting for.
                         RaftButton(

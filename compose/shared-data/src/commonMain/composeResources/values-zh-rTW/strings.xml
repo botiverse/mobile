@@ -3480,7 +3480,7 @@
     <string name="settings_computers_bulk_reset_title_one">重新啟動或重設 %1$d 個 Agent</string>
     <string name="settings_computers_bulk_reset_title_many">重新啟動或重設 %1$d 個 Agent</string>
     <string name="settings_computers_bulk_restart">重新啟動</string>
-    <string name="settings_computers_bulk_restart_description">停止並重新啟動所選的 Agent。執行環境工作階段和工作區檔案都會保留。</string>
+    <string name="settings_computers_bulk_restart_description">從中斷的地方接著繼續。</string>
     <string name="settings_computers_bulk_reset_session">重設工作階段並重新啟動</string>
     <string name="settings_computers_bulk_reset_session_description">它們不會記得正在進行的對話，記憶和檔案都會保留。</string>
     <string name="settings_computers_bulk_full_reset">完全重設並重新啟動</string>
@@ -3880,7 +3880,6 @@
     <string name="settings_computers_restart_request_failed">無法送出重新啟動要求。電腦必須處於線上狀態。</string>
     <string name="settings_computers_restart_computer_offline">電腦已離線。</string>
     <string name="settings_computers_restart_timed_out">重新啟動逾時。請確認電腦已上線，然後再試一次。</string>
-    <string name="settings_computers_up_to_date">已是最新版本</string>
     <string name="settings_computers_upgrade_to_version">升級至 v%1$s</string>
     <string name="settings_computers_upgrade_confirm">升級</string>
     <string name="settings_computers_upgrade_confirm_message_none">%1$s 會重新啟動並升級到 v%2$s，它會中斷連線，直到重新連上。仍在工作的 Agent 有幾秒鐘收尾，之後仍在進行的回合會被中斷。</string>

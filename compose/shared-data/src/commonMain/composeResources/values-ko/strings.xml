@@ -3480,7 +3480,7 @@
     <string name="settings_computers_bulk_reset_title_one">에이전트 %1$d개 재시작 또는 초기화</string>
     <string name="settings_computers_bulk_reset_title_many">에이전트 %1$d개 재시작 또는 초기화</string>
     <string name="settings_computers_bulk_restart">재시작</string>
-    <string name="settings_computers_bulk_restart_description">선택한 에이전트를 중지했다가 다시 시작해요. 런타임 세션과 워크스페이스 파일은 유지돼요.</string>
+    <string name="settings_computers_bulk_restart_description">하던 작업을 이어서 계속해요.</string>
     <string name="settings_computers_bulk_reset_session">세션 초기화 후 재시작</string>
     <string name="settings_computers_bulk_reset_session_description">진행 중인 대화는 기억하지 못해요. 메모리와 파일은 유지돼요.</string>
     <string name="settings_computers_bulk_full_reset">전체 초기화 후 재시작</string>
@@ -3880,7 +3880,6 @@
     <string name="settings_computers_restart_request_failed">재시작을 요청하지 못했어요. 컴퓨터가 온라인이어야 해요.</string>
     <string name="settings_computers_restart_computer_offline">컴퓨터가 오프라인이에요.</string>
     <string name="settings_computers_restart_timed_out">재시작 시간이 초과됐어요. 컴퓨터가 온라인인지 확인하고 다시 시도해 주세요.</string>
-    <string name="settings_computers_up_to_date">최신 상태</string>
     <string name="settings_computers_upgrade_to_version">v%1$s 버전으로 업그레이드</string>
     <string name="settings_computers_upgrade_confirm">업그레이드</string>
     <string name="settings_computers_upgrade_confirm_message_none">%1$s이(가) v%2$s(으)로 재시작되며, 다시 연결될 때까지 연결이 끊겨요. 작업 중인 에이전트에게는 몇 초의 시간이 주어지고, 그 뒤에도 진행 중인 턴은 중단돼요.</string>

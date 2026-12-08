@@ -3480,11 +3480,11 @@
     <string name="settings_computers_bulk_reset_title_one">Reiniciar o restablecer %1$d agente</string>
     <string name="settings_computers_bulk_reset_title_many">Reiniciar o restablecer %1$d agentes</string>
     <string name="settings_computers_bulk_restart">Reiniciar</string>
-    <string name="settings_computers_bulk_restart_description">Detiene y reinicia los agentes seleccionados. Se conservan las sesiones del runtime y los archivos del espacio de trabajo.</string>
+    <string name="settings_computers_bulk_restart_description">Retoman lo que estaban haciendo.</string>
     <string name="settings_computers_bulk_reset_session">Restablecer sesión y reiniciar</string>
     <string name="settings_computers_bulk_reset_session_description">No recordarán las conversaciones en curso. Se conservan su memoria y sus archivos.</string>
     <string name="settings_computers_bulk_full_reset">Restablecer todo y reiniciar</string>
-    <string name="settings_computers_bulk_full_reset_description">Elimina su memoria y todos sus archivos, y los inicia desde cero.</string>
+    <string name="settings_computers_bulk_full_reset_description">Elimina su memoria y todos sus archivos, y los reinicia desde cero.</string>
     <string name="settings_computers_bulk_full_reset_warning">Su memoria y todos sus archivos se eliminarán de forma permanente. Esta acción no se puede deshacer.</string>
     <string name="settings_computers_bulk_stop_title">¿Detener agentes?</string>
     <string name="settings_computers_bulk_stop_confirm">Detener</string>
@@ -3880,7 +3880,6 @@
     <string name="settings_computers_restart_request_failed">No se pudo solicitar el reinicio. La computadora debe estar en línea.</string>
     <string name="settings_computers_restart_computer_offline">La computadora está sin conexión.</string>
     <string name="settings_computers_restart_timed_out">Se agotó el tiempo de espera del reinicio. Comprueba que la computadora esté en línea e inténtalo de nuevo.</string>
-    <string name="settings_computers_up_to_date">Al día</string>
     <string name="settings_computers_upgrade_to_version">Actualizar a la v%1$s</string>
     <string name="settings_computers_upgrade_confirm">Actualizar</string>
     <string name="settings_computers_upgrade_confirm_message_none">%1$s se reinicia con la v%2$s, así que se desconecta hasta que se vuelva a conectar. Los agentes que sigan trabajando tienen unos segundos para terminar; los turnos que sigan en curso se interrumpen.</string>

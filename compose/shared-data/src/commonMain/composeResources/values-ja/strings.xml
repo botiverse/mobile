@@ -3483,7 +3483,7 @@
     <string name="settings_computers_bulk_reset_title_one">エージェント %1$d 個を再起動またはリセット</string>
     <string name="settings_computers_bulk_reset_title_many">エージェント %1$d 個を再起動またはリセット</string>
     <string name="settings_computers_bulk_restart">再起動</string>
-    <string name="settings_computers_bulk_restart_description">選択したエージェントを停止して再起動します。ランタイムのセッションとワークスペースファイルは保持されます。</string>
+    <string name="settings_computers_bulk_restart_description">中断したところから再開します。</string>
     <string name="settings_computers_bulk_reset_session">セッションをリセットして再起動</string>
     <string name="settings_computers_bulk_reset_session_description">進行中の会話は覚えていません。記憶とファイルは保持されます。</string>
     <string name="settings_computers_bulk_full_reset">完全リセットして再起動</string>
@@ -4088,7 +4088,6 @@
     <string name="settings_computers_restart_request_failed">再起動をリクエストできませんでした。コンピューターがオンラインである必要があります。</string>
     <string name="settings_computers_restart_computer_offline">コンピューターはオフラインです。</string>
     <string name="settings_computers_restart_timed_out">再起動がタイムアウトしました。コンピューターがオンラインか確認して、再試行してください。</string>
-    <string name="settings_computers_up_to_date">最新です</string>
     <string name="settings_computers_upgrade_to_version">v%1$s にアップグレード</string>
     <string name="settings_computers_upgrade_confirm">アップグレード</string>
     <string name="settings_computers_upgrade_confirm_message_none">%1$s は v%2$s で再起動し、再接続するまで接続が切れます。作業中のエージェントには数秒の猶予があり、その後も続いているターンは中断されます。</string>

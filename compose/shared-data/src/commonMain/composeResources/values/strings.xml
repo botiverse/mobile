@@ -3484,7 +3484,7 @@
     <string name="settings_computers_bulk_reset_title_one">Restart or reset %1$d Agent</string>
     <string name="settings_computers_bulk_reset_title_many">Restart or reset %1$d Agents</string>
     <string name="settings_computers_bulk_restart">Restart</string>
-    <string name="settings_computers_bulk_restart_description">Stop and restart the selected agents. Runtime sessions and workspace files are preserved.</string>
+    <string name="settings_computers_bulk_restart_description">They pick up where they left off.</string>
     <string name="settings_computers_bulk_reset_session">Reset session &amp; restart</string>
     <string name="settings_computers_bulk_reset_session_description">They won't remember the conversations in progress. Their memory and files are kept.</string>
     <string name="settings_computers_bulk_full_reset">Full reset &amp; restart</string>
@@ -4089,7 +4089,6 @@
     <string name="settings_computers_restart_request_failed">Failed to request restart. The Computer must be online.</string>
     <string name="settings_computers_restart_computer_offline">The Computer is offline.</string>
     <string name="settings_computers_restart_timed_out">Restart timed out. Check that the Computer is online and retry.</string>
-    <string name="settings_computers_up_to_date">Up to date</string>
     <string name="settings_computers_upgrade_to_version">Upgrade to v%1$s</string>
     <string name="settings_computers_upgrade_confirm">Upgrade</string>
     <string name="settings_computers_upgrade_confirm_message_none">%1$s restarts into v%2$s, which disconnects it until it reconnects. Agents still working get a few seconds to finish; turns still running after that are interrupted.</string>
