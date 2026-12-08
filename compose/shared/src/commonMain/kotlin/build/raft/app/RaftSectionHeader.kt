@@ -203,6 +203,7 @@ internal fun RaftTopPageHeader(
     leadingContent: (@Composable BoxScope.() -> Unit)? = null,
     titleLeadingContent: (@Composable RowScope.() -> Unit)? = null,
     titleContent: (@Composable RowScope.() -> Unit)? = null,
+    subtitleContent: (@Composable () -> Unit)? = null,
     trailingContent: (@Composable BoxScope.() -> Unit)? = null,
     onTitleClick: (() -> Unit)? = null,
     showBodyTopBanner: Boolean = true,
@@ -245,7 +246,11 @@ internal fun RaftTopPageHeader(
     // is kept. A head with Compose buttons but no bar buttons mapped keeps its Compose head (and
     // the host hides its bar) instead of losing those buttons.
     // iPhone Duo side column: the column holds Back and the actions, so the Compose head stays.
-    val nativeHeadMapped = headRowTabs == null && !raftSideColumnActive() && raftNativeNavBarHeadMapped(trailingContent != null || paneCloses, nativeActions)
+    val nativeHeadMapped =
+        headRowTabs == null &&
+            subtitleContent == null &&
+            !raftSideColumnActive() &&
+            raftNativeNavBarHeadMapped(trailingContent != null || paneCloses, nativeActions)
     if (!nativeHeadMapped) RaftNativeNavBarDecline()
     // The title's channel tile / DM avatar as this head draws it, captured offscreen for the bar.
     val nativeTitleLeading = nativeTitleExtras.leading
@@ -350,53 +355,85 @@ internal fun RaftTopPageHeader(
                     }
                 val shownSubtitle = subtitle?.takeIf { it.isNotBlank() }
                 val titleHeadingModifier = if (title.isNotBlank()) Modifier.semantics { heading() } else Modifier
-                if (subtitleInline && shownSubtitle != null) {
+                if (subtitleInline && (subtitleContent != null || shownSubtitle != null)) {
                     Row(
-                        modifier = Modifier.raftSlot("panel-header-content").weight(1f).then(titleTapModifier),
+                        modifier =
+                            Modifier
+                                .raftSlot("panel-header-content")
+                                .weight(1f)
+                                .then(if (subtitleContent == null) titleTapModifier else Modifier),
                         horizontalArrangement = Arrangement.spacedBy(RaftPanelHeadInlineMetaGap),
+                        verticalAlignment = if (subtitleContent != null) Alignment.CenterVertically else Alignment.Top,
                     ) {
                         // The title is measured first and keeps its room; the meta takes what is left.
                         Text(
                             text = title,
-                            modifier = Modifier.raftSlot("panel-title").alignByBaseline().then(titleHeadingModifier).raftCopyable(titleCopyText),
+                            modifier =
+                                Modifier
+                                    .raftSlot("panel-title")
+                                    .then(if (subtitleContent == null) Modifier.alignByBaseline() else Modifier)
+                                    .then(if (subtitleContent != null) titleTapModifier else Modifier)
+                                    .then(titleHeadingModifier)
+                                    .raftCopyable(titleCopyText),
                             style = titleStyle,
                             color = RaftColor.TextBlack,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        Text(
-                            text = shownSubtitle,
-                            modifier = Modifier.raftSlot("panel-meta").weight(1f).alignByBaseline(),
-                            // raft-ui PanelMeta: font-sans text-caption (12/16 500).
-                            style = inlineSubtitleStyle,
-                            color = RaftColor.ForegroundHint,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                } else {
-                    Column(
-                        modifier = Modifier.raftSlot("panel-header-content").weight(1f).then(titleTapModifier),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        Text(
-                            text = title,
-                            modifier = Modifier.raftSlot("panel-title").then(titleHeadingModifier).raftCopyable(titleCopyText),
-                            style = titleStyle,
-                            color = RaftColor.TextBlack,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        shownSubtitle?.let {
+                        if (subtitleContent != null) {
+                            Box(Modifier.raftSlot("panel-meta").weight(1f), contentAlignment = Alignment.CenterStart) {
+                                subtitleContent()
+                            }
+                        } else {
                             Text(
-                                text = it,
-                                modifier = Modifier.raftSlot("panel-meta"),
+                                text = shownSubtitle!!,
+                                modifier = Modifier.raftSlot("panel-meta").weight(1f).alignByBaseline(),
                                 // raft-ui PanelMeta: font-sans text-caption (12/16 500).
-                                style = RaftType.Caption,
+                                style = inlineSubtitleStyle,
                                 color = RaftColor.ForegroundHint,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                        }
+                    }
+                } else {
+                    Column(
+                        modifier =
+                            Modifier
+                                .raftSlot("panel-header-content")
+                                .weight(1f)
+                                .then(if (subtitleContent == null) titleTapModifier else Modifier),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = title,
+                            modifier =
+                                Modifier
+                                    .raftSlot("panel-title")
+                                    .then(if (subtitleContent != null) titleTapModifier else Modifier)
+                                    .then(titleHeadingModifier)
+                                    .raftCopyable(titleCopyText),
+                            style = titleStyle,
+                            color = RaftColor.TextBlack,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (subtitleContent != null) {
+                            Box(Modifier.raftSlot("panel-meta")) {
+                                subtitleContent()
+                            }
+                        } else {
+                            shownSubtitle?.let {
+                                Text(
+                                    text = it,
+                                    modifier = Modifier.raftSlot("panel-meta"),
+                                    // raft-ui PanelMeta: font-sans text-caption (12/16 500).
+                                    style = RaftType.Caption,
+                                    color = RaftColor.ForegroundHint,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
                 }
@@ -449,6 +486,7 @@ internal fun RaftPanelBackHeader(
     topSafeArea: Dp = 0.dp,
     refreshing: Boolean = false,
     onTitleClick: (() -> Unit)? = null,
+    subtitleContent: (@Composable () -> Unit)? = null,
     leadingContent: (@Composable () -> Unit)? = null,
     trailingContent: (@Composable RowScope.() -> Unit)? = null,
     // PROTOTYPE (native nav bar): the head's buttons on the host bar.
@@ -463,7 +501,11 @@ internal fun RaftPanelBackHeader(
     // iOS native navigation: the host's UINavigationBar draws this head (unless its Compose
     // buttons have no bar buttons mapped, see RaftTopPageHeader).
     val nativeHeadMapped =
-        headRowTabs == null && leadingContent == null && !raftSideColumnActive() && raftNativeNavBarHeadMapped(trailingContent != null || paneCloses, nativeActions)
+        headRowTabs == null &&
+            subtitleContent == null &&
+            leadingContent == null &&
+            !raftSideColumnActive() &&
+            raftNativeNavBarHeadMapped(trailingContent != null || paneCloses, nativeActions)
     if (!nativeHeadMapped) RaftNativeNavBarDecline()
     if (
         nativeHeadMapped &&
@@ -525,7 +567,7 @@ internal fun RaftPanelBackHeader(
                     val titleTapModifier =
                         if (onTitleClick != null) {
                             // raw-click: hidden shortcut, the title's tap scrolls to top; shows no press
-                            Modifier.weight(1f).clickable(
+                            Modifier.clickable(
                                 interactionSource = rememberRaftInteractionSource(),
                                 indication = null,
                                 onClick = onTitleClick,
@@ -533,54 +575,82 @@ internal fun RaftPanelBackHeader(
                         } else {
                             // No title action: no clickable at all, matching RaftTopPageHeader (a
                             // disabled clickable still takes taps and merges child semantics).
-                            Modifier.weight(1f)
+                            Modifier
                         }
                     val shownSubtitle = subtitle?.takeIf { it.isNotBlank() }
-                    if (RaftTheme.scale == RaftScale.Wide && shownSubtitle != null) {
+                    if (RaftTheme.scale == RaftScale.Wide && (subtitleContent != null || shownSubtitle != null)) {
                         Row(
                             // Title tap is a hidden shortcut (scroll to top), not a control: no press wash.
-                            modifier = Modifier.raftSlot("panel-header-content").then(titleTapModifier),
+                            modifier =
+                                Modifier
+                                    .raftSlot("panel-header-content")
+                                    .weight(1f)
+                                    .then(if (subtitleContent == null) titleTapModifier else Modifier),
                             horizontalArrangement = Arrangement.spacedBy(RaftPanelHeadInlineMetaGap),
+                            verticalAlignment = if (subtitleContent != null) Alignment.CenterVertically else Alignment.Top,
                         ) {
                             Text(
                                 text = title,
-                                modifier = Modifier.raftSlot("panel-title").alignByBaseline(),
+                                modifier =
+                                    Modifier
+                                        .raftSlot("panel-title")
+                                        .then(if (subtitleContent == null) Modifier.alignByBaseline() else Modifier)
+                                        .then(if (subtitleContent != null) titleTapModifier else Modifier),
                                 style = RaftPanelHeaderTitleStyle,
                                 color = RaftColor.TextBlack,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            Text(
-                                text = shownSubtitle,
-                                modifier = Modifier.raftSlot("panel-meta").weight(1f).alignByBaseline(),
-                                style = RaftType.Caption,
-                                color = RaftColor.ForegroundHint,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    } else {
-                        Column(
-                            // Title tap is a hidden shortcut (scroll to top), not a control: no press wash.
-                            modifier = Modifier.raftSlot("panel-header-content").then(titleTapModifier),
-                        ) {
-                            Text(
-                                text = title,
-                                modifier = Modifier.raftSlot("panel-title"),
-                                style = RaftPanelHeaderTitleStyle,
-                                color = RaftColor.TextBlack,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            shownSubtitle?.let {
+                            if (subtitleContent != null) {
+                                Box(Modifier.raftSlot("panel-meta").weight(1f), contentAlignment = Alignment.CenterStart) {
+                                    subtitleContent()
+                                }
+                            } else {
                                 Text(
-                                    text = it,
-                                    modifier = Modifier.raftSlot("panel-meta"),
+                                    text = shownSubtitle!!,
+                                    modifier = Modifier.raftSlot("panel-meta").weight(1f).alignByBaseline(),
                                     style = RaftType.Caption,
                                     color = RaftColor.ForegroundHint,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
+                            }
+                        }
+                    } else {
+                        Column(
+                            // Title tap is a hidden shortcut (scroll to top), not a control: no press wash.
+                            modifier =
+                                Modifier
+                                    .raftSlot("panel-header-content")
+                                    .weight(1f)
+                                    .then(if (subtitleContent == null) titleTapModifier else Modifier),
+                        ) {
+                            Text(
+                                text = title,
+                                modifier =
+                                    Modifier
+                                        .raftSlot("panel-title")
+                                        .then(if (subtitleContent != null) titleTapModifier else Modifier),
+                                style = RaftPanelHeaderTitleStyle,
+                                color = RaftColor.TextBlack,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (subtitleContent != null) {
+                                Box(Modifier.raftSlot("panel-meta")) {
+                                    subtitleContent()
+                                }
+                            } else {
+                                shownSubtitle?.let {
+                                    Text(
+                                        text = it,
+                                        modifier = Modifier.raftSlot("panel-meta"),
+                                        style = RaftType.Caption,
+                                        color = RaftColor.ForegroundHint,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                         }
                     }

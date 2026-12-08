@@ -244,6 +244,7 @@ internal fun SharedTasksCompactRow(
     val channelTag = task.tasksCompactChannelTag(showChannel = showChannel, narrow = narrow, dmPeerName = dmPeerName)
     val replyCount = task.taskCardReplyCount() ?: 0
     val repliesUnread = LocalSharedFollowedTaskUnread.current.rememberShowsConversationUnread(task, fallbackServerId = serverId)
+    val waitingCount = LocalToAnswerWaitingIndex.current.waitingInTask(task)
     val statusLabel = task.status.localizedLabel()
     val assigneeName = task.tasksAssigneeDisplayName()
     val assignee = task.assignee?.takeIf { showAssignee && assigneeName != null }
@@ -354,6 +355,13 @@ internal fun SharedTasksCompactRow(
                             count = replyCount,
                             unread = repliesUnread,
                             modifier = Modifier.padding(top = 2.dp),
+                        )
+                    }
+                    if (waitingCount > 0) {
+                        WaitingOnYouTag(
+                            count = waitingCount,
+                            modifier = Modifier.align(Alignment.CenterVertically),
+                            testTag = "message-task-chip-waiting-on-you",
                         )
                     }
                     if (hasDraft) {

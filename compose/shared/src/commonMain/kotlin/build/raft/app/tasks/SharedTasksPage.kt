@@ -2598,6 +2598,14 @@ private fun SharedTaskCard(
                     SharedTaskReplyCount(replyCount ?: 0, repliesUnread)
                 }
             }
+            val waitingCount = LocalToAnswerWaitingIndex.current.waitingInTask(task)
+            if (waitingCount > 0) {
+                Spacer(Modifier.height(6.dp))
+                WaitingOnYouTag(
+                    count = waitingCount,
+                    testTag = "message-task-chip-waiting-on-you",
+                )
+            }
         }
     }
 }

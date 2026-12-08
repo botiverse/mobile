@@ -272,6 +272,27 @@ private const val TO_ANSWER_MAX_EXPIRY_TIMER_MS: Long = 2_147_483_647L
         freshnessInFlightToken = null
     }
 
+    /**
+     * Ensures [serverId] is loaded (or already loading) while `to_answer_list` is enabled, without
+     * cancelling an in-flight or settled read for the same server. Used by app-wide and panel-level
+     * observers so mounting Activity after the app shell started reading never fires a duplicate read.
+     */
+    fun ensureLoaded(serverId: String): Job? {
+        val cleanServerId = serverId.trim().takeIf { it.isNotEmpty() } ?: return null
+        if (!isFlagEnabled(ServerId(cleanServerId))) {
+            resetServer(cleanServerId)
+            return null
+        }
+        val alreadyActiveForServer =
+            synchronized(lock) {
+                val current = _state.value
+                current.serverId == cleanServerId &&
+                    (current.status == ToAnswerStatus.Loading || current.status == ToAnswerStatus.Loaded)
+            }
+        if (alreadyActiveForServer) return null
+        return load(cleanServerId)
+    }
+
     /** Launches a fetch of `GET /api/actions/to-answer` for [serverId] when `to_answer_list` is enabled. */
     fun load(serverId: String): Job? {
         val cleanServerId = serverId.trim().takeIf { it.isNotEmpty() } ?: return null

@@ -109,6 +109,7 @@ import build.raft.app.data.InboxFilter
 import build.raft.app.data.InboxItem
 import build.raft.app.data.TaskWaitingOnYou
 import build.raft.app.data.TaskWaitingVia
+import build.raft.app.data.ToAnswerWaitingIndex
 import build.raft.app.data.formatTaskConversationRef
 import build.raft.app.data.isTaskConversation
 import build.raft.app.data.shownTaskWaiting
@@ -230,6 +231,11 @@ internal data class ActivityConversationListContext(
     val liveTasksById: Map<TaskId, TaskSummary> = emptyMap(),
     /** Whether `task_waiting_on_you_v0` is enabled for this server (fail-closed default OFF). */
     val taskWaitingEnabled: Boolean = false,
+    /**
+     * `to_answer_list` (botiverse/slock #18642): waiting action-card counts per conversation for
+     * Activity rows; empty when the flag is off or the list is idle.
+     */
+    val toAnswerWaitingIndex: ToAnswerWaitingIndex = ToAnswerWaitingIndex.Empty,
 ) {
     companion object {
         val Empty = ActivityConversationListContext()
@@ -540,6 +546,11 @@ internal data class ActivityConversationRowModel(
      * signed-in user (after applying live-task clearing via [shownTaskWaiting]).
      */
     val taskWaiting: TaskWaitingOnYou? = null,
+    /**
+     * `to_answer_list` (botiverse/slock #18642): waiting action-card count in this conversation
+     * (channel/DM's own cards, thread's cards, or task conversation's cards). 0 shows no tag.
+     */
+    val toAnswerWaitingCount: Int = 0,
     /** Agent Lounge v0: the row is a Lounge (or a thread in one); named and drawn as the Lounge. */
     val lounge: ActivityConversationLounge? = null,
     /** Delete for me (slock #18123): the thread's root was hidden by this viewer (empty parent preview). */
@@ -560,6 +571,18 @@ internal data class ActivityConversationRowModel(
 }
 
 private fun String.stripActivityTitlePrefix(): String = trimStart('@', '#')
+
+/**
+ * The conversation id used to look up waiting "To answer" cards for an Activity row (web
+ * `InboxRow.tsx`: thread/task rows use `threadChannelId`, channel/DM rows use `channelId`, and
+ * mention-action/system/object rows carry none).
+ */
+internal fun InboxItem.toAnswerWaitingConversationId(): String? =
+    when (kind) {
+        InboxItemKind.Thread -> threadChannelId?.value?.trim()?.takeIf { it.isNotEmpty() }
+        InboxItemKind.Channel, InboxItemKind.DirectMessage -> channelId.value.trim().takeIf { it.isNotEmpty() }
+        InboxItemKind.MentionAction, InboxItemKind.System, InboxItemKind.Object -> null
+    }
 
 /** web `isSystemSender`: mention actions, system-kind senders and the `system` sender id. */
 internal fun InboxItem.hasActivitySystemSender(): Boolean {
@@ -838,6 +861,7 @@ internal fun InboxItem.activityConversationRowModel(
         taskConversation = taskConversationRow,
         taskStatusMark = effectiveTaskStatus,
         taskWaiting = effectiveTaskWaiting,
+        toAnswerWaitingCount = context.toAnswerWaitingIndex.waitingInConversation(toAnswerWaitingConversationId()),
         lounge = resolvedLounge,
         parentHiddenForMe = parentHidden,
         latestHiddenForMe = latestHidden,
@@ -2020,7 +2044,7 @@ private fun ActivityConversationMarks(
     val colors = RaftTheme.colors
     if (
         !model.hasDraft && !model.showMentionMarker && !model.muted && !model.showUnreadCount &&
-        !model.showMarkedUnreadDot && model.taskStatusMark == null
+        !model.showMarkedUnreadDot && model.taskStatusMark == null && model.toAnswerWaitingCount <= 0
     ) {
         return
     }
@@ -2061,6 +2085,12 @@ private fun ActivityConversationMarks(
                     size = RaftTaskStatusBadgeSize.Sm,
                 )
             }
+        }
+        if (model.toAnswerWaitingCount > 0) {
+            WaitingOnYouTag(
+                count = model.toAnswerWaitingCount,
+                testTag = "conversation-card-waiting-on-you",
+            )
         }
         if (model.hasDraft) {
             val draftDescription = stringResource(Res.string.activity_list_draft_description)

@@ -375,6 +375,8 @@ import build.raft.app.ActivityWideArtifactState
 import build.raft.app.AnnouncementLinkAction
 import build.raft.app.AppShellAnnouncementModalHost
 import build.raft.app.AppShellReferralSourcePromptHost
+import build.raft.app.LocalToAnswerWaitingIndex
+import build.raft.app.rememberAppShellToAnswerWaitingIndex
 import build.raft.app.shell.AppShellBottomTabTapAction
 import build.raft.app.shell.AppShellLazyListPosition
 import build.raft.app.shell.AppShellMembersListState
@@ -6055,6 +6057,13 @@ private fun RaftAppShellReadyContent(
             // App-shell inline surfaces (wide search, Artifacts rail page, split panes) share the shell's scope.
             LocalRaftArtifactOpenStoreScope provides storeScope,
             LocalRaftProfileDescriptionArtifacts provides shellProfileDescriptionArtifacts,
+            // To answer's list kept live app-wide behind `to_answer_list` (web MainLayout + useToAnswerListLive, slock #18642).
+            LocalToAnswerWaitingIndex provides
+                rememberAppShellToAnswerWaitingIndex(
+                    toAnswerStore = sharedStores.toAnswerStore,
+                    serverFeatureFlags = sharedStores.serverFeatureFlags,
+                    serverId = readyServerId?.takeIf { readySession != null && it.isNotBlank() },
+                ),
         ) {
         RaftAppShellSurface(
             shellScope = shellScope,

@@ -1,5 +1,6 @@
 package build.raft.app.thread
 
+import build.raft.app.WaitingOnYouTag
 import build.raft.app.resources.*
 import build.raft.app.settings.iconName
 import build.raft.app.sharedTaskStatusChipMeta
@@ -828,6 +829,8 @@ internal fun ThreadInlineRepliesSurface(
     participantsById: Map<String, RaftThreadMemberItem>,
     memberAvatarResolver: RaftMemberAvatarResolver,
     onOpenThread: () -> Unit,
+    /** Cards in this thread still waiting on the reader (To answer, botiverse/slock #18642); 0 shows nothing. */
+    waitingCount: Int = 0,
 ) {
     val replyRowHeight = threadInlineReplyRowHeightDp(LocalDensity.current.fontScale).dp
     val countLabelSpec = presentation.countLabel()
@@ -852,6 +855,17 @@ internal fun ThreadInlineRepliesSurface(
         newCount = presentation.unreadCount,
         newCountLabel = unreadLabel,
         draftLabel = draftLabel.takeIf { presentation.hasDraft },
+        summaryTrailing =
+            if (waitingCount > 0) {
+                {
+                    WaitingOnYouTag(
+                        count = waitingCount,
+                        testTag = "inline-thread-replies-waiting-on-you",
+                    )
+                }
+            } else {
+                null
+            },
     ) {
         presentation.replies.forEach { reply ->
             key("inline-reply:${reply.messageId}") {
@@ -1035,6 +1049,7 @@ internal fun ThreadMessageFooterMeta(
     showSavedBadge: Boolean = false,
     onToggleSave: (() -> Unit)? = null,
     repliesBadge: ThreadRepliesBadgeSpec? = null,
+    threadWaitingCount: Int = 0,
     onOpenReplies: (() -> Unit)? = null,
     showReactionAddAction: Boolean = false,
     onToggleReaction: ((String) -> Unit)? = null,
@@ -1133,6 +1148,12 @@ internal fun ThreadMessageFooterMeta(
         repliesBadge?.let { badge ->
             ThreadMessageInlineControl(role = "replies_badge", onNearTap = onOpenReplies, enabled = onOpenReplies != null) {
                 ThreadRepliesBadge(badge, onClick = onOpenReplies)
+            }
+            if (threadWaitingCount > 0) {
+                WaitingOnYouTag(
+                    count = threadWaitingCount,
+                    testTag = "message-thread-waiting-on-you",
+                )
             }
         }
         if (hasReactions) {

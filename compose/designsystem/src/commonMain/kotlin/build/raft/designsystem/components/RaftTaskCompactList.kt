@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -101,6 +102,8 @@ fun RaftTaskCompactRow(
     assignee: (@Composable () -> Unit)? = null,
     replyCount: Int = 0,
     replyCountDescription: String? = null,
+    /** Trailing inline slot right after the title & reply count (e.g. "Needs your answer" badge). */
+    titleTrailing: (@Composable RowScope.() -> Unit)? = null,
     divider: Boolean = false,
     contentDescription: String? = null,
     interactionSource: MutableInteractionSource? = null,
@@ -171,6 +174,7 @@ fun RaftTaskCompactRow(
                         )
                     }
                 }
+                if (titleTrailing != null) titleTrailing()
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 assignee?.invoke()

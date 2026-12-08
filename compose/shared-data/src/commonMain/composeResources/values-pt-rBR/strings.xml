@@ -1593,7 +1593,12 @@
     <string name="inbox_error_load_more">Não foi possível carregar mais.</string>
     <string name="inbox_state_loading_more">Carregando mais…</string>
     <string name="inbox_error_conversation_not_ready">A conversa ainda não está pronta. Tente novamente.</string>
-    <string name="activity_header_active_unread_count">%1$d em andamento · %2$d não lidas</string>
+    <string name="activity_header_unread_count_one">%1$d não lida</string>
+    <string name="activity_header_unread_count_other">%1$d não lidas</string>
+    <string name="activity_header_to_answer_count">%1$d para responder</string>
+    <string name="activity_to_answer_waiting_tag_single">Aguarda sua resposta</string>
+    <string name="activity_to_answer_waiting_tag_one">%1$d aguardam sua resposta</string>
+    <string name="activity_to_answer_waiting_tag_other">%1$d aguardam sua resposta</string>
     <string name="activity_action_mute_activity">Silenciar atividade</string>
     <string name="activity_action_unmute_activity">Desativar silêncio da atividade</string>
     <string name="activity_filter_all">Todas</string>

@@ -55,6 +55,8 @@ import build.raft.app.data.SharedToAnswerState
 import build.raft.app.data.ToAnswerEnded
 import build.raft.app.data.ToAnswerItem
 import build.raft.app.data.ToAnswerStatus
+import build.raft.app.data.ToAnswerWaitingIndex
+import build.raft.app.data.waitingIndexForServer
 import build.raft.app.data.shownActivityFilterChoice
 import build.raft.app.data.showsUnread
 import build.raft.app.data.isTaskConversation
@@ -169,6 +171,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import build.raft.designsystem.components.RaftPullToRefresh
 import build.raft.app.components.RaftSlotIcon
@@ -202,12 +205,14 @@ import build.raft.designsystem.components.RaftConversationKindGlyph
 import build.raft.designsystem.components.RaftConversationKindIcon
 import build.raft.designsystem.components.RaftGlyph
 import build.raft.designsystem.components.RaftGlyphIcon
+import build.raft.designsystem.components.RaftHoverTier
 import build.raft.designsystem.components.RaftIconButton
 import build.raft.designsystem.components.RaftDropdownMenu
 import build.raft.designsystem.components.RaftFilterChip
 import build.raft.designsystem.components.RaftMenuItem
 import build.raft.designsystem.components.RaftMenuSeparator
 import build.raft.designsystem.components.RaftPickerTriggerButton
+import build.raft.designsystem.components.raftClickable
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -593,7 +598,7 @@ internal fun SharedHomeActivityScreen(
     LaunchedEffect(sharedStores.toAnswerStore, activitySummaryServerId, toAnswerEnabled) {
         val serverId = activitySummaryServerId.value
         if (toAnswerEnabled && serverId.isNotBlank()) {
-            sharedStores.toAnswerStore.load(serverId)
+            sharedStores.toAnswerStore.ensureLoaded(serverId)
         } else {
             sharedStores.toAnswerStore.onFlagStateChanged(
                 serverId = serverId.takeIf { it.isNotBlank() },
@@ -636,8 +641,30 @@ internal fun SharedHomeActivityScreen(
             }
         }
     val liveTasksById by liveTasksByIdSource.second.collectAsState(liveTasksByIdSource.first)
+    val toAnswerWaitingIndex =
+        remember(
+            toAnswerEnabled,
+            activitySummaryServerId,
+            toAnswerState.status,
+            toAnswerState.serverId,
+            toAnswerState.items,
+            toAnswerState.ended,
+        ) {
+            if (!toAnswerEnabled) {
+                ToAnswerWaitingIndex.Empty
+            } else {
+                toAnswerState.waitingIndexForServer(activitySummaryServerId.value)
+            }
+        }
     val conversationList =
-        remember(conversationListContext, conversationListAgentStatusResolver, liveTasksById, taskWaitingOnYouEnabled, state.ownerUserId) {
+        remember(
+            conversationListContext,
+            conversationListAgentStatusResolver,
+            liveTasksById,
+            taskWaitingOnYouEnabled,
+            toAnswerWaitingIndex,
+            state.ownerUserId,
+        ) {
             val baseContext = conversationListContext ?: ActivityConversationListContext.Empty
             ActivityConversationListPresentation(
                 context =
@@ -645,6 +672,7 @@ internal fun SharedHomeActivityScreen(
                         currentMemberId = baseContext.currentMemberId ?: state.ownerUserId?.takeIf { it.isNotBlank() },
                         liveTasksById = liveTasksById,
                         taskWaitingEnabled = taskWaitingOnYouEnabled,
+                        toAnswerWaitingIndex = toAnswerWaitingIndex,
                     ),
                 agentStatusResolver = conversationListAgentStatusResolver
             )
@@ -1594,6 +1622,26 @@ private fun SharedActivityPanelContent(
                 scrollToTopScope.launch { scrollSelectedPageToTop() }
             },
             subtitleOverride = headerSubtitleOverride,
+            toAnswerEnabled = toAnswerUiState.enabled,
+            toAnswerCount = toAnswerUiState.count,
+            onSelectUnreadFilter =
+                if (toAnswerUiState.enabled && !toAnswerUiState.showing) {
+                    {
+                        swipeHostState.flushBeforeFilterChange()
+                        onIntent(SharedActivityIntent.SetFilter(InboxFilter.Unread))
+                    }
+                } else {
+                    null
+                },
+            onSelectToAnswerFilter =
+                if (toAnswerUiState.enabled && !toAnswerUiState.showing) {
+                    {
+                        swipeHostState.flushBeforeFilterChange()
+                        toAnswerUiState.onSelect()
+                    }
+                } else {
+                    null
+                },
         )
         RaftAppShellBodyTopBanner()
         // Task #164 (stdrc O2): under the head, above the filters; the rows and counts stay.
@@ -1848,7 +1896,7 @@ private fun SharedActivityBodyContent(
 
 @Composable
 internal fun SharedActivityHeader(
-    totalCount: Int,
+    @Suppress("UNUSED_PARAMETER") totalCount: Int = 0,
     totalUnreadCount: Int,
     onClose: (() -> Unit)?,
     topSafeAreaPadding: Dp,
@@ -1856,8 +1904,38 @@ internal fun SharedActivityHeader(
     onTitleClick: (() -> Unit)? = null,
     mainTab: Boolean = false,
     subtitleOverride: String? = null,
+    toAnswerEnabled: Boolean = false,
+    toAnswerCount: Int = 0,
+    onSelectUnreadFilter: (() -> Unit)? = null,
+    onSelectToAnswerFilter: (() -> Unit)? = null,
 ) {
-    val subtitle = subtitleOverride ?: activityHeaderSubtitle(totalCount, totalUnreadCount)
+    val unreadSubtitle = activityHeaderUnreadSubtitle(totalUnreadCount)
+    val interactiveCounts =
+        subtitleOverride == null &&
+            toAnswerEnabled &&
+            onSelectUnreadFilter != null &&
+            onSelectToAnswerFilter != null
+    val subtitle =
+        when {
+            subtitleOverride != null -> subtitleOverride
+            toAnswerEnabled && toAnswerCount > 0 ->
+                "$unreadSubtitle · ${stringResource(Res.string.activity_header_to_answer_count, toAnswerCount)}"
+            else -> unreadSubtitle
+        }
+    val subtitleContent: (@Composable () -> Unit)? =
+        if (interactiveCounts) {
+            {
+                ActivityHeaderFilterSubtitle(
+                    unreadText = unreadSubtitle,
+                    toAnswerCount = toAnswerCount,
+                    onSelectUnreadFilter = onSelectUnreadFilter,
+                    onSelectToAnswerFilter = onSelectToAnswerFilter,
+                )
+            }
+        } else {
+            null
+        }
+    val headerModifier = Modifier.testTag("inbox-header")
     if (mainTab && RaftTheme.scale == RaftScale.Wide) {
         // The wide layout's Activity column (web TabRootBar from `md` up, "the same head as every
         // panel": raft-ui PanelSectionHeader): on the canvas, not the phone tab root's frame, with
@@ -1865,7 +1943,9 @@ internal fun SharedActivityHeader(
         RaftTopPageHeader(
             title = stringResource(Res.string.tab_activity),
             subtitle = subtitle,
+            subtitleContent = subtitleContent,
             backgroundColor = RaftColor.Canvas,
+            modifier = headerModifier,
             topSafeAreaOverride = topSafeAreaPadding,
             // The column's margin, the toolbar's and the rows' edge (raft-design lists.md, One edge).
             contentStartPadding = activityColumnMargin(RaftScale.Wide, RaftTheme.pointerInput),
@@ -1885,6 +1965,8 @@ internal fun SharedActivityHeader(
         RaftTopPageHeader(
             title = stringResource(Res.string.tab_activity),
             subtitle = subtitle,
+            subtitleContent = subtitleContent,
+            modifier = headerModifier,
             topSafeAreaOverride = topSafeAreaPadding,
             contentStartPadding = 16.dp,
             titleStyle = RaftMainTabHeaderTitleStyle,
@@ -1898,7 +1980,9 @@ internal fun SharedActivityHeader(
     RaftPanelBackHeader(
         title = stringResource(Res.string.home_nav_activity),
         subtitle = subtitle,
+        subtitleContent = subtitleContent,
         onBack = onClose,
+        modifier = headerModifier,
         topSafeArea = topSafeAreaPadding,
         refreshing = refreshing,
         onTitleClick = onTitleClick,
@@ -1957,9 +2041,72 @@ internal fun activityColumnMargin(scale: RaftScale, pointerInput: RaftPointerInp
 internal fun activityMarkAllReadIconOnly(toolbarWidth: Dp, edge: Dp = 16.dp): Boolean = toolbarWidth - edge * 2 < 480.dp
 
 @Composable
-private fun activityHeaderSubtitle(totalCount: Int, totalUnreadCount: Int): String =
-    // Web `thread.header.subtitle`: both counts, always.
-    stringResource(Res.string.activity_header_active_unread_count, totalCount, totalUnreadCount)
+private fun activityHeaderUnreadSubtitle(totalUnreadCount: Int): String =
+    // Web `thread.header.subtitle` (botiverse/slock #18642): unread count only (no "in progress").
+    stringResource(
+        if (totalUnreadCount == 1) Res.string.activity_header_unread_count_one else Res.string.activity_header_unread_count_other,
+        totalUnreadCount,
+    )
+
+/**
+ * Interactive Activity header counts when `to_answer_list` is enabled (web `ThreadsInbox.tsx`,
+ * botiverse/slock #18642): `{unreadCount} unread` chooses Unread, and when [toAnswerCount] > 0,
+ * ` · {toAnswerCount} to answer` chooses To answer. Styled as plain header meta text (no link
+ * underline or accent ink).
+ */
+@Composable
+private fun ActivityHeaderFilterSubtitle(
+    unreadText: String,
+    toAnswerCount: Int,
+    onSelectUnreadFilter: () -> Unit,
+    onSelectToAnswerFilter: () -> Unit,
+) {
+    val toAnswerText =
+        if (toAnswerCount > 0) stringResource(Res.string.activity_header_to_answer_count, toAnswerCount) else null
+    val countShape = RoundedCornerShape(2.dp)
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            text = unreadText,
+            modifier =
+                Modifier
+                    .testTag("inbox-header-count-unread")
+                    .raftClickable(
+                        onClick = onSelectUnreadFilter,
+                        role = Role.Button,
+                        shape = countShape,
+                        tier = RaftHoverTier.Subtle,
+                    ),
+            style = RaftType.Caption,
+            color = RaftColor.ForegroundHint,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (toAnswerText != null) {
+            Text(
+                text = " · ",
+                style = RaftType.Caption,
+                color = RaftColor.ForegroundHint,
+                maxLines = 1,
+            )
+            Text(
+                text = toAnswerText,
+                modifier =
+                    Modifier
+                        .testTag("inbox-header-count-toAnswer")
+                        .raftClickable(
+                            onClick = onSelectToAnswerFilter,
+                            role = Role.Button,
+                            shape = countShape,
+                            tier = RaftHoverTier.Subtle,
+                        ),
+                style = RaftType.Caption,
+                color = RaftColor.ForegroundHint,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
 
 /**
  * The Activity toolbar (slock #11383, stdrc option A on 10-26): one Filter button whose menu

@@ -9,6 +9,7 @@ import build.raft.app.data.RaftClientConfigAppHosts
 import build.raft.app.links.ParsedRaftPermalink
 import build.raft.designsystem.haptics.rememberRaftHaptics
 import build.raft.designsystem.components.raftSafeAreaHorizontalPadding
+import build.raft.app.LocalToAnswerWaitingIndex
 import build.raft.app.resources.*
 import build.raft.app.thread.memberDetailIdentity
 import build.raft.app.markdown.markdownToPreviewText
@@ -1344,6 +1345,16 @@ private fun ThreadMessageCardContent(
             showReplyAction = showReplyAction,
             hasInlineReplies = inlineReplyPresentation != null,
         )
+    // Cards in this message's thread still waiting on the reader (To answer, botiverse/slock #18642).
+    val threadToAnswerWaiting =
+        if (showReplyAction) {
+            LocalToAnswerWaitingIndex.current.waitingInThreadOf(
+                parentMessageId = message.id,
+                threadChannelId = replyMetadata.threadChannelId ?: message.threadChannelId,
+            )
+        } else {
+            0
+        }
     val hasFooterMeta =
         richContentEnabled &&
             !message.hasLocalSendState() &&
@@ -2430,6 +2441,7 @@ private fun ThreadMessageCardContent(
                                                 showSavedBadge = showSavedBadge,
                                                 onToggleSave = onToggleSave,
                                                 repliesBadge = repliesBadge,
+                                                threadWaitingCount = threadToAnswerWaiting,
                                                 onOpenReplies = { onOpenThread(message.id) },
                                                 showReactionAddAction = showReactionAddAction && writeActionsEnabled,
                                                 onToggleReaction = if (writeActionsEnabled) onToggleReaction else null,
@@ -2447,7 +2459,8 @@ private fun ThreadMessageCardContent(
                                                         presentation = presentation,
                                                         participantsById = inlineReplyParticipantsById,
                                                         memberAvatarResolver = memberAvatarResolver,
-                                                        onOpenThread = { onOpenThread(message.id) }
+                                                        onOpenThread = { onOpenThread(message.id) },
+                                                        waitingCount = threadToAnswerWaiting,
                                                     )
                                                 }
                                             }

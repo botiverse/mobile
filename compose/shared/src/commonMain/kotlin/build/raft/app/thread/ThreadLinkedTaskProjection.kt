@@ -111,6 +111,10 @@ internal data class ThreadMessageSourceTaskItem(
     val assigneeIsViewer: Boolean,
     /** Task lives in a joint channel (`task.channelType == "joint"`): remote assignees fall back to actors/resolve. */
     val isJointChannel: Boolean = false,
+    /** Pre-v2 host message id (used only when [conversationChannelId] is null for To-answer waiting lookup). */
+    val messageId: String? = null,
+    /** Task v2 conversation channel id (authoritative key for To-answer waiting lookup). */
+    val conversationChannelId: String? = null,
 )
 
 internal fun TaskSummary.toThreadMessageSourceTaskItem(viewerUserId: String?): ThreadMessageSourceTaskItem {
@@ -129,6 +133,8 @@ internal fun TaskSummary.toThreadMessageSourceTaskItem(viewerUserId: String?): T
         assigneeIsViewer =
             person?.kind == MemberKind.Human && assigneeId != null && assigneeId == viewerUserId?.trim(),
         isJointChannel = parseConversationKindOrNull(channelType) == ConversationKind.Joint,
+        messageId = (hostMessageId ?: messageId)?.value,
+        conversationChannelId = conversationChannelId?.value,
     )
 }
 

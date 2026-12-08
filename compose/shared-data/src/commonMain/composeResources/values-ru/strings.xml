@@ -1593,7 +1593,12 @@
     <string name="inbox_error_load_more">Не удалось загрузить остальное.</string>
     <string name="inbox_state_loading_more">Загрузка…</string>
     <string name="inbox_error_conversation_not_ready">Чат ещё не готов. Попробуйте ещё раз.</string>
-    <string name="activity_header_active_unread_count">В работе: %1$d · непрочитанных: %2$d</string>
+    <string name="activity_header_unread_count_one">Непрочитанных: %1$d</string>
+    <string name="activity_header_unread_count_other">Непрочитанных: %1$d</string>
+    <string name="activity_header_to_answer_count">ждут ответа: %1$d</string>
+    <string name="activity_to_answer_waiting_tag_single">Ждёт вашего ответа</string>
+    <string name="activity_to_answer_waiting_tag_one">Ждёт вашего ответа: %1$d</string>
+    <string name="activity_to_answer_waiting_tag_other">Ждут вашего ответа: %1$d</string>
     <string name="activity_action_mute_activity">Отключить уведомления</string>
     <string name="activity_action_unmute_activity">Включить уведомления</string>
     <string name="activity_filter_all">Все</string>
