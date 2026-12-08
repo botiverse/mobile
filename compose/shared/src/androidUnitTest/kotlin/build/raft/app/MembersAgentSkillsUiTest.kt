@@ -211,7 +211,7 @@ class MembersAgentSkillsUiTest {
         }
         waitForIdle()
         onNodeWithTag(MEMBERS_AGENT_SKILLS_NO_COMPUTER_TAG).assertIsDisplayed()
-        onNodeWithText("This agent doesn't run on a Raft Computer, so Raft can't list its skills. They're managed where it runs.").assertIsDisplayed()
+        onNodeWithText("Its skills are managed where it runs.").assertIsDisplayed()
         onNodeWithTag(MEMBERS_AGENT_SKILLS_ERROR_TAG).assertDoesNotExist()
         onNodeWithTag(MEMBERS_AGENT_SKILLS_RETRY_TAG).assertDoesNotExist()
 

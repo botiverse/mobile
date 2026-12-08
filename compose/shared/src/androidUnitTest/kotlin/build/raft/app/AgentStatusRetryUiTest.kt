@@ -258,6 +258,6 @@ class AgentStatusRetryUiTest {
             assertTrue(AgentMigrationIntent.ClearStartError in intents, "the start dialog opened")
             // The dialog says nothing can be brought over (web `agent-migration-place-note`).
             onNodeWithTag(AgentMigrationSectionTestTags.PlaceNote).assertExists()
-            onNodeWithText("This agent's Computer lost its access to the server", substring = true).assertExists()
+            onNodeWithText("This agent's Computer was removed from the server", substring = true).assertExists()
         }
 }

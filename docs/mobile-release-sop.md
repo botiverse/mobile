@@ -385,7 +385,7 @@ change-logs/X.Y.Z/play/{zh-CN,en,ja}.md
 - Same claims and section counts in all three locales.
 - Terms match the live catalogs: `botiverse/slock`
   `packages/web/src/i18n/messages/` and
-  `compose/shared/src/commonMain/composeResources/values-<locale>/strings.xml`;
+  `compose/shared-data/src/commonMain/composeResources/values-<locale>/strings.xml`;
   Japanese also `docs/i18n-ja-glossary.md`. Record the catalog exacts checked.
 - Hands Android notes are the full notes (`change-logs/X.Y.Z/android/`).
   Google Play gets a separate ≤500-character version per language in

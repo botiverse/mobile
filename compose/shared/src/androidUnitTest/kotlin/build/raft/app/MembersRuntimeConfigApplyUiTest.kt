@@ -105,7 +105,7 @@ class MembersRuntimeConfigApplyUiTest {
                 showMembersRuntimeConfigApplyNotice(host, notice, "Otter", copy)
                 val toast = host.visible.single()
                 assertEquals("Otter's settings saved", toast.title)
-                assertEquals("Starts a new session after the current message. Update Raft Computer to switch right away.", toast.description)
+                assertEquals("Applies after the current message; after that it won't remember the earlier conversation. Update Raft Computer to switch right away.", toast.description)
                 assertNull(toast.actionLabel)
             }
 

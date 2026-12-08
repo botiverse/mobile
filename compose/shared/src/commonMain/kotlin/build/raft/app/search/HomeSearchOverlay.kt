@@ -63,7 +63,6 @@ import androidx.compose.ui.unit.dp
 import build.raft.designsystem.components.RaftGlyph
 import build.raft.designsystem.components.RaftKbd
 import build.raft.designsystem.components.RaftKeyGlyph
-import build.raft.designsystem.components.RaftSearchResultDescription
 import build.raft.designsystem.components.RaftSearchResultIcon
 import build.raft.designsystem.components.RaftSearchResultRow
 import build.raft.designsystem.components.RaftSearchResultTitle
@@ -281,7 +280,6 @@ internal fun HomeSearchOverlayBody(
                         onClick = onOpenFullResults,
                         selected = selected,
                         leading = { RaftSearchResultIcon(RaftGlyph.Search) },
-                        description = { RaftSearchResultDescription(stringResource(Res.string.search_overlay_search_for_hint)) },
                         trailing = { RaftKbd(RaftKeyGlyph.Return) },
                     ) {
                         RaftSearchResultTitle(Res.string.search_overlay_search_for.format(listOf(query.trim())).localized())

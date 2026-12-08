@@ -344,7 +344,7 @@ class AgentContextViewUiTest {
                     )
             )
         waitForIdle()
-        onNodeWithText("The Raft Computer on Mac Studio is too old to show contexts. Update it, then try again.").assertIsDisplayed()
+        onNodeWithText("Update Raft Computer on Mac Studio to see this context.").assertIsDisplayed()
         onAllNodesWithTag(AGENT_CONTEXT_PANEL_RETRY_TAG).assertCountEquals(0)
 
         // unsupported_runtime -> EmptyState.
@@ -400,7 +400,7 @@ class AgentContextViewUiTest {
                 tooLargeCause = AgentContextViewTooLargeCause.Request,
             )
         waitForIdle()
-        onNodeWithText("This context is too large to show: the request itself is too large.").assertIsDisplayed()
+        onNodeWithText("This context is too large to show.").assertIsDisplayed()
     }
 
     @Test

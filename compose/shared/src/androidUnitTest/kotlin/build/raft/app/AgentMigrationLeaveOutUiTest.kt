@@ -312,6 +312,6 @@ class AgentMigrationLeaveOutUiTest {
             onNodeWithText("Studio Mac, where this agent is now, is offline. Start Raft Computer on it and try again.").assertExists()
             onNodeWithText("The computer this agent is on is offline. Start Raft Computer on it and try again.").assertExists()
             onNodeWithText("One of the paths to leave out can't be used. MEMORY.md and notes/ always move, and each path must be inside the workspace.").assertExists()
-            onNodeWithText("Raft on the source computer is too old to leave paths out. Update it, then try again.").assertExists()
+            onNodeWithText("Update the source Computer, then try again.").assertExists()
         }
 }

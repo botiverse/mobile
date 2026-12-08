@@ -1641,5 +1641,5 @@ private fun threadCreateAgentMachinesErrorCopy(code: String): String =
         "auth_session_missing",
         "auth_session_expired" -> stringResource(Res.string.thread_action_card_error_sign_in_computers)
         "server_forbidden" -> stringResource(Res.string.thread_action_card_error_computers_permission)
-        else -> stringResource(Res.string.thread_action_card_error_load_computers, code)
+        else -> stringResource(Res.string.thread_action_card_error_load_computers)
     }

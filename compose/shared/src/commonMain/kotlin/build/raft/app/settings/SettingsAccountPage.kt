@@ -161,7 +161,6 @@ internal data class RaftSettingsAccountPayload(
     val handlePlaceholder: String = "@handle",
     val emailLabel: String = "Email",
     val emailPlaceholder: String = "you@example.com",
-    val verifiedLabel: String = "Verified",
     val saveChangesLabel: String = "Save profile",
     val cancelLabel: String = "Cancel",
     val connectedAccountsTitle: String = "Connected accounts",
@@ -244,7 +243,6 @@ private fun RaftSettingsAccountPayload.localizedPresentationCopy(): RaftSettings
         handlePlaceholder = stringResource(Res.string.settings_account_handle_placeholder),
         emailLabel = stringResource(Res.string.settings_account_email),
         emailPlaceholder = stringResource(Res.string.settings_account_email_placeholder),
-        verifiedLabel = stringResource(Res.string.settings_account_verified),
         saveChangesLabel = stringResource(Res.string.settings_account_save_profile),
         cancelLabel = stringResource(Res.string.common_cancel),
         connectedAccountsTitle = stringResource(Res.string.settings_account_connected_accounts),
@@ -1025,11 +1023,12 @@ private fun SettingsAccountProfileCard(
             )
         }
         Box(Modifier.fillMaxWidth().settingsSearchAnchor("email")) {
-            SettingsEmailField(payload.emailLabel, profile.email, payload.emailPlaceholder, profile.verified, payload.verifiedLabel)
+            SettingsEmailField(payload.emailLabel, profile.email, payload.emailPlaceholder, profile.verified)
         }
         // Web: the form's one error banner, between Email and Save Profile.
-        payload.avatarErrorCode?.takeIf { it.isNotBlank() }?.let { code ->
-            SettingsAccountWarning(stringResource(Res.string.settings_account_avatar_upload_failed, code))
+        // The sentence alone: the raw error code is not shown (it stays in the logs).
+        if (!payload.avatarErrorCode.isNullOrBlank()) {
+            SettingsAccountWarning(stringResource(Res.string.settings_account_avatar_upload_failed))
         }
         payload.saveErrorCode?.takeIf { it.isNotBlank() }?.let { code ->
             SettingsAccountWarning(stringResource(Res.string.settings_account_profile_save_failed, code))
@@ -1226,8 +1225,7 @@ private fun SettingsEmailField(
     label: String,
     value: String,
     placeholder: String,
-    verified: Boolean,
-    verifiedLabel: String
+    verified: Boolean
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         // Web FormField compact → FieldLabel sm: text-caption font-semibold (12/16 600).
@@ -1242,21 +1240,9 @@ private fun SettingsEmailField(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            // Web: a soft success "Verified" badge with a 10px shield, or a soft warning "Unverified".
-            if (verified) {
-                RaftBadge(
-                    text = verifiedLabel,
-                    appearance = RaftBadgeAppearance.Soft,
-                    variant = RaftBadgeVariant.Success,
-                    icon = {
-                        RaftLucideIcon(
-                            RaftLucideIconName.Shield,
-                            modifier = Modifier.size(10.dp),
-                            color = raftArgbHex(LocalRaftContentColor.current)
-                        )
-                    }
-                )
-            } else if (value.isNotBlank()) {
+            // Web slock#18632: a verified email is the normal state and gets no badge; an unverified
+            // one gets a soft warning "Unverified".
+            if (!verified && value.isNotBlank()) {
                 RaftBadge(
                     text = stringResource(Res.string.settings_account_unverified),
                     appearance = RaftBadgeAppearance.Soft,
@@ -1391,11 +1377,7 @@ private fun SettingsConnectedAccountsSection(
             }
             if (accounts.any { payload.providerErrorId == it.resolvedProviderId() }) {
                 RaftBanner(
-                    description =
-                        stringResource(
-                            Res.string.settings_account_provider_link_failed,
-                            payload.providerErrorCode ?: payload.failedLabel
-                        ),
+                    description = stringResource(Res.string.settings_account_provider_link_failed),
                     status = RaftBannerStatus.Warning,
                     size = RaftBannerSize.Sm,
                     modifier = Modifier.fillMaxWidth(),

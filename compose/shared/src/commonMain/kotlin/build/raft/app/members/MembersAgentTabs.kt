@@ -1008,13 +1008,7 @@ internal fun MembersAgentWorkspaceTab(
                             onRefresh = null
                         )
                     } else {
-                        MembersWorkspaceErrorState(
-                            stringResource(
-                                Res.string.member_error_workspace_load,
-                                treeState.error.userFacingMessage(errorStrings)
-                            ),
-                            onRefresh
-                        )
+                        MembersWorkspaceErrorState(stringResource(Res.string.member_error_workspace_load), onRefresh)
                     }
                 is MembersAgentWorkspaceTreeState.NoPermission ->
                     MembersWorkspaceErrorState(
@@ -1193,7 +1187,7 @@ private fun MembersWorkspaceNodeRow(
         errorMessage?.let {
             Box(Modifier.padding(start = ((row.depth + 1) * 16 + 22).dp, end = 12.dp, bottom = 6.dp)) {
                 RaftText(
-                    text = stringResource(Res.string.member_error_workspace_child_load, it),
+                    text = stringResource(Res.string.member_error_workspace_child_load),
                     style = typography.caption.copy(fontWeight = FontWeight.SemiBold),
                     color = colors.dangerStrong
                 )
@@ -1274,7 +1268,6 @@ internal fun MembersAgentAppsTab(
 }
 
 internal const val MembersAgentAppsTitleTag: String = "agent-apps-title"
-internal const val MembersAgentAppsSubtitleTag: String = "agent-apps-subtitle"
 
 private sealed interface McpModelAgentAppsLoadState {
     data object Off : McpModelAgentAppsLoadState
@@ -1461,12 +1454,6 @@ private fun MembersAgentAppsSection(
                         )
                     }
                 }
-                RaftText(
-                    text = stringResource(Res.string.member_app_list_subtitle),
-                    style = RaftTheme.typography.footnote,
-                    color = RaftTheme.colors.foregroundHint,
-                    modifier = Modifier.testTag(MembersAgentAppsSubtitleTag),
-                )
             }
             when (appLogins?.loadState) {
                 AgentAppLoginLoadState.NoPermission ->
@@ -1479,11 +1466,7 @@ private fun MembersAgentAppsSection(
                 AgentAppLoginLoadState.Error ->
                     MembersDetailField(
                         stringResource(Res.string.member_tab_apps),
-                        stringResource(
-                            Res.string.member_error_apps_load,
-                            appLogins.screenError?.userFacingMessage(errorStrings)
-                                ?: appLogins.errorCode.userFacingErrorCodeMessage(errorStrings)
-                        )
+                        stringResource(Res.string.member_error_apps_load)
                     )
                 else -> {
                     if (granting && canOfferGrant) {
@@ -1505,7 +1488,7 @@ private fun MembersAgentAppsSection(
                     appLogins?.refreshError?.let { error ->
                         Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             RaftBanner(
-                                description = stringResource(Res.string.member_error_apps_load, error.userFacingMessage(errorStrings)),
+                                description = stringResource(Res.string.member_error_apps_load),
                                 status = RaftBannerStatus.Warning,
                                 size = RaftBannerSize.Sm
                             )

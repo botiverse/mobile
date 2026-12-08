@@ -1123,7 +1123,7 @@ internal fun MembersRestartResetDialog(
             errorMessage?.takeIf { it.isNotBlank() }?.let {
                 item {
                     RaftBanner(
-                        description = stringResource(Res.string.member_error_reset_agent, it),
+                        description = stringResource(Res.string.member_error_reset_agent),
                         status = RaftBannerStatus.Destructive,
                         size = RaftBannerSize.Sm
                     )

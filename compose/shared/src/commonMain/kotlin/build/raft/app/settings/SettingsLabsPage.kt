@@ -249,19 +249,11 @@ private fun SettingsLabsUnavailable() {
             modifier = Modifier.padding(top = 2.dp).size(16.dp),
             color = raftArgbHex(colors.foregroundMuted),
         )
-        Column {
-            RaftText(
-                stringResource(Res.string.settings_labs_unavailable_title),
-                style = RaftTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
-                color = colors.foreground,
-            )
-            RaftText(
-                stringResource(Res.string.settings_labs_unavailable_description),
-                modifier = Modifier.padding(top = 2.dp),
-                style = RaftTheme.typography.footnote,
-                color = colors.foregroundMuted,
-            )
-        }
+        RaftText(
+            stringResource(Res.string.settings_labs_unavailable_title),
+            style = RaftTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
+            color = colors.foreground,
+        )
     }
 }
 

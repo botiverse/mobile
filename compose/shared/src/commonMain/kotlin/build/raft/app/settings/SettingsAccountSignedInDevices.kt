@@ -250,8 +250,9 @@ private fun SettingsSignedInDeviceRow(
         listOfNotNull(
             device.version?.let { stringResource(Res.string.settings_signed_in_devices_version, it) },
             stringResource(Res.string.settings_signed_in_devices_signed_in, settingsCompactDateLabel(device.createdAt, timeContext)),
+            // The sign-in in use says This device; it gets no "Active now" (web slock#18632).
             if (device.current) {
-                stringResource(Res.string.settings_signed_in_devices_active_now)
+                null
             } else {
                 stringResource(
                     Res.string.settings_signed_in_devices_last_active,

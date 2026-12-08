@@ -150,17 +150,17 @@ class ComputerRevocationAndVersionFloorUiTest {
     fun revokedComputerDetailShowsKeyRevokedStatusBannerAndRecoveryCommands() = runRobolectricComposeUiTest {
         showDetail(revokedDetail(agentCount = 2))
 
-        onNodeWithText("Key revoked").assertIsDisplayed()
+        onNodeWithText("Removed from server").assertIsDisplayed()
         onNodeWithTag(RaftComputerRevocationTestTags.Root, useUnmergedTree = true).assertExists()
         onNodeWithTag(RaftComputerRevocationTestTags.Banner, useUnmergedTree = true).assertExists()
-        onNodeWithText("Disconnected on Nov 20, 2026", substring = true).assertIsDisplayed()
+        onNodeWithText("Removed from server on Nov 20, 2026", substring = true).assertIsDisplayed()
         onNodeWithText(
-            "Jonathan left the server, so this Computer's key was revoked. 2 agents on it are offline.",
+            "Jonathan left the server, so this Computer was removed from it. 2 agents on it are offline.",
             substring = true,
         ).assertIsDisplayed()
         onNodeWithText("Bring it back").assertIsDisplayed()
         onNodeWithText(
-            "Reattach it: on that machine, run this command and approve the sign-in with an owner or admin account. It comes back as the same Computer with its agents, and the person who approves becomes its Attached by.",
+            "Reattach it: on that machine, run this command and approve the sign-in with an owner or admin account. It comes back as the same Computer with its agents, and the person who approves is shown as the one who attached it.",
             substring = true,
         ).assertIsDisplayed()
         onNodeWithText("raft-computer setup /acme --machine m1", substring = true).assertIsDisplayed()
@@ -173,33 +173,33 @@ class ComputerRevocationAndVersionFloorUiTest {
         val cases =
             listOf(
                 leftRevocation.copy(via = SettingsComputerRevokedVia.MemberLeft, subjectUserName = null) to
-                    "The person who attached it left the server, so this Computer's key was revoked.",
+                    "The person who attached it left the server, so this Computer was removed from it.",
                 leftRevocation.copy(via = SettingsComputerRevokedVia.MemberRemoved, byUserName = "Alice", subjectUserName = "Bob") to
-                    "Alice removed Bob from the server, so this Computer's key was revoked.",
+                    "Alice removed Bob from the server, so this Computer was removed too.",
                 leftRevocation.copy(via = SettingsComputerRevokedVia.MemberRemoved, byUserName = null, subjectUserName = "Bob") to
-                    "Bob was removed from the server, so this Computer's key was revoked.",
+                    "Bob was removed from the server, so this Computer was removed too.",
                 leftRevocation.copy(via = SettingsComputerRevokedVia.MemberRemoved, byUserName = null, subjectUserName = null) to
-                    "The person who attached it was removed from the server, so this Computer's key was revoked.",
+                    "The person who attached it was removed from the server, so this Computer was removed too.",
                 leftRevocation.copy(via = SettingsComputerRevokedVia.AccountDeleted, subjectUserName = "Bob") to
-                    "Bob deleted their account, so this Computer's key was revoked.",
+                    "Bob deleted their account, so this Computer was removed from the server.",
                 leftRevocation.copy(via = SettingsComputerRevokedVia.AccountDeleted, subjectUserName = null) to
-                    "An account linked to this Computer was deleted, so its key was revoked.",
+                    "An account linked to this Computer was deleted, so it was removed from the server.",
                 leftRevocation.copy(via = SettingsComputerRevokedVia.KeyRevokedManually, byUserName = "Alice") to
-                    "Alice revoked this Computer's key.",
+                    "Alice removed this Computer from the server.",
                 leftRevocation.copy(via = SettingsComputerRevokedVia.KeyRevokedManually, byUserName = null) to
-                    "Someone revoked this Computer's key.",
+                    "Someone removed this Computer from the server.",
                 leftRevocation.copy(via = SettingsComputerRevokedVia.RevokeLink) to
-                    "This Computer's key was revoked with the link emailed when it was attached.",
+                    "This Computer was removed from the server with the link emailed when it was attached.",
                 leftRevocation.copy(via = SettingsComputerRevokedVia.ComputerDetached) to
-                    "This Computer was disconnected from the server on its own machine, which revoked its key.",
+                    "This Computer was removed from the server on the machine it runs on.",
                 leftRevocation.copy(via = SettingsComputerRevokedVia.SessionRevoked) to
-                    "The sign-in that attached this Computer was signed out (for example, by a password change or its revoke link), which revoked its key.",
+                    "The sign-in that attached this Computer was signed out (for example, by a password change or its revoke link), so it was removed from the server.",
                 leftRevocation.copy(via = SettingsComputerRevokedVia.ApproverSessionRevoked) to
-                    "The sign-in that approved this Computer was signed out for security, which revoked its key.",
+                    "The sign-in that approved this Computer was signed out for security, so it was removed from the server.",
                 leftRevocation.copy(via = SettingsComputerRevokedVia.SetupReset) to
-                    "This Computer's key was revoked when the server's setup was reset.",
+                    "This Computer was removed from the server when the server's setup was reset.",
                 leftRevocation.copy(via = null) to
-                    "This Computer's key was revoked.",
+                    "This Computer was removed from the server.",
             )
         setContent {
             RaftTheme(appearance = RaftAppearance.Light) {
@@ -235,7 +235,7 @@ class ComputerRevocationAndVersionFloorUiTest {
     @Test
     fun liveComputerNeverShowsRevokedStateAndUnrevokedLegacyRowKeepsMigrateBlock() = runRobolectricComposeUiTest {
         showDetail(revokedDetail(revocation = leftRevocation, isComputer = true))
-        assertEquals(0, onAllNodes(hasText("Key revoked")).fetchSemanticsNodes().size)
+        assertEquals(0, onAllNodes(hasText("Removed from server")).fetchSemanticsNodes().size)
         onNodeWithTag(RaftComputerRevocationTestTags.Root, useUnmergedTree = true).assertDoesNotExist()
     }
 
@@ -270,7 +270,7 @@ class ComputerRevocationAndVersionFloorUiTest {
         showDetail(offlineTooOld)
 
         onNodeWithTag("computer-version-notice", useUnmergedTree = true).assertExists()
-        onNodeWithText("Agents on this computer aren't running: the version is too old", substring = true).assertIsDisplayed()
+        onNodeWithText("Update required: agents on this Computer have stopped", substring = true).assertIsDisplayed()
         onNodeWithText(
             "v1.0.52 is too old to connect to Raft or upgrade from here. Run the install command on that machine: it stays the same computer, with its agents.",
             substring = true,
@@ -389,10 +389,10 @@ class ComputerRevocationAndVersionFloorUiTest {
 
         onNodeWithText("Computer access revoked: reattach the computer or move the agent").assertIsDisplayed()
         onNodeWithTag(MembersAgentComputerRevokedTestTags.Note, useUnmergedTree = true).assertExists()
-        onNodeWithText("Disconnected on Nov 20, 2026").assertIsDisplayed()
-        onNodeWithText("Jonathan left the server, so this Computer's key was revoked.").assertIsDisplayed()
+        onNodeWithText("Removed from server on Nov 20, 2026").assertIsDisplayed()
+        onNodeWithText("Jonathan left the server, so this Computer was removed from it.").assertIsDisplayed()
         onNodeWithText(
-            "Reattach Build Box: on that machine, run raft-computer setup /acme --machine m1 and approve the sign-in with an owner or admin account. Whoever approves becomes its Attached by.",
+            "Reattach Build Box: on that machine, run raft-computer setup /acme --machine m1 and approve the sign-in with an owner or admin account. Whoever approves is shown as the person who attached it.",
         ).assertIsDisplayed()
         onNodeWithText("Or move this agent to another computer.").assertIsDisplayed()
     }

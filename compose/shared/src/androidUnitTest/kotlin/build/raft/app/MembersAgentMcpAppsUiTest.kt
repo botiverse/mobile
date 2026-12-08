@@ -59,7 +59,6 @@ import build.raft.app.data.McpSharedAccountOption
 import build.raft.app.data.McpSharedAccountOptions
 import build.raft.app.data.ScreenError
 import build.raft.app.members.MembersAgentAppAccessBinding
-import build.raft.app.members.MembersAgentAppsSubtitleTag
 import build.raft.app.members.MembersAgentAppsTab
 import build.raft.app.members.MembersAgentAppsTitleTag
 import build.raft.app.members.MembersAgentGrantAccessButtonTag
@@ -329,9 +328,8 @@ class MembersAgentMcpAppsUiTest {
         }
         waitForIdle()
 
-        // v33 D2 head: "Apps Penny can use" + "Which account each app uses".
+        // v33 D2 head: "Apps Penny can use".
         onNodeWithTag(MembersAgentAppsTitleTag).assertTextContains("Apps Penny can use")
-        onNodeWithTag(MembersAgentAppsSubtitleTag).assertTextContains("Which account each app uses")
 
         // Personal own account: "Your account" + "ada@acme.com · You gave it to Penny", no Active badge, no description/tools/View service.
         onNodeWithTag(membersAgentAppAccountTag("mcp-notion")).assertTextContains("Your account")

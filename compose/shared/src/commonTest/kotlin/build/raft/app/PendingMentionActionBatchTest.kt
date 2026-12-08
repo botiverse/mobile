@@ -78,7 +78,7 @@ class PendingMentionActionBatchTest {
 
         assertTrue(outcome.missingFirstFailure)
         assertEquals(setOf("one"), outcome.deliveredIds)
-        assertEquals("Added 1 of 2. This mention action is no longer available.", outcome.localizedNotice(strings()))
+        assertEquals("Added 1 of 2. This has expired. Mention them again.", outcome.localizedNotice(strings()))
     }
 
     private fun action(
@@ -104,7 +104,7 @@ internal fun pendingMentionActionTestStrings() =
     PendingMentionActionBatchStrings(
         resultTemplate = "Added __RAFT_ADDED__ of __RAFT_TOTAL__. __RAFT_ERROR__",
         resultSummaryTemplate = "Added __RAFT_ADDED__ of __RAFT_TOTAL__",
-        missing = "This mention action is no longer available.",
+        missing = "This has expired. Mention them again.",
         deliveryUnavailable = "Delivery is temporarily unavailable.",
         dropped = "The action was not delivered.",
         notifyDropped = "The target was not notified.",

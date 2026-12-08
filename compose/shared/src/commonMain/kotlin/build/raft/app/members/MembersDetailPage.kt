@@ -175,7 +175,6 @@ import androidx.compose.ui.semantics.selected
 import build.raft.app.AgentMigrationComputerAgents
 import build.raft.app.AgentRuntimeErrorKind
 import build.raft.app.ComputerRuntimeAuthHost
-import build.raft.app.ErrorPresentationStrings
 import build.raft.app.LocalRaftArtifactOpenStoreScope
 import build.raft.app.LocalRaftTimeContextProvider
 import build.raft.app.MemberDetailAccessMode
@@ -477,12 +476,12 @@ internal fun MemberDetailPageContent(
     val diagnosticsCopied = stringResource(Res.string.member_notice_diagnostics_copied)
     val removeFromSettings = stringResource(Res.string.member_notice_remove_from_settings)
     val tabOrderSaveError = stringResource(Res.string.member_error_tab_order_save)
-    val tabOrderSaveErrorTemplate = membersStringTemplate(Res.string.member_error_tab_order_save_detail)
+    val tabOrderSaveErrorDetail = stringResource(Res.string.member_error_tab_order_save_detail)
     val tabOrderPermissionError = stringResource(Res.string.member_error_tab_order_permission)
     val reminderOpenError = stringResource(Res.string.member_error_open_reminder)
     val directMessageOpenError = stringResource(Res.string.member_error_open_direct_message)
     val loungeOpenFailed = stringResource(Res.string.agent_lounge_open_failed)
-    val directMessageOpenErrorTemplate = membersStringTemplate(Res.string.member_error_open_direct_message_detail)
+    val directMessageOpenErrorMessage = stringResource(Res.string.member_error_open_direct_message_detail)
     val directMessagePermissionError = stringResource(Res.string.member_error_open_direct_message_permission)
     val openProfileFailed = stringResource(Res.string.member_error_open_profile)
     val payload = embeddedPayload ?: remember(pager.pageData.params.toString()) {
@@ -1674,9 +1673,8 @@ internal fun MemberDetailPageContent(
                                         member = member,
                                         timeContext = timeContextProvider.current ?: timeContext,
                                         unavailableMessage = directMessageOpenError,
-                                        errorTemplate = directMessageOpenErrorTemplate,
+                                        errorMessage = directMessageOpenErrorMessage,
                                         permissionMessage = directMessagePermissionError,
-                                        errorStrings = errorStrings,
                                         onUnavailableAction = { bridge.toast(it) },
                                         onErrorAction = { message, traceId -> bridge.errorToast(message, traceId) }
                                     )
@@ -1822,11 +1820,7 @@ internal fun MemberDetailPageContent(
                                                     source = "member_detail_user_reorder_save_error_rollback",
                                                     logger = { message -> bridge.log(message) }
                                                 )
-                                                bridge.errorToast(
-                                                    tabOrderSaveErrorTemplate
-                                                        .membersFormat(result.error.userFacingMessage(errorStrings)),
-                                                    result.error.traceId,
-                                                )
+                                                bridge.errorToast(tabOrderSaveErrorDetail, result.error.traceId)
                                             }
                                             is DataResult.NoPermission -> {
                                                 provider.agentPanelTabOrderStore.applyLoaded(
@@ -2016,9 +2010,8 @@ internal fun MemberDetailPageContent(
                                     member = current.member,
                                     timeContext = timeContextProvider.current ?: timeContext,
                                     unavailableMessage = directMessageOpenError,
-                                    errorTemplate = directMessageOpenErrorTemplate,
+                                    errorMessage = directMessageOpenErrorMessage,
                                     permissionMessage = directMessagePermissionError,
-                                    errorStrings = errorStrings,
                                     onUnavailableAction = { bridge.toast(it) },
                                     onErrorAction = { message, traceId -> bridge.errorToast(message, traceId) }
                                 )
@@ -2283,9 +2276,8 @@ internal fun DataResult<OpenDirectMessageResult>.openMembersDirectMessageResult(
     member: MemberProfile,
     timeContext: RaftTimeContext?,
     unavailableMessage: String,
-    errorTemplate: String,
+    errorMessage: String,
     permissionMessage: String,
-    errorStrings: ErrorPresentationStrings,
     onUnavailableAction: (String) -> Unit,
     /** A server error or refusal: its message and the failed request's trace id, for an error toast. */
     onErrorAction: (message: String, traceId: String?) -> Unit = { message, _ -> onUnavailableAction(message) },
@@ -2314,7 +2306,8 @@ internal fun DataResult<OpenDirectMessageResult>.openMembersDirectMessageResult(
         is DataResult.Empty ->
             onUnavailableAction(unavailableMessage)
         is DataResult.Error ->
-            onErrorAction(membersFormattedScreenError(errorTemplate, error, errorStrings), error.traceId)
+            // The sentence alone; the server's reason stays in the logs, the trace id in the toast.
+            onErrorAction(errorMessage, error.traceId)
         is DataResult.NoPermission ->
             onErrorAction(permissionMessage, blocker.traceId)
     }

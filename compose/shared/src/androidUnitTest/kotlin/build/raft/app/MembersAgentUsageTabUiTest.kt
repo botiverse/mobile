@@ -238,7 +238,7 @@ class MembersAgentUsageTabUiTest {
             waitUntil(timeoutMillis = 5_000) {
                 onAllNodesWithTag("agent-usage-runtime-no-usage", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
             }
-            onNodeWithText("This agent's runtime doesn't report token usage, so there is none to show.", useUnmergedTree = true)
+            onNodeWithText("No usage to show for this agent.", useUnmergedTree = true)
                 .assertExists()
             onAllNodesWithTag(AgentUsageTestTags.OpenComputerButton, useUnmergedTree = true).assertCountEquals(0)
         }

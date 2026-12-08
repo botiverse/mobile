@@ -106,7 +106,7 @@ class RuntimeFormV2ModelHintUiTest {
     fun antigravityOrchestratorReplacesGenericHintAndErrorStillWins() =
         runRobolectricComposeUiTest {
             val orchestratorHint =
-                "Mid-task messages hand back to the planner model before replying, so replies while it is working can be slower than a single model."
+                "Replies to messages sent mid-task are slower."
             var runtimeId by mutableStateOf("antigravity")
             var modelId by mutableStateOf("gemini-pro-orchestrator-neon")
             var errors by mutableStateOf<Map<String, RuntimeFormV2ErrorCode>>(emptyMap())

@@ -82,7 +82,7 @@ data class SettingsFeedbackTicketsState(
     val list: FeedbackTicketsListState = FeedbackTicketsListState(),
     val detail: FeedbackTicketDetailState? = null,
     /**
-     * The list's "Did you know?" tip that any agent can draft feedback (web FeedbackAgentHint,
+     * The list's tip that any agent can draft feedback (web FeedbackAgentHint,
      * slock #14053): shown until this person has sent an agent's draft (#14076).
      */
     val showAgentHint: Boolean = false,

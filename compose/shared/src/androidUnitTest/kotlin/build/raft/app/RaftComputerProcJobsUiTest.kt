@@ -123,7 +123,7 @@ class RaftComputerProcJobsUiTest {
         onNodeWithTag(COMPUTER_PROC_JOBS_STOP_DIALOG_TEST_TAG).assertIsDisplayed()
         onNodeWithText("Stop dev-server?").assertIsDisplayed()
         onNodeWithText(
-            "Coder started this job. It gets 10 seconds to exit before it is killed, and it is not restarted. Coder is told you stopped it."
+            "Coder started this job. It won't restart, and Coder is told you stopped it."
         ).assertIsDisplayed()
         onNodeWithText("Cancel").performClick()
         waitForIdle()

@@ -84,7 +84,7 @@ class SettingsLabsPageUiTest {
     fun memberReadsEverythingWithTheWebsReasons() = runRobolectricComposeUiTest {
         show(loaded, role = "member")
         onNodeWithTag(SettingsLabsMasterSwitchTestTag).assertIsNotEnabled()
-        onNodeWithText("Only server owners can change the master gate.").assertExists()
+        onNodeWithText("Only server owners can change this.").assertExists()
         onNodeWithContentDescription("Agent Lounge enrollment").assertIsNotEnabled()
         onNodeWithContentDescription("Prepared requests enrollment").assertIsNotEnabled()
         onAllNodesWithText("Only server owners and admins can change Lab enrollment.").assertCountEquals(4)
@@ -133,7 +133,7 @@ class SettingsLabsPageUiTest {
         show(labsState, role = "owner")
         onNodeWithText("Desktop: one page per server").assertExists()
         onNodeWithText(
-            "Raft Desktop keeps a separate page for each server. This changes each member's whole desktop window, their other servers included, from the next time they open Raft Desktop. Web and mobile are not affected."
+            "Changes each member's whole desktop window, their other servers included, from the next time they open Raft Desktop. Web and mobile are not affected."
         ).assertExists()
         onNodeWithContentDescription("Desktop: one page per server enrollment").assertExists()
         onNodeWithText("Custom Experiment").assertExists()
@@ -157,7 +157,7 @@ class SettingsLabsPageUiTest {
         show(labsState, role = "owner")
         onNodeWithText("桌面端：每个服务器一个页面").assertExists()
         onNodeWithText(
-            "Raft Desktop 为每个服务器保留单独的页面。这会改变每位成员的整个桌面端窗口（包括他们的其他服务器），在他们下次打开 Raft Desktop 时生效。网页版和手机端不受影响。"
+            "会改变每位成员的整个桌面端窗口（包括他们的其他服务器），在他们下次打开 Raft Desktop 时生效。网页版和手机端不受影响。"
         ).assertExists()
     }
 }

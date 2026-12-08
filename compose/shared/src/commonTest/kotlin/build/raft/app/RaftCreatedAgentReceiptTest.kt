@@ -116,9 +116,8 @@ class RaftCreatedAgentReceiptTest {
             openInShell = null,
             timeContext = null,
             copy = copy,
-            errorTemplate = "Couldn't open: %1\$s",
+            errorMessage = "Couldn't open the direct message. Try again.",
             permissionMessage = "You can't message this agent.",
-            errorStrings = englishErrorPresentationStringsForTest(),
             toast = { toasts.plain += it },
             errorToast = { message, traceId -> toasts.errors += message to traceId },
         )
@@ -165,7 +164,7 @@ class RaftCreatedAgentReceiptTest {
         DataResult.NoPermission(PermissionBlocker(code = "forbidden", traceId = traceId)).openForTest(opened, toasts)
 
         assertEquals(listOf<String?>(traceId, traceId), toasts.errors.map { it.second })
-        assertTrue(toasts.errors[0].first.startsWith("Couldn't open: "), "the error names what failed: ${toasts.errors[0]}")
+        assertEquals("Couldn't open the direct message. Try again.", toasts.errors[0].first)
         assertEquals("You can't message this agent.", toasts.errors[1].first)
         assertEquals(emptyList(), toasts.plain)
         assertEquals(emptyList(), opened)

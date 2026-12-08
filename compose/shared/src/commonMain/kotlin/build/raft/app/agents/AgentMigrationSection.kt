@@ -246,15 +246,6 @@ internal fun AgentMigrationSection(
                 inputs.onIntent(AgentMigrationIntent.ClearCancelError)
                 showCancel = true
             }
-            // What migration does, unless a running (or unsettled) migration's block is shown instead.
-            if (notice == null || ended != null || notice.isCompleted || notice.isCanceled) {
-                RaftText(
-                    text = stringResource(Res.string.agent_migration_section_description),
-                    modifier = Modifier.padding(top = 4.dp),
-                    style = typography.caption,
-                    color = colors.foregroundHint
-                )
-            }
             // An ended move between computers (other than a cancel) folds into one line (web
             // LastMigration, botiverse/slock #10951); a new migration starts folded again.
             if (notice != null && (ended == AgentMigrationEnding.Completed || ended == AgentMigrationEnding.Failed)) {
