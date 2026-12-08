@@ -89,8 +89,6 @@ import kotlin.time.TimeSource
 
 private const val SharedActivityPageSize = 30
 private const val SharedActivityRefreshPageLimit = 100
-private const val SharedActivityRefreshContinuationSlack = 2
-private const val SharedActivityRefreshMaxNoProgressPages = 2
 private const val SharedActivityReplyPrewarmConcurrency = 2
 private const val SharedActivityTailPrewarmDepthCap = 20
 /**
@@ -308,15 +306,6 @@ private fun ReplyPreview.toActivityLiveMessage(event: ThreadUpdated): Message {
  * leaving it out; [channelId] is then the row's stream (a thread row's thread channel).
  */
 private data class ActivityRealtimeCatchUpTarget(val channelId: ChannelId, val seq: String, val revivedKey: String? = null)
-
-/**
- * A canonical refresh read ([SharedActivityStore.loadCanonicalDepth]). [partialFailureCode] is set
- * when a page after the first failed: [result] then holds the rows fetched before it.
- */
-private data class ActivityCanonicalDepthResult(
-    val result: DataResult<InboxSnapshot>,
-    val partialFailureCode: String? = null
-)
 
 /**
  * How long a pull joins a foreground refresh already in flight instead of restarting it. Older
@@ -623,12 +612,6 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
     private var lastRowsReadAtEpochMillis: Long? = null
     /** Start time of [loadJob] when it is a foreground reset load (not LoadMore / background). */
     private var foregroundResetLoadStartedAtMillis: Long? = null
-    /**
-     * The generation of the refresh whose first page is already shown while its later pages are
-     * still being read (Hands f6c3f3a6). A LoadMore then waits for those pages instead of
-     * cancelling them, and a pull restarts the read instead of joining it.
-     */
-    private var progressiveTailGeneration: Long? = null
     /** The generation of a non-pull refresh a pull joined: it shows the pull spinner until it lands. */
     private var pullJoinedGeneration: Long? = null
     /**
@@ -1034,7 +1017,39 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             }
             SharedActivityIntent.Refresh -> {
                 activitySurfaceHidden = false
-                load(refresh = true, pullRefresh = false, headerIndicator = shownRowsAreOld(), intent = intent, fetchReason = InboxFetchReason.Visibility)
+                val maybeSkip = synchronized(realtimeOwnerLock) { canSkipVisibilityRefreshForLiveSyncLocked() }
+                if (maybeSkip) {
+                    scope.launch {
+                        val session = authStore.readSession()
+                        val stillCovered =
+                            synchronized(realtimeOwnerLock) {
+                                val current = _state.value
+                                session != null &&
+                                    session.currentServerId == current.ownerServerId &&
+                                    session.user.id == current.ownerUserId &&
+                                    canSkipVisibilityRefreshForLiveSyncLocked()
+                            }
+                        if (stillCovered) {
+                            diagnosticsLogger("store_load domain=activity phase=skip reason=sync_inbox_rows_covered")
+                        } else {
+                            load(
+                                refresh = true,
+                                pullRefresh = false,
+                                headerIndicator = shownRowsAreOld(),
+                                intent = intent,
+                                fetchReason = InboxFetchReason.Visibility
+                            )
+                        }
+                    }
+                } else {
+                    load(
+                        refresh = true,
+                        pullRefresh = false,
+                        headerIndicator = shownRowsAreOld(),
+                        intent = intent,
+                        fetchReason = InboxFetchReason.Visibility
+                    )
+                }
             }
             SharedActivityIntent.PullRefresh -> {
                 activitySurfaceHidden = false
@@ -1334,7 +1349,14 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         try {
             val (job, outcome) =
                 scope.raftWithStoreScope {
-                    dispatchOnStore(SharedActivityIntent.Refresh)
+                    activitySurfaceHidden = false
+                    load(
+                        refresh = true,
+                        pullRefresh = false,
+                        headerIndicator = shownRowsAreOld(),
+                        intent = SharedActivityIntent.Refresh,
+                        fetchReason = InboxFetchReason.Visibility
+                    )
                     synchronized(realtimeOwnerLock) { loadJob to loadOutcome }
                 }
             job?.join()
@@ -3404,6 +3426,28 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             syncInboxRowsEnabled(serverId)
     }
 
+    /**
+     * `#raft-architecture:01d79dc0` / Hands `3b977610`: when `sync_inbox_rows_v0` keeps a fresh
+     * All list current over a healthy realtime connection, normal navigation returns to Activity
+     * (`SharedActivityIntent.Refresh` / visibility) skip firing a redundant `/api/channels/inbox`
+     * reload (matching Web). Cold start (`LoadInitial`), manual pull (`PullRefresh` / `SilentPull`),
+     * filter switches, error/stale recovery, reconnect/foreground gaps, and `refreshForFreshness()`
+     * still read normally.
+     */
+    private fun canSkipVisibilityRefreshForLiveSyncLocked(): Boolean {
+        val current = _state.value
+        val serverId = current.ownerServerId ?: return false
+        val inFlightLoad = loadJob?.takeUnless { job -> job.isCompleted }
+        return inFlightLoad == null &&
+            syncInboxRowsOnLocked() &&
+            current.snapshot != null &&
+            current.errorCode == null &&
+            !current.stale &&
+            !current.unavailable &&
+            !realtimeReconcileOwedOnForeground &&
+            socketDownForMillis(serverId) == null
+    }
+
     private fun resetRowPositionLocked() {
         // Web resetRowPosition: the audits still waiting are not judged (one in flight records itself
         // on its answer).
@@ -5394,7 +5438,6 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                     val supersedeReason =
                         when {
                             inFlightAgeMillis == null -> "not_visible_refresh"
-                            progressiveTailGeneration == loadGeneration -> "first_page_shown"
                             current.snapshot == null -> "no_rows"
                             inFlightAgeMillis >= ActivityPullJoinsInFlightRefreshWindowMillis -> "stale_in_flight"
                             else -> null
@@ -5412,11 +5455,6 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                         "store_load domain=activity phase=pull_supersedes reason=$supersedeReason " +
                             "generation=$loadGeneration inFlightAgeMs=${inFlightAgeMillis ?: -1}"
                     )
-                }
-                if (!refresh && inFlightLoad != null && progressiveTailGeneration == loadGeneration) {
-                    // The refresh is still reading the pages below the first: they are the rows a
-                    // LoadMore would ask for, and a LoadMore would cancel that read.
-                    return@synchronized null
                 }
                 if (refresh && !pullRefresh && intent == SharedActivityIntent.Refresh && inFlightLoad != null) {
                     // Keyed on the job, not on loading/refreshing: those flags are only set once
@@ -5468,6 +5506,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                     val previous = _state.value
                     var filter = previous.selectedFilter
                     var refreshLimit = SharedActivityPageSize
+                    var ownerChangedForLoad = false
                     try {
                         logActivityLoadStart(
                             refresh = refresh,
@@ -5541,6 +5580,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                             val ownerChanged =
                                 stateBeforeOwner.ownerServerId?.let { it != serverId.value } == true ||
                                     stateBeforeOwner.ownerUserId?.let { it != userId } == true
+                            ownerChangedForLoad = ownerChanged
                             if (ownerChanged) {
                                 stateBeforeOwner.ownerServerId?.let { previousServerId ->
                                     replyThreadFreshnessLedger.invalidateServer(
@@ -5572,10 +5612,13 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                                     stateBeforeOwner
                                 }
                             refreshLimit =
-                                maxOf(
-                                    SharedActivityPageSize,
-                                    stateForOwner.nextOffset ?: 0,
-                                    stateForOwner.items.size
+                                minOf(
+                                    SharedActivityRefreshPageLimit,
+                                    maxOf(
+                                        SharedActivityPageSize,
+                                        stateForOwner.nextOffset ?: 0,
+                                        stateForOwner.items.size
+                                    )
                                 )
                             reduceState(
                                 intent,
@@ -5618,26 +5661,9 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                         // shared members flight); on a server switch it took 11s and held the new
                         // server's rows behind the old server's cached ones.
                         val senderProfilesLoad = scope.async { loadSenderProfiles(serverId) }
-                        var partialFailureCode: String? = null
                         val result =
                             if (refresh) {
-                                val depth =
-                                    loadCanonicalDepth(serverId, filter, refreshLimit, fetchReason, fetchTrigger) { fetched ->
-                                        publishRefreshPage(
-                                            fetched = fetched,
-                                            generation = generation,
-                                            serverId = serverId,
-                                            userId = userId,
-                                            server = server,
-                                            senderProfilesLoad = senderProfilesLoad,
-                                            intent = intent,
-                                            backgroundRefresh = backgroundRefresh,
-                                            pullRefresh = pullRefresh,
-                                            durationMs = startedAt.elapsedNow().inWholeMilliseconds
-                                        )
-                                    }
-                                partialFailureCode = depth.partialFailureCode
-                                depth.result
+                                loadCanonicalDepth(serverId, filter, refreshLimit, fetchReason, fetchTrigger)
                             } else {
                                 inboxRepository.loadMore(
                                     serverId,
@@ -5699,6 +5725,13 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                                     val senderProfiles =
                                         readySenderProfiles
                                             ?: (_state.value.senderProfiles + currentSenderProfiles(serverId))
+                                    val preserveLoadedTail =
+                                        refresh &&
+                                            !ownerChangedForLoad &&
+                                            filter == InboxFilter.All &&
+                                            result is DataResult.Content &&
+                                            result.data.staleReason == null &&
+                                            result.data.hasMore
                                     keptShownOverStale =
                                         applyLoadResult(
                                             result = result,
@@ -5707,9 +5740,11 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                                             senderProfiles = senderProfiles,
                                             intent = intent,
                                             backgroundRefresh = backgroundRefresh,
-                                            // A later page failed: the rows below the fetched ones stay
-                                            // (the list does not shrink), the refresh is not an error.
-                                            keepUnfetchedTail = partialFailureCode != null
+                                            // #raft-architecture:01d79dc0 / Web preserveLoadedInboxTail:
+                                            // a reset reads one window (<= 100 rows) and preserves
+                                            // the loaded All tail below it instead of chaining
+                                            // multi-page offset reads that can drop moving rows.
+                                            keepUnfetchedTail = preserveLoadedTail
                                         )
                                     if (refresh && result is DataResult.Content && result.data.staleReason == null) {
                                         lastRowsReadAtEpochMillis = nowEpochMillis()
@@ -5736,8 +5771,8 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                         }
                         ensureDmPeerNames()
                         logActivityLoad(
-                            result = if (partialFailureCode != null) "content_partial" else result.activityDiagnosticsResult(),
-                            code = partialFailureCode,
+                            result = result.activityDiagnosticsResult(),
+                            code = null,
                             refresh = refresh,
                             append = !refresh,
                             filter = filter,
@@ -5794,7 +5829,6 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                     } finally {
                         outcome.complete(loadSucceeded)
                         synchronized(realtimeOwnerLock) {
-                            if (progressiveTailGeneration == generation) progressiveTailGeneration = null
                             if (pullJoinedGeneration == generation) pullJoinedGeneration = null
                             if (backgroundRefresh && generation == loadGeneration && _state.value.backgroundRefreshing) {
                                 _state.update { state -> state.copy(backgroundRefreshing = false) }
@@ -5810,88 +5844,26 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
     }
 
     /**
-     * Shows the rows a refresh has read so far while it reads the next page (Hands f6c3f3a6): the
-     * first page (totals, unread counts, the head of the list) lands at once and ends the
-     * refresh / pull spinner; the rows below it stay as they were until their page arrives
-     * ([applyCanonicalLoadResult] keepUnfetchedTail). The last page replaces the whole list with
-     * the full served order, so rows that moved out of the first page resolve there. A remembered
-     * (`X-Raft-Stale`) first page is not shown early: the final answer decides as before.
-     */
-    private suspend fun publishRefreshPage(
-        fetched: InboxSnapshot,
-        generation: Long,
-        serverId: ServerId,
-        userId: String,
-        server: ServerSummary,
-        senderProfilesLoad: Deferred<Map<String, SharedActivitySenderProfile>>,
-        intent: SharedActivityIntent,
-        backgroundRefresh: Boolean,
-        pullRefresh: Boolean,
-        durationMs: Long
-    ) {
-        if (fetched.staleReason != null) return
-        if (synchronized(realtimeOwnerLock) { isBackgroundTabHiddenLocked() } && isBackgroundProjectionDeferred()) {
-            // Activity tab is hidden while Home is actively scrolling (#wg-mobile-feedback:#271):
-            // skip intermediate progressive publish so the final combined page projects once after scroll settles.
-            return
-        }
-        val session = authStore.readSession()
-        if (session == null || session.user.id != userId || session.currentServerId != serverId.value) return
-        val readySenderProfiles = if (senderProfilesLoad.isCompleted) senderProfilesLoad.await() else null
-        val published =
-            synchronized(realtimeOwnerLock) {
-                if (generation != loadGeneration) return@synchronized false
-                val senderProfiles =
-                    readySenderProfiles ?: (_state.value.senderProfiles + currentSenderProfiles(serverId))
-                applyLoadResult(
-                    result = DataResult.Content(fetched),
-                    server = server,
-                    append = false,
-                    senderProfiles = senderProfiles,
-                    intent = intent,
-                    backgroundRefresh = backgroundRefresh,
-                    keepUnfetchedTail = true,
-                    settle = false
-                )
-                progressiveTailGeneration = generation
-                lastRowsReadAtEpochMillis = nowEpochMillis()
-                true
-            }
-        if (!published) return
-        diagnosticsLogger(
-            "store_load domain=activity phase=page_published fetched=${fetched.items.size} " +
-                "shown=${_state.value.items.size} unread=${_state.value.totalUnreadCount} durationMs=$durationMs " +
-                "generation=$generation background=$backgroundRefresh pullRefresh=$pullRefresh " +
-                "pullRefreshingAfter=${_state.value.pullRefreshing}"
-        )
-    }
-
-    /**
-     * Hands f6c3f3a6 (iOS 1.17.0): a refresh re-reads as many rows as are loaded (270 rows = three
-     * sequential 100-row pages, ~1.2-1.9 s each) and used to publish only after the last one, so
-     * the pull spinner and the list looked stuck for 5-6 s, and a later page cancelled by the app
-     * leaving the foreground (`http_0`) threw the pages already fetched away.
-     *
-     * [onPageMerged] receives the rows fetched so far after every page that is not the last
-     * (offset 0 first: it carries the totals and unread counts), so the caller can publish them
-     * at once. A later page that fails, stalls or throws ends the read with what was fetched:
-     * [ActivityCanonicalDepthResult.partialFailureCode] names it and the result stays Content.
-     * Only the first page's failure fails the read.
+     * `#raft-architecture:01d79dc0` / Hands `3b977610` (Web `loadInbox` reset parity): a refresh
+     * reads one window at `offset = 0` with `limit = min(100, max(PAGE_SIZE, rows loaded))` in a
+     * single request. Previously chaining sequential `offset=0 / 100 / 200` pages caused multi-second
+     * refreshes and dropped rows that moved across the offset boundary between page 0 and page 1.
+     * Rows loaded below that window are preserved via [applyCanonicalLoadResult]'s `keepUnfetchedTail`
+     * (matching Web's `preserveLoadedInboxTail`).
      */
     private suspend fun loadCanonicalDepth(
         serverId: ServerId,
         filter: InboxFilter,
         depth: Int,
         fetchReason: InboxFetchReason? = null,
-        fetchTrigger: InboxRefreshTriggerCount? = null,
-        onPageMerged: suspend (InboxSnapshot) -> Unit = {}
-    ): ActivityCanonicalDepthResult {
-        val targetDepth = depth.coerceAtLeast(SharedActivityPageSize)
+        fetchTrigger: InboxRefreshTriggerCount? = null
+    ): DataResult<InboxSnapshot> {
+        val targetLimit = minOf(depth.coerceAtLeast(SharedActivityPageSize), SharedActivityRefreshPageLimit)
         val syncReadTicket = syncReloads?.beginListRead(serverId.value, RaftSyncListRead.Activity)
         val initial =
             try {
                 withInboxFetchReason(fetchReason, fetchTrigger) {
-                    inboxRepository.loadInitial(serverId, filter, minOf(targetDepth, SharedActivityRefreshPageLimit))
+                    inboxRepository.loadInitial(serverId, filter, targetLimit)
                 }
             } catch (cancellation: CancellationException) {
                 throw cancellation
@@ -5900,81 +5872,8 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 throw throwable
             }
         syncReadTicket?.let { syncReloads?.endListRead(serverId.value, RaftSyncListRead.Activity, it, initial.syncSnapshotRead()) }
-        if (initial !is DataResult.Content) return ActivityCanonicalDepthResult(initial)
-
-        var combined = initial.data.copy(items = initial.data.items.dedupeActivityItems())
-        val seenOffsets = mutableSetOf<Int>()
-        val maxContinuationRequests = targetDepth.toLong() + SharedActivityRefreshContinuationSlack
-        var continuationRequests = 0
-        var consecutiveNoProgressPages = 0
-        fun partial(code: String) = ActivityCanonicalDepthResult(DataResult.Content(combined), partialFailureCode = code)
-        while (combined.items.size < targetDepth && combined.hasMore) {
-            val offset = combined.nextOffset ?: combined.items.size
-            if (!seenOffsets.add(offset) || continuationRequests.toLong() >= maxContinuationRequests) {
-                return partial("activity_pagination_stalled")
-            }
-            onPageMerged(combined)
-            continuationRequests += 1
-            val remaining = targetDepth - combined.items.size
-            val page =
-                try {
-                    inboxRepository.loadMore(
-                        serverId,
-                        filter,
-                        offset,
-                        minOf(remaining, SharedActivityRefreshPageLimit)
-                    )
-                } catch (cancellation: CancellationException) {
-                    throw cancellation
-                } catch (_: Throwable) {
-                    return partial("activity_network")
-                }
-            when (page) {
-                is DataResult.Content -> {
-                    val inferredNextOffset = offset.toLong() + page.data.items.size.toLong()
-                    val nextOffset = page.data.nextOffset ?: inferredNextOffset.takeIf { it <= Int.MAX_VALUE }?.toInt()
-                    // Offset pages are read one after another, so a row that moved up between two
-                    // reads comes again on the later page: the first (newer) position wins, the
-                    // same key merge as an append (dedupeActivityItems).
-                    val mergedItems = (combined.items + page.data.items).dedupeActivityItems()
-                    // A page can be empty after the repository projects an
-                    // unfollowed row out of an attention filter.  The raw
-                    // server cursor still advanced, so that page is real
-                    // pagination progress even though no visible item was
-                    // appended.
-                    val rawPageAdvancedWithNoVisibleRows =
-                        page.data.items.isEmpty() && nextOffset != null && nextOffset > offset
-                    consecutiveNoProgressPages =
-                        if (mergedItems.size == combined.items.size && !rawPageAdvancedWithNoVisibleRows) {
-                            consecutiveNoProgressPages + 1
-                        } else {
-                            0
-                        }
-                    val invalidNonTerminalPage =
-                        page.data.hasMore &&
-                            (nextOffset == null || nextOffset <= offset)
-                    val exhaustedNoProgressBudget =
-                        page.data.hasMore &&
-                            mergedItems.size < targetDepth &&
-                            consecutiveNoProgressPages > SharedActivityRefreshMaxNoProgressPages
-                    if (invalidNonTerminalPage || exhaustedNoProgressBudget) {
-                        return partial("activity_pagination_stalled")
-                    }
-                    combined =
-                        page.data.copy(
-                            items = mergedItems,
-                            nextOffset = nextOffset
-                        )
-                }
-                is DataResult.Empty -> {
-                    combined = combined.copy(hasMore = false, nextOffset = null)
-                    break
-                }
-                is DataResult.Error -> return partial(page.error.code)
-                is DataResult.NoPermission -> return partial(page.blocker.code)
-            }
-        }
-        return ActivityCanonicalDepthResult(DataResult.Content(combined))
+        if (initial !is DataResult.Content) return initial
+        return DataResult.Content(initial.data.copy(items = initial.data.items.dedupeActivityItems()))
     }
 
     private fun logActivityLoad(
@@ -6385,11 +6284,12 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                         } else {
                             answerItems.withRetainedReadRows(current, realtimeCatchUpTarget?.revivedKey).dedupeActivityItems()
                         }
-                    // Hands f6c3f3a6: a refresh shown page by page keeps the rows it has not read
-                    // yet below the fetched ones, in their shown order; a fetched row is listed
-                    // once, at its served position.
+                    // #raft-architecture:01d79dc0 / Web preserveLoadedInboxTail: a single-window
+                    // reset (<= 100 rows) keeps the loaded tail below it in its shown order when
+                    // more rows exist past the window; each fetched row is listed once at its
+                    // served position.
                     val unfetchedTail =
-                        if (append || !keepUnfetchedTail) {
+                        if (append || !keepUnfetchedTail || current.items.size <= fetchedItems.size) {
                             emptyList()
                         } else {
                             val fetchedKeys = fetchedItems.mapTo(mutableSetOf(), InboxItem::key)
@@ -6440,7 +6340,11 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                                         canonicalUnreadCount,
                                     objectCounts = adjustedObjectCounts,
                                     hasMore =
-                                        result.data.hasMore || (unfetchedTail.isNotEmpty() && current.hasMore),
+                                        if (unfetchedTail.isNotEmpty() && !current.hasMore && result.data.totalCount <= items.size) {
+                                            false
+                                        } else {
+                                            result.data.hasMore
+                                        },
                                     // The kept rows below were read up to the shown offset; a
                                     // LoadMore continues after them (an overlap dedupes by key).
                                     nextOffset =

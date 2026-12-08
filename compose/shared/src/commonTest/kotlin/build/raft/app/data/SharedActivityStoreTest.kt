@@ -351,9 +351,10 @@ class SharedActivityStoreTest {
         val stableKeys = store.state.value.items.map { item -> item.key }
         store.dispatch(SharedActivityIntent.Refresh)
 
-        assertEquals(3, continuationLoads)
+        // Single-window reset (#raft-architecture:01d79dc0): never chains continuation loadMore
+        // pages during a refresh; preserves the loaded All tail below the refreshed window.
+        assertEquals(0, continuationLoads)
         assertEquals(stableKeys, store.state.value.items.map { item -> item.key })
-        // A stalled later page ends the read with what it fetched (Hands f6c3f3a6), not an error.
         assertEquals(null, store.state.value.errorCode)
         assertEquals(false, store.state.value.refreshing)
         scope.cancel()

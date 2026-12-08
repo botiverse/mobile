@@ -137,6 +137,7 @@ internal fun activityStore(
     unreadFlipSink: (serverId: String, event: ActivityUnreadStateFlipped) -> Unit = { _, _ -> },
     taskWaitingOnYouEnabled: (serverId: String) -> Boolean = { false },
     activityClientRequestIdGenerator: () -> String = ::randomActivityClientRequestId,
+    socketDownForMillis: (serverId: String) -> Long? = { null },
 ): SharedActivityStore =
     SharedActivityStore(
         authStore = authStore,
@@ -193,6 +194,7 @@ internal fun activityStore(
         unreadFlipSink = unreadFlipSink,
         taskWaitingOnYouEnabled = taskWaitingOnYouEnabled,
         activityClientRequestIdGenerator = activityClientRequestIdGenerator,
+        socketDownForMillis = socketDownForMillis,
     )
 
 internal class FakeInboxRepository(

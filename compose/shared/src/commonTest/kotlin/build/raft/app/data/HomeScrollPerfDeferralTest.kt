@@ -378,17 +378,13 @@ class HomeScrollPerfDeferralTest {
         store.dispatch(SharedActivityIntent.Refresh)
         page1.complete(DataResult.Content(snapshot(listOf(updated) + rows.take(99), hasMore = true, nextOffset = 100, totalCount = 151, totalUnreadCount = 3)))
 
-        // Intermediate page 1 publish skipped while hidden + Home scrolling.
-        assertFalse(logs.any { "phase=page_published" in it }, logs.joinToString("\n"))
-        assertEquals("channel:r0", store.state.value.items.first().key)
-
-        // Page 2 completes while still scrolling -> final apply waits for scroll to settle.
-        page2.complete(DataResult.Content(snapshot(rows.slice(99 until 150), hasMore = false, nextOffset = 151, totalCount = 151, totalUnreadCount = 3)))
+        // Single-window refresh completes while hidden + Home scrolling -> projection waits for scroll to settle.
         assertEquals("channel:r0", store.state.value.items.first().key, "final hidden projection waits for Home scroll")
 
-        // Scroll settles -> combined snapshot publishes once.
+        // Scroll settles -> single-window snapshot publishes once with the loaded tail preserved.
         scrolling.value = false
         assertEquals("channel:fresh", store.state.value.items.first().key)
+        assertEquals(151, store.state.value.items.size)
         assertEquals(3, store.state.value.totalUnreadCount)
         scope.cancel()
     }
