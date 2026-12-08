@@ -602,4 +602,62 @@ class DictationReusablePoolTest {
             engine.dispose()
         }
     }
+
+    @Test
+    fun firstTimeStartConsumesWarmStreamOpenedDuringMicPermissionPrompt() = runTest {
+        val pool = DictationReusablePool(clock = { testScheduler.currentTime }, scope = backgroundScope)
+        val sockets = mutableListOf<FakeSocket>()
+        val permitModes = mutableListOf<Boolean>()
+        val permissionGate = CompletableDeferred<DictationAudioStartResult>()
+        val gatedAudio =
+            object : DictationAudioSource {
+                override val sampleRateHz: Int = DICTATION_DEFAULT_SAMPLE_RATE_HZ
+                override fun hasPermission(): Boolean = false
+                override suspend fun start(onChunk: (pcm16: ByteArray, level: Float?) -> Unit): DictationAudioStartResult =
+                    permissionGate.await()
+
+                override suspend fun stop() = Unit
+            }
+        val engine =
+            DictationEngine(
+                deps =
+                    DictationDeps(
+                        permitProvider = { req ->
+                            permitModes += req.reusable
+                            DictationPermitResult.Issued(reusablePermit(nowMs = testScheduler.currentTime))
+                        },
+                        streamTransport = { _, _ -> FakeSocket().also { sockets += it } },
+                        audioSourceProvider = { gatedAudio },
+                        clock = { testScheduler.currentTime },
+                        encoderDispatcher = null,
+                        reusablePool = pool,
+                    ),
+                config = DictationConfig(enableHttpFallback = false, enableCodecProbe = false, minRecordingMs = 0L, stopPostRollMs = 0L),
+                scope = backgroundScope,
+            )
+
+        // First-time mic tap starts dictation (suspended on OS permission prompt) while prewarmReusable runs in parallel.
+        engine.start(
+            request = DictationStartRequest(scopeKey = "srv-first", reusableScopeKey = "srv-first:u-1", reusablePermitEnabled = true),
+            sink = DictationTranscriptSink { DictationApplyResult.Applied },
+        )
+        val prewarmJob = async { engine.prewarmReusable("srv-first:u-1", "srv-first", openWarmStream = true) }
+        runCurrent()
+        assertTrue(prewarmJob.await())
+        assertEquals(listOf(true), permitModes, "exactly one reusable permit minted while permission prompt is open")
+        assertEquals(1, sockets.size, "exactly one warm WebSocket opened while permission prompt is open")
+        assertTrue(sockets[0].sentTexts.isEmpty(), "warm socket stays idle until mic starts")
+
+        // User grants mic permission -> start() consumes the already-warm socket with 0 extra permits and 0 extra dials.
+        permissionGate.complete(DictationAudioStartResult.Started)
+        runCurrent()
+        assertEquals(listOf(true), permitModes, "must not mint a second permit after permission grant")
+        assertEquals(1, sockets.size, "must consume the warm socket opened during permission prompt without redialing")
+        assertTrue(sockets[0].sentTexts.any { it.contains(""""deck":"start"""") })
+
+        sockets[0].pushText("""{"deck":"ready"}""")
+        sockets[0].pushText("""{"deck":"done"}""")
+        runCurrent()
+        engine.dispose()
+    }
 }

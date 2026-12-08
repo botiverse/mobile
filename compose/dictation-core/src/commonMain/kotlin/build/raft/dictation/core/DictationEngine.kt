@@ -660,6 +660,25 @@ class DictationEngine(
                         }
                     }
 
+                    if (takenWarmStream == null && useReusable) {
+                        val warmedDuringMicStart = reusablePool!!.takeWarmStream(reusableScopeKey!!)
+                        if (warmedDuringMicStart != null) {
+                            takenWarmStream = warmedDuringMicStart
+                            parallelPermitDeferred?.cancel()
+                            parallelPermitDeferred = null
+                            val warmNow = nowMillis()
+                            synchronized(stateLock) {
+                                session.reusableActive = true
+                                if (session.permitStartedAtMs == null) {
+                                    session.permitStartedAtMs = warmNow
+                                }
+                                if (session.permitFinishedAtMs == null) {
+                                    session.permitFinishedAtMs = warmNow
+                                }
+                            }
+                        }
+                    }
+
                     val permitResult =
                         takenWarmStream?.let { warm -> DictationPermitResult.Issued(warm.permit) }
                             ?: parallelPermitDeferred?.await()

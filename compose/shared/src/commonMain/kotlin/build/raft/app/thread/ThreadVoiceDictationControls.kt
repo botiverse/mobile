@@ -35,6 +35,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.RoundRect
@@ -44,6 +45,7 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.isPrimaryPressed
@@ -86,6 +88,8 @@ import build.raft.app.data.RaftVoiceDictationAudioRecorder
 import build.raft.app.data.RaftVoiceDictationV2PermitApi
 import build.raft.app.data.defaultVoiceDictationPlatformPorts
 import build.raft.app.data.VoiceDictationReusablePoolRegistry
+import build.raft.app.data.VoiceDictationUsageMarker
+import build.raft.app.data.VoiceDictationUsageMarkerRepository
 import build.raft.app.data.buildVoiceDictationReusableScopeKey
 import build.raft.dictation.core.DictationAudioSource
 import build.raft.dictation.core.DictationOpusEncoderFactory
@@ -161,7 +165,9 @@ import kotlin.time.TimeSource
 import kotlinx.atomicfu.atomic
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -483,6 +489,46 @@ internal class ThreadVoiceDictationLowQuotaDismissState {
 }
 
 /**
+ * Single-flight coordinator for [VoiceDictationV2Controller.prewarmReusable] within a composer
+ * host so passive mount, hover/focus, and first-time mic tap never dial overlapping warm streams
+ * for the same `(serverId, userId)` scope.
+ */
+private class VoiceDictationReusablePrewarmCoordinator(
+    private val scope: CoroutineScope,
+) {
+    private var activeTarget: Pair<String, String>? = null
+    private var activeJob: Job? = null
+
+    fun launchIfNeeded(
+        controller: VoiceDictationV2Controller,
+        serverId: String,
+        userId: String,
+        openWarmStream: Boolean = true,
+    ) {
+        val target = serverId to userId
+        if (activeTarget == target && activeJob?.isActive == true) return
+        activeJob?.cancel()
+        activeTarget = target
+        activeJob =
+            scope.launch {
+                runCatchingPreservingCancellation {
+                    controller.prewarmReusable(
+                        serverId = serverId,
+                        userId = userId,
+                        openWarmStream = openWarmStream,
+                    )
+                }
+            }
+    }
+
+    fun cancel() {
+        activeTarget = null
+        activeJob?.cancel()
+        activeJob = null
+    }
+}
+
+/**
  * Conversation-scoped voice dictation host provided to the composer via
  * [LocalThreadVoiceDictationHost].
  */
@@ -501,6 +547,8 @@ internal class ThreadVoiceDictationHost(
     val lowQuotaDismissState: ThreadVoiceDictationLowQuotaDismissState = ThreadVoiceDictationLowQuotaDismissState(),
     val reusablePermitEnabled: Boolean = false,
     val reusableScopeKey: String? = null,
+    val onDictationInitiated: () -> Unit = {},
+    val onMicPrewarmInteraction: () -> Unit = {},
 ) {
     fun canShow(composerEditable: Boolean): Boolean =
         canShowComposerVoiceDictation(
@@ -543,6 +591,7 @@ internal fun rememberComposerVoiceDictationHost(
     httpUploader: VoiceDictationHttpUploader? = SharedVoiceDictationHttpUploader,
     audioSourceProvider: (() -> DictationAudioSource?)? = null,
     opusEncoderFactoryProvider: (() -> DictationOpusEncoderFactory?)? = null,
+    usageMarker: VoiceDictationUsageMarkerRepository = VoiceDictationUsageMarker.repository,
 ): ThreadVoiceDictationHost {
     val flagRevision = rememberServerFeatureFlagRevision(serverFeatureFlags)
     val effectiveServerId = serverId?.trim()?.takeIf { it.isNotEmpty() }
@@ -674,9 +723,12 @@ internal fun rememberComposerVoiceDictationHost(
             )
         }
     val lowQuotaDismissState = remember(controller) { ThreadVoiceDictationLowQuotaDismissState() }
+    val reusablePrewarmCoordinator =
+        remember(controller, dictationScope) { VoiceDictationReusablePrewarmCoordinator(dictationScope) }
 
     DisposableEffect(controller) {
         onDispose {
+            reusablePrewarmCoordinator.cancel()
             controller.cancel()
             isolatedTestReusablePool?.clearAll("disposed")
         }
@@ -684,6 +736,7 @@ internal fun rememberComposerVoiceDictationHost(
 
     LaunchedEffect(controller, effectiveServerId, effectiveChannelId, effectiveThreadId, signedInUserId) {
         if (signedInUserId == null || effectiveServerId == null) {
+            reusablePrewarmCoordinator.cancel()
             if (useProcessWarmup && signedInUserId == null) {
                 VoiceDictationProcessWarmup.clearAccountState()
                 VoiceDictationReusablePoolRegistry.clearAll("signed_out")
@@ -702,6 +755,9 @@ internal fun rememberComposerVoiceDictationHost(
     }
 
     LaunchedEffect(useProcessWarmup, effectiveServerId, flagEnabled, reusableFlagEnabled, serverFeatureFlags, serverIdObj, flagRevision) {
+        if (!flagEnabled || !reusableFlagEnabled) {
+            reusablePrewarmCoordinator.cancel()
+        }
         if (!useProcessWarmup || effectiveServerId == null || serverIdObj == null) return@LaunchedEffect
         if (!serverFeatureFlags.snapshotFor(serverIdObj).resolved) return@LaunchedEffect
         if (!flagEnabled || !reusableFlagEnabled) {
@@ -714,6 +770,7 @@ internal fun rememberComposerVoiceDictationHost(
 
     LaunchedEffect(controller, active, flagEnabled, viewerIsGuest, recorderAvailable, surfaceEditable) {
         if (!active || !flagEnabled || viewerIsGuest || !recorderAvailable || !surfaceEditable) {
+            reusablePrewarmCoordinator.cancel()
             controller.cancel()
         }
     }
@@ -729,6 +786,7 @@ internal fun rememberComposerVoiceDictationHost(
         effectiveServerId,
         signedInUserId,
         useProcessWarmup,
+        usageMarker,
     ) {
         if (!active || !flagEnabled || viewerIsGuest || !recorderAvailable || !surfaceEditable || signedInUserId == null) {
             return@ThreadAfterMotionEffect
@@ -747,8 +805,18 @@ internal fun rememberComposerVoiceDictationHost(
                 controller.prewarm(streamUrl = streamUrlForHealth)
                 VoiceDictationProcessWarmup.markEnginePreloaded()
             }
-            if (reusableFlagEnabled && effectiveServerId != null) {
-                controller.prewarmReusable(
+            // Narrow passive reusable-permit + warm-WS prewarm to devices that have previously
+            // initiated voice dictation (#wg-live:#69, parity with web `voiceDictationUsageMarker.ts`).
+            // Never-used devices mint zero permits and open zero warm WebSockets on conversation/form
+            // open and warm on first mic interaction instead.
+            if (
+                reusableFlagEnabled &&
+                effectiveServerId != null &&
+                usageMarker.ensureLoaded() &&
+                !controller.state.value.isActive
+            ) {
+                reusablePrewarmCoordinator.launchIfNeeded(
+                    controller = controller,
                     serverId = effectiveServerId,
                     userId = signedInUserId,
                     openWarmStream = true,
@@ -774,6 +842,9 @@ internal fun rememberComposerVoiceDictationHost(
         collectContactHints,
         lowQuotaDismissState,
         useProcessWarmup,
+        usageMarker,
+        reusablePrewarmCoordinator,
+        resolvedReusablePool,
     ) {
         val dictationEligible = flagEnabled && surfaceEditable && effectiveServerId != null && signedInUserId != null
         val reusableEligible = dictationEligible && reusableFlagEnabled
@@ -786,6 +857,42 @@ internal fun rememberComposerVoiceDictationHost(
                 }
             } else {
                 null
+            }
+        val onDictationInitiated: () -> Unit =
+            if (dictationEligible && !viewerIsGuest && recorderAvailable) {
+                {
+                    val wasUsed = usageMarker.hasUsedCached()
+                    usageMarker.markUsed()
+                    val needsWarm =
+                        reusableEligible &&
+                            reusableScopeKey != null &&
+                            (!wasUsed || resolvedReusablePool?.hasCachedPermit(reusableScopeKey) != true)
+                    if (needsWarm) {
+                        reusablePrewarmCoordinator.launchIfNeeded(
+                            controller = controller,
+                            serverId = effectiveServerId,
+                            userId = signedInUserId,
+                            openWarmStream = true,
+                        )
+                    }
+                }
+            } else {
+                {}
+            }
+        val onMicPrewarmInteraction: () -> Unit =
+            if (reusableEligible && !viewerIsGuest && recorderAvailable) {
+                {
+                    if (!controller.state.value.isActive) {
+                        reusablePrewarmCoordinator.launchIfNeeded(
+                            controller = controller,
+                            serverId = effectiveServerId,
+                            userId = signedInUserId,
+                            openWarmStream = true,
+                        )
+                    }
+                }
+            } else {
+                {}
             }
         ThreadVoiceDictationHost(
             flagEnabled = dictationEligible,
@@ -802,6 +909,8 @@ internal fun rememberComposerVoiceDictationHost(
             lowQuotaDismissState = lowQuotaDismissState,
             reusablePermitEnabled = reusableEligible,
             reusableScopeKey = reusableScopeKey,
+            onDictationInitiated = onDictationInitiated,
+            onMicPrewarmInteraction = onMicPrewarmInteraction,
         )
     }
 }
@@ -827,6 +936,7 @@ internal fun rememberComposerVoiceDictationHost(
         RaftClientTraceEvents::emitVoiceDictationSession,
     audioSourceProvider: (() -> DictationAudioSource?)? = null,
     opusEncoderFactoryProvider: (() -> DictationOpusEncoderFactory?)? = null,
+    usageMarker: VoiceDictationUsageMarkerRepository = VoiceDictationUsageMarker.repository,
 ): ThreadVoiceDictationHost {
     val networkClient = remember(sharedStores, storeScope) { sharedStores.networkClient(storeScope) }
     val permitApi = remember(networkClient) { RaftVoiceDictationV2PermitApi(networkClient) }
@@ -861,6 +971,7 @@ internal fun rememberComposerVoiceDictationHost(
         onSessionTelemetry = onSessionTelemetry,
         audioSourceProvider = audioSourceProvider,
         opusEncoderFactoryProvider = opusEncoderFactoryProvider,
+        usageMarker = usageMarker,
     )
 }
 
@@ -882,6 +993,7 @@ internal fun rememberThreadVoiceDictationHost(
     audioRecorderProvider: (() -> RaftVoiceDictationAudioRecorder?)? = null,
     audioSourceProvider: (() -> DictationAudioSource?)? = null,
     opusEncoderFactoryProvider: (() -> DictationOpusEncoderFactory?)? = null,
+    usageMarker: VoiceDictationUsageMarkerRepository = VoiceDictationUsageMarker.repository,
 ): ThreadVoiceDictationHost {
     val effectiveServerId = headerProjectionServerId?.value ?: currentServerId
     val effectiveChannelId =
@@ -904,6 +1016,7 @@ internal fun rememberThreadVoiceDictationHost(
         audioRecorderProvider = audioRecorderProvider,
         audioSourceProvider = audioSourceProvider,
         opusEncoderFactoryProvider = opusEncoderFactoryProvider,
+        usageMarker = usageMarker,
     )
 }
 
@@ -1225,11 +1338,15 @@ internal fun ThreadVoiceDictationToolbarButton(
     ThreadVoiceDictationButton(
         state = state,
         enabled = composerEditable,
-        onStart = onStart,
+        onStart = { deferStartMode ->
+            host.onDictationInitiated()
+            onStart(deferStartMode)
+        },
         onStop = { host.controller.stop(VoiceDictationStopReason.Button) },
         isActiveNow = { host.controller.state.value.isActive },
         nowEpochMs = host.controller.currentEpochMillis(),
         onSessionModeSettled = host.controller::setSessionMode,
+        onPrewarmInteraction = host.onMicPrewarmInteraction,
         modifier = modifier,
     )
 }
@@ -1359,6 +1476,7 @@ internal fun ThreadVoiceDictationButton(
     pressedOverride: Boolean = false,
     onHoldEngaged: (() -> Unit)? = null,
     onSessionModeSettled: ((VoiceDictationSessionMode) -> Unit)? = null,
+    onPrewarmInteraction: (() -> Unit)? = null,
 ) {
     val phase = state.phase
     val isConnecting = phase == VoiceDictationV2Phase.Connecting
@@ -1399,6 +1517,7 @@ internal fun ThreadVoiceDictationButton(
     val currentOnStop by rememberUpdatedState(onStop)
     val currentOnHoldEngaged by rememberUpdatedState(onHoldEngaged)
     val currentOnSessionModeSettled by rememberUpdatedState(onSessionModeSettled)
+    val currentOnPrewarmInteraction by rememberUpdatedState(onPrewarmInteraction)
     var liveGestureMode by remember { mutableStateOf(VoiceDictationGestureMode.Idle) }
     // Dictation haptics (Artea 12-02, Kirby 12-02, #proj-mobile #467, foundations/haptics): threshold
     // on the frame the mic is confirmed live (Listening, the waveform shows), and again on the frame
@@ -1557,6 +1676,18 @@ internal fun ThreadVoiceDictationButton(
             }
         }
 
+    val hoverPrewarmModifier =
+        Modifier.pointerInput(Unit) {
+            awaitPointerEventScope {
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    if (event.type == PointerEventType.Enter && !currentIsDisabled && !currentIsActive) {
+                        currentOnPrewarmInteraction?.invoke()
+                    }
+                }
+            }
+        }
+
     val buttonBoxSize = RaftTheme.controls.rowHeight ?: VoiceDictationButtonTouchBoxSize
     val pressOverlaySpec =
         resolveVoiceDictationPressOverlaySpec(
@@ -1613,7 +1744,13 @@ internal fun ThreadVoiceDictationButton(
                     Modifier
                         .size(buttonBoxSize)
                         .testTag(ThreadVoiceDictationButtonTestTag)
+                        .then(hoverPrewarmModifier)
                         .then(pointerGestureModifier)
+                        .onFocusChanged { focusState ->
+                            if (focusState.isFocused && !currentIsDisabled && !currentIsActive) {
+                                currentOnPrewarmInteraction?.invoke()
+                            }
+                        }
                         .semantics(mergeDescendants = true) {
                             contentDescription = buttonLabel
                             if (phaseStateDescription != null) {
