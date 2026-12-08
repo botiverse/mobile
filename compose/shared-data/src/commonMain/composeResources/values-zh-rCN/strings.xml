@@ -3483,7 +3483,7 @@
     <string name="settings_computers_bulk_reset_title_one">重启或重置 %1$d 个 Agent</string>
     <string name="settings_computers_bulk_reset_title_many">重启或重置 %1$d 个 Agent</string>
     <string name="settings_computers_bulk_restart">重启</string>
-    <string name="settings_computers_bulk_restart_description">停止并重启选中的 Agent。运行时会话和工作区文件会保留。</string>
+    <string name="settings_computers_bulk_restart_description">接着之前的工作继续。</string>
     <string name="settings_computers_bulk_reset_session">重置会话并重启</string>
     <string name="settings_computers_bulk_reset_session_description">它们不会记得正在进行的对话，记忆和文件都保留。</string>
     <string name="settings_computers_bulk_full_reset">完整重置并重启</string>
@@ -4088,7 +4088,6 @@
     <string name="settings_computers_restart_request_failed">请求重启失败。计算机必须在线。</string>
     <string name="settings_computers_restart_computer_offline">计算机已离线。</string>
     <string name="settings_computers_restart_timed_out">重启超时。请检查计算机是否在线后重试。</string>
-    <string name="settings_computers_up_to_date">已是最新</string>
     <string name="settings_computers_upgrade_to_version">升级到 v%1$s</string>
     <string name="settings_computers_upgrade_confirm">升级</string>
     <string name="settings_computers_upgrade_confirm_message_none">%1$s 会重启并升级到 v%2$s，它会断开连接，直到重新连上。还在工作的 Agent 有几秒钟收尾，之后仍在进行的回合会被打断。</string>

@@ -3480,11 +3480,11 @@
     <string name="settings_computers_bulk_reset_title_one">Reiniciar ou redefinir %1$d agente</string>
     <string name="settings_computers_bulk_reset_title_many">Reiniciar ou redefinir %1$d agentes</string>
     <string name="settings_computers_bulk_restart">Reiniciar</string>
-    <string name="settings_computers_bulk_restart_description">Para e reinicia os agentes selecionados. As sessões do runtime e os arquivos do espaço de trabalho são preservados.</string>
+    <string name="settings_computers_bulk_restart_description">Eles continuam de onde pararam.</string>
     <string name="settings_computers_bulk_reset_session">Redefinir sessão e reiniciar</string>
     <string name="settings_computers_bulk_reset_session_description">Eles não vão lembrar as conversas em andamento. A memória e os arquivos deles são mantidos.</string>
     <string name="settings_computers_bulk_full_reset">Redefinir tudo e reiniciar</string>
-    <string name="settings_computers_bulk_full_reset_description">Exclui a memória e todos os arquivos deles e os inicia do zero.</string>
+    <string name="settings_computers_bulk_full_reset_description">Exclui a memória e todos os arquivos deles e os reinicia do zero.</string>
     <string name="settings_computers_bulk_full_reset_warning">A memória e todos os arquivos deles serão excluídos permanentemente. Essa ação não pode ser desfeita.</string>
     <string name="settings_computers_bulk_stop_title">Parar agentes?</string>
     <string name="settings_computers_bulk_stop_confirm">Parar</string>
@@ -3880,7 +3880,6 @@
     <string name="settings_computers_restart_request_failed">Não foi possível solicitar a reinicialização. O computador precisa estar online.</string>
     <string name="settings_computers_restart_computer_offline">O computador está offline.</string>
     <string name="settings_computers_restart_timed_out">A reinicialização excedeu o tempo limite. Verifique se o computador está online e tente novamente.</string>
-    <string name="settings_computers_up_to_date">Atualizado</string>
     <string name="settings_computers_upgrade_to_version">Atualizar para a v%1$s</string>
     <string name="settings_computers_upgrade_confirm">Atualizar</string>
     <string name="settings_computers_upgrade_confirm_message_none">%1$s reinicia na v%2$s, então ele se desconecta até se reconectar. Agentes ainda trabalhando têm alguns segundos para terminar; turnos ainda em andamento depois disso são interrompidos.</string>
