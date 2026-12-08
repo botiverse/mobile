@@ -39,14 +39,13 @@ import build.raft.app.markdown.ThreadMarkdownTagKind
 import build.raft.app.model.ChannelId
 import build.raft.app.model.MessageId
 import build.raft.app.model.ServerId
+import build.raft.app.data.TaskSnapshot
 import build.raft.app.model.TaskId
-import build.raft.app.model.TaskSnapshot
 import build.raft.app.model.TaskStatus
 import build.raft.app.model.TaskSummary
 import build.raft.app.thread.MarkdownTaskNumberOpenRequestGate
 import build.raft.app.thread.MarkdownTaskNumberOpenResult
 import build.raft.app.thread.RaftThreadScreenPayload
-import build.raft.app.thread.RaftThreadSurfaceKind
 import build.raft.app.thread.ThreadMarkdownRefCancelReason
 import build.raft.app.thread.ThreadMarkdownRefOpenStore
 import build.raft.app.thread.openMarkdownTaskNumberPayload
