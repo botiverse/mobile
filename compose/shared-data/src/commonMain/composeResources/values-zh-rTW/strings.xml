@@ -932,7 +932,7 @@
     <string name="thread_composer_load_members_failed">無法載入成員</string>
     <string name="thread_composer_load_channels_failed">無法載入頻道</string>
     <string name="thread_composer_mention_added">%1$s 已加入 %2$s</string>
-    <string name="thread_composer_mention_notified">已單次通知 %1$s，但對方仍不在 %2$s 中</string>
+    <string name="thread_composer_mention_notified">已向 %1$s 傳送通知，但對方仍不在 %2$s 中</string>
     <string name="thread_composer_mention_add_or_notify">將對方加入 %1$s，或傳送一次性通知。</string>
     <string name="thread_composer_mention_add_hint">將對方加入 %1$s，之後提及時就能收到通知。</string>
     <string name="thread_composer_mention_notify_hint">不新增成員，僅傳送一次性通知。</string>
@@ -941,7 +941,7 @@
     <string name="thread_composer_mention_added_chip">已新增</string>
     <string name="thread_composer_mention_adding_chip">增加中</string>
     <string name="thread_composer_mention_add_chip">新增</string>
-    <string name="thread_composer_mention_notified_chip">已通知</string>
+    <string name="thread_composer_mention_notified_chip">已傳送</string>
     <string name="thread_composer_mention_notifying_chip">通知中</string>
     <string name="thread_composer_mention_notify_chip">通知</string>
     <string name="thread_composer_mention_batch_summary_one">1 位成員不在 %1$s 中</string>
@@ -5636,7 +5636,7 @@
     <string name="upgrade_dialog_seats_member_note">為 %1$s 增加席位需要由伺服器擁有者操作。</string>
     <string name="upgrade_dialog_seats_waiting">請在網頁上完成。席位增加後即可使用。</string>
     <string name="upgrade_dialog_limit_title">已達到免費版的上限</string>
-    <string name="upgrade_dialog_limit_history">免費版只保留最近 30 天的訊息。</string>
+    <string name="upgrade_dialog_limit_history">免費版只顯示最近 30 天的訊息。</string>
     <string name="upgrade_dialog_limit_upload_quota">免費版每月最多可上傳 100 MB，本月的額度已用完。</string>
     <string name="upgrade_dialog_limit_file_size">免費版的單一檔案上限為 50 MB。</string>
     <string name="upgrade_dialog_limit_migration">免費版不包含將 Agent 遷移到另一台電腦。</string>

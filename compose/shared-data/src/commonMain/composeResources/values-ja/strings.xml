@@ -932,7 +932,7 @@
     <string name="thread_composer_load_members_failed">メンバーを読み込めませんでした</string>
     <string name="thread_composer_load_channels_failed">チャンネルを読み込めませんでした</string>
     <string name="thread_composer_mention_added">%1$s を %2$s に追加しました</string>
-    <string name="thread_composer_mention_notified">%1$s に 1 回だけ通知しました — まだ %2$s に参加していません</string>
+    <string name="thread_composer_mention_notified">%1$s に通知を送信しました — まだ %2$s のメンバーではありません</string>
     <string name="thread_composer_mention_add_or_notify">%1$s に追加するか、1 回だけ通知を送信します。</string>
     <string name="thread_composer_mention_add_hint">%1$s に追加すると、今後のメンションが通知されるようになります。</string>
     <string name="thread_composer_mention_notify_hint">追加せずに 1 回だけ通知を送信します。</string>
@@ -941,7 +941,7 @@
     <string name="thread_composer_mention_added_chip">追加済み</string>
     <string name="thread_composer_mention_adding_chip">追加中</string>
     <string name="thread_composer_mention_add_chip">追加</string>
-    <string name="thread_composer_mention_notified_chip">通知済み</string>
+    <string name="thread_composer_mention_notified_chip">送信済み</string>
     <string name="thread_composer_mention_notifying_chip">通知中</string>
     <string name="thread_composer_mention_notify_chip">通知</string>
     <string name="thread_composer_mention_batch_summary_one">1 人が %1$s に参加していません</string>
@@ -5872,7 +5872,7 @@
     <string name="upgrade_dialog_seats_member_note">%1$s にシートを追加できるのはサーバーのオーナーのみです。</string>
     <string name="upgrade_dialog_seats_waiting">ウェブで手続きを完了してください。追加したシートはすぐに使えます。</string>
     <string name="upgrade_dialog_limit_title">無料プランの上限に達しました</string>
-    <string name="upgrade_dialog_limit_history">無料プランでは、直近 30 日分のメッセージのみ保持されます。</string>
+    <string name="upgrade_dialog_limit_history">無料プランでは、直近 30 日分のメッセージだけが表示されます。</string>
     <string name="upgrade_dialog_limit_upload_quota">無料プランでアップロードできるのは月 100 MB までで、今月分を使い切りました。</string>
     <string name="upgrade_dialog_limit_file_size">無料プランでアップロードできるファイルは 1 つあたり 50 MB までです。</string>
     <string name="upgrade_dialog_limit_migration">エージェントを別のコンピューターに移動する機能は無料プランに含まれていません。</string>

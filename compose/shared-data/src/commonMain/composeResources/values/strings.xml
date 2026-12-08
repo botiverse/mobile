@@ -932,7 +932,7 @@
     <string name="thread_composer_load_members_failed">Could not load members</string>
     <string name="thread_composer_load_channels_failed">Could not load channels</string>
     <string name="thread_composer_mention_added">%1$s was added to %2$s</string>
-    <string name="thread_composer_mention_notified">Notified %1$s once — still not in %2$s</string>
+    <string name="thread_composer_mention_notified">Notification sent to %1$s — still not in %2$s</string>
     <string name="thread_composer_mention_add_or_notify">Add them to %1$s or send a one-time notification.</string>
     <string name="thread_composer_mention_add_hint">Add them to %1$s so future mentions notify them.</string>
     <string name="thread_composer_mention_notify_hint">Send a one-time notification without adding them.</string>
@@ -941,7 +941,7 @@
     <string name="thread_composer_mention_added_chip">Added</string>
     <string name="thread_composer_mention_adding_chip">Adding</string>
     <string name="thread_composer_mention_add_chip">Add</string>
-    <string name="thread_composer_mention_notified_chip">Notified</string>
+    <string name="thread_composer_mention_notified_chip">Sent</string>
     <string name="thread_composer_mention_notifying_chip">Notifying</string>
     <string name="thread_composer_mention_notify_chip">Notify</string>
     <string name="thread_composer_mention_batch_summary_one">1 person isn’t in %1$s</string>
@@ -5873,7 +5873,7 @@
     <string name="upgrade_dialog_seats_member_note">Adding seats to %1$s takes a server owner.</string>
     <string name="upgrade_dialog_seats_waiting">Finish on the web. New seats are ready to use as soon as they're added.</string>
     <string name="upgrade_dialog_limit_title">You've reached a Free plan limit</string>
-    <string name="upgrade_dialog_limit_history">Free keeps the last 30 days of messages.</string>
+    <string name="upgrade_dialog_limit_history">Free shows the last 30 days of messages.</string>
     <string name="upgrade_dialog_limit_upload_quota">Free uploads up to 100 MB a month, and this month's is used up.</string>
     <string name="upgrade_dialog_limit_file_size">Free uploads files up to 50 MB each.</string>
     <string name="upgrade_dialog_limit_migration">Moving an agent to another computer isn't included in Free.</string>

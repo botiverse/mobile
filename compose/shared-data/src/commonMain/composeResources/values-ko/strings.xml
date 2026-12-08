@@ -932,7 +932,7 @@
     <string name="thread_composer_load_members_failed">멤버를 불러오지 못했어요</string>
     <string name="thread_composer_load_channels_failed">채널을 불러오지 못했어요</string>
     <string name="thread_composer_mention_added">%1$s 님이 %2$s에 추가됐어요</string>
-    <string name="thread_composer_mention_notified">%1$s 님에게 한 번 알렸어요. 아직 %2$s에 참여하지 않았어요</string>
+    <string name="thread_composer_mention_notified">%1$s 님에게 알림을 보냈어요 — 아직 %2$s에 없어요</string>
     <string name="thread_composer_mention_add_or_notify">%1$s에 추가하거나 한 번만 알림을 보낼 수 있어요.</string>
     <string name="thread_composer_mention_add_hint">%1$s에 추가하면 앞으로 멘션할 때 알림을 받아요.</string>
     <string name="thread_composer_mention_notify_hint">추가하지 않고 한 번만 알림을 보내요.</string>
@@ -941,7 +941,7 @@
     <string name="thread_composer_mention_added_chip">추가됨</string>
     <string name="thread_composer_mention_adding_chip">추가 중</string>
     <string name="thread_composer_mention_add_chip">추가</string>
-    <string name="thread_composer_mention_notified_chip">알림 보냄</string>
+    <string name="thread_composer_mention_notified_chip">보냄</string>
     <string name="thread_composer_mention_notifying_chip">알림 보내는 중</string>
     <string name="thread_composer_mention_notify_chip">알림 보내기</string>
     <string name="thread_composer_mention_batch_summary_one">1명이 %1$s에 참여하지 않았어요</string>
@@ -5636,7 +5636,7 @@
     <string name="upgrade_dialog_seats_member_note">%1$s 서버에는 소유자만 시트를 추가할 수 있어요.</string>
     <string name="upgrade_dialog_seats_waiting">웹에서 마쳐 주세요. 시트가 추가되면 바로 사용할 수 있어요.</string>
     <string name="upgrade_dialog_limit_title">무료 요금제 한도에 도달했어요</string>
-    <string name="upgrade_dialog_limit_history">무료 요금제는 최근 30일 동안의 메시지만 보관해요.</string>
+    <string name="upgrade_dialog_limit_history">무료 요금제에서는 최근 30일 동안의 메시지만 볼 수 있어요.</string>
     <string name="upgrade_dialog_limit_upload_quota">무료 요금제는 매달 100 MB까지 업로드할 수 있는데, 이번 달 한도를 다 썼어요.</string>
     <string name="upgrade_dialog_limit_file_size">무료 요금제에서는 파일당 최대 50 MB까지 업로드할 수 있어요.</string>
     <string name="upgrade_dialog_limit_migration">무료 요금제에는 에이전트를 다른 컴퓨터로 옮기는 기능이 포함되지 않아요.</string>

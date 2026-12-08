@@ -102,6 +102,8 @@ FIXTURES_V3 = [
     ("CODEX_V3_REASONING_EFFORT_SOURCE_JSON", "codex.option-source.reasoning-effort.v3.json"),
     # Codex speed (slock #15382, #15565): dependent_select on the model, shown for multi-tier models.
     ("CODEX_V3_SPEED_SOURCE_JSON", "codex.option-source.speed.v3.json"),
+    # Codex Access: the conformance table below submits it, so it needs the source.
+    ("CODEX_V3_ACCESS_SOURCE_JSON", "codex.option-source.codex-access.v3.json"),
     # Codex speed vs Fast mode by model tier (slock #15565): HIDE fastMode / SHOW speed on the model.
     ("CODEX_V3_SPEED_CONFORMANCE_JSON", "codex.speed.conformance.v3.json"),
     # Codex's v3 model source: a single-tier (gpt-6.2-sol), a multi-tier (gpt-6.2-astra) and a zero-tier

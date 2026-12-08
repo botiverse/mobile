@@ -4,7 +4,7 @@ package build.raft.app.data.runtimeform.v2
 // packages/runtime-form/fixtures/ (the server's exact v2 bodies). Do not edit;
 // re-run the script when slock regenerates its fixtures.
 
-/** fixtures/builtin.form.json, sha256 8023077b58b9c3ddcdb1d7ac870b2d6da021e22f0ed81898521ac5ca09813c90 */
+/** fixtures/builtin.form.json, sha256 143c2226f9215cab72351b678178ddc8c86239d200fc5438e801758123d9d1bb */
 internal const val BUILTIN_V2_FORM_JSON: String = """{
   "protocolVersion": 2,
   "runtimeId": "builtin",
@@ -197,11 +197,10 @@ internal const val BUILTIN_V2_FORM_JSON: String = """{
     ],
     "localization": {
       "providerId": {
-        "label": "Provider",
-        "hint": "Built-in Pi is ready to use without local runtime setup. It uses the provider key entered here."
+        "label": "Provider"
       },
       "apiKey": {
-        "label": "API Key",
+        "label": "API key",
         "placeholder": "sk-..."
       },
       "baseUrl": {
@@ -210,7 +209,7 @@ internal const val BUILTIN_V2_FORM_JSON: String = """{
       },
       "supportsImageInput": {
         "label": "Supports image input",
-        "hint": "Enable only when this gateway endpoint and model accept images."
+        "hint": "Turn on only if this gateway and model accept images."
       },
       "model": {
         "label": "Model",
@@ -222,8 +221,7 @@ internal const val BUILTIN_V2_FORM_JSON: String = """{
         "hint": "Load enabled Pi extensions installed on the computer running this agent. Applying changes restarts a running agent."
       },
       "envVars": {
-        "label": "Environment Variables",
-        "hint": "These will be injected into the runtime command environment."
+        "label": "Environment variables"
       },
       "reasoningEffort": {
         "label": "Reasoning"
@@ -279,7 +277,7 @@ internal const val BUILTIN_V2_FORM_JSON: String = """{
 }
 """
 
-/** fixtures/builtin.edit.json, sha256 b817593f672a1ec7de4f1b8124259f4716c18c0336e9cd63f7ace2d183f24673 */
+/** fixtures/builtin.edit.json, sha256 04fe90968d9c28d91e3a7d16587655cf9097b890714db1e02b84530c44d75b44 */
 internal const val BUILTIN_V2_EDIT_JSON: String = """{
   "protocolVersion": 2,
   "runtimeId": "builtin",
@@ -472,11 +470,10 @@ internal const val BUILTIN_V2_EDIT_JSON: String = """{
     ],
     "localization": {
       "providerId": {
-        "label": "Provider",
-        "hint": "Built-in Pi is ready to use without local runtime setup. It uses the provider key entered here."
+        "label": "Provider"
       },
       "apiKey": {
-        "label": "API Key",
+        "label": "API key",
         "placeholder": "sk-..."
       },
       "baseUrl": {
@@ -485,7 +482,7 @@ internal const val BUILTIN_V2_EDIT_JSON: String = """{
       },
       "supportsImageInput": {
         "label": "Supports image input",
-        "hint": "Enable only when this gateway endpoint and model accept images."
+        "hint": "Turn on only if this gateway and model accept images."
       },
       "model": {
         "label": "Model",
@@ -497,8 +494,7 @@ internal const val BUILTIN_V2_EDIT_JSON: String = """{
         "hint": "Load enabled Pi extensions installed on the computer running this agent. Applying changes restarts a running agent."
       },
       "envVars": {
-        "label": "Environment Variables",
-        "hint": "These will be injected into the runtime command environment."
+        "label": "Environment variables"
       },
       "reasoningEffort": {
         "label": "Reasoning"
@@ -571,7 +567,7 @@ internal const val BUILTIN_V2_EDIT_JSON: String = """{
 }
 """
 
-/** fixtures/kimi-sdk.form.json, sha256 55a4453c2f58050024bc8841c65af96840ebe0730c42fdcacd2c27bc0dd8cdf3 */
+/** fixtures/kimi-sdk.form.json, sha256 53e135bda9491de989699542f002cf5113fda0e1ba521458eacff98cc6492de1 */
 internal const val KIMI_SDK_V2_FORM_JSON: String = """{
   "protocolVersion": 2,
   "runtimeId": "kimi-sdk",
@@ -626,12 +622,10 @@ internal const val KIMI_SDK_V2_FORM_JSON: String = """{
         "hint": "Models available from this computer's Kimi configuration."
       },
       "reasoningEffort": {
-        "label": "Thinking effort",
-        "hint": "Available values are declared by the selected model."
+        "label": "Thinking effort"
       },
       "envVars": {
-        "label": "Environment Variables",
-        "hint": "These will be injected into the runtime command environment."
+        "label": "Environment variables"
       }
     }
   },
@@ -655,7 +649,7 @@ internal const val KIMI_SDK_V2_FORM_JSON: String = """{
 }
 """
 
-/** fixtures/kimi-sdk.edit.json, sha256 91af58774b7a193f5a20a31069539208466334dbd5a4023866294f151782266b */
+/** fixtures/kimi-sdk.edit.json, sha256 d138021a5a142796790b1e68ad89e385bd6fdf1cb804be67c265260d96b63367 */
 internal const val KIMI_SDK_V2_EDIT_JSON: String = """{
   "protocolVersion": 2,
   "runtimeId": "kimi-sdk",
@@ -710,12 +704,10 @@ internal const val KIMI_SDK_V2_EDIT_JSON: String = """{
         "hint": "Models available from this computer's Kimi configuration."
       },
       "reasoningEffort": {
-        "label": "Thinking effort",
-        "hint": "Available values are declared by the selected model."
+        "label": "Thinking effort"
       },
       "envVars": {
-        "label": "Environment Variables",
-        "hint": "These will be injected into the runtime command environment."
+        "label": "Environment variables"
       }
     }
   },
@@ -791,7 +783,7 @@ internal const val CAPABILITIES_V2_FORM_JSON: String = """{
 }
 """
 
-/** fixtures/opencode.form.json, sha256 59d6ebb15c0b4932f83692a83016a1ede0a85adf41db54e829ab3736d18d3416 */
+/** fixtures/opencode.form.json, sha256 dc3d0e39216bbf5a1035ca48d7455318282c04fa183259fbac5911b63ea912da */
 internal const val OPENCODE_V2_FORM_JSON: String = """{
   "protocolVersion": 2,
   "runtimeId": "opencode",
@@ -835,8 +827,7 @@ internal const val OPENCODE_V2_FORM_JSON: String = """{
         "hint": "Models available from this computer's OpenCode configuration."
       },
       "envVars": {
-        "label": "Environment Variables",
-        "hint": "These will be injected into the runtime command environment."
+        "label": "Environment variables"
       }
     }
   },
@@ -860,7 +851,7 @@ internal const val OPENCODE_V2_FORM_JSON: String = """{
 }
 """
 
-/** fixtures/opencode.edit.json, sha256 49028ef003d1c699e68a216897bb67f29e907f881b020f87709379e35022762c */
+/** fixtures/opencode.edit.json, sha256 e5a55b641945f5c5959cb0bcaec3db64d752d44532b4842307994bc2401e5165 */
 internal const val OPENCODE_V2_EDIT_JSON: String = """{
   "protocolVersion": 2,
   "runtimeId": "opencode",
@@ -904,8 +895,7 @@ internal const val OPENCODE_V2_EDIT_JSON: String = """{
         "hint": "Models available from this computer's OpenCode configuration."
       },
       "envVars": {
-        "label": "Environment Variables",
-        "hint": "These will be injected into the runtime command environment."
+        "label": "Environment variables"
       }
     }
   },
@@ -965,7 +955,7 @@ internal const val OPENCODE_V2_FALLBACK_SOURCE_JSON: String = """{
 }
 """
 
-/** fixtures/kimi.edit.json, sha256 b9de5f5677c67fa43d90f82b3bf059742f56408522730ac46a0bd8edd4c7dea3 */
+/** fixtures/kimi.edit.json, sha256 f2d3ada997ed7b4a8a64256ca90985e42075b6eb3dc44e40cc5c7bda0d37f251 */
 internal const val KIMI_CLI_V2_EDIT_JSON: String = """{
   "protocolVersion": 2,
   "runtimeId": "kimi",
@@ -1009,8 +999,7 @@ internal const val KIMI_CLI_V2_EDIT_JSON: String = """{
         "hint": "Models available from this computer's Kimi CLI configuration."
       },
       "envVars": {
-        "label": "Environment Variables",
-        "hint": "These will be injected into the runtime command environment."
+        "label": "Environment variables"
       }
     }
   },
@@ -1056,7 +1045,7 @@ internal const val KIMI_CLI_V2_FALLBACK_SOURCE_JSON: String = """{
 }
 """
 
-/** fixtures/gemini.edit.json, sha256 caaa3e9d1a2acb8ad7c4b20a7302558bee638e14db6d78cf059da5c5cf6e7a0f */
+/** fixtures/gemini.edit.json, sha256 7ad5251b309da36dbb21dacef7de7a89ce4b0fdc8d7d15267c6a94e9e9b0938e */
 internal const val GEMINI_V2_EDIT_JSON: String = """{
   "protocolVersion": 2,
   "runtimeId": "gemini",
@@ -1099,8 +1088,7 @@ internal const val GEMINI_V2_EDIT_JSON: String = """{
         "label": "Model"
       },
       "envVars": {
-        "label": "Environment Variables",
-        "hint": "These will be injected into the runtime command environment."
+        "label": "Environment variables"
       }
     }
   },
@@ -1164,7 +1152,7 @@ internal const val GEMINI_V2_SOURCE_JSON: String = """{
 }
 """
 
-/** fixtures/antigravity.edit.json, sha256 ef11d4b5c18d85a3dc96f3c49797a794ea276bdde801e2049027dd605346c8a5 */
+/** fixtures/antigravity.edit.json, sha256 850d87e88826010f82d0fd3cba432fcdc5b6903e09439cdab94f9ef9066a9396 */
 internal const val ANTIGRAVITY_V2_EDIT_JSON: String = """{
   "protocolVersion": 2,
   "runtimeId": "antigravity",
@@ -1222,7 +1210,6 @@ internal const val ANTIGRAVITY_V2_EDIT_JSON: String = """{
       },
       "reasoningEffort": {
         "label": "Reasoning",
-        "hint": "Available values depend on the selected model.",
         "choices": {
           "off": {
             "label": "No reasoning",
@@ -1259,8 +1246,7 @@ internal const val ANTIGRAVITY_V2_EDIT_JSON: String = """{
         }
       },
       "envVars": {
-        "label": "Environment Variables",
-        "hint": "These will be injected into the runtime command environment."
+        "label": "Environment variables"
       }
     }
   },
@@ -1394,7 +1380,7 @@ internal const val CHOICES_V2_SOURCE_JSON: String = """{
 }
 """
 
-/** fixtures/codex.form.json, sha256 f1ff2ae48f461ce7bd4d3a497907921d662584b646c6ba2c664bd702231531c3 */
+/** fixtures/codex.form.json, sha256 c5c920722e697ee763450b7189b3e6b8b6497346b02fbc02b0bdaf858d5a3d62 */
 internal const val CODEX_V2_FORM_JSON: String = """{
   "protocolVersion": 2,
   "runtimeId": "codex",
@@ -1428,6 +1414,11 @@ internal const val CODEX_V2_FORM_JSON: String = """{
         "type": "boolean",
         "title": "Fast mode"
       },
+      "codexAccess": {
+        "type": "string",
+        "title": "Access",
+        "x-optionSource": "codexAccess"
+      },
       "envVars": {
         "type": "object",
         "title": "Environment Variables",
@@ -1442,6 +1433,7 @@ internal const val CODEX_V2_FORM_JSON: String = """{
       "model",
       "reasoningEffort",
       "fastMode",
+      "codexAccess",
       "envVars"
     ],
     "layout": {
@@ -1457,7 +1449,6 @@ internal const val CODEX_V2_FORM_JSON: String = """{
       },
       "reasoningEffort": {
         "label": "Reasoning",
-        "hint": "Available values depend on the selected model.",
         "choices": {
           "off": {
             "label": "No reasoning",
@@ -1495,11 +1486,28 @@ internal const val CODEX_V2_FORM_JSON: String = """{
       },
       "fastMode": {
         "label": "Fast mode",
-        "hint": "Launch this runtime with higher speed at a higher cost per token."
+        "hint": "Faster replies, at a higher cost per token."
+      },
+      "codexAccess": {
+        "label": "Access",
+        "hint": "Changing it restarts the agent if it's running. It won't remember the conversation in progress. Its memory and files are kept.",
+        "choices": {
+          "full": {
+            "label": "Full access (default)",
+            "description": "No limit on where Codex can write."
+          },
+          "auto": {
+            "label": "Auto",
+            "description": "Codex can write only inside this agent's workspace (and a few folders Raft needs). It can still read the rest of this computer and use the network, so this doesn't separate agents from each other. Background jobs (raft proc) don't work. A git repository at the workspace root can't commit; clone repositories into a folder inside the workspace instead."
+          },
+          "inherit": {
+            "label": "Use this Computer's Codex config",
+            "description": "Codex follows the config.toml in this agent's Codex home: its own CODEX_HOME if you set one in its environment variables, otherwise ~/.codex of the Computer's owner. The agent can usually edit that file, so don't rely on it as a limit: choose Auto to have Raft keep Codex inside the workspace. If the config makes Codex ask for approval, the request is declined, unless Codex's auto-reviewer is on. Background jobs (raft proc) don't work."
+          }
+        }
       },
       "envVars": {
-        "label": "Environment Variables",
-        "hint": "These will be injected into the runtime command environment."
+        "label": "Environment variables"
       }
     }
   },
@@ -1518,12 +1526,20 @@ internal const val CODEX_V2_FORM_JSON: String = """{
       "sourceId": "model",
       "kind": "select",
       "pointer": "/model"
+    },
+    "codexAccess": {
+      "protocolVersion": 1,
+      "runtimeId": "codex",
+      "schemaVersion": "codex.create.v1",
+      "sourceId": "codexAccess",
+      "kind": "select",
+      "pointer": "/codexAccess"
     }
   }
 }
 """
 
-/** fixtures/codex.edit.json, sha256 bef197cf662d748b976d9ba6e5b0633d64a584bcbfb153e7abb8e226aa265b0b */
+/** fixtures/codex.edit.json, sha256 a1bbfc97e4befe73eea9a20ff8fea8216874324c756d21bacbb7acd4e6fd33c7 */
 internal const val CODEX_V2_EDIT_JSON: String = """{
   "protocolVersion": 2,
   "runtimeId": "codex",
@@ -1557,6 +1573,11 @@ internal const val CODEX_V2_EDIT_JSON: String = """{
         "type": "boolean",
         "title": "Fast mode"
       },
+      "codexAccess": {
+        "type": "string",
+        "title": "Access",
+        "x-optionSource": "codexAccess"
+      },
       "envVars": {
         "type": "object",
         "title": "Environment Variables",
@@ -1571,6 +1592,7 @@ internal const val CODEX_V2_EDIT_JSON: String = """{
       "model",
       "reasoningEffort",
       "fastMode",
+      "codexAccess",
       "envVars"
     ],
     "layout": {
@@ -1586,7 +1608,6 @@ internal const val CODEX_V2_EDIT_JSON: String = """{
       },
       "reasoningEffort": {
         "label": "Reasoning",
-        "hint": "Available values depend on the selected model.",
         "choices": {
           "off": {
             "label": "No reasoning",
@@ -1624,11 +1645,28 @@ internal const val CODEX_V2_EDIT_JSON: String = """{
       },
       "fastMode": {
         "label": "Fast mode",
-        "hint": "Launch this runtime with higher speed at a higher cost per token."
+        "hint": "Faster replies, at a higher cost per token."
+      },
+      "codexAccess": {
+        "label": "Access",
+        "hint": "Changing it restarts the agent if it's running. It won't remember the conversation in progress. Its memory and files are kept.",
+        "choices": {
+          "full": {
+            "label": "Full access (default)",
+            "description": "No limit on where Codex can write."
+          },
+          "auto": {
+            "label": "Auto",
+            "description": "Codex can write only inside this agent's workspace (and a few folders Raft needs). It can still read the rest of this computer and use the network, so this doesn't separate agents from each other. Background jobs (raft proc) don't work. A git repository at the workspace root can't commit; clone repositories into a folder inside the workspace instead."
+          },
+          "inherit": {
+            "label": "Use this Computer's Codex config",
+            "description": "Codex follows the config.toml in this agent's Codex home: its own CODEX_HOME if you set one in its environment variables, otherwise ~/.codex of the Computer's owner. The agent can usually edit that file, so don't rely on it as a limit: choose Auto to have Raft keep Codex inside the workspace. If the config makes Codex ask for approval, the request is declined, unless Codex's auto-reviewer is on. Background jobs (raft proc) don't work."
+          }
+        }
       },
       "envVars": {
-        "label": "Environment Variables",
-        "hint": "These will be injected into the runtime command environment."
+        "label": "Environment variables"
       }
     }
   },
@@ -1647,12 +1685,21 @@ internal const val CODEX_V2_EDIT_JSON: String = """{
       "sourceId": "model",
       "kind": "select",
       "pointer": "/model"
+    },
+    "codexAccess": {
+      "protocolVersion": 1,
+      "runtimeId": "codex",
+      "schemaVersion": "codex.create.v1",
+      "sourceId": "codexAccess",
+      "kind": "select",
+      "pointer": "/codexAccess"
     }
   },
   "values": {
     "model": "my-org/codex-custom",
     "reasoningEffort": "high",
     "fastMode": true,
+    "codexAccess": "full",
     "envVars": {
       "EXAMPLE_FLAG": "1"
     }
@@ -1960,7 +2007,7 @@ internal const val CODEX_V2_UNAVAILABLE_SOURCE_JSON: String = """{
 }
 """
 
-/** fixtures/grok.form.json, sha256 0ddbe525407e2d7b8b6fcced5b50594a9fa69ea2aa620a3c46921b5dca2321b7 */
+/** fixtures/grok.form.json, sha256 97072915a2544965fb034cd1100a09dba264edc91785c98c523a23d56cf0d29a */
 internal const val GROK_V2_FORM_JSON: String = """{
   "protocolVersion": 2,
   "runtimeId": "grok",
@@ -2016,7 +2063,6 @@ internal const val GROK_V2_FORM_JSON: String = """{
       },
       "reasoningEffort": {
         "label": "Reasoning",
-        "hint": "Available values depend on the selected model.",
         "choices": {
           "off": {
             "label": "No reasoning",
@@ -2053,8 +2099,7 @@ internal const val GROK_V2_FORM_JSON: String = """{
         }
       },
       "envVars": {
-        "label": "Environment Variables",
-        "hint": "These will be injected into the runtime command environment."
+        "label": "Environment variables"
       }
     }
   },
@@ -2078,7 +2123,7 @@ internal const val GROK_V2_FORM_JSON: String = """{
 }
 """
 
-/** fixtures/claude.form.json, sha256 0436472ecc5f7061c60b7c390a25f23ae9369c81b39846164af43ba375d7a83d */
+/** fixtures/claude.form.json, sha256 c81fd5f643a2f17cbd1e2d1c383041c95fab4cdd0117e815843e3179cc1b04e8 */
 internal const val CLAUDE_V2_FORM_JSON: String = """{
   "protocolVersion": 2,
   "runtimeId": "claude",
@@ -2197,7 +2242,7 @@ internal const val CLAUDE_V2_FORM_JSON: String = """{
     "localization": {
       "provider": {
         "label": "Provider",
-        "hint": "Default leaves Claude Code provider settings untouched. Custom sets ANTHROPIC_BASE_URL and, from the key, ANTHROPIC_API_KEY or ANTHROPIC_AUTH_TOKEN for this agent."
+        "hint": "Default keeps Claude Code's own provider settings on this computer. Custom uses the API URL and key below for this agent."
       },
       "apiUrl": {
         "label": "API URL",
@@ -2208,7 +2253,7 @@ internal const val CLAUDE_V2_FORM_JSON: String = """{
         "hint": "Use Bearer token for a gateway that expects an Authorization header."
       },
       "apiKey": {
-        "label": "API Key",
+        "label": "API key",
         "placeholder": "sk-ant-..."
       },
       "model": {
@@ -2217,7 +2262,6 @@ internal const val CLAUDE_V2_FORM_JSON: String = """{
       },
       "reasoningEffort": {
         "label": "Reasoning",
-        "hint": "Available values depend on the selected model.",
         "choices": {
           "off": {
             "label": "No reasoning",
@@ -2255,16 +2299,15 @@ internal const val CLAUDE_V2_FORM_JSON: String = """{
       },
       "fastMode": {
         "label": "Fast mode",
-        "hint": "Launch this runtime with higher speed at a higher cost per token."
+        "hint": "Faster replies, at a higher cost per token."
       },
       "command": {
-        "label": "Claude Command",
-        "hint": "Executable path or command name; Slock adds the Claude stream-json runtime arguments.",
+        "label": "Claude command",
+        "hint": "The path or command that starts Claude Code.",
         "placeholder": "claude"
       },
       "envVars": {
-        "label": "Environment Variables",
-        "hint": "These will be injected into the runtime command environment."
+        "label": "Environment variables"
       }
     }
   },
@@ -2306,7 +2349,7 @@ internal const val CLAUDE_V2_FORM_JSON: String = """{
 }
 """
 
-/** fixtures/claude.edit.json, sha256 5ab72f75724a679a422f0864ebc9af89e67950d5f73b2f0aed4299716a31a7ef */
+/** fixtures/claude.edit.json, sha256 12e4ca03b79ec9ddb575fa6f9b958f3eb9b518be7e89cae85f060946ae9adb12 */
 internal const val CLAUDE_V2_EDIT_JSON: String = """{
   "protocolVersion": 2,
   "runtimeId": "claude",
@@ -2425,7 +2468,7 @@ internal const val CLAUDE_V2_EDIT_JSON: String = """{
     "localization": {
       "provider": {
         "label": "Provider",
-        "hint": "Default leaves Claude Code provider settings untouched. Custom sets ANTHROPIC_BASE_URL and, from the key, ANTHROPIC_API_KEY or ANTHROPIC_AUTH_TOKEN for this agent."
+        "hint": "Default keeps Claude Code's own provider settings on this computer. Custom uses the API URL and key below for this agent."
       },
       "apiUrl": {
         "label": "API URL",
@@ -2436,7 +2479,7 @@ internal const val CLAUDE_V2_EDIT_JSON: String = """{
         "hint": "Use Bearer token for a gateway that expects an Authorization header."
       },
       "apiKey": {
-        "label": "API Key",
+        "label": "API key",
         "placeholder": "sk-ant-..."
       },
       "model": {
@@ -2445,7 +2488,6 @@ internal const val CLAUDE_V2_EDIT_JSON: String = """{
       },
       "reasoningEffort": {
         "label": "Reasoning",
-        "hint": "Available values depend on the selected model.",
         "choices": {
           "off": {
             "label": "No reasoning",
@@ -2483,16 +2525,15 @@ internal const val CLAUDE_V2_EDIT_JSON: String = """{
       },
       "fastMode": {
         "label": "Fast mode",
-        "hint": "Launch this runtime with higher speed at a higher cost per token."
+        "hint": "Faster replies, at a higher cost per token."
       },
       "command": {
-        "label": "Claude Command",
-        "hint": "Executable path or command name; Slock adds the Claude stream-json runtime arguments.",
+        "label": "Claude command",
+        "hint": "The path or command that starts Claude Code.",
         "placeholder": "claude"
       },
       "envVars": {
-        "label": "Environment Variables",
-        "hint": "These will be injected into the runtime command environment."
+        "label": "Environment variables"
       }
     }
   },
@@ -2778,7 +2819,7 @@ internal const val CLAUDE_V2_FALLBACK_SOURCE_JSON: String = """{
 }
 """
 
-/** fixtures/cursor.form.json, sha256 1ac3f603b452838d62dd31e2a378a2a1529f1eb30f60e85c77f4ac3e4648fbb1 */
+/** fixtures/cursor.form.json, sha256 a6b33a827f7f5ad54985ebc6ce7d9130c7479b189eec7f5f35e80075acacadeb */
 internal const val CURSOR_V2_FORM_JSON: String = """{
   "protocolVersion": 2,
   "runtimeId": "cursor",
@@ -2822,11 +2863,10 @@ internal const val CURSOR_V2_FORM_JSON: String = """{
     "localization": {
       "model": {
         "label": "Model",
-        "hint": "Models available from this computer's Cursor CLI. You can also type a model ID."
+        "hint": "Models Cursor can use on this computer. You can also type a model ID."
       },
       "envVars": {
-        "label": "Environment Variables",
-        "hint": "These will be injected into the runtime command environment."
+        "label": "Environment variables"
       }
     }
   },
@@ -2850,7 +2890,7 @@ internal const val CURSOR_V2_FORM_JSON: String = """{
 }
 """
 
-/** fixtures/cursor.edit.json, sha256 20db99570e974ada8637855fbad1f1a1842dc247b087eb408f18345d39c943f2 */
+/** fixtures/cursor.edit.json, sha256 c703887ef781658f661a073e636b1e08ddb78382965978e3e70ef72b8dc9e78a */
 internal const val CURSOR_V2_EDIT_JSON: String = """{
   "protocolVersion": 2,
   "runtimeId": "cursor",
@@ -2894,11 +2934,10 @@ internal const val CURSOR_V2_EDIT_JSON: String = """{
     "localization": {
       "model": {
         "label": "Model",
-        "hint": "Models available from this computer's Cursor CLI. You can also type a model ID."
+        "hint": "Models Cursor can use on this computer. You can also type a model ID."
       },
       "envVars": {
-        "label": "Environment Variables",
-        "hint": "These will be injected into the runtime command environment."
+        "label": "Environment variables"
       }
     }
   },
@@ -2928,7 +2967,7 @@ internal const val CURSOR_V2_EDIT_JSON: String = """{
 }
 """
 
-/** fixtures/cursor.option-source.fallback.json, sha256 11878b1c1d668846299231392799cb94ba1326bb1c74aa3a4bc303dc58aad286 */
+/** fixtures/cursor.option-source.fallback.json, sha256 938eeee4561f56461239fa519dd77d191e9900adda23b3e0adb958db1de75e3c */
 internal const val CURSOR_V2_FALLBACK_SOURCE_JSON: String = """{
   "protocolVersion": 1,
   "runtimeId": "cursor",
@@ -2938,10 +2977,6 @@ internal const val CURSOR_V2_FALLBACK_SOURCE_JSON: String = """{
   "pointer": "/model",
   "options": [
     {
-      "value": "composer-2-fast",
-      "label": "Composer 2 Fast"
-    },
-    {
       "value": "composer-2",
       "label": "Composer 2"
     },
@@ -2950,7 +2985,7 @@ internal const val CURSOR_V2_FALLBACK_SOURCE_JSON: String = """{
       "label": "Auto"
     }
   ],
-  "defaultValue": "composer-2-fast",
+  "defaultValue": "composer-2",
   "customValueAllowed": true,
   "status": "fallback",
   "reason": "missing_config",
@@ -2958,7 +2993,7 @@ internal const val CURSOR_V2_FALLBACK_SOURCE_JSON: String = """{
 }
 """
 
-/** fixtures/copilot.edit.json, sha256 f81d20d3f03eae13ba2217532afb16fd642e9fecce1de669bf085dcdb1c60cb9 */
+/** fixtures/copilot.edit.json, sha256 dd3b934e62bffe7192f5decb81c399ddbf38d740a641a3afcbe5dbcb47549ed7 */
 internal const val COPILOT_V2_EDIT_JSON: String = """{
   "protocolVersion": 2,
   "runtimeId": "copilot",
@@ -3016,7 +3051,6 @@ internal const val COPILOT_V2_EDIT_JSON: String = """{
       },
       "reasoningEffort": {
         "label": "Reasoning",
-        "hint": "Available values depend on the selected model.",
         "choices": {
           "off": {
             "label": "No reasoning",
@@ -3053,8 +3087,7 @@ internal const val COPILOT_V2_EDIT_JSON: String = """{
         }
       },
       "envVars": {
-        "label": "Environment Variables",
-        "hint": "These will be injected into the runtime command environment."
+        "label": "Environment variables"
       }
     }
   },
@@ -3141,7 +3174,7 @@ internal const val COPILOT_V2_LIVE_SOURCE_JSON: String = """{
 }
 """
 
-/** fixtures/pi.form.json, sha256 0c095a9ed057e3530996845e01a707a6474a865a3cb118792910a634fdc7a6e7 */
+/** fixtures/pi.form.json, sha256 871222506cb1f320ebec1dfb66136a304eb064325a0138e1cba312a1640ad8b9 */
 internal const val PI_V2_FORM_JSON: String = """{
   "protocolVersion": 2,
   "runtimeId": "pi",
@@ -3199,7 +3232,6 @@ internal const val PI_V2_FORM_JSON: String = """{
       },
       "reasoningEffort": {
         "label": "Reasoning",
-        "hint": "Available values depend on the selected model.",
         "choices": {
           "off": {
             "label": "No reasoning",
@@ -3236,8 +3268,7 @@ internal const val PI_V2_FORM_JSON: String = """{
         }
       },
       "envVars": {
-        "label": "Environment Variables",
-        "hint": "These will be injected into the runtime command environment."
+        "label": "Environment variables"
       }
     }
   },
@@ -3261,7 +3292,7 @@ internal const val PI_V2_FORM_JSON: String = """{
 }
 """
 
-/** fixtures/pi.edit.json, sha256 88ce9aee959e7458aa46618546ec4e816b691b3c7344e37d89ac2139849d3271 */
+/** fixtures/pi.edit.json, sha256 6daaf11857332c723673ea21c4f7483b2b792b09eb3dac5902268f31164f6f26 */
 internal const val PI_V2_EDIT_JSON: String = """{
   "protocolVersion": 2,
   "runtimeId": "pi",
@@ -3319,7 +3350,6 @@ internal const val PI_V2_EDIT_JSON: String = """{
       },
       "reasoningEffort": {
         "label": "Reasoning",
-        "hint": "Available values depend on the selected model.",
         "choices": {
           "off": {
             "label": "No reasoning",
@@ -3356,8 +3386,7 @@ internal const val PI_V2_EDIT_JSON: String = """{
         }
       },
       "envVars": {
-        "label": "Environment Variables",
-        "hint": "These will be injected into the runtime command environment."
+        "label": "Environment variables"
       }
     }
   },
@@ -3388,7 +3417,7 @@ internal const val PI_V2_EDIT_JSON: String = """{
 }
 """
 
-/** fixtures/pi.edit.configured.json, sha256 94dc17130d800430bc579d61b88110d185c5b92229787d84b0bc4a62573aa973 */
+/** fixtures/pi.edit.configured.json, sha256 3791c06d19159f1234cf6bd9735f8e7dee0751bd3c9d0c9b8cc9f468436bc5b2 */
 internal const val PI_V2_EDIT_CONFIGURED_JSON: String = """{
   "protocolVersion": 2,
   "runtimeId": "pi",
@@ -3446,7 +3475,6 @@ internal const val PI_V2_EDIT_CONFIGURED_JSON: String = """{
       },
       "reasoningEffort": {
         "label": "Reasoning",
-        "hint": "Available values depend on the selected model.",
         "choices": {
           "off": {
             "label": "No reasoning",
@@ -3483,8 +3511,7 @@ internal const val PI_V2_EDIT_CONFIGURED_JSON: String = """{
         }
       },
       "envVars": {
-        "label": "Environment Variables",
-        "hint": "These will be injected into the runtime command environment."
+        "label": "Environment variables"
       }
     }
   },
@@ -3544,7 +3571,7 @@ internal const val PI_V2_FALLBACK_SOURCE_JSON: String = """{
 }
 """
 
-/** fixtures/pi-sdk.edit.json, sha256 d92ba29ddc86841d9508c49ca663333500f828d2dd7fb85b26d1710055b54617 */
+/** fixtures/pi-sdk.edit.json, sha256 90d80a52e87cd91285da2c0ed12377dbc7f89f582c48029ee4070595a00697f4 */
 internal const val PI_SDK_V2_EDIT_JSON: String = """{
   "protocolVersion": 2,
   "runtimeId": "pi-sdk",
@@ -3676,10 +3703,10 @@ internal const val PI_SDK_V2_EDIT_JSON: String = """{
     "localization": {
       "provider": {
         "label": "Provider",
-        "hint": "Configured uses your machine's Pi auth.json. Other options inject the matching API key as an env var so the Pi SDK picks it up — no auth.json edit on your machine."
+        "hint": "Configured uses this computer's Pi auth.json. Any other provider uses the API key you enter here."
       },
       "apiKey": {
-        "label": "API Key",
+        "label": "API key",
         "placeholder": "sk-..."
       },
       "model": {
@@ -3688,7 +3715,6 @@ internal const val PI_SDK_V2_EDIT_JSON: String = """{
       },
       "reasoningEffort": {
         "label": "Reasoning",
-        "hint": "Available values depend on the selected model.",
         "choices": {
           "off": {
             "label": "No reasoning",
@@ -3730,7 +3756,6 @@ internal const val PI_SDK_V2_EDIT_JSON: String = """{
       },
       "providerReasoningEffort": {
         "label": "Reasoning",
-        "hint": "Available values depend on the selected model.",
         "choices": {
           "off": {
             "label": "No reasoning",
@@ -3767,8 +3792,7 @@ internal const val PI_SDK_V2_EDIT_JSON: String = """{
         }
       },
       "envVars": {
-        "label": "Environment Variables",
-        "hint": "These will be injected into the runtime command environment."
+        "label": "Environment variables"
       }
     }
   },
