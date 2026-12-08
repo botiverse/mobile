@@ -123,9 +123,8 @@ class MembersDirectMessageOpenDedupeTest {
             member = member,
             timeContext = RaftTimeContext(localOffsetMinutes = 0),
             unavailableMessage = "Unable to open direct message",
-            errorTemplate = "%s",
+            errorMessage = "Couldn't open the direct message. Try again.",
             permissionMessage = "no permission",
-            errorStrings = englishErrorPresentationStringsForTest(),
             onUnavailableAction = { unavailable += it },
         )
 

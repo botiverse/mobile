@@ -22,7 +22,6 @@ import androidx.compose.ui.unit.dp
 import build.raft.app.data.ComputerRuntimeRescanResult
 import build.raft.app.data.ServerRuntimeCatalog
 import build.raft.app.data.SettingsComputerRuntimeDetection
-import build.raft.app.data.SettingsComputerRuntimeDetectionReason
 import build.raft.app.data.SettingsComputerRuntimeDetectionStatus
 import build.raft.designsystem.components.RaftButton
 import build.raft.designsystem.components.RaftButtonSize
@@ -175,14 +174,6 @@ internal fun ComputerRuntimeDetectionLine(
             controller != null &&
             failure != ComputerRuntimeRescanError.Forbidden &&
             failure != ComputerRuntimeRescanError.Offline
-    val reasonText =
-        stringResource(
-            when (detection.reason) {
-                SettingsComputerRuntimeDetectionReason.Deadline -> Res.string.settings_computers_runtime_detection_reason_deadline
-                SettingsComputerRuntimeDetectionReason.Cancelled -> Res.string.settings_computers_runtime_detection_reason_cancelled
-                SettingsComputerRuntimeDetectionReason.ChildFailed, null -> Res.string.settings_computers_runtime_detection_reason_child_failed
-            }
-        )
     val bodyText =
         when {
             detecting -> stringResource(Res.string.settings_computers_runtime_detection_pending)
@@ -192,9 +183,10 @@ internal fun ComputerRuntimeDetectionLine(
                         (runtimeCatalog.entry(id) ?: build.raft.app.data.bundledRuntimeEntry(id))
                             ?.displayName?.takeIf { it.isNotBlank() } ?: id
                     }
-                stringResource(Res.string.settings_computers_runtime_detection_incomplete, reasonText, names)
+                // Web slock#18635: the sentence no longer names why detection stopped (detection.reason).
+                stringResource(Res.string.settings_computers_runtime_detection_incomplete, names)
             }
-            else -> stringResource(Res.string.settings_computers_runtime_detection_incomplete_none, reasonText)
+            else -> stringResource(Res.string.settings_computers_runtime_detection_incomplete_none)
         }
     FlowRow(
         modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp).testTag(COMPUTER_RUNTIME_DETECTION_TAG),
@@ -214,8 +206,9 @@ internal fun ComputerRuntimeDetectionLine(
             val errorRes =
                 when (failure) {
                     ComputerRuntimeRescanError.Offline -> Res.string.settings_computers_runtime_detection_rescan_failed_offline
-                    ComputerRuntimeRescanError.NoResult -> Res.string.settings_computers_runtime_detection_rescan_failed_no_result
-                    ComputerRuntimeRescanError.NotSent -> Res.string.settings_computers_runtime_detection_rescan_failed_request_failed
+                    // Web slock#18635: "no result" and "not sent" read as the one generic line.
+                    ComputerRuntimeRescanError.NoResult,
+                    ComputerRuntimeRescanError.NotSent,
                     ComputerRuntimeRescanError.Failed,
                     ComputerRuntimeRescanError.Forbidden -> Res.string.settings_computers_runtime_detection_rescan_failed_generic
                 }

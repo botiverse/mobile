@@ -11,14 +11,14 @@ package `build.raft.app.resources`); no English literals in production UI.
 ## 1. Add the key in all eight files
 
 ```
-compose/shared/src/commonMain/composeResources/values/strings.xml    # en
-compose/shared/src/commonMain/composeResources/values-zh-rCN/strings.xml
-compose/shared/src/commonMain/composeResources/values-ja/strings.xml
-compose/shared/src/commonMain/composeResources/values-zh-rTW/strings.xml
-compose/shared/src/commonMain/composeResources/values-ko/strings.xml
-compose/shared/src/commonMain/composeResources/values-es/strings.xml
-compose/shared/src/commonMain/composeResources/values-pt-rBR/strings.xml
-compose/shared/src/commonMain/composeResources/values-ru/strings.xml
+compose/shared-data/src/commonMain/composeResources/values/strings.xml    # en
+compose/shared-data/src/commonMain/composeResources/values-zh-rCN/strings.xml
+compose/shared-data/src/commonMain/composeResources/values-ja/strings.xml
+compose/shared-data/src/commonMain/composeResources/values-zh-rTW/strings.xml
+compose/shared-data/src/commonMain/composeResources/values-ko/strings.xml
+compose/shared-data/src/commonMain/composeResources/values-es/strings.xml
+compose/shared-data/src/commonMain/composeResources/values-pt-rBR/strings.xml
+compose/shared-data/src/commonMain/composeResources/values-ru/strings.xml
 ```
 - Every new key goes into all eight catalogs in the same PR, at the same position as in
   `values/` (next to its neighbours). CI enforces it: `ComposeResourcesCatalogParityTest`

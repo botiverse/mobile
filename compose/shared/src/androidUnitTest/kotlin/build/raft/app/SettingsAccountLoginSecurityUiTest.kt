@@ -154,7 +154,7 @@ class SettingsAccountLoginSecurityUiTest {
         waitForIdle()
 
         onNodeWithText("iCloud Keychain").assertIsDisplayed()
-        onNodeWithText("Synced").assertIsDisplayed()
+        onNodeWithText("Synced").assertDoesNotExist()
         onNodeWithTag(SettingsAccountPasskeysLastFactorTag).assertExists()
         onNodeWithText("Only 2 backup codes left. Regenerate them so you don't get locked out.").assertExists()
         onNodeWithText("Add in browser").performClick()

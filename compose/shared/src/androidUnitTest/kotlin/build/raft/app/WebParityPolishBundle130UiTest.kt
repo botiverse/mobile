@@ -101,7 +101,7 @@ class WebParityPolishBundle130UiTest {
         }
         waitForIdle()
         onNodeWithTag(COMPUTER_RUNTIME_DETECTION_TAG).assertIsDisplayed()
-        onNodeWithText("Runtime detection did not finish (timed out). Not checked: Codex CLI. Their last known state is shown.").assertIsDisplayed()
+        onNodeWithText("Couldn't finish checking Codex CLI. Their last known state is shown.").assertIsDisplayed()
         onNodeWithTag(COMPUTER_RUNTIME_DETECTION_RETRY_TAG).performClick()
         waitForIdle()
         assertEquals(1, rescanCount)

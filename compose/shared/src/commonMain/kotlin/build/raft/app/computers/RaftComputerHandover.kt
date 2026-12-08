@@ -503,7 +503,7 @@ internal fun RaftComputerHandoverNotice(
         RaftBanner(
             description =
                 AnnotatedString(
-                    stringResource(Res.string.settings_computers_handover_upgrade_first, state.minimumComputerVersion)
+                    stringResource(Res.string.settings_computers_handover_upgrade_first)
                 ),
             status = RaftBannerStatus.Info,
             live = false,

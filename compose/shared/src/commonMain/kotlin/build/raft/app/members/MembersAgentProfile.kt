@@ -268,12 +268,10 @@ private fun MembersAgentRoleHelpDialog(onDismiss: () -> Unit) {
         ) {
             MembersAgentRoleHelpRow(
                 role = stringResource(Res.string.member_role_admin),
-                summary = stringResource(Res.string.member_roles_help_admin_summary),
                 details = stringResource(Res.string.member_roles_help_agent_admin_details)
             )
             MembersAgentRoleHelpRow(
                 role = stringResource(Res.string.member_role_member),
-                summary = stringResource(Res.string.member_roles_help_member_summary),
                 details = stringResource(Res.string.member_roles_help_agent_member_details)
             )
         }
@@ -283,13 +281,12 @@ private fun MembersAgentRoleHelpDialog(onDismiss: () -> Unit) {
 @Composable
 internal fun MembersAgentRoleHelpRow(
     role: String,
-    summary: String,
     details: String
 ) {
+    // Web slock#18632 dropped the one-line summary under each role: the details say it.
     RaftCard(
         modifier = Modifier.fillMaxWidth(),
-        title = role,
-        description = summary
+        title = role
     ) {
         RaftText(
             text = details,

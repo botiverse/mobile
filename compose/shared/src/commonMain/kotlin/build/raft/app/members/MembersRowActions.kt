@@ -404,11 +404,8 @@ internal fun rememberMembersRowActions(
     timeContext: RaftTimeContext? = null,
 ): MembersRowActions {
     val scope = rememberCoroutineScope()
-    val errorStrings = localizedErrorPresentationStrings()
     val unavailableMessage = stringResource(Res.string.member_error_open_direct_message)
-    val errorTemplate =
-        stringResource(Res.string.member_error_open_direct_message_detail, MembersRowSentinel)
-            .replace(MembersRowSentinel, "%1\$s")
+    val errorMessage = stringResource(Res.string.member_error_open_direct_message_detail)
     val permissionMessage = stringResource(Res.string.member_error_open_direct_message_permission)
     val sharedStores = remember(bridge) { RaftSharedStoreRegistry.get(bridge) }
     val authStore = remember(sharedStores, storeScope) { sharedStores.authStore(storeScope) }
@@ -432,9 +429,8 @@ internal fun rememberMembersRowActions(
         }
     val latestEdit by rememberUpdatedState(onEditAgent)
     val latestOpenInShell by rememberUpdatedState(openInShell)
-    val latestErrorStrings by rememberUpdatedState(errorStrings)
     val latestUnavailable by rememberUpdatedState(unavailableMessage)
-    val latestErrorTemplate by rememberUpdatedState(errorTemplate)
+    val latestErrorMessage by rememberUpdatedState(errorMessage)
     val latestPermission by rememberUpdatedState(permissionMessage)
     val latestTimeContext by rememberUpdatedState(timeContext)
     return remember(viewerRole, currentUserId, currentServerId, pager, storeScope, bridge) {
@@ -453,9 +449,8 @@ internal fun rememberMembersRowActions(
                             member = member,
                             timeContext = latestTimeContext,
                             unavailableMessage = latestUnavailable,
-                            errorTemplate = latestErrorTemplate,
+                            errorMessage = latestErrorMessage,
                             permissionMessage = latestPermission,
-                            errorStrings = latestErrorStrings,
                             onUnavailableAction = { bridge.toast(it) },
                             onErrorAction = { message, traceId -> bridge.errorToast(message, traceId) },
                         )
@@ -485,5 +480,3 @@ internal fun rememberMembersRowActions(
         )
     }
 }
-
-private const val MembersRowSentinel = "__RAFT_MEMBERS_ROW_NAME__"

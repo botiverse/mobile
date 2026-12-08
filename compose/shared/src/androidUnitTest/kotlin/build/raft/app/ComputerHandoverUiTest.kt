@@ -198,7 +198,7 @@ class ComputerHandoverUiTest {
         onNodeWithTag(RAFT_HANDOVER_HOW_TAG).assertIsDisplayed()
         onNodeWithText("raft-computer handover accept /home on that machine", substring = true).assertIsDisplayed()
         onNodeWithTag(RAFT_HANDOVER_REGISTRANT_TAG).assertIsDisplayed()
-        onNodeWithText("registered to the person who attached it, so it becomes registered to the new person too", substring = true)
+        onNodeWithText("After the handover, they can delete this Computer", substring = true)
             .assertIsDisplayed()
         onNodeWithTag(RAFT_HANDOVER_SIGN_INS_TAG).assertIsDisplayed()
         onNodeWithText("Your Claude and Codex sign-ins on studio-mac stay in use there after the handover: sign out of them on that machine.")
@@ -255,7 +255,7 @@ class ComputerHandoverUiTest {
         )
         onAllNodesWithTag(RAFT_COMPUTER_HANDOVER_BUTTON_TAG).assertCountEquals(0)
         onNodeWithTag(RAFT_COMPUTER_HANDOVER_UPGRADE_FIRST_TAG).assertIsDisplayed()
-        onNodeWithText("Upgrade this Computer first: handing it over needs Raft Computer 1.25.16 or later.")
+        onNodeWithText("Update this Computer to hand it over.")
             .assertIsDisplayed()
     }
 

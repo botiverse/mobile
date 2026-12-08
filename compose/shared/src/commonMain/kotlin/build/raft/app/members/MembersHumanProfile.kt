@@ -952,17 +952,14 @@ private fun MembersHumanRoleHelpDialog(onDismiss: () -> Unit) {
         ) {
             MembersAgentRoleHelpRow(
                 role = stringResource(Res.string.member_role_owner),
-                summary = stringResource(Res.string.member_roles_help_owner_summary),
                 details = stringResource(Res.string.member_roles_help_owner_details)
             )
             MembersAgentRoleHelpRow(
                 role = stringResource(Res.string.member_role_admin),
-                summary = stringResource(Res.string.member_roles_help_admin_summary),
                 details = stringResource(Res.string.member_roles_help_human_admin_details)
             )
             MembersAgentRoleHelpRow(
                 role = stringResource(Res.string.member_role_member),
-                summary = stringResource(Res.string.member_roles_help_member_summary),
                 details = stringResource(Res.string.member_roles_help_human_member_details)
             )
         }

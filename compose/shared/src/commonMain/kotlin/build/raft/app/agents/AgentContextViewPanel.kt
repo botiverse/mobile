@@ -52,7 +52,6 @@ import build.raft.app.data.AgentContextViewSourceKind
 import build.raft.app.data.AgentContextViewStatus
 import build.raft.app.data.AgentContextViewStatusEntry
 import build.raft.app.data.AgentContextViewStatusState
-import build.raft.app.data.AgentContextViewTooLargeCause
 import build.raft.app.data.AgentContextViewVerification
 import build.raft.app.data.MobileUiErrorCode
 import build.raft.app.data.MobileUiErrorSurface
@@ -725,16 +724,9 @@ private fun AgentContextFailureBanner(
                 )
             AgentContextViewBannerReason.Expired ->
                 stringResource(Res.string.agent_context_view_expired)
+            // Web slock#18632: one sentence whatever made it too large (the cause stays in tooLargeCause).
             AgentContextViewBannerReason.TooLarge ->
-                when (state.tooLargeCause) {
-                    AgentContextViewTooLargeCause.SessionFile ->
-                        stringResource(Res.string.agent_context_view_too_large_session_file)
-                    AgentContextViewTooLargeCause.Request ->
-                        stringResource(Res.string.agent_context_view_too_large_request)
-                    AgentContextViewTooLargeCause.RestoreLimit ->
-                        stringResource(Res.string.agent_context_view_too_large_restore_limit)
-                    null -> stringResource(Res.string.agent_context_view_too_large)
-                }
+                stringResource(Res.string.agent_context_view_too_large)
             AgentContextViewBannerReason.ReadFailed ->
                 if (!ownerName.isNullOrBlank()) {
                     stringResource(Res.string.agent_context_view_read_failed, computerName, ownerName)

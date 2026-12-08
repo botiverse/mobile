@@ -154,7 +154,7 @@ class SettingsAccountDisconnectPreviewUiTest {
             onNodeWithText("Botiverse · 2 agents stop").assertExists()
             onNodeWithText("Quiet Box").assertExists()
             onNodeWithText("Lab · No agents on it").assertExists()
-            onNodeWithText("raft-computer setup --machine", substring = true).assertExists()
+            onNodeWithText("To reconnect a Computer later, follow the steps on its page under Computers.", substring = true).assertExists()
         }
 
     @Test
@@ -249,7 +249,7 @@ class SettingsAccountDisconnectPreviewUiTest {
             onNodeWithTag(SettingsPasswordDisconnectNamedTag).assertExists()
             onNodeWithText("Studio Mac").assertExists()
             onNodeWithText("Botiverse · 2 agents stop").assertExists()
-            onNodeWithText("raft-computer setup --machine", substring = true).assertExists()
+            onNodeWithText("To reconnect a Computer later, follow the steps on its page under Computers.", substring = true).assertExists()
         }
 
     @Test

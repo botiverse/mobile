@@ -172,7 +172,7 @@ class ComputerDetailUsageUiTest {
         onNodeWithTag(RAFT_COMPUTER_DETAIL_DISK_LOW_BANNER_TAG).assertIsDisplayed()
         onNodeWithText("Low disk space: 10.0 GB free of 500.0 GB").assertIsDisplayed()
         onNodeWithText(
-            "Agents on this computer may fail to save work or start. Raft removes its own old migration data automatically; if space stays low, free up space on this computer.",
+            "Agents on this Computer may fail to save work or start. Free up disk space on it.",
         ).assertIsDisplayed()
 
         onNodeWithTag(RAFT_COMPUTER_DETAIL_RESOURCES_TAG).assertIsDisplayed()

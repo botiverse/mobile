@@ -311,18 +311,6 @@ private fun SettingsAccountPasskeyRow(
                 )
             }
         },
-        titleTrailing =
-            if (passkey.synced) {
-                {
-                    RaftBadge(
-                        text = stringResource(Res.string.settings_account_passkeys_synced),
-                        appearance = RaftBadgeAppearance.Soft,
-                        variant = RaftBadgeVariant.Default,
-                    )
-                }
-            } else {
-                null
-            },
         trailing = {
             Box {
                 RaftIconButton(

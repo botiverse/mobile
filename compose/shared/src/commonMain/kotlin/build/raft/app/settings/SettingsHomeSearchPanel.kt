@@ -20,7 +20,6 @@ import build.raft.designsystem.components.RaftButton
 import build.raft.designsystem.components.RaftButtonVariant
 import build.raft.designsystem.components.RaftButtonSize
 import build.raft.designsystem.components.RaftGlyph
-import build.raft.designsystem.components.RaftSearchResultDescription
 import build.raft.designsystem.components.RaftSearchResultIcon
 import build.raft.designsystem.components.RaftSearchResultRow
 import build.raft.designsystem.components.RaftSearchResultTitle
@@ -1561,7 +1560,6 @@ private fun SharedHomeSearchEverywhereRow(query: String, onClick: () -> Unit) {
             onClick = onClick,
             modifier = Modifier.testTag("search-everywhere"),
             leading = { RaftSearchResultIcon(RaftGlyph.Search) },
-            description = { RaftSearchResultDescription(stringResource(Res.string.search_scope_everywhere_hint)) },
         ) {
             RaftSearchResultTitle(
                 if (trimmed.isEmpty()) {

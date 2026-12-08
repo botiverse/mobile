@@ -371,27 +371,24 @@ internal fun MembersAgentIssueReportDialog(
 }
 
 /**
- * The submit error as web ReportIssueDialog words it: the failed step's label, then what went
- * wrong (`stepError`); a server mismatch is web `serverUnavailable`, an unexpected failure web
- * `submitFailed`.
+ * The submit error as web ReportIssueDialog words it: "Couldn't send the report", then what went
+ * wrong (`stepError`; web slock#18635 folded the five step labels into `sendFailed`); a server
+ * mismatch is web `serverUnavailable`, an unexpected failure web `submitFailed`.
  */
 @Composable
 internal fun membersAgentIssueReportErrorMessage(error: ScreenError, detail: String): String {
     val code = error.code
-    val step =
-        when {
-            code.startsWith("agent_issue_report_messages_failed") || code == "agent_issue_report_hash_failed" ->
-                Res.string.member_report_issue_step_collect_failed
-            code.startsWith("agent_issue_report_attestation_failed") -> Res.string.member_report_issue_step_attestation_failed
-            code.startsWith("agent_issue_report_create_failed") -> Res.string.member_report_issue_step_create_failed
-            code.startsWith("agent_issue_report_upload_failed") -> Res.string.member_report_issue_step_upload_failed
-            code.startsWith("agent_issue_report_complete_failed") -> Res.string.member_report_issue_step_complete_failed
-            else -> null
-        }
+    val stepFailed =
+        code.startsWith("agent_issue_report_messages_failed") ||
+            code == "agent_issue_report_hash_failed" ||
+            code.startsWith("agent_issue_report_attestation_failed") ||
+            code.startsWith("agent_issue_report_create_failed") ||
+            code.startsWith("agent_issue_report_upload_failed") ||
+            code.startsWith("agent_issue_report_complete_failed")
     if (code == AGENT_ISSUE_REPORT_PRIVACY_MODE_ON) return stringResource(Res.string.member_report_issue_privacy_mode_on)
     if (code == AGENT_ISSUE_REPORT_PRIVACY_MODE_UNKNOWN) return stringResource(Res.string.member_report_issue_privacy_mode_unknown)
     return when {
-        step != null -> "${stringResource(step)}: $detail"
+        stepFailed -> "${stringResource(Res.string.member_report_issue_send_failed)}: $detail"
         code == "agent_issue_report_server_mismatch" -> stringResource(Res.string.member_report_issue_server_unavailable)
         code == "agent_issue_report_failed" || code == AGENT_ISSUE_REPORT_UNCONFIGURED ->
             stringResource(Res.string.member_report_issue_submit_failed)

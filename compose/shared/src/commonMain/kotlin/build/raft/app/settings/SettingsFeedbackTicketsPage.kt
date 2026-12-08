@@ -38,8 +38,6 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -1061,25 +1059,17 @@ private fun FeedbackTicketList(
 
 /**
  * Web FeedbackAgentHint (slock #14053): any agent can draft feedback. It promotes one feature at the
- * top of a list page, so it is an info Banner (one line with a bold lead, its Info icon, small): no
+ * top of a list page, so it is an info Banner (one line, its Info icon, small): no
  * button, so New Feedback stays the page's one action, and no ×. Part of the page rather than news,
  * so it is not announced as live. Gone once this person has sent an agent's draft (#14076,
  * [SettingsFeedbackTicketsState.showAgentHint]).
  */
 @Composable
 private fun FeedbackAgentHint(modifier: Modifier = Modifier) {
-    val lead = stringResource(Res.string.settings_feedback_agent_hint_lead)
-    val text = stringResource(Res.string.settings_feedback_agent_hint, lead)
-    val description =
-        remember(lead, text) {
-            buildAnnotatedString {
-                append(text)
-                val start = text.indexOf(lead)
-                if (start >= 0) addStyle(SpanStyle(fontWeight = FontWeight.Bold), start, start + lead.length)
-            }
-        }
+    // Web slock#18632 dropped the bold "Did you know?" lead: the hint is one plain sentence.
+    val text = stringResource(Res.string.settings_feedback_agent_hint)
     Box(modifier.testTag(SettingsFeedbackAgentHintTag)) {
-        RaftBanner(description = description, status = RaftBannerStatus.Info, size = RaftBannerSize.Sm, live = false)
+        RaftBanner(description = AnnotatedString(text), status = RaftBannerStatus.Info, size = RaftBannerSize.Sm, live = false)
     }
 }
 

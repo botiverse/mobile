@@ -110,7 +110,6 @@ private fun AddComputerCodeField(code: AddComputerCodeState, onIntent: (SharedSe
             val submit = { if (code.canSubmit) onIntent(SharedSettingsIntent.SubmitAddComputerCode) }
             RaftField(
                 label = stringResource(Res.string.settings_computers_code_label),
-                description = stringResource(Res.string.settings_computers_code_hint),
             ) {
                 RaftTextField(
                     value = value,

@@ -40,8 +40,8 @@ import org.robolectric.annotation.GraphicsMode
  * and the list's rows of tickets filed on other clients ending their metadata with it (option G).
  *
  * The ticket list on a 390dp phone with the agent tip at its top (web
- * FeedbackAgentHint, botiverse/slock 0d4ec9fd4f58 #14053): a small info Banner, one line with a bold
- * lead, no button and no ×, above New Feedback. Light and dark in English, and Simplified Chinese.
+ * FeedbackAgentHint, botiverse/slock 0d4ec9fd4f58 #14053): a small info Banner, one plain line (no bold
+ * lead since slock#18632), no button and no ×, above New Feedback. Light and dark in English, and Simplified Chinese.
  * The production screen with fixed state; verify / record as [RaftRobolectricScreenshot].
  */
 @RunWith(RobolectricTestRunner::class)

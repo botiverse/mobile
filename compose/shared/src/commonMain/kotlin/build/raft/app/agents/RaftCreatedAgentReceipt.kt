@@ -300,9 +300,8 @@ internal fun DataResult<OpenDirectMessageResult>.openCreatedAgentDirectMessage(
     openInShell: ((ThreadLaunchConversationIdentity) -> Boolean)?,
     timeContext: RaftTimeContext?,
     copy: RaftCreatedAgentToastCopy,
-    errorTemplate: String,
+    errorMessage: String,
     permissionMessage: String,
-    errorStrings: ErrorPresentationStrings,
     toast: (String) -> Unit,
     errorToast: (message: String, traceId: String?) -> Unit,
 ) = openMembersDirectMessageResult(
@@ -312,9 +311,8 @@ internal fun DataResult<OpenDirectMessageResult>.openCreatedAgentDirectMessage(
     member = agent,
     timeContext = timeContext,
     unavailableMessage = copy.openFailed(agent.displayName),
-    errorTemplate = errorTemplate,
+    errorMessage = errorMessage,
     permissionMessage = permissionMessage,
-    errorStrings = errorStrings,
     onUnavailableAction = toast,
     onErrorAction = errorToast,
 )
@@ -335,10 +333,7 @@ internal fun rememberRaftCreatedAgentReceipt(
 ): RaftCreatedAgentReceipt {
     val toastHost = LocalRaftToastHostState.current
     val copy = raftCreatedAgentToastCopy()
-    val errorStrings = localizedErrorPresentationStrings()
-    val errorTemplate =
-        stringResource(Res.string.member_error_open_direct_message_detail, CreatedAgentToastSentinel)
-            .replace(CreatedAgentToastSentinel, "%1\$s")
+    val errorMessage = stringResource(Res.string.member_error_open_direct_message_detail)
     val permissionMessage = stringResource(Res.string.member_error_open_direct_message_permission)
     val sharedStores = remember(bridge) { RaftSharedStoreRegistry.get(bridge) }
     val authStore = remember(sharedStores, storeScope) { sharedStores.authStore(storeScope) }
@@ -365,9 +360,8 @@ internal fun rememberRaftCreatedAgentReceipt(
                 openInShell = openInShell,
                 timeContext = timeContext,
                 copy = copy,
-                errorTemplate = errorTemplate,
+                errorMessage = errorMessage,
                 permissionMessage = permissionMessage,
-                errorStrings = errorStrings,
                 toast = { bridge.toast(it) },
                 errorToast = { message, traceId -> bridge.errorToast(message, traceId) },
             )

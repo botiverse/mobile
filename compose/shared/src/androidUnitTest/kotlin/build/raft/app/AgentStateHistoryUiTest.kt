@@ -145,7 +145,7 @@ class AgentStateHistoryUiTest {
         waitForIdle()
 
         onNodeWithTag(SETTINGS_STATE_HISTORY_READS_SECTION_TAG).assertIsDisplayed()
-        onNodeWithText("Admin agents can read any agent's states and times on this server with raft agent state-history", substring = true)
+        onNodeWithText("Admin agents can read any agent's states and times on this server; member agents can't.", substring = true)
             .assertIsDisplayed()
         onNodeWithText("Warden → Kirby").assertIsDisplayed()
         onNodeWithText("1 state change", substring = true).assertIsDisplayed()

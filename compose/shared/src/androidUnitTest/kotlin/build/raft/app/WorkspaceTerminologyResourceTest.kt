@@ -52,7 +52,7 @@ class WorkspaceTerminologyResourceTest {
         }
 
     private fun isAgentFilesystemKey(key: String): Boolean =
-        key !in SERVER_SCOPE_KEYS_IN_AGENT_DOMAINS && AGENT_FILESYSTEM_KEY_PREFIXES.any(key::startsWith)
+        AGENT_FILESYSTEM_KEY_PREFIXES.any(key::startsWith)
 
     private fun isZhCatalog(name: String): Boolean =
         name.substringAfterLast('/').let { it.startsWith("zh") || it.startsWith("values-zh") }
@@ -122,9 +122,5 @@ class WorkspaceTerminologyResourceTest {
                 "settings_archived_agents_workspace_",
                 "settings_archived_agents_view_workspace"
             )
-
-        // Keys inside those domains that still mean the Raft server ("connect the daemon to this
-        // workspace").
-        val SERVER_SCOPE_KEYS_IN_AGENT_DOMAINS = setOf("settings_computers_install_daemon_hint")
     }
 }

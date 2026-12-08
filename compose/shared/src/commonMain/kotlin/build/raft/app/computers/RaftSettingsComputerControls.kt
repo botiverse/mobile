@@ -487,9 +487,7 @@ private fun RaftComputerBringOnlineBlock(context: RaftComputerControlsContext) {
         }
         if (commands != null) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                RaftComputerHelp(
-                    stringResource(Res.string.settings_computers_bring_online_restart_detail, context.commandContext?.serverSlug?.trim()?.trimStart('/').orEmpty())
-                )
+                RaftComputerHelp(stringResource(Res.string.settings_computers_bring_online_restart_detail))
                 RaftComputerCommandLine(commands.restart, context.onCopy)
             }
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -549,7 +547,7 @@ internal fun RaftComputerServiceCard(context: RaftComputerControlsContext) {
             if (restart != null) {
                 RaftComputerRestartProgressLine(restart)
             } else {
-                RaftComputerHelp(raftComputerCardSentence(card, upgrade.tier))
+                raftComputerCardSentence(card, upgrade.tier)?.let { RaftComputerHelp(it) }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (card !is RaftComputerCardState.Upgrading) {
                         RaftButton(
@@ -647,14 +645,14 @@ internal fun RaftComputerServiceCard(context: RaftComputerControlsContext) {
     }
 }
 
-/** The card's status sentence for [card] (web `statusSentence`). */
+/** The card's status sentence for [card] (web `statusSentence`); none when it is up to date (a normal state gets no label). */
 @Composable
-private fun raftComputerCardSentence(card: RaftComputerCardState, tier: RaftComputerVersionTier): String =
+private fun raftComputerCardSentence(card: RaftComputerCardState, tier: RaftComputerVersionTier): String? =
     when (card) {
         RaftComputerCardState.Reinstall -> stringResource(Res.string.settings_computers_upgrade_status_reinstall)
         RaftComputerCardState.Reading -> stringResource(Res.string.settings_computers_upgrade_status_reading)
         RaftComputerCardState.CannotCheck -> stringResource(Res.string.settings_computers_upgrade_status_cannot_check)
-        RaftComputerCardState.UpToDate -> stringResource(Res.string.settings_computers_upgrade_status_up_to_date)
+        RaftComputerCardState.UpToDate -> null
         is RaftComputerCardState.Upgrading ->
             when {
                 // Reconciler step 13 (slock #13506): the Computer first waits for this server's agents.
