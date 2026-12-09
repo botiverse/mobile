@@ -59,7 +59,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 /**
- * JVM screenshots of the Computers page, light and dark, with its header, the counts and the
+ * JVM screenshots of the Computers page, light and dark, with its page header, the counts and the
  * toolbar (search, Status, Runtime, Group, Sort, Cards / List, Add Computer on RaftFitToolbar,
  * given way to the phone's width as the web's FitToolbar does). Cards (`settings.computers`): web ComputersRack cards for an online computer, one with
  * an upgrade, one below the version floor, one with low disk and more agents than one line holds,
@@ -75,7 +75,7 @@ import org.robolectric.annotation.GraphicsMode
  * lines: the name with the agent count and Low disk and the version (or Offline) at the right, the
  * owner line, the agents on one scrolling line (gpu-rig's fade at the end), the runtime cells, and
  * the next step; no Disk / Memory, no ⋯. Four usage runtimes and Other do not fit 390dp at their
- * full width, so there is no runtime header: each block names its own cells (artin, dm #213).
+ * full width, so no shared runtime row sits above the groups: each block names its own cells (artin, dm #213).
  * Toolbar (#proj-mobile:#60): every capture has it under the counts, Cards / List and Add Computer
  * at its end (web ComputersRackToolbar, slock #14149); with no sort chosen the list is Needs
  * attention first over Mine first (web #14479, #15534): build-box (update available) leads, then

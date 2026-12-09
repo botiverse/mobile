@@ -73,6 +73,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.semantics.contentDescription
@@ -1168,9 +1169,18 @@ private fun RaftComputersRackBody(
         // above the values with group titles and name lines between. Every block names its own
         // cells, as many a line as fit: one row on a wide window, wrapping on a phone.
         // The blocks pad the horizontal safe area (a landscape phone's cutout or side bar) inside
-        // their 16dp edges, so the cells get what is left of both.
+        // their 16dp edges, minus what an outer layout (the nav rail, a split pane) has already
+        // consumed. A zero-height probe takes the same padding modifier to read the width the
+        // blocks really get, so the cells count against what is left.
         val safeArea = LocalRaftSafeAreaInsets.current
-        val cellsRoom = maxWidth - RaftComputerBlockEdge * 2 - safeArea.left.coerceAtLeast(0.dp) - safeArea.right.coerceAtLeast(0.dp)
+        val density = LocalDensity.current
+        var paddedWidthPx by remember { mutableStateOf<Int?>(null) }
+        val paddedWidth = paddedWidthPx?.let { with(density) { it.toDp() } }
+            ?: (maxWidth - safeArea.left.coerceAtLeast(0.dp) - safeArea.right.coerceAtLeast(0.dp))
+        Box(Modifier.fillMaxWidth().height(0.dp).raftSafeAreaHorizontalPadding()) {
+            Box(Modifier.fillMaxWidth().onSizeChanged { paddedWidthPx = it.width })
+        }
+        val cellsRoom = paddedWidth - RaftComputerBlockEdge * 2
         val labeledCellColumns = raftRackLabeledCellColumns(cellsRoom, LocalDensity.current.fontScale)
         Column(Modifier.fillMaxSize()) {
             // Web ComputersRack cards: one column on a phone, a grid of cards at least 250dp wide on
@@ -1882,7 +1892,7 @@ internal fun raftComputerUpgradeFailureHintText(hint: SettingsComputerUpgradeFai
 private val RaftComputerBlockEdge = 16.dp
 
 /** Web `phoneRuntimeGrid`'s 96dp usage cell, 8dp apart: a named cell's least width and its gap. */
-private val RaftRackPhoneUsageCellMax = 96.dp
+private val RaftRackNamedCellMin = 96.dp
 private val RaftRackPhoneCellGap = 8.dp
 
 /**
@@ -1891,7 +1901,7 @@ private val RaftRackPhoneCellGap = 8.dp
  * widens the cell with them: at 1.3 a phone gets two cells a line, not three cut to "Antigra…".
  */
 internal fun raftRackLabeledCellColumns(available: Dp, fontScale: Float = 1f): Int {
-    val cell = RaftRackPhoneUsageCellMax * fontScale.coerceAtLeast(1f)
+    val cell = RaftRackNamedCellMin * fontScale.coerceAtLeast(1f)
     return ((available + RaftRackPhoneCellGap) / (cell + RaftRackPhoneCellGap)).toInt().coerceAtLeast(1)
 }
 
@@ -2071,7 +2081,7 @@ private fun RaftComputerRackLabeledCells(
     }
 }
 
-/** A labeled cell's name: the runtime's mark (none for Other) and its short name, as the list header has them. */
+/** A labeled cell's name: the runtime's mark (none for Other) and its short name, as the runtime cells' own line has them. */
 @Composable
 private fun RaftRackCellLabel(name: String, runtimeId: String?) {
     val muted = RaftTheme.colors.foregroundMuted
@@ -2686,7 +2696,7 @@ private fun raftRackUsageLine(
     }
 }
 
-/** A runtime's short name on a card line or the list's header ("Claude", "Codex"): the first word of its name. */
+/** A runtime's short name on a card line or a list cell's name ("Claude", "Codex"): the first word of its name. */
 internal fun raftRackRuntimeShortName(runtimeId: String, runtimeCatalog: ServerRuntimeCatalog): String {
     val name = runtimeCatalog.entry(runtimeId)?.displayName ?: raftAgentRuntimeDisplayName(runtimeId)
     return name.substringBefore(' ').ifBlank { runtimeId }

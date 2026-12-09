@@ -1,8 +1,13 @@
 package build.raft.app
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ComposeUiTest
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertTextEquals
@@ -20,6 +25,7 @@ import build.raft.app.resources.StringDesc
 import build.raft.app.data.stringDescLocaleType
 import build.raft.designsystem.components.LocalRaftSafeAreaInsets
 import build.raft.designsystem.components.RaftSafeAreaInsets
+import build.raft.designsystem.components.raftConsumeSafeAreaHorizontal
 import build.raft.designsystem.theme.RaftAppearance
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
@@ -89,7 +95,13 @@ class ComputersRackGroupedListUiTest {
             onNodeWithTag(COMPUTERS_RACK_COUNTS_ATTENTION_TAG).fetchSemanticsNode().config[SemanticsActions.OnClick].label,
         )
         // A cell's name is for the eye: the cell under it already says its runtime.
-        onAllNodes(hasTestTag(RaftComputersRackTags.CellLabel) and hasText("Claude", substring = true)).assertCountEquals(0)
+        // The labels do render (unmerged)...
+        assertTrue(onAllNodes(hasTestTag(RaftComputersRackTags.CellLabel), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty(), "no cell labels found")
+        // ...but the merged tree a screen reader walks has no node whose text is a bare short name
+        // ("Claude"): without clearAndSetSemantics the label's Text merges up into its row.
+        val spoken = onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.Text)).fetchSemanticsNodes()
+            .flatMap { it.config[SemanticsProperties.Text] }.map { it.text }
+        assertTrue(spoken.none { it == "Claude" || it == "Codex" }, "short runtime names are announced: $spoken")
         onNodeWithTag(COMPUTERS_RACK_COUNTS_ATTENTION_TAG).performClick()
         assertEquals(
             listOf<RaftComputersRackToolbarIntent>(RaftComputersRackToolbarIntent.SetStatus(RaftComputersRackStatusFilter.Attention)),
@@ -120,7 +132,27 @@ class ComputersRackGroupedListUiTest {
     }
 
     @Test
-    @Config(sdk = [34], qualifiers = "w1000dp-h1400dp")
+    @Config(sdk = [34], qualifiers = "w800dp-h2000dp")
+    fun aConsumedSideInsetIsNotSubtractedTwice() = runRobolectricComposeUiTest {
+        // Like a nav rail that already consumed the start inset: only the 48dp end inset is padded,
+        // so 800dp less the edges and 120dp holds six 96dp cells a line; counting both insets would
+        // leave 528dp and wrap them.
+        setContent {
+            CompositionLocalProvider(LocalRaftSafeAreaInsets provides RaftSafeAreaInsets(left = 120.dp, right = 120.dp)) {
+                Box(Modifier.raftConsumeSafeAreaHorizontal(WindowInsetsSides.Start)) {
+                    ComputersRackGroupedListFixture.Content(RaftAppearance.Dark)
+                }
+            }
+        }
+        waitForIdle()
+
+        val lab = cellsOf("lab-gpu")
+        assertEquals(6, lab.size)
+        assertEquals(1, lab.map { it.top }.distinct().size, "lab-gpu cell rows: $lab")
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w1200dp-h1400dp")
     fun wideWindowNamesEachCellInOneRow() = runRobolectricComposeUiTest {
         setContent { ComputersRackGroupedListFixture.Content(RaftAppearance.Dark, summaryInHeader = true) }
         waitForIdle()
