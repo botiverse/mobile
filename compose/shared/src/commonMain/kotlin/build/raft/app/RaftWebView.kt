@@ -43,6 +43,13 @@ internal data class RaftWebViewNavigationState(
      * line starts again on it ([raftWebPageLoadState]).
      */
     val loadGeneration: Int = 0,
+    /**
+     * Index of the current entry in the WebView's own back-forward list (Android
+     * `copyBackForwardList().currentIndex`, iOS `backForwardList.backList.count`), same-document
+     * `pushState` entries included; -1 where the host does not tell (desktop). Lets a surface anchor
+     * a session at an entry and know when Back would go behind it (#proj-workspace:#512).
+     */
+    val historyIndex: Int = -1,
 ) {
     companion object {
         fun decode(params: Any?): RaftWebViewNavigationState {
@@ -53,7 +60,8 @@ internal data class RaftWebViewNavigationState(
                 canGoBack = json.optBoolean("canGoBack", false),
                 canGoForward = json.optBoolean("canGoForward", false),
                 isLoading = json.optBoolean("isLoading", false),
-                progress = json.optInt("progress", 0).coerceIn(0, 100)
+                progress = json.optInt("progress", 0).coerceIn(0, 100),
+                historyIndex = json.optInt("historyIndex", -1),
             )
         }
     }

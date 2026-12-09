@@ -1171,53 +1171,32 @@ internal fun raftArtifactViewerNavigateScript(
           var previous = window.history.state || {};
           var index = typeof previous.idx === 'number' ? previous.idx + 1 : 0;
           window.history.pushState({usr: null, key: Math.random().toString(36).slice(2, 10), idx: index}, '', $address);
-          $RAFT_ARTIFACT_VIEWER_MARK_HISTORY_BASE_JS
           window.dispatchEvent(new PopStateEvent('popstate', {state: window.history.state}));
-        } else {
-          $RAFT_ARTIFACT_VIEWER_MARK_HISTORY_BASE_JS
         } $samePathPanelClause
         """.trimIndent(),
     )
 }
 
 /**
- * Marks the history entry this viewer session starts on (`__raftViewerBase` in its state, the rest
- * of the state kept: React Router reads only `usr`/`key`/`idx` and spreads the state on its own
- * replaces). System Back goes back in the page's history while the current entry is not this one
- * ([raftArtifactViewerSystemBackScript]); on it, Back closes the viewer. A kept document's older
- * entries (earlier Artifacts, the warm page) lie behind it, so Back never walks into them.
+ * System Back while the page has history of its own (#proj-workspace:#512, slock#18756: the page's
+ * full-screen table pushes an entry on open and closes on `popstate`): the page goes back one entry,
+ * same-document entries included. Asked only past the entry this session started on
+ * ([raftArtifactViewerSystemBackGoesBackInPage]).
  */
-internal const val RAFT_ARTIFACT_VIEWER_MARK_HISTORY_BASE_JS: String =
-    "var raftState = window.history.state; " +
-        "if (!(raftState && typeof raftState === 'object' && raftState.__raftViewerBase)) { " +
-        "var raftNext = {}; if (raftState && typeof raftState === 'object') { for (var k in raftState) raftNext[k] = raftState[k]; } " +
-        "raftNext.__raftViewerBase = 1; window.history.replaceState(raftNext, '', window.location.href); }"
-
-/** [RAFT_ARTIFACT_VIEWER_MARK_HISTORY_BASE_JS] for a document the viewer loaded itself (its first entry). */
-internal fun raftArtifactViewerMarkHistoryBaseScript(webOrigin: String): String =
-    raftArtifactViewerGuardedScript(webOrigin, RAFT_ARTIFACT_VIEWER_MARK_HISTORY_BASE_JS)
+internal fun raftArtifactViewerHistoryBackScript(webOrigin: String): String =
+    raftArtifactViewerGuardedScript(webOrigin, "window.history.back();")
 
 /**
- * System Back while the page has history (#proj-workspace:#512, slock#18756: the page's full-screen
- * table pushes an entry on open and closes on `popstate`): past the session's first entry
- * ([RAFT_ARTIFACT_VIEWER_MARK_HISTORY_BASE_JS]) the page goes back one entry, same-document entries
- * included; on it the page asks for the close itself (`#host=close`, as its own Back does), so the
- * viewer closes through the one path that keeps its WebView parked.
+ * Whether system Back goes back in the page ([raftArtifactViewerHistoryBackScript]) instead of
+ * closing the viewer: only while the page is up and routed ([pageReady]), and only while the
+ * WebView's current back-forward entry ([historyIndex], [build.raft.app.RaftWebViewNavigationState.historyIndex])
+ * is past the one this viewer session started on ([anchorIndex]). The anchor is the WebView's own
+ * index, not anything in the page's `history.state` (the web app's router rewrites that on its
+ * own replaces), so Back never walks into what a kept document showed before this session (the
+ * warm route, an earlier Artifact). Unknown index or anchor (-1): close.
  */
-internal fun raftArtifactViewerSystemBackScript(webOrigin: String): String =
-    raftArtifactViewerGuardedScript(
-        webOrigin,
-        "var raftState = window.history.state; " +
-            "if (raftState && typeof raftState === 'object' && raftState.__raftViewerBase) { window.location.hash = 'host=close'; } " +
-            "else { window.history.back(); }",
-    )
-
-/**
- * Whether system Back asks the page first ([raftArtifactViewerSystemBackScript]) instead of closing
- * the viewer at once: only when the WebView has history at all and the page is up and routed
- * (its `#host=close` is acted on only then). Everything else closes, so Back never does nothing.
- */
-internal fun raftArtifactViewerSystemBackAsksPage(canGoBack: Boolean, pageReady: Boolean): Boolean = canGoBack && pageReady
+internal fun raftArtifactViewerSystemBackGoesBackInPage(historyIndex: Int, anchorIndex: Int, pageReady: Boolean): Boolean =
+    pageReady && anchorIndex >= 0 && historyIndex > anchorIndex
 
 internal sealed interface RaftArtifactViewerBlockedTarget {
     /** Off the web origin, or a web page that is not an Artifact or a message: the system browser. */

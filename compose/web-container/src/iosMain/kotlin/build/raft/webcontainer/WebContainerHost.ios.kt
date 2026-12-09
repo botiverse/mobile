@@ -2597,6 +2597,8 @@ internal class WebContainerIosHost(
                     isLoading = currentLoading,
                     progress = currentProgress.coerceIn(0, 100),
                     loadGeneration = loadGeneration,
+                    historyIndex =
+                        view?.backForwardList?.let { list -> if (list.currentItem == null) -1 else list.backList.size } ?: -1,
                 )
             },
             deliver = { state -> events.onNavigationStateChange(state) },

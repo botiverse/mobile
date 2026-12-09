@@ -1982,6 +1982,7 @@ internal class RaftIosSandboxWebView(
                     isLoading = currentLoading,
                     progress = currentProgress.coerceIn(0, 100),
                     loadGeneration = loadGeneration,
+                    historyIndex = view?.let(::raftIosHistoryIndex) ?: -1,
                 )
             },
             deliver = { state -> events.onNavigationStateChange(state) },
@@ -2043,6 +2044,10 @@ internal class RaftIosSandboxWebView(
         val first = backList.firstOrNull() as? WKBackForwardListItem
         return !(backList.size == 1 && first?.URL?.absoluteString == RaftIosWebViewSpare.BLANK_URL)
     }
+
+    /** [RaftWebViewNavigationState.historyIndex]: the entries behind the current one; -1 before any. */
+    private fun raftIosHistoryIndex(view: WKWebView): Int =
+        if (view.backForwardList.currentItem == null) -1 else view.backForwardList.backList.size
 
     private fun isAllowedMainDocumentURL(targetURL: NSURL): Boolean {
         val allowed = allowedURL ?: return false

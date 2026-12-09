@@ -462,6 +462,7 @@ internal fun WebNavigationState.toRaftWebViewNavigationState(): RaftWebViewNavig
         isLoading = isLoading,
         progress = progress,
         loadGeneration = loadGeneration,
+        historyIndex = historyIndex,
     )
 
 internal fun WebDownloadResult.toRaftWebViewDownload(): RaftWebViewDownload =

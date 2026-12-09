@@ -39,7 +39,8 @@ internal val RAFT_ARTIFACT_VIEWER_ACCEPTED_HOST_KINDS: Set<String> = setOf(RAFT_
  * Applies a landscape lock to the screen this composition is on: Android sets the Activity's
  * `requestedOrientation` (`SENSOR_LANDSCAPE`, back to what it was on unlock); iOS asks the scene
  * for landscape and the app delegate's `supportedInterfaceOrientationsFor` reports landscape only
- * until unlock; desktop does nothing.
+ * for the viewer (nothing presented over it) until unlock, then the app's own set; desktop does
+ * nothing.
  */
 internal fun interface RaftLandscapeLockApplier {
     fun apply(landscape: Boolean)
@@ -78,7 +79,8 @@ internal object RaftLandscapeLock {
  * - the page sends `auto` (or anything not `landscape`),
  * - the WebView starts or commits another document (a reload, Desktop Mode, a navigation),
  *   fails a load, or its content process dies ([onDocumentReset]): the new document asks again,
- * - another page covers the viewer ([onPageShownChanged]), coming back if it is shown again,
+ * - the viewer's page disappears ([onPageShownChanged]: another page covers it, or its host
+ *   lifecycle leaves RESUMED), coming back if it is shown again,
  * - the viewer leaves composition or is popped ([dispose]).
  */
 internal class RaftArtifactViewerOrientationState(

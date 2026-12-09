@@ -1,6 +1,5 @@
 package build.raft.app
 
-import build.raft.app.data.ArtifactLinkTarget
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -8,68 +7,133 @@ import kotlin.test.assertTrue
 
 /**
  * #proj-workspace:#512 / slock#18756: system Back in the Artifact viewer goes back in the page's
- * history (its full-screen table's `pushState` entry) before it closes the viewer.
+ * history (its full-screen table's `pushState` entry) before it closes the viewer, and never past
+ * the WebView history entry the session started on.
  */
 class RaftArtifactViewerSystemBackTest {
     private val webOrigin = "https://app.raft.build"
 
-    @Test
-    fun backAsksThePageOnlyWithHistoryAndAReadyPage() {
-        assertTrue(raftArtifactViewerSystemBackAsksPage(canGoBack = true, pageReady = true))
-        assertFalse(raftArtifactViewerSystemBackAsksPage(canGoBack = false, pageReady = true))
-        assertFalse(raftArtifactViewerSystemBackAsksPage(canGoBack = true, pageReady = false))
-    }
-
-    @Test
-    fun withPageHistoryBackGoesToThePageAndDoesNotClose() {
-        val asked = mutableListOf<Unit>()
-        val back = RaftArtifactViewerSystemBack().apply {
-            canGoBack = true
-            pageReady = true
-            askPage = { asked += Unit; true }
-        }
-        assertTrue(back.goBackInPage())
-        assertEquals(1, asked.size)
-    }
-
-    @Test
-    fun withoutHistoryOrPageBackCloses() {
+    /** A body attached to [back], with a recorder for the page's history Back. */
+    private class Body(val back: RaftArtifactViewerSystemBack) {
+        val owner = Any()
         var asked = 0
-        val back = RaftArtifactViewerSystemBack().apply { askPage = { asked++; true } }
-        back.pageReady = true
-        assertFalse(back.goBackInPage()) // no history
-        back.canGoBack = true
-        back.pageReady = false
+
+        init {
+            back.attach(owner)
+            ready(true)
+        }
+
+        fun ready(pageReady: Boolean, reached: Boolean = true) =
+            back.update(owner, pageReady) {
+                asked++
+                reached
+            }
+
+        fun history(index: Int, sessionEntry: Boolean = true) = back.onHistory(owner, index, sessionEntry)
+    }
+
+    @Test
+    fun decisionGoesBackOnlyPastTheAnchorOnAReadyPage() {
+        assertTrue(raftArtifactViewerSystemBackGoesBackInPage(historyIndex = 3, anchorIndex = 2, pageReady = true))
+        assertFalse(raftArtifactViewerSystemBackGoesBackInPage(historyIndex = 2, anchorIndex = 2, pageReady = true))
+        assertFalse(raftArtifactViewerSystemBackGoesBackInPage(historyIndex = 1, anchorIndex = 2, pageReady = true))
+        assertFalse(raftArtifactViewerSystemBackGoesBackInPage(historyIndex = 3, anchorIndex = 2, pageReady = false))
+        // Anchor or index unknown (a host that does not tell): close.
+        assertFalse(raftArtifactViewerSystemBackGoesBackInPage(historyIndex = 3, anchorIndex = -1, pageReady = true))
+        assertFalse(raftArtifactViewerSystemBackGoesBackInPage(historyIndex = -1, anchorIndex = -1, pageReady = true))
+    }
+
+    @Test
+    fun keptDocumentBackClosesAtTheSessionEntryNotTheWarmRouteBehindIt() {
+        val back = RaftArtifactViewerSystemBack()
+        val body = Body(back)
+        // A kept document: warm route at 0, an earlier Artifact at 1 (not this session's entry).
+        body.history(1, sessionEntry = false)
+        assertEquals(-1, back.anchorIndex)
+        assertFalse(back.goBackInPage())
+        // Routed to this Artifact (pushState): the session starts at 2.
+        body.history(2)
+        assertEquals(2, back.anchorIndex)
+        // On the session entry Back closes, even though the WebView could go back (to 1, 0).
+        assertFalse(back.goBackInPage())
+        assertEquals(0, body.asked)
+        // The page's full-screen table pushes 3: Back goes back in the page.
+        body.history(3)
+        assertTrue(back.goBackInPage())
+        assertEquals(1, body.asked)
+        // popstate back on 2: the next Back closes.
+        body.history(2)
+        assertFalse(back.goBackInPage())
+        assertEquals(1, body.asked)
+    }
+
+    @Test
+    fun aRouterReplaceOnTheSessionEntryDoesNotMoveTheAnchor() {
+        // React Router `replace` writes fresh history.state on the same entry: the index stays, the
+        // anchor (the WebView's own index) is not in the page's state, so Back still closes there.
+        val back = RaftArtifactViewerSystemBack()
+        val body = Body(back)
+        body.history(4)
+        body.history(4) // replaceState: same entry
+        assertFalse(back.goBackInPage())
+        body.history(5)
+        body.history(5) // replace on the table's entry
+        assertTrue(back.goBackInPage())
+    }
+
+    @Test
+    fun theAnchorIsTheFirstSessionEntryOnly() {
+        val back = RaftArtifactViewerSystemBack()
+        val body = Body(back)
+        body.history(2)
+        // An in-page switch to another Artifact pushes 3, still this session: the anchor stays at 2.
+        body.history(3)
+        assertEquals(2, back.anchorIndex)
+        assertTrue(back.goBackInPage())
+    }
+
+    @Test
+    fun notReadyOrUnreachablePageCloses() {
+        val back = RaftArtifactViewerSystemBack()
+        val body = Body(back)
+        body.history(0)
+        body.history(1)
+        body.ready(false)
         assertFalse(back.goBackInPage()) // loading / error / left
-        assertEquals(0, asked)
+        assertEquals(0, body.asked)
         // The page could not be reached (no top document to run in): close, never a dead Back.
-        back.pageReady = true
-        back.askPage = { false }
+        body.ready(true, reached = false)
+        assertFalse(back.goBackInPage())
+        assertEquals(1, body.asked)
+    }
+
+    @Test
+    fun anOldBodysLateDisposeOrStateNeverClobbersTheNewBody() {
+        val back = RaftArtifactViewerSystemBack()
+        val old = Body(back)
+        old.history(1)
+        old.history(2)
+        // Re-key: the new body attaches first, then the old one's dispose and late callbacks arrive.
+        val new = Body(back)
+        assertEquals(-1, back.anchorIndex) // the new body starts its own session
+        new.history(5)
+        new.history(6)
+        back.detach(old.owner)
+        old.ready(false)
+        old.history(9)
+        assertEquals(5, back.anchorIndex)
+        assertTrue(back.goBackInPage())
+        assertEquals(1, new.asked)
+        assertEquals(0, old.asked)
+        // The new body leaving clears it: Back closes.
+        back.detach(new.owner)
         assertFalse(back.goBackInPage())
     }
 
     @Test
-    fun backScriptGoesBackPastTheSessionEntryAndClosesOnIt() {
-        val script = raftArtifactViewerSystemBackScript(webOrigin)
-        // Guarded to the top-level document of the web origin.
+    fun historyBackScriptIsGuardedToTheTopLevelWebDocument() {
+        val script = raftArtifactViewerHistoryBackScript(webOrigin)
         assertTrue("window.top !== window" in script)
         assertTrue("window.history.back()" in script)
-        assertTrue("__raftViewerBase" in script)
-        assertTrue("window.location.hash = 'host=close'" in script)
-        // The close it asks for is the page's own Back, which the viewer acts on.
-        assertTrue(raftArtifactViewerAsksHostClose("$webOrigin/embed/artifacts/pt_abc#host=close"))
-    }
-
-    @Test
-    fun theSessionEntryIsMarkedKeepingThePagesState() {
-        val mark = raftArtifactViewerMarkHistoryBaseScript(webOrigin)
-        assertTrue("window.top !== window" in mark)
-        assertTrue("raftNext.__raftViewerBase = 1" in mark)
-        assertTrue("window.history.replaceState(raftNext, '', window.location.href)" in mark)
-        // A kept document routed to this Artifact marks the entry it lands on (after its pushState).
-        val navigate =
-            raftArtifactViewerNavigateScript(webOrigin, "", ArtifactLinkTarget("pt_abc", null), null, null, null)
-        assertTrue(navigate.indexOf("pushState") < navigate.indexOf("__raftViewerBase = 1"), navigate)
-        assertTrue(navigate.indexOf("__raftViewerBase = 1") < navigate.indexOf("new PopStateEvent"), navigate)
     }
 }

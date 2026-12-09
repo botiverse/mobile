@@ -2384,6 +2384,7 @@ internal class RaftAndroidSandboxWebView(
                     isLoading = currentIsLoading,
                     progress = currentProgress.coerceIn(0, 100),
                     loadGeneration = loadGeneration,
+                    historyIndex = activeWebView?.copyBackForwardList()?.currentIndex ?: -1,
                 )
             },
             deliver = { state -> events.onNavigationStateChange(state) },

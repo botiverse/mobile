@@ -6,8 +6,10 @@ import androidx.compose.runtime.remember
 /**
  * The iOS side of the landscape lock (#proj-workspace:#512), implemented by the app
  * (`RaftIosOrientationLock` in iOSApp.swift): on lock, the app delegate's
- * `supportedInterfaceOrientationsFor` reports `.landscape` and each scene is asked for landscape
- * (`requestGeometryUpdate`); on unlock it reports the Info.plist set again and asks for portrait.
+ * `supportedInterfaceOrientationsFor` reports `.landscape` for the controller then on top (the
+ * viewer) while nothing is presented over it, and its scene is asked for landscape
+ * (`requestGeometryUpdate`); on unlock it reports the Info.plist set again and the interface
+ * follows the device (portrait only when the device lies flat).
  */
 interface RaftIosOrientationApplier {
     fun applyLandscapeLock(landscape: Boolean)
