@@ -17,13 +17,12 @@ import org.robolectric.annotation.GraphicsMode
 /**
  * The grouped Computers list (List view, grouped by name prefix), dark, zh-CN, with five usage
  * runtimes across the fleet and four computers needing an update (artin, dm #213).
- * `settings.computers.grouped_list.compact.zh`: a 390dp phone. No runtime header (five columns and
- * Other do not fit at their width): every block names its own cells; the counts row's
- * "4 台需要处理" is the Needs attention link, no "4 台 Computer 需要处理" line repeating it; the first
- * group title right under the toolbar.
- * `settings.computers.grouped_list.expanded.zh`: a 1000dp window (the wide head): web's table, one
- * runtime header pinned over every group, every block's cells in its columns, and web's summary
- * line under the toolbar.
+ * No runtime header at any width: every block names its own cells (only its runtimes).
+ * `settings.computers.grouped_list.compact.zh`: a 390dp phone. The cells wrap three a line; the
+ * counts row's "4 台需要处理" is the Needs attention link, no "4 台 Computer 需要处理" line repeating
+ * it; the first group title right under the toolbar.
+ * `settings.computers.grouped_list.expanded.zh`: a 1000dp window (the wide head): each block's
+ * named cells in one row, and web's summary line under the toolbar.
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)

@@ -2,6 +2,7 @@ package build.raft.app
 
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertTextEquals
@@ -12,6 +13,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.unit.DpRect
 import androidx.compose.ui.unit.dp
 import build.raft.app.data.AppLocale
 import build.raft.app.resources.StringDesc
@@ -30,13 +32,13 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 /**
- * The phone's grouped Computers list with more runtimes than its width holds as columns (artin,
+ * The grouped Computers list with more runtimes than a phone's width holds as columns (artin,
  * dm #213): the runtime header used to sit between "4 computers need attention" and the first
  * group, six cut names over a blank band that read as an empty section, the same count shown
- * twice. Now: no header; each block names its own cells; the counts row's "N need attention" is
- * the filter link and the summary does not repeat it; the first group title sits right under the
- * toolbar. A window wide enough for every column keeps web's table: one sticky header, every block's
- * cells under it.
+ * twice; on a wide window it sat far above the values. Now: no header at any width; each block
+ * names its own cells, wrapping on a phone and in one row on a wide window; the counts row's
+ * "N need attention" is the filter link and the summary does not repeat it; the first group title
+ * sits right under the toolbar.
  */
 @OptIn(ExperimentalTestApi::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -55,20 +57,27 @@ class ComputersRackGroupedListUiTest {
         StringDesc.localeType = previousLocale
     }
 
+    private fun ComposeUiTest.cellsOf(computerId: String): List<DpRect> {
+        val cells = onAllNodes(hasTestTag(RaftComputersRackTags.Cell) and hasAnyAncestor(hasTestTag("rack-metrics-$computerId")), useUnmergedTree = true)
+        return List(cells.fetchSemanticsNodes().size) { cells[it].getBoundsInRoot() }
+    }
+
     @Test
     @Config(sdk = [34], qualifiers = "w390dp-h2000dp")
-    fun phoneDropsTheRuntimeHeaderNamesEachCellAndLinksTheAttentionCount() = runRobolectricComposeUiTest {
+    fun phoneNamesEachCellAndLinksTheAttentionCount() = runRobolectricComposeUiTest {
         val intents = mutableListOf<RaftComputersRackToolbarIntent>()
         setContent { ComputersRackGroupedListFixture.Content(RaftAppearance.Dark, onToolbarIntent = { intents += it }) }
         waitForIdle()
 
-        // No header of cut runtime names above the groups.
-        onNodeWithTag(RaftComputersRackTags.ListHeader).assertDoesNotExist()
         // Each block names its own runtimes: artin-fluence-claude has Claude, Codex and Antigravity, no blank Grok / Kimi cell.
         onAllNodes(
             hasTestTag(RaftComputersRackTags.CellLabel) and hasAnyAncestor(hasTestTag("rack-metrics-artin-fluence-claude")),
             useUnmergedTree = true,
         ).assertCountEquals(3)
+        // lab-gpu's six cells (five runtimes and Other) wrap three a line.
+        val lab = cellsOf("lab-gpu")
+        assertEquals(6, lab.size)
+        assertEquals(2, lab.map { it.top }.distinct().size, "lab-gpu cell rows: $lab")
 
         // "4 computers need attention" is not a line of its own under the toolbar: the counts row links it.
         onNodeWithTag(COMPUTERS_ATTENTION_SUMMARY_TAG).assertDoesNotExist()
@@ -94,10 +103,10 @@ class ComputersRackGroupedListUiTest {
     }
 
     @Test
-    @Config(sdk = [34], qualifiers = "w620dp-h400dp")
-    fun aLandscapePhonesSafeAreaCountsAgainstTheRuntimeTable() = runRobolectricComposeUiTest {
-        // 620dp less the 16dp edges holds the table's 560dp, but not once a cutout and a side bar
-        // take 48dp each: the blocks would cut every cell under the header again.
+    @Config(sdk = [34], qualifiers = "w800dp-h2000dp")
+    fun aLandscapePhonesSafeAreaNarrowsTheCells() = runRobolectricComposeUiTest {
+        // 800dp less the 16dp edges holds seven 96dp cells a line, but not once a cutout and a
+        // side bar take 48dp each: counted without them, every cell would be cut under 96dp.
         setContent {
             CompositionLocalProvider(LocalRaftSafeAreaInsets provides RaftSafeAreaInsets(left = 48.dp, right = 48.dp)) {
                 ComputersRackGroupedListFixture.Content(RaftAppearance.Dark)
@@ -105,27 +114,28 @@ class ComputersRackGroupedListUiTest {
         }
         waitForIdle()
 
-        onNodeWithTag(RaftComputersRackTags.ListHeader).assertDoesNotExist()
-        onAllNodes(
-            hasTestTag(RaftComputersRackTags.CellLabel) and hasAnyAncestor(hasTestTag("rack-metrics-artin-fluence-claude")),
-            useUnmergedTree = true,
-        ).assertCountEquals(3)
+        val lab = cellsOf("lab-gpu")
+        assertEquals(6, lab.size)
+        lab.forEach { assertTrue(it.right - it.left >= 96.dp, "lab-gpu cell ${it.right - it.left} narrower than 96dp: $lab") }
     }
 
     @Test
     @Config(sdk = [34], qualifiers = "w1000dp-h1400dp")
-    fun wideWindowKeepsOneHeaderOverEveryBlocksCells() = runRobolectricComposeUiTest {
+    fun wideWindowNamesEachCellInOneRow() = runRobolectricComposeUiTest {
         setContent { ComputersRackGroupedListFixture.Content(RaftAppearance.Dark, summaryInHeader = true) }
         waitForIdle()
 
-        onNodeWithTag(RaftComputersRackTags.ListHeader).assertExists()
-        onAllNodesWithTag(RaftComputersRackTags.CellLabel, useUnmergedTree = true).assertCountEquals(0)
+        // No shared header far above the values: each block names its own cells, all on one line.
+        onAllNodes(
+            hasTestTag(RaftComputersRackTags.CellLabel) and hasAnyAncestor(hasTestTag("rack-metrics-artin-fluence-claude")),
+            useUnmergedTree = true,
+        ).assertCountEquals(3)
+        val lab = cellsOf("lab-gpu")
+        assertEquals(6, lab.size)
+        assertEquals(1, lab.map { it.top }.distinct().size, "lab-gpu cell rows: $lab")
+        lab.forEach { assertTrue(it.right - it.left >= 96.dp, "lab-gpu cell ${it.right - it.left} narrower than 96dp") }
         onNodeWithTag(COMPUTERS_RACK_COUNTS_ATTENTION_TAG).assertDoesNotExist()
         // Web keeps "4 computers need attention" under the toolbar beside the head's counts on a wide page.
         onNodeWithTag(COMPUTERS_ATTENTION_FILTER_TAG).assertTextEquals("4 computers need attention")
-        // The header sits above every group title.
-        val header = onNodeWithTag(RaftComputersRackTags.ListHeader).getBoundsInRoot()
-        val firstTitle = onNodeWithTag("${RaftComputersRackTags.GroupTitle}-prefix:artin-fluence-row").getBoundsInRoot()
-        assertTrue(header.bottom <= firstTitle.top, "header ${header.bottom} above the first group title ${firstTitle.top}")
     }
 }
