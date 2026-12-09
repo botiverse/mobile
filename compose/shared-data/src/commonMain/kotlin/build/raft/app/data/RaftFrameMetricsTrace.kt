@@ -273,6 +273,8 @@ private val ALLOWED_SCROLL_REASONS: Set<String> = setOf("stopped", "paused", "pa
     fromSurface: String? = null,
     toSurface: String? = null,
     imeOpenAtNavigate: Boolean? = null,
+    shellRecompositions: Long? = null,
+    shellTabRecompositions: Long? = null,
 ): RaftWebSpanRecord {
     val clampedDurationMs = durationMs.coerceAtLeast(0L)
     val startEpochMillis = (endEpochMillis - clampedDurationMs).coerceAtLeast(0L)
@@ -285,6 +287,9 @@ private val ALLOWED_SCROLL_REASONS: Set<String> = setOf("stopped", "paused", "pa
             normalizeFrameTraceNavSurface(fromSurface)?.let { put("from_surface", JsonPrimitive(it)) }
             normalizeFrameTraceNavSurface(toSurface)?.let { put("to_surface", JsonPrimitive(it)) }
             imeOpenAtNavigate?.let { put("ime_open_at_navigate", JsonPrimitive(it)) }
+            // #proj-mobile:#603: how often the app shell (stack root) recomposed inside the window.
+            shellRecompositions?.let { put("shell_recompositions", JsonPrimitive(it.coerceAtLeast(0L))) }
+            shellTabRecompositions?.let { put("shell_tab_recompositions", JsonPrimitive(it.coerceAtLeast(0L))) }
             put("duration_ms", JsonPrimitive(clampedDurationMs))
             put("frames", JsonPrimitive(frames.coerceAtLeast(0)))
             put("jank_frames", JsonPrimitive(jankFrames.coerceAtLeast(0)))
@@ -458,6 +463,8 @@ object RaftFrameMetricsTraceReporter {
         fromSurface: String? = null,
         toSurface: String? = null,
         imeOpenAtNavigate: Boolean? = null,
+        shellRecompositions: Long? = null,
+        shellTabRecompositions: Long? = null,
     ) {
         runCatching {
             val (serverId, flags) = currentServerAndFlags() ?: return
@@ -496,6 +503,8 @@ object RaftFrameMetricsTraceReporter {
                     fromSurface = fromSurface,
                     toSurface = toSurface,
                     imeOpenAtNavigate = imeOpenAtNavigate,
+                    shellRecompositions = shellRecompositions,
+                    shellTabRecompositions = shellTabRecompositions,
                 )
             RaftClientTraceEvents.emitSpan(serverId, span, emptyList())
         }

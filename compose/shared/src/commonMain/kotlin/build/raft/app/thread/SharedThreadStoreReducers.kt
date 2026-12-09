@@ -239,6 +239,92 @@ internal fun resolveInitialReplyParentAccessSeed(
 }
 
 /**
+ * A Channel / DM's own Home row, read from the live Home of [serverId] as its page is created: the
+ * write authority its first frame is seeded with ([resolveInitialConversationAccessSeed]).
+ */
+internal data class InitialConversationAccessHint(
+    val candidate: ConversationAccessCandidate,
+    val serverId: String,
+)
+
+/**
+ * The positive own-row hint a Channel / DM page starts with, from [homeState] only when it is the
+ * live, network-backed Home of [expectedServerId] (never the durable identity cache restored before
+ * the first Home request, never another server's Home), and only when that row is joined, can send
+ * and is not archived. Reply threads ([resolveReplyParentDirectoryHint]) and task conversations
+ * (their authority is the parent's row) have their own paths; null for them.
+ */
+internal fun resolveInitialConversationAccessHint(
+    payload: RaftThreadScreenPayload,
+    homeState: SharedHomeState,
+    expectedServerId: String?,
+): InitialConversationAccessHint? {
+    if (!payload.isOwnRowAccessSurface()) return null
+    val serverId = expectedServerId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val home =
+        (homeState.content as? SharedHomeContentState.Content)
+            ?.takeIf { content ->
+                content.baseSnapshot.server.id.value == serverId &&
+                    !content.isDurableIdentityCache &&
+                    !content.needsNetworkRefresh
+            }
+            ?: return null
+    val candidate = homeConversationAccessCandidate(payload, home.baseSnapshot) ?: return null
+    if (!candidate.joined || !candidate.permissions.canSend || candidate.archived) return null
+    return InitialConversationAccessHint(candidate = candidate, serverId = serverId)
+}
+
+/**
+ * [resolveInitialReplyParentAccessSeed] for a Channel / DM opened with a positive own-row [hint]
+ * (#proj-mobile:#603): its first content frame (memory or durable) commits with the write authority
+ * the initial Home lookup would grant a moment later, so the composer and the route's write actions
+ * mount with that frame instead of in a second commit while the page slides in. Same guards as the
+ * reply seed: the verified active server, renderable content, `canonicalAccessResolved = false`
+ * (the canonical refresh still applies NoPermission and membership changes).
+ */
+internal fun resolveInitialConversationAccessSeed(
+    visiblePayload: RaftThreadScreenPayload,
+    routeIdentity: ThreadRouteIdentity,
+    hint: InitialConversationAccessHint?,
+    sessionServerId: String?,
+): InitialReplyParentAccessSeed? {
+    if (hint == null) return null
+    if (routeIdentity.surfaceKind != visiblePayload.surfaceKind) return null
+    if (!visiblePayload.isOwnRowAccessSurface()) return null
+    if (visiblePayload.channelArchived) return null
+    if (visiblePayload.status !in ThreadResolvedContentStatuses) return null
+    val candidate = hint.candidate
+    if (!candidate.joined || !candidate.permissions.canSend || candidate.archived) return null
+    val normalizedSessionServerId = sessionServerId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    if (normalizedSessionServerId != hint.serverId.trim()) return null
+    if (!visiblePayload.acceptsInitialConversationAccessCandidate(candidate)) return null
+    val projected =
+        visiblePayload
+            .withInitialHomeConversationAccessFallbackUnlessCanonical(
+                canonicalAccessResolved = false,
+                candidate = candidate,
+            )
+            .withTerminalAccessWriteAuthorityClosed(ThreadAccessResolution.Resolved)
+    val writeActions =
+        projected.hasWriteAuthorityForAccess(
+            accessResolution = ThreadAccessResolution.Resolved,
+            homeLookupComplete = true,
+            homeAccessCandidate = candidate,
+        )
+    if (!writeActions) return null
+    return InitialReplyParentAccessSeed(
+        payload = projected,
+        candidate = candidate,
+        writeActionsEnabled = true,
+    )
+}
+
+/** A Channel or DM page: its write authority is its own Home row (not a parent's). */
+private fun RaftThreadScreenPayload.isOwnRowAccessSurface(): Boolean =
+    (surfaceKind == RaftThreadSurfaceKind.Channel || surfaceKind == RaftThreadSurfaceKind.DirectMessage) &&
+        !isTaskConversationSurface()
+
+/**
  * Keeps [existingCandidate] synchronized when the user explicitly joins or leaves [channelId]
  * from this page so a subsequent [SharedThreadIntent.Refresh] cannot re-apply a stale pre-join
  * `joined = false` candidate onto a reply thread or task conversation.

@@ -13,6 +13,7 @@ import build.raft.app.data.RaftFrameMetricsTraceReporter
 import build.raft.app.nav.RaftStackTransitionKind
 import build.raft.app.nav.RaftStackTransitionListener
 import build.raft.app.nav.RaftStackTransitionOutcome
+import build.raft.app.nav.RaftStackRootRecompositions
 import java.lang.ref.WeakReference
 
 /**
@@ -118,6 +119,10 @@ class RaftNavTransitionFrameProbe(
         private var trackedDisplayId: Int = Display.INVALID_DISPLAY
         private var displayManager: DisplayManager? = null
         private var displayFrameIntervalNanos: Long = initialDisplayIntervalNanos
+        // #proj-mobile:#603: the shell's recomposition counters at the start (the push frame's
+        // own shell recompositions run after this, in the same frame's later side effects).
+        private val shellBodyAtStart = RaftStackRootRecompositions.shellBody
+        private val shellTabAtStart = RaftStackRootRecompositions.shellTab
         private val vsyncCallback: Any? =
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 createVsyncCallback()
@@ -236,6 +241,8 @@ class RaftNavTransitionFrameProbe(
                 stats.onFrameIntervalChanged(frameIntervalNanos())
             }
             val firstFrameMs = raftNavTransitionFirstFrameMs(stats.startNanos, firstFrameNanos)
+            val shellRecompositions = RaftStackRootRecompositions.shellBody - shellBodyAtStart
+            val shellTabRecompositions = RaftStackRootRecompositions.shellTab - shellTabAtStart
             val summary = stats.summary(System.nanoTime())
             val endFrameIntervalNanos = summary.endFrameIntervalNanos
             RaftAppLog.w(
@@ -251,6 +258,8 @@ class RaftNavTransitionFrameProbe(
                     fromSurface = fromSurface,
                     toSurface = toSurface,
                     imeOpenAtNavigate = imeOpenAtNavigate,
+                    shellRecompositions = shellRecompositions,
+                    shellTabRecompositions = shellTabRecompositions,
                 ),
             )
             RaftFrameMetricsTraceReporter.reportNavTransition(
@@ -271,6 +280,8 @@ class RaftNavTransitionFrameProbe(
                 fromSurface = fromSurface,
                 toSurface = toSurface,
                 imeOpenAtNavigate = imeOpenAtNavigate,
+                shellRecompositions = shellRecompositions,
+                shellTabRecompositions = shellTabRecompositions,
             )
         }
     }
@@ -299,12 +310,16 @@ internal fun raftNavTransitionFramesLine(
     fromSurface: String? = null,
     toSurface: String? = null,
     imeOpenAtNavigate: Boolean? = null,
+    shellRecompositions: Long? = null,
+    shellTabRecompositions: Long? = null,
 ): String {
     val extras =
         buildString {
             fromSurface?.let { append(" fromSurface=").append(it) }
             toSurface?.let { append(" toSurface=").append(it) }
             imeOpenAtNavigate?.let { append(" imeOpen=").append(it) }
+            shellRecompositions?.let { append(" shellRecomp=").append(it) }
+            shellTabRecompositions?.let { append(" shellTabRecomp=").append(it) }
         }
     return "nav_transition_frames kind=${kind.wire} outcome=${outcome.wire} from=$fromPage to=$toPage$extras " +
         "firstFrameMs=$firstFrameMs " + summary.wireFields(endFrameIntervalNanos = endFrameIntervalNanos)

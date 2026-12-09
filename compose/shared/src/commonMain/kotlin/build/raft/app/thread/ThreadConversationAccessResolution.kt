@@ -15,6 +15,7 @@ import build.raft.app.data.SharedServerMembersStore
 import build.raft.app.data.StoredAuthSession
 import build.raft.app.data.TaskConversationChannelRef
 import build.raft.app.data.toSharedConversationDirectoryProjection
+import build.raft.app.data.resolveSharedConversationDirectoryProjection
 import build.raft.app.data.toSharedConversationDirectoryState
 import build.raft.app.isCurrentOrSuccessorForLocalSend
 import build.raft.app.model.ChannelId
@@ -516,14 +517,7 @@ internal class ThreadConversationAccessResolution(
     private fun resolveConversationAccessFallback(
         basePayload: RaftThreadScreenPayload,
         home: HomeSnapshot
-    ): ConversationAccessCandidate? {
-        val lookupIds = basePayload.conversationAccessFallbackIds()
-        if (lookupIds.isEmpty()) return null
-        return home.toSharedConversationDirectoryState()
-            .let { directory -> lookupIds.firstNotNullOfOrNull(directory::resolve) }
-            ?.toConversationAccessCandidate()
-            ?.takeIf { candidate -> basePayload.acceptsInitialConversationAccessCandidate(candidate) }
-    }
+    ): ConversationAccessCandidate? = homeConversationAccessCandidate(basePayload, home)
 
     private suspend fun RaftThreadScreenPayload.withKnownMarkdownChannelNames(
         session: StoredAuthSession
@@ -571,4 +565,22 @@ internal class ThreadConversationAccessResolution(
         diagnosticsLogger("thread_home_context source=repository serverId=${serverId.value}")
         return (repository.getHome(serverId) as? DataResult.Content)?.data
     }
+}
+
+/**
+ * The access candidate [home]'s own row gives [basePayload] (the parent's row for a reply thread):
+ * what the initial Home lookup reads, and what a Channel / DM opened from that row seeds its first
+ * frame with ([resolveInitialConversationAccessSeed]). Null when [home] has no row for it.
+ */
+internal fun homeConversationAccessCandidate(
+    basePayload: RaftThreadScreenPayload,
+    home: HomeSnapshot,
+): ConversationAccessCandidate? {
+    val lookupIds = basePayload.conversationAccessFallbackIds()
+    if (lookupIds.isEmpty()) return null
+    // The rows that claim the ids only, not a directory of every channel and DM: a pushed page reads
+    // this in its first composition, inside the frame the push starts in (#proj-mobile:#603).
+    return home.resolveSharedConversationDirectoryProjection(lookupIds)
+        ?.toConversationAccessCandidate()
+        ?.takeIf { candidate -> basePayload.acceptsInitialConversationAccessCandidate(candidate) }
 }

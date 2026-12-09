@@ -106,19 +106,34 @@ fun raftColorFromArgbHex(value: String): Color {
  */
 val LocalRaftPageActive = compositionLocalOf { true }
 
-/** Provides [LocalRaftPageActive] for [content]: active only if [active] and every ancestor page is. */
+/**
+ * Whether the enclosing page is presented as the current page: [LocalRaftPageActive], and also while
+ * the page stays drawn under a push still sliding in over it (the app shell under a conversation
+ * being opened). Input (back handlers, back swipe) follows [LocalRaftPageActive] and stops at once;
+ * what the page shows (a tab's content, its lists) follows this one and changes only once the push
+ * settles, so covering the page does not rebuild it during the slide (#proj-mobile:#603).
+ */
+val LocalRaftPageShown = compositionLocalOf { true }
+
+/**
+ * Provides [LocalRaftPageActive] for [content]: active only if [active] and every ancestor page is;
+ * and [LocalRaftPageShown]: shown only if [shown] and every ancestor page is.
+ */
 @Composable
 fun RaftProvidePageActive(
     active: Boolean,
     toastAvoidActive: Boolean = active,
+    shown: Boolean = active,
     content: @Composable () -> Unit,
 ) {
     val parentActive = LocalRaftPageActive.current
     val pageActive = parentActive && active
+    val pageShown = LocalRaftPageShown.current && shown
     val parentToastAvoidActive = LocalRaftToastAvoidanceActive.current
     val effectiveToastAvoidActive = parentToastAvoidActive && toastAvoidActive
     CompositionLocalProvider(
         LocalRaftPageActive provides pageActive,
+        LocalRaftPageShown provides pageShown,
         // Inactive kept-alive content may keep stale bounds: its back-swipe regions never report.
         LocalRaftBackSwipeActive provides pageActive,
         // Top stack pages report toast avoidances immediately (even while sliding in) so a toast

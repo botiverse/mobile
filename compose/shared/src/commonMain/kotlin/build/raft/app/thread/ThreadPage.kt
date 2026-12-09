@@ -1908,6 +1908,13 @@ private fun ensureThreadViewModelStarted(
     threadViewModel.ensureStarted(
         initialParentDirectoryHint = initialHint,
         initialParentDirectoryHintServerId = if (initialHint != null) expectedServerId else null,
+        // #proj-mobile:#603: a Channel / DM opened from its live Home row starts with that row's access.
+        initialConversationAccessHint =
+            resolveInitialConversationAccessHint(
+                payload = initialPayload,
+                homeState = sharedHomeState,
+                expectedServerId = expectedServerId,
+            ),
     )
 }
 

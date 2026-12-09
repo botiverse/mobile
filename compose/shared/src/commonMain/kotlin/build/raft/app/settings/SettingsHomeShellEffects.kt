@@ -48,6 +48,7 @@ import build.raft.app.shell.appShellIsMoreChildTab
 import build.raft.app.shell.appShellPhonePrimaryTabKey
 import build.raft.app.shell.awaitStablePrewarmGeneration
 import build.raft.app.data.selectedConversationWhenShellReturns
+import build.raft.app.shell.AppShellHomePushSelection
 import build.raft.app.data.RaftHostNetworkEvents
 import build.raft.app.data.RaftAppUpdateEvents
 import build.raft.app.data.RaftChatLayoutPreferenceEvents
@@ -375,6 +376,8 @@ internal class AppShellLiveNavigationState(
     val pendingRealtimeAuthRefreshReasonState: MutableState<String?>,
     val pendingRealtimeAuthRefreshPreviousFamilyIdState: MutableState<String?>,
     val realtimeReconciledOwnerGenerationState: MutableState<Long>,
+    /** Home's selection held while a conversation pushed from Home slides in (#proj-mobile:#603). */
+    val homePushSelection: AppShellHomePushSelection? = null,
 ) {
     fun liveReadySession(): StoredAuthSession? =
         (authGateViewModel.state.value as? SharedAuthGateState.Ready)?.session
@@ -571,6 +574,7 @@ internal suspend fun appShellOpenNotificationActivityTarget(
     onReconcileRealtime: (serverId: String) -> Unit,
     serverUnavailableMessage: String,
     signInMessage: String,
+    homePushSelection: AppShellHomePushSelection? = null,
 ): Boolean {
     val liveSession = (authGateViewModel.state.value as? SharedAuthGateState.Ready)?.session ?: return false
     if (liveSession.servers.none { it.id == targetServerId }) {
@@ -584,6 +588,11 @@ internal suspend fun appShellOpenNotificationActivityTarget(
     if (currentServerId != targetServerId) {
         when (val result = authDataSource.selectServer(targetServerId)) {
             is SharedAuthResult.Success -> {
+                // A held Home selection names the old server's conversation (#proj-mobile:#603).
+                // Cancelled only once the switch succeeded: a failed switch returns without a pop,
+                // and the conversation still sliding in must keep its selection. On the same
+                // server, the pop below ends the push as Undone, which drops the held actions.
+                homePushSelection?.cancel("notification_activity_open")
                 authGateViewModel.dispatch(SharedAuthGateIntent.ServerReady(result.data))
                 homeShellStore.dispatch(SharedHomeShellIntent.SetSelectedConversation(null))
                 homeShellStore.dispatch(SharedHomeShellIntent.Home(SharedHomeIntent.SelectServer(targetServerId)))
@@ -627,6 +636,7 @@ internal suspend fun appShellOpenNotificationAppTarget(
     onReconcileRealtime: (serverId: String) -> Unit,
     serverUnavailableMessage: String,
     signInMessage: String,
+    homePushSelection: AppShellHomePushSelection? = null,
 ): Boolean {
     val liveSession = (authGateViewModel.state.value as? SharedAuthGateState.Ready)?.session ?: return false
     if (liveSession.servers.none { it.id == targetServerId }) {
@@ -642,6 +652,8 @@ internal suspend fun appShellOpenNotificationAppTarget(
         when (val result = authDataSource.selectServer(targetServerId)) {
             is SharedAuthResult.Success -> {
                 switchedServer = true
+                // A held Home selection names the old server's conversation (#proj-mobile:#603).
+                homePushSelection?.cancel("notification_app_open")
                 authGateViewModel.dispatch(SharedAuthGateIntent.ServerReady(result.data))
                 homeShellStore.dispatch(SharedHomeShellIntent.SetSelectedConversation(null))
                 homeShellStore.dispatch(SharedHomeShellIntent.Home(SharedHomeIntent.SelectServer(targetServerId)))
@@ -730,6 +742,7 @@ internal fun AppShellExternalLinkNavigationEffects(
             onReconcileRealtime = liveNav::reconcileLiveRealtimeForServer,
             serverUnavailableMessage = serverUnavailableMessage,
             signInMessage = signInMessage,
+            homePushSelection = liveNav.homePushSelection,
         )
     }
     val latestOpenNotificationAppTarget by rememberUpdatedState<suspend (String, String) -> Boolean> { targetServerId, appId ->
@@ -748,6 +761,7 @@ internal fun AppShellExternalLinkNavigationEffects(
             onReconcileRealtime = liveNav::reconcileLiveRealtimeForServer,
             serverUnavailableMessage = serverUnavailableMessage,
             signInMessage = signInMessage,
+            homePushSelection = liveNav.homePushSelection,
         )
     }
     val latestOpenArtifactLink by rememberUpdatedState<(RaftPendingArtifactLink) -> Unit> { taken ->
