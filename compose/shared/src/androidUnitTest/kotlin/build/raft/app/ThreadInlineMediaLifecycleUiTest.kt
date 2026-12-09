@@ -63,6 +63,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 @RunWith(RobolectricTestRunner::class)
@@ -325,6 +326,105 @@ class ThreadInlineMediaLifecycleUiTest {
         assertEquals(0, budget.activeInlineCount())
     }
 
+    @Test
+    @androidx.annotation.OptIn(UnstableApi::class)
+    fun androidVideoViewTemporaryRateOverridesExoPlayerAndRestoresAcrossLifecycle() {
+        val activity = activities.launch()
+        val budget = RaftMediaPlayerBudget(maxInlinePlayers = 2)
+        val createdPlayers = mutableListOf<FakeExoPlayerHandle>()
+        val factory: (android.content.Context, RaftAndroidVideoBufferPolicy) -> ExoPlayer = { _, policy ->
+            FakeExoPlayerHandle(policy).also { createdPlayers += it }.proxy
+        }
+
+        val view =
+            RaftAndroidVideoView(
+                context = activity,
+                src = "https://cdn.example/video.mp4",
+                audioOnly = false,
+                callbacks = NoopVideoCallbacks,
+                role = RaftMediaPlayerRole.InlineVideo,
+                budget = budget,
+                playerFactory = factory,
+            )
+
+        // Ignored before playback starts.
+        view.applyPlayControl(VideoPlayControl.PREPLAY)
+        val player = createdPlayers.last()
+        player.dispatchPlaybackState(Player.STATE_READY)
+        view.setTemporaryRate(2.0f)
+        assertNull(view.uiState.temporarySpeedRate)
+        assertEquals(1.0f, player.playbackParameters.speed)
+
+        // Active playback: temporary 2x overrides ExoPlayer without mutating user/host base rate.
+        view.applyPlayControl(VideoPlayControl.PLAY)
+        player.dispatchPlaybackState(Player.STATE_READY)
+        view.applyHostRate(1.25f)
+        assertEquals(1.25f, view.uiState.rate)
+        assertEquals(1.25f, player.playbackParameters.speed)
+
+        view.setTemporaryRate(2.0f)
+        assertEquals(2.0f, view.uiState.temporarySpeedRate)
+        assertEquals(1.25f, view.uiState.rate)
+        assertEquals(2.0f, player.playbackParameters.speed)
+
+        // Host rate updates while holding do not clobber temporary 2x, and take effect on release.
+        view.applyHostRate(1.5f)
+        assertEquals(1.5f, view.uiState.rate)
+        assertEquals(2.0f, view.uiState.temporarySpeedRate)
+        assertEquals(2.0f, player.playbackParameters.speed)
+
+        view.setTemporaryRate(null)
+        assertNull(view.uiState.temporarySpeedRate)
+        assertEquals(1.5f, player.playbackParameters.speed)
+
+        // Explicit cycleRate clears any active temporary speed and advances base speed.
+        view.setTemporaryRate(2.0f)
+        assertEquals(2.0f, view.uiState.temporarySpeedRate)
+        view.cycleRate()
+        assertNull(view.uiState.temporarySpeedRate)
+        assertEquals(2.0f, view.uiState.rate)
+        assertEquals(2.0f, player.playbackParameters.speed)
+
+        // Pause restores base speed and clears temporarySpeedRate.
+        view.applyHostRate(1.0f)
+        view.setTemporaryRate(2.0f)
+        assertEquals(2.0f, player.playbackParameters.speed)
+        view.togglePlayOrReplay()
+        player.dispatchPlaybackState(Player.STATE_READY)
+        assertNull(view.uiState.temporarySpeedRate)
+        assertEquals(1.0f, player.playbackParameters.speed)
+
+        // Playback ended clears temporarySpeedRate and restores base speed.
+        view.togglePlayOrReplay()
+        player.dispatchPlaybackState(Player.STATE_READY)
+        view.setTemporaryRate(2.0f)
+        assertEquals(2.0f, player.playbackParameters.speed)
+        player.dispatchPlaybackState(Player.STATE_ENDED)
+        assertNull(view.uiState.temporarySpeedRate)
+        assertEquals(1.0f, player.playbackParameters.speed)
+
+        // Playback error clears temporarySpeedRate and restores base speed.
+        view.togglePlayOrReplay()
+        player.dispatchPlaybackState(Player.STATE_READY)
+        view.setTemporaryRate(2.0f)
+        assertEquals(2.0f, player.playbackParameters.speed)
+        player.dispatchError()
+        assertNull(view.uiState.temporarySpeedRate)
+        assertEquals(1.0f, player.playbackParameters.speed)
+
+        // Backgrounding clears temporarySpeedRate and restores base speed before releasing dormant.
+        view.retryAfterError()
+        player.dispatchPlaybackState(Player.STATE_READY)
+        view.setTemporaryRate(2.0f)
+        assertEquals(2.0f, player.playbackParameters.speed)
+        view.pauseForHostBackground()
+        assertNull(view.uiState.temporarySpeedRate)
+        assertEquals(1.0f, player.playbackParameters.speed)
+
+        view.stop()
+        assertEquals(0, budget.activeInlineCount())
+    }
+
     private object NoopVideoCallbacks : RaftAndroidVideoView.Callbacks {
         override fun onPlayState(state: PlayState) = Unit
 
@@ -348,6 +448,11 @@ class ThreadInlineMediaLifecycleUiTest {
         var releaseCalls: Int = 0
         var lastSeekMs: Long? = null
         private val listeners = mutableListOf<Player.Listener>()
+
+        fun dispatchPlaybackState(state: Int) {
+            playbackState = state
+            listeners.toList().forEach { it.onPlaybackStateChanged(state) }
+        }
 
         fun dispatchError() {
             val error = PlaybackException("boom", null, PlaybackException.ERROR_CODE_IO_UNSPECIFIED)

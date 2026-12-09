@@ -1381,6 +1381,7 @@
     <string name="video_player_exit_fullscreen">Sair da tela cheia</string>
     <string name="video_player_speed">Velocidade de reprodução</string>
     <string name="video_player_replay">Reproduzir novamente</string>
+    <string name="video_player_long_press_speed_badge">Velocidade %1$s</string>
     <string name="thread_audio_preview_loading">Carregando pré-visualização do áudio</string>
     <string name="thread_audio_attachment_fallback_name">Áudio anexado</string>
     <string name="thread_audio_file_label">Arquivo de áudio</string>
