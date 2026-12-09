@@ -338,6 +338,8 @@ internal sealed interface SharedThreadIntent {
     ) : SharedThreadIntent
     data class ApplyRouteIntent(val payload: RaftThreadScreenPayload) : SharedThreadIntent
     data object Refresh : SharedThreadIntent
+    /** Re-arms failed truncated Activity previews back to loading and triggers a fresh canonical reload. */
+    data object RetryActivityPreviewHydration : SharedThreadIntent
 
     /**
      * Task #228 successor: the foreground Thread page observes the shared Home

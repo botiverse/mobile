@@ -52,9 +52,11 @@ internal data class MarkdownThreadRefTarget(
 internal fun RaftThreadScreenPayload.asRefreshFailed(
     code: String,
     traceId: String? = null,
+    settleActivityPreviews: Boolean = true,
 ): RaftThreadScreenPayload =
-    // artin 10-26: a failed load brings no full message, so a cut Activity seed stops loading.
-    withActivityPreviewsSettled().asRefreshFailedSettled(code, traceId)
+    // artin 10-26: a failed load brings no full message, so a cut Activity seed stops loading
+    // once any bounded silent retries are exhausted.
+    (if (settleActivityPreviews) withActivityPreviewsSettled() else this).asRefreshFailedSettled(code, traceId)
 
 private fun RaftThreadScreenPayload.asRefreshFailedSettled(
     code: String,

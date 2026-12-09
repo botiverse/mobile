@@ -182,6 +182,20 @@ internal fun RaftThreadMessageItem.isActivityPreviewStandIn(): Boolean =
     activityPreviewSeed || hasActivityCutBody()
 
 /**
+ * Whether any message on this payload still holds a cut Activity preview that failed to hydrate
+ * ([RaftThreadMessageItem.activityPreviewLoadFailed]).
+ */
+internal fun RaftThreadScreenPayload.hasFailedActivityPreview(): Boolean =
+    messages.any { it.activityPreviewLoadFailed } || originMessage?.activityPreviewLoadFailed == true
+
+/**
+ * Whether any message on this payload holds a cut Activity preview currently waiting for its full
+ * canonical body ([RaftThreadMessageItem.activityPreviewTruncated]).
+ */
+internal fun RaftThreadScreenPayload.hasTruncatedActivityPreview(): Boolean =
+    messages.any { it.activityPreviewTruncated } || originMessage?.activityPreviewTruncated == true
+
+/**
  * A cut seed message whose full copy did not arrive (the main load failed, or the page is offline):
  * no loading indicator that would spin forever; the card says the full message couldn't load instead,
  * still without rendering the cut text as the message.
@@ -189,12 +203,36 @@ internal fun RaftThreadMessageItem.isActivityPreviewStandIn(): Boolean =
 internal fun RaftThreadMessageItem.withActivityPreviewSettled(): RaftThreadMessageItem =
     if (activityPreviewTruncated) copy(activityPreviewTruncated = false, activityPreviewLoadFailed = true) else this
 
-internal fun RaftThreadScreenPayload.withActivityPreviewsSettled(): RaftThreadScreenPayload =
-    if (messages.none { it.activityPreviewTruncated }) {
-        this
-    } else {
-        copy(messages = messages.map { it.withActivityPreviewSettled() })
+internal fun RaftThreadScreenPayload.withActivityPreviewsSettled(): RaftThreadScreenPayload {
+    val nextOrigin = originMessage?.withActivityPreviewSettled()
+    val hasTruncatedInMessages = messages.any { it.activityPreviewTruncated }
+    if (!hasTruncatedInMessages && nextOrigin === originMessage) {
+        return this
     }
+    return copy(
+        messages = if (hasTruncatedInMessages) messages.map { it.withActivityPreviewSettled() } else messages,
+        originMessage = nextOrigin,
+    )
+}
+
+/**
+ * Re-arms failed cut Activity previews back into the loading state while a retry or foreground
+ * reload fetches the canonical full body, still keeping [hasActivityCutBody] true until replaced.
+ */
+internal fun RaftThreadMessageItem.withActivityPreviewRetrying(): RaftThreadMessageItem =
+    if (activityPreviewLoadFailed) copy(activityPreviewTruncated = true, activityPreviewLoadFailed = false) else this
+
+internal fun RaftThreadScreenPayload.withActivityPreviewsRetrying(): RaftThreadScreenPayload {
+    val nextOrigin = originMessage?.withActivityPreviewRetrying()
+    val hasFailedInMessages = messages.any { it.activityPreviewLoadFailed }
+    if (!hasFailedInMessages && nextOrigin === originMessage) {
+        return this
+    }
+    return copy(
+        messages = if (hasFailedInMessages) messages.map { it.withActivityPreviewRetrying() } else messages,
+        originMessage = nextOrigin,
+    )
+}
 
 /**
  * Adds the Activity messages to a first-frame candidate that is not canonical yet: nothing (the

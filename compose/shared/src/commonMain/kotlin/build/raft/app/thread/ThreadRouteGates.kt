@@ -704,6 +704,7 @@ internal fun handleThreadStoreRetryEvent(
     val intent =
         when (action) {
             "retryThreadLoad" -> SharedThreadIntent.Refresh
+            "retryActivityPreview" -> SharedThreadIntent.RetryActivityPreviewHydration
             "retryThreadAccess" -> SharedThreadIntent.RetryAccessResolution
             "retryLoadOlder" -> SharedThreadIntent.LoadOlder
             "retryLoadNewer" -> SharedThreadIntent.LoadNewer

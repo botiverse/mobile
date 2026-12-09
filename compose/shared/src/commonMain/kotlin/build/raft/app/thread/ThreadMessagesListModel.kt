@@ -257,7 +257,7 @@ internal fun offlineStandInRecoveryAction(payload: RaftThreadScreenPayload): Off
     if (payload.status == "no_permission") return OfflineStandInRecoveryAction.None
     if (isConversationUnavailableErrorCode(payload.errorCode)) return OfflineStandInRecoveryAction.None
     if (payload.backgroundRefreshing || payload.status == "loading") return OfflineStandInRecoveryAction.Defer
-    val failed = payload.durableLastKnown || payload.mainLoadFailed
+    val failed = payload.durableLastKnown || payload.mainLoadFailed || payload.hasFailedActivityPreview()
     return if (failed) OfflineStandInRecoveryAction.Refresh else OfflineStandInRecoveryAction.None
 }
 
