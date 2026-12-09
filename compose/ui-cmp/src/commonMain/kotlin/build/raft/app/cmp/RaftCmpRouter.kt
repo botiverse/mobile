@@ -42,7 +42,7 @@ fun interface RaftPageProvider {
 
 /**
  * Global overlay rendered inside every [RaftCmpRoot] above page content (inside
- * [RaftCmpToastLayer] and [RaftTheme]), e.g. the screenshot -> quick feedback prompt and sheet.
+ * [RaftCmpToastLayer] and [RaftTheme]), e.g. global service-notice overlays.
  * :ui-cmp cannot depend on :shared, so :shared installs its overlay here during startup.
  */
 fun interface RaftOverlayProvider {

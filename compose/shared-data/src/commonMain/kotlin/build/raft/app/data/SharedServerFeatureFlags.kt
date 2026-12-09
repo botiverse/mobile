@@ -221,13 +221,6 @@ const val SERVER_LABS_UI_FEATURE_FLAG_KEY: String = "server_labs_ui_v0"
 const val CLAUDE_LIMIT_RESET_FEATURE_FLAG_KEY: String = "claude_limit_reset_v2"
 
 /**
- * Screenshot -> quick feedback sheet (#wg-mobile-feedback:#276): per-server allowlist for
- * production builds. Default OFF everywhere when unresolved or missing; local developer override
- * is registered in [build.raft.app.network.sync.DiagnosticFeatureFlagOverrideRegistry].
- */
-const val MOBILE_SCREENSHOT_FEEDBACK_FEATURE_FLAG_KEY: String = "mobile_screenshot_feedback_v0"
-
-/**
  * Standalone cross-platform Hybrid WebView Container (`compose/web-container`, `dm:@artin:#6`):
  * routes `RaftSandboxWebView` / `RaftWebView` surfaces through `WebContainerView` with the pure
  * Kotlin JSB runtime (`window.raftBridge`) and unified navigation/watchdog/isolation pipeline.
@@ -609,8 +602,6 @@ val REGISTERED_SERVER_FEATURE_FLAG_KEYS: List<String> = listOf(
     CHANNEL_ANNOUNCEMENT_FEATURE_FLAG_KEY,
     // The Computer usage card's "Use a limit reset" for Claude Code.
     CLAUDE_LIMIT_RESET_FEATURE_FLAG_KEY,
-    // Screenshot -> quick feedback sheet allowlist (#wg-mobile-feedback:#276).
-    MOBILE_SCREENSHOT_FEEDBACK_FEATURE_FLAG_KEY,
     // Standalone cross-platform Hybrid WebView Container (`compose/web-container`, default OFF).
     MOBILE_WEB_CONTAINER_V1_FEATURE_FLAG_KEY,
     // Pull-to-refresh off on pages realtime keeps current (#proj-mobile:#501, default OFF).

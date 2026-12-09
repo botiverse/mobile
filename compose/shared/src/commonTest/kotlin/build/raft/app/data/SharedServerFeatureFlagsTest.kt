@@ -181,9 +181,6 @@ class SharedServerFeatureFlagsTest {
         assertFalse("mobile_server_setup_v1" in SERVER_FEATURE_FLAG_LAST_KNOWN_KEYS)
         // botiverse/slock packages/shared/src/featureFlags.ts SERVER_LABS_UI_FEATURE_FLAG_KEY (default off).
         assertEquals("server_labs_ui_v0", SERVER_LABS_UI_FEATURE_FLAG_KEY)
-        // #wg-mobile-feedback:#276 screenshot -> quick feedback sheet allowlist (default off).
-        assertEquals("mobile_screenshot_feedback_v0", MOBILE_SCREENSHOT_FEEDBACK_FEATURE_FLAG_KEY)
-        assertFalse(MOBILE_SCREENSHOT_FEEDBACK_FEATURE_FLAG_KEY in SERVER_FEATURE_FLAG_CLIENT_DEFAULT_ON_KEYS)
         // dm:@artin:#6 standalone cross-platform Hybrid WebView Container (default off, last-known persisted for cold start).
         assertEquals("mobile_web_container_v1", MOBILE_WEB_CONTAINER_V1_FEATURE_FLAG_KEY)
         assertTrue(MOBILE_WEB_CONTAINER_V1_FEATURE_FLAG_KEY in REGISTERED_SERVER_FEATURE_FLAG_KEYS)
@@ -209,7 +206,6 @@ class SharedServerFeatureFlagsTest {
                 SLACK_BRIDGE_FEATURE_FLAG_KEY,
                 PERSONAL_ASSISTANT_FEATURE_FLAG_KEY,
                 SERVER_LABS_UI_FEATURE_FLAG_KEY,
-                MOBILE_SCREENSHOT_FEEDBACK_FEATURE_FLAG_KEY,
                 MOBILE_WEB_CONTAINER_V1_FEATURE_FLAG_KEY,
                 MOBILE_FCM_PROBE_FEATURE_FLAG_KEY,
                 RAIL_PLACES_V0_FEATURE_FLAG_KEY,

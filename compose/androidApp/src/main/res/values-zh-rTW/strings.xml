@@ -1,7 +1,5 @@
 <resources>
     <string name="app_name">Raft</string>
-    <string name="screenshot_feedback_action">傳送意見回饋</string>
-    <string name="screenshot_feedback_content_description">針對此畫面提供意見回饋</string>
     <string name="slock_activity_widget_name">Raft 動態</string>
     <string name="slock_activity_widget_description">所選 Raft 工作區的未讀動態與已儲存計數。</string>
     <string name="slock_agent_status_widget_name">Raft 即時 Agent</string>

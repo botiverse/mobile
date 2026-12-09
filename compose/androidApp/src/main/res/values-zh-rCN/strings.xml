@@ -1,6 +1,4 @@
 <resources>
-    <string name="screenshot_feedback_action">提交反馈</string>
-    <string name="screenshot_feedback_content_description">提交当前页面的反馈</string>
     <string name="app_name">Raft</string>
     <string name="settings_notification_test_title">Raft 通知测试</string>
     <string name="settings_notification_test_text">移动端设置可以显示本地 Android 通知。</string>

@@ -1,7 +1,5 @@
 <resources>
     <string name="app_name">Raft</string>
-    <string name="screenshot_feedback_action">Отправить отзыв</string>
-    <string name="screenshot_feedback_content_description">Отправить отзыв об этом экране</string>
     <string name="slock_activity_widget_name">Активность Raft</string>
     <string name="slock_activity_widget_description">Счётчики непрочитанного в разделах «Активность» и «Сохранённое» для выбранного сервера Raft.</string>
     <string name="slock_agent_status_widget_name">Активные агенты Raft</string>
