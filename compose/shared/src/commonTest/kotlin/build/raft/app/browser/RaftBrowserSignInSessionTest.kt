@@ -1502,4 +1502,233 @@ class RaftBrowserSignInSessionTest {
         assertEquals(listOf("srv-12"), hintedMode.readyServers.map { it.id })
         assertEquals("srv-12", hintedMode.selectedServerId)
     }
+
+    @Test
+    fun consecutiveInteractiveApproveWithinTenSecondsIsNotBlockedByCooldown() = runTest {
+        var fetchCalls = 0
+        var approveCalls = 0
+        val h =
+            Harness(
+                scope = this,
+                account = defaultAccount(),
+                fetchHandler = {
+                    fetchCalls += 1
+                    RaftAuthorizeResponse(302, setupLocation)
+                },
+                lookupHandler = { _, serverId, _ ->
+                    if (serverId == "srv-1") {
+                        RaftBrowserSignInLookupResult.Found(readyClient(serverId = "srv-1"))
+                    } else {
+                        RaftBrowserSignInLookupResult.NotAvailable
+                    }
+                },
+                approveHandler = {
+                    approveCalls += 1
+                    DataResult.Content(
+                        RaftBrowserSignInApproveOutcome.Approved(
+                            code = "interactive-code-$approveCalls",
+                            returnUrl = appReturnUrl,
+                        ),
+                    )
+                },
+            )
+
+        assertTrue(h.session.onMainFrameNavigation(pageAsk()))
+        runCurrent()
+        val firstSheet = assertNotNull(h.session.uiState.value.sheet)
+        assertEquals("req-1", firstSheet.requestId)
+
+        h.session.approveCurrent()
+        runCurrent()
+        assertNull(h.session.uiState.value.sheet)
+        assertNull(h.session.uiState.value.declinedReason)
+        assertEquals(
+            listOf("https://stamp.build/auth/callback?next=1&code=interactive-code-1&state=secret-state-xyz"),
+            h.loadedUrls,
+        )
+
+        // Second consecutive Raft sign-in within 10 s succeeds without hitting RaisedRecently.
+        advanceTimeBy(2_000L)
+        h.session.onPageCommitted()
+        assertTrue(h.session.onMainFrameNavigation(pageAsk()))
+        runCurrent()
+        assertEquals(2, fetchCalls)
+        assertNull(h.session.uiState.value.declinedAuthorizeUrl)
+        assertNull(h.session.uiState.value.declinedReason)
+        val secondSheet = assertNotNull(h.session.uiState.value.sheet)
+        assertEquals("req-2", secondSheet.requestId)
+
+        h.session.approveCurrent()
+        runCurrent()
+        assertNull(h.session.uiState.value.sheet)
+        assertEquals(2, approveCalls)
+        assertEquals(
+            listOf(
+                "https://stamp.build/auth/callback?next=1&code=interactive-code-1&state=secret-state-xyz",
+                "https://stamp.build/auth/callback?next=1&code=interactive-code-2&state=secret-state-xyz",
+            ),
+            h.loadedUrls,
+        )
+    }
+
+    @Test
+    fun silentConsentSkipAllowsConsecutiveSignInViaSheetAndResumesSilentSkipAfterTenSeconds() = runTest {
+        val approveCalls = mutableListOf<RaftBrowserSignInApproveRequest>()
+        val h =
+            Harness(
+                scope = this,
+                account = defaultAccount(),
+                fetchHandler = { RaftAuthorizeResponse(302, setupLocation) },
+                lookupHandler = { _, serverId, _ ->
+                    RaftBrowserSignInLookupResult.Found(
+                        readyClient(
+                            serverId = serverId,
+                            consent = RaftSignInConsent(granted = true, coversRequested = true),
+                        ),
+                    )
+                },
+                approveHandler = { req ->
+                    approveCalls += req
+                    DataResult.Content(
+                        RaftBrowserSignInApproveOutcome.Approved(
+                            code = "code-${approveCalls.size}",
+                            returnUrl = appReturnUrl,
+                        ),
+                    )
+                },
+            )
+
+        // 1. First sign-in takes silent consent-skip fast path.
+        assertTrue(h.session.onMainFrameNavigation(pageAsk()))
+        runCurrent()
+        assertEquals(1, approveCalls.size)
+        assertTrue(approveCalls[0].confirmSkipped)
+        assertNull(h.session.uiState.value.sheet)
+        assertNull(h.session.uiState.value.declinedReason)
+        assertEquals(listOf("Stamp"), h.toasts)
+        assertEquals(1, h.loadedUrls.size)
+
+        // 2. Second sign-in within 10 s is NOT blocked with RaisedRecently and does NOT silently auto-approve:
+        //    it falls back to showing the native sheet with all ready servers populated.
+        advanceTimeBy(2_000L)
+        h.session.onPageCommitted()
+        assertTrue(h.session.onMainFrameNavigation(pageAsk()))
+        runCurrent()
+        assertEquals(1, approveCalls.size)
+        assertEquals(1, h.toasts.size)
+        assertNull(h.session.uiState.value.declinedAuthorizeUrl)
+        assertNull(h.session.uiState.value.declinedReason)
+        val secondSheet = assertNotNull(h.session.uiState.value.sheet)
+        val secondMode = assertIs<RaftBrowserSignInSheetMode.ServerReady>(secondSheet.mode)
+        assertEquals(listOf("srv-1", "srv-2"), secondMode.readyServers.map { it.id })
+        assertEquals("srv-1", secondMode.selectedServerId)
+
+        h.session.approveCurrent()
+        runCurrent()
+        assertEquals(2, approveCalls.size)
+        assertFalse(approveCalls[1].confirmSkipped)
+        assertNull(h.session.uiState.value.sheet)
+        assertEquals(2, h.loadedUrls.size)
+
+        // 3. Still within 10 s of the initial silent skip (9,999 ms): still opens the sheet instead of silent skip.
+        advanceTimeBy(7_999L)
+        assertTrue(h.session.onMainFrameNavigation(pageAsk()))
+        runCurrent()
+        assertEquals(2, approveCalls.size)
+        assertNotNull(h.session.uiState.value.sheet)
+        assertNull(h.session.uiState.value.declinedReason)
+
+        h.session.approveCurrent()
+        runCurrent()
+        assertEquals(3, approveCalls.size)
+        assertFalse(approveCalls[2].confirmSkipped)
+        assertNull(h.session.uiState.value.sheet)
+        assertEquals(3, h.loadedUrls.size)
+
+        // 4. Once 10 s have elapsed (10,001 ms), silent consent-skip is available again.
+        advanceTimeBy(2L)
+        assertTrue(h.session.onMainFrameNavigation(pageAsk()))
+        runCurrent()
+        assertEquals(4, approveCalls.size)
+        assertTrue(approveCalls[3].confirmSkipped)
+        assertNull(h.session.uiState.value.sheet)
+        assertNull(h.session.uiState.value.declinedReason)
+        assertEquals(listOf("Stamp", "Stamp"), h.toasts)
+        assertEquals(4, h.loadedUrls.size)
+    }
+
+    @Test
+    fun supersededShownSheetAndServerRefusalStillEnforceTenSecondCooldown() = runTest {
+        var fetchCalls = 0
+        val h =
+            Harness(
+                scope = this,
+                account = defaultAccount(),
+                fetchHandler = {
+                    fetchCalls += 1
+                    RaftAuthorizeResponse(302, setupLocation)
+                },
+                lookupHandler = { _, serverId, _ ->
+                    if (serverId == "srv-1") {
+                        RaftBrowserSignInLookupResult.Found(readyClient(serverId = "srv-1"))
+                    } else {
+                        RaftBrowserSignInLookupResult.NotAvailable
+                    }
+                },
+            )
+
+        // Superseding a shown sheet drops it and immediately arms the 10 s RaisedRecently cooldown.
+        assertTrue(h.session.onMainFrameNavigation(pageAsk()))
+        runCurrent()
+        assertNotNull(h.session.uiState.value.sheet)
+
+        advanceTimeBy(1_000L)
+        assertTrue(h.session.onMainFrameNavigation(pageAsk()))
+        runCurrent()
+        assertEquals(1, fetchCalls)
+        assertNull(h.session.uiState.value.sheet)
+        assertEquals(RaftBrowserSignInDropReason.RaisedRecently, h.session.uiState.value.declinedReason)
+        assertTrue(h.logs.any { "reason=superseded" in it })
+
+        advanceTimeBy(9_999L)
+        assertTrue(h.session.onMainFrameNavigation(pageAsk()))
+        runCurrent()
+        assertEquals(1, fetchCalls)
+        assertEquals(RaftBrowserSignInDropReason.RaisedRecently, h.session.uiState.value.declinedReason)
+
+        advanceTimeBy(2L)
+        assertTrue(h.session.onMainFrameNavigation(pageAsk()))
+        runCurrent()
+        assertEquals(2, fetchCalls)
+        assertNotNull(h.session.uiState.value.sheet)
+        assertNull(h.session.uiState.value.declinedReason)
+
+        // ServerRefused also enforces the 10 s RaisedRecently cooldown.
+        var refusalFetches = 0
+        val refusalHarness =
+            Harness(
+                scope = this,
+                account = defaultAccount(),
+                fetchHandler = {
+                    refusalFetches += 1
+                    RaftAuthorizeResponse(400, null)
+                },
+            )
+        assertTrue(refusalHarness.session.onMainFrameNavigation(pageAsk()))
+        runCurrent()
+        assertEquals(1, refusalFetches)
+        assertEquals(RaftBrowserSignInDropReason.ServerRefused, refusalHarness.session.uiState.value.declinedReason)
+
+        advanceTimeBy(5_000L)
+        assertTrue(refusalHarness.session.onMainFrameNavigation(pageAsk()))
+        runCurrent()
+        assertEquals(1, refusalFetches)
+        assertEquals(RaftBrowserSignInDropReason.RaisedRecently, refusalHarness.session.uiState.value.declinedReason)
+
+        advanceTimeBy(5_001L)
+        assertTrue(refusalHarness.session.onMainFrameNavigation(pageAsk()))
+        runCurrent()
+        assertEquals(2, refusalFetches)
+        assertEquals(RaftBrowserSignInDropReason.ServerRefused, refusalHarness.session.uiState.value.declinedReason)
+    }
 }
