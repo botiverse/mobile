@@ -61,6 +61,15 @@ internal class ThreadPaging(
         staleToken: MviStaleToken,
         fetchReason: InboxFetchReason
     ) -> Unit,
+    /**
+     * dm:@artin:#209: the [messages] of a page read from disk with their inline replies filled from
+     * the stored reply summaries (no request), for [routePayload]'s conversation. Newer pages read
+     * from disk ([ThreadRealtimeGapRecovery]) take it from here too.
+     */
+    val fillStoredReplySummaries: suspend (
+        routePayload: RaftThreadScreenPayload,
+        messages: List<RaftThreadMessageItem>,
+    ) -> List<RaftThreadMessageItem> = { _, messages -> messages },
 ) {
     private val storeReducePayloadPatch = reducePayloadPatch
     private val storeStaleTokenStillCurrent = staleTokenStillCurrent
@@ -111,6 +120,13 @@ internal class ThreadPaging(
         staleToken: MviStaleToken,
         fetchReason: InboxFetchReason
     ) = storeLaunchSecondaryTimelineRefresh(routePayload, staleToken, fetchReason)
+
+    private suspend fun SharedThreadDurableOlderPage.withStoredReplySummaries(
+        routePayload: RaftThreadScreenPayload,
+    ): SharedThreadDurableOlderPage {
+        val filled = fillStoredReplySummaries(routePayload, messages)
+        return if (filled == messages) this else copy(messages = filled)
+    }
 
     suspend fun loadOlder() {
         val existing = currentState().payload
@@ -340,7 +356,7 @@ internal class ThreadPaging(
                 expectedOwnerScopeId = expectedOwnerScopeId,
                 replyParent = existing.durableReplyParentOrNull(),
                 allowLegacyStandIn = true,
-            )
+            )?.withStoredReplySummaries(existing)
         if (page == null) {
             if (context.provenance.threadPayloadOwnerScopeId != expectedOwnerScopeId) {
                 return LocalOlderPageResult.Dropped
@@ -457,7 +473,7 @@ internal class ThreadPaging(
                 beforeSeq = beforeSeq,
                 expectedOwnerScopeId = visiblePayloadOwnerScopeId,
                 replyParent = existing.durableReplyParentOrNull(),
-            ) ?: return LocalOlderPageResult.NotServed
+            )?.withStoredReplySummaries(existing) ?: return LocalOlderPageResult.NotServed
         if (!page.insideProvenSegment) return LocalOlderPageResult.NotServed
         if (page.messages.isEmpty() && dataSource.isUnifiedMessageStoreEnabledFor(context.provenance.serverId)) {
             val plan =
@@ -524,24 +540,8 @@ internal class ThreadPaging(
             committedForCache?.let { committed ->
                 dataSource.cacheCanonicalPayload(committed, visiblePayloadOwnerScopeId)
             }
-            // Proven-segment local paging stays zero-network-RTT for the rows themselves. But a stored
-            // row carries only its reply count, never its inline reply previews (avatars, latest reply):
-            // those come from the reply summaries, which the conversation refresh asked for the rows it
-            // had then. A page of older parents read from disk after it (scrolling up) would show only
-            // "N replies" for good (dm:@artin:#208), so ask the summaries again, as the network page does.
-            val appliedPayload = currentState().payload
-            if (
-                page.messages.needsInlineReplySummaries() &&
-                !appliedPayload.mainLoadFailed &&
-                staleToken.isCurrent(routeStaleToken) &&
-                routeStillCurrent(existing, "thread_page", "proven_older_secondary", appliedPayload)
-            ) {
-                diagnosticsLogger?.invoke(
-                    "thread_durable_older_page_reply_summaries threadId=${existing.sourceThreadId.orEmpty()} " +
-                        "beforeSeq=$beforeSeq"
-                )
-                launchSecondaryTimelineRefresh(appliedPayload, staleToken, fetchReason = InboxFetchReason.Manual)
-            }
+            // Proven-segment local paging is zero-network-RTT: the page's reply parents took their inline
+            // replies from the stored reply summaries (dm:@artin:#209), so the rows are already complete.
             return LocalOlderPageResult.Applied
         } else {
             diagnosticsLogger?.invoke(
@@ -552,14 +552,3 @@ internal class ThreadPaging(
         }
     }
 }
-
-/**
- * A page row that has replies but no inline reply previews yet: its avatars and latest reply only
- * arrive with the reply summaries (dm:@artin:#208).
- */
-internal fun List<RaftThreadMessageItem>.needsInlineReplySummaries(): Boolean =
-    any { message ->
-        message.replyCount > 0 &&
-            message.inlineReplies?.replies.isNullOrEmpty() &&
-            !message.hasLocalSendState()
-    }

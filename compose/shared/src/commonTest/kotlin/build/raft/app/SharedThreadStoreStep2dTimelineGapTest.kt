@@ -31,6 +31,14 @@ import build.raft.app.network.sync.CanonicalConversationContextV2
 import build.raft.app.network.sync.CanonicalMessageEnvelopeV2
 import build.raft.app.network.sync.CanonicalMessageNodeV2
 import build.raft.app.network.sync.DurablePartitionKey
+import build.raft.app.network.sync.InlineThreadReplyPreviewLimit
+import build.raft.app.network.sync.RaftInMemoryThreadReplyWindowStorage
+import build.raft.app.network.sync.RaftThreadReplyWindowCache
+import build.raft.app.network.sync.ReplyPreview
+import build.raft.app.network.sync.ThreadRepliesAcceptedProjection
+import build.raft.app.network.sync.ThreadRepliesPageIdentity
+import build.raft.app.network.sync.ThreadRepliesScopeIdentity
+import build.raft.app.network.sync.initialThreadRepliesReadModel
 import build.raft.app.network.sync.MessageRefV2
 import build.raft.app.network.sync.PersistedCursor
 import build.raft.app.network.sync.ReplyMembershipV2
@@ -202,20 +210,47 @@ class SharedThreadStoreStep2dTimelineGapTest {
     }
 
     /**
-     * dm:@artin:#208: rows read from a proven local segment carry only their reply count, never the
-     * inline reply previews (participant avatars, latest reply). Scrolling up onto them must ask the
-     * reply summaries again, as a network older page does, or they show only "N replies" for good.
+     * dm:@artin:#208 / #209: rows read from a proven local segment carry only their reply count; the
+     * inline replies (participant avatars, latest reply) are the parent's stored reply summary. An
+     * older page read from disk renders them complete from the local store, with no request: the
+     * page was neither "N replies" only, nor fixed by asking the summaries over the network again.
      */
     @Test
-    fun provenLocalOlderPageWithReplyParentsRequestsReplySummariesForThem() = runTest {
+    fun provenLocalOlderPageRendersStoredReplySummariesWithoutARequest() = runTest {
         val scopeJob = SupervisorJob()
         val scope = CoroutineScope(coroutineContext + scopeJob)
         val repo =
             SharedThreadStoreTestFakes.FakeConversationRepository(
                 threadResult = DataResult.Content(repoSnapshot((61L..80L).toList())),
             )
+        // A previous process stored the summary of the old parent v2-50 (76 replies, 3 shown).
+        val replyStorage = RaftInMemoryThreadReplyWindowStorage()
+        val repliesPage = ThreadRepliesPageIdentity("server-1", "u-a", "channel", "channel-1")
+        val storedReplies =
+            (74L..76L).map { replySeq ->
+                ReplyPreview(
+                    messageId = "reply-$replySeq",
+                    seq = replySeq,
+                    content = "reply $replySeq",
+                    senderId = "u-$replySeq",
+                    senderType = "user",
+                    senderName = "Replier $replySeq",
+                    senderAvatarUrl = "https://cdn.example.test/u-$replySeq.png",
+                    createdAt = "2026-05-19T17:00:${replySeq - 60}Z",
+                )
+            }
+        RaftThreadReplyWindowCache(replyStorage, backgroundScope).record(
+            listOf(
+                ThreadRepliesAcceptedProjection(
+                    identity = ThreadRepliesScopeIdentity(repliesPage, "v2-50", "thread-50"),
+                    model = initialThreadRepliesReadModel(storedReplies, replyCount = 76, limit = InlineThreadReplyPreviewLimit),
+                    revision = 1L,
+                ),
+            ),
+        )
+        runCurrent()
         val reader =
-            TimelineFakeReader { anchor ->
+            TimelineFakeReader(replyWindowCache = RaftThreadReplyWindowCache(replyStorage, backgroundScope)) { anchor ->
                 when (anchor) {
                     is ThreadDurableTimelineAnchor.Before ->
                         when (anchor.beforeSeq) {
@@ -225,12 +260,6 @@ class SharedThreadStoreStep2dTimelineGapTest {
                                     hasOlderStored = true,
                                     insideProvenSegment = true,
                                     replyCountsBySeq = mapOf(50L to 76),
-                                )
-                            41L ->
-                                timelinePage(
-                                    seqs = 21L..40L,
-                                    hasOlderStored = false,
-                                    insideProvenSegment = true,
                                 )
                             else -> null
                         }
@@ -247,22 +276,34 @@ class SharedThreadStoreStep2dTimelineGapTest {
         store.accept(SharedThreadIntent.SetPagingAvailability(canLoadMoreBefore = true, canLoadMoreAfter = false))
         assertFalse(store.state.value.payload.durableLastKnown)
         val summaryRequestsBefore = repo.getThreadReplySummariesRequests.size
+        val threadRequestsBefore = repo.getThreadRequests.toList()
+        val olderRequestsBefore = repo.olderRequests.toList()
 
         store.accept(SharedThreadIntent.LoadOlder)
         runCurrent()
+
         assertEquals((41L..80L).toList(), store.state.value.payload.messages.mapNotNull { it.seq })
-        val afterReplyPage = repo.getThreadReplySummariesRequests.drop(summaryRequestsBefore)
-        assertTrue(
-            afterReplyPage.any { (_, parentIds) -> MessageId("v2-50") in parentIds },
-            "the disk page's reply parent must get its reply summaries: $afterReplyPage",
+        val parent = store.state.value.payload.messages.single { it.id == "v2-50" }
+        assertEquals(76, parent.replyCount)
+        assertEquals("thread-50", parent.threadChannelId)
+        val inline = assertNotNull(parent.inlineReplies, "the disk page's reply parent renders its stored summary")
+        assertEquals(listOf("reply-74", "reply-75", "reply-76"), inline.replies.map { it.messageId })
+        assertEquals(
+            listOf("https://cdn.example.test/u-74.png", "https://cdn.example.test/u-75.png", "https://cdn.example.test/u-76.png"),
+            inline.replies.map { it.senderAvatarUrl },
         )
-
-        // A disk page with no reply parents stays zero-network.
-        val summaryRequestsAfterReplyPage = repo.getThreadReplySummariesRequests.size
-        store.accept(SharedThreadIntent.LoadOlder)
-        runCurrent()
-        assertEquals((21L..80L).toList(), store.state.value.payload.messages.mapNotNull { it.seq })
-        assertEquals(summaryRequestsAfterReplyPage, repo.getThreadReplySummariesRequests.size)
+        assertEquals(76, inline.replyCount)
+        assertEquals(
+            summaryRequestsBefore,
+            repo.getThreadReplySummariesRequests.size,
+            "a disk page is complete from the local store: no reply-summaries request",
+        )
+        assertEquals(threadRequestsBefore, repo.getThreadRequests, "a disk page makes no message request")
+        assertEquals(olderRequestsBefore, repo.olderRequests, "a disk page makes no older-page request")
+        assertTrue(
+            store.state.value.payload.messages.filter { it.id != "v2-50" && it.seq in 41L..60L }.all { it.inlineReplies == null },
+            "rows without replies stay without a replies block",
+        )
         scopeJob.cancelAndJoin()
     }
 
@@ -893,6 +934,7 @@ class SharedThreadStoreStep2dTimelineGapTest {
     }
 
     private class TimelineFakeReader(
+        override val replyWindowCache: RaftThreadReplyWindowCache? = null,
         private val onReadTimeline: (ThreadDurableTimelineAnchor) -> ThreadDurableTimelinePage?,
     ) : ThreadDurableLastKnownReader {
         val touchedScopes = mutableListOf<SyncScopeKey>()
