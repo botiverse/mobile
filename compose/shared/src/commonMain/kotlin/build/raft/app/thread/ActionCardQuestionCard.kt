@@ -835,7 +835,7 @@ private fun QuestionHint(text: AnnotatedString, modifier: Modifier = Modifier) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun QuestionButtons(
+internal fun QuestionButtons(
     inline: ActionCardInlineQuestionForm,
     field: ActionCardSpecChoiceField,
     values: Map<String, ActionCardFormValue>,
