@@ -8,6 +8,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.ExperimentalTestApi
@@ -120,8 +121,7 @@ class RaftStackRootCoverUiTest {
                 stack.open("about", JsonObject(emptyMap()), from = stack.pages.first())
             }
             // The push frame, then about a third of the 300ms slide.
-            mainClock.advanceTimeByFrame()
-            mainClock.advanceTimeBy(100)
+            advanceFrames(PushThenMidSlideFrames)
             runOnIdle {
                 assertEquals(true, probe.cover?.coveredInPush, "the push still slides in over the shell")
                 assertFalse(probe.shellActive, "the covered shell's input (back handlers) goes off at once")
@@ -157,9 +157,13 @@ class RaftStackRootCoverUiTest {
                 probe.awaitRequested = true
                 stack.open("about", JsonObject(emptyMap()), from = stack.pages.first())
             }
-            mainClock.advanceTimeByFrame()
-            mainClock.advanceTimeBy(100)
-            runOnIdle { stack.back() }
+            advanceFrames(PushThenMidSlideFrames)
+            runOnIdle {
+                assertEquals(true, probe.cover?.coveredInPush, "the push is still sliding in when it is undone")
+                assertEquals(Lifecycle.State.RESUMED, probe.shellLifecycle!!.currentState)
+                stack.back()
+            }
+            advanceFrames(1)
             mainClock.autoAdvance = true
             waitForIdle()
 
@@ -170,6 +174,15 @@ class RaftStackRootCoverUiTest {
             assertTrue(probe.shellShown)
             assertTrue(probe.awaited, "an undone push ends the wait too")
         }
+
+    /** Frames on a paused clock: each one sees the snapshot writes made before it (#6596's IME test). */
+    private fun androidx.compose.ui.test.ComposeUiTest.advanceFrames(count: Int) {
+        repeat(count) {
+            Snapshot.sendApplyNotifications()
+            mainClock.advanceTimeByFrame()
+            waitForIdle()
+        }
+    }
 
     @Test
     fun theRootCoverRulesForTheLifecycleCap() {
@@ -189,6 +202,8 @@ class RaftStackRootCoverUiTest {
     }
 
     private companion object {
+        /** The push frame plus ~100ms of the 300ms slide at 16ms a frame. */
+        const val PushThenMidSlideFrames = 7
         const val SHELL = "shell"
         const val PAGE = "page"
     }
