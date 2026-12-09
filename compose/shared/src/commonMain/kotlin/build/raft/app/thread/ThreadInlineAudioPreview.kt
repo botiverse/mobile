@@ -258,7 +258,6 @@ internal fun ThreadInlineAudioAttachmentCard(
     openState: ThreadAttachmentOpenUiState? = null,
 ) {
     val host = LocalThreadInlineAudioPreviewHost.current
-    val downloadIndicator = rememberThreadAttachmentDownloadIndicator(attachment.id, openState)
     val cachedUrl =
         remember(attachment.id, host?.peekCachedUrl) {
             host?.peekCachedUrl?.invoke(attachment.id)?.trim()?.takeIf { it.isNotEmpty() }
@@ -345,15 +344,15 @@ internal fun ThreadInlineAudioAttachmentCard(
                     )
                 }
                 if (!failed) {
-                    RaftIconButton(
-                        onClick = { if (downloadIndicator.acceptsTap) onDownload() },
-                        tooltip =
-                            threadAttachmentDownloadButtonLabel(
-                                indicator = downloadIndicator,
-                                idleLabel = stringResource(Res.string.file_preview_action_download),
-                            ),
-                        variant = RaftButtonVariant.Ghost
-                    ) { ThreadAttachmentDownloadGlyph(downloadIndicator, size = 18.dp) }
+                    // Its own composable: a progress tick recomposes only the button, not the card.
+                    ThreadAttachmentDownloadIconButton(
+                        attachmentId = attachment.id,
+                        openState = openState,
+                        idleLabel = stringResource(Res.string.file_preview_action_download),
+                        onDownload = onDownload,
+                        glyphSize = 18.dp,
+                        variant = RaftButtonVariant.Ghost,
+                    )
                 }
             }
 

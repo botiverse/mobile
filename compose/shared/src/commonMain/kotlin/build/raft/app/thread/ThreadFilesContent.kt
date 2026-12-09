@@ -215,6 +215,11 @@ internal data class ThreadAttachmentOpenUiState(
     val progress: BridgeAttachmentDownloadProgress? = null,
     /** The state belongs to a Save (not an open or share): only its failure turns the inline button to Try again. */
     val isSave: Boolean = false,
+    /**
+     * When this state's failure was recorded (the centre's clock); 0 when unknown. A Completed
+     * centre row clears the failure only if it finished after this ([effectiveThreadAttachmentOpenState]).
+     */
+    val failedAtMillis: Long = 0L,
 )
 
 internal fun ThreadAttachmentOpenUiState?.threadAttachmentIsOpening(): Boolean =

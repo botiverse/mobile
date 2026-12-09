@@ -1,16 +1,21 @@
 package build.raft.app.thread
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.isSpecified
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import build.raft.app.RaftLucideIconName
@@ -19,6 +24,8 @@ import build.raft.app.components.RaftSlotIcon
 import build.raft.app.downloads.RaftDownloadEntry
 import build.raft.app.downloads.RaftDownloadStatus
 import build.raft.app.resources.*
+import build.raft.designsystem.components.RaftButtonVariant
+import build.raft.designsystem.components.RaftIconButton
 import build.raft.designsystem.theme.LocalRaftContentColor
 import build.raft.designsystem.theme.RaftTheme
 
@@ -103,9 +110,52 @@ internal fun rememberThreadAttachmentDownloadIndicator(
 ): ThreadAttachmentDownloadIndicator {
     val downloadHost = LocalThreadAttachmentDownloadHost.current
     val entryFlow = remember(downloadHost, attachmentId) { downloadHost?.entry(attachmentId) }
-    val centerEntry =
-        entryFlow?.collectAsState(initial = downloadHost?.currentEntry?.invoke(attachmentId))?.value
+    // The seed scans the centre's rows: once per attachment, not on every recomposition.
+    val initialEntry = remember(downloadHost, attachmentId) { downloadHost?.currentEntry?.invoke(attachmentId) }
+    val centerEntry = entryFlow?.collectAsState(initial = initialEntry)?.value
     return threadAttachmentDownloadIndicator(openState, centerEntry)
+}
+
+/**
+ * The inline video's and audio's Download button for [attachmentId]. It reads the download
+ * indicator itself, so the centre's progress ticks recompose this button only, not the card.
+ *
+ * While a save runs the button keeps its name ([idleLabel]) for accessibility and reports the
+ * progress as its state ("Downloading 42%") with disabled semantics: taps are ignored until it ends.
+ */
+@Composable
+internal fun ThreadAttachmentDownloadIconButton(
+    attachmentId: String,
+    openState: ThreadAttachmentOpenUiState?,
+    idleLabel: String,
+    onDownload: () -> Unit,
+    glyphSize: Dp,
+    variant: RaftButtonVariant = RaftButtonVariant.Default,
+) {
+    val indicator = rememberThreadAttachmentDownloadIndicator(attachmentId, openState)
+    val label = threadAttachmentDownloadButtonLabel(indicator = indicator, idleLabel = idleLabel)
+    val inProgress = indicator is ThreadAttachmentDownloadIndicator.InProgress
+    RaftIconButton(
+        onClick = { if (indicator.acceptsTap) onDownload() },
+        tooltip = label,
+        contentDescription = if (inProgress) idleLabel else label,
+        variant = variant,
+    ) {
+        // Inside the clickable, so it merges into the button's node.
+        Box(
+            if (inProgress) {
+                Modifier.semantics {
+                    stateDescription = label
+                    disabled()
+                }
+            } else {
+                Modifier
+            },
+            contentAlignment = Alignment.Center,
+        ) {
+            ThreadAttachmentDownloadGlyph(indicator, size = glyphSize)
+        }
+    }
 }
 
 /**

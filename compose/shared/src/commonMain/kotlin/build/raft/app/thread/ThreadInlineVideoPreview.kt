@@ -172,7 +172,6 @@ internal fun ThreadInlineVideoAttachmentCard(
     openState: ThreadAttachmentOpenUiState? = null,
 ) {
     val host = LocalThreadInlineVideoPreviewHost.current
-    val downloadIndicator = rememberThreadAttachmentDownloadIndicator(attachment.id, openState)
     val cachedUrl =
         remember(attachment.id, host?.peekCachedUrl) {
             host?.peekCachedUrl?.invoke(attachment.id)?.trim()?.takeIf { it.isNotEmpty() }
@@ -267,14 +266,14 @@ internal fun ThreadInlineVideoAttachmentCard(
                     ) {
                         // The arrow turns into the save's progress while it runs (a ring, or a
                         // spinner until the size is known), a check once saved (artin dm #212).
-                        RaftIconButton(
-                            onClick = { if (downloadIndicator.acceptsTap) onDownload() },
-                            tooltip =
-                                threadAttachmentDownloadButtonLabel(
-                                    indicator = downloadIndicator,
-                                    idleLabel = stringResource(Res.string.thread_video_download_file, name),
-                                )
-                        ) { ThreadAttachmentDownloadGlyph(downloadIndicator, size = 16.dp) }
+                        // Its own composable: a progress tick recomposes only the button, not the card.
+                        ThreadAttachmentDownloadIconButton(
+                            attachmentId = attachment.id,
+                            openState = openState,
+                            idleLabel = stringResource(Res.string.thread_video_download_file, name),
+                            onDownload = onDownload,
+                            glyphSize = 16.dp,
+                        )
                         if (onOpenPreview != null) {
                             RaftIconButton(
                                 onClick = onOpenPreview,

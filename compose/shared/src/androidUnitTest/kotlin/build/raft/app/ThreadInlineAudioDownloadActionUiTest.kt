@@ -6,6 +6,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasStateDescription
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
@@ -140,7 +142,10 @@ class ThreadInlineAudioDownloadActionUiTest {
                 ),
         )
 
-        val button = onNodeWithContentDescription("Downloading 42%").assertIsDisplayed()
+        val button =
+            onNode(hasContentDescription("Download") and hasStateDescription("Downloading 42%"))
+                .assertIsDisplayed()
+                .assertIsNotEnabled()
         button.performClick()
         waitForIdle()
         assertEquals(0, downloads)

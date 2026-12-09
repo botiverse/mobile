@@ -171,6 +171,27 @@ class ThreadAttachmentDownloadIndicatorTest {
     }
 
     @Test
+    fun aReSaveThatFailsAfterAnEarlierCompletedSaveOffersRetry() {
+        // Saved earlier (row Completed at 2_000), then a re-save failed before the centre started
+        // (offline, the address request failed): the failure is newer, so Try again, not the check.
+        val earlier = center(RaftDownloadStatus.Completed, completedThisProcess = true)
+        val newerFailure = page("download_failed").copy(failedAtMillis = 3_000L)
+        val indicator = threadAttachmentDownloadIndicator(newerFailure, earlier)
+        assertEquals(ThreadAttachmentDownloadIndicator.Failed, indicator)
+        assertTrue(indicator.acceptsTap, "a tap retries")
+        assertEquals(
+            ThreadAttachmentDownloadIndicator.Failed,
+            threadAttachmentDownloadIndicator(newerFailure, center(RaftDownloadStatus.Completed)),
+            "an earlier run's completed row does not hide it either",
+        )
+        assertEquals(newerFailure, effectiveThreadAttachmentOpenState(newerFailure, earlier))
+
+        // The same failure retried from Settings › Storage and completed after it: the check.
+        val olderFailure = page("download_failed").copy(failedAtMillis = 1_500L)
+        assertEquals(ThreadAttachmentDownloadIndicator.Done, threadAttachmentDownloadIndicator(olderFailure, earlier))
+    }
+
+    @Test
     fun aCancelledSaveReturnsToIdle() {
         assertEquals(
             ThreadAttachmentDownloadIndicator.Idle,
