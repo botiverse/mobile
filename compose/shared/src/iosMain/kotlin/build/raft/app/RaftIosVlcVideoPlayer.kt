@@ -6,7 +6,7 @@ import platform.UIKit.UIView
  * One MobileVLCKit player, implemented by the iOS app (Swift, `RaftIosVlcVideoPlayer.swift`, on
  * top of `RaftIosVlcEngine.m`). It plays the video containers AVPlayer cannot demux (WebM, MKV,
  * MPEG-TS/PS, FLV; [RaftVideoPlaybackEngine.Vlc]) and draws its own controls: play/pause, a seek
- * bar with the time, and full screen. [RaftVideoPlayer] hosts [playerView] and drives it like the
+ * bar with the time, a playback speed menu, full screen, and a right-half long-press for 2x. [RaftVideoPlayer] hosts [playerView] and drives it like the
  * AVPlayer controller. Main thread only.
  */
 interface RaftIosVlcVideoPlayer {
@@ -57,6 +57,9 @@ interface RaftIosVlcVideoEvents {
 
     /** Full-screen presentation entered or exited so the inline host can defer disposal across rotation. */
     fun onFullscreenChanged(fullscreen: Boolean)
+
+    /** The user picked [rate] with the player's speed button; it holds for this card's playback. */
+    fun onRateChanged(rate: Float)
 }
 
 /** Implemented by the iOS app: makes a [RaftIosVlcVideoPlayer] for a signed attachment link. */
@@ -64,13 +67,23 @@ interface RaftIosVlcVideoPlayerFactory {
     fun createPlayer(url: String, labels: RaftIosVlcVideoLabels): RaftIosVlcVideoPlayer
 }
 
-/** The player controls' accessibility labels, in the app language. */
+/**
+ * The player controls' accessibility labels and texts, in the app language. The speed button offers
+ * [speedRates] (named [speedRateLabels]) under the [speedLabel] title; holding the right half of the
+ * playing video plays at [longPressRate] (or the picked speed when faster) with the pill text of
+ * [speedBadges] for that speed (aligned with [speedRates]).
+ */
 class RaftIosVlcVideoLabels(
     val playLabel: String,
     val pauseLabel: String,
     val fullScreenLabel: String,
     val exitFullScreenLabel: String,
     val playbackFailedLabel: String,
+    val speedLabel: String,
+    val speedRates: List<Float>,
+    val speedRateLabels: List<String>,
+    val speedBadges: List<String>,
+    val longPressRate: Float,
 )
 
 /**

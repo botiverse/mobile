@@ -32,8 +32,11 @@ import build.raft.app.components.RaftSlotIcon
 import build.raft.app.resources.*
 import build.raft.designsystem.tokens.RaftUiPalette
 import kotlin.math.roundToLong
+import kotlinx.cinterop.BetaInteropApi
 import kotlinx.cinterop.ExperimentalForeignApi
+import kotlinx.cinterop.ObjCAction
 import kotlinx.cinterop.ObjCSignatureOverride
+import kotlinx.cinterop.useContents
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import platform.AVFAudio.AVAudioSession
@@ -47,10 +50,30 @@ import platform.CoreMedia.CMTimeMake
 import platform.Foundation.NSLog
 import platform.Foundation.NSNotificationCenter
 import platform.Foundation.NSOperationQueue
+import platform.Foundation.NSProcessInfo
+import platform.Foundation.NSSelectorFromString
 import platform.Foundation.NSThread
 import platform.Foundation.NSURL
+import platform.UIKit.NSLayoutConstraint
 import platform.UIKit.UIApplicationDidEnterBackgroundNotification
 import platform.UIKit.UIColor
+import platform.UIKit.UIControl
+import platform.UIKit.UIFont
+import platform.UIKit.UIFontWeightSemibold
+import platform.UIKit.UIGestureRecognizer
+import platform.UIKit.UIGestureRecognizerDelegateProtocol
+import platform.UIKit.UIGestureRecognizerStateBegan
+import platform.UIKit.UIGestureRecognizerStateCancelled
+import platform.UIKit.UIGestureRecognizerStateEnded
+import platform.UIKit.UIGestureRecognizerStateFailed
+import platform.UIKit.UIImage
+import platform.UIKit.UIImageView
+import platform.UIKit.UILabel
+import platform.UIKit.UILayoutConstraintAxisHorizontal
+import platform.UIKit.UILongPressGestureRecognizer
+import platform.UIKit.UIStackView
+import platform.UIKit.UIStackViewAlignmentCenter
+import platform.UIKit.UITouch
 import platform.UIKit.UIView
 import platform.UIKit.UIViewControllerTransitionCoordinatorProtocol
 import platform.darwin.NSObject
@@ -82,6 +105,13 @@ internal fun raftIosVideoSourceUrl(src: String): NSURL? {
 }
 
 private class RaftIosCompositionActiveFlag(var active: Boolean = true)
+
+/** The long-press pill text for every pickable speed, in the app language. */
+@Composable
+private fun raftIosSpeedBadgeTexts(): Map<Float, String> =
+    RaftVideoPlaybackSpeedOptions.associateWith { rate ->
+        stringResource(Res.string.video_player_long_press_speed_badge, raftVideoSpeedLabel(rate))
+    }
 
 @OptIn(ExperimentalForeignApi::class)
 @Composable
@@ -133,6 +163,8 @@ internal actual fun RaftPlatformVideoPlayer(
             var sessionNonce by remember { mutableIntStateOf(0) }
             var savedPositionMs by remember { mutableLongStateOf(0L) }
             var wakeIntoPlay by remember { mutableStateOf(false) }
+            val speedMemory = remember { RaftVideoSpeedMemory() }
+            val speedBadgeTexts by rememberUpdatedState(raftIosSpeedBadgeTexts())
 
             LaunchedEffect(playControl, seekRequestId) {
                 if (playControl != VideoPlayControl.PREPLAY) {
@@ -164,12 +196,15 @@ internal actual fun RaftPlatformVideoPlayer(
                 key(sessionNonce) {
                     val controller =
                         remember {
+                            speedMemory.resetHostRate()
                             RaftIosVideoController(
                                 src = source,
                                 role = role,
                                 audioOnly = audioOnly,
                                 initialPlaying = initialPlaying,
                                 initialSeekMs = savedPositionMs,
+                                speedMemory = speedMemory,
+                                speedBadgeText = { rate -> raftVideoSpeedBadgeText(speedBadgeTexts, rate) },
                                 onState = { stateCallback(it) },
                                 onTime = { current, total -> timeCallback(current, total) },
                                 onFirstFrame = { firstFrameCallback() },
@@ -294,6 +329,8 @@ private class RaftIosVideoController(
     private val audioOnly: Boolean,
     initialPlaying: Boolean,
     initialSeekMs: Long,
+    private val speedMemory: RaftVideoSpeedMemory,
+    private val speedBadgeText: (Float) -> String,
     private val onState: (PlayState) -> Unit,
     private val onTime: (Int, Int) -> Unit,
     private val onFirstFrame: () -> Unit,
@@ -315,8 +352,16 @@ private class RaftIosVideoController(
     private var lastReportedState: PlayState? = null
     private var appliedPlayControl: VideoPlayControl? = null
     private var appliedSeekRequestId: Int? = null
-    private var preferredRate: Float = 1f
+    private var preferredRate: Float = speedMemory.pickedRate ?: 1f
     private var lastKnownPositionMs: Long = initialSeekMs.coerceAtLeast(0L)
+    private val systemSpeedMenu: Boolean = raftIosOsMajorVersionForVideo() >= 16L
+    private var lastSeenDefaultRate: Float = 0f
+    private var longPressHandler: RaftIosVideoLongPressHandler? = null
+    private var longPressRecognizer: UILongPressGestureRecognizer? = null
+    private var speedBadge: UIView? = null
+    private var speedBadgeLabel: UILabel? = null
+    private var holdingSpeed = false
+    private var holdBaseRate: Float = 1f
 
     val isReleased: Boolean
         get() = released
@@ -364,6 +409,21 @@ private class RaftIosVideoController(
         player = builtPlayer
         viewController = builtViewController
 
+        // Speed menu (iOS 16+): AVPlayerViewController's own playback speed menu, inline and full
+        // screen, offering the same speeds as Android (0.5x to 3x), set up by the iOS app
+        // ([RaftIosAvPlayerSpeedMenuHost]). It sets the player's defaultRate, which play() and tick()
+        // follow so the pick holds for this card's playback.
+        if (systemSpeedMenu) {
+            RaftIosAvPlayerSpeedMenuHost.menu?.install(
+                controller = viewController,
+                rates = RaftVideoPlaybackSpeedOptions,
+                labels = RaftVideoPlaybackSpeedOptions.map { raftVideoSpeedLabel(it) },
+            )
+            player.defaultRate = preferredRate
+            lastSeenDefaultRate = preferredRate
+        }
+        if (!audioOnly) installLongPressSpeed()
+
         raftIosConfigureMediaPlaybackAudioSession()
         // Playback must not continue in the background (the Playback category would allow it):
         // pause when the app enters the background, and release non-fullscreen inline pipelines to
@@ -385,6 +445,7 @@ private class RaftIosVideoController(
             val center = NSNotificationCenter.defaultCenter
             observers +=
                 center.addObserverForName(AVPlayerItemDidPlayToEndTimeNotification, item, NSOperationQueue.mainQueue) { _ ->
+                    endLongPressSpeed()
                     ended = true
                     lastKnownPositionMs = 0L
                     budget.markActivity(budgetToken, playing = false, touch = false)
@@ -417,6 +478,7 @@ private class RaftIosVideoController(
 
     private fun onFullscreenChanged(active: Boolean) {
         if (released) return
+        endLongPressSpeed()
         fullscreen = active
         budget.markActivity(budgetToken, fullscreen = active, touch = active)
         if (!active && releaseDeferred) {
@@ -426,6 +488,7 @@ private class RaftIosVideoController(
 
     fun tick() {
         if (released) return
+        followSystemSpeedMenu()
         val currentItem = player.currentItem ?: return
         when (currentItem.status) {
             AVPlayerItemStatusReadyToPlay -> {
@@ -441,6 +504,7 @@ private class RaftIosVideoController(
                         }
                         AVPlayerTimeControlStatusWaitingToPlayAtSpecifiedRate -> reportState(PlayState.BUFFERING)
                         AVPlayerTimeControlStatusPaused -> {
+                            endLongPressSpeed()
                             budget.markActivity(budgetToken, playing = false, touch = false)
                             reportState(PlayState.PAUSED)
                         }
@@ -483,11 +547,44 @@ private class RaftIosVideoController(
         if (player.muted != muted) player.muted = muted
     }
 
+    /**
+     * Applies the host's `rate` only when that value changes, so recompositions (a new play control,
+     * a seek) never undo the speed the user picked in the player's menu.
+     */
     fun setRate(rate: Float) {
-        preferredRate = rate.coerceAtLeast(0.25f)
-        if (!released && player.rate > 0f && player.rate != preferredRate) {
+        if (released) return
+        val next = speedMemory.rateForHost(rate) ?: return
+        applySessionRate(next)
+    }
+
+    private fun applySessionRate(rate: Float) {
+        preferredRate = raftVideoNormalizedRate(rate)
+        if (systemSpeedMenu) {
+            player.defaultRate = preferredRate
+            lastSeenDefaultRate = preferredRate
+        }
+        if (holdingSpeed) {
+            holdBaseRate = preferredRate
+        } else if (player.rate > 0f && player.rate != preferredRate) {
             player.rate = preferredRate
         }
+    }
+
+    /** Picks up a speed chosen in AVPlayerViewController's menu (it writes the player's defaultRate). */
+    private fun followSystemSpeedMenu() {
+        if (!systemSpeedMenu) return
+        val defaultRate = player.defaultRate
+        if (defaultRate > 0f && defaultRate != lastSeenDefaultRate) {
+            lastSeenDefaultRate = defaultRate
+            preferredRate = raftVideoNormalizedRate(defaultRate)
+            speedMemory.remember(preferredRate)
+            if (holdingSpeed) holdBaseRate = preferredRate
+        }
+    }
+
+    private fun sessionRate(): Float {
+        followSystemSpeedMenu()
+        return preferredRate
     }
 
     private fun play() {
@@ -498,12 +595,14 @@ private class RaftIosVideoController(
             seekTo(0L)
         }
         budget.markActivity(budgetToken, playing = true, touch = true)
-        if (preferredRate > 0f) player.playImmediatelyAtRate(preferredRate) else player.play()
+        val rate = sessionRate()
+        if (rate > 0f) player.playImmediatelyAtRate(rate) else player.play()
         reportState(PlayState.PLAYING)
     }
 
     private fun pause() {
         if (released) return
+        endLongPressSpeed()
         player.pause()
         budget.markActivity(budgetToken, playing = false, touch = false)
         reportState(PlayState.PAUSED)
@@ -558,11 +657,21 @@ private class RaftIosVideoController(
 
     private fun releaseInternal(unregisterFromBudget: Boolean) {
         if (released) return
+        endLongPressSpeed()
         released = true
         if (unregisterFromBudget) budget.unregister(budgetToken)
         val center = NSNotificationCenter.defaultCenter
         observers.forEach { center.removeObserver(it) }
         observers.clear()
+        longPressRecognizer?.let { recognizer ->
+            recognizer.delegate = null
+            recognizer.view?.removeGestureRecognizer(recognizer)
+        }
+        longPressRecognizer = null
+        longPressHandler = null
+        speedBadge?.removeFromSuperview()
+        speedBadge = null
+        speedBadgeLabel = null
         viewController.delegate = null
         player.pause()
         player.replaceCurrentItemWithPlayerItem(null)
@@ -583,6 +692,168 @@ private class RaftIosVideoController(
 
     private fun millis(seconds: Double): Int =
         if (seconds.isNaN() || seconds.isInfinite() || seconds <= 0.0) 0 else (seconds * 1000.0).roundToLong().toInt()
+
+    // Long-press speed (inline): holding the right half of the playing video plays at 2x (or the
+    // picked speed when faster) until the finger lifts, with a top-centre speed pill, like Android.
+    // System full screen is AVKit's own view hierarchy, so the hold works inline only there.
+
+    private fun installLongPressSpeed() {
+        val handler =
+            RaftIosVideoLongPressHandler(
+                canBegin = { xFraction -> canBeginLongPressSpeed(xFraction) },
+                onBegan = { beginLongPressSpeed() },
+                onEnded = { endLongPressSpeed() },
+            )
+        val recognizer =
+            UILongPressGestureRecognizer(target = handler, action = NSSelectorFromString("handleLongPress:")).also {
+                it.minimumPressDuration = RAFT_IOS_VIDEO_LONG_PRESS_SECONDS
+                it.delegate = handler
+            }
+        viewController.view.addGestureRecognizer(recognizer)
+        longPressHandler = handler
+        longPressRecognizer = recognizer
+    }
+
+    private fun canBeginLongPressSpeed(xFraction: Double): Boolean =
+        !released &&
+            !fullscreen &&
+            !ended &&
+            player.rate > 0f &&
+            lastReportedState != PlayState.ERROR &&
+            xFraction >= RAFT_IOS_VIDEO_LONG_PRESS_ZONE_START_FRACTION
+
+    private fun beginLongPressSpeed() {
+        if (released || holdingSpeed || player.rate <= 0f) return
+        holdBaseRate = sessionRate()
+        val target = raftVideoLongPressTargetRate(holdBaseRate)
+        holdingSpeed = true
+        player.rate = target
+        showSpeedBadge(speedBadgeText(target))
+    }
+
+    private fun endLongPressSpeed() {
+        if (!holdingSpeed) return
+        holdingSpeed = false
+        speedBadge?.hidden = true
+        if (!released && !ended && player.rate > 0f) player.rate = holdBaseRate
+    }
+
+    private fun showSpeedBadge(text: String) {
+        val overlay = viewController.contentOverlayView ?: viewController.view
+        val label = speedBadgeLabel ?: buildSpeedBadge(overlay)
+        label.text = text
+        speedBadge?.hidden = false
+    }
+
+    private fun buildSpeedBadge(overlay: UIView): UILabel {
+        val pill = UIView()
+        pill.translatesAutoresizingMaskIntoConstraints = false
+        pill.backgroundColor = UIColor.blackColor.colorWithAlphaComponent(0.72)
+        pill.layer.cornerRadius = 15.0
+        pill.userInteractionEnabled = false
+        val icon = UIImageView(image = UIImage.systemImageNamed("forward.fill"))
+        icon.tintColor = UIColor.systemBlueColor
+        icon.translatesAutoresizingMaskIntoConstraints = false
+        val label = UILabel()
+        label.textColor = UIColor.whiteColor
+        label.font = UIFont.monospacedDigitSystemFontOfSize(13.0, weight = UIFontWeightSemibold)
+        label.translatesAutoresizingMaskIntoConstraints = false
+        val row = UIStackView(arrangedSubviews = listOf(icon, label))
+        row.axis = UILayoutConstraintAxisHorizontal
+        row.alignment = UIStackViewAlignmentCenter
+        row.spacing = 6.0
+        row.translatesAutoresizingMaskIntoConstraints = false
+        pill.addSubview(row)
+        overlay.addSubview(pill)
+        NSLayoutConstraint.activateConstraints(
+            listOf(
+                pill.centerXAnchor.constraintEqualToAnchor(overlay.centerXAnchor),
+                pill.topAnchor.constraintEqualToAnchor(overlay.safeAreaLayoutGuide.topAnchor, constant = 12.0),
+                row.leadingAnchor.constraintEqualToAnchor(pill.leadingAnchor, constant = 14.0),
+                row.trailingAnchor.constraintEqualToAnchor(pill.trailingAnchor, constant = -14.0),
+                row.topAnchor.constraintEqualToAnchor(pill.topAnchor, constant = 7.0),
+                row.bottomAnchor.constraintEqualToAnchor(pill.bottomAnchor, constant = -7.0),
+                icon.widthAnchor.constraintEqualToConstant(14.0),
+                icon.heightAnchor.constraintEqualToConstant(12.0),
+            ),
+        )
+        speedBadge = pill
+        speedBadgeLabel = label
+        return label
+    }
+}
+
+private const val RAFT_IOS_VIDEO_LONG_PRESS_SECONDS = 0.5
+
+/** Same right-half zone as Android's long-press speed gesture. */
+private const val RAFT_IOS_VIDEO_LONG_PRESS_ZONE_START_FRACTION = 0.5
+
+/** iOS major version: AVPlayer's defaultRate and the system speed menu are iOS 16+. */
+private fun raftIosOsMajorVersionForVideo(): Long =
+    NSProcessInfo.processInfo.operatingSystemVersion.useContents { majorVersion }
+
+/**
+ * Implemented by the iOS app (`RaftIosVideoSpeed.swift`): sets AVPlayerViewController's iOS 16+
+ * playback speed menu to [rates] named [labels]. Swift owns it so the iOS 16 `AVPlaybackSpeed` class
+ * is weak-linked behind `#available` and iOS 15 still launches. Called on iOS 16+ only.
+ */
+interface RaftIosAvPlayerSpeedMenu {
+    fun install(
+        controller: AVPlayerViewController,
+        rates: List<Float>,
+        labels: List<String>,
+    )
+}
+
+/** Registered at launch (`RaftIosVideoSpeed.install()` in `iOSApp.swift`); null: the system default speeds. */
+object RaftIosAvPlayerSpeedMenuHost {
+    var menu: RaftIosAvPlayerSpeedMenu? = null
+}
+
+/**
+ * Target and delegate of the AVPlayer long-press speed recognizer. It starts only in the right half
+ * of a playing video and never on AVKit's own controls (buttons, scrubber), and, recognising before
+ * AVKit's tap, keeps the hold from toggling the controls.
+ */
+@OptIn(ExperimentalForeignApi::class, BetaInteropApi::class)
+private class RaftIosVideoLongPressHandler(
+    private val canBegin: (xFraction: Double) -> Boolean,
+    private val onBegan: () -> Unit,
+    private val onEnded: () -> Unit,
+) : NSObject(), UIGestureRecognizerDelegateProtocol {
+    @ObjCAction
+    fun handleLongPress(recognizer: UILongPressGestureRecognizer) {
+        when (recognizer.state) {
+            UIGestureRecognizerStateBegan -> onBegan()
+            UIGestureRecognizerStateEnded,
+            UIGestureRecognizerStateCancelled,
+            UIGestureRecognizerStateFailed,
+            -> onEnded()
+            else -> Unit
+        }
+    }
+
+    override fun gestureRecognizerShouldBegin(gestureRecognizer: UIGestureRecognizer): Boolean {
+        val view = gestureRecognizer.view ?: return false
+        val width = view.bounds.useContents { size.width }
+        if (width <= 0.0) return false
+        val x = gestureRecognizer.locationInView(view).useContents { x }
+        return canBegin(x / width)
+    }
+
+    @ObjCSignatureOverride
+    override fun gestureRecognizer(
+        gestureRecognizer: UIGestureRecognizer,
+        shouldReceiveTouch: UITouch,
+    ): Boolean {
+        var current: UIView? = shouldReceiveTouch.view
+        val host = gestureRecognizer.view
+        while (current != null && current != host) {
+            if (current is UIControl) return false
+            current = current.superview
+        }
+        return true
+    }
 }
 
 /**
@@ -638,6 +909,7 @@ private fun RaftIosVlcVideoSurface(
         var sessionNonce by remember { mutableIntStateOf(0) }
         var savedPositionMs by remember { mutableLongStateOf(0L) }
         var wakeIntoPlay by remember { mutableStateOf(false) }
+        val speedMemory = remember { RaftVideoSpeedMemory() }
 
         LaunchedEffect(playControl, seekRequestId) {
             if (playControl != VideoPlayControl.PREPLAY) {
@@ -664,6 +936,7 @@ private fun RaftIosVlcVideoSurface(
                 )
             }
         } else {
+            val speedBadges = raftIosSpeedBadgeTexts()
             val labels =
                 RaftIosVlcVideoLabels(
                     playLabel = stringResource(Res.string.common_play),
@@ -671,12 +944,18 @@ private fun RaftIosVlcVideoSurface(
                     fullScreenLabel = stringResource(Res.string.video_player_fullscreen),
                     exitFullScreenLabel = stringResource(Res.string.video_player_exit_fullscreen),
                     playbackFailedLabel = stringResource(Res.string.file_preview_media_playback_failed),
+                    speedLabel = stringResource(Res.string.video_player_speed),
+                    speedRates = RaftVideoPlaybackSpeedOptions,
+                    speedRateLabels = RaftVideoPlaybackSpeedOptions.map { raftVideoSpeedLabel(it) },
+                    speedBadges = RaftVideoPlaybackSpeedOptions.map { raftVideoSpeedBadgeText(speedBadges, it) },
+                    longPressRate = RaftVideoLongPressSpeedRate,
                 )
             val effectivePlayControl = if (wakeIntoPlay) VideoPlayControl.PLAY else playControl
             val initialPlaying = effectivePlayControl == VideoPlayControl.PLAY
             key(sessionNonce) {
                 val controller =
                     remember {
+                        speedMemory.resetHostRate()
                         RaftIosVlcVideoController(
                             factory = factory,
                             source = source,
@@ -684,6 +963,7 @@ private fun RaftIosVlcVideoSurface(
                             role = role,
                             initialPlaying = initialPlaying,
                             initialSeekMs = savedPositionMs,
+                            speedMemory = speedMemory,
                             stateSink = onPlayStateChanged,
                             timeSink = onPlayTimeChanged,
                             firstFrameSink = onFirstFrame,
@@ -730,6 +1010,7 @@ private class RaftIosVlcVideoController(
     private val role: RaftMediaPlayerRole,
     initialPlaying: Boolean,
     initialSeekMs: Long,
+    private val speedMemory: RaftVideoSpeedMemory,
     private val stateSink: (PlayState) -> Unit,
     private val timeSink: (Int, Int) -> Unit,
     private val firstFrameSink: () -> Unit,
@@ -839,9 +1120,14 @@ private class RaftIosVlcVideoController(
         player.applyMuted(muted)
     }
 
+    /**
+     * Applies the host's `rate` only when that value changes (a picked speed survives recomposition
+     * and dormant wake, see [RaftVideoSpeedMemory]).
+     */
     fun setRate(rate: Float) {
-        val next = rate.coerceAtLeast(0.25f)
-        if (released || next == appliedRate) return
+        if (released) return
+        val next = speedMemory.rateForHost(rate) ?: return
+        if (next == appliedRate) return
         appliedRate = next
         player.applyRate(next)
     }
@@ -937,6 +1223,13 @@ private class RaftIosVlcVideoController(
         if (!fullscreen && releaseDeferred) {
             releaseInternal(unregisterFromBudget = true)
         }
+    }
+
+    override fun onRateChanged(rate: Float) {
+        if (released) return
+        val picked = raftVideoNormalizedRate(rate)
+        appliedRate = picked
+        speedMemory.remember(picked)
     }
 
     private fun reportFirstFrameIfNeeded() {

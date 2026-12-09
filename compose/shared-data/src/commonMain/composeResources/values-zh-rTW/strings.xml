@@ -1383,6 +1383,7 @@
     <string name="video_player_speed">播放速度</string>
     <string name="video_player_replay">重新播放</string>
     <string name="video_player_long_press_speed_badge">%1$s 倍速播放中</string>
+    <string name="video_player_long_press_speed_slide_hint">左右滑動調整倍速</string>
     <string name="thread_audio_preview_loading">正在載入音訊預覽</string>
     <string name="thread_audio_attachment_fallback_name">音訊附件</string>
     <string name="thread_audio_file_label">音訊檔案</string>

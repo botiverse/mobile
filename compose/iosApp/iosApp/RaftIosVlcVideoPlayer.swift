@@ -8,7 +8,8 @@ import UIKit
 ///
 /// :shared decides which attachments play here (`raftVideoPlaybackEngineFor`, the VLC engine) and
 /// hosts `playerView()` like it hosts AVPlayerViewController: this player owns its controls
-/// (play/pause, a seek bar with the time, full screen). When VLC cannot open a file the player
+/// (play/pause, a seek bar with the time, playback speed, full screen, and holding the right half
+/// for a temporary 2x). When VLC cannot open a file the player
 /// reports `onFailed()` before anything played, and the file page shows its download card with
 /// Download and Open in another app instead.
 enum RaftIosVlcVideo {
@@ -37,10 +38,16 @@ private final class RaftIosVlcKitPlayer: NSObject, RaftIosVlcVideoPlayer {
     private var everPlayed = false
     private var readyReported = false
     private var failed = false
+    /// The speed picked for this playback (the speed button, or :shared's `applyRate`).
+    private var baseRate: Float = 1
+    /// True while a long-press on the right half plays faster than `baseRate`.
+    private var holdingSpeed = false
+    private let labels: RaftIosVlcVideoLabels
 
     init(url: String, labels: RaftIosVlcVideoLabels) {
         let chrome = RaftIosVlcPlayerChrome(labels: labels)
         self.chrome = chrome
+        self.labels = labels
         let trimmed = url.trimmingCharacters(in: .whitespacesAndNewlines)
         let resolvedUrl: URL?
         if trimmed.hasPrefix("/") {
@@ -60,6 +67,14 @@ private final class RaftIosVlcKitPlayer: NSObject, RaftIosVlcVideoPlayer {
         chrome.onTogglePlay = { [weak self] in self?.togglePlay() }
         chrome.onSeek = { [weak self] timeMs in self?.seekTo(timeMs: timeMs) }
         chrome.onToggleFullScreen = { [weak self] in self?.toggleFullScreen() }
+        chrome.onPickSpeed = { [weak self] rate in self?.pickSpeed(rate) }
+        chrome.onHoldSpeed = { [weak self] holding in
+            if holding {
+                self?.beginHoldSpeed()
+            } else {
+                self?.endHoldSpeed()
+            }
+        }
         engine?.onPrepared = { [weak self] opened, durationMs in
             self?.prepared(opened: opened, durationMs: durationMs)
         }
@@ -111,11 +126,16 @@ private final class RaftIosVlcKitPlayer: NSObject, RaftIosVlcVideoPlayer {
     }
 
     func applyRate(rate: Float) {
-        engine?.rate = rate
+        baseRate = rate > 0 ? rate : 1
+        chrome.setSpeed(baseRate)
+        if !holdingSpeed {
+            engine?.rate = baseRate
+        }
     }
 
     func dispose() {
         guard !disposed else { return }
+        endHoldSpeed()
         disposed = true
         events = nil
         if let controller = fullScreenController {
@@ -155,14 +175,17 @@ private final class RaftIosVlcKitPlayer: NSObject, RaftIosVlcVideoPlayer {
             reportReady(durationMs: engine?.durationMs ?? 0)
             events?.onPlaying()
         case .paused:
+            endHoldSpeed()
             chrome.setBusy(false)
             chrome.setPlaying(false)
             events?.onPaused()
         case .ended:
+            endHoldSpeed()
             chrome.setBusy(false)
             chrome.setPlaying(false)
             events?.onEnded()
         case .failed:
+            endHoldSpeed()
             RaftIosDiagnosticsRecord("warn", "RaftMedia", "vlc_playback_failed everPlayed=\(everPlayed)")
             fail()
         default:
@@ -190,6 +213,48 @@ private final class RaftIosVlcKitPlayer: NSObject, RaftIosVlcVideoPlayer {
         events?.onFailed()
     }
 
+    // MARK: Speed
+
+    /// The speed button's pick: holds for this playback and is reported to :shared, which keeps it
+    /// across dormant eviction.
+    private func pickSpeed(_ rate: Float) {
+        guard !disposed, rate > 0 else { return }
+        baseRate = rate
+        chrome.setSpeed(rate)
+        if !holdingSpeed {
+            engine?.rate = rate
+        }
+        events?.onRateChanged(rate: rate)
+    }
+
+    /// Long-press on the right half while playing: 2x (or the picked speed when faster) until the
+    /// finger lifts, with a top-centre speed pill, as on Android.
+    private func beginHoldSpeed() {
+        guard !disposed, !holdingSpeed, let engine, engine.playing else { return }
+        holdingSpeed = true
+        let target = max(baseRate, labels.longPressRate)
+        engine.rate = target
+        chrome.showSpeedBadge(badgeText(for: target))
+    }
+
+    private func endHoldSpeed() {
+        guard holdingSpeed else { return }
+        holdingSpeed = false
+        chrome.hideSpeedBadge()
+        if !disposed {
+            engine?.rate = baseRate
+        }
+    }
+
+    private func badgeText(for rate: Float) -> String {
+        for (index, option) in labels.speedRates.enumerated() where abs(option.floatValue - rate) < 0.01 {
+            if index < labels.speedBadges.count {
+                return labels.speedBadges[index]
+            }
+        }
+        return RaftIosVlcPlayerChrome.speedTitle(rate)
+    }
+
     // MARK: Controls
 
     private func togglePlay() {
@@ -202,6 +267,7 @@ private final class RaftIosVlcKitPlayer: NSObject, RaftIosVlcVideoPlayer {
     }
 
     private func toggleFullScreen() {
+        endHoldSpeed()
         if fullScreenController != nil {
             exitFullScreen()
         } else {
@@ -248,14 +314,20 @@ private final class RaftIosVlcFullScreenController: UIViewController {
 }
 
 /// The video surface and its controls: a centre play button, a bottom bar (play/pause, time,
-/// seek slider, full screen), a spinner while opening or buffering, and "Playback failed".
-/// A tap shows or hides the bar; while playing it hides itself after a few seconds.
+/// seek slider, playback speed menu, full screen), a spinner while opening or buffering, and
+/// "Playback failed". A tap shows or hides the bar; while playing it hides itself after a few
+/// seconds. Holding the right half of a playing video plays faster (see `onHoldSpeed`) and shows
+/// a top-centre speed pill.
 private final class RaftIosVlcPlayerChrome: UIView {
     /// libVLC draws into this view.
     let videoView = UIView()
     var onTogglePlay: (() -> Void)?
     var onSeek: ((Int64) -> Void)?
     var onToggleFullScreen: (() -> Void)?
+    /// The user picked a speed in the speed button's menu.
+    var onPickSpeed: ((Float) -> Void)?
+    /// A right-half long-press began (true) or ended (false).
+    var onHoldSpeed: ((Bool) -> Void)?
 
     private let labels: RaftIosVlcVideoLabels
     private let bar = UIView()
@@ -265,16 +337,25 @@ private final class RaftIosVlcPlayerChrome: UIView {
     private let durationLabel = UILabel()
     private let slider = UISlider()
     private let fullScreenButton = UIButton(type: .system)
+    private let speedButton = UIButton(type: .system)
+    private let speedBadge = UIView()
+    private let speedBadgeLabel = UILabel()
     private let spinner = UIActivityIndicatorView(style: .large)
     private let failedLabel = UILabel()
     private var playing = false
     private var busy = false
     private var failed = false
+    private var fullScreen = false
+    private var speed: Float = 1
     private var durationMs: Int64 = 0
     private var controlsVisible = true
     private var hideWork: DispatchWorkItem?
+    private var holdRecognizer: UILongPressGestureRecognizer?
 
     private static let autoHideDelay: TimeInterval = 3
+    /// Inline players narrower than this keep the bar to play, time and full screen (as Android).
+    private static let speedButtonMinInlineWidth: CGFloat = 280
+    private static let longPressZoneStartFraction: CGFloat = 0.5
 
     init(labels: RaftIosVlcVideoLabels) {
         self.labels = labels
@@ -332,10 +413,40 @@ private final class RaftIosVlcPlayerChrome: UIView {
     }
 
     func setFullScreen(_ fullScreen: Bool) {
+        self.fullScreen = fullScreen
         let symbol = fullScreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right"
         fullScreenButton.setImage(UIImage(systemName: symbol), for: .normal)
         fullScreenButton.accessibilityLabel = fullScreen ? labels.exitFullScreenLabel : labels.fullScreenLabel
+        updateSpeedButtonVisibility()
         showControls()
+    }
+
+    /// Shows [speed] on the speed button and checks it in the menu.
+    func setSpeed(_ speed: Float) {
+        self.speed = speed
+        let title = Self.speedTitle(speed)
+        speedButton.setTitle(title, for: .normal)
+        speedButton.accessibilityLabel = "\(labels.speedLabel): \(title)"
+        speedButton.menu = buildSpeedMenu()
+    }
+
+    func showSpeedBadge(_ text: String) {
+        speedBadgeLabel.text = text
+        speedBadge.isHidden = false
+    }
+
+    func hideSpeedBadge() {
+        speedBadge.isHidden = true
+    }
+
+    /// `1x`, `1.25x`, `1.5x`, `2x`, `3x`, `0.5x`: :shared's `raftVideoSpeedLabel` format.
+    static func speedTitle(_ rate: Float) -> String {
+        let hundredths = Int((max(rate, 0.25) * 100).rounded())
+        let whole = hundredths / 100
+        let frac = hundredths % 100
+        if frac == 0 { return "\(whole)x" }
+        if frac % 10 == 0 { return "\(whole).\(frac / 10)x" }
+        return String(format: "%ld.%02ldx", whole, frac)
     }
 
     func stopTimers() {
@@ -383,6 +494,35 @@ private final class RaftIosVlcPlayerChrome: UIView {
         fullScreenButton.addTarget(self, action: #selector(fullScreenTapped), for: .touchUpInside)
         setFullScreen(false)
 
+        speedButton.tintColor = .white
+        speedButton.titleLabel?.font = .monospacedDigitSystemFont(ofSize: 13, weight: .semibold)
+        speedButton.showsMenuAsPrimaryAction = true
+        speedButton.setContentHuggingPriority(.required, for: .horizontal)
+        speedButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+        speedButton.translatesAutoresizingMaskIntoConstraints = false
+        // The menu is open: keep the bar up until a speed is picked.
+        speedButton.addTarget(self, action: #selector(speedMenuOpened), for: .menuActionTriggered)
+        setSpeed(1)
+
+        speedBadge.backgroundColor = UIColor.black.withAlphaComponent(0.72)
+        speedBadge.layer.cornerRadius = 15
+        speedBadge.isUserInteractionEnabled = false
+        speedBadge.isHidden = true
+        speedBadge.translatesAutoresizingMaskIntoConstraints = false
+        let badgeIcon = UIImageView(image: UIImage(systemName: "forward.fill"))
+        badgeIcon.tintColor = .systemBlue
+        badgeIcon.contentMode = .scaleAspectFit
+        badgeIcon.translatesAutoresizingMaskIntoConstraints = false
+        speedBadgeLabel.textColor = .white
+        speedBadgeLabel.font = .monospacedDigitSystemFont(ofSize: 13, weight: .semibold)
+        let badgeRow = UIStackView(arrangedSubviews: [badgeIcon, speedBadgeLabel])
+        badgeRow.axis = .horizontal
+        badgeRow.alignment = .center
+        badgeRow.spacing = 6
+        badgeRow.translatesAutoresizingMaskIntoConstraints = false
+        speedBadge.addSubview(badgeRow)
+        addSubview(speedBadge)
+
         for label in [currentLabel, durationLabel] {
             label.textColor = .white
             label.font = .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
@@ -399,7 +539,7 @@ private final class RaftIosVlcPlayerChrome: UIView {
         slider.addTarget(self, action: #selector(sliderChanged), for: .valueChanged)
         slider.addTarget(self, action: #selector(sliderReleased), for: [.touchUpInside, .touchUpOutside, .touchCancel])
 
-        let row = UIStackView(arrangedSubviews: [playButton, currentLabel, slider, durationLabel, fullScreenButton])
+        let row = UIStackView(arrangedSubviews: [playButton, currentLabel, slider, durationLabel, speedButton, fullScreenButton])
         row.axis = .horizontal
         row.alignment = .center
         row.spacing = 8
@@ -427,11 +567,48 @@ private final class RaftIosVlcPlayerChrome: UIView {
             playButton.heightAnchor.constraint(equalToConstant: 44),
             fullScreenButton.widthAnchor.constraint(equalToConstant: 44),
             fullScreenButton.heightAnchor.constraint(equalToConstant: 44),
+            speedButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 44),
+            speedButton.heightAnchor.constraint(equalToConstant: 44),
+            speedBadge.centerXAnchor.constraint(equalTo: centerXAnchor),
+            speedBadge.topAnchor.constraint(equalTo: guide.topAnchor, constant: 12),
+            badgeRow.leadingAnchor.constraint(equalTo: speedBadge.leadingAnchor, constant: 14),
+            badgeRow.trailingAnchor.constraint(equalTo: speedBadge.trailingAnchor, constant: -14),
+            badgeRow.topAnchor.constraint(equalTo: speedBadge.topAnchor, constant: 7),
+            badgeRow.bottomAnchor.constraint(equalTo: speedBadge.bottomAnchor, constant: -7),
+            badgeIcon.widthAnchor.constraint(equalToConstant: 14),
+            badgeIcon.heightAnchor.constraint(equalToConstant: 12),
         ])
 
         let tap = UITapGestureRecognizer(target: self, action: #selector(surfaceTapped(_:)))
         tap.cancelsTouchesInView = false
         addGestureRecognizer(tap)
+
+        let hold = UILongPressGestureRecognizer(target: self, action: #selector(surfaceHeld(_:)))
+        hold.minimumPressDuration = 0.5
+        addGestureRecognizer(hold)
+        holdRecognizer = hold
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        updateSpeedButtonVisibility()
+    }
+
+    private func updateSpeedButtonVisibility() {
+        let hidden = !fullScreen && bounds.width < Self.speedButtonMinInlineWidth
+        if speedButton.isHidden != hidden { speedButton.isHidden = hidden }
+    }
+
+    private func buildSpeedMenu() -> UIMenu {
+        let actions = zip(labels.speedRates, labels.speedRateLabels).map { pair -> UIAction in
+            let rate = pair.0.floatValue
+            return UIAction(title: pair.1, state: abs(rate - speed) < 0.01 ? .on : .off) { [weak self] _ in
+                guard let self else { return }
+                self.onPickSpeed?(rate)
+                self.showControls()
+            }
+        }
+        return UIMenu(title: labels.speedLabel, children: actions)
     }
 
     private func updateOverlays() {
@@ -478,6 +655,33 @@ private final class RaftIosVlcPlayerChrome: UIView {
 
     @objc private func fullScreenTapped() {
         onToggleFullScreen?()
+    }
+
+    @objc private func speedMenuOpened() {
+        hideWork?.cancel()
+        hideWork = nil
+    }
+
+    @objc private func surfaceHeld(_ recognizer: UILongPressGestureRecognizer) {
+        switch recognizer.state {
+        case .began:
+            onHoldSpeed?(true)
+        case .ended, .cancelled, .failed:
+            onHoldSpeed?(false)
+        default:
+            break
+        }
+    }
+
+    /// The hold starts only in the right half of a playing video (the same physical zone as Android),
+    /// off the bar's controls.
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard gestureRecognizer === holdRecognizer else {
+            return super.gestureRecognizerShouldBegin(gestureRecognizer)
+        }
+        guard playing, !failed, bounds.width > 0 else { return false }
+        if controlsVisible, bar.bounds.contains(gestureRecognizer.location(in: bar)) { return false }
+        return gestureRecognizer.location(in: self).x / bounds.width >= Self.longPressZoneStartFraction
     }
 
     @objc private func surfaceTapped(_ recognizer: UITapGestureRecognizer) {
