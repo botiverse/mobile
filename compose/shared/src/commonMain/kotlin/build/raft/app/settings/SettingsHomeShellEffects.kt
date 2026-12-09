@@ -582,15 +582,17 @@ internal suspend fun appShellOpenNotificationActivityTarget(
         return true
     }
     foregroundBannerStore.incomingNavigation.closeAll()
-    // A conversation pushed from Home and still sliding in is left for Activity (maybe on another
-    // server): its held selection must not land after this switch / pop (#proj-mobile:#603).
-    homePushSelection?.cancel("notification_activity_open")
     val currentServerId =
         selectedServerStore.selectedServerId.value?.trim()?.takeIf(String::isNotBlank)
             ?: liveSession.currentServerId
     if (currentServerId != targetServerId) {
         when (val result = authDataSource.selectServer(targetServerId)) {
             is SharedAuthResult.Success -> {
+                // A held Home selection names the old server's conversation (#proj-mobile:#603).
+                // Cancelled only once the switch succeeded: a failed switch returns without a pop,
+                // and the conversation still sliding in must keep its selection. On the same
+                // server, the pop below ends the push as Undone, which drops the held actions.
+                homePushSelection?.cancel("notification_activity_open")
                 authGateViewModel.dispatch(SharedAuthGateIntent.ServerReady(result.data))
                 homeShellStore.dispatch(SharedHomeShellIntent.SetSelectedConversation(null))
                 homeShellStore.dispatch(SharedHomeShellIntent.Home(SharedHomeIntent.SelectServer(targetServerId)))

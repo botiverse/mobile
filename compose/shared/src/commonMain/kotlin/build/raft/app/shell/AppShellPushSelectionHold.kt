@@ -1,6 +1,7 @@
 package build.raft.app.shell
 
 import build.raft.app.nav.RaftStackRootPushOutcome
+import kotlin.concurrent.Volatile
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -46,8 +47,10 @@ internal class AppShellPushSelectionHold(
     /**
      * The conversation whose selection waits for its push to settle: it is being opened over the
      * shell, so the shell treats it as the conversation on screen (foreground banners and system
-     * notifications stay silent for it) before its selection lands.
+     * notifications stay silent for it) before its selection lands. Written on main, read from
+     * the notification path's background threads, hence @Volatile.
      */
+    @Volatile
     var heldConversationId: String? = null
         private set
 
