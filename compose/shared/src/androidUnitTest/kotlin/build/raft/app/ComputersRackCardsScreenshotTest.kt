@@ -72,10 +72,10 @@ import org.robolectric.annotation.GraphicsMode
  * gpu-rig (up to date, and the viewer may not manage it) has none. Under each card's facts, its
  * owner (Studio Mac's "Owner: Artin") or "Public (no owner)" (Computer owner v1, slock #13344).
  * List (`settings.computers.list`): the same computers as the web's phone list blocks between seam
- * lines under the sticky runtime header (each runtime's mark and short name, then Other): the name
- * with the agent count and Low disk and the version (or Offline) at the right, the owner line, the
- * agents on one scrolling line (gpu-rig's fade at the end), the runtime cells under the header,
- * and the next step; no Disk / Memory, no ⋯.
+ * lines: the name with the agent count and Low disk and the version (or Offline) at the right, the
+ * owner line, the agents on one scrolling line (gpu-rig's fade at the end), the runtime cells, and
+ * the next step; no Disk / Memory, no ⋯. Four usage runtimes and Other do not fit 390dp at their
+ * full width, so there is no runtime header: each block names its own cells (artin, dm #213).
  * Toolbar (#proj-mobile:#60): every capture has it under the counts, Cards / List and Add Computer
  * at its end (web ComputersRackToolbar, slock #14149); with no sort chosen the list is Needs
  * attention first over Mine first (web #14479, #15534): build-box (update available) leads, then

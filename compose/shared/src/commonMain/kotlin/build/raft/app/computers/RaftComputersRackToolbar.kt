@@ -85,6 +85,8 @@ internal object RaftComputersRackTags {
     const val OfflineTitle = "rack-group-offline"
     const val CardMeters = "rack-card-meters"
     const val ListHeader = "computers-rack-header"
+    /** A block's runtime cell name where the list has no header. */
+    const val CellLabel = "rack-cell-label"
     const val MenuDelete = "rack-row-delete"
     const val DeleteConfirm = "computers-delete-confirm"
     const val ActionError = "computers-action-error"

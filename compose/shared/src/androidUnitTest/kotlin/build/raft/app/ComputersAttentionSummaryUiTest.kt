@@ -199,7 +199,7 @@ class ComputersAttentionSummaryUiTest {
         onNodeWithTag(COMPUTERS_WAITING_LINE_TAG).assertIsDisplayed()
         onNodeWithText("3 agents waiting").assertIsDisplayed()
         onNodeWithText("back in 5m").assertIsDisplayed()
-        onNodeWithTag(COMPUTERS_RACK_COUNTS_TAG).assertTextContains("2\u00A0need\u00A0attention", substring = true)
+        onNodeWithTag(COMPUTERS_RACK_COUNTS_ATTENTION_TAG).assertTextEquals("2\u00A0need\u00A0attention")
         onNode(
             hasContentDescription("Claude Code: Account needs verification · Olive can verify the account"),
             useUnmergedTree = true,
@@ -316,16 +316,18 @@ class ComputersAttentionSummaryUiTest {
             onToolbarIntent = { intents += it },
         )
 
-        onAllNodesWithTag(COMPUTERS_ATTENTION_LINE_TAG).assertCountEquals(1)
+        // On the phone the counts row's "4 need attention" is the filter link (artin, dm #213): the summary
+        // keeps its waiting line and does not repeat "4 computers need attention".
+        onAllNodesWithTag(COMPUTERS_ATTENTION_LINE_TAG).assertCountEquals(0)
         onNodeWithTag(COMPUTERS_ATTENTION_ACTION_TAG).assertDoesNotExist()
         onNodeWithTag(COMPUTERS_ATTENTION_WHAT_TAG).assertDoesNotExist()
-        onNodeWithTag(COMPUTERS_ATTENTION_FILTER_TAG).assertTextEquals("4 computers need attention")
+        onNodeWithTag(COMPUTERS_ATTENTION_FILTER_TAG).assertDoesNotExist()
         onNodeWithText("4 agents waiting").assertIsDisplayed()
         onNodeWithText("back in 6d").assertIsDisplayed()
-        onNodeWithTag(COMPUTERS_RACK_COUNTS_TAG).assertTextContains("4\u00A0need\u00A0attention", substring = true)
+        onNodeWithTag(COMPUTERS_RACK_COUNTS_ATTENTION_TAG).assertTextEquals("4\u00A0need\u00A0attention")
         onNode(hasContentDescription("Restarting…"), useUnmergedTree = true).assertExists()
 
-        onNodeWithTag(COMPUTERS_ATTENTION_FILTER_TAG).performClick()
+        onNodeWithTag(COMPUTERS_RACK_COUNTS_ATTENTION_TAG).performClick()
         assertEquals(
             listOf<RaftComputersRackToolbarIntent>(
                 RaftComputersRackToolbarIntent.SetStatus(RaftComputersRackStatusFilter.Attention),

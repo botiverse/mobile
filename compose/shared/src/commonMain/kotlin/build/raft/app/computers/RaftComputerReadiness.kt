@@ -78,6 +78,8 @@ internal const val COMPUTERS_ATTENTION_SUMMARY_TAG = "computers-attention-summar
 internal const val COMPUTERS_ATTENTION_LINE_TAG = "computers-attention-line"
 internal const val COMPUTERS_ATTENTION_WHAT_TAG = "computers-attention-what"
 internal const val COMPUTERS_ATTENTION_FILTER_TAG = "computers-attention-filter"
+/** The phone counts row's "N need attention", the Needs attention filter link (it stands for the summary's filter line). */
+internal const val COMPUTERS_RACK_COUNTS_ATTENTION_TAG = "computers-rack-counts-attention"
 internal const val COMPUTERS_ATTENTION_ACTION_TAG = "computers-attention-action"
 internal const val COMPUTERS_WAITING_LINE_TAG = "computers-waiting-line"
 internal const val COMPUTERS_RACK_COUNTS_TAG = "computers-rack-counts"
@@ -199,6 +201,17 @@ internal fun raftComputersAttentionSummary(
         waitingAgents = waitingAgents,
         waitingReset = if (waitingAgents > 0) raftWaitBackInReset(waitingUntilMs, nowMillis) else null,
     )
+}
+
+/**
+ * The summary under the phone's counts row: without the "N computers need attention" line, which
+ * the counts row's linked "N need attention" already says and does (artin, dm #213: the same count
+ * twice, the second read as a section title). Its item and waiting lines stay; null when nothing is left.
+ */
+internal fun raftComputersAttentionSummaryBesideCounts(summary: RaftComputersAttentionSummaryModel): RaftComputersAttentionSummaryModel? {
+    val headline = summary.headline.takeUnless { it is RaftComputersAttentionHeadline.MultipleComputers }
+    if (headline == null && summary.waitingAgents <= 0) return null
+    return summary.copy(headline = headline)
 }
 
 internal data class RaftReadinessLink(val href: String, val text: String)
