@@ -35,6 +35,7 @@ import build.raft.app.thread.withActivityPreviewRetrying
 import build.raft.app.thread.withActivityPreviewSettled
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -48,6 +49,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class SharedThreadActivityPreviewRetryTest {
     private val truncatedPreview = "${"c".repeat(ActivityPreviewMaxLength)}$ActivityPreviewEllipsis"
 
@@ -59,6 +61,7 @@ class SharedThreadActivityPreviewRetryTest {
         val store = SharedThreadStore(dataSource = dataSource(api, truncatedSeedSource(), scope), scope = scope)
         try {
             store.dispatch(SharedThreadIntent.Start(channelRoute()))
+            advanceTimeBy(20L)
             runCurrent()
 
             // Initial load failed transiently: stays truncated (spinner) while first silent retry is scheduled.
@@ -106,6 +109,7 @@ class SharedThreadActivityPreviewRetryTest {
         val store = SharedThreadStore(dataSource = dataSource(api, truncatedSeedSource(), scope), scope = scope)
         try {
             store.dispatch(SharedThreadIntent.Start(channelRoute()))
+            advanceTimeBy(20L)
             runCurrent()
             assertEquals(1, api.channelMessageCalls)
             assertTrue(store.state.value.payload.messages.single().activityPreviewTruncated)
@@ -147,6 +151,7 @@ class SharedThreadActivityPreviewRetryTest {
         val store = SharedThreadStore(dataSource = dataSource(api, truncatedSeedSource(), scope), scope = scope)
         try {
             store.dispatch(SharedThreadIntent.Start(channelRoute()))
+            advanceTimeBy(20L)
             runCurrent()
             assertEquals(1, api.channelMessageCalls)
             assertTrue(store.state.value.payload.messages.single().activityPreviewTruncated)
@@ -330,6 +335,7 @@ class SharedThreadActivityPreviewRetryTest {
         val clearStore = SharedThreadStore(dataSource = dataSource(clearApi, truncatedSeedSource(), clearScope), scope = clearScope)
         try {
             clearStore.dispatch(SharedThreadIntent.Start(channelRoute()))
+            advanceTimeBy(20L)
             runCurrent()
             assertEquals(1, clearApi.channelMessageCalls)
             advanceTimeBy(500L)
@@ -404,6 +410,7 @@ class SharedThreadActivityPreviewRetryTest {
     ): SharedThreadDataSource =
         SharedThreadDataSource(
             threadParseDispatcher = storeScope.testDispatcher(),
+            durableDbDispatcher = storeScope.testDispatcher(),
             messageStore = SharedThreadMessageStore(scope = storeScope),
             payloadStore = SharedThreadPayloadStore(scope = storeScope),
             networkApi = api,
