@@ -90,7 +90,7 @@ class RaftDialogSheetFooterLinkTest {
         runComposeUiTest {
             setContent {
                 RaftTheme(appearance = RaftAppearance.Light, systemDark = false) {
-                    CompositionLocalProvider(LocalRaftStrings provides RaftStrings(dialogSheetOr = "或者")) {
+                    CompositionLocalProvider(LocalRaftStrings provides RaftStrings(dialogSheetOr = "或")) {
                         Box(Modifier.width(360.dp)) {
                             RaftDialogSheetSurface(
                                 title = "Invite people",
@@ -108,7 +108,7 @@ class RaftDialogSheetFooterLinkTest {
                     }
                 }
             }
-            onNodeWithText("或者").assertExists()
+            onNodeWithText("或").assertExists()
             onNodeWithTag(RaftDialogSheetFooterLinkOrTag).assertExists()
         }
 
@@ -117,7 +117,7 @@ class RaftDialogSheetFooterLinkTest {
         runComposeUiTest {
             setContent {
                 RaftTheme(appearance = RaftAppearance.Light, systemDark = false) {
-                    CompositionLocalProvider(LocalRaftStrings provides RaftStrings(dialogSheetOr = "或者")) {
+                    CompositionLocalProvider(LocalRaftStrings provides RaftStrings(dialogSheetOr = "或")) {
                         Box(Modifier.width(360.dp)) {
                             RaftDialogSheetSurface(
                                 title = "Invite people",
@@ -136,7 +136,7 @@ class RaftDialogSheetFooterLinkTest {
                 }
             }
             onNodeWithText("Alternatively").assertExists()
-            onNodeWithText("或者").assertDoesNotExist()
+            onNodeWithText("或").assertDoesNotExist()
         }
 
     @Test

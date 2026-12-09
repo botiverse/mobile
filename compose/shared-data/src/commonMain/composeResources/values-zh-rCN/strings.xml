@@ -99,7 +99,7 @@
     <string name="common_clear_filter">清除%1$s筛选</string>
     <string name="common_filter_values">%1$s：%2$s</string>
     <string name="common_list_pair">%1$s、%2$s</string>
-    <string name="dialog_sheet_or">或者</string>
+    <string name="dialog_sheet_or">或</string>
     <string name="common_play">播放</string>
     <string name="common_pause">暂停</string>
     <string name="common_show_password">显示密码</string>
