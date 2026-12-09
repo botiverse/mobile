@@ -134,6 +134,25 @@ class BridgeSettingsSnapshotParserTest {
     }
 
     @Test
+    fun developerParsesTheTargetTheUpdateTransactionRecorded() {
+        // Android while the Hands delta patch prepares: no offer in the payload, only the transaction.
+        val update =
+            buildJsonObject {
+                put("status", "ok")
+                put("updateTransactionState", "patching")
+                put("updateTransactionTargetVersionCode", 13_800_001L)
+                put("updateTransactionTargetVersionLabel", "1.38.0")
+                put("updateTransactionTargetChangelog", "# 1.38.0")
+            }.toDeveloperSnapshot().updateCheck
+
+        assertEquals(SharedSettingsUpdateTransactionState.Patching, update.transactionState)
+        assertEquals(13_800_001L, update.transactionTargetVersionCode)
+        assertEquals("1.38.0", update.transactionTargetVersionLabel)
+        assertEquals("# 1.38.0", update.transactionTargetChangelog)
+        assertEquals(SharedSettingsUpdateTarget("1.38.0", 13_800_001L, "# 1.38.0"), update.updateTarget())
+    }
+
+    @Test
     fun developerParsesResolvedPatchAndFullDownloadSizes() {
         val update =
             buildJsonObject {

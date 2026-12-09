@@ -259,6 +259,15 @@ data class SharedSettingsUpdateCheckSnapshot(
     val supported: Boolean = false,
     val transactionState: SharedSettingsUpdateTransactionState = SharedSettingsUpdateTransactionState.Unknown,
     val transactionTargetVersionCode: Long = 0L,
+    /**
+     * Version name of [transactionTargetVersionCode] as the update transaction recorded it when the
+     * update started from an offer ("1.38.0"). A transaction that downloads, prepares or waits to
+     * install reports it even when the host skipped the network offer (Android: the Hands delta
+     * patch downloading or patching) or restarted; blank when the host records none.
+     */
+    val transactionTargetVersionLabel: String = "",
+    /** Release notes of [transactionTargetVersionCode] as the transaction recorded them; blank when none. */
+    val transactionTargetChangelog: String = "",
     val transactionRetryable: Boolean = false,
     val statusLabel: String = "",
     val detail: String = "",
@@ -295,6 +304,52 @@ data class SharedSettingsUpdateCheckSnapshot(
     /** Optional external early-access enrollment URL. */
     val earlyAccessGuideUrl: String = ""
 )
+
+/** The build an update goes to, as [SharedSettingsUpdateCheckSnapshot.updateTarget] reads it. */
+data class SharedSettingsUpdateTarget(
+    val versionLabel: String = "",
+    val versionCode: Long = 0L,
+    val changelog: String = "",
+)
+
+/**
+ * The build this update goes to. While a transaction is under way (checking, downloading,
+ * preparing, waiting to install or restart) it is the transaction's own recorded target: the offer
+ * may be missing (the check skipped it) or already name a newer build than the one being installed.
+ * Otherwise it is the offer. A transaction that recorded only its build takes the offer's name and
+ * notes when the offer is the same build, and shows no name otherwise (never a guessed one).
+ */
+fun SharedSettingsUpdateCheckSnapshot.updateTarget(): SharedSettingsUpdateTarget {
+    val offer =
+        SharedSettingsUpdateTarget(
+            versionLabel = latestVersionLabel.trim(),
+            versionCode = latestVersionCode.coerceAtLeast(0L),
+            changelog = latestChangelog,
+        )
+    if (transactionTargetVersionCode <= 0L || !transactionState.hasUpdateUnderWay()) return offer
+    val sameBuildAsOffer = offer.versionCode == transactionTargetVersionCode
+    return SharedSettingsUpdateTarget(
+        versionLabel =
+            transactionTargetVersionLabel.trim().ifBlank { if (sameBuildAsOffer) offer.versionLabel else "" },
+        versionCode = transactionTargetVersionCode,
+        changelog = transactionTargetChangelog.ifBlank { if (sameBuildAsOffer) offer.changelog else "" },
+    )
+}
+
+private fun SharedSettingsUpdateTransactionState.hasUpdateUnderWay(): Boolean =
+    when (this) {
+        SharedSettingsUpdateTransactionState.Checking,
+        SharedSettingsUpdateTransactionState.Patching,
+        SharedSettingsUpdateTransactionState.Downloading,
+        SharedSettingsUpdateTransactionState.ReadyToInstall,
+        SharedSettingsUpdateTransactionState.InstallerOpened,
+        SharedSettingsUpdateTransactionState.ReadyToRestart -> true
+        SharedSettingsUpdateTransactionState.Unknown,
+        SharedSettingsUpdateTransactionState.Idle,
+        SharedSettingsUpdateTransactionState.Failed,
+        SharedSettingsUpdateTransactionState.Stale,
+        SharedSettingsUpdateTransactionState.Installed -> false
+    }
 
 fun SharedSettingsUpdateCheckSnapshot.preservingChannelMetadataFrom(
     fallback: SharedSettingsUpdateCheckSnapshot

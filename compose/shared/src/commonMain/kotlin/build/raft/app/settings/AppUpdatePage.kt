@@ -22,7 +22,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import build.raft.app.base.Utils
-import build.raft.app.RaftCoreInternalApi
 import build.raft.app.data.DataResult
 import build.raft.app.data.RaftAppUpdateEvents
 import build.raft.app.data.RaftAppUpdatePromptStore
@@ -34,7 +33,7 @@ import build.raft.app.data.RaftSharedStoreRegistry
 import build.raft.app.data.RaftShellStoreScope
 import build.raft.app.data.SharedPreferenceStore
 import build.raft.app.data.defaultNowMillis
-import build.raft.app.data.raftVersionNameOfBuildNumber
+import build.raft.app.data.updateTarget
 import build.raft.app.data.raftSharedPreferenceStore
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -223,7 +222,8 @@ private fun AppUpdateScreen(pageVisibleResumeTick: Int, pageVisible: Boolean) {
         )
         // One load line for the notes: it stays up while the cover gives way to the page.
         RaftWebPageLoadLineHost(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            val versionCode = snapshot?.latestVersionCode?.takeIf { it > 0L }?.toString().orEmpty()
+            // The notes of the build being installed (the transaction's target), else the offer's.
+            val versionCode = snapshot?.updateTarget()?.versionCode?.takeIf { it > 0L }?.toString().orEmpty()
             if (versionCode.isNotBlank()) {
                 ReleaseNotesWebViewBody(
                     versionCode = versionCode,
@@ -360,27 +360,18 @@ internal fun DataResult<SharedSettingsUpdateCheckSnapshot>.toAppUpdateResultProj
  * the version names match and both builds are known and differ, each side gets its build number:
  * "1.13.0 (11300001) → 1.13.0 (11300008)". Different versions keep the plain names.
  */
-@OptIn(RaftCoreInternalApi::class)
 internal fun appUpdateVersionLabels(
     currentLabel: String,
     currentCode: Long,
-    latestVersionLabel: String,
+    latestLabel: String,
     latestCode: Long,
 ): Pair<String, String> {
-    // A snapshot can know only the target build: on Android, while a Hands delta patch downloads or
-    // prepares, the check skips the network offer that carries the version name (artin 2026-12-09:
-    // "1.37.1 → -"). The name is part of the build number (13800001 → 1.38.0), so derive it.
-    val latestLabel = latestVersionLabel.ifBlank { raftVersionNameOfBuildNumber(latestCode).orEmpty() }
     val sameName = currentLabel.isNotBlank() && currentLabel.trim() == latestLabel.trim()
     if (!sameName || currentCode <= 0L || latestCode <= 0L || currentCode == latestCode) {
         return currentLabel to latestLabel
     }
     return "$currentLabel ($currentCode)" to "$latestLabel ($latestCode)"
 }
-
-/** The build the update goes to: the offer's, else the running transaction's (0 when unknown). */
-internal fun SharedSettingsUpdateCheckSnapshot.appUpdateTargetVersionCode(): Long =
-    latestVersionCode.takeIf { it > 0L } ?: transactionTargetVersionCode.coerceAtLeast(0L)
 
 @Composable
 internal fun AppUpdateSummary(
@@ -394,12 +385,15 @@ internal fun AppUpdateSummary(
     progress: SharedUpdateDownloadProgress? = null,
     transfer: RaftTransferProgress? = null
 ) {
+    // The target the running update recorded (artin 2026-12-09: "1.37.1 → -" while a delta patch
+    // prepared and the check skipped the offer), else the offer.
+    val target = snapshot?.updateTarget()
     val versionLabels =
         appUpdateVersionLabels(
             currentLabel = snapshot?.currentVersionLabel.orEmpty(),
             currentCode = snapshot?.currentVersionCode ?: 0L,
-            latestVersionLabel = snapshot?.latestVersionLabel.orEmpty(),
-            latestCode = snapshot?.appUpdateTargetVersionCode() ?: 0L,
+            latestLabel = target?.versionLabel.orEmpty(),
+            latestCode = target?.versionCode ?: 0L,
         )
     val currentVersion = versionLabels.first.ifBlank { "-" }
     val latestVersion = versionLabels.second.ifBlank { "-" }

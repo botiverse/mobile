@@ -6781,10 +6781,10 @@ internal class RaftBridgeModule(
                 )
         val errorCode = permission.errorCode
         val installResult = decision.toHandsInstallResult(errorCode, permission.presentation)
-        val latestVersionCode =
-                offer?.versionCode
-                        ?: decision.targetVersionCode
-                        ?: 0L
+        // The target as the update transaction recorded it (name and notes included), so the page
+        // names the build being installed while the check skips the offer or after a restart.
+        val target = handsUpdateTransactionTarget(decision = decision, status = status, offer = offer)
+        val latestVersionCode = offer?.versionCode ?: target.versionCode
         val displaySizes =
                 offer?.handsUpdateDisplaySizes()
                         ?: HandsUpdateDisplaySizes()
@@ -6829,7 +6829,6 @@ internal class RaftBridgeModule(
                 mapOf(
                         "updateCheckSupported" to true,
                         "updateTransactionState" to decision.state.wireValue,
-                        "updateTransactionTargetVersionCode" to (decision.targetVersionCode ?: 0L),
                         "updateTransactionRetryable" to decision.retryable,
                         "updateCheckStatusLabel" to installResult.statusLabel,
                         "updateCheckDetail" to updateDetail,
@@ -6843,9 +6842,6 @@ internal class RaftBridgeModule(
                                     currentVersionCode.toString()
                                 },
                         "currentVersionCode" to currentVersionCode,
-                        "latestVersionLabel" to offer?.versionName.orEmpty(),
-                        "latestVersionCode" to latestVersionCode,
-                        "latestChangelog" to offer?.releaseNotes.orEmpty(),
                         "updateDownloadUrl" to "",
                         "updateDownloadProgressToken" to
                                 handsDeltaDownloadProgressToken(
@@ -6858,7 +6854,7 @@ internal class RaftBridgeModule(
                         "updatePatchDownloadSizeBytes" to (displaySizes.patchSizeBytes ?: 0L),
                         "updateCheckedAtLabel" to System.currentTimeMillis().toString(),
                         "updateCheckErrorCode" to errorCode.orEmpty()
-                )
+                ) + handsDeltaUpdateTargetPayload(target = target, offer = offer)
     }
 
     private fun HandsUpdateBridgeDecision.toHandsInstallResult(
