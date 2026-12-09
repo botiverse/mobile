@@ -5693,9 +5693,7 @@ internal class RaftBridgeModule(
                             else ->
                                 controller.startFlexibleUpdateOrComplete(
                                     activity = activity,
-                                    onFallbackOpenStore = { storeUrl ->
-                                        openUrlDirectly(url = storeUrl, mimeType = null, inBrowser = false)
-                                    },
+                                    onFallbackOpenStore = { _ -> openPlayStoreListing(appContext.packageName) },
                                 )
                         }
                     }.getOrElse { throwable ->
@@ -8608,6 +8606,10 @@ internal class RaftBridgeModule(
                 mimeType == null &&
                 uri.scheme?.lowercase() in setOf("http", "https")
         val hostActivity = activity?.takeUnless { it.isFinishing || it.isDestroyed }
+        val isPlayUpdateListing =
+            !BuildConfig.HANDS_APK_UPDATE_ENABLED &&
+                mimeType == null &&
+                isPlayListingUrl(url = url, packageName = appContext.packageName)
         if (
             !BuildConfig.HANDS_APK_UPDATE_ENABLED &&
             hostActivity != null &&
@@ -8619,14 +8621,51 @@ internal class RaftBridgeModule(
         ) {
             val handled =
                 playUpdateController?.invoke()?.tryStartImmediateUpdate(hostActivity) {
-                    openUrlDirectly(url = url, mimeType = mimeType, inBrowser = inBrowser)
+                    openPlayStoreListing(appContext.packageName)
                 } == true
             if (handled) {
                 return null
             }
         }
+        if (isPlayUpdateListing) {
+            openPlayStoreListing(appContext.packageName)
+            return null
+        }
         openUrlDirectly(url = url, mimeType = mimeType, inBrowser = inBrowser)
         return null
+    }
+
+    /**
+     * Opens this app's Play listing for updating: the Play Store app first, then the https listing in
+     * an external browser (never a Custom Tab), then the in-app browser.
+     */
+    private fun openPlayStoreListing(packageName: String) {
+        val hostActivity = activity?.takeUnless { it.isFinishing || it.isDestroyed }
+        val marketIntent =
+            Intent(Intent.ACTION_VIEW, Uri.parse(playStoreMarketUri(packageName)))
+                .setPackage(PLAY_STORE_PACKAGE)
+                .apply { if (hostActivity == null) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+        val webUrl = playListingUrl(packageName)
+        val webIntent =
+            androidExternalBrowserIntent(appContext, Uri.parse(webUrl))
+                ?.apply { if (hostActivity == null) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+        val playAppResolvable =
+            runCatching { marketIntent.resolveActivity(appContext.packageManager) != null }.getOrDefault(false)
+        fun launch(intent: Intent): Boolean =
+            runCatching { (hostActivity ?: appContext).startActivity(intent) }
+                .onFailure { RaftAppLog.w("SlockPlayUpdate", "store_open_failed type=${it::class.java.simpleName}") }
+                .isSuccess
+        var target = choosePlayStoreOpenTarget(playAppResolvable, webIntent != null)
+        if (target == PlayStoreOpenTarget.PLAY_APP && !launch(marketIntent)) {
+            target = choosePlayStoreOpenTarget(false, webIntent != null)
+        }
+        if (target == PlayStoreOpenTarget.WEB && webIntent != null && !launch(webIntent)) {
+            target = PlayStoreOpenTarget.IN_APP
+        }
+        if (target == PlayStoreOpenTarget.IN_APP && !openInAppBrowserFallback(webUrl, null)) {
+            showRaftHostToast(appContext, appContext.getString(R.string.open_link_no_app_toast))
+        }
+        RaftAppLog.record("SlockPlayUpdate", "store_open target=${target.logLabel}")
     }
 
     private fun openUrlDirectly(url: String, mimeType: String?, inBrowser: Boolean) {
