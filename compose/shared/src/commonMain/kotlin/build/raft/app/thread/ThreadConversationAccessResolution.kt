@@ -15,6 +15,7 @@ import build.raft.app.data.SharedServerMembersStore
 import build.raft.app.data.StoredAuthSession
 import build.raft.app.data.TaskConversationChannelRef
 import build.raft.app.data.toSharedConversationDirectoryProjection
+import build.raft.app.data.resolveSharedConversationDirectoryProjection
 import build.raft.app.data.toSharedConversationDirectoryState
 import build.raft.app.isCurrentOrSuccessorForLocalSend
 import build.raft.app.model.ChannelId
@@ -577,8 +578,9 @@ internal fun homeConversationAccessCandidate(
 ): ConversationAccessCandidate? {
     val lookupIds = basePayload.conversationAccessFallbackIds()
     if (lookupIds.isEmpty()) return null
-    return home.toSharedConversationDirectoryState()
-        .let { directory -> lookupIds.firstNotNullOfOrNull(directory::resolve) }
+    // The rows that claim the ids only, not a directory of every channel and DM: a pushed page reads
+    // this in its first composition, inside the frame the push starts in (#proj-mobile:#603).
+    return home.resolveSharedConversationDirectoryProjection(lookupIds)
         ?.toConversationAccessCandidate()
         ?.takeIf { candidate -> basePayload.acceptsInitialConversationAccessCandidate(candidate) }
 }

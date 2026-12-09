@@ -277,18 +277,53 @@ internal class RaftStackRootCover(
             )
         }
 
+    /** True while the root page is the stack's top page (nothing is pushed over it, or no more). */
+    val rootOnTop: Boolean
+        get() {
+            val root = stack.pages.firstOrNull() ?: return false
+            return stack.pages.lastOrNull() === root
+        }
+
     /**
      * Suspends until the push the root page just asked for has settled over it, or was undone mid
-     * slide; returns at once when no push covers the root page within [startWithinMillis] (the open
-     * was refused, or replaced the top page), and after [settleWithinMillis] at most once it started.
+     * slide (back, or a pop to the root: [RaftStackRootPushOutcome.Undone]); returns
+     * [RaftStackRootPushOutcome.NotStarted] when no push covers the root page within
+     * [startWithinMillis] (the open was refused, or replaced the top page), and
+     * [RaftStackRootPushOutcome.TimedOut] after [settleWithinMillis] once it started.
      */
     suspend fun awaitPushSettled(
         startWithinMillis: Long = RaftStackRootCoverStartMillis,
         settleWithinMillis: Long = RaftMobileStackSettleFallbackMillis,
-    ) {
-        withTimeoutOrNull(startWithinMillis) { snapshotFlow { coveredInPush }.first { it } } ?: return
-        withTimeoutOrNull(settleWithinMillis) { snapshotFlow { coveredInPush }.first { !it } }
+    ): RaftStackRootPushOutcome {
+        withTimeoutOrNull(startWithinMillis) { snapshotFlow { coveredInPush }.first { it } }
+            // Nothing over the root page: the push went nowhere, or was taken back before its first frame.
+            ?: return if (rootOnTop) RaftStackRootPushOutcome.Undone else RaftStackRootPushOutcome.NotStarted
+        val ended = withTimeoutOrNull(settleWithinMillis) { snapshotFlow { coveredInPush }.first { !it } }
+        return when {
+            // The root page is on top again: the push was taken back before it settled.
+            rootOnTop -> RaftStackRootPushOutcome.Undone
+            ended == null -> RaftStackRootPushOutcome.TimedOut
+            else -> RaftStackRootPushOutcome.Settled
+        }
     }
+}
+
+/** How a push over the root page ended ([RaftStackRootCover.awaitPushSettled]). */
+internal enum class RaftStackRootPushOutcome {
+    /** The pushed page is the settled top page; the root page is covered. */
+    Settled,
+
+    /**
+     * The root page is on top again before the push settled: back mid slide, a pop to the root, or
+     * the push never reached the stack. Nothing is open over the shell.
+     */
+    Undone,
+
+    /** No push started covering the root page in time, yet a page is over it (it replaced the top page). */
+    NotStarted,
+
+    /** The push started but did not settle in time. */
+    TimedOut,
 }
 
 /** The root page's [RaftStackRootCover]; null outside the root page of the phone page stack. */

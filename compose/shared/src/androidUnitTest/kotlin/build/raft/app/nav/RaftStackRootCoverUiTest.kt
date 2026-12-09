@@ -52,6 +52,7 @@ class RaftStackRootCoverUiTest {
         var cover: RaftStackRootCover? = null
         var awaitRequested by mutableStateOf(false)
         var awaited = false
+        var outcome: RaftStackRootPushOutcome? = null
     }
 
     @Composable
@@ -88,7 +89,7 @@ class RaftStackRootCoverUiTest {
         val requested = probe.awaitRequested
         LaunchedEffect(requested) {
             if (requested && cover != null) {
-                cover.awaitPushSettled()
+                probe.outcome = cover.awaitPushSettled()
                 probe.awaited = true
             }
         }
@@ -141,6 +142,7 @@ class RaftStackRootCoverUiTest {
             )
             assertFalse(probe.shellShown, "settled: the covered shell no longer shows its content")
             assertTrue(probe.awaited, "awaitPushSettled returns once the push settled")
+            assertEquals(RaftStackRootPushOutcome.Settled, probe.outcome)
         }
 
     @Test
@@ -173,6 +175,7 @@ class RaftStackRootCoverUiTest {
             assertTrue(probe.shellActive)
             assertTrue(probe.shellShown)
             assertTrue(probe.awaited, "an undone push ends the wait too")
+            assertEquals(RaftStackRootPushOutcome.Undone, probe.outcome, "the wait tells an undone push apart")
         }
 
     /** Frames on a paused clock: each one sees the snapshot writes made before it (#6596's IME test). */

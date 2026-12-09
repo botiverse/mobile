@@ -506,6 +506,56 @@ import kotlinx.coroutines.flow.map
         logger = logger
     )
 
+/**
+ * `toSharedConversationDirectoryState().let { d -> ids.firstNotNullOfOrNull(d::resolve) }` without
+ * building the whole directory: only the rows that claim an id are projected. Same answer (canonical
+ * id first, then a single alias claim, ids in order), for a page that reads one row of a large Home
+ * in its first composition (#proj-mobile:#603).
+ */
+@RaftCoreInternalApi fun HomeSnapshot.resolveSharedConversationDirectoryProjection(
+    ids: List<String>,
+): SharedConversationDirectoryProjection? {
+    if (ids.isEmpty()) return null
+    val rows = channels + directMessages
+    for (rawId in ids) {
+        val id = rawId.takeIf { it.isNotBlank() } ?: continue
+        val canonicalRows = rows.filter { it.directoryCanonicalChannelId().value == id }
+        if (canonicalRows.isNotEmpty()) {
+            sharedConversationDirectoryState(server.id, canonicalRows, logger = {}).resolve(id)?.let { return it }
+        }
+        val claimingCanonicalIds = LinkedHashSet<String>()
+        for (row in rows) {
+            if (!row.mayClaimDirectoryAlias(id)) continue
+            val canonical = row.directoryCanonicalChannelId().value.takeIf { it.isNotBlank() } ?: continue
+            if (row.directoryAliasIds(canonical).contains(id)) claimingCanonicalIds += canonical
+        }
+        val canonical = claimingCanonicalIds.singleOrNull() ?: continue
+        val claimed = rows.filter { it.directoryCanonicalChannelId().value == canonical }
+        sharedConversationDirectoryState(server.id, claimed, logger = {}).resolve(canonical)?.let { return it }
+    }
+    return null
+}
+
+/** Every id the row's projection registers in a directory's alias table (see the directory builder). */
+private fun HomeConversationRow.directoryAliasIds(canonicalChannelId: String): Set<String> =
+    buildSet {
+        add(canonicalChannelId)
+        aliases(canonicalChannelId).forEach { if (it.id.isNotBlank()) add(it.id) }
+        if (kind == ConversationKind.Thread) {
+            thread?.parentChannelId?.value?.takeIf { it.isNotBlank() }?.let(::add)
+            thread?.parentMessageId?.value?.takeIf { it.isNotBlank() }?.let(::add)
+        }
+    }
+
+/** Cheap superset test of [directoryAliasIds] (no route identity is resolved). */
+private fun HomeConversationRow.mayClaimDirectoryAlias(id: String): Boolean =
+    channelId?.value == id ||
+        threadId.value == id ||
+        presenceMemberId?.value == id ||
+        thread?.streamChannelId?.value == id ||
+        thread?.parentChannelId?.value == id ||
+        thread?.parentMessageId?.value == id
+
 @RaftCoreInternalApi fun InboxSnapshot.toSharedConversationDirectoryState(
     dmPeerNames: Map<String, String> = emptyMap(),
     logger: (String) -> Unit = {}
