@@ -110,7 +110,7 @@ internal class ThreadSyncCorePrefetchLoader(
                     // and an aborted prefetch (owner change, app backgrounded) does not start it.
                     prefetchRequestElement?.track(currentCoroutineContext()[Job])
                     if (prefetchRequestElement?.aborted == true) {
-                        return@prewarm DataResult.Error(ScreenError(code = "prefetch_aborted", retryable = true))
+                        return@prefetchPrewarm DataResult.Error(ScreenError(code = "prefetch_aborted", retryable = true))
                     }
                     withContext(prefetchRequest) {
                         dataSource.fetchThreadPayloadForContext(
