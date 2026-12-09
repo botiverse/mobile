@@ -58,7 +58,9 @@ internal val RaftThreadAttachmentOpenRoute.requestedPreviewKind: String
  * Read-only; the card never starts, pauses or cancels anything.
  */
 internal class ThreadAttachmentDownloadHost(
-    val entry: (attachmentId: String) -> Flow<RaftDownloadEntry?>
+    val entry: (attachmentId: String) -> Flow<RaftDownloadEntry?>,
+    /** The row's value right now, to seed a collector so a recomposed card has no empty first frame. */
+    val currentEntry: (attachmentId: String) -> RaftDownloadEntry? = { null },
 )
 
 internal val LocalThreadAttachmentDownloadHost =
@@ -88,8 +90,10 @@ internal fun raftThreadAttachmentCardDownloadLabel(
  *
  * When a save fails on the thread page, [openState] retains the failure (`download_failed`,
  * `storage_failed`, `failed`) while the centre row can still be retried from `RaftDesktopDownloadBar`
- * or Settings › Storage. Once the centre row is active again or has [RaftDownloadStatus.Completed],
- * stale page-local download failures are ignored so the card and Files row clear `"Download failed"`.
+ * or Settings › Storage. Once the centre row is active again, or has [RaftDownloadStatus.Completed]
+ * after the failure ([ThreadAttachmentOpenUiState.failedAtMillis]), the stale page-local failure is
+ * ignored so the card and Files row clear `"Download failed"`. A row completed before the failure
+ * (an earlier save, then a re-save that failed before the centre started) leaves the failure showing.
  */
 internal fun effectiveThreadAttachmentOpenState(
     openState: ThreadAttachmentOpenUiState?,
@@ -97,12 +101,11 @@ internal fun effectiveThreadAttachmentOpenState(
 ): ThreadAttachmentOpenUiState? {
     if (openState == null) return null
     val centerStatus = centerEntry?.status ?: return openState
-    if (centerStatus.isActive || centerStatus == RaftDownloadStatus.Completed) {
-        if (openState.status in ThreadAttachmentDownloadFailureStatuses) {
-            return null
-        }
-    }
-    return openState
+    if (openState.status !in ThreadAttachmentDownloadFailureStatuses) return openState
+    val superseded =
+        centerStatus.isActive ||
+            (centerStatus == RaftDownloadStatus.Completed && centerEntry.updatedAtMillis > openState.failedAtMillis)
+    return if (superseded) null else openState
 }
 
 private val ThreadAttachmentDownloadFailureStatuses =

@@ -1374,6 +1374,7 @@
     <string name="thread_video_download_to_view">下载后查看</string>
     <string name="thread_video_open_in_preview">在预览中打开 %1$s</string>
     <string name="thread_video_download_file">下载 %1$s</string>
+    <string name="thread_attachment_downloaded_again">已下载 · 再次下载</string>
     <string name="video_player_mute">静音</string>
     <string name="video_player_unmute">取消静音</string>
     <string name="video_player_volume">音量</string>

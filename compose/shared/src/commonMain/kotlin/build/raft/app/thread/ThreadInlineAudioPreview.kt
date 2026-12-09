@@ -253,7 +253,9 @@ internal fun formatAudioTimeLabel(currentTimeMs: Int, totalTimeMs: Int): String 
 @Composable
 internal fun ThreadInlineAudioAttachmentCard(
     attachment: RaftThreadAttachmentItem,
-    onDownload: () -> Unit
+    onDownload: () -> Unit,
+    /** The page's save of this attachment (keyed by its id outside the row): the button's progress. */
+    openState: ThreadAttachmentOpenUiState? = null,
 ) {
     val host = LocalThreadInlineAudioPreviewHost.current
     val cachedUrl =
@@ -342,11 +344,15 @@ internal fun ThreadInlineAudioAttachmentCard(
                     )
                 }
                 if (!failed) {
-                    RaftIconButton(
-                        onClick = onDownload,
-                        tooltip = stringResource(Res.string.file_preview_action_download),
-                        variant = RaftButtonVariant.Ghost
-                    ) { RaftSlotIcon(RaftLucideIconName.Download, size = 18.dp) }
+                    // Its own composable: a progress tick recomposes only the button, not the card.
+                    ThreadAttachmentDownloadIconButton(
+                        attachmentId = attachment.id,
+                        openState = openState,
+                        idleLabel = stringResource(Res.string.file_preview_action_download),
+                        onDownload = onDownload,
+                        glyphSize = 18.dp,
+                        variant = RaftButtonVariant.Ghost,
+                    )
                 }
             }
 

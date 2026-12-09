@@ -200,6 +200,25 @@ class RaftDownloadCenterTest {
     }
 
     @Test
+    fun onlyASaveFinishedInThisProcessIsMarkedCompletedThisProcess() = runTest {
+        val center = center()
+        val task = ScriptedTask()
+        center.start(descriptor(), task)
+        runCurrent()
+        assertFalse(center.row().completedThisProcess, "a running row is not completed")
+
+        task.finish(RaftDownloadOutcome.Completed())
+        runCurrent()
+        assertEquals(RaftDownloadStatus.Completed, center.row().status)
+        assertTrue(center.row().completedThisProcess, "the centre committed this save in this process")
+
+        // The next process loads the same row from the repository: nothing vouches the file is still there.
+        val reloaded = center().row()
+        assertEquals(RaftDownloadStatus.Completed, reloaded.status)
+        assertFalse(reloaded.completedThisProcess, "a row restored from the repository is never completed this process")
+    }
+
+    @Test
     fun deleteAndClearFinishedArePersistedPerOwner() = runTest {
         val center = center()
         listOf("a" to "owner-1", "b" to "owner-1", "c" to "owner-2").forEach { (id, owner) ->

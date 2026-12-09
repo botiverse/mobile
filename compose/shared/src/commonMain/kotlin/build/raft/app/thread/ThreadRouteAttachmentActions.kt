@@ -16,6 +16,7 @@ import build.raft.app.displaySizeLabel
 import build.raft.app.get
 import build.raft.app.isReadyThreadAttachmentForSend
 import build.raft.app.messages
+import build.raft.app.data.defaultNowMillis
 import build.raft.app.model.parseRaftTimestampEpochMillisOrNull
 import build.raft.app.normalizeThreadAttachmentUploadDraftKey
 import build.raft.app.openRaftFilePreviewPage
@@ -808,7 +809,8 @@ internal class ThreadRouteAttachmentActions(
                     attachmentOpenStates +
                         (attachment.id to ThreadAttachmentOpenUiState(
                             status = result.status,
-                            downloadId = downloadId
+                            downloadId = downloadId,
+                            failedAtMillis = defaultNowMillis(),
                         ))
                 if (result.status != "cancelled") {
                     bridge.errorToast(
@@ -833,7 +835,8 @@ internal class ThreadRouteAttachmentActions(
                 (attachment.id to ThreadAttachmentOpenUiState(
                     status = "downloading",
                     downloadId = downloadId,
-                    progress = RaftFilePreviewInitialDownloadProgress.copy(downloadId = downloadId)
+                    progress = RaftFilePreviewInitialDownloadProgress.copy(downloadId = downloadId),
+                    isSave = true,
                 ))
         coroutineScope.launch {
             val result =
@@ -862,7 +865,8 @@ internal class ThreadRouteAttachmentActions(
                             attachmentOpenStates +
                                 (attachment.id to current.copy(
                                     status = if (reduced?.status == "paused") "paused" else "downloading",
-                                    progress = reduced
+                                    progress = reduced,
+                                    isSave = true,
                                 ))
                     }
                 )
@@ -910,7 +914,9 @@ internal class ThreadRouteAttachmentActions(
                         attachmentOpenStates +
                             (attachment.id to ThreadAttachmentOpenUiState(
                                 status = result.status,
-                                downloadId = downloadId
+                                downloadId = downloadId,
+                                isSave = true,
+                                failedAtMillis = defaultNowMillis(),
                             ))
                     val failure =
                         raftAttachmentSaveFailure(result.status, RaftAttachmentSaveDestination.Downloads)

@@ -531,14 +531,16 @@ private fun ThreadAttachmentChip(
             attachment = attachment,
             onDownload = onDownload,
             onOpenPreview = onOpen,
-            pending = pending
+            pending = pending,
+            openState = openState,
         )
         return
     }
     if (attachment.isPreviewableAudioAttachment()) {
         ThreadInlineAudioAttachmentCard(
             attachment = attachment,
-            onDownload = onDownload
+            onDownload = onDownload,
+            openState = openState,
         )
         return
     }

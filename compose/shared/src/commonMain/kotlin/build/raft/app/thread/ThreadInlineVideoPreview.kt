@@ -167,7 +167,9 @@ internal fun ThreadInlineVideoAttachmentCard(
     onDownload: () -> Unit,
     onOpenPreview: (() -> Unit)? = null,
     /** The message is still sending (web `isOptimistic`): no corner actions until it lands. */
-    pending: Boolean = false
+    pending: Boolean = false,
+    /** The page's save of this attachment (keyed by its id outside the row): the corner button's progress. */
+    openState: ThreadAttachmentOpenUiState? = null,
 ) {
     val host = LocalThreadInlineVideoPreviewHost.current
     val cachedUrl =
@@ -262,10 +264,16 @@ internal fun ThreadInlineVideoAttachmentCard(
                         horizontalArrangement = Arrangement.spacedBy(ThreadInlineVideoControlGap),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        RaftIconButton(
-                            onClick = onDownload,
-                            tooltip = stringResource(Res.string.thread_video_download_file, name)
-                        ) { RaftSlotIcon(RaftLucideIconName.Download, size = 16.dp) }
+                        // The arrow turns into the save's progress while it runs (a ring, or a
+                        // spinner until the size is known), a check once saved (artin dm #212).
+                        // Its own composable: a progress tick recomposes only the button, not the card.
+                        ThreadAttachmentDownloadIconButton(
+                            attachmentId = attachment.id,
+                            openState = openState,
+                            idleLabel = stringResource(Res.string.thread_video_download_file, name),
+                            onDownload = onDownload,
+                            glyphSize = 16.dp,
+                        )
                         if (onOpenPreview != null) {
                             RaftIconButton(
                                 onClick = onOpenPreview,
