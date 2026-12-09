@@ -2,6 +2,7 @@ package build.raft.app
 
 import build.raft.app.resources.*
 import build.raft.app.thread.icon
+import build.raft.app.thread.RaftThreadAttachmentItem
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -40,6 +41,8 @@ import build.raft.designsystem.components.RaftButton
 import build.raft.designsystem.components.RaftButtonVariant
 import build.raft.designsystem.components.RaftButtonSize
 import build.raft.designsystem.components.RaftDismissOnPageCover
+import build.raft.designsystem.components.raftClickable
+import androidx.compose.ui.platform.testTag
 import build.raft.app.components.RaftSlotIcon
 import kotlinx.coroutines.flow.Flow
 
@@ -231,6 +234,8 @@ internal fun SharedAnnouncementModal(
                 ?: listOf(build.raft.app.data.AnnouncementPageItem(title = null, body = announcement.body))
         }
     var pageIndex by remember(announcement) { mutableStateOf(initialPageIndex.coerceIn(0, pages.lastIndex)) }
+    // The picture opened full size in the app's image viewer (web slock #14486), over this dialog.
+    var fullImage by remember(announcement) { mutableStateOf<RaftImageLightboxRequest?>(null) }
     val page = pages[pageIndex.coerceIn(0, pages.lastIndex)]
     val hasMultiplePages = pages.size > 1
 
@@ -293,11 +298,25 @@ internal fun SharedAnnouncementModal(
                                     )
                             }
                         }
+                        val openFullLabel = stringResource(Res.string.announcement_image_open)
                         Box(
                             modifier =
                                 Modifier
                                     .fillMaxWidth()
                                     .then(if (imageLoadState.failed) Modifier.heightIn(min = 32.dp) else Modifier.height(200.dp))
+                                    // A shown picture opens full size; alt text in its place opens nothing.
+                                    .then(
+                                        if (imageLoadState.failed) {
+                                            Modifier
+                                        } else {
+                                            Modifier
+                                                .testTag(AnnouncementModalPictureZoomTag)
+                                                .raftClickable(
+                                                    onClick = { fullImage = announcementImageLightboxRequest(image.assetId, image.alt, source) },
+                                                    onClickLabel = openFullLabel
+                                                )
+                                        }
+                                    )
                         ) {
                             if (imageLoadState.failed) {
                                 Text(image.alt, style = RaftType.Caption, color = RaftColor.TextMutedGray)
@@ -381,7 +400,38 @@ internal fun SharedAnnouncementModal(
             }
         }
     }
+    fullImage?.let { request ->
+        RaftImageLightbox(
+            request = request,
+            // The picture's own URL is its full size; nothing to resolve.
+            resolveFullUrl = { request.items.firstOrNull()?.inlinePlaceholderUrl },
+            onDismiss = { fullImage = null },
+            onDownload = null,
+            onOpenWith = null,
+        )
+    }
 }
+
+internal const val AnnouncementModalPictureZoomTag = "announcement_modal_picture_zoom"
+
+/**
+ * The image viewer's request for an announcement's picture: one image, no sender or time, and no
+ * Download (it is not an attachment). [source] is both what the dialog shows and the full size.
+ */
+internal fun announcementImageLightboxRequest(assetId: String, alt: String, source: String): RaftImageLightboxRequest =
+    RaftImageLightboxRequest(
+        items =
+            listOf(
+                RaftImageLightboxItem(
+                    attachment = RaftThreadAttachmentItem(id = "announcement-image-$assetId", name = alt),
+                    // Shown at once and, under the same cache key, the full size too: one fetch.
+                    inlinePlaceholderUrl = source,
+                    // The asset URL names no type; the decoder sniffs the bytes (as in the dialog).
+                    mayBeAnimated = true,
+                )
+            ),
+        index = 0
+    )
 
 /** Web `current.label ?? whatsNew`: the announcement's own label, else the default one. */
 internal fun announcementLabelOrDefault(label: String?, default: String): String = label ?: default

@@ -1753,6 +1753,8 @@
     <string name="member_report_issue_transcript_requested">コンピューターに作業記録があれば、あわせて添付されます。</string>
     <string name="member_report_issue_transcript_request_failed">セッション記録のリクエストに失敗しました。</string>
     <string name="member_report_issue_transcript_request_unconfirmed">セッション記録のリクエストがサーバーに届いたかどうかを確認できませんでした。</string>
+    <string name="member_report_issue_transcript_attached">セッション記録を添付しました。</string>
+    <string name="member_report_issue_transcript_not_attached">セッション記録なしで送信されました。エージェントのコンピューターから記録が提供されませんでした。</string>
     <string name="member_action_switch_runtime_config">ランタイム設定を切り替え</string>
     <string name="member_action_start_agent">エージェントを開始</string>
     <string name="member_action_stop_agent">エージェントを停止</string>
@@ -2930,6 +2932,7 @@
     <string name="pagination_next">次のページ</string>
     <string name="announcement_action_got_it">わかりました</string>
     <string name="announcement_whats_new">最新情報</string>
+    <string name="announcement_image_open">画像をプレビュー</string>
     <string name="tasks_label_new_tasks">新しいタスク</string>
     <string name="tasks_create_multiple_hint">1 件以上のタスクタイトルを追加してください。空の行は無視されます。</string>
     <string name="tasks_create_action">作成</string>
@@ -4644,6 +4647,15 @@
     <string name="channel_slack_sync_paused">同期を一時停止中</string>
     <string name="channel_slack_sync_waiting">同期待機中</string>
     <string name="channel_slack_sync_stalled">同期が停止</string>
+    <string name="channel_slack_sync_waiting_tooltip">Slack へのメッセージは順番どおりに保持され、解決すると自動で送信されます。%1$s</string>
+    <string name="channel_slack_sync_waiting_reason_connection">接続またはチャンネルの対応付けの復旧を待っています</string>
+    <string name="channel_slack_sync_waiting_reason_credentials">Slack へのアクセスの復旧を待っています</string>
+    <string name="channel_slack_sync_waiting_reason_configuration">チャンネル設定の復旧を待っています</string>
+    <string name="channel_slack_sync_waiting_reason_invite_app">Raft アプリを Slack チャンネルに再度招待してください。</string>
+    <string name="channel_slack_sync_waiting_reason_reauthorize">Slack アプリを再認証して必要な権限を復元してください。</string>
+    <string name="channel_slack_sync_waiting_reason_unarchive">Slack チャンネルはアーカイブされています。解除すると同期が自動的に再開します。</string>
+    <string name="channel_slack_sync_waiting_reason_check_channel">Slack チャンネルが見つかりません。削除または非公開への変更がないか確認してください。</string>
+    <string name="channel_slack_sync_waiting_reason_confirming">前のメッセージが Slack に届いたかまだ確認できないため、新しいメッセージは保留されています。解消しない場合は、Raft サポートにお問い合わせください。</string>
     <string name="channel_feishu_connected">Feishu と連携中</string>
     <string name="channel_feishu_connected_private">Feishu と連携中 · 非公開</string>
     <string name="channel_feishu_sync_paused_manager_paused">Feishu の同期はオーナーまたは管理者が一時停止しました。設定 → IM Bridges → Raft for Feishu で再開できます。</string>

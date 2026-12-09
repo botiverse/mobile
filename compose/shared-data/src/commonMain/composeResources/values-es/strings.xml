@@ -1746,6 +1746,8 @@
     <string name="member_report_issue_transcript_requested">Si su computadora tiene un registro de su trabajo, se adjunta.</string>
     <string name="member_report_issue_transcript_request_failed">No se pudo solicitar el registro de la sesión.</string>
     <string name="member_report_issue_transcript_request_unconfirmed">No se pudo confirmar que la solicitud del registro de la sesión llegara al servidor.</string>
+    <string name="member_report_issue_transcript_attached">Se adjuntó el registro de la sesión.</string>
+    <string name="member_report_issue_transcript_not_attached">Se envió sin registro de la sesión: la computadora del agente no proporcionó ninguno.</string>
     <string name="member_action_switch_runtime_config">Cambiar configuración del runtime</string>
     <string name="member_action_start_agent">Iniciar agente</string>
     <string name="member_action_stop_agent">Detener agente</string>
@@ -2927,6 +2929,7 @@
     <string name="pagination_next">Siguiente</string>
     <string name="announcement_action_got_it">Entendido</string>
     <string name="announcement_whats_new">Novedades</string>
+    <string name="announcement_image_open">Vista previa de la imagen</string>
     <string name="tasks_label_new_tasks">Nuevas tareas</string>
     <string name="tasks_create_multiple_hint">Agrega uno o más títulos de tarea. Las filas vacías se ignoran.</string>
     <string name="tasks_create_action">Crear</string>
@@ -4436,6 +4439,15 @@
     <string name="channel_slack_sync_paused">Sincronización en pausa</string>
     <string name="channel_slack_sync_waiting">Sincronización en espera</string>
     <string name="channel_slack_sync_stalled">Sincronización bloqueada</string>
+    <string name="channel_slack_sync_waiting_tooltip">Los mensajes para Slack se conservan en orden y se enviarán automáticamente cuando se resuelva. %1$s</string>
+    <string name="channel_slack_sync_waiting_reason_connection">Esperando a que se restablezca la conexión o el enlace entre canales</string>
+    <string name="channel_slack_sync_waiting_reason_credentials">Esperando a que se restablezca el acceso a Slack</string>
+    <string name="channel_slack_sync_waiting_reason_configuration">Esperando a que se restablezca la configuración del canal</string>
+    <string name="channel_slack_sync_waiting_reason_invite_app">Vuelve a invitar a la aplicación Raft al canal de Slack.</string>
+    <string name="channel_slack_sync_waiting_reason_reauthorize">Vuelve a autorizar la aplicación de Slack para restablecer sus permisos.</string>
+    <string name="channel_slack_sync_waiting_reason_unarchive">El canal de Slack está archivado. Desarchívalo para reanudar la sincronización automáticamente.</string>
+    <string name="channel_slack_sync_waiting_reason_check_channel">Slack no encuentra el canal. Comprueba si se eliminó o se hizo privado.</string>
+    <string name="channel_slack_sync_waiting_reason_confirming">Raft aún no puede confirmar que un mensaje anterior llegó a Slack, así que los mensajes nuevos están en espera. Si esto no se resuelve, contacta al soporte de Raft.</string>
     <string name="channel_feishu_connected">Conectado a Feishu</string>
     <string name="channel_feishu_connected_private">Conectado a Feishu · Privado</string>
     <string name="channel_feishu_sync_paused_manager_paused">Un propietario o administrador pausó la sincronización con Feishu. Puede reanudarla en Ajustes → IM Bridges → Raft for Feishu.</string>

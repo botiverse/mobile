@@ -103,6 +103,7 @@ enum GeneratedRealtimeContract {
         static let userProfileUpdated = "user:profile-updated"
         static let productFeedbackUnread = "product_feedback:unread"
         static let productFeedbackAppUnread = "product_feedback:app_unread"
+        static let feedbackReportSessionRecord = "feedback_report:session_record"
         static let activityChanged = "activity:changed"
         static let activityDoneUpdated = "activity_done:updated"
         static let toAnswerChanged = "to-answer:changed"
@@ -180,6 +181,7 @@ enum GeneratedRealtimeContract {
             SocketEvent.userProfileUpdated,
             SocketEvent.productFeedbackUnread,
             SocketEvent.productFeedbackAppUnread,
+            SocketEvent.feedbackReportSessionRecord,
             SocketEvent.activityChanged,
             SocketEvent.activityDoneUpdated,
             SocketEvent.toAnswerChanged,

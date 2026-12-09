@@ -503,6 +503,11 @@ private class RealtimeGuardedSinkRegistration(
             if (acceptedEvent is ProductFeedbackUnreadUpdated) {
                 feedbackUnreadSink?.invoke(grant.principalId, acceptedEvent)
             }
+            // `feedback_report:session_record` goes to the reporter's own user room: the report
+            // receipt showing that report says whether its session record was attached.
+            if (acceptedEvent is build.raft.app.model.FeedbackReportSessionRecord) {
+                RaftFeedbackSessionRecordAnswers.publish(acceptedEvent)
+            }
             if (acceptedEvent is build.raft.app.model.NotificationBadgeUpdated) {
                 notificationBadgeSink?.invoke(grant.principalId, acceptedEvent)
             }

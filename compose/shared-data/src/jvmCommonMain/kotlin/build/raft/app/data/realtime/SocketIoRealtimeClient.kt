@@ -1068,6 +1068,7 @@ private fun RealtimeEvent.realtimeDiagnosticName(): String = when (this) {
     is ServerAppearanceUpdated -> "appearance_updated"
     is build.raft.app.model.UserProfileUpdated -> "user_profile_updated"
     is build.raft.app.model.ProductFeedbackUnreadUpdated -> "product_feedback_unread"
+    is build.raft.app.model.FeedbackReportSessionRecord -> "feedback_report_session_record"
     is build.raft.app.model.LinkCardOperationChanged -> "link_card_operation_changed"
     is build.raft.app.model.LinkCardChanged -> "link_card_changed"
     is build.raft.app.model.ActorUpdated -> "actor_updated"

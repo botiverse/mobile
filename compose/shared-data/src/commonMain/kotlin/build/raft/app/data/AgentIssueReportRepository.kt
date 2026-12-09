@@ -112,13 +112,18 @@ private val agentIssueRequestJson = Json {
 
 /**
  * What the report screen may say about the session-record request (web
- * `TranscriptRequestState`, packages/web/src/feedback/transcriptRequestState.ts): only the HTTP
- * result of our own request is known, never whether a record was found.
+ * `TranscriptRequestState`, packages/web/src/feedback/transcriptRequestState.ts). [Requested],
+ * [RequestFailed] and [RequestUnconfirmed] are the HTTP result of our own request and claim nothing
+ * about the record. [Attached] and [NotAttached] are what the agent's Computer answered: they never
+ * come from the request, only from the `feedback_report:session_record` push
+ * ([RaftFeedbackSessionRecordAnswers], [agentIssueTranscriptShownState]).
  */
 @RaftCoreInternalApi enum class AgentIssueTranscriptRequestState {
     Requested,
     RequestFailed,
-    RequestUnconfirmed
+    RequestUnconfirmed,
+    Attached,
+    NotAttached
 }
 
 /**

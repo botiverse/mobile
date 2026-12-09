@@ -79,7 +79,9 @@ class RaftImageLightboxUiTest {
         timeContext: RaftTimeContext? = null,
         titleBar: RaftWindowTitleBar = RaftWindowTitleBar.None,
         // The input in use, pinned for the lightbox (as the app's theme provides it); null: unpinned.
-        pointerInput: State<RaftPointerInput>? = null
+        pointerInput: State<RaftPointerInput>? = null,
+        download: Boolean = true,
+        resolveFullUrl: suspend (String) -> String? = { null },
     ) {
         // Compose string resources read the app context through the shared SQLDelight holder.
         build.raft.app.data.RaftAndroidSqlDatabaseContext.init(RuntimeEnvironment.getApplication())
@@ -92,9 +94,9 @@ class RaftImageLightboxUiTest {
                 ) {
                     RaftImageLightboxContent(
                         request = RaftImageLightboxRequest(items, index),
-                        resolveFullUrl = { null },
+                        resolveFullUrl = resolveFullUrl,
                         onDismiss = { calls.dismissed++ },
-                        onDownload = { calls.downloads += it.id },
+                        onDownload = if (download) ({ calls.downloads += it.id }) else null,
                         onOpenWith = {},
                         topSafeArea = topSafeArea,
                         onSaveToPhotos = { calls.photoSaves += it.id },
@@ -223,6 +225,24 @@ class RaftImageLightboxUiTest {
             val expected = formatRaftTimestampLabel(wire, context)
             assertNotEquals(wire, expected)
             onNodeWithTag(RaftImageLightboxTimeTag).assertTextEquals(expected)
+        }
+
+    /** slock #14486: an announcement's picture opens full size here; it is no attachment, so no Download. */
+    @Test
+    fun anAnnouncementPictureOpensAloneWithoutDownload() =
+        runRobolectricComposeUiTest {
+            val source = "https://api.test/announcements/images/asset-1"
+            val request = announcementImageLightboxRequest(assetId = "asset-1", alt = "New sidebar", source = source)
+            assertEquals(1, request.items.size)
+            assertEquals(source, request.items.single().inlinePlaceholderUrl)
+            val calls = Calls()
+            showLightbox(calls, items = request.items, download = false, resolveFullUrl = { source })
+            onNodeWithTag(raftImageLightboxPageTag("announcement-image-asset-1")).assertExists()
+            onNodeWithTagContentDescription("Download").assertDoesNotExist()
+            onNodeWithTag(RaftImageLightboxCounterTag).assertDoesNotExist()
+            onNodeWithTagContentDescription("Close").performMouseInput { click(center) }
+            mainClock.advanceTimeBy(500)
+            assertEquals(1, calls.dismissed)
         }
 
     private fun ComposeUiTest.onNodeWithTagContentDescription(label: String) =

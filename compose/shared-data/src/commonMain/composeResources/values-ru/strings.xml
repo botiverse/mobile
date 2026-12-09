@@ -1746,6 +1746,8 @@
     <string name="member_report_issue_transcript_requested">Если на компьютере есть запись работы агента, она будет приложена.</string>
     <string name="member_report_issue_transcript_request_failed">Не удалось запросить запись сеанса.</string>
     <string name="member_report_issue_transcript_request_unconfirmed">Не удалось подтвердить, что запрос на запись сеанса дошёл до сервера.</string>
+    <string name="member_report_issue_transcript_attached">Запись сеанса приложена.</string>
+    <string name="member_report_issue_transcript_not_attached">Отправлено без записи сеанса: компьютер агента её не предоставил.</string>
     <string name="member_action_switch_runtime_config">Сменить конфигурацию среды выполнения</string>
     <string name="member_action_start_agent">Запустить агента</string>
     <string name="member_action_stop_agent">Остановить агента</string>
@@ -2927,6 +2929,7 @@
     <string name="pagination_next">Далее</string>
     <string name="announcement_action_got_it">Понятно</string>
     <string name="announcement_whats_new">Что нового</string>
+    <string name="announcement_image_open">Просмотреть изображение</string>
     <string name="tasks_label_new_tasks">Новые задачи</string>
     <string name="tasks_create_multiple_hint">Введите названия одной или нескольких задач. Пустые строки не учитываются.</string>
     <string name="tasks_create_action">Создать</string>
@@ -4436,6 +4439,15 @@
     <string name="channel_slack_sync_paused">Синхронизация приостановлена</string>
     <string name="channel_slack_sync_waiting">Синхронизация в ожидании</string>
     <string name="channel_slack_sync_stalled">Синхронизация заблокирована</string>
+    <string name="channel_slack_sync_waiting_tooltip">Сообщения для Slack сохраняются по порядку и будут отправлены автоматически, когда проблема решится. %1$s</string>
+    <string name="channel_slack_sync_waiting_reason_connection">Ожидание восстановления подключения или связи каналов</string>
+    <string name="channel_slack_sync_waiting_reason_credentials">Ожидание восстановления доступа к Slack</string>
+    <string name="channel_slack_sync_waiting_reason_configuration">Ожидание восстановления настроек канала</string>
+    <string name="channel_slack_sync_waiting_reason_invite_app">Снова пригласите приложение Raft в канал Slack.</string>
+    <string name="channel_slack_sync_waiting_reason_reauthorize">Авторизуйте приложение Slack заново, чтобы восстановить его разрешения.</string>
+    <string name="channel_slack_sync_waiting_reason_unarchive">Канал Slack в архиве. Верните его из архива — синхронизация возобновится автоматически.</string>
+    <string name="channel_slack_sync_waiting_reason_check_channel">Slack не может найти канал. Проверьте, не был ли он удалён или сделан закрытым.</string>
+    <string name="channel_slack_sync_waiting_reason_confirming">Raft пока не может подтвердить, что предыдущее сообщение дошло до Slack, поэтому новые сообщения задержаны. Если это не пройдёт, обратитесь в поддержку Raft.</string>
     <string name="channel_feishu_connected">Подключён к Feishu</string>
     <string name="channel_feishu_connected_private">Подключён к Feishu · Закрытый</string>
     <string name="channel_feishu_sync_paused_manager_paused">Владелец или администратор приостановил синхронизацию с Feishu. Возобновить её можно в Настройки → IM Bridges → Raft for Feishu.</string>

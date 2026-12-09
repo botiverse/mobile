@@ -1746,6 +1746,8 @@
     <string name="member_report_issue_transcript_requested">컴퓨터에 작업 기록이 있으면 함께 첨부돼요.</string>
     <string name="member_report_issue_transcript_request_failed">세션 기록 요청에 실패했어요.</string>
     <string name="member_report_issue_transcript_request_unconfirmed">세션 기록 요청이 서버에 전달됐는지 확인하지 못했어요.</string>
+    <string name="member_report_issue_transcript_attached">세션 기록을 첨부했어요.</string>
+    <string name="member_report_issue_transcript_not_attached">세션 기록 없이 전송됐어요. 에이전트의 컴퓨터가 기록을 제공하지 않았어요.</string>
     <string name="member_action_switch_runtime_config">런타임 설정 전환</string>
     <string name="member_action_start_agent">에이전트 시작</string>
     <string name="member_action_stop_agent">에이전트 중지</string>
@@ -2927,6 +2929,7 @@
     <string name="pagination_next">다음</string>
     <string name="announcement_action_got_it">확인</string>
     <string name="announcement_whats_new">새로운 기능</string>
+    <string name="announcement_image_open">이미지 미리보기</string>
     <string name="tasks_label_new_tasks">새 작업</string>
     <string name="tasks_create_multiple_hint">작업 제목을 하나 이상 추가해 주세요. 빈 줄은 무시돼요.</string>
     <string name="tasks_create_action">만들기</string>
@@ -4436,6 +4439,15 @@
     <string name="channel_slack_sync_paused">동기화 일시 중지됨</string>
     <string name="channel_slack_sync_waiting">동기화 대기 중</string>
     <string name="channel_slack_sync_stalled">동기화 막힘</string>
+    <string name="channel_slack_sync_waiting_tooltip">Slack으로 보낼 메시지는 순서대로 보관되며, 문제가 해결되면 자동으로 전송돼요. %1$s</string>
+    <string name="channel_slack_sync_waiting_reason_connection">연결 또는 채널 연결 설정의 복구를 기다리는 중</string>
+    <string name="channel_slack_sync_waiting_reason_credentials">Slack 접근 권한 복구를 기다리는 중</string>
+    <string name="channel_slack_sync_waiting_reason_configuration">채널 설정 복구를 기다리는 중</string>
+    <string name="channel_slack_sync_waiting_reason_invite_app">Raft 앱을 Slack 채널에 다시 초대해 주세요.</string>
+    <string name="channel_slack_sync_waiting_reason_reauthorize">Slack 앱을 다시 인증하여 필요한 권한을 복구해 주세요.</string>
+    <string name="channel_slack_sync_waiting_reason_unarchive">Slack 채널이 보관된 상태예요. 보관을 해제하면 자동으로 재개돼요.</string>
+    <string name="channel_slack_sync_waiting_reason_check_channel">Slack 채널을 찾을 수 없어요. 채널이 삭제되거나 비공개로 변경되었는지 확인해 주세요.</string>
+    <string name="channel_slack_sync_waiting_reason_confirming">이전 메시지가 Slack에 전달됐는지 아직 확인하지 못해 새 메시지를 보류하고 있어요. 계속 해결되지 않으면 Raft 지원팀에 문의하세요.</string>
     <string name="channel_feishu_connected">Feishu와 연결됨</string>
     <string name="channel_feishu_connected_private">Feishu와 연결됨 · 비공개</string>
     <string name="channel_feishu_sync_paused_manager_paused">소유자나 관리자가 Feishu 동기화를 일시중지했어요. 설정 → IM Bridges → Raft for Feishu에서 재개할 수 있어요.</string>
