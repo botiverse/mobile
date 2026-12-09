@@ -1245,6 +1245,22 @@ internal class RaftSharedStoreProvider private constructor(
     }
 
     /**
+     * #proj-mobile:#604 Sync Core silent background prefetch (P1, behind
+     * [MOBILE_SYNC_CORE_PREFETCH_V0_FEATURE_FLAG_KEY], default off): one queue per process, yielding
+     * to [SharedThreadPayloadStore.foregroundLoadGate]. Thread pages reach it through the payload store.
+     * An account / server binding change clears it (the owner key changes).
+     */
+    internal val syncCorePrefetchQueue: SyncCoreBackgroundPrefetchQueue =
+        SyncCoreBackgroundPrefetchQueue(
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+            foregroundLoadGate = threadPayloadStore.foregroundLoadGate,
+            enabled = { serverId ->
+                serverFeatureFlags.isEnabled(ServerId(serverId), MOBILE_SYNC_CORE_PREFETCH_V0_FEATURE_FLAG_KEY)
+            },
+            diagnostics = sharedInfoLogger("SlockSyncCorePrefetch", "sync_core_prefetch"),
+        ).also { queue -> threadPayloadStore.syncCorePrefetchQueue = queue }
+
+    /**
      * Local per-account × per-server phone bottom-bar place tab count (1..4 places + Server = 2..5
      * tabs on both Android and iOS, defaulting to 4 + Server = 5 and persisted locally across restarts).
      */

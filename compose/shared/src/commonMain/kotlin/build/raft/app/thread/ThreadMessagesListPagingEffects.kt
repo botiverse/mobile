@@ -94,6 +94,21 @@ internal fun ThreadMessagesListPagingEffects(
             .distinctUntilChanged()
             .collect { index -> onVisibleReadTailChange(index) }
     }
+    // #proj-mobile:#604: report the visible message ids so the route can queue Sync Core P1
+    // prefetch targets (reply threads, task conversations). The queue settles and budgets itself.
+    LaunchedEffect(threadInstanceKey, renderPayload.messages, renderPayload.firstMessageListItemIndex()) {
+        snapshotFlow {
+            threadVisibleMessageIds(
+                visibleListItemIndexes = listState.layoutInfo.visibleItemsInfo.map { item -> item.index },
+                firstMessageListItemIndex = renderPayload.firstMessageListItemIndex(),
+                messages = renderPayload.messages,
+            )
+        }
+            .distinctUntilChanged()
+            .collect { ids ->
+                onThreadEvent(ThreadSyncCorePrefetchViewportAction, encodeThreadSyncCorePrefetchViewport(ids))
+            }
+    }
     // Task #168 step 1: tell the store whether the list follows the latest message, so a large-gap
     // catch-up never replaces the timeline under a reader who scrolled up (it detaches from the tail
     // instead and the ↓ button / newer paging takes them forward).

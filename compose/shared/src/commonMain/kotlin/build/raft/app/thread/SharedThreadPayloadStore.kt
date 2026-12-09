@@ -115,6 +115,13 @@ internal class SharedThreadPayloadStore(
     private val prewarmReadyMaxAgeMillis: Long = SharedThreadPrewarmReadyMaxAgeMillis,
     private val prewarmReadyTimeSource: TimeSource = TimeSource.Monotonic,
 ) {
+    /**
+     * #proj-mobile:#604: the app's Sync Core background prefetch queue, installed once by the provider
+     * (null in tests and when not installed). Lives here for the same reason as [foregroundLoadGate]:
+     * this store is the one object every thread page shares.
+     */
+    internal var syncCorePrefetchQueue: build.raft.app.data.SyncCoreBackgroundPrefetchQueue? = null
+
     private val payloads = MutableStateFlow<Map<SharedThreadOwnedPayloadCacheKey, SharedThreadPayloadEntry>>(emptyMap())
     // Least recently used first. Guarded by [recencyLock]; lock order is ledger -> recency, never
     // the reverse, because commits run inside `freshnessLedger.runIfCurrent`.

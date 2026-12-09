@@ -265,6 +265,67 @@ import kotlin.time.TimeSource
         perAttemptTimeoutMillis: Long? = null,
         includeServerId: Boolean = true,
     ): HomeNetworkResponse {
+        // #proj-mobile:#604: inside a silent background prefetch every request is a Background read
+        // that names its tier; a write is refused before it leaves (see [RaftPrefetchRequestContext]).
+        val prefetch =
+            currentCoroutineContext()[RaftPrefetchRequestContext]
+                ?: return requestInternalResolved(
+                    priority = priority,
+                    path = path,
+                    method = method,
+                    query = query,
+                    serverIdOverride = serverIdOverride,
+                    bodyText = bodyText,
+                    expectedAuthority = expectedAuthority,
+                    extraHeaders = extraHeaders,
+                    totalTimeoutMillis = totalTimeoutMillis,
+                    perAttemptTimeoutMillis = perAttemptTimeoutMillis,
+                    includeServerId = includeServerId,
+                )
+        if (!raftPrefetchMaySend(method, bodyText)) {
+            prefetch.noteRefusedWrite()
+            warningLogger(
+                "endpoint category=${path.networkDiagnosticsCategory()} path=${path.networkDiagnosticsPath()} " +
+                    "method=${method.uppercase()} code=0 durationMs=0 result=prefetch_write_refused " +
+                    "prefetch=${prefetch.tier.wireValue}"
+            )
+            return HomeNetworkResponse(
+                code = RaftPrefetchWriteRefusedCode,
+                bodyText = null,
+                errorBodyText = RaftPrefetchWriteRefusedBody,
+            )
+        }
+        val response =
+            requestInternalResolved(
+                priority = DataRequestPriority.Background,
+                path = path,
+                method = method,
+                query = query,
+                serverIdOverride = serverIdOverride,
+                bodyText = bodyText,
+                expectedAuthority = expectedAuthority,
+                extraHeaders = extraHeaders + prefetch.headers(),
+                totalTimeoutMillis = totalTimeoutMillis,
+                perAttemptTimeoutMillis = perAttemptTimeoutMillis,
+                includeServerId = includeServerId,
+            )
+        prefetch.noteAnswer(response.code, response.raftRetryAfterMillis())
+        return response
+    }
+
+    private suspend fun requestInternalResolved(
+        priority: DataRequestPriority,
+        path: String,
+        method: String,
+        query: List<Pair<String, String>>,
+        serverIdOverride: ServerId?,
+        bodyText: String?,
+        expectedAuthority: RaftExpectedAuthBinding?,
+        extraHeaders: Map<String, String> = emptyMap(),
+        totalTimeoutMillis: Long? = null,
+        perAttemptTimeoutMillis: Long? = null,
+        includeServerId: Boolean = true,
+    ): HomeNetworkResponse {
         val session = sessionStore.readSession()
         val capturedServerScope = if (includeServerId && serverIdOverride == null) session.captureServerScope() else null
         val send: suspend () -> HomeNetworkResponse = {

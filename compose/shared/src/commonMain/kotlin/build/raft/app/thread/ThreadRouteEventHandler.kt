@@ -323,6 +323,20 @@ internal class ThreadRouteEventHandler(
         markdownActionId: String?,
         eventThreadChannelId: String?,
     ): Unit = run ThreadPageContent@{
+                if (action == ThreadSyncCorePrefetchViewportAction) {
+                    threadViewModel.dispatch(
+                        SharedThreadIntent.SubmitSyncCorePrefetchViewport(
+                            threadSyncCorePrefetchTargets(
+                                serverId = currentServerId,
+                                thread = renderedThread,
+                                visibleMessageIds = decodeThreadSyncCorePrefetchViewport(itemId),
+                                messages = renderedTimelineSlice.messages,
+                                linkedTasks = linkedTasksProjection,
+                            ),
+                        ),
+                    )
+                    return@ThreadPageContent
+                }
                 if (action == ThreadCancelPendingMarkdownRefAction) {
                     cancelPendingMarkdownRefOpen(
                         reason = ThreadMarkdownRefCancelReason.ComposerInteraction,

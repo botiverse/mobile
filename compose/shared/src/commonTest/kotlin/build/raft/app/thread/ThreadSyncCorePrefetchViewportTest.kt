@@ -1,0 +1,125 @@
+package build.raft.app.thread
+
+import build.raft.app.RaftThreadSurfaceKind
+import build.raft.app.data.SyncCorePrefetchKind
+import build.raft.app.model.ChannelId
+import build.raft.app.model.TaskId
+import build.raft.app.model.TaskStatus
+import build.raft.app.model.TaskSummary
+import kotlin.test.Test
+import kotlin.test.assertEquals
+
+/** #proj-mobile:#604: which rows of an open channel's viewport become P1 prefetch targets. */
+class ThreadSyncCorePrefetchViewportTest {
+    private val channel =
+        RaftThreadScreenPayload(
+            surfaceKind = RaftThreadSurfaceKind.Channel,
+            sourceThreadId = "channel-1",
+            streamChannelId = "channel-1",
+        )
+
+    private fun row(
+        id: String,
+        threadChannelId: String? = null,
+        replyCount: Int = 0,
+        unreadReplyCount: Int = 0,
+    ) = RaftThreadMessageItem(
+        id = id,
+        authorId = "u1",
+        authorName = "Artin",
+        threadChannelId = threadChannelId,
+        replyCount = replyCount,
+        unreadReplyCount = unreadReplyCount,
+    )
+
+    private fun task(
+        id: String,
+        conversation: String?,
+        status: TaskStatus = TaskStatus.InProgress,
+        legacy: Boolean = false,
+    ) = TaskSummary(
+        id = TaskId(id),
+        title = "Task $id",
+        status = status,
+        updatedAtLabel = "now",
+        conversationChannelId = conversation?.let(::ChannelId),
+        isLegacy = legacy,
+    )
+
+    @Test
+    fun replyThreadsWithRepliesAndOpenTaskConversationsOfVisibleRowsAreTargets() {
+        val messages =
+            listOf(
+                row("m0", threadChannelId = "thread-0", replyCount = 3),
+                row("m1", threadChannelId = "thread-1", replyCount = 2, unreadReplyCount = 1),
+                row("m2", threadChannelId = "thread-2", replyCount = 0),
+                row("m3"),
+                row("m4"),
+                row("m5", threadChannelId = "thread-5", replyCount = 4),
+            )
+        val linked =
+            ThreadLinkedTasksProjection(
+                authoritative = true,
+                lookup = mapOf("m3" to task("t3", conversation = "task-conv-3")),
+                sourceTaskLists =
+                    mapOf(
+                        "m4" to
+                            listOf(
+                                task("t4", conversation = "task-conv-4"),
+                                task("t4-done", conversation = "task-conv-4d", status = TaskStatus.Done),
+                                task("t4-pending", conversation = null),
+                                task("t4-legacy", conversation = "task-conv-4l", legacy = true),
+                            )
+                    ),
+            )
+
+        val targets =
+            threadSyncCorePrefetchTargets(
+                serverId = "server-1",
+                thread = channel,
+                visibleMessageIds = listOf("m1", "m2", "m3", "m4"),
+                messages = messages,
+                linkedTasks = linked,
+            )
+
+        assertEquals(listOf("thread-1", "task-conv-3", "task-conv-4"), targets.map { it.channelId })
+        val reply = targets.first()
+        assertEquals(SyncCorePrefetchKind.ReplyThread, reply.kind)
+        assertEquals("channel-1", reply.parentChannelId)
+        assertEquals("m1", reply.parentMessageId)
+        assertEquals(true, reply.unread)
+        assertEquals(2, reply.replyCount)
+        assertEquals(listOf(SyncCorePrefetchKind.TaskConversation, SyncCorePrefetchKind.TaskConversation), targets.drop(1).map { it.kind })
+        assertEquals(listOf(1, 0, 1), targets.map { it.distanceFromCenter })
+    }
+
+    @Test
+    fun aReplyThreadOrTaskConversationSurfaceHasNoTargets() {
+        val messages = listOf(row("m1", threadChannelId = "thread-1", replyCount = 2))
+        val empty = ThreadLinkedTasksProjection(authoritative = true, lookup = emptyMap())
+        val replySurface = channel.copy(surfaceKind = RaftThreadSurfaceKind.ReplyThread)
+        val taskSurface = channel.copy(channelKind = "task")
+        listOf(replySurface, taskSurface).forEach { surface ->
+            assertEquals(
+                emptyList(),
+                threadSyncCorePrefetchTargets("server-1", surface, listOf("m1"), messages, empty),
+            )
+        }
+        assertEquals(emptyList(), threadSyncCorePrefetchTargets(null, channel, listOf("m1"), messages, empty))
+    }
+
+    @Test
+    fun visibleMessageIdsSkipHeadersAndFooters() {
+        val messages = listOf(row("m0"), row("m1"), row("m2"))
+        assertEquals(
+            listOf("m1", "m2"),
+            threadVisibleMessageIds(visibleListItemIndexes = listOf(2, 3, 4), firstMessageListItemIndex = 1, messages = messages),
+        )
+        assertEquals(
+            listOf("m0", "m1", "m2"),
+            threadVisibleMessageIds(visibleListItemIndexes = listOf(0, 1, 2, 3, 4), firstMessageListItemIndex = 1, messages = messages),
+        )
+        assertEquals(listOf("a", "b"), decodeThreadSyncCorePrefetchViewport(encodeThreadSyncCorePrefetchViewport(listOf("a", "b"))))
+        assertEquals(emptyList(), decodeThreadSyncCorePrefetchViewport(""))
+    }
+}
