@@ -191,8 +191,12 @@ expect_reason "premerge reason unknown" "workflow_dispatch-premerge:diff-unavail
 #                                          scope designsystem roborazzi
 expect_android "pr commonMain"             "jvm false false"  -- pull_request "$common" false feature
 expect_android "pr android-only"           "jvm false false"  -- pull_request "$android_only" false feature
-expect_android "pr designsystem"           "jvm true false"   -- pull_request "$designsystem" false feature
+expect_android "pr designsystem main"      "all true true"    -- pull_request "$designsystem" false feature
 expect_android "pr designsystem + shared"  "jvm true false"   -- pull_request "$designsystem_mixed" false feature
+design_tokens_pr="$(paths design_tokens_pr tools/design-tokens/source/tokens.json)"
+designsystem_test_only="$(paths designsystem_test_only compose/designsystem/src/desktopTest/kotlin/build/raft/designsystem/RaftButtonTest.kt)"
+expect_android "pr design tokens"          "all true true"    -- pull_request "$design_tokens_pr" false feature
+expect_android "pr designsystem test-only" "jvm true false"   -- pull_request "$designsystem_test_only" false feature
 expect_android "pr ci-control"             "jvm false false"  -- pull_request "$ci_control" false feature
 expect_android "pr version catalog bump"   "all true false"   -- pull_request "$deps_bump" false feature
 expect_android "pr module build script"    "all true false"   -- pull_request "$module_build" false feature

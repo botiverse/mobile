@@ -165,17 +165,20 @@ change_touches_build_or_deps() {
   return 1
 }
 
-# Shared member/avatar/status resolvers feed many pages and Roborazzi screenshot
-# suites across the app (#proj-mobile:16bbae3c). An ordinary pull request that
-# touches one runs the full Android unit suite and Roborazzi goldens
-# (android_unit_scope=all, run_roborazzi=true) before merge so cross-page visual
-# regressions never land on main undetected.
+# Shared member/avatar/status resolvers and design-system component/token sources
+# feed many pages and Roborazzi screenshot suites across the app (#proj-mobile:16bbae3c,
+# #proj-mobile:58c295f4). An ordinary pull request that touches one runs the full
+# Android unit suite and Roborazzi goldens (android_unit_scope=all, run_roborazzi=true)
+# before merge so cross-page visual regressions never land on main undetected.
 change_touches_shared_visual_resolvers() {
   local changed_paths_file="$1"
   local path
   while IFS= read -r path || test -n "$path"; do
     path="${path%$'\r'}"
     case "$path" in
+      compose/designsystem/src/*Main/*|\
+      tools/design-tokens/*|\
+      compose/shared-data/src/commonMain/kotlin/build/raft/app/designtokens/*|\
       compose/shared/src/commonMain/kotlin/build/raft/app/RaftModalComponents.kt|\
       compose/shared/src/commonMain/kotlin/build/raft/app/members/RaftMemberAvatar.kt|\
       compose/shared/src/commonMain/kotlin/build/raft/app/members/RaftMemberAvatarResolver.kt|\
@@ -208,9 +211,9 @@ classify_relevant_path() {
     compose/shared/src/nativeMain/*|compose/shared/src/nativeInterop/*|compose/shared-data/src/nativeMain/*)
       run_ios=true
       ;;
-    compose/*)
+    compose/*|tools/design-tokens/*)
       # commonMain/commonTest, shared build files, version catalogs, Gradle
-      # configuration, generated contracts and unrecognized new source sets can
+      # configuration, generated contracts, design tokens and unrecognized new source sets can
       # affect every target. New layouts therefore fail closed instead of being
       # silently treated as irrelevant.
       mark_all_platforms
@@ -431,7 +434,7 @@ emit_plan() {
         run_roborazzi=false
         if change_touches_build_or_deps "$changed_paths_file"; then
           android_unit_scope=all
-        elif ! change_touches_designsystem "$changed_paths_file"; then
+        elif ! change_touches_designsystem_or_tokens "$changed_paths_file"; then
           run_designsystem_tests=false
         fi
         if change_touches_shared_visual_resolvers "$changed_paths_file"; then
