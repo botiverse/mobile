@@ -5,7 +5,6 @@ import build.raft.designsystem.components.raftSlot
 import build.raft.designsystem.components.raftSafeAreaHorizontalPadding
 import build.raft.app.resources.*
 import build.raft.app.settings.iconName
-import build.raft.app.thread.RaftConnectedAppLogo
 import build.raft.app.thread.icon
 import build.raft.app.thread.key
 import build.raft.app.withRaftFontWeight
@@ -159,6 +158,11 @@ internal data class RaftBottomTabItemPayload(
     val avatarFallbackLabel: String? = null,
     /** Whether this rail item represents an installed App place (`app:<clientId>`, slock #16684). */
     val isAppPlace: Boolean = false,
+    /**
+     * An App place's monochrome icon URL (slock#18727 `monochromeIconUrl`), drawn as a glyph in the
+     * item's ink instead of the [avatarSource] logo; null = the logo.
+     */
+    val monochromeIconSource: String? = null,
 )
 
 internal enum class RaftTabBarPresentation {
@@ -531,10 +535,13 @@ private fun RaftBottomTabItem(
                         modifier = Modifier.size(RaftBottomTabBarSpec.IconSize),
                         contentAlignment = Alignment.Center,
                     ) {
-                        RaftConnectedAppLogo(
+                        RaftAppPlaceIcon(
                             name = item.avatarFallbackLabel ?: item.label,
                             logoUrl = item.avatarSource,
-                            size = RaftAvatarSize.Xs,
+                            monochromeIconUrl = item.monochromeIconSource,
+                            ink = ink,
+                            glyphSize = RaftBottomTabBarSpec.IconSize,
+                            logoSize = RaftAvatarSize.Xs,
                         )
                     }
                 } else {
@@ -897,10 +904,13 @@ private fun raftNavRailAttentionDescriptions(): (String) -> String {
 @Composable
 internal fun RaftNavigationRailIcon(item: RaftBottomTabItemPayload, glyph: RaftConversationKindGlyph?, ink: Color) {
     if (item.isAppPlace) {
-        RaftConnectedAppLogo(
+        RaftAppPlaceIcon(
             name = item.avatarFallbackLabel ?: item.label,
             logoUrl = item.avatarSource,
-            size = RaftAvatarSize.Sm,
+            monochromeIconUrl = item.monochromeIconSource,
+            ink = ink,
+            glyphSize = RaftAppRailDefaults.IconSize,
+            logoSize = RaftAvatarSize.Sm,
         )
     } else if (raftNavShowsOttie(RaftNavPresentation.Rail, item.key)) {
         // web OttieRailAvatar: a 28dp face where the other items have a 20dp glyph, centred on

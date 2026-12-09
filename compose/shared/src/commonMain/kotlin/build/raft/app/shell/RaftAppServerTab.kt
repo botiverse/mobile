@@ -44,7 +44,6 @@ import build.raft.app.localized
 import build.raft.app.members.localized
 import build.raft.app.raftArgbHex
 import build.raft.app.raftFloatingContentClickTarget
-import build.raft.app.thread.RaftConnectedAppLogo
 import build.raft.designsystem.components.RaftAvatarSize
 import build.raft.designsystem.components.RaftGlyph
 import build.raft.designsystem.components.RaftGlyphIcon
@@ -610,6 +609,8 @@ internal fun RaftAppServerMenuOverlay(
                                             is RaftMobilePopoverPlaceItem.App -> {
                                                 val app = item.app
                                                 val logoUrl = activeMobilePlaces.resolveAppIconUrl(app.iconUrl)
+                                                val monochromeIconUrl =
+                                                    activeMobilePlaces.resolveAppIconUrl(app.monochromeIconUrl)
                                                 RaftMobileNavServerPopoverDestination(
                                                     modifier = Modifier.testTag(RaftMobilePlacesPopoverTags.gridPlaceTile(item.placeKey)),
                                                     label = app.name,
@@ -618,10 +619,13 @@ internal fun RaftAppServerMenuOverlay(
                                                         activeMobilePlaces.onPickAppPlace(app)
                                                     },
                                                     icon = {
-                                                        RaftConnectedAppLogo(
+                                                        RaftAppPlaceIcon(
                                                             name = app.name,
                                                             logoUrl = logoUrl,
-                                                            size = RaftAvatarSize.Xs,
+                                                            monochromeIconUrl = monochromeIconUrl,
+                                                            ink = RaftColor.ForegroundMuted,
+                                                            glyphSize = 20.dp,
+                                                            logoSize = RaftAvatarSize.Xs,
                                                         )
                                                     },
                                                     // Kirby spec: third-party Apps carry no unread badge or attention dot.

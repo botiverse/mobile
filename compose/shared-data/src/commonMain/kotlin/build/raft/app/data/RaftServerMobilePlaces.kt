@@ -138,11 +138,13 @@ private fun parseMobilePlaceAppElement(element: JsonElement): RaftRailPlaceApp? 
     val name = obj.strictMobileStringOrNull("name")?.takeIf { it.isNotBlank() } ?: return null
     val homepageUrl = obj.strictMobileStringOrNull("homepageUrl")?.takeIf { it.isNotBlank() } ?: return null
     val iconUrl = obj.strictMobileStringOrNull("iconUrl")?.takeIf { it.isNotBlank() }
+    val monochromeIconUrl = obj.strictMobileStringOrNull("monochromeIconUrl")?.takeIf { it.isNotBlank() }
     return RaftRailPlaceApp(
         clientId = clientId.lowercase(),
         name = name,
         iconUrl = iconUrl,
         homepageUrl = homepageUrl,
+        monochromeIconUrl = monochromeIconUrl,
     )
 }
 

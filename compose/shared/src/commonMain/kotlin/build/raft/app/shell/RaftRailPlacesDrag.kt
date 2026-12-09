@@ -29,6 +29,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.isSpecified
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -96,7 +97,6 @@ import build.raft.app.raftFloatingContentClickTarget
 import build.raft.app.resolve
 import build.raft.app.resources.*
 import build.raft.app.settings.iconName
-import build.raft.app.thread.RaftConnectedAppLogo
 import build.raft.app.thread.icon
 import build.raft.designsystem.components.RaftAppRailDefaults
 import build.raft.designsystem.components.RaftAppRailItem
@@ -114,6 +114,7 @@ import build.raft.designsystem.components.raftScrollbar
 import build.raft.designsystem.haptics.RaftHaptics
 import build.raft.designsystem.haptics.rememberRaftHaptics
 import build.raft.designsystem.text.RaftText
+import build.raft.designsystem.theme.LocalRaftContentColor
 import build.raft.designsystem.theme.RaftTheme
 import build.raft.designsystem.tokens.RaftMenuMetrics
 import build.raft.designsystem.tokens.RaftRadius
@@ -496,6 +497,7 @@ internal class RaftDesktopRailPlacesHost(
                     enabled = true,
                     isAppPlace = true,
                     avatarSource = resolveIconUrl(app.iconUrl),
+                    monochromeIconSource = resolveIconUrl(app.monochromeIconUrl),
                     avatarFallbackLabel = app.name,
                 )
             }
@@ -1183,6 +1185,7 @@ private fun RaftRailPlacesMoreOverlay(host: RaftDesktopRailPlacesHost) {
                                             enabled = true,
                                             isAppPlace = true,
                                             avatarSource = host.resolveIconUrl(app.iconUrl),
+                                            monochromeIconSource = host.resolveIconUrl(app.monochromeIconUrl),
                                             avatarFallbackLabel = app.name,
                                         )
                                     key(placeKey) {
@@ -1241,10 +1244,13 @@ private fun MorePlaceMenuItem(
                 ),
         leadingIcon = {
             if (app != null) {
-                RaftConnectedAppLogo(
+                RaftAppPlaceIcon(
                     name = app.name,
                     logoUrl = host.resolveIconUrl(app.iconUrl),
-                    size = RaftAvatarSize.Xs,
+                    monochromeIconUrl = host.resolveIconUrl(app.monochromeIconUrl),
+                    ink = LocalRaftContentColor.current.takeIf { it.isSpecified } ?: RaftTheme.colors.foreground,
+                    glyphSize = 16.dp,
+                    logoSize = RaftAvatarSize.Xs,
                 )
             } else if (raftNavShowsOttie(RaftNavPresentation.Rail, item.key)) {
                 HomeAssistantFace(Modifier.size(16.dp), size = 16.dp)

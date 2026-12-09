@@ -86,6 +86,12 @@ data class RaftRailPlaceApp(
     val name: String,
     val iconUrl: String? = null,
     val homepageUrl: String,
+    /**
+     * Single-colour navigation glyph (slock#18727 `monochromeIconUrl`): a 96×96 white + alpha WebP
+     * with the padding baked in, drawn tinted like the built-in place glyphs. Null on older servers
+     * or when the App has none; callers then keep the coloured [iconUrl] logo.
+     */
+    val monochromeIconUrl: String? = null,
 )
 
 /**
@@ -181,11 +187,13 @@ private fun parseRailPlaceAppElement(element: JsonElement): RaftRailPlaceApp? {
     val name = obj.strictStringOrNull("name")?.takeIf { it.isNotBlank() } ?: return null
     val homepageUrl = obj.strictStringOrNull("homepageUrl")?.takeIf { it.isNotBlank() } ?: return null
     val iconUrl = obj.strictStringOrNull("iconUrl")?.takeIf { it.isNotBlank() }
+    val monochromeIconUrl = obj.strictStringOrNull("monochromeIconUrl")?.takeIf { it.isNotBlank() }
     return RaftRailPlaceApp(
         clientId = clientId.lowercase(),
         name = name,
         iconUrl = iconUrl,
         homepageUrl = homepageUrl,
+        monochromeIconUrl = monochromeIconUrl,
     )
 }
 

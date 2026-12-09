@@ -27,6 +27,8 @@ struct RaftIosTabBarItemSpec: Equatable {
     let avatarFallbackLabel: String?
     /// True when this tab is a third-party installed Raft App (`app:<clientId>`).
     let isAppPlace: Bool
+    /// The App's image is its monochrome icon: drawn as a template glyph tinted by the bar.
+    let appImageIsGlyph: Bool
 
     init(
         key: String,
@@ -40,7 +42,8 @@ struct RaftIosTabBarItemSpec: Equatable {
         opensPanel: Bool = false,
         accessibilityLabel: String? = nil,
         avatarFallbackLabel: String? = nil,
-        isAppPlace: Bool = false
+        isAppPlace: Bool = false,
+        appImageIsGlyph: Bool = false
     ) {
         self.key = key
         self.title = title
@@ -54,6 +57,7 @@ struct RaftIosTabBarItemSpec: Equatable {
         self.accessibilityLabel = accessibilityLabel
         self.avatarFallbackLabel = avatarFallbackLabel
         self.isAppPlace = isAppPlace
+        self.appImageIsGlyph = isAppPlace && appImageIsGlyph
     }
 }
 
@@ -274,6 +278,24 @@ enum RaftIosAppTabIcon {
             ))
         }.withRenderingMode(.alwaysOriginal)
     }
+
+    /// An App's monochrome icon (#proj-apps:#152): white + alpha with its padding baked in, so it
+    /// is fitted whole into the same 24pt box as the Lucide tab assets, with no clip, and drawn as
+    /// a template image the bar tints like the built-in tabs (selected and unselected).
+    static func glyph(_ source: UIImage, size: CGFloat = Self.size) -> UIImage? {
+        guard size > 0, source.size.width > 0, source.size.height > 0 else { return nil }
+        let canvas = CGSize(width: size, height: size)
+        return UIGraphicsImageRenderer(size: canvas).image { _ in
+            let scale = min(size / source.size.width, size / source.size.height)
+            let drawn = CGSize(width: source.size.width * scale, height: source.size.height * scale)
+            source.draw(in: CGRect(
+                x: (size - drawn.width) / 2,
+                y: (size - drawn.height) / 2,
+                width: drawn.width,
+                height: drawn.height
+            ))
+        }.withRenderingMode(.alwaysTemplate)
+    }
 }
 
 /// A tab's icon: for third-party App tabs, the App's original-color rounded-square logo when
@@ -284,9 +306,13 @@ enum RaftIosTabIcon {
         for spec: RaftIosTabBarItemSpec,
         appImage: UIImage? = nil
     ) -> (normal: UIImage?, selected: UIImage?) {
-        if spec.isAppPlace, let appImage = appImage,
-           let rendered = RaftIosAppTabIcon.roundedSquare(appImage) {
-            return (rendered, rendered)
+        if spec.isAppPlace, let appImage = appImage {
+            let rendered = spec.appImageIsGlyph
+                ? RaftIosAppTabIcon.glyph(appImage)
+                : RaftIosAppTabIcon.roundedSquare(appImage)
+            if let rendered = rendered {
+                return (rendered, rendered)
+            }
         }
         if let assetName = spec.imageAssetName,
            let asset = UIImage(named: assetName)?.withRenderingMode(.alwaysTemplate) {
@@ -431,7 +457,9 @@ final class RaftIosSystemTabs {
     }
 
     private static func imageSource(_ spec: RaftIosTabBarItemSpec, _ appImage: UIImage?) -> String {
-        let appPart = spec.isAppPlace ? (appImage.map { "app:\(ObjectIdentifier($0).hashValue)" } ?? "app:none") : ""
+        let appPart = spec.isAppPlace
+            ? (appImage.map { "app:\(spec.appImageIsGlyph ? "glyph" : "logo"):\(ObjectIdentifier($0).hashValue)" } ?? "app:none")
+            : ""
         return "\(spec.imageAssetName ?? "")|\(spec.systemImageName)|\(appPart)"
     }
 
