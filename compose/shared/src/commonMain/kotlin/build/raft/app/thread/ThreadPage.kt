@@ -2307,9 +2307,14 @@ private fun SharedThreadRouteContentContent(
     val attachmentDownloadHost =
         remember(attachmentDownloadOwnerKey) {
             attachmentDownloadOwnerKey?.let { ownerKey ->
-                ThreadAttachmentDownloadHost { attachmentId ->
-                    RaftDownloadCenterProcess.center.attachmentEntry(ownerKey, attachmentId)
-                }
+                ThreadAttachmentDownloadHost(
+                    entry = { attachmentId ->
+                        RaftDownloadCenterProcess.center.attachmentEntry(ownerKey, attachmentId)
+                    },
+                    currentEntry = { attachmentId ->
+                        RaftDownloadCenterProcess.center.currentAttachmentEntry(ownerKey, attachmentId)
+                    },
+                )
             }
         }
     val translationStore = remember(sharedStores) { sharedStores.messageTranslationStore }

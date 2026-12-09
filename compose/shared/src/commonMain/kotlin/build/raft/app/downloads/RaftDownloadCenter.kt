@@ -70,7 +70,12 @@ data class RaftDownloadEntry(
     val createdAtMillis: Long,
     val updatedAtMillis: Long,
     /** The account (environment + user) of [ownerKey]; empty for rows saved before it existed. */
-    val accountKey: String = ""
+    val accountKey: String = "",
+    /**
+     * This save finished in this app process (set where the centre commits it, never persisted):
+     * a restored Completed row cannot say its file still exists, so only this vouches for it.
+     */
+    @Transient val completedThisProcess: Boolean = false
 ) {
     /** The meter's percent (100 only once completed), null while unknown. */
     val percent: Int?
@@ -192,9 +197,14 @@ class RaftDownloadCenter internal constructor(
      * progress of a download started on the file page); emits only when that row changes.
      */
     fun attachmentEntry(ownerKey: String, attachmentId: String): Flow<RaftDownloadEntry?> =
-        state
-            .map { snapshot -> snapshot.entries.firstOrNull { it.ownerKey == ownerKey && it.attachmentId == attachmentId } }
-            .distinctUntilChanged()
+        state.map { snapshot -> snapshot.attachmentRow(ownerKey, attachmentId) }.distinctUntilChanged()
+
+    /** [attachmentEntry]'s value right now (seeds a collector so it never starts from nothing). */
+    fun currentAttachmentEntry(ownerKey: String, attachmentId: String): RaftDownloadEntry? =
+        _state.value.attachmentRow(ownerKey, attachmentId)
+
+    private fun RaftDownloadCenterState.attachmentRow(ownerKey: String, attachmentId: String): RaftDownloadEntry? =
+        entries.firstOrNull { it.ownerKey == ownerKey && it.attachmentId == attachmentId }
 
     /** Selector for one principal's rows. */
     fun entries(ownerKey: String?, accountKey: String? = null): Flow<List<RaftDownloadEntry>> =
@@ -331,6 +341,7 @@ class RaftDownloadCenter internal constructor(
                     val done = (entry.transfer ?: RaftTransferProgress.notStarted(entry.totalBytes)).completed(outcome.sizeBytes)
                     entry.copy(
                         status = RaftDownloadStatus.Completed,
+                        completedThisProcess = true,
                         totalBytes = done.bytesTotal,
                         downloadedBytes = done.bytesDone,
                         localUri = outcome.localUri ?: entry.localUri,

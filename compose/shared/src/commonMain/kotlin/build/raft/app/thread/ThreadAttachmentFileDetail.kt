@@ -58,7 +58,9 @@ internal val RaftThreadAttachmentOpenRoute.requestedPreviewKind: String
  * Read-only; the card never starts, pauses or cancels anything.
  */
 internal class ThreadAttachmentDownloadHost(
-    val entry: (attachmentId: String) -> Flow<RaftDownloadEntry?>
+    val entry: (attachmentId: String) -> Flow<RaftDownloadEntry?>,
+    /** The row's value right now, to seed a collector so a recomposed card has no empty first frame. */
+    val currentEntry: (attachmentId: String) -> RaftDownloadEntry? = { null },
 )
 
 internal val LocalThreadAttachmentDownloadHost =

@@ -833,7 +833,8 @@ internal class ThreadRouteAttachmentActions(
                 (attachment.id to ThreadAttachmentOpenUiState(
                     status = "downloading",
                     downloadId = downloadId,
-                    progress = RaftFilePreviewInitialDownloadProgress.copy(downloadId = downloadId)
+                    progress = RaftFilePreviewInitialDownloadProgress.copy(downloadId = downloadId),
+                    isSave = true,
                 ))
         coroutineScope.launch {
             val result =
@@ -862,7 +863,8 @@ internal class ThreadRouteAttachmentActions(
                             attachmentOpenStates +
                                 (attachment.id to current.copy(
                                     status = if (reduced?.status == "paused") "paused" else "downloading",
-                                    progress = reduced
+                                    progress = reduced,
+                                    isSave = true,
                                 ))
                     }
                 )
@@ -910,7 +912,8 @@ internal class ThreadRouteAttachmentActions(
                         attachmentOpenStates +
                             (attachment.id to ThreadAttachmentOpenUiState(
                                 status = result.status,
-                                downloadId = downloadId
+                                downloadId = downloadId,
+                                isSave = true,
                             ))
                     val failure =
                         raftAttachmentSaveFailure(result.status, RaftAttachmentSaveDestination.Downloads)

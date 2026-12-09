@@ -11,8 +11,6 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.isSpecified
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import build.raft.app.RaftLucideIconName
@@ -48,10 +46,13 @@ internal sealed interface ThreadAttachmentDownloadIndicator {
         val saving: Boolean = false,
     ) : ThreadAttachmentDownloadIndicator
 
-    /** The file is saved on the device: a check; a tap saves another copy. */
+    /**
+     * A save finished in this app process: a check; a tap saves another copy. Never from a
+     * persisted row of an earlier run (nothing checks that file still exists).
+     */
     data object Done : ThreadAttachmentDownloadIndicator
 
-    /** This page's last save failed: the arrow returns as Retry (the error toast already said why). */
+    /** This page's last SAVE failed (not an open or share): the arrow returns as Retry (the error toast already said why). */
     data object Failed : ThreadAttachmentDownloadIndicator
 }
 
@@ -65,7 +66,7 @@ private val ThreadAttachmentPageFailureStatuses =
  * The button's state from the page's [openState] and the centre's [centerEntry]
  * (idle → downloading(progress) → done / failed). A running operation on either side wins;
  * a stale page failure gives way once the centre retried or finished
- * ([effectiveThreadAttachmentOpenState]); a finished centre row is Done.
+ * ([effectiveThreadAttachmentOpenState]); a centre row finished in this process is Done.
  */
 internal fun threadAttachmentDownloadIndicator(
     openState: ThreadAttachmentOpenUiState?,
@@ -85,8 +86,12 @@ internal fun threadAttachmentDownloadIndicator(
             saving = centerActive && centerEntry?.saving == true,
         )
     }
-    if (effective?.status?.let { it in ThreadAttachmentPageFailureStatuses } == true) return ThreadAttachmentDownloadIndicator.Failed
-    if (centerEntry?.status == RaftDownloadStatus.Completed) return ThreadAttachmentDownloadIndicator.Done
+    if (effective?.isSave == true && effective.status in ThreadAttachmentPageFailureStatuses) {
+        return ThreadAttachmentDownloadIndicator.Failed
+    }
+    if (centerEntry?.status == RaftDownloadStatus.Completed && centerEntry.completedThisProcess) {
+        return ThreadAttachmentDownloadIndicator.Done
+    }
     return ThreadAttachmentDownloadIndicator.Idle
 }
 
@@ -98,7 +103,8 @@ internal fun rememberThreadAttachmentDownloadIndicator(
 ): ThreadAttachmentDownloadIndicator {
     val downloadHost = LocalThreadAttachmentDownloadHost.current
     val entryFlow = remember(downloadHost, attachmentId) { downloadHost?.entry(attachmentId) }
-    val centerEntry = entryFlow?.collectAsState(initial = null)?.value
+    val centerEntry =
+        entryFlow?.collectAsState(initial = downloadHost?.currentEntry?.invoke(attachmentId))?.value
     return threadAttachmentDownloadIndicator(openState, centerEntry)
 }
 
@@ -151,8 +157,8 @@ internal fun ThreadAttachmentDownloadGlyph(
 @Composable
 private fun ThreadAttachmentDownloadRing(percent: Int, size: Dp) {
     val ink = LocalRaftContentColor.current.takeIf { it.isSpecified } ?: RaftTheme.colors.foreground
-    val label = "$percent%"
-    Canvas(Modifier.size(size).semantics { contentDescription = label }) {
+    // No description of its own: the button's label already says "Downloading 42%".
+    Canvas(Modifier.size(size)) {
         val strokePx = 2.dp.toPx()
         val diameter = (minOf(this.size.width, this.size.height) - strokePx).coerceAtLeast(0f)
         if (diameter <= 0f) return@Canvas

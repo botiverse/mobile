@@ -26,9 +26,10 @@ class ThreadAttachmentDownloadIndicatorTest {
             bytesPerSecond = null,
         )
 
-    private fun page(status: String, percent: Int? = null) =
+    private fun page(status: String, percent: Int? = null, isSave: Boolean = true) =
         ThreadAttachmentOpenUiState(
             status = status,
+            isSave = isSave,
             downloadId = "dl-1",
             progress =
                 BridgeAttachmentDownloadProgress(
@@ -43,6 +44,7 @@ class ThreadAttachmentDownloadIndicatorTest {
         status: RaftDownloadStatus,
         transfer: RaftTransferProgress? = null,
         saving: Boolean = false,
+        completedThisProcess: Boolean = false,
     ) =
         RaftDownloadEntry(
             id = "entry-1",
@@ -52,6 +54,7 @@ class ThreadAttachmentDownloadIndicatorTest {
             status = status,
             transfer = transfer,
             saving = saving,
+            completedThisProcess = completedThisProcess,
             createdAtMillis = 1_000L,
             updatedAtMillis = 2_000L,
         )
@@ -110,11 +113,21 @@ class ThreadAttachmentDownloadIndicatorTest {
     }
 
     @Test
-    fun aFinishedSaveIsDoneAndATapSavesAgain() {
+    fun aSaveFinishedInThisProcessIsDoneAndATapSavesAgain() {
         // On "saved" the page drops its entry; the centre row stays Completed.
-        val indicator = threadAttachmentDownloadIndicator(null, center(RaftDownloadStatus.Completed))
+        val indicator =
+            threadAttachmentDownloadIndicator(null, center(RaftDownloadStatus.Completed, completedThisProcess = true))
         assertEquals(ThreadAttachmentDownloadIndicator.Done, indicator)
         assertTrue(indicator.acceptsTap)
+    }
+
+    @Test
+    fun aCompletedRowFromAnEarlierRunIsTheNormalDownloadButton() {
+        // Persisted rows cannot say the file still exists: no check.
+        assertEquals(
+            ThreadAttachmentDownloadIndicator.Idle,
+            threadAttachmentDownloadIndicator(null, center(RaftDownloadStatus.Completed)),
+        )
     }
 
     @Test
@@ -132,6 +145,17 @@ class ThreadAttachmentDownloadIndicatorTest {
     }
 
     @Test
+    fun anOpenOrShareFailureIsNotARetryOfTheSave() {
+        for (status in listOf("download_failed", "storage_failed", "failed", "missing")) {
+            assertEquals(
+                ThreadAttachmentDownloadIndicator.Idle,
+                threadAttachmentDownloadIndicator(page(status, isSave = false), null),
+                status,
+            )
+        }
+    }
+
+    @Test
     fun aStalePageFailureGivesWayToTheCentreRetryOrFinish() {
         assertEquals(
             ThreadAttachmentDownloadIndicator.InProgress(percent = null),
@@ -139,7 +163,10 @@ class ThreadAttachmentDownloadIndicatorTest {
         )
         assertEquals(
             ThreadAttachmentDownloadIndicator.Done,
-            threadAttachmentDownloadIndicator(page("download_failed"), center(RaftDownloadStatus.Completed)),
+            threadAttachmentDownloadIndicator(
+                page("download_failed"),
+                center(RaftDownloadStatus.Completed, completedThisProcess = true),
+            ),
         )
     }
 

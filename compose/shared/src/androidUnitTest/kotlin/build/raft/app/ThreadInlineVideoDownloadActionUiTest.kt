@@ -18,6 +18,11 @@ import build.raft.app.compat.pager.Pager
 import build.raft.app.compat.pager.RaftPageActivity
 import build.raft.app.compat.ui.PlayState
 import build.raft.app.components.RaftDesignSystemTheme
+import build.raft.app.downloads.RaftDownloadEntry
+import build.raft.app.downloads.RaftDownloadStatus
+import build.raft.app.thread.LocalThreadAttachmentDownloadHost
+import build.raft.app.thread.ThreadAttachmentDownloadHost
+import kotlinx.coroutines.flow.flowOf
 import build.raft.app.thread.LocalThreadInlineVideoPlayer
 import build.raft.app.thread.LocalThreadInlineVideoPreviewHost
 import build.raft.app.thread.RaftThreadAttachmentItem
@@ -67,12 +72,17 @@ class ThreadInlineVideoDownloadActionUiTest {
         pending: Boolean,
         calls: Calls,
         openState: ThreadAttachmentOpenUiState? = null,
+        centerEntry: RaftDownloadEntry? = null,
     ) {
         setContent {
             val pager = remember { object : Pager() {}.apply { pageData = PageData(JSONObject()) } }
             CompositionLocalProvider(
                 LocalActivity provides RaftPageActivity(pager),
                 LocalThreadInlineVideoPreviewHost provides host,
+                LocalThreadAttachmentDownloadHost provides
+                    centerEntry?.let { entry ->
+                        ThreadAttachmentDownloadHost(entry = { flowOf(entry) }, currentEntry = { entry })
+                    },
                 // A prepared player: reports its first frame at once, so no spinner keeps the test from idling.
                 LocalThreadInlineVideoPlayer provides { _, _, onPlayStateChanged, onFirstFrame, modifier ->
                     LaunchedEffect(Unit) {
@@ -162,11 +172,54 @@ class ThreadInlineVideoDownloadActionUiTest {
         show(
             pending = false,
             calls = calls,
-            openState = ThreadAttachmentOpenUiState(status = "download_failed", downloadId = "dl-1"),
+            openState = ThreadAttachmentOpenUiState(status = "download_failed", downloadId = "dl-1", isSave = true),
         )
 
         onNodeWithContentDescription("Try again").assertIsDisplayed().performClick()
         waitForIdle()
         assertEquals(1, calls.download)
+    }
+
+    private fun completedRow(completedThisProcess: Boolean) =
+        RaftDownloadEntry(
+            id = "entry-1",
+            ownerKey = "owner-1",
+            attachmentId = "vid-1",
+            fileName = "clip.mp4",
+            status = RaftDownloadStatus.Completed,
+            completedThisProcess = completedThisProcess,
+            createdAtMillis = 1_000L,
+            updatedAtMillis = 2_000L,
+        )
+
+    @Test
+    fun aSaveCompletedInThisProcessShowsTheCheckAndTapSavesAnotherCopy() = runRobolectricComposeUiTest {
+        val calls = Calls()
+        show(pending = false, calls = calls, centerEntry = completedRow(completedThisProcess = true))
+
+        assertFalse(shown("Download clip.mp4"), "the arrow gives way to the check")
+        onNodeWithContentDescription("Downloaded · Download again").assertIsDisplayed().performClick()
+        waitForIdle()
+        assertEquals(1, calls.download)
+    }
+
+    @Test
+    fun aCompletedRowFromAnEarlierRunStillShowsTheNormalDownloadButton() = runRobolectricComposeUiTest {
+        show(pending = false, calls = Calls(), centerEntry = completedRow(completedThisProcess = false))
+
+        onNodeWithContentDescription("Download clip.mp4").assertIsDisplayed()
+        assertFalse(shown("Downloaded · Download again"), "nothing vouches the old file still exists")
+    }
+
+    @Test
+    fun anOpenFailureDoesNotTurnTheButtonIntoTryAgain() = runRobolectricComposeUiTest {
+        show(
+            pending = false,
+            calls = Calls(),
+            openState = ThreadAttachmentOpenUiState(status = "failed", downloadId = "dl-1", isSave = false),
+        )
+
+        onNodeWithContentDescription("Download clip.mp4").assertIsDisplayed()
+        assertFalse(shown("Try again"))
     }
 }
