@@ -752,7 +752,7 @@ private class RaftIosVideoController(
         pill.layer.cornerRadius = 15.0
         pill.userInteractionEnabled = false
         val icon = UIImageView(image = UIImage.systemImageNamed("forward.fill"))
-        icon.tintColor = UIColor.systemBlueColor
+        icon.tintColor = UIColor.colorWithRed(0.29, green = 0.62, blue = 1.0, alpha = 1.0)
         icon.translatesAutoresizingMaskIntoConstraints = false
         val label = UILabel()
         label.textColor = UIColor.whiteColor
@@ -789,6 +789,7 @@ private const val RAFT_IOS_VIDEO_LONG_PRESS_SECONDS = 0.5
 private const val RAFT_IOS_VIDEO_LONG_PRESS_ZONE_START_FRACTION = 0.5
 
 /** iOS major version: AVPlayer's defaultRate and the system speed menu are iOS 16+. */
+@OptIn(ExperimentalForeignApi::class)
 private fun raftIosOsMajorVersionForVideo(): Long =
     NSProcessInfo.processInfo.operatingSystemVersion.useContents { majorVersion }
 
