@@ -562,4 +562,37 @@ class RaftFrameMetricsTraceTest {
         assertNull(unknownSurfaceSpan.attrs["to_surface"])
         assertEquals(false, unknownSurfaceSpan.attrs["ime_open_at_navigate"]?.jsonPrimitive?.booleanOrNull)
     }
+
+    @Test
+    fun navTransitionSpanRecordsShellRecompositionsOnlyWhenMeasured() {
+        fun span(shell: Long?, tab: Long?) =
+            buildNavTransitionFrameTraceSpan(
+                navKind = "push",
+                outcome = "completed",
+                fromPage = "compose_slock_app_shell",
+                toPage = "compose_thread",
+                firstFrameMs = 12L,
+                durationMs = 320L,
+                frames = 19,
+                jankFrames = 2,
+                longestFrameMs = 140L,
+                p95FrameMs = 120L,
+                refreshRateHz = 60,
+                refreshRateEndHz = 60,
+                deviceModel = "Pixel 9",
+                osVersion = "15",
+                sampleRate = 1.0,
+                recordCondition = FRAME_METRICS_CONDITION_JANK,
+                endEpochMillis = 1_763_784_004_000L,
+                random = Random(10),
+                shellRecompositions = shell,
+                shellTabRecompositions = tab,
+            )
+        val measured = span(shell = 2L, tab = 0L)
+        assertEquals("2", measured.attrs["shell_recompositions"]?.jsonPrimitive?.content)
+        assertEquals("0", measured.attrs["shell_tab_recompositions"]?.jsonPrimitive?.content)
+        val unmeasured = span(shell = null, tab = null)
+        assertNull(unmeasured.attrs["shell_recompositions"])
+        assertNull(unmeasured.attrs["shell_tab_recompositions"])
+    }
 }

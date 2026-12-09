@@ -171,6 +171,7 @@ import build.raft.app.shell.rememberAppShellDesktopRailPlacesHost
 import build.raft.app.rememberAppShellHomeAssistantEntry
 import build.raft.app.shell.AppShellPushSelectionHold
 import build.raft.app.nav.LocalRaftStackRootCover
+import build.raft.app.nav.RaftStackRootRecompositions
 import build.raft.app.shell.AppShellBuiltInContentLayer
 import build.raft.app.shell.AppShellMobileAppBackResult
 import build.raft.app.shell.AppShellMobileAppTabActionMenuHost
@@ -1207,6 +1208,8 @@ private fun RaftAppShellReadyContent(
         activeAppShellCanonicalFinalSinksState = activeAppShellCanonicalFinalSinksState,
     )
     val appShellCoroutineScope = rememberCoroutineScope()
+    // nav_transition `shell_recompositions` (#proj-mobile:#603): each run of this body.
+    SideEffect { RaftStackRootRecompositions.onShellBodyComposed() }
     // #proj-mobile:#603: a conversation opened from Home with a push is selected once the push settles.
     val stackRootCover = LocalRaftStackRootCover.current
     val homePushSelection =

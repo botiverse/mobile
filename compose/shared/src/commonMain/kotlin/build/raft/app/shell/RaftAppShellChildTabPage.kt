@@ -2,6 +2,8 @@ package build.raft.app.shell
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import build.raft.app.nav.RaftStackRootRecompositions
 import androidx.compose.runtime.remember
 import build.raft.app.base.Utils
 import build.raft.app.data.RaftProductPageView
@@ -82,6 +84,8 @@ private fun RaftAppShellChildTabPageContent() {
             placedActive = LocalRaftPageShown.current
         )
     val retained = tab in entry.retainedTabs
+    // nav_transition `shell_tab_recompositions` (#proj-mobile:#603): each run of this tab page.
+    SideEffect { RaftStackRootRecompositions.onShellTabComposed() }
     LaunchedEffect(shellId, tab, entry.debugId) {
         bridge.log(
             "app_shell_child_tab_registry_entry shellId=$shellId pageDataTab=$tab " +
