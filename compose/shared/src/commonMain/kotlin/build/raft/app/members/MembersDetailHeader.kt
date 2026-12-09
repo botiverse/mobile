@@ -790,29 +790,12 @@ internal fun MembersLifecycleConfirmation(
 /** Banner row extracted so the archive flow can show it conditionally (web renders it only for the delete choice). */
 @Composable
 private fun MembersLifecycleWarningBanner(destructive: Boolean, text: String) {
-    val accent = if (destructive) RaftColor.AccentRed else RaftColor.AccentOrange
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .raftCardSurface(fill = raftSoftWash(accent))
-            .padding(12.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalAlignment = Alignment.Top
-    ) {
-        // React Banner icons: destructive → AlertTriangle, warning →
-        // CircleAlert (closest available catalog glyph is Info).
-        RaftLucideIcon(
-            if (destructive) RaftLucideIconName.TriangleAlert else RaftLucideIconName.Info,
-            modifier = Modifier.size(18.dp),
-            color = RaftColor.TextBlackArgb
-        )
-        Text(
-            text = text,
-            // Web Banner: text-callout (14/20 400).
-            style = RaftType.Callout,
-            color = RaftColor.TextBlack
-        )
-    }
+    RaftBanner(
+        description = text,
+        status = if (destructive) RaftBannerStatus.Destructive else RaftBannerStatus.Warning,
+        size = RaftBannerSize.Sm,
+        modifier = Modifier.fillMaxWidth(),
+    )
 }
 
 // ── task #517: post-archive workspace section (web AgentArchiveSection parity) ──

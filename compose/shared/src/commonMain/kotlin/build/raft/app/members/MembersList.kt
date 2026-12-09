@@ -19,6 +19,10 @@ import build.raft.designsystem.components.raftSafeAreaHorizontalPadding
 import androidx.compose.ui.platform.testTag
 import androidx.compose.runtime.setValue
 import build.raft.app.components.raftCardSurface
+import androidx.compose.ui.text.AnnotatedString
+import build.raft.designsystem.components.RaftBanner
+import build.raft.designsystem.components.RaftBannerSize
+import build.raft.designsystem.components.RaftBannerStatus
 import build.raft.designsystem.components.RaftButton
 import build.raft.app.data.MembersAgentsGrouping
 import build.raft.app.data.effectiveMembersAgentsGrouping
@@ -1439,40 +1443,32 @@ internal fun ErrorBanner(
     onAction: (() -> Unit)? = null,
     traceId: String? = null,
 ) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .raftCardSurface(fill = RaftColor.FillMuted)
-            .padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
-        Row(
+    RaftDesignSystemTheme {
+        RaftBanner(
+            description = AnnotatedString(text),
+            status = RaftBannerStatus.Warning,
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            RaftLucideIcon(
-                RaftLucideIconName.TriangleAlert,
-                modifier = Modifier.size(16.dp),
-                color = "#FFD32F2F"
-            )
-            Text(
-                text = text,
-                // Web Banner: text-callout (14/20 400).
-                style = RaftType.Callout,
-                color = RaftColor.TextBlack,
-                modifier = Modifier.weight(1f)
-            )
-            if (action != null && onAction != null) {
-                RaftButton(
-                    text = action,
-                    onClick = onAction,
-                    variant = RaftButtonVariant.Default,
-                    size = RaftButtonSize.Md
-                )
-            }
-        }
-        RaftTraceIdNote(traceId)
+            size = RaftBannerSize.Sm,
+            action =
+                if (action != null && onAction != null) {
+                    {
+                        RaftButton(
+                            text = action,
+                            onClick = onAction,
+                            variant = RaftButtonVariant.Default,
+                            size = RaftButtonSize.Md,
+                        )
+                    }
+                } else {
+                    null
+                },
+            content =
+                if (!traceId.isNullOrBlank()) {
+                    { RaftTraceIdNote(traceId) }
+                } else {
+                    null
+                },
+        )
     }
 }
 
