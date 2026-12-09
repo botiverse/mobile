@@ -103,6 +103,8 @@ internal fun rememberThreadOpenTraceSession(
 internal fun ThreadMessagesListOpenTrace(
     openKey: String,
     slice: ThreadTimelineSlice,
+    /** The list's message-row keys for [slice] (ThreadMessageListKeys.kt). */
+    messageListKeys: ThreadMessageListKeys,
     backgroundRefreshing: Boolean,
     visibleLoadingPlaceholderCount: Int = 0,
     listState: ThreadListViewport,
@@ -134,12 +136,27 @@ internal fun ThreadMessagesListOpenTrace(
         ) ?: return
     val fontScale = LocalDensity.current.fontScale
     val currentSlice = rememberUpdatedState(slice)
+    val currentKeys = rememberUpdatedState(messageListKeys)
     val artifactLinkHost = LocalThreadAppLinkPreviewHost.current?.artifacts
     val resolveRowKind =
         remember(artifactLinkHost) {
             { key: Any ->
                 val appHosts = artifactLinkHost?.appHosts?.value?.takeIf { it.isNotEmpty() } ?: RaftClientConfigAppHosts.current
-                threadOpenShiftRowKindForKey(key, currentSlice.value, appHosts)
+                threadOpenShiftRowKindForKey(
+                    key,
+                    currentSlice.value,
+                    appHosts,
+                    messageId = currentKeys.value.messageIdByKey[key],
+                )
+            }
+        }
+    val resolveMessageId = remember { { key: Any -> currentKeys.value.messageIdByKey[key] } }
+    val messagesNewerThan =
+        remember {
+            { messageId: String ->
+                val messages = currentSlice.value.messages
+                val index = messages.indexOfLast { it.id == messageId }
+                if (index < 0) -1 else messages.size - 1 - index
             }
         }
     ThreadOpenShiftRecorderEffect(
@@ -147,6 +164,7 @@ internal fun ThreadMessagesListOpenTrace(
         listState = listState,
         typeScaleKey = (fontScale * 100f).toInt() * 31 + messageBodyFontSize,
         rowKindForKey = resolveRowKind,
+        messageIdForKey = resolveMessageId,
     ) { inputs ->
         inputs.positioned = positioned()
         inputs.status = slice.status
@@ -157,6 +175,9 @@ internal fun ThreadMessagesListOpenTrace(
         inputs.mainLoadFailed = slice.mainLoadFailed
         inputs.visibleLoadingPlaceholderCount = visibleLoadingPlaceholderCount
         inputs.hasOriginContent = slice.originMessage != null
+        inputs.newestMessageId = slice.messages.lastOrNull()?.id
+        inputs.messagesNewerThan = messagesNewerThan
+        inputs.heldKeyRows = messageListKeys.heldKeyRows
     }
 }
 
@@ -180,6 +201,8 @@ internal fun threadOpenShiftRowKindForKey(
     key: Any,
     slice: ThreadTimelineSlice,
     appHosts: Collection<String> = RaftClientConfigAppHosts.current,
+    /** The message the row shows, from the list's keys (a held key need not match the message's fields). */
+    messageId: String? = null,
 ): String {
     if (key == ThreadOriginListItemKey) {
         return slice.originMessage?.let { classifyThreadOpenShiftMessageRowKind(it, appHosts) }
@@ -191,6 +214,9 @@ internal fun threadOpenShiftRowKindForKey(
         ThreadNewerMessagesListItemKey -> return ThreadOpenShiftRowKind.ChromeNewerBoundary
         ThreadReplyEmptyListItemKey,
         ThreadReplyLoadingListItemKey -> return ThreadOpenShiftRowKind.ChromeLoadingEmpty
+    }
+    messageId?.let { id -> slice.messages.lastOrNull { it.id == id } }?.let { message ->
+        return classifyThreadOpenShiftMessageRowKind(message, appHosts)
     }
     val keyString = key as? String ?: return ThreadOpenShiftRowKind.Unknown
     if (!keyString.startsWith(ThreadMessageListKeyPrefix)) return ThreadOpenShiftRowKind.Unknown
@@ -254,6 +280,7 @@ internal fun reportThreadOpenTrace(session: ThreadOpenTraceSession, serverId: St
 private class LazyListFrameRows : ThreadOpenFrameRows {
     var info: LazyListLayoutInfo? = null
     var resolveRowKind: ((Any) -> String)? = null
+    var resolveMessageId: ((Any) -> String?)? = null
 
     // Non-null reads only: a nullable value class (IntSize?) would box every frame.
     override val count: Int
@@ -285,6 +312,8 @@ private class LazyListFrameRows : ThreadOpenFrameRows {
     override fun rowKind(key: Any): String = resolveRowKind?.invoke(key) ?: ThreadOpenShiftRowKind.Unknown
 
     override fun isPersistentChromeKey(key: Any): Boolean = isThreadOpenPersistentChromeKey(key)
+
+    override fun messageId(key: Any): String? = resolveMessageId?.invoke(key)
 }
 
 /**
@@ -300,6 +329,7 @@ internal fun ThreadOpenShiftRecorderEffect(
     listState: ThreadListViewport,
     typeScaleKey: Int,
     rowKindForKey: ((Any) -> String)? = null,
+    messageIdForKey: ((Any) -> String?)? = null,
     fill: (ThreadOpenFrameInputs) -> Unit,
 ) {
     if (session == null || session.ended) return
@@ -308,6 +338,7 @@ internal fun ThreadOpenShiftRecorderEffect(
     val leaving = rememberUpdatedState(LocalRaftStackPageLeaving.current)
     val currentTypeScale = rememberUpdatedState(typeScaleKey)
     val currentRowKindForKey = rememberUpdatedState(rowKindForKey)
+    val currentMessageIdForKey = rememberUpdatedState(messageIdForKey)
     val currentFill = rememberUpdatedState(fill)
     LaunchedEffect(session, listState) {
         val raw: LazyListState = listState.raw
@@ -321,6 +352,7 @@ internal fun ThreadOpenShiftRecorderEffect(
                 withFrameNanos { }
                 rows.info = raw.layoutInfo
                 rows.resolveRowKind = currentRowKindForKey.value
+                rows.resolveMessageId = currentMessageIdForKey.value
                 inputs.density = density
                 inputs.userTouching = touched || listState.userNavigationCount != startUserNavigationCount
                 inputs.pageInMotion = inMotion.value
@@ -335,6 +367,7 @@ internal fun ThreadOpenShiftRecorderEffect(
         } finally {
             rows.info = null
             rows.resolveRowKind = null
+            rows.resolveMessageId = null
             drags.cancel()
         }
         session.reporter?.invoke(session)
