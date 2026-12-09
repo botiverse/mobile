@@ -4899,7 +4899,13 @@ internal class SharedThreadStore(
                 null
             }
         val coveredLocally = anchorGapPlan is ScopeGapFetchPlan.CoveredLocally
-        val seededReplyWindows = seedCachedReplyWindows(focusRoute, context)
+        // The island's own parents by id: an old message's summaries are not among the recent rows.
+        val seededReplyWindows =
+            seedCachedReplyWindows(
+                focusRoute,
+                context,
+                parentMessageIds = island.messages.replyParentIdsForStoredSummaries(),
+            )
         if (!staleTokenStillCurrent(staleToken, "thread_jump", "durable_island_replies", focusRoute)) return false
         val withReplies = island.withSeededReplyWindows(seededReplyWindows)
         if (!dataSource.isCurrentReplyCacheProvenance(context.provenance)) return false
