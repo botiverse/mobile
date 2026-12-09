@@ -41,6 +41,7 @@ import build.raft.app.data.SharedSettingsUpdateTransactionState
 import build.raft.app.data.arbitrateRaftAppModalPrompt
 import build.raft.app.data.parseRaftBuildNumber
 import build.raft.app.data.runCatchingPreservingCancellation
+import build.raft.app.data.updateTarget
 import build.raft.app.format.RaftFormat
 import build.raft.app.network.RaftAppIdentityRegistry
 import build.raft.app.resources.*
@@ -81,7 +82,7 @@ internal fun raftAppTopBarUpdatePresentation(
     installTooltipForVersion: (String) -> String,
     restartTooltipForVersion: (String) -> String,
 ): RaftTopBarUpdatePresentation {
-    val latestVersion = snapshot.latestVersionLabel.trim()
+    val latestVersion = snapshot.updateTarget().versionLabel
     return when (snapshot.transactionState) {
         SharedSettingsUpdateTransactionState.ReadyToRestart ->
             RaftTopBarUpdatePresentation(
@@ -267,7 +268,7 @@ internal fun rememberAppShellTopBarUpdateAction(
     val updateLabel = stringResource(Res.string.app_update_update)
     val installLabel = stringResource(Res.string.app_update_install)
     val restartLabel = stringResource(Res.string.app_update_restart_to_update)
-    val latestVersion = snapshot.latestVersionLabel.trim()
+    val latestVersion = snapshot.updateTarget().versionLabel
     val updateTooltip =
         if (latestVersion.isNotBlank()) stringResource(Res.string.app_update_top_bar_tooltip_update, latestVersion) else updateLabel
     val installTooltip =
@@ -464,7 +465,8 @@ internal fun RaftAppUpdateStrongPromptDialog(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val latestVersion = snapshot.latestVersionLabel.trim()
+    val target = snapshot.updateTarget()
+    val latestVersion = target.versionLabel
     val isReady =
         snapshot.transactionState == SharedSettingsUpdateTransactionState.ReadyToRestart ||
             snapshot.transactionState == SharedSettingsUpdateTransactionState.ReadyToInstall ||
@@ -517,8 +519,8 @@ internal fun RaftAppUpdateStrongPromptDialog(
         appUpdateVersionLabels(
             currentLabel = snapshot.currentVersionLabel,
             currentCode = snapshot.currentVersionCode,
-            latestVersionLabel = snapshot.latestVersionLabel,
-            latestCode = snapshot.appUpdateTargetVersionCode(),
+            latestLabel = target.versionLabel,
+            latestCode = target.versionCode,
         )
     val hasVersionPair = versionLabels.first.isNotBlank() && versionLabels.second.isNotBlank()
     val downloadSizeLabel =
@@ -526,7 +528,7 @@ internal fun RaftAppUpdateStrongPromptDialog(
             snapshot = snapshot,
             isReady = isReady,
         )
-    val changelogLines = remember(snapshot.latestChangelog) { raftAppUpdateChangelogPreviewLines(snapshot.latestChangelog) }
+    val changelogLines = remember(target.changelog) { raftAppUpdateChangelogPreviewLines(target.changelog) }
 
     RaftDesignSystemTheme {
         val colors = RaftTheme.colors

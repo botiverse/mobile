@@ -1764,6 +1764,100 @@ class HandsDeltaUpdateGateTest {
         assertEquals("installed", first.await())
     }
 
+    // artin 2026-12-09: "1.37.1 → -" while the delta patch prepared. The SDK's update transaction
+    // records the target's name and notes when it starts from the offer; the bridge reports them.
+    private fun recordedStatus(state: HandsUpdateState): HandsUpdateStatus =
+        HandsUpdateStatus(
+            state = state,
+            targetVersionCode = 13_800_001L,
+            installedVersionCode = 13_701_002L,
+            targetBuildId = "build-13800001",
+            assetSha256 = 13_800_001L.toString(16).padStart(64, '0'),
+            targetVersionName = "1.38.0",
+            releaseNotes = "# 1.38.0",
+        )
+
+    private fun bridgeTargetPayload(status: HandsUpdateStatus, offer: HandsUpdateOffer?, offerChecked: Boolean): Map<String, Any> {
+        val decision =
+            handsUpdateBridgeDecision(
+                sdkStateWire = status.state.wireValue,
+                sdkTarget = updateTarget(status.targetVersionCode),
+                sdkInstalledVersionCode = status.installedVersionCode,
+                sdkRetryable = status.retryable,
+                offerChecked = offerChecked,
+                offerAvailable = offer != null,
+                offerTarget = updateTarget(offer?.versionCode, buildId = offer?.buildId, assetSha256 = null),
+            )
+        return handsDeltaUpdateTargetPayload(handsUpdateTransactionTarget(decision, status, offer), offer)
+    }
+
+    private fun offer(versionCode: Long, versionName: String): HandsUpdateOffer =
+        HandsUpdateOffer(
+            versionCode = versionCode,
+            versionName = versionName,
+            buildId = "build-$versionCode",
+            releaseNotes = "# $versionName",
+            downloadSizeBytes = 4_718_592L,
+            fullSizeBytes = 31_457_280L,
+        )
+
+    @Test
+    fun downloadingOrPatchingWithoutAnOfferReportsTheRecordedTargetNameAndCode() {
+        // The status check skips the network offer while the patch downloads or prepares.
+        for (state in listOf(HandsUpdateState.DOWNLOADING, HandsUpdateState.PATCHING)) {
+            assertTrue(handsDeltaStatusSkipsNetworkCheck(state))
+            val payload = bridgeTargetPayload(recordedStatus(state), offer = null, offerChecked = false)
+            assertEquals(state.name, 13_800_001L, payload["updateTransactionTargetVersionCode"])
+            assertEquals(state.name, "1.38.0", payload["updateTransactionTargetVersionLabel"])
+            assertEquals(state.name, "# 1.38.0", payload["updateTransactionTargetChangelog"])
+            assertEquals(state.name, 13_800_001L, payload["latestVersionCode"])
+            assertEquals(state.name, "1.38.0", payload["latestVersionLabel"])
+            assertEquals(state.name, "# 1.38.0", payload["latestChangelog"])
+        }
+    }
+
+    @Test
+    fun afterARestartWithoutReachingHandsTheWaitingUpdateStillNamesItsTarget() {
+        // The process restarted; the SDK reads its persisted transaction back and the check fails
+        // (offline), so the only source of the name is the transaction.
+        for (state in listOf(HandsUpdateState.READY_TO_INSTALL, HandsUpdateState.INSTALLER_OPENED)) {
+            val payload = bridgeTargetPayload(recordedStatus(state), offer = null, offerChecked = false)
+            assertEquals(state.name, 13_800_001L, payload["updateTransactionTargetVersionCode"])
+            assertEquals(state.name, "1.38.0", payload["updateTransactionTargetVersionLabel"])
+            assertEquals(state.name, "1.38.0", payload["latestVersionLabel"])
+        }
+    }
+
+    @Test
+    fun theOfferNamesTheBuildWhenTheTargetMovesToIt() {
+        // Same build offered: the transaction's record and the offer agree.
+        val same =
+            bridgeTargetPayload(
+                recordedStatus(HandsUpdateState.READY_TO_INSTALL),
+                offer = offer(13_800_001L, "1.38.0"),
+                offerChecked = true,
+            )
+        assertEquals("1.38.0", same["updateTransactionTargetVersionLabel"])
+        assertEquals("1.38.0", same["latestVersionLabel"])
+        // A newer build replaced the waiting one (stale): the target is the offer's build and name.
+        val moved =
+            bridgeTargetPayload(
+                recordedStatus(HandsUpdateState.READY_TO_INSTALL),
+                offer = offer(13_900_001L, "1.39.0"),
+                offerChecked = true,
+            )
+        assertEquals(13_900_001L, moved["updateTransactionTargetVersionCode"])
+        assertEquals("1.39.0", moved["updateTransactionTargetVersionLabel"])
+        assertEquals("# 1.39.0", moved["updateTransactionTargetChangelog"])
+        assertEquals(13_900_001L, moved["latestVersionCode"])
+        assertEquals("1.39.0", moved["latestVersionLabel"])
+        // No transaction target: nothing recorded, nothing named.
+        val none = bridgeTargetPayload(HandsUpdateStatus(state = HandsUpdateState.IDLE), offer = null, offerChecked = false)
+        assertEquals(0L, none["updateTransactionTargetVersionCode"])
+        assertEquals("", none["updateTransactionTargetVersionLabel"])
+        assertEquals("", none["latestVersionLabel"])
+    }
+
     private fun updateTarget(
         versionCode: Long?,
         buildId: String? = versionCode?.let { "build-$it" },

@@ -8,12 +8,13 @@ import build.raft.app.data.RAFT_APP_UPDATE_SNOOZE_DURATION_MS
 import build.raft.app.data.RaftAppUpdatePromptStore
 import build.raft.app.data.ScreenError
 import build.raft.app.data.SharedSettingsUpdateCheckSnapshot
+import build.raft.app.data.SharedSettingsUpdateTarget
 import build.raft.app.data.SharedSettingsUpdateTransactionState
+import build.raft.app.data.updateTarget
 import build.raft.app.settings.appUpdateCanSkipVersion
 import build.raft.app.settings.appUpdateErrorMessage
 import build.raft.app.settings.appUpdatePageShouldRefreshOnResume
 import build.raft.app.settings.appUpdatePrimaryActionLabel
-import build.raft.app.settings.appUpdateTargetVersionCode
 import build.raft.app.settings.appUpdateShouldShowReleaseNotesLoadingCover
 import build.raft.app.settings.appUpdateVersionLabels
 import build.raft.app.settings.saveSkippedAppUpdateVersionCode
@@ -259,38 +260,78 @@ class AppUpdatePageTest {
     @Test
     fun targetVersionShowsWhilePreparingWithoutAnOffer() {
         // artin 2026-12-09: the page opened while the Hands delta patch was preparing (99%), so the
-        // check skipped the network offer and the snapshot only knew the transaction target.
+        // check skipped the network offer; the snapshot carries the target the transaction recorded.
+        for (state in listOf(
+            SharedSettingsUpdateTransactionState.Downloading,
+            SharedSettingsUpdateTransactionState.Patching,
+            SharedSettingsUpdateTransactionState.ReadyToInstall,
+            SharedSettingsUpdateTransactionState.ReadyToRestart,
+        )) {
+            val underWay =
+                SharedSettingsUpdateCheckSnapshot(
+                    currentVersionLabel = "1.37.1",
+                    currentVersionCode = 13_701_002L,
+                    transactionState = state,
+                    transactionTargetVersionCode = 13_800_001L,
+                    transactionTargetVersionLabel = "1.38.0",
+                    transactionTargetChangelog = "# 1.38.0",
+                ).withAppUpdateDisplayFallback(null)
+            val target = underWay.updateTarget()
+            assertEquals(SharedSettingsUpdateTarget("1.38.0", 13_800_001L, "# 1.38.0"), target, state.name)
+            assertEquals(
+                "1.37.1" to "1.38.0",
+                appUpdateVersionLabels(underWay.currentVersionLabel, underWay.currentVersionCode, target.versionLabel, target.versionCode),
+                state.name,
+            )
+        }
+    }
+
+    @Test
+    fun runningTransactionNamesItsOwnTargetNotANewerOffer() {
+        // The offer already names 1.39.0 while 1.38.0 is still being prepared: the page shows the build
+        // being installed.
         val preparing =
             SharedSettingsUpdateCheckSnapshot(
-                currentVersionLabel = "1.37.1",
-                currentVersionCode = 13_701_002L,
                 transactionState = SharedSettingsUpdateTransactionState.Patching,
                 transactionTargetVersionCode = 13_800_001L,
-            ).withAppUpdateDisplayFallback(null)
-        assertEquals("", preparing.latestVersionLabel)
-        assertEquals(13_800_001L, preparing.appUpdateTargetVersionCode())
-        assertEquals(
-            "1.37.1" to "1.38.0",
-            appUpdateVersionLabels(
-                currentLabel = preparing.currentVersionLabel,
-                currentCode = preparing.currentVersionCode,
-                latestVersionLabel = preparing.latestVersionLabel,
-                latestCode = preparing.appUpdateTargetVersionCode(),
-            ),
-        )
-        // A known name wins over the derived one; same derived name gets the builds.
-        assertEquals("1.37.1" to "1.38.0-beta", appUpdateVersionLabels("1.37.1", 13_701_002L, "1.38.0-beta", 13_800_001L))
-        assertEquals(
-            "1.37.1 (13701001)" to "1.37.1 (13701002)",
-            appUpdateVersionLabels("1.37.1", 13_701_001L, "", 13_701_002L),
-        )
-        // The offer's code comes first; nothing known stays 0.
-        assertEquals(
-            13_900_001L,
-            SharedSettingsUpdateCheckSnapshot(latestVersionCode = 13_900_001L, transactionTargetVersionCode = 13_800_001L)
-                .appUpdateTargetVersionCode(),
-        )
-        assertEquals(0L, SharedSettingsUpdateCheckSnapshot().appUpdateTargetVersionCode())
+                transactionTargetVersionLabel = "1.38.0",
+                latestVersionLabel = "1.39.0",
+                latestVersionCode = 13_900_001L,
+                latestChangelog = "# 1.39.0",
+            )
+        assertEquals(SharedSettingsUpdateTarget("1.38.0", 13_800_001L, ""), preparing.updateTarget())
+        // No transaction under way: the offer.
+        for (state in listOf(
+            SharedSettingsUpdateTransactionState.Idle,
+            SharedSettingsUpdateTransactionState.Failed,
+            SharedSettingsUpdateTransactionState.Stale,
+            SharedSettingsUpdateTransactionState.Installed,
+            SharedSettingsUpdateTransactionState.Unknown,
+        )) {
+            assertEquals(
+                SharedSettingsUpdateTarget("1.39.0", 13_900_001L, "# 1.39.0"),
+                preparing.copy(transactionState = state).updateTarget(),
+                state.name,
+            )
+        }
+    }
+
+    @Test
+    fun transactionWithoutARecordedNameNeverGuessesOne() {
+        // A host that records only the build (Play, desktop): the offer's name when it is that build.
+        val sameBuild =
+            SharedSettingsUpdateCheckSnapshot(
+                transactionState = SharedSettingsUpdateTransactionState.Downloading,
+                transactionTargetVersionCode = 13_800_001L,
+                latestVersionLabel = "1.38.0",
+                latestVersionCode = 13_800_001L,
+                latestChangelog = "# 1.38.0",
+            )
+        assertEquals(SharedSettingsUpdateTarget("1.38.0", 13_800_001L, "# 1.38.0"), sameBuild.updateTarget())
+        // Otherwise no name: not one worked out of the build number.
+        val noName = sameBuild.copy(latestVersionLabel = "", latestVersionCode = 0L, latestChangelog = "")
+        assertEquals(SharedSettingsUpdateTarget("", 13_800_001L, ""), noName.updateTarget())
+        assertEquals("1.37.1" to "", appUpdateVersionLabels("1.37.1", 13_701_002L, "", 13_800_001L))
     }
 
     @Test
