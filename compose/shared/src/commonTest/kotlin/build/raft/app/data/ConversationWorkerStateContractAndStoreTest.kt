@@ -12,6 +12,7 @@ import build.raft.app.model.MessageNew
 import build.raft.app.model.MessageUpdated
 import build.raft.app.model.ServerId
 import build.raft.app.model.ThreadId
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -124,7 +125,7 @@ class ConversationWorkerStateContractAndStoreTest {
     }
 
     @Test
-    fun fetchConversationWorkerStateBuildsQueryParamsAndHandles404Safely() = runTest {
+    fun fetchConversationWorkerStateBuildsQueryParamsAndReports404AsAFailedRead() = runTest {
         val calls = mutableListOf<Pair<String, List<Pair<String, String>>>>()
         val fakeClient =
             object : RaftNetworkClient {
@@ -170,8 +171,8 @@ class ConversationWorkerStateContractAndStoreTest {
 
         val threadTarget = WorkerConversationTarget(channelId = "ch-1", parentMessageId = "msg-root")
         val threadResult = fetchConversationWorkerState(fakeClient, ServerId(server), threadTarget)
-        assertEquals(1, threadResult.size)
-        assertEquals("agent-sage", threadResult.single().agentId.value)
+        assertEquals(1, threadResult?.size)
+        assertEquals("agent-sage", threadResult!!.single().agentId.value)
         assertEquals("conversations/worker-state" to listOf("channelId" to "ch-1", "parentMessageId" to "msg-root"), calls[0])
 
         val taskTarget = WorkerConversationTarget(channelId = "ch-task", taskId = "task-7")
@@ -181,8 +182,9 @@ class ConversationWorkerStateContractAndStoreTest {
                 bodyText = """{"error":"worker_v1_off"}""",
                 responseHeaders = mapOf("X-Trace-Id" to listOf("trace-worker-off")),
             )
+        // A failed read is null (not an empty snapshot), so the store keeps what it holds.
         val taskResult = fetchConversationWorkerState(fakeClient, ServerId(server), taskTarget)
-        assertTrue(taskResult.isEmpty())
+        assertNull(taskResult)
         assertEquals("conversations/worker-state" to listOf("channelId" to "ch-task", "taskId" to "task-7"), calls[1])
     }
 
@@ -315,10 +317,17 @@ class ConversationWorkerStateContractAndStoreTest {
         assertEquals(1_500L, afterToolChange.stateSeenAtMs)
         assertEquals(4_000L, afterToolChange.doingSeenAtMs)
 
-        // Ref-counting: second acquire + first release keeps state; last release forgets it.
+        // Ref-counting: second acquire + first release keeps state; the last release keeps it only
+        // while its read is fresh (a quick reopen reads nothing), and forgets it after that.
         store.acquire(server, target)
         store.release(server, target)
         assertTrue(store.state.value.heldStatesFor(server, target).isNotEmpty())
+        store.release(server, target)
+        assertTrue(store.state.value.heldStatesFor(server, target).isNotEmpty())
+        store.acquire(server, target)
+        runCurrent()
+        assertEquals(1, fetchCalls)
+        advanceTimeBy(CONVERSATION_WORKER_STATE_FRESH_READ_TTL_MS)
         store.release(server, target)
         assertTrue(store.state.value.heldStatesFor(server, target).isEmpty())
 
@@ -327,6 +336,50 @@ class ConversationWorkerStateContractAndStoreTest {
         assertTrue(store.state.value.heldStatesFor(server, target).isNotEmpty())
         store.bindServer("srv-2")
         assertTrue(store.state.value.heldStatesFor(server, target).isEmpty())
+    }
+
+    @Test
+    fun storeDedupesConcurrentAcquiresAndCoalescesReconnectsDuringAnInFlightRead() = runTest {
+        val target = WorkerConversationTarget(channelId = "ch-1", parentMessageId = "msg-root")
+        val pending = mutableListOf<CompletableDeferred<List<ConversationWorkerStateUpdated>?>>()
+        val store =
+            SharedConversationWorkerStateStore(
+                scope = backgroundScope,
+                fetchStates = { _, _ ->
+                    val read = CompletableDeferred<List<ConversationWorkerStateUpdated>?>()
+                    pending += read
+                    read.await()
+                },
+                isEnabledForServer = { true },
+                now = { testScheduler.currentTime },
+            )
+        val handling =
+            ConversationWorkerStateUpdated(
+                channelId = ChannelId("ch-1"),
+                parentMessageId = MessageId("msg-root"),
+                agentId = MemberId("agent-a"),
+                worker = "w1",
+                state = ConversationWorkerStateKind.Handling,
+                sinceAt = "2026-11-26T10:00:00.000Z",
+            )
+
+        advanceTimeBy(1_000L)
+        repeat(3) { store.acquire(server, target) }
+        runCurrent()
+        assertEquals(1, pending.size)
+
+        // Reconnects while that read is in flight keep it and add exactly one follow-up.
+        repeat(2) { store.refresh(server, target) }
+        runCurrent()
+        assertEquals(1, pending.size)
+        pending[0].complete(listOf(handling))
+        runCurrent()
+        assertEquals(listOf("agent-a"), store.state.value.heldStatesFor(server, target).map { it.state.agentId.value })
+        assertEquals(2, pending.size)
+        pending[1].complete(emptyList())
+        runCurrent()
+        assertTrue(store.state.value.heldStatesFor(server, target).isEmpty())
+        assertEquals(2, pending.size)
     }
 
     @Test
@@ -411,5 +464,113 @@ class ConversationWorkerStateContractAndStoreTest {
                 ),
             )
         assertEquals(WORKER_ENDED_RECORD_SUBTYPE, liveUpdated.message.systemSubtype)
+    }
+
+    private val workerHandlingBody =
+        """{"states":[{"channelId":"ch-1","parentMessageId":"msg-root","agentId":"agent-a",""" +
+            """"worker":"w1","state":"handling","sinceAt":"2026-11-26T10:00:00.000Z"}]}"""
+
+    @Test
+    fun aFailedReadKeepsThePreviousStateAndIsNotFresh() = runTest {
+        val target = WorkerConversationTarget(channelId = "ch-1", parentMessageId = "msg-root")
+        val responses =
+            ArrayDeque(
+                listOf(
+                    HomeNetworkResponse(code = 200, bodyText = workerHandlingBody),
+                    HomeNetworkResponse(code = 503, bodyText = """{"error":"upstream"}"""),
+                    HomeNetworkResponse(code = 0, bodyText = null),
+                ),
+            )
+        var calls = 0
+        val client =
+            object : RaftNetworkClient {
+                override suspend fun request(
+                    priority: DataRequestPriority,
+                    path: String,
+                    method: String,
+                    query: List<Pair<String, String>>,
+                    serverIdOverride: ServerId?,
+                    bodyText: String?,
+                ): HomeNetworkResponse {
+                    calls++
+                    return responses.removeFirst()
+                }
+            }
+        val store =
+            SharedConversationWorkerStateStore(
+                scope = backgroundScope,
+                fetchStates = { serverId, t -> fetchConversationWorkerState(client, serverId, t) },
+                isEnabledForServer = { true },
+                now = { testScheduler.currentTime },
+            )
+        advanceTimeBy(1_000L)
+        store.acquire(server, target)
+        runCurrent()
+        assertEquals(listOf("agent-a"), store.state.value.heldStatesFor(server, target).map { it.state.agentId.value })
+
+        // A reconnect read fails (5xx, then offline): the held state stays.
+        store.refresh(server, target)
+        runCurrent()
+        assertEquals(2, calls)
+        assertEquals(listOf("agent-a"), store.state.value.heldStatesFor(server, target).map { it.state.agentId.value })
+
+        // Not fresh after the failure: the last release forgets it at once instead of keeping it.
+        store.refresh(server, target)
+        runCurrent()
+        assertEquals(3, calls)
+        assertEquals(listOf("agent-a"), store.state.value.heldStatesFor(server, target).map { it.state.agentId.value })
+        store.release(server, target)
+        assertTrue(store.state.value.heldStatesFor(server, target).isEmpty())
+    }
+
+    @Test
+    fun aStrayCancellationDoesNotLeaveTheReadStuckInFlight() = runTest {
+        val target = WorkerConversationTarget(channelId = "ch-1", parentMessageId = "msg-root")
+        var calls = 0
+        val store =
+            SharedConversationWorkerStateStore(
+                scope = backgroundScope,
+                fetchStates = { _, _ ->
+                    calls++
+                    if (calls == 1) throw CancellationException("request timed out") else emptyList()
+                },
+                isEnabledForServer = { true },
+                now = { testScheduler.currentTime },
+            )
+        store.acquire(server, target)
+        runCurrent()
+        assertEquals(1, calls)
+        store.refresh(server, target)
+        runCurrent()
+        assertEquals(2, calls)
+    }
+
+    @Test
+    fun aReadLandingAfterTheLastMountLeftWithARefreshQueuedIsNotFresh() = runTest {
+        val target = WorkerConversationTarget(channelId = "ch-1", parentMessageId = "msg-root")
+        val pending = mutableListOf<CompletableDeferred<List<ConversationWorkerStateUpdated>?>>()
+        val store =
+            SharedConversationWorkerStateStore(
+                scope = backgroundScope,
+                fetchStates = { _, _ ->
+                    val read = CompletableDeferred<List<ConversationWorkerStateUpdated>?>()
+                    pending += read
+                    read.await()
+                },
+                isEnabledForServer = { true },
+                now = { testScheduler.currentTime },
+            )
+        advanceTimeBy(1_000L)
+        store.acquire(server, target)
+        runCurrent()
+        store.refresh(server, target)
+        store.release(server, target)
+        pending[0].complete(emptyList())
+        runCurrent()
+        assertEquals(1, pending.size)
+
+        store.acquire(server, target)
+        runCurrent()
+        assertEquals(2, pending.size)
     }
 }

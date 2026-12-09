@@ -257,6 +257,31 @@ internal fun earliestFutureQuotaResetMs(
 }
 
 /**
+ * The conversation [rememberThreadFailedTurns] binds the store to: its ids only (server is keyed
+ * separately). Never whether the line can show ([agentTypingLineCanShow]: composer, joined, not
+ * archived), which flips while a page loads; binding on it released and re-acquired the store,
+ * re-reading the notices on each flip. That flag gates only the display.
+ */
+internal fun RaftThreadScreenPayload.failedTurnConversationTarget(): FailedTurnConversationTarget? =
+    agentTypingConversation()?.let { (channelId, parentMessageId) ->
+        FailedTurnConversationTarget(channelId = channelId, parentMessageId = parentMessageId)
+    }
+
+/**
+ * Tracks [agentTypingLineCanShow] for one bound conversation and says when it turns on after
+ * having been off (the user joined a previewed channel): the read made while it was off may have
+ * been refused, so the store re-reads unless a read already succeeded.
+ */
+internal class FailedTurnShowableGate(private var canShow: Boolean) {
+    /** Records [now]; true only for an off → on flip. */
+    fun becameShowable(now: Boolean): Boolean {
+        val flipped = now && !canShow
+        canShow = now
+        return flipped
+    }
+}
+
+/**
  * Binds an open conversation to [SharedConversationFailedTurnStore].
  * When [failedTurnNoticeEnabled] is false, performs zero HTTP requests, registers zero listeners,
  * and returns null immediately.
@@ -276,15 +301,7 @@ internal fun rememberThreadFailedTurns(
     openAgent: (agentId: String) -> Unit = {},
 ): ThreadFailedTurnsUi? {
     val server = serverId?.trim()?.takeIf { it.isNotEmpty() }
-    val conversation = if (failedTurnNoticeEnabled && server != null && payload.agentTypingLineCanShow()) {
-        payload.agentTypingConversation()
-    } else {
-        null
-    }
-    val target =
-        remember(conversation) {
-            conversation?.let { FailedTurnConversationTarget(channelId = it.first, parentMessageId = it.second) }
-        }
+    val target = if (failedTurnNoticeEnabled && server != null) payload.failedTurnConversationTarget() else null
     if (!failedTurnNoticeEnabled || server == null || target == null) return null
 
     val store = remember(sharedStores, storeScope) { sharedStores.conversationFailedTurnStore(storeScope) }
@@ -301,6 +318,12 @@ internal fun rememberThreadFailedTurns(
             if (subscription != null) realtimeEvents.removeListener(subscription)
             store.release(server, target)
         }
+    }
+
+    val canShow = payload.agentTypingLineCanShow()
+    val showableGate = remember(store, server, target) { FailedTurnShowableGate(canShow) }
+    LaunchedEffect(showableGate, canShow) {
+        if (showableGate.becameShowable(canShow)) store.refreshIfStale(server, target)
     }
 
     val rawHeldNotices by
@@ -330,7 +353,7 @@ internal fun rememberThreadFailedTurns(
             }
         }
     }
-    if (heldNotices.isEmpty()) return null
+    if (heldNotices.isEmpty() || !canShow) return null
 
     // Only subscribe to retrying/raw-detail updates when this conversation actually has held notices.
     val storeState by store.state.collectAsState()
