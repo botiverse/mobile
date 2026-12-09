@@ -29,6 +29,9 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import build.raft.app.compat.ui.LocalRaftHostImeInsets
 import build.raft.app.compat.ui.raftImeBottomPx
 import build.raft.designsystem.components.LocalRaftPageCoverSignal
+import build.raft.designsystem.components.RaftBanner
+import build.raft.designsystem.components.RaftBannerSize
+import build.raft.designsystem.components.RaftBannerStatus
 import build.raft.designsystem.components.RaftStatusBarBackdropClaim
 import build.raft.designsystem.components.RaftLaidAside
 import build.raft.designsystem.theme.RaftTheme
@@ -64,6 +67,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChangedIgnoreConsumed
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.invisibleToUser
@@ -746,24 +750,29 @@ internal fun RaftAppShellBodyTopBanner() {
     LocalRaftAppShellBodyTopBanner.current?.invoke()
 }
 
+internal const val RAFT_APP_SHELL_NETWORK_BANNER_TAG = "raft-app-shell-network-banner"
+
 @Composable
-private fun RaftAppShellNetworkBanner() {
-    Box(
-        modifier =
-            Modifier
-                .fillMaxWidth()
-                .height(28.dp)
-                .background(RaftColor.AccentRed)
-                .raftSafeAreaHorizontalPadding()
-                .padding(horizontal = RaftAppSpacing.Md),
-        contentAlignment = Alignment.CenterStart
-    ) {
-        Text(
-            text = stringResource(Res.string.app_shell_offline_banner),
-            style = RaftType.ButtonBold,
-            color = RaftColor.StickerInk,
-            maxLines = 1
-        )
+internal fun RaftAppShellNetworkBanner(modifier: Modifier = Modifier) {
+    RaftDesignSystemTheme {
+        Box(
+            modifier =
+                modifier
+                    .fillMaxWidth()
+                    .background(RaftTheme.colors.layerCanvas)
+                    .raftSafeAreaHorizontalPadding()
+                    .padding(horizontal = RaftAppSpacing.Md, vertical = RaftAppSpacing.Sm),
+            contentAlignment = Alignment.TopCenter,
+        ) {
+            RaftBanner(
+                description = stringResource(Res.string.app_shell_offline_banner),
+                status = RaftBannerStatus.Warning,
+                size = RaftBannerSize.Sm,
+                modifier = Modifier.testTag(RAFT_APP_SHELL_NETWORK_BANNER_TAG).fillMaxWidth(),
+                showIcon = true,
+                onDismiss = null,
+            )
+        }
     }
 }
 

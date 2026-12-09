@@ -11,7 +11,13 @@ import build.raft.app.withRaftFontWeight
 import build.raft.app.markdown.markdownToPreviewText
 import build.raft.designsystem.components.RaftConversationKindGlyph
 import build.raft.designsystem.components.RaftConversationKindIcon
+import build.raft.designsystem.components.RaftBanner
+import build.raft.designsystem.components.RaftBannerSize
+import build.raft.designsystem.components.RaftBannerStatus
 import build.raft.designsystem.components.RaftButton
+import build.raft.designsystem.components.RaftButtonSize
+import build.raft.designsystem.components.RaftButtonVariant
+import build.raft.app.components.RaftDesignSystemTheme
 import androidx.compose.ui.input.key.key
 import build.raft.app.components.raftCardSurface
 import build.raft.app.data.isRefreshing
@@ -462,7 +468,7 @@ private fun SharedHomePanelStatus(
                 detail =
                     userFacingErrorLabels.forErrorCode(noPermissionCode)
                         ?: userFacingErrorLabels.generic(),
-                tone = RaftColor.AccentRed,
+                status = RaftBannerStatus.Warning,
                 actionLabel = stringResource(Res.string.common_retry),
                 onAction = onRetry
             )
@@ -472,7 +478,7 @@ private fun SharedHomePanelStatus(
                 detail =
                     userFacingErrorLabels.forErrorCode(errorCode)
                         ?: userFacingErrorLabels.generic(),
-                tone = RaftColor.AccentRed,
+                status = RaftBannerStatus.Warning,
                 actionLabel = stringResource(Res.string.common_retry),
                 onAction = onRetry
             )
@@ -480,7 +486,7 @@ private fun SharedHomePanelStatus(
             SharedHomePanelMessage(
                 title = emptyTitle,
                 detail = emptyDetail,
-                tone = RaftColor.AppBgLightBlue
+                status = RaftBannerStatus.Info
             )
     }
 }
@@ -489,40 +495,34 @@ private fun SharedHomePanelStatus(
 private fun SharedHomePanelMessage(
     title: String,
     detail: String,
-    tone: androidx.compose.ui.graphics.Color,
+    status: RaftBannerStatus,
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null
 ) {
-    Row(
-        modifier =
-            Modifier
-                .padding(horizontal = SearchMessagesHorizontalPadding)
-                .fillMaxWidth()
-                .raftCardSurface(fill = tone.copy(alpha = 0.42f))
-                .padding(RaftAppSpacing.Md),
-        horizontalArrangement = Arrangement.spacedBy(RaftAppSpacing.Sm),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(
-                title,
-                style = RaftType.SectionLabel,
-                color = RaftColor.TextBlack,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                detail,
-                style = RaftType.Caption,
-                color = RaftColor.TextMutedGray,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-        if (actionLabel != null && onAction != null) {
-            // raft-ui Button md: an action in a card.
-            RaftButton(text = actionLabel, onClick = onAction)
-        }
+    RaftDesignSystemTheme {
+        RaftBanner(
+            description = detail,
+            status = status,
+            modifier =
+                Modifier
+                    .padding(horizontal = SearchMessagesHorizontalPadding)
+                    .fillMaxWidth(),
+            title = title,
+            size = RaftBannerSize.Sm,
+            action =
+                if (actionLabel != null && onAction != null) {
+                    {
+                        RaftButton(
+                            text = actionLabel,
+                            onClick = onAction,
+                            variant = RaftButtonVariant.Default,
+                            size = RaftButtonSize.Md,
+                        )
+                    }
+                } else {
+                    null
+                },
+        )
     }
 }
 

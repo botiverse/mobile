@@ -2094,33 +2094,11 @@ internal fun MembersAgentPermissionsTab(
             return
         }
 
-        if (error != null) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .raftCardSurface(fill = RaftColor.FillMuted)
-                    .padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    RaftLucideIcon(
-                        RaftLucideIconName.TriangleAlert,
-                        modifier = Modifier.size(16.dp),
-                        color = "#FFD32F2F"
-                    )
-                    Text(
-                        text = error ?: "",
-                        style = RaftType.Caption.copy(fontSize = 12.sp, lineHeight = 16.sp),
-                        color = RaftColor.TextBlack,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                RaftTraceIdNote(errorTraceId)
-            }
+        error?.let { message ->
+            ErrorBanner(
+                text = message,
+                traceId = errorTraceId,
+            )
         }
 
         // Mode banner (custom / default)
