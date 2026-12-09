@@ -1,0 +1,53 @@
+{
+  "formatVersion": 1,
+  "id": "sync_delete_not_listed_removed",
+  "rule": "sync_inbox_row",
+  "title": "A not_listed delete (position null) removes the row, a live message applied above it included",
+  "why": "inbox_row.v2: the row is not listed for the viewer any more for a reason with no change of its own (unfollow, an undone Done, a task deleted or moved, a thread or task row under a channel the viewer lost). The server re-read it in this pull, so it carries no position and applies as `left` does.",
+  "status": "agreed",
+  "sources": {
+    "web": [
+      "packages/shared/src/activityRowPosition.ts (applySyncInboxRowChange)"
+    ],
+    "server": [
+      "not sent yet (inbox_row.v2, #raft-architecture:#68)"
+    ]
+  },
+  "knownGaps": [
+    {
+      "client": "web",
+      "reason": "Web does not request inbox_row.v2 yet; it consumes v2 in its own store in the consumer PR (shared reduceInboxRowsPull is the reference).",
+      "followUp": "#raft-architecture:#68 consumers"
+    },
+    {
+      "client": "app",
+      "reason": "The app does not request inbox_row.v2 yet; it ports this case with its v2 consumer.",
+      "followUp": "#raft-architecture:#68 consumers"
+    }
+  ],
+  "given": {
+    "row": {
+      "unreadCount": 2,
+      "hasMention": false,
+      "position": "300",
+      "mentionOnly": false
+    }
+  },
+  "steps": [
+    {
+      "act": "liveMessage",
+      "seq": "301",
+      "counts": true,
+      "mentionsViewer": false
+    },
+    {
+      "act": "syncDelete",
+      "position": null,
+      "reason": "not_listed"
+    }
+  ],
+  "expect": {
+    "removed": true,
+    "reread": false
+  }
+}

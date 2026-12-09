@@ -1,0 +1,78 @@
+{
+  "formatVersion": 1,
+  "id": "pull_not_listed_delete_removes_row",
+  "rule": "sync_inbox_pull",
+  "title": "A pull's not_listed delete removes that row and leaves the others",
+  "why": "inbox_row.v2: an unfollow, an undone Done, a task deleted or moved, or a lost channel's thread and task rows reach the client as a delete; it needs no list read to find out.",
+  "status": "agreed",
+  "sources": {
+    "web": [
+      "packages/shared/src/inboxRowsPull.ts (reduceInboxRowsPull)"
+    ],
+    "server": [
+      "not sent yet (inbox_row.v2, #raft-architecture:#68)"
+    ]
+  },
+  "knownGaps": [
+    {
+      "client": "web",
+      "reason": "Web does not request inbox_row.v2 yet; it consumes v2 in its own store in the consumer PR (shared reduceInboxRowsPull is the reference).",
+      "followUp": "#raft-architecture:#68 consumers"
+    },
+    {
+      "client": "app",
+      "reason": "The app does not request inbox_row.v2 yet; it ports this case with its v2 consumer.",
+      "followUp": "#raft-architecture:#68 consumers"
+    }
+  ],
+  "given": {
+    "session": {
+      "cursor": "c1",
+      "rows": [
+        {
+          "id": "a",
+          "activityAt": "2026-12-01T10:00:00.000Z",
+          "position": "100"
+        },
+        {
+          "id": "t",
+          "activityAt": "2026-12-01T10:02:00.000Z",
+          "position": "150"
+        }
+      ]
+    }
+  },
+  "steps": [
+    {
+      "act": "pull",
+      "cursor": "c2",
+      "inboxRows": {
+        "version": 2,
+        "state": "ok"
+      },
+      "changes": [
+        {
+          "op": "delete",
+          "id": "t",
+          "position": null,
+          "reason": "not_listed"
+        }
+      ]
+    }
+  ],
+  "expect": {
+    "session": {
+      "cursor": "c2",
+      "rows": [
+        {
+          "id": "a",
+          "position": "100"
+        }
+      ],
+      "next": {
+        "request": "none",
+        "afterMs": 0
+      }
+    }
+  }
+}
