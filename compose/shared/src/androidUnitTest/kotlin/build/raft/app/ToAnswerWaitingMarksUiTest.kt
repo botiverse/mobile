@@ -91,6 +91,7 @@ class ToAnswerWaitingMarksUiTest {
     val activities = RobolectricComposeActivityRule()
 
     private val designConv = ToAnswerConversation(id = "ch-design", type = "channel", name = "design")
+    private val designParent = ToAnswerConversationParent(id = "ch-design", type = "channel", name = "design")
     private val releaseParent = ToAnswerConversationParent(id = "ch-release", type = "channel", name = "release-plan")
 
     private fun card(messageId: String, conversation: ToAnswerConversation): ToAnswerItem =
@@ -438,6 +439,71 @@ class ToAnswerWaitingMarksUiTest {
             runOnIdle { waiting = 0 }
             waitForIdle()
             onNodeWithTag("sidebar-to-answer-marker", useUnmergedTree = true).assertDoesNotExist()
+        }
+
+    @Test
+    fun jointChannelTaskCardMatchesCanonicalIdAndSidebarMarksLocalParent() =
+        runRobolectricComposeUiTest {
+            val jointTaskConv =
+                ToAnswerConversation(
+                    id = "task-conv-local",
+                    type = "task",
+                    name = "task-7",
+                    parent = designParent,
+                    canonicalId = "task-conv-canonical",
+                )
+            val jointThreadConv =
+                ToAnswerConversation(
+                    id = "joint-thread-local",
+                    type = "thread",
+                    name = "thread-abc",
+                    parent = designParent,
+                    parentMessageId = "msg-joint-root",
+                    canonicalId = "joint-thread-canonical",
+                )
+            val waitingIndex =
+                toAnswerWaitingIndex(
+                    items = listOf(card("q7", jointTaskConv), card("q8", jointThreadConv)),
+                    ended = emptyMap(),
+                    serverId = "srv-1",
+                )
+            val jointTaskChip =
+                ThreadMessageSourceTaskItem(
+                    taskId = "task-7",
+                    taskNumber = 7,
+                    title = "Ship joint",
+                    status = TaskStatus.Todo,
+                    replyCount = 0,
+                    assigneeId = null,
+                    assigneeKind = null,
+                    assigneeName = null,
+                    assigneeIsViewer = false,
+                    messageId = "msg-task-anchor",
+                    conversationChannelId = "task-conv-canonical",
+                )
+
+            setRaftContent {
+                CompositionLocalProvider(LocalToAnswerWaitingIndex provides waitingIndex) {
+                    Column {
+                        ThreadMessageSourceTaskList(
+                            tasks = listOf(jointTaskChip),
+                            memberAvatarResolver = EmptyRaftMemberAvatarResolver,
+                            agentStatusResolver = EmptyRaftAgentStatusResolver,
+                            onOpenTask = {},
+                        )
+                        HomeSidebarChannelRow(
+                            name = "design",
+                            symbol = "#",
+                            toAnswerWaitingCount = waitingIndex.waitingInChannel("ch-design"),
+                        )
+                    }
+                }
+            }
+
+            onNodeWithTag("message-task-chip-waiting-on-you", useUnmergedTree = true)
+                .assert(hasAnyDescendant(hasText("Needs your answer")))
+            onNodeWithTag("sidebar-to-answer-marker", useUnmergedTree = true)
+                .assertContentDescriptionEquals("2 need your answer")
         }
 
     @Test

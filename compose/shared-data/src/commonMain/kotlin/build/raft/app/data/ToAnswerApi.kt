@@ -61,6 +61,12 @@ import kotlinx.serialization.json.longOrNull
     val name: String,
     val parent: ToAnswerConversationParent? = null,
     val parentMessageId: String? = null,
+    /**
+     * A Joint Channel conversation's canonical id when it differs from the reader's local [id]
+     * (a task card carries its canonical conversation id; botiverse/slock #18734, `#triage:#800`).
+     * Null otherwise.
+     */
+    val canonicalId: String? = null,
 )
 
 @RaftCoreInternalApi data class ToAnswerRequester(
@@ -168,12 +174,14 @@ private fun parseToAnswerConversation(obj: JsonObject): ToAnswerConversation? {
             ToAnswerConversationParent(id = parentId, type = parentType, name = parentName)
         }
     val parentMessageId = obj.nonBlankString("parentMessageId")
+    val canonicalId = obj.nonBlankString("canonicalId")?.takeIf { it != id }
     return ToAnswerConversation(
         id = id,
         type = type,
         name = name,
         parent = parent,
         parentMessageId = parentMessageId,
+        canonicalId = canonicalId,
     )
 }
 

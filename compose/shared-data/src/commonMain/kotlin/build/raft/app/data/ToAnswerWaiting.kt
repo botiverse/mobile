@@ -5,7 +5,7 @@ import build.raft.app.model.TaskSummary
 
 /**
  * "Waiting on you" counts outside Activity's To answer filter (KMP mirror of web
- * `packages/web/src/store/toAnswerWaiting.ts`, botiverse/slock #18642, `#raft-architecture:#65`):
+ * `packages/web/src/store/toAnswerWaiting.ts`, botiverse/slock #18642 / #18734, `#raft-architecture:#65`):
  * how many of the cards in [SharedToAnswerStore] (behind `to_answer_list`) wait in each
  * conversation, thread, task, and channel.
  *
@@ -15,9 +15,9 @@ import build.raft.app.model.TaskSummary
 @RaftCoreInternalApi data class ToAnswerWaitingIndex(
     /** The server these counts belong to; null when empty. */
     val serverId: String? = null,
-    /** Cards waiting in the conversation itself, by its id (channel, DM, thread, or task). */
+    /** Cards waiting in the conversation itself, by its id (channel, DM, thread, or task), and a Joint one's canonical id too. */
     val byConversation: Map<String, Int> = emptyMap(),
-    /** Cards waiting in a thread, by the message it hangs off (task conversations and Joint local threads carry none). */
+    /** Cards waiting in a thread, by the message it hangs off (task conversations carry none). */
     val byParentMessage: Map<String, Int> = emptyMap(),
     /** Cards waiting in a channel and every thread and task in it, by the channel's id. */
     val byChannel: Map<String, Int> = emptyMap(),
@@ -30,8 +30,8 @@ import build.raft.app.model.TaskSummary
 
     /**
      * Cards waiting in the thread under a message (its replies): looks up the thread's own
-     * conversation id first (a Joint channel's local thread carries no parent message), then falls
-     * back to the message it hangs off. Returns 0 when [parentMessageId] is null/blank.
+     * conversation id first, then falls back to the message it hangs off. Returns 0 when
+     * [parentMessageId] is null/blank.
      */
     fun waitingInThreadOf(
         parentMessageId: String?,
@@ -57,8 +57,9 @@ import build.raft.app.model.TaskSummary
 
     /**
      * Cards waiting in a task's discussion: its own conversation (task v2), by
-     * [conversationChannelId]; a task with its own conversation never falls back to its host
-     * message's thread. Only a pre-v2 task without [conversationChannelId] falls back to
+     * [conversationChannelId] (in a Joint channel the task carries the canonical id, which the
+     * item names beside the local face's); a task with its own conversation never falls back to its
+     * host message's thread. Only a pre-v2 task without [conversationChannelId] falls back to
      * [messageId] (its host message's thread).
      */
     fun waitingInTask(
@@ -101,7 +102,11 @@ private fun MutableMap<String, Int>.incrementKey(rawKey: String?) {
     for (item in items) {
         if (item.messageId in ended) continue
         val conversation = item.conversation
-        byConversation.incrementKey(conversation.id)
+        val localId = conversation.id.trim().takeIf { it.isNotEmpty() }
+        val canonicalId = conversation.canonicalId?.trim()?.takeIf { it.isNotEmpty() && it != localId }
+        byConversation.incrementKey(localId)
+        // A Joint conversation's canonical id too: a task card names its conversation by it (slock #18734).
+        byConversation.incrementKey(canonicalId)
         byParentMessage.incrementKey(conversation.parentMessageId)
         byChannel.incrementKey(conversation.parent?.id ?: conversation.id)
     }
