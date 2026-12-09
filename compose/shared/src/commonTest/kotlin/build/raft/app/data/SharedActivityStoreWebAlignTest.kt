@@ -622,6 +622,28 @@ class SharedActivityStoreWebAlignTest {
         assertNull(cancelled["transport_kind"])
         assertNull(cancelled["reused_connection"])
         assertEquals("true", cancelled.getValue("backgrounded_during").jsonPrimitive.content)
+        assertNull(failed["not_sent_reason"])
+
+        val notSent =
+            activityForegroundSyncUpdatedOf(
+                serverId = "server-1",
+                durationMillis = 60L,
+                outcome =
+                    RaftSyncPullOutcome(
+                        result = RaftSyncPullResult.Failed(code = SYNC_CHANGES_FAILURE_AUTH_REFRESH_FAILED, cursorKept = true),
+                        failureTransport =
+                            RaftSyncFetchTransport(
+                                kind = null,
+                                reusedConnection = null,
+                                notSentReason = SYNC_CHANGES_FAILURE_AUTH_REFRESH_FAILED,
+                            ),
+                    ),
+                timestampMillis = 1_700_001L,
+                backgroundedDuring = false,
+            ).stateTransitionTraceAttrs()
+        assertEquals("auth_refresh_failed", notSent.getValue("failure_code").jsonPrimitive.content)
+        assertEquals("auth_refresh_failed", notSent.getValue("not_sent_reason").jsonPrimitive.content)
+        assertNull(notSent["transport_kind"])
 
         // A synced pull never reports transport facts, even if the outcome had some.
         val synced =

@@ -186,7 +186,8 @@ import kotlinx.coroutines.withContext
                     terminalAuthLossReporter(session, caller)
                     return sessionExpiredResponse()
                 }
-                is RaftProactiveRefreshResult.Failure -> return proactive.response.toNetworkResponse()
+                is RaftProactiveRefreshResult.Failure ->
+                    return proactive.response.toNetworkResponse(refreshFailureDetail = AUTH_REFRESH_FAILED_DETAIL_PROACTIVE)
             }
         }
 
@@ -228,7 +229,7 @@ import kotlinx.coroutines.withContext
                         terminalAuthLossReporter(activeSession, caller)
                     } else {
                         firstAttempt401Deferral?.discard()
-                        return result.response.toNetworkResponse()
+                        return result.response.toNetworkResponse(refreshFailureDetail = AUTH_REFRESH_FAILED_DETAIL_AFTER_401)
                     }
                     null
                 }
@@ -422,11 +423,28 @@ private fun HomeNetworkResponse.asSessionExpired(): HomeNetworkResponse =
         responseHeaders = responseHeaders
     )
 
-private fun AuthApiResult.Failure.toNetworkResponse(): HomeNetworkResponse =
+/**
+ * `engine=auth_refresh` diagnostics of a request answered by a failed token refresh with no status
+ * (#proj-mobile:#602): `proactive_refresh_failed` never sent the request (its stored token had expired
+ * and the refresh ahead of it failed), `refresh_after_401_failed` sent it, got a 401, and the refresh
+ * after it failed. Callers that tell "never sent" apart read it (`sync/changes`: `auth_refresh_failed`).
+ */
+@RaftCoreInternalApi const val AUTH_REFRESH_FAILED_ENGINE_TOKEN: String = "engine=auth_refresh"
+@RaftCoreInternalApi const val AUTH_REFRESH_FAILED_DETAIL_PROACTIVE: String = "proactive_refresh_failed"
+@RaftCoreInternalApi const val AUTH_REFRESH_FAILED_DETAIL_AFTER_401: String = "refresh_after_401_failed"
+
+private fun AuthApiResult.Failure.toNetworkResponse(refreshFailureDetail: String? = null): HomeNetworkResponse =
     HomeNetworkResponse(
         code = code,
         bodyText = null,
         errorBodyText = errorBodyText,
+        transportDiagnostics =
+            if (code == 0 && refreshFailureDetail != null) {
+                "$AUTH_REFRESH_FAILED_ENGINE_TOKEN status=none kind=AUTH_REFRESH detail=$refreshFailureDetail " +
+                    "refreshContract=${contractCode?.takeIf { it.isNotBlank() } ?: "none"}"
+            } else {
+                null
+            },
         responseHeaders =
             if (responseHeaders.isNotEmpty()) {
                 responseHeaders

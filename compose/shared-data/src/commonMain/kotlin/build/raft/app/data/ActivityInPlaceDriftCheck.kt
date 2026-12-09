@@ -248,6 +248,8 @@ enum class ActivityAuditNotJudgedCause(val wireValue: String) {
     val reusedConnection: Boolean? = null,
     /** Whether the app left the foreground between the return and this outcome, null when unknown. */
     val backgroundedDuring: Boolean? = null,
+    /** Why the failed page request never left the device (`gate_blocked`, `auth_refresh_failed`), else null. */
+    val notSentReason: String? = null,
 )
 
 private const val MAX_FOREGROUND_SYNC_TOKEN_LENGTH = 64
@@ -302,6 +304,7 @@ private fun sanitizeForegroundSyncToken(raw: String?): String? {
         truncated = synced?.truncated,
         transportKind = if (failed != null) outcome.failureTransport?.kind else null,
         reusedConnection = if (failed != null) outcome.failureTransport?.reusedConnection else null,
+        notSentReason = if (failed != null) outcome.failureTransport?.notSentReason else null,
         backgroundedDuring = backgroundedDuring,
     )
 }
@@ -314,6 +317,7 @@ private fun sanitizeForegroundSyncToken(raw: String?): String? {
     val cleanResetReason = sanitizeForegroundSyncToken(resetReason)
     val cleanInboxResetReason = sanitizeForegroundSyncToken(inboxResetReason)
     val cleanTransportKind = sanitizeForegroundSyncToken(transportKind)
+    val cleanNotSentReason = sanitizeForegroundSyncToken(notSentReason)
     val detail =
         buildString {
             append("duration_ms=")
@@ -337,6 +341,7 @@ private fun sanitizeForegroundSyncToken(raw: String?): String? {
             cleanTransportKind?.let { append(";transport_kind=").append(it) }
             reusedConnection?.let { append(";reused_connection=").append(if (it) 1 else 0) }
             backgroundedDuring?.let { append(";backgrounded_during=").append(if (it) 1 else 0) }
+            cleanNotSentReason?.let { append(";not_sent_reason=").append(it) }
         }
     return buildJsonObject {
         putJsonObject("key") {
@@ -368,6 +373,7 @@ private fun sanitizeForegroundSyncToken(raw: String?): String? {
         cleanTransportKind?.let { put("transport_kind", it) }
         reusedConnection?.let { put("reused_connection", if (it) "true" else "false") }
         backgroundedDuring?.let { put("backgrounded_during", if (it) "true" else "false") }
+        cleanNotSentReason?.let { put("not_sent_reason", it) }
     }
 }
 

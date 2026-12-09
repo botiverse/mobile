@@ -113,7 +113,7 @@ class SyncChangesEngineTest {
     fun `a cancelled or gate blocked page keeps the cursor without counting a failure against it`() = runTest {
         // #proj-mobile:#602: the app left the foreground mid-pull (or the reachability gate answered for
         // the request): the server said nothing, so two of them in a row must not forget the cursor.
-        listOf(SYNC_CHANGES_FAILURE_CANCELLED, SYNC_CHANGES_FAILURE_GATE_BLOCKED).forEach { code ->
+        listOf(SYNC_CHANGES_FAILURE_CANCELLED, SYNC_CHANGES_FAILURE_GATE_BLOCKED, SYNC_CHANGES_FAILURE_AUTH_REFRESH_FAILED).forEach { code ->
             cursors.write(syncTestScope, "c1.1.1")
             val engine = engine(ScriptedSyncChangesApi(RaftSyncChangesFetch.Failed(code), RaftSyncChangesFetch.Failed(code)), RecordingSyncChangesSink())
 
@@ -145,7 +145,7 @@ class SyncChangesEngineTest {
 
     @Test
     fun `a client side failure with no cursor asks for no fallback`() = runTest {
-        listOf(SYNC_CHANGES_FAILURE_CANCELLED, SYNC_CHANGES_FAILURE_GATE_BLOCKED).forEach { code ->
+        listOf(SYNC_CHANGES_FAILURE_CANCELLED, SYNC_CHANGES_FAILURE_GATE_BLOCKED, SYNC_CHANGES_FAILURE_AUTH_REFRESH_FAILED).forEach { code ->
             val result =
                 assertIs<RaftSyncPullResult.Failed>(
                     engine(ScriptedSyncChangesApi(RaftSyncChangesFetch.Failed(code)), RecordingSyncChangesSink())

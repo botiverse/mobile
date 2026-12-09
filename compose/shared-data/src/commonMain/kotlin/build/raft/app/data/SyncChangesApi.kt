@@ -39,6 +39,12 @@ import kotlinx.serialization.json.Json
 @RaftCoreInternalApi data class RaftSyncFetchTransport(
     val kind: String?,
     val reusedConnection: Boolean?,
+    /**
+     * Why the request never left the device, null when it went to the transport (or that is unknown, as
+     * for a cancelled one): `gate_blocked` (the reachability gate answered for it) or
+     * `auth_refresh_failed` (the token had expired and the refresh ahead of it failed).
+     */
+    val notSentReason: String? = null,
 )
 
 // `sync/changes` failure codes for a request that never got an answer from the network, as opposed
@@ -51,9 +57,21 @@ import kotlinx.serialization.json.Json
 /** The host reachability gate ([RaftHostReachabilityGate]) answered without sending the request. */
 @RaftCoreInternalApi const val SYNC_CHANGES_FAILURE_GATE_BLOCKED: String = "gate_blocked"
 
-/** A failure code of a request the client abandoned or never sent ([SYNC_CHANGES_FAILURE_CANCELLED], [SYNC_CHANGES_FAILURE_GATE_BLOCKED]). */
+/**
+ * The token refresh the request depended on failed with no answer: the stored token had expired and the
+ * refresh ahead of the request failed (it was never sent), or the request got a 401 and the refresh
+ * after it failed. The sync endpoint said nothing about the cursor either way.
+ */
+@RaftCoreInternalApi const val SYNC_CHANGES_FAILURE_AUTH_REFRESH_FAILED: String = "auth_refresh_failed"
+
+/**
+ * A failure code that says nothing about the server's answer to the cursor
+ * ([SYNC_CHANGES_FAILURE_CANCELLED], [SYNC_CHANGES_FAILURE_GATE_BLOCKED], [SYNC_CHANGES_FAILURE_AUTH_REFRESH_FAILED]).
+ */
 @RaftCoreInternalApi fun isClientSideSyncChangesFailure(code: String): Boolean =
-    code == SYNC_CHANGES_FAILURE_CANCELLED || code == SYNC_CHANGES_FAILURE_GATE_BLOCKED
+    code == SYNC_CHANGES_FAILURE_CANCELLED ||
+        code == SYNC_CHANGES_FAILURE_GATE_BLOCKED ||
+        code == SYNC_CHANGES_FAILURE_AUTH_REFRESH_FAILED
 
 @RaftCoreInternalApi fun interface RaftSyncChangesApi {
     /** [since] null asks for the current cursor only. */
@@ -101,8 +119,23 @@ private val syncChangesErrorJson = Json { ignoreUnknownKeys = true }
 @RaftCoreInternalApi fun syncChangesFetchOf(response: HomeNetworkResponse): RaftSyncChangesFetch {
     if (!response.isSuccessful) {
         if (response.code == 0) {
-            // Before the timeout check: neither left the client, so neither is the network's answer.
-            if (response.isReachabilityGateBlocked()) return RaftSyncChangesFetch.Failed(SYNC_CHANGES_FAILURE_GATE_BLOCKED)
+            // Before the timeout check: none of these is the sync endpoint's answer.
+            if (response.isReachabilityGateBlocked()) {
+                return RaftSyncChangesFetch.Failed(
+                    SYNC_CHANGES_FAILURE_GATE_BLOCKED,
+                    RaftSyncFetchTransport(kind = null, reusedConnection = null, notSentReason = SYNC_CHANGES_FAILURE_GATE_BLOCKED),
+                )
+            }
+            response.authRefreshFailureDetail()?.let { detail ->
+                return RaftSyncChangesFetch.Failed(
+                    SYNC_CHANGES_FAILURE_AUTH_REFRESH_FAILED,
+                    RaftSyncFetchTransport(
+                        kind = null,
+                        reusedConnection = null,
+                        notSentReason = if (detail == AUTH_REFRESH_FAILED_DETAIL_PROACTIVE) SYNC_CHANGES_FAILURE_AUTH_REFRESH_FAILED else null,
+                    ),
+                )
+            }
             if (response.isClientCancelled()) return RaftSyncChangesFetch.Failed(SYNC_CHANGES_FAILURE_CANCELLED)
             val transport = response.syncFetchTransport()
             if (response.isSyncChangesTimeout()) return RaftSyncChangesFetch.Failed("timeout", transport)
@@ -121,6 +154,13 @@ private val syncChangesErrorJson = Json { ignoreUnknownKeys = true }
     val body = response.bodyText?.takeIf { it.isNotBlank() } ?: return RaftSyncChangesFetch.Failed("empty_body")
     val page = parseSyncChangesPage(body) ?: return RaftSyncChangesFetch.Failed("contract_mismatch")
     return RaftSyncChangesFetch.Page(page)
+}
+
+/** The `detail=` of a failed-token-refresh answer ([AUTH_REFRESH_FAILED_ENGINE_TOKEN]), null for any other response. */
+private fun HomeNetworkResponse.authRefreshFailureDetail(): String? {
+    val diag = transportDiagnostics ?: return null
+    if (!diag.startsWith(AUTH_REFRESH_FAILED_ENGINE_TOKEN)) return null
+    return diag.split(' ').firstOrNull { it.startsWith("detail=") }?.removePrefix("detail=")
 }
 
 /** [RaftHostReachabilityGate]'s short-circuit answer (`engine=reachability_gate`): the request was never sent. */

@@ -9,6 +9,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
 
 class RaftNetworkAuthMiddlewareTest {
     @Test
@@ -762,6 +764,40 @@ class RaftNetworkAuthMiddlewareTest {
         assertEquals(409, response.code)
         assertEquals(1, blockCalls)
         assertEquals(1, refreshCalls)
+    }
+
+    @Test
+    fun failedProactiveRefreshOfAProvenExpiredTokenAnswersWithoutSendingAndSaysSo() = runBlocking {
+        // #proj-mobile:#602: the answer is a status-less response for a request that never left the
+        // device; its diagnostics say so, so sync/changes can tell it from a transport http_0.
+        val nowMs = 1_800_000_000_000L
+        val expiredJwt = testJwt(iatSec = (nowMs / 1_000L) - 1_200L, expSec = (nowMs / 1_000L) - 300L)
+        val clock = RaftAccessTokenClock()
+        clock.learnFromFreshToken(expiredJwt, nowMs - 1_200_000L)
+        val store = InMemoryRaftAuthSessionStore(sampleSession(accessToken = expiredJwt, refreshToken = "refresh-1"))
+        val middleware =
+            RaftNetworkAuthMiddleware(
+                sessionStore = store,
+                authApi =
+                    FakeAuthApi(
+                        refreshTokenAssertion = "refresh-1",
+                        refreshResult = AuthApiResult.Failure(code = 0, errorBodyText = "network_timeout"),
+                    ),
+                accessTokenClock = clock,
+                nowMillis = { nowMs },
+            )
+        var blockCalls = 0
+        val response =
+            middleware.request(serverIdOverride = ServerId("server-1")) {
+                blockCalls += 1
+                HomeNetworkResponse(code = 200, bodyText = """{"ok":true}""")
+            }
+
+        assertEquals(0, response.code)
+        assertEquals(0, blockCalls)
+        val diagnostics = assertNotNull(response.transportDiagnostics)
+        assertTrue(diagnostics.startsWith(AUTH_REFRESH_FAILED_ENGINE_TOKEN), diagnostics)
+        assertTrue(diagnostics.contains("detail=$AUTH_REFRESH_FAILED_DETAIL_PROACTIVE"), diagnostics)
     }
 
     @Test

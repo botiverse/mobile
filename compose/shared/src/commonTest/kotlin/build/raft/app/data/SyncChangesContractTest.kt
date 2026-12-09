@@ -298,9 +298,61 @@ class SyncChangesContractTest {
     }
 
     @Test
-    fun `client side failure codes are exactly cancelled and gate_blocked`() {
+    fun `a request answered by a failed proactive refresh maps to auth_refresh_failed and was not sent`() {
+        val fetch =
+            assertIs<RaftSyncChangesFetch.Failed>(
+                syncChangesFetchOf(
+                    HomeNetworkResponse(
+                        code = 0,
+                        bodyText = null,
+                        errorBodyText = "network_timeout",
+                        transportDiagnostics =
+                            "engine=auth_refresh status=none kind=AUTH_REFRESH detail=proactive_refresh_failed refreshContract=none",
+                    )
+                )
+            )
+        assertEquals(RaftSyncChangesFetch.Failed(SYNC_CHANGES_FAILURE_AUTH_REFRESH_FAILED), fetch)
+        assertEquals(SYNC_CHANGES_FAILURE_AUTH_REFRESH_FAILED, fetch.transport?.notSentReason)
+    }
+
+    @Test
+    fun `a request whose refresh after a 401 failed maps to auth_refresh_failed but was sent`() {
+        val fetch =
+            assertIs<RaftSyncChangesFetch.Failed>(
+                syncChangesFetchOf(
+                    HomeNetworkResponse(
+                        code = 0,
+                        bodyText = null,
+                        errorBodyText = "network_timeout",
+                        transportDiagnostics =
+                            "engine=auth_refresh status=none kind=AUTH_REFRESH detail=refresh_after_401_failed refreshContract=none",
+                    )
+                )
+            )
+        assertEquals(SYNC_CHANGES_FAILURE_AUTH_REFRESH_FAILED, fetch.code)
+        assertEquals(null, fetch.transport?.notSentReason)
+    }
+
+    @Test
+    fun `a gate answer says it was not sent`() {
+        val fetch =
+            assertIs<RaftSyncChangesFetch.Failed>(
+                syncChangesFetchOf(
+                    HomeNetworkResponse(
+                        code = 0,
+                        bodyText = null,
+                        transportDiagnostics = "engine=reachability_gate status=none kind=CONNECT gate=open retryInMs=800 epoch=0",
+                    )
+                )
+            )
+        assertEquals(SYNC_CHANGES_FAILURE_GATE_BLOCKED, fetch.transport?.notSentReason)
+    }
+
+    @Test
+    fun `client side failure codes are exactly cancelled gate_blocked and auth_refresh_failed`() {
         assertTrue(isClientSideSyncChangesFailure(SYNC_CHANGES_FAILURE_CANCELLED))
         assertTrue(isClientSideSyncChangesFailure(SYNC_CHANGES_FAILURE_GATE_BLOCKED))
+        assertTrue(isClientSideSyncChangesFailure(SYNC_CHANGES_FAILURE_AUTH_REFRESH_FAILED))
         listOf("http_0", "timeout", "http_503", "preempted", "scope_retired").forEach { code ->
             kotlin.test.assertFalse(isClientSideSyncChangesFailure(code), code)
         }

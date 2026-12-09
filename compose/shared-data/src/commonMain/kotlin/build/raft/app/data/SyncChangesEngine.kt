@@ -379,7 +379,7 @@ import kotlin.time.TimeSource
     val timing: RaftSyncPullTiming = RaftSyncPullTiming(),
     /** Whether the pull ran or attempted a first-sync bootstrap (`null` when unavailable). */
     val firstSync: Boolean? = (result as? RaftSyncPullResult.Synced)?.firstSync,
-    /** Transport facts of the page request that failed the pull with no answer (`http_0`, `timeout`), else null. */
+    /** Transport facts of the page request that failed the pull with no answer (`http_0`, `timeout`, client-side codes), else null. */
     val failureTransport: RaftSyncFetchTransport? = null,
 )
 
