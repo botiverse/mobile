@@ -26,16 +26,28 @@ import androidx.compose.foundation.text.KeyboardOptions
 import build.raft.designsystem.components.rememberRaftKeyboardDismiss
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -95,6 +107,7 @@ import build.raft.designsystem.tokens.RaftRadius
 import build.raft.designsystem.tokens.RaftStroke
 import build.raft.designsystem.components.rememberRaftInteractionSource
 import kotlin.math.floor
+import kotlin.math.roundToInt
 
 /*
  * The Move dialog's target list (web TargetComputerList / targetComputerInfo /
@@ -711,6 +724,7 @@ internal fun AgentMigrationTargetList(
     onResetRuntimes: () -> Unit = {},
     onShowAllRuntimes: () -> Unit = {},
     pickerModelOverride: AgentMigrationTargetPickerModel? = null,
+    listSettled: Boolean = true,
 ) {
     val timeContext = currentRaftTimeContextProvider?.current
     val nowMillis = timeContext?.nowEpochMillis ?: defaultNowMillis()
@@ -747,6 +761,7 @@ internal fun AgentMigrationTargetList(
         initialQuery = initialQuery,
         onSelect = onSelect,
         onOpenDetails = { details = it },
+        listSettled = listSettled && picker.usageSettled,
     )
 
     targets.firstOrNull { it.id == details }?.let { computer ->
@@ -772,6 +787,28 @@ private fun AgentMigrationTargetOption.matchesSearch(needle: String): Boolean =
     label.lowercase().contains(needle) ||
         owner?.lowercase()?.contains(needle) == true ||
         description?.lowercase()?.contains(needle) == true
+
+/**
+ * Scroll offset (px) that centers a target row ([rowTopPx], [rowHeightPx]) inside a vertical
+ * scroll viewport of [viewportHeightPx], clamped to `0..maxScrollPx` (matching web
+ * `TargetComputerList.tsx` `scrollIntoView({ block: "center" })`).
+ */
+internal fun agentMigrationTargetCenterScrollOffset(
+    rowTopPx: Float,
+    rowHeightPx: Int,
+    viewportHeightPx: Int,
+    maxScrollPx: Int,
+): Int {
+    if (viewportHeightPx <= 0 || maxScrollPx <= 0) return 0
+    val rowCenterPx = rowTopPx + rowHeightPx / 2f
+    val targetPx = rowCenterPx - viewportHeightPx / 2f
+    return targetPx.roundToInt().coerceIn(0, maxScrollPx)
+}
+
+private data class AgentMigrationRowVerticalBounds(
+    val topPx: Float,
+    val heightPx: Int,
+)
 
 /**
  * Grouped radio target picker matching Web `TargetComputerList.tsx` (slock #17635):
@@ -800,6 +837,7 @@ private fun AgentMigrationGroupedTargetList(
     initialQuery: String,
     onSelect: (String) -> Unit,
     onOpenDetails: (String) -> Unit,
+    listSettled: Boolean = true,
 ) {
     val colors = RaftTheme.colors
     val typography = RaftTheme.typography
@@ -814,6 +852,96 @@ private fun AgentMigrationGroupedTargetList(
         }
     val noMatches = needle.isNotEmpty() && visible.none { it.matchesSearch(needle) }
     val frameShape = RoundedCornerShape(RaftRadius.Container)
+
+    val listScrollState = rememberScrollState()
+    var viewportHeightPx by remember { mutableIntStateOf(0) }
+    var contentCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    val rowCoordsByValue = remember { mutableMapOf<String, LayoutCoordinates>() }
+    var selectedRowBounds by remember { mutableStateOf<AgentMigrationRowVerticalBounds?>(null) }
+    var autoCenterDisabled by remember { mutableStateOf(initialQuery.isNotEmpty()) }
+    var autoCenterComplete by remember { mutableStateOf(false) }
+    var programmaticScrollInProgress by remember { mutableStateOf(false) }
+    val latestSelected by rememberUpdatedState(selected)
+
+    fun updateSelectedRowBounds() {
+        if (autoCenterDisabled || autoCenterComplete) return
+        val parent = contentCoords?.takeIf { it.isAttached }
+        val child = latestSelected?.let { rowCoordsByValue[it] }?.takeIf { it.isAttached }
+        selectedRowBounds =
+            if (parent != null && child != null) {
+                AgentMigrationRowVerticalBounds(
+                    topPx = parent.localPositionOf(child, Offset.Zero).y,
+                    heightPx = child.size.height,
+                )
+            } else {
+                null
+            }
+    }
+
+    val userScrollDetector =
+        remember {
+            object : NestedScrollConnection {
+                override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                    if (available.y != 0f) {
+                        autoCenterDisabled = true
+                    }
+                    return Offset.Zero
+                }
+            }
+        }
+
+    LaunchedEffect(listScrollState) {
+        snapshotFlow { listScrollState.isScrollInProgress && !programmaticScrollInProgress }
+            .collect { userScrolling ->
+                if (userScrolling) {
+                    autoCenterDisabled = true
+                }
+            }
+    }
+
+    val visibleKeys = remember(visible) { visible.map { it.value } }
+    LaunchedEffect(
+        selected,
+        visibleKeys,
+        listSettled,
+        autoCenterDisabled,
+        autoCenterComplete,
+        viewportHeightPx,
+        listScrollState.maxValue,
+        selectedRowBounds,
+    ) {
+        if (autoCenterDisabled || autoCenterComplete) return@LaunchedEffect
+        val currentSelected = selected ?: return@LaunchedEffect
+        withFrameNanos { }
+        if (autoCenterDisabled || autoCenterComplete) return@LaunchedEffect
+        val maxScroll = listScrollState.maxValue
+        if (maxScroll == Int.MAX_VALUE) return@LaunchedEffect
+        val viewport = viewportHeightPx
+        if (viewport <= 0) return@LaunchedEffect
+        val parent = contentCoords?.takeIf { it.isAttached } ?: return@LaunchedEffect
+        val row = rowCoordsByValue[currentSelected]?.takeIf { it.isAttached } ?: return@LaunchedEffect
+        val rowHeightPx = row.size.height
+        if (rowHeightPx <= 0) return@LaunchedEffect
+        val rowTopPx = parent.localPositionOf(row, Offset.Zero).y
+        val targetScroll =
+            agentMigrationTargetCenterScrollOffset(
+                rowTopPx = rowTopPx,
+                rowHeightPx = rowHeightPx,
+                viewportHeightPx = viewport,
+                maxScrollPx = maxScroll,
+            )
+        if (listScrollState.value != targetScroll) {
+            programmaticScrollInProgress = true
+            try {
+                listScrollState.scrollTo(targetScroll)
+            } finally {
+                programmaticScrollInProgress = false
+            }
+        }
+        if (listSettled) {
+            autoCenterComplete = true
+        }
+    }
 
     val searchPlaceholder = stringResource(Res.string.agent_migration_target_search)
     val clearSearchLabel = stringResource(Res.string.agent_migration_target_clear_search)
@@ -830,6 +958,7 @@ private fun AgentMigrationGroupedTargetList(
                 RaftTextField(
                     value = query,
                     onValueChange = { next ->
+                        autoCenterDisabled = true
                         query = next
                         pinned = selected
                     },
@@ -842,6 +971,7 @@ private fun AgentMigrationGroupedTargetList(
                             {
                                 RaftTextFieldClearAction(
                                     onClear = {
+                                        autoCenterDisabled = true
                                         query = ""
                                         pinned = selected
                                     },
@@ -864,7 +994,10 @@ private fun AgentMigrationGroupedTargetList(
                 ) {
                     AgentMigrationTargetSortMenu(
                         sort = sort,
-                        onSelect = onSortChange,
+                        onSelect = { next ->
+                            autoCenterDisabled = true
+                            onSortChange(next)
+                        },
                         enabled = enabled && hasTargets,
                     )
                     AgentMigrationTargetRuntimeFilter(
@@ -874,8 +1007,14 @@ private fun AgentMigrationGroupedTargetList(
                         agentName = agentName,
                         isDefault = runtimesAreDefault,
                         enabled = enabled && hasTargets,
-                        onToggle = onToggleRuntime,
-                        onReset = onResetRuntimes,
+                        onToggle = { runtime ->
+                            autoCenterDisabled = true
+                            onToggleRuntime(runtime)
+                        },
+                        onReset = {
+                            autoCenterDisabled = true
+                            onResetRuntimes()
+                        },
                     )
                 }
             },
@@ -896,7 +1035,14 @@ private fun AgentMigrationGroupedTargetList(
                     .border(RaftStroke.Hairline, colors.lineHairline, frameShape)
                     .padding(4.dp)
                     .heightIn(max = RaftChoiceListDefaults.ScrollMaxHeight)
-                    .verticalScroll(rememberScrollState())
+                    .testTag(AgentMigrationTargetTestTags.ScrollList)
+                    .onSizeChanged { viewportHeightPx = it.height }
+                    .nestedScroll(userScrollDetector)
+                    .verticalScroll(listScrollState)
+                    .onGloballyPositioned { coords ->
+                        contentCoords = coords
+                        updateSelectedRowBounds()
+                    }
                     .selectableGroup(),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
@@ -930,7 +1076,10 @@ private fun AgentMigrationGroupedTargetList(
                         if (offerShowAll) {
                             RaftTextLink(
                                 text = stringResource(Res.string.agent_migration_target_runtime_show_all),
-                                onClick = onShowAllRuntimes,
+                                onClick = {
+                                    autoCenterDisabled = true
+                                    onShowAllRuntimes()
+                                },
                                 enabled = enabled,
                                 style = typography.callout,
                                 modifier = Modifier.testTag(AgentMigrationTargetTestTags.RuntimeShowAll),
@@ -938,7 +1087,10 @@ private fun AgentMigrationGroupedTargetList(
                         } else if (!runtimesAreDefault) {
                             RaftTextLink(
                                 text = stringResource(Res.string.agent_migration_target_runtime_clear),
-                                onClick = onResetRuntimes,
+                                onClick = {
+                                    autoCenterDisabled = true
+                                    onResetRuntimes()
+                                },
                                 enabled = enabled,
                                 style = typography.callout,
                                 modifier = Modifier.testTag(AgentMigrationTargetTestTags.RuntimeReset),
@@ -975,12 +1127,29 @@ private fun AgentMigrationGroupedTargetList(
                         renderedGroups += 1
                         groupRows.forEach { row ->
                             key(row.value) {
+                                DisposableEffect(row.value) {
+                                    onDispose {
+                                        rowCoordsByValue.remove(row.value)
+                                    }
+                                }
                                 AgentMigrationGroupedTargetRow(
                                     row = row,
                                     selected = row.value == selected,
                                     enabled = enabled,
-                                    onSelect = { onSelect(row.value) },
+                                    onSelect = {
+                                        autoCenterDisabled = true
+                                        onSelect(row.value)
+                                    },
                                     onOpenDetails = { onOpenDetails(row.value) },
+                                    modifier =
+                                        Modifier
+                                            .testTag(AgentMigrationTargetTestTags.row(row.value))
+                                            .onGloballyPositioned { coords ->
+                                                rowCoordsByValue[row.value] = coords
+                                                if (row.value == latestSelected) {
+                                                    updateSelectedRowBounds()
+                                                }
+                                            },
                                 )
                             }
                         }
@@ -1064,6 +1233,7 @@ private fun AgentMigrationGroupedTargetRow(
     enabled: Boolean,
     onSelect: () -> Unit,
     onOpenDetails: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val colors = RaftTheme.colors
     val typography = RaftTheme.typography
@@ -1072,7 +1242,7 @@ private fun AgentMigrationGroupedTargetRow(
     val metaColor = if (rowEnabled) colors.foregroundMuted else colors.foregroundDisabled
     val source = rememberRaftInteractionSource()
 
-    Box(Modifier.fillMaxWidth()) {
+    Box(modifier.fillMaxWidth()) {
         Row(
             modifier =
                 Modifier

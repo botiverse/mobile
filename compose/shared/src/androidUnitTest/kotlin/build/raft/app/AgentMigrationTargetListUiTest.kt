@@ -34,7 +34,10 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.unit.dp
+import kotlin.math.abs
 import build.raft.app.data.AgentMigrationDataSource
 import build.raft.app.data.AgentMigrationIntent
 import build.raft.app.data.AgentMigrationStartResult
@@ -739,6 +742,342 @@ class AgentMigrationTargetListUiTest {
             onNodeWithTag(AgentMigrationTargetTestTags.info("m-only-dep"), useUnmergedTree = true)
                 .assertIsDisplayed()
             assertEquals(listOf("2 agents"), infoFacts("m-only-dep"))
+        }
+
+    @Test
+    fun centerScrollOffsetCalculatesClampedCenter() {
+        // Exact centering in the middle of the scrollable range.
+        assertEquals(
+            280,
+            agentMigrationTargetCenterScrollOffset(
+                rowTopPx = 400f,
+                rowHeightPx = 60,
+                viewportHeightPx = 300,
+                maxScrollPx = 800,
+            ),
+        )
+        // Clamped to 0 when the row is already near the top.
+        assertEquals(
+            0,
+            agentMigrationTargetCenterScrollOffset(
+                rowTopPx = 10f,
+                rowHeightPx = 60,
+                viewportHeightPx = 300,
+                maxScrollPx = 800,
+            ),
+        )
+        // Clamped to maxScrollPx when the row is near the bottom.
+        assertEquals(
+            800,
+            agentMigrationTargetCenterScrollOffset(
+                rowTopPx = 1040f,
+                rowHeightPx = 60,
+                viewportHeightPx = 300,
+                maxScrollPx = 800,
+            ),
+        )
+        // Returns 0 when content fits inside viewport or viewport is not measured.
+        assertEquals(
+            0,
+            agentMigrationTargetCenterScrollOffset(
+                rowTopPx = 120f,
+                rowHeightPx = 60,
+                viewportHeightPx = 300,
+                maxScrollPx = 0,
+            ),
+        )
+        assertEquals(
+            0,
+            agentMigrationTargetCenterScrollOffset(
+                rowTopPx = 120f,
+                rowHeightPx = 60,
+                viewportHeightPx = 0,
+                maxScrollPx = 400,
+            ),
+        )
+    }
+
+    @Test
+    fun preselectedTargetBelowFoldScrollsToCenterOnOpen() =
+        runRobolectricComposeUiTest {
+            val prefs = KeyValueAgentMigrationTargetPreferenceRepository(MapPreferenceStore())
+            val computers =
+                listOf(
+                    AgentMigrationComputer(id = sourceId, name = "Source", isComputer = true, online = true, mine = true, runtimes = listOf("claude")),
+                ) +
+                    (1..16).map { index ->
+                        AgentMigrationComputer(
+                            id = "m-$index",
+                            name = "Computer ${index.toString().padStart(2, '0')}",
+                            isComputer = true,
+                            online = true,
+                            mine = index <= 8,
+                            ownerName = if (index <= 8) null else "Tao",
+                            agentCount = index,
+                            runtimes = listOf("claude"),
+                        )
+                    }
+            val eligibility = (1..16).associate { index -> "m-$index" to AgentMigrationTargetEligibility(ok = true, reasons = emptyList()) }
+            val dataSource = FakeDataSource(eligibility)
+
+            setContent {
+                MigrationFixtureHost {
+                    CompositionLocalProvider(LocalRaftTimeContextProvider provides RaftTimeContextProvider(RaftTimeContext(0, now))) {
+                        val scope = rememberCoroutineScope()
+                        val store =
+                            remember {
+                                AgentMigrationStore(dataSource, scope).also {
+                                    it.dispatch(AgentMigrationIntent.PrepareStart(agentId, checkPlan = false))
+                                }
+                            }
+                        val state by store.state.collectAsState()
+                        val inputs =
+                            AgentMigrationSectionInputs(
+                                sourceMachineId = sourceId,
+                                computers = computers,
+                                hostedAvailable = false,
+                                proGate = RaftProGateDecision.Allowed,
+                                proGateChecking = false,
+                                onIntent = store::dispatch,
+                                onOpenBilling = {},
+                                onCopy = {},
+                                formatTimestamp = { it },
+                                onAgentPlacementChanged = {},
+                                agentRuntime = "claude",
+                                agentName = "Atlas",
+                                nowMillis = { now },
+                            )
+                        AgentMigrationStartDialog(
+                            state = state,
+                            inputs = inputs,
+                            initialTarget = "m-11",
+                            onStart = { _, _, _ -> },
+                            onDismiss = {},
+                            sortPreferences = prefs,
+                        )
+                    }
+                }
+            }
+
+            waitForIdle()
+
+            val viewport = onNodeWithTag(AgentMigrationTargetTestTags.ScrollList).fetchSemanticsNode().boundsInRoot
+            val selectedRow = onNodeWithTag(AgentMigrationTargetTestTags.row("m-11"), useUnmergedTree = true).fetchSemanticsNode()
+            val firstRow = onNodeWithTag(AgentMigrationTargetTestTags.row("m-1"), useUnmergedTree = true).fetchSemanticsNode()
+            val viewportCenterY = (viewport.top + viewport.bottom) / 2f
+            val selectedCenterY = selectedRow.positionInRoot.y + selectedRow.size.height / 2f
+            val firstRowBottom = firstRow.positionInRoot.y + firstRow.size.height
+            assertTrue(
+                firstRowBottom <= viewport.top + 1f,
+                "Expected list to scroll past first row (firstBottom=$firstRowBottom, viewport=$viewport)",
+            )
+            assertTrue(
+                abs(selectedCenterY - viewportCenterY) <= 2f,
+                "Expected preselected row to be centered in viewport (selectedCenterY=$selectedCenterY, viewport=$viewport)",
+            )
+        }
+
+    @Test
+    fun preselectedTargetStaysCenteredWhenOptionsReorderDuringSettling() =
+        runRobolectricComposeUiTest {
+            var settled by mutableStateOf(false)
+            var targets by mutableStateOf(
+                (1..16).map { index ->
+                    AgentMigrationComputer(
+                        id = "m-$index",
+                        name = "Computer ${index.toString().padStart(2, '0')}",
+                        isComputer = true,
+                        online = true,
+                        mine = true,
+                        agentCount = index,
+                        runtimes = listOf("claude"),
+                    )
+                },
+            )
+
+            setContent {
+                MigrationFixtureHost {
+                    AgentMigrationTargetList(
+                        targets = targets,
+                        hostedOption = null,
+                        selected = "m-12",
+                        enabled = true,
+                        agentRuntime = "claude",
+                        agentName = "Atlas",
+                        usage = null,
+                        onSelect = {},
+                        sort = AgentMigrationTargetSort.FewestAgents,
+                        runtimeFilter = listOf("claude"),
+                        runtimesAreDefault = true,
+                        listSettled = settled,
+                    )
+                }
+            }
+
+            waitForIdle()
+
+            val viewportBefore = onNodeWithTag(AgentMigrationTargetTestTags.ScrollList).fetchSemanticsNode().boundsInRoot
+            val rowBefore = onNodeWithTag(AgentMigrationTargetTestTags.row("m-12"), useUnmergedTree = true).fetchSemanticsNode()
+            val firstTopBefore = onNodeWithTag(AgentMigrationTargetTestTags.row("m-1"), useUnmergedTree = true).fetchSemanticsNode().positionInRoot.y
+            val rowBeforeCenterY = rowBefore.positionInRoot.y + rowBefore.size.height / 2f
+            assertTrue(
+                abs(rowBeforeCenterY - (viewportBefore.top + viewportBefore.bottom) / 2f) <= 2f,
+                "Expected initial preselected row centered before settling (rowCenterY=$rowBeforeCenterY, viewport=$viewportBefore)",
+            )
+
+            // Reorder during load settling: m-12 moves from index 11 up to index 6 as load finishes.
+            targets =
+                targets.map { computer ->
+                    when (computer.id) {
+                        "m-12" -> computer.copy(agentCount = 6)
+                        else -> {
+                            val idx = computer.id.removePrefix("m-").toInt()
+                            computer.copy(agentCount = if (idx >= 6) idx + 1 else idx)
+                        }
+                    }
+                }
+            settled = true
+            waitForIdle()
+
+            val viewportAfter = onNodeWithTag(AgentMigrationTargetTestTags.ScrollList).fetchSemanticsNode().boundsInRoot
+            val rowAfter = onNodeWithTag(AgentMigrationTargetTestTags.row("m-12"), useUnmergedTree = true).fetchSemanticsNode()
+            val firstTopAfter = onNodeWithTag(AgentMigrationTargetTestTags.row("m-1"), useUnmergedTree = true).fetchSemanticsNode().positionInRoot.y
+            val rowAfterCenterY = rowAfter.positionInRoot.y + rowAfter.size.height / 2f
+            assertTrue(
+                firstTopAfter > firstTopBefore + 10f,
+                "Expected scroll offset to adjust upward after reorder (firstTopBefore=$firstTopBefore, firstTopAfter=$firstTopAfter)",
+            )
+            assertTrue(
+                abs(rowAfterCenterY - (viewportAfter.top + viewportAfter.bottom) / 2f) <= 2f,
+                "Expected preselected row to remain centered after settling reorder (rowCenterY=$rowAfterCenterY, viewport=$viewportAfter)",
+            )
+        }
+
+    @Test
+    fun manualSelectionDoesNotReCenterList() =
+        runRobolectricComposeUiTest {
+            val targets =
+                (1..16).map { index ->
+                    AgentMigrationComputer(
+                        id = "m-$index",
+                        name = "Computer ${index.toString().padStart(2, '0')}",
+                        isComputer = true,
+                        online = true,
+                        mine = true,
+                        agentCount = index,
+                        runtimes = listOf("claude"),
+                    )
+                }
+            var selected by mutableStateOf<String?>("m-10")
+
+            setContent {
+                MigrationFixtureHost {
+                    AgentMigrationTargetList(
+                        targets = targets,
+                        hostedOption = null,
+                        selected = selected,
+                        enabled = true,
+                        agentRuntime = "claude",
+                        agentName = "Atlas",
+                        usage = null,
+                        onSelect = { selected = it },
+                        sort = AgentMigrationTargetSort.FewestAgents,
+                        runtimeFilter = listOf("claude"),
+                        runtimesAreDefault = true,
+                        listSettled = true,
+                    )
+                }
+            }
+
+            waitForIdle()
+
+            val viewport = onNodeWithTag(AgentMigrationTargetTestTags.ScrollList).fetchSemanticsNode().boundsInRoot
+            val row10 = onNodeWithTag(AgentMigrationTargetTestTags.row("m-10"), useUnmergedTree = true).fetchSemanticsNode()
+            val row10CenterY = row10.positionInRoot.y + row10.size.height / 2f
+            assertTrue(
+                abs(row10CenterY - (viewport.top + viewport.bottom) / 2f) <= 2f,
+                "Expected preselected m-10 centered initially (row10CenterY=$row10CenterY, viewport=$viewport)",
+            )
+
+            // m-11 sits visible below m-10; tapping it must not auto-scroll/re-center the list.
+            val row11TopBeforeClick = onNodeWithTag(AgentMigrationTargetTestTags.row("m-11"), useUnmergedTree = true).fetchSemanticsNode().positionInRoot.y
+            onNodeWithText("Computer 11").performClick()
+            waitForIdle()
+
+            assertEquals("m-11", selected)
+            val row11TopAfterClick = onNodeWithTag(AgentMigrationTargetTestTags.row("m-11"), useUnmergedTree = true).fetchSemanticsNode().positionInRoot.y
+            assertTrue(
+                abs(row11TopAfterClick - row11TopBeforeClick) <= 1f,
+                "Manual selection must not jump scroll position (before=$row11TopBeforeClick, after=$row11TopAfterClick)",
+            )
+        }
+
+    @Test
+    fun manualScrollDisablesFurtherAutoCenteringDuringSettling() =
+        runRobolectricComposeUiTest {
+            var settled by mutableStateOf(false)
+            var targets by mutableStateOf(
+                (1..16).map { index ->
+                    AgentMigrationComputer(
+                        id = "m-$index",
+                        name = "Computer ${index.toString().padStart(2, '0')}",
+                        isComputer = true,
+                        online = true,
+                        mine = true,
+                        agentCount = index,
+                        runtimes = listOf("claude"),
+                    )
+                },
+            )
+
+            setContent {
+                MigrationFixtureHost {
+                    AgentMigrationTargetList(
+                        targets = targets,
+                        hostedOption = null,
+                        selected = "m-12",
+                        enabled = true,
+                        agentRuntime = "claude",
+                        agentName = "Atlas",
+                        usage = null,
+                        onSelect = {},
+                        sort = AgentMigrationTargetSort.FewestAgents,
+                        runtimeFilter = listOf("claude"),
+                        runtimesAreDefault = true,
+                        listSettled = settled,
+                    )
+                }
+            }
+
+            waitForIdle()
+
+            // User manually scrolls upward before settling completes.
+            onNodeWithTag(AgentMigrationTargetTestTags.ScrollList).performTouchInput { swipeDown() }
+            waitForIdle()
+
+            val viewport = onNodeWithTag(AgentMigrationTargetTestTags.ScrollList).fetchSemanticsNode().boundsInRoot
+            val row12AfterSwipe = onNodeWithTag(AgentMigrationTargetTestTags.row("m-12"), useUnmergedTree = true).fetchSemanticsNode()
+            val viewportCenterY = (viewport.top + viewport.bottom) / 2f
+            val row12CenterAfterSwipe = row12AfterSwipe.positionInRoot.y + row12AfterSwipe.size.height / 2f
+            assertTrue(
+                abs(row12CenterAfterSwipe - viewportCenterY) > 20f,
+                "Expected manual swipe to move m-12 away from viewport center (row12Center=$row12CenterAfterSwipe, viewport=$viewport)",
+            )
+
+            // Settling completes with m-12 moving near the bottom: scroll must NOT snap back to center m-12.
+            targets =
+                targets.map { computer ->
+                    if (computer.id == "m-12") computer.copy(agentCount = 99) else computer
+                }
+            settled = true
+            waitForIdle()
+
+            val row12AfterSettle = onNodeWithTag(AgentMigrationTargetTestTags.row("m-12"), useUnmergedTree = true).fetchSemanticsNode()
+            val row12CenterAfterSettle = row12AfterSettle.positionInRoot.y + row12AfterSettle.size.height / 2f
+            assertTrue(
+                abs(row12CenterAfterSettle - viewportCenterY) > 20f,
+                "Settling must not override user's manual scroll (row12Center=$row12CenterAfterSettle, viewport=$viewport)",
+            )
         }
 
     /** The "·"s placed on [machineId]'s facts line (a [RaftChoiceListMetaLine]): none where a group starts a line. */
