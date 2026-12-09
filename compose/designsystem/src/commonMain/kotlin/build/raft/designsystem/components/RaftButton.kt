@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -681,6 +682,12 @@ fun RaftButton(
      * also widens a desktop-sized one.
      */
     widenTouchTarget: Boolean = false,
+    /**
+     * The label wraps and shows in full (taller than [RaftButtonSize]'s height when it needs the
+     * lines; a question card's option, at most 40 characters) instead of ending in an ellipsis.
+     * Icons stay on the first line. [trailingText] is not supported together with it.
+     */
+    wrapLabel: Boolean = false,
 ) {
     // raft-ui 0.23 (#727): stacked full width (a dialog footer that didn't fit, a sheet's
     // actions), a ghost text button takes the ink frame of `default`, so it reads as a button.
@@ -705,7 +712,7 @@ fun RaftButton(
         modifier =
             modifier
                 .raftSlot("button")
-                .height(metrics.height)
+                .then(if (wrapLabel) Modifier.heightIn(min = metrics.height) else Modifier.height(metrics.height))
                 // raft-ui 0.116.0 `--label-inset` (ghost `xs`/`sm`/`md`): its label's distance from the
                 // edge, inside the 1.5dp border, 12dp (10 with a leading icon). A stacked
                 // RaftPanelNotice pulls it out by that much so the label starts with the text.
@@ -733,9 +740,9 @@ fun RaftButton(
             },
     ) {
         Row(
-            modifier = Modifier.padding(start = start, end = end),
+            modifier = Modifier.padding(start = start, end = end).then(if (wrapLabel) Modifier.padding(vertical = 6.dp) else Modifier),
             horizontalArrangement = Arrangement.spacedBy(metrics.gap, Alignment.CenterHorizontally),
-            verticalAlignment = Alignment.CenterVertically,
+            verticalAlignment = if (wrapLabel) Alignment.Top else Alignment.CenterVertically,
         ) {
             if (leadingIcon != null) {
                 Box(Modifier.size(metrics.iconSize), contentAlignment = Alignment.Center) { leadingIcon() }
@@ -750,7 +757,7 @@ fun RaftButton(
                     trailingIcon = trailingIcon?.let { icon -> { Box(Modifier.size(metrics.iconSize), contentAlignment = Alignment.Center) { icon() } } },
                 )
             } else {
-                RaftButtonLabel(text = text, trailingText = null, style = textStyle, ink = look.ink)
+                RaftButtonLabel(text = text, trailingText = null, style = textStyle, ink = look.ink, wrap = wrapLabel)
                 if (trailingIcon != null) {
                     Box(Modifier.size(metrics.iconSize), contentAlignment = Alignment.Center) { trailingIcon() }
                 }
@@ -776,9 +783,14 @@ private fun RaftButtonLabel(
     style: TextStyle,
     ink: Color,
     trailingIcon: (@Composable () -> Unit)? = null,
+    wrap: Boolean = false,
 ) {
     if (trailingText == null) {
-        RaftText(text = text, style = style, color = ink, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+        if (wrap) {
+            RaftText(text = text, style = style, color = ink)
+        } else {
+            RaftText(text = text, style = style, color = ink, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+        }
         return
     }
     Layout(

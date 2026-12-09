@@ -941,6 +941,7 @@ private fun QuestionButtons(
                 // The chosen answer stays readable while it waits for Undo or is sent; the rest wait.
                 enabled = canSubmit && (!busy || chosen),
                 loading = submitting && chosen,
+                wrapLabel = true,
             )
         }
         if (other != null) {
@@ -955,6 +956,7 @@ private fun QuestionButtons(
                 },
                 variant = RaftButtonVariant.Default,
                 enabled = canSubmit && (!busy || otherChosen),
+                wrapLabel = true,
             )
         }
     }
