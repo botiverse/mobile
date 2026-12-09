@@ -142,6 +142,7 @@ import build.raft.designsystem.components.RaftTaskStatusBadgeSize
 import build.raft.designsystem.components.RaftTaskStatusPixel
 import build.raft.designsystem.components.RaftTooltip
 import build.raft.designsystem.components.RaftMentionMarker
+import build.raft.designsystem.components.RaftMutedCount
 import build.raft.designsystem.components.RaftUnreadCount
 import build.raft.designsystem.components.RaftQuietUnreadDot
 import build.raft.designsystem.components.raftUnreadCountText
@@ -519,6 +520,11 @@ internal data class ActivityConversationRowModel(
     val unreadCount: Int,
     val showUnreadCount: Boolean,
     /**
+     * A muted row that still has unread (from before the mute): the grey count after the bell
+     * (web `InboxRow` `SidebarItemMeta`, slock#18723). Null when not muted or read.
+     */
+    val mutedUnreadCount: Int? = null,
+    /**
      * Marked unread with nothing counted (botiverse/slock #11795, web `conversation-card-marked-unread`):
      * the quiet unread dot where the count would be.
      */
@@ -853,6 +859,7 @@ internal fun InboxItem.activityConversationRowModel(
         showMentionMarker = selectedFilter != InboxFilter.Mentions && hasMention && unread > 0,
         unreadCount = unread,
         showUnreadCount = !muted && unread > 0,
+        mutedUnreadCount = if (muted && unread > 0) unread else null,
         showMarkedUnreadDot = !muted && markedDot,
         hasDraft = hasDraft,
         taskNumber = taskNumber.takeIf { kind == InboxItemKind.Thread && !taskConversationRow && taskStatus != null },
@@ -2108,8 +2115,10 @@ private fun ActivityConversationMarks(
             RaftMentionMarker(contentDescription = stringResource(Res.string.activity_list_mentioned_you))
         }
         when {
-            model.muted ->
+            model.muted -> {
                 RaftLucideIcon(RaftLucideIconName.BellOff, Modifier.size(14.dp), color = raftArgbHex(colors.foregroundHint))
+                model.mutedUnreadCount?.let { RaftMutedCount(it) }
+            }
             model.showUnreadCount ->
                 RaftUnreadCount(
                     model.unreadCount,

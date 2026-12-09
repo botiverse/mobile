@@ -249,6 +249,22 @@ class ActivityConversationListTest {
     }
 
     @Test
+    fun mutedRowWithUnreadKeepsAGreyCountBesideTheBell() {
+        val muted = channel("channel:random", "random", unread = 3)
+        val mutedContext = context.copy(mutedChannelIds = setOf("random"))
+        val model = muted.activityConversationRowModel(mutedContext, InboxFilter.All)
+        assertTrue(model.muted)
+        assertEquals(3, model.mutedUnreadCount)
+        assertFalse(model.showUnreadCount)
+        assertNull(model.unreadCountLabel())
+        assertFalse(model.strong)
+        val read = muted.copy(unreadCount = 0).activityConversationRowModel(mutedContext, InboxFilter.All)
+        assertTrue(read.muted)
+        assertNull(read.mutedUnreadCount)
+        assertNull(channel("channel:a", "a", unread = 3).activityConversationRowModel(context, InboxFilter.All).mutedUnreadCount)
+    }
+
+    @Test
     fun mentionMarkerHidesUnderTheMentionsFilterAndWhenRead() {
         val unread = channel("channel:a", "a", unread = 1, mention = true)
         assertTrue(unread.activityConversationRowModel(context, InboxFilter.Unread).showMentionMarker)
