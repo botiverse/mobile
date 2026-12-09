@@ -255,7 +255,7 @@ class SyncChangesContractTest {
                     transportDiagnostics = "engine=reachability_gate status=none kind=CONNECT gate=open retryInMs=800 epoch=0",
                 )
             )
-        assertEquals(RaftSyncChangesFetch.Failed(SYNC_CHANGES_FAILURE_GATE_BLOCKED), fetch)
+        assertEquals(SYNC_CHANGES_FAILURE_GATE_BLOCKED, assertIs<RaftSyncChangesFetch.Failed>(fetch).code)
     }
 
     @Test
@@ -307,16 +307,21 @@ class SyncChangesContractTest {
                         bodyText = null,
                         errorBodyText = "network_timeout",
                         transportDiagnostics =
-                            "engine=auth_refresh status=none kind=AUTH_REFRESH detail=proactive_refresh_failed refreshContract=none",
+                            "engine=auth_refresh status=none kind=AUTH_REFRESH detail=proactive_refresh_failed " +
+                                "refreshFailure=cancelled reusedConnection=true refreshContract=refresh_replay_window_elapsed",
                     )
                 )
             )
-        assertEquals(RaftSyncChangesFetch.Failed(SYNC_CHANGES_FAILURE_AUTH_REFRESH_FAILED), fetch)
-        assertEquals(SYNC_CHANGES_FAILURE_AUTH_REFRESH_FAILED, fetch.transport?.notSentReason)
+        assertEquals(SYNC_CHANGES_FAILURE_AUTH_REFRESH_FAILED, fetch.code)
+        // Why the refresh got no reply is the transport fact (AndyLok's stuck auth/refresh case).
+        assertEquals(
+            RaftSyncFetchTransport(kind = "cancelled", reusedConnection = true, notSentReason = SYNC_CHANGES_FAILURE_AUTH_REFRESH_FAILED),
+            fetch.transport,
+        )
     }
 
     @Test
-    fun `a request whose refresh after a 401 failed maps to auth_refresh_failed but was sent`() {
+    fun `a request whose refresh after a 401 failed was answered and stays a counted failure`() {
         val fetch =
             assertIs<RaftSyncChangesFetch.Failed>(
                 syncChangesFetchOf(
@@ -325,12 +330,31 @@ class SyncChangesContractTest {
                         bodyText = null,
                         errorBodyText = "network_timeout",
                         transportDiagnostics =
-                            "engine=auth_refresh status=none kind=AUTH_REFRESH detail=refresh_after_401_failed refreshContract=none",
+                            "engine=auth_refresh status=none kind=AUTH_REFRESH detail=refresh_after_401_failed " +
+                                "refreshFailure=timeout refreshContract=none",
                     )
                 )
             )
-        assertEquals(SYNC_CHANGES_FAILURE_AUTH_REFRESH_FAILED, fetch.code)
-        assertEquals(null, fetch.transport?.notSentReason)
+        assertEquals("timeout", fetch.code)
+        assertTrue(isTransientSyncChangesFailure(fetch.code))
+        assertEquals(RaftSyncFetchTransport(kind = "timeout", reusedConnection = null), fetch.transport)
+
+        val reset =
+            assertIs<RaftSyncChangesFetch.Failed>(
+                syncChangesFetchOf(
+                    HomeNetworkResponse(
+                        code = 0,
+                        bodyText = null,
+                        errorBodyText = "network_request_lifecycle_retired",
+                        transportDiagnostics =
+                            "engine=auth_refresh status=none kind=AUTH_REFRESH detail=refresh_after_401_failed " +
+                                "refreshFailure=cancelled refreshContract=none",
+                    )
+                )
+            )
+        // A retired refresh after a 401 is still the server's 401: not `cancelled`.
+        assertEquals("http_0", reset.code)
+        assertEquals("cancelled", reset.transport?.kind)
     }
 
     @Test

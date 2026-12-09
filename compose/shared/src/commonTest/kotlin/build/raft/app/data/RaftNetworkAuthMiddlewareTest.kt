@@ -9,6 +9,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
@@ -781,7 +782,13 @@ class RaftNetworkAuthMiddlewareTest {
                 authApi =
                     FakeAuthApi(
                         refreshTokenAssertion = "refresh-1",
-                        refreshResult = AuthApiResult.Failure(code = 0, errorBodyText = "network_timeout"),
+                        refreshResult =
+                            AuthApiResult.Failure(
+                                code = 0,
+                                errorBodyText = "network_timeout",
+                                contractCode = "replay window=elapsed",
+                                transportDiagnostics = "engine=ktor_darwin status=none kind=TIMEOUT rawCode=none detail=timeout reusedConnection=true",
+                            ),
                     ),
                 accessTokenClock = clock,
                 nowMillis = { nowMs },
@@ -798,6 +805,15 @@ class RaftNetworkAuthMiddlewareTest {
         val diagnostics = assertNotNull(response.transportDiagnostics)
         assertTrue(diagnostics.startsWith(AUTH_REFRESH_FAILED_ENGINE_TOKEN), diagnostics)
         assertTrue(diagnostics.contains("detail=$AUTH_REFRESH_FAILED_DETAIL_PROACTIVE"), diagnostics)
+        assertTrue(diagnostics.contains("$AUTH_REFRESH_FAILURE_KEY=timeout"), diagnostics)
+        assertTrue(diagnostics.contains("reusedConnection=true"), diagnostics)
+        // The contract code is one token: no space or `=` can split the diagnostics.
+        assertTrue(diagnostics.endsWith("refreshContract=replay_window_elapsed"), diagnostics)
+
+        val fetch = assertIs<RaftSyncChangesFetch.Failed>(syncChangesFetchOf(response))
+        assertEquals(SYNC_CHANGES_FAILURE_AUTH_REFRESH_FAILED, fetch.code)
+        assertEquals("timeout", fetch.transport?.kind)
+        assertEquals(SYNC_CHANGES_FAILURE_AUTH_REFRESH_FAILED, fetch.transport?.notSentReason)
     }
 
     @Test

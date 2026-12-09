@@ -56,11 +56,15 @@ import kotlin.random.Random
     }
 
     /**
-     * A pull of [key] ended with [result]. A first transient failure that kept the cursor, in a
-     * pull that was not itself the retry ([wasRetry]), schedules [retry] once after [delayMillis].
+     * A pull of [key] ended with [result]. A first transient failure that kept the cursor, or a
+     * client-side failure ([isClientSideSyncChangesFailure]) with or without a cursor, in a pull that
+     * was not itself the retry ([wasRetry]), schedules [retry] once after [delayMillis]. The client-side
+     * case matters with no cursor (a first sync after sign-in or server select): it asks for no
+     * full-refetch fallback (#proj-mobile:#602), so without the retry it would wait for another trigger.
      */
     fun onPullFinished(key: RaftSyncScope, result: RaftSyncPullResult, wasRetry: Boolean, retry: suspend () -> Unit) {
-        if (wasRetry || result !is RaftSyncPullResult.Failed || !result.cursorKept) return
+        if (wasRetry || result !is RaftSyncPullResult.Failed) return
+        if (!result.cursorKept && !isClientSideSyncChangesFailure(result.code)) return
         val waitMillis = delayMillis()
         lateinit var job: Job
         job =

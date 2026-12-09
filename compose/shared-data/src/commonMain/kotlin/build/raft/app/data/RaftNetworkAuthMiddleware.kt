@@ -428,10 +428,45 @@ private fun HomeNetworkResponse.asSessionExpired(): HomeNetworkResponse =
  * (#proj-mobile:#602): `proactive_refresh_failed` never sent the request (its stored token had expired
  * and the refresh ahead of it failed), `refresh_after_401_failed` sent it, got a 401, and the refresh
  * after it failed. Callers that tell "never sent" apart read it (`sync/changes`: `auth_refresh_failed`).
+ *
+ * `refreshFailure=` says why the refresh got no status ([AUTH_REFRESH_FAILURE_KEY]): `gate_blocked`,
+ * `cancelled` (retired at a visibility edge, or the platform cancelled it), or the `mobile.http.client`
+ * `error_code` of its transport failure (`timeout`, `reset`, `offline`, ...); `reusedConnection=` is
+ * the refresh's own, when its transport said; `refreshContract=` the coordinator's contract code
+ * (`refresh_replay_window_elapsed`, ...), sanitized to one token.
  */
 @RaftCoreInternalApi const val AUTH_REFRESH_FAILED_ENGINE_TOKEN: String = "engine=auth_refresh"
 @RaftCoreInternalApi const val AUTH_REFRESH_FAILED_DETAIL_PROACTIVE: String = "proactive_refresh_failed"
 @RaftCoreInternalApi const val AUTH_REFRESH_FAILED_DETAIL_AFTER_401: String = "refresh_after_401_failed"
+@RaftCoreInternalApi const val AUTH_REFRESH_FAILURE_KEY: String = "refreshFailure"
+
+/** Why a refresh got no status, from its own diagnostics and body (see [AUTH_REFRESH_FAILURE_KEY]). */
+private fun AuthApiResult.Failure.refreshFailureKind(): String {
+    val diag = transportDiagnostics?.lowercase().orEmpty()
+    val body = errorBodyText?.lowercase().orEmpty()
+    return when {
+        "engine=reachability_gate" in diag -> "gate_blocked"
+        "kind=cancelled" in diag ||
+            "detail=lifecycle_retired" in diag ||
+            "detail=caller_cancelled" in diag ||
+            body.startsWith("network_request_lifecycle_retired") ||
+            body.startsWith("network_cancelled") -> "cancelled"
+        else -> classifyMobileHttpFailure(0, errorBodyText, transportDiagnostics)?.errorCode?.wireValue ?: "other"
+    }
+}
+
+/** One diagnostics token: no spaces or `=`, bounded. */
+private fun String.toAuthRefreshDiagnosticsToken(): String =
+    replace(Regex("[^A-Za-z0-9_.:-]"), "_").take(64).ifEmpty { "none" }
+
+private fun AuthApiResult.Failure.refreshFailureDiagnostics(refreshFailureDetail: String): String =
+    buildString {
+        append(AUTH_REFRESH_FAILED_ENGINE_TOKEN)
+        append(" status=none kind=AUTH_REFRESH detail=").append(refreshFailureDetail)
+        append(' ').append(AUTH_REFRESH_FAILURE_KEY).append('=').append(refreshFailureKind())
+        parseTransportFactBoolean(transportDiagnostics, "reusedConnection")?.let { append(" reusedConnection=").append(it) }
+        append(" refreshContract=").append(contractCode?.takeIf { it.isNotBlank() }?.toAuthRefreshDiagnosticsToken() ?: "none")
+    }
 
 private fun AuthApiResult.Failure.toNetworkResponse(refreshFailureDetail: String? = null): HomeNetworkResponse =
     HomeNetworkResponse(
@@ -440,8 +475,7 @@ private fun AuthApiResult.Failure.toNetworkResponse(refreshFailureDetail: String
         errorBodyText = errorBodyText,
         transportDiagnostics =
             if (code == 0 && refreshFailureDetail != null) {
-                "$AUTH_REFRESH_FAILED_ENGINE_TOKEN status=none kind=AUTH_REFRESH detail=$refreshFailureDetail " +
-                    "refreshContract=${contractCode?.takeIf { it.isNotBlank() } ?: "none"}"
+                refreshFailureDiagnostics(refreshFailureDetail)
             } else {
                 null
             },

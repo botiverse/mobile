@@ -59,6 +59,12 @@ import kotlin.time.TimeSource
  * These count against the cursor ([SYNC_CHANGES_CURSOR_FAILURES_BEFORE_FORGET]). Anything else
  * drops it at once: `invalid_cursor`, 401, 403 (of `sync/changes` itself; a snapshot list's 403 is
  * "not readable, skip", [RaftSyncSnapshotRead.NotReadable]), any other 4xx, a malformed body.
+ *
+ * Mobile-only exemption (#proj-mobile:#602), outside this shared rule: a request that never got the
+ * server's answer ([isClientSideSyncChangesFailure]: `cancelled` on the client, `gate_blocked` by the
+ * reachability gate, `auth_refresh_failed` when the token refresh ahead of it got no reply and it was
+ * never sent) neither counts against nor drops the cursor. Web has no such client-side outcomes. A
+ * request the server answered (a 401 whose refresh then failed included) follows the rule above.
  */
 @RaftCoreInternalApi fun isTransientSyncChangesFailure(code: String): Boolean {
     if (code == "timeout") return true
@@ -342,9 +348,9 @@ import kotlin.time.TimeSource
          * other failure) or there was none. Not on a first failure that kept the cursor
          * ([cursorKept]): a full reload then would put the same load on a server that is
          * deploying as dropping the cursor did (#proj-mobile:#112). Not when the scope itself is
-         * gone (signed out, server switched). Not when the request never got the network's answer
-         * (`cancelled`, `gate_blocked`, #proj-mobile:#602): nothing was learned about the server, and the
-         * next trigger pulls again.
+         * gone (signed out, server switched). Not when the request never got the server's answer
+         * ([isClientSideSyncChangesFailure], #proj-mobile:#602): nothing was learned about the server;
+         * the one transient retry ([RaftSyncTransientRetry]) pulls again, with or without a cursor.
          */
         val needsFullRefetchFallback: Boolean
             get() = code != SCOPE_RETIRED && code != PREEMPTED && !isClientSideSyncChangesFailure(code) && !cursorKept
@@ -995,7 +1001,9 @@ import kotlin.time.TimeSource
                     when (val fetch = fetch(serverId, since = null)) {
                         is RaftSyncChangesFetch.Page -> fetch.page
                         RaftSyncChangesFetch.InvalidCursor -> return RaftSyncPullResult.Failed("invalid_cursor")
-                        // No cursor to keep: the caller's full refetch stands in.
+                        // No cursor to keep: the caller's full refetch stands in, except for a client-side
+                        // failure (no fallback, #proj-mobile:#602), which gets the one transient retry
+                        // instead (RaftSyncTransientRetry).
                         is RaftSyncChangesFetch.Failed -> {
                             onFetchFailed(fetch)
                             return RaftSyncPullResult.Failed(fetch.code)

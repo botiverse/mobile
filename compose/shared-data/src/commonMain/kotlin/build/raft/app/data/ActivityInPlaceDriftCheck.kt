@@ -216,8 +216,9 @@ enum class ActivityAuditNotJudgedCause(val wireValue: String) {
     val timestampMillis: Long,
     /**
      * Failure code from [RaftSyncPullResult.Failed.code] (e.g. `timeout`, `http_0`, `snapshot_failed`), null on success.
-     * `cancelled` / `gate_blocked` (#proj-mobile:#602): the request never got the network's answer (it
-     * was cancelled on the client, or the reachability gate answered for it); these were `http_0` before.
+     * `cancelled` / `gate_blocked` / `auth_refresh_failed` (#proj-mobile:#602): the request never got the
+     * server's answer (it was cancelled on the client, the reachability gate answered for it, or the token
+     * refresh ahead of it got no reply); these were `http_0` before.
      */
     val failureCode: String? = null,
     /** Whether a failed pull kept the stored cursor for a transient retry, null on success. */

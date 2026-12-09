@@ -144,7 +144,7 @@ class SyncChangesEngineTest {
     }
 
     @Test
-    fun `a client side failure with no cursor asks for no fallback`() = runTest {
+    fun `a client side failure with no cursor asks for no fallback and keeps no cursor`() = runTest {
         listOf(SYNC_CHANGES_FAILURE_CANCELLED, SYNC_CHANGES_FAILURE_GATE_BLOCKED, SYNC_CHANGES_FAILURE_AUTH_REFRESH_FAILED).forEach { code ->
             val result =
                 assertIs<RaftSyncPullResult.Failed>(

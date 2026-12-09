@@ -18,16 +18,10 @@ import kotlinx.serialization.json.Json
 
     /**
      * Anything else (network, 5xx, auth, a body that does not match the contract). [transport]: what
-     * the transport said about a request that got no answer (diagnostics only, not part of equality).
+     * the transport said about a request that got no answer (diagnostics for
+     * `activity:foreground_sync_updated`), null otherwise.
      */
-    data class Failed(val code: String) : RaftSyncChangesFetch {
-        var transport: RaftSyncFetchTransport? = null
-            private set
-
-        constructor(code: String, transport: RaftSyncFetchTransport?) : this(code) {
-            this.transport = transport
-        }
-    }
+    data class Failed(val code: String, val transport: RaftSyncFetchTransport? = null) : RaftSyncChangesFetch
 }
 
 /**
@@ -58,9 +52,10 @@ import kotlinx.serialization.json.Json
 @RaftCoreInternalApi const val SYNC_CHANGES_FAILURE_GATE_BLOCKED: String = "gate_blocked"
 
 /**
- * The token refresh the request depended on failed with no answer: the stored token had expired and the
- * refresh ahead of the request failed (it was never sent), or the request got a 401 and the refresh
- * after it failed. The sync endpoint said nothing about the cursor either way.
+ * The stored token had expired and the refresh ahead of the request failed with no answer: the request
+ * was never sent, so the sync endpoint said nothing about the cursor. A request that was sent, got a
+ * 401 and whose refresh after it failed is not this: the server answered it, so it stays `http_0` /
+ * `timeout` and counts against the cursor as before.
  */
 @RaftCoreInternalApi const val SYNC_CHANGES_FAILURE_AUTH_REFRESH_FAILED: String = "auth_refresh_failed"
 
@@ -127,14 +122,21 @@ private val syncChangesErrorJson = Json { ignoreUnknownKeys = true }
                 )
             }
             response.authRefreshFailureDetail()?.let { detail ->
-                return RaftSyncChangesFetch.Failed(
-                    SYNC_CHANGES_FAILURE_AUTH_REFRESH_FAILED,
+                // The refresh's own failure is the transport fact: why the token could not be renewed.
+                val refreshTransport =
                     RaftSyncFetchTransport(
-                        kind = null,
-                        reusedConnection = null,
-                        notSentReason = if (detail == AUTH_REFRESH_FAILED_DETAIL_PROACTIVE) SYNC_CHANGES_FAILURE_AUTH_REFRESH_FAILED else null,
-                    ),
-                )
+                        kind = response.diagnosticsToken(AUTH_REFRESH_FAILURE_KEY),
+                        reusedConnection = parseTransportFactBoolean(response.transportDiagnostics, "reusedConnection"),
+                    )
+                if (detail == AUTH_REFRESH_FAILED_DETAIL_PROACTIVE) {
+                    return RaftSyncChangesFetch.Failed(
+                        SYNC_CHANGES_FAILURE_AUTH_REFRESH_FAILED,
+                        refreshTransport.copy(notSentReason = SYNC_CHANGES_FAILURE_AUTH_REFRESH_FAILED),
+                    )
+                }
+                // Sent and answered 401: counts against the cursor, as before (see the constant).
+                val code = if (refreshTransport.kind == "timeout") "timeout" else "http_0"
+                return RaftSyncChangesFetch.Failed(code, refreshTransport)
             }
             if (response.isClientCancelled()) return RaftSyncChangesFetch.Failed(SYNC_CHANGES_FAILURE_CANCELLED)
             val transport = response.syncFetchTransport()
@@ -158,10 +160,17 @@ private val syncChangesErrorJson = Json { ignoreUnknownKeys = true }
 
 /** The `detail=` of a failed-token-refresh answer ([AUTH_REFRESH_FAILED_ENGINE_TOKEN]), null for any other response. */
 private fun HomeNetworkResponse.authRefreshFailureDetail(): String? {
-    val diag = transportDiagnostics ?: return null
-    if (!diag.startsWith(AUTH_REFRESH_FAILED_ENGINE_TOKEN)) return null
-    return diag.split(' ').firstOrNull { it.startsWith("detail=") }?.removePrefix("detail=")
+    if (transportDiagnostics?.startsWith(AUTH_REFRESH_FAILED_ENGINE_TOKEN) != true) return null
+    return diagnosticsToken("detail")
 }
+
+/** The value of a ` key=value` token of [HomeNetworkResponse.transportDiagnostics], null when absent. */
+private fun HomeNetworkResponse.diagnosticsToken(key: String): String? =
+    transportDiagnostics
+        ?.split(' ')
+        ?.firstOrNull { it.startsWith("$key=") }
+        ?.removePrefix("$key=")
+        ?.takeIf { it.isNotEmpty() && it != "none" }
 
 /** [RaftHostReachabilityGate]'s short-circuit answer (`engine=reachability_gate`): the request was never sent. */
 private fun HomeNetworkResponse.isReachabilityGateBlocked(): Boolean =

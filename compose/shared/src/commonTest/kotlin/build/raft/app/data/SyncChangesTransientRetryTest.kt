@@ -78,4 +78,47 @@ class SyncChangesTransientRetryTest {
         assertTrue(delays.all { it in 30_000L..60_000L })
         assertTrue(delays.any { it < 35_000L } && delays.any { it > 55_000L })
     }
+
+    // #proj-mobile:#602 (review of #6655): a client-side failure asks for no fallback, so with no
+    // cursor (a first sync after sign-in or server select) the one retry is what pulls again.
+    @Test
+    fun `a client side failure schedules exactly one retry with or without a cursor`() = runTest {
+        for (withCursor in listOf(true, false)) {
+            for (code in listOf(SYNC_CHANGES_FAILURE_CANCELLED, SYNC_CHANGES_FAILURE_GATE_BLOCKED, SYNC_CHANGES_FAILURE_AUTH_REFRESH_FAILED)) {
+                val label = "$code withCursor=$withCursor"
+                if (withCursor) cursors.write(syncTestScope, "c1.1.1") else cursors.clear(syncTestScope)
+                val api = ScriptedSyncChangesApi(RaftSyncChangesFetch.Failed(code), RaftSyncChangesFetch.Failed(code))
+                val retry = RaftSyncTransientRetry(scope = backgroundScope, delayMillis = { 45_000L })
+
+                request(engine(api), retry, "server_selected")
+                runCurrent()
+                assertTrue(retry.isPending(syncTestScope), label)
+                assertEquals(1, api.sinces.size, label)
+
+                advanceTimeBy(45_000L)
+                runCurrent()
+                assertEquals(2, api.sinces.size, label)
+
+                // The retry failed client-side again: nothing more is scheduled.
+                assertFalse(retry.isPending(syncTestScope), label)
+                advanceTimeBy(SYNC_CHANGES_TRANSIENT_RETRY_MAX_MILLIS + 1L)
+                runCurrent()
+                assertEquals(2, api.sinces.size, label)
+                assertTrue(fallbacks.isEmpty(), label)
+            }
+        }
+    }
+
+    @Test
+    fun `a non client side failure with no cursor schedules nothing and falls back`() = runTest {
+        cursors.clear(syncTestScope)
+        val api = ScriptedSyncChangesApi(RaftSyncChangesFetch.Failed("http_0"))
+        val retry = RaftSyncTransientRetry(scope = backgroundScope, delayMillis = { 45_000L })
+
+        request(engine(api), retry, "server_selected")
+        runCurrent()
+
+        assertFalse(retry.isPending(syncTestScope))
+        assertEquals(listOf("server_selected"), fallbacks)
+    }
 }
