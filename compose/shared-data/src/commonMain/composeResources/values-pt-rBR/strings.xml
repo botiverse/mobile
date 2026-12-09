@@ -3791,6 +3791,7 @@
     <string name="settings_computers_readiness_owner_can_fix">%1$s pode resolver isso</string>
     <string name="settings_computers_readiness_attention_count_one">%1$d precisa de atenção</string>
     <string name="settings_computers_readiness_attention_count_other">%1$d precisam de atenção</string>
+    <string name="settings_computers_readiness_attention_count_action">Mostrar computadores que precisam de atenção</string>
     <string name="settings_computers_readiness_attention_item">Precisa de atenção</string>
     <string name="settings_computers_readiness_attention_update_available">Atualização disponível</string>
     <string name="settings_computers_readiness_attention_update_required">Atualização necessária</string>

@@ -4000,6 +4000,7 @@
     <string name="settings_computers_readiness_owner_can_fix">%1$s can fix it</string>
     <string name="settings_computers_readiness_attention_count_one">%1$d need attention</string>
     <string name="settings_computers_readiness_attention_count_other">%1$d need attention</string>
+    <string name="settings_computers_readiness_attention_count_action">Show computers needing attention</string>
     <string name="settings_computers_readiness_attention_item">Needs attention</string>
     <string name="settings_computers_readiness_attention_update_available">Update available</string>
     <string name="settings_computers_readiness_attention_update_required">Update required</string>

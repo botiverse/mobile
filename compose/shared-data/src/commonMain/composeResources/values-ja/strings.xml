@@ -3999,6 +3999,7 @@
     <string name="settings_computers_readiness_owner_can_fix">%1$sが対応できます</string>
     <string name="settings_computers_readiness_attention_count_one">%1$d 台要対応</string>
     <string name="settings_computers_readiness_attention_count_other">%1$d 台要対応</string>
+    <string name="settings_computers_readiness_attention_count_action">対応が必要なコンピューターを表示</string>
     <string name="settings_computers_readiness_attention_item">要対応</string>
     <string name="settings_computers_readiness_attention_update_available">アップデートあり</string>
     <string name="settings_computers_readiness_attention_update_required">アップデートが必要</string>

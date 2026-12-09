@@ -36,6 +36,19 @@ class RaftComputersRackRuntimeTableTest {
     }
 
     @Test
+    fun aLargerSystemFontWidensTheNamedCells() {
+        // A 390dp phone at the default size keeps three a line; "Antigravity" and "Fable · 40%" at 1.3× and up need two.
+        assertEquals(3, raftRackLabeledCellColumns(358.dp, fontScale = 1f))
+        assertEquals(2, raftRackLabeledCellColumns(358.dp, fontScale = 1.3f))
+        assertEquals(2, raftRackLabeledCellColumns(358.dp, fontScale = 1.5f))
+        assertEquals(1, raftRackLabeledCellColumns(358.dp, fontScale = 2f))
+        // A smaller font never packs more than the 96dp cells hold.
+        assertEquals(3, raftRackLabeledCellColumns(358.dp, fontScale = 0.85f))
+        // A tablet-wide line at 2× still fits several.
+        assertEquals(3, raftRackLabeledCellColumns(600.dp, fontScale = 2f))
+    }
+
+    @Test
     fun besideThePhoneCountsTheSummaryDropsItsComputersNeedAttentionLine() {
         val many = RaftComputersAttentionSummaryModel(RaftComputersAttentionHeadline.MultipleComputers(21), waitingAgents = 0, waitingReset = null)
         assertNull(raftComputersAttentionSummaryBesideCounts(many))

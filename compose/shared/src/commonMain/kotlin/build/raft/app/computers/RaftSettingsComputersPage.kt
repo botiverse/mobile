@@ -6,6 +6,7 @@ import build.raft.app.components.silent
 import build.raft.app.data.raftSelectedServerIdFlow
 import build.raft.app.nav.LocalRaftStackPageInMotion
 import build.raft.designsystem.components.raftSafeAreaHorizontalPadding
+import build.raft.designsystem.components.LocalRaftSafeAreaInsets
 import build.raft.designsystem.theme.RaftPointerInput
 import build.raft.app.resources.*
 import build.raft.app.settings.LocalRaftPhoneTabRootBottomInset
@@ -1166,9 +1167,12 @@ private fun RaftComputersRackBody(
         // `phoneRuntimeGrid`) only where each usage column gets its full width; narrower (a phone
         // with several runtimes), every block labels its own cells and there is no header
         // (artin, dm #213: a header of six cut names above the groups read as an empty section).
-        val cellsRoom = maxWidth - RaftComputerBlockEdge * 2
+        // The blocks pad the horizontal safe area (a landscape phone's cutout or side bar) inside
+        // their 16dp edges, so the cells get what is left of both.
+        val safeArea = LocalRaftSafeAreaInsets.current
+        val cellsRoom = maxWidth - RaftComputerBlockEdge * 2 - safeArea.left.coerceAtLeast(0.dp) - safeArea.right.coerceAtLeast(0.dp)
         val runtimeTable = raftRackRuntimeTableFits(cellsRoom, fleetColumns)
-        val labeledCellColumns = raftRackLabeledCellColumns(cellsRoom)
+        val labeledCellColumns = raftRackLabeledCellColumns(cellsRoom, LocalDensity.current.fontScale)
         Column(Modifier.fillMaxSize()) {
             // Web ComputersRack cards: one column on a phone, a grid of cards at least 250dp wide on
             // a wide window (`repeat(auto-fill,minmax(250px,1fr))`, gap 12).
@@ -1500,6 +1504,7 @@ private fun RaftComputersCountsRow(counts: RaftComputersCounts, onFilterAttentio
             RaftTextLink(
                 text = attention,
                 onClick = onFilterAttention,
+                onClickLabel = stringResource(Res.string.settings_computers_readiness_attention_count_action),
                 modifier = Modifier.testTag(COMPUTERS_RACK_COUNTS_ATTENTION_TAG),
                 variant = RaftTextLinkVariant.Strong,
                 style = style,
@@ -1908,9 +1913,15 @@ internal fun raftRackRuntimeTableFits(available: Dp, columns: RaftRackRuntimeCol
     columns.usage.isEmpty() ||
         raftRackPhoneUsageCellWidth(available, columns.usage.size, columns.other.isNotEmpty()) >= RaftRackPhoneUsageCellMax
 
-/** How many named cells fit a line of [available] width, each at least web's 96dp cell, 8dp apart; at least one. */
-internal fun raftRackLabeledCellColumns(available: Dp): Int =
-    ((available + RaftRackPhoneCellGap) / (RaftRackPhoneUsageCellMax + RaftRackPhoneCellGap)).toInt().coerceAtLeast(1)
+/**
+ * How many named cells fit a line of [available] width, each at least web's 96dp cell, 8dp apart;
+ * at least one. The cell's names and values are text, so a larger [fontScale] (system font size)
+ * widens the cell with them: at 1.3 a phone gets two cells a line, not three cut to "Antigra…".
+ */
+internal fun raftRackLabeledCellColumns(available: Dp, fontScale: Float = 1f): Int {
+    val cell = RaftRackPhoneUsageCellMax * fontScale.coerceAtLeast(1f)
+    return ((available + RaftRackPhoneCellGap) / (cell + RaftRackPhoneCellGap)).toInt().coerceAtLeast(1)
+}
 
 /** A 1dp line along the bottom edge (web `border-b`). */
 private fun Modifier.raftRackBottomLine(color: Color): Modifier =
@@ -2253,8 +2264,9 @@ private fun RaftComputerRackLabeledCells(
 @Composable
 private fun RaftRackCellLabel(name: String, runtimeId: String?) {
     val muted = RaftTheme.colors.foregroundMuted
+    // The cell under it already names its runtime to a screen reader; the label is for the eye only.
     Row(
-        Modifier.testTag(RaftComputersRackTags.CellLabel),
+        Modifier.testTag(RaftComputersRackTags.CellLabel).clearAndSetSemantics {},
         horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

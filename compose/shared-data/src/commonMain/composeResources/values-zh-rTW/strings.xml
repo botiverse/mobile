@@ -3791,6 +3791,7 @@
     <string name="settings_computers_readiness_owner_can_fix">%1$s可以處理</string>
     <string name="settings_computers_readiness_attention_count_one">%1$d 台需要處理</string>
     <string name="settings_computers_readiness_attention_count_other">%1$d 台需要處理</string>
+    <string name="settings_computers_readiness_attention_count_action">顯示需要處理的電腦</string>
     <string name="settings_computers_readiness_attention_item">需要處理</string>
     <string name="settings_computers_readiness_attention_update_available">有可用更新</string>
     <string name="settings_computers_readiness_attention_update_required">需要更新</string>

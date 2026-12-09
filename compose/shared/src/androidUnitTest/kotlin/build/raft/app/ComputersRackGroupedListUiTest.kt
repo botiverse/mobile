@@ -1,11 +1,14 @@
 package build.raft.app
 
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
@@ -13,6 +16,8 @@ import androidx.compose.ui.unit.dp
 import build.raft.app.data.AppLocale
 import build.raft.app.resources.StringDesc
 import build.raft.app.data.stringDescLocaleType
+import build.raft.designsystem.components.LocalRaftSafeAreaInsets
+import build.raft.designsystem.components.RaftSafeAreaInsets
 import build.raft.designsystem.theme.RaftAppearance
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
@@ -69,6 +74,13 @@ class ComputersRackGroupedListUiTest {
         onNodeWithTag(COMPUTERS_ATTENTION_SUMMARY_TAG).assertDoesNotExist()
         onNodeWithTag(COMPUTERS_ATTENTION_FILTER_TAG).assertDoesNotExist()
         onNodeWithTag(COMPUTERS_RACK_COUNTS_ATTENTION_TAG).assertTextEquals("4\u00A0need\u00A0attention")
+        // A screen reader hears what the link does, not only the count.
+        assertEquals(
+            "Show computers needing attention",
+            onNodeWithTag(COMPUTERS_RACK_COUNTS_ATTENTION_TAG).fetchSemanticsNode().config[SemanticsActions.OnClick].label,
+        )
+        // A cell's name is for the eye: the cell under it already says its runtime.
+        onAllNodes(hasTestTag(RaftComputersRackTags.CellLabel) and hasText("Claude", substring = true)).assertCountEquals(0)
         onNodeWithTag(COMPUTERS_RACK_COUNTS_ATTENTION_TAG).performClick()
         assertEquals(
             listOf<RaftComputersRackToolbarIntent>(RaftComputersRackToolbarIntent.SetStatus(RaftComputersRackStatusFilter.Attention)),
@@ -79,6 +91,25 @@ class ComputersRackGroupedListUiTest {
         val toolbarBottom = onNodeWithTag(RaftComputersRackTags.Toolbar).getBoundsInRoot().bottom
         val firstTitle = onNodeWithTag("${RaftComputersRackTags.GroupTitle}-prefix:artin-fluence-row").getBoundsInRoot()
         assertTrue(firstTitle.top - toolbarBottom <= 8.dp, "first group title ${firstTitle.top} under the toolbar's bottom $toolbarBottom")
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w620dp-h400dp")
+    fun aLandscapePhonesSafeAreaCountsAgainstTheRuntimeTable() = runRobolectricComposeUiTest {
+        // 620dp less the 16dp edges holds the table's 560dp, but not once a cutout and a side bar
+        // take 48dp each: the blocks would cut every cell under the header again.
+        setContent {
+            CompositionLocalProvider(LocalRaftSafeAreaInsets provides RaftSafeAreaInsets(left = 48.dp, right = 48.dp)) {
+                ComputersRackGroupedListFixture.Content(RaftAppearance.Dark)
+            }
+        }
+        waitForIdle()
+
+        onNodeWithTag(RaftComputersRackTags.ListHeader).assertDoesNotExist()
+        onAllNodes(
+            hasTestTag(RaftComputersRackTags.CellLabel) and hasAnyAncestor(hasTestTag("rack-metrics-artin-fluence-claude")),
+            useUnmergedTree = true,
+        ).assertCountEquals(3)
     }
 
     @Test
