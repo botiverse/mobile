@@ -437,6 +437,12 @@ class RaftAndroidVideoControlsOverlayUiTest {
         waitForIdle()
         val stepPx = with(density) { RaftVideoLongPressSlideStepDp.dp.toPx() }
 
+        // Let the controls auto-hide first, so the slide is also shown not to start a scrub
+        // (a scrub brings the scrub bar back).
+        mainClock.advanceTimeBy(RaftAndroidVideoControlsAutoHideMs + 100L)
+        waitForIdle()
+        onNodeWithTag(RaftAndroidVideoScrubBarTestTag).assertDoesNotExist()
+
         onNodeWithTag("video-container").performTouchInput {
             down(Offset(width * 0.6f, height * 0.4f))
         }
