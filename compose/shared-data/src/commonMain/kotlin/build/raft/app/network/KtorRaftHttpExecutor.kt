@@ -678,8 +678,13 @@ import kotlin.time.TimeSource
                 return KtorAttempt(RaftHttpExecutorResponse(code = 0, bodyText = null, errorBodyText = null), timedOut = false, supersededClient = true)
             }
             // A Ktor request timeout is a CancellationException subtype on some paths; only a real
-            // cancellation of this attempt's job (caller gone or lifecycle retirement) is rethrown.
-            if (kind == RaftTransportFailureKind.CANCELLED && error is CancellationException) throw error
+            // cancellation of this attempt's job (caller gone or lifecycle retirement) is rethrown. A
+            // CancellationException from the engine while this job is still active (iOS: "Darwin session is
+            // closed" after a lane refresh, on a call that may have been sent) is a transport failure: rethrown,
+            // it would end the job without completing the call and the caller would wait out its whole budget.
+            if (kind == RaftTransportFailureKind.CANCELLED && error is CancellationException && !currentCoroutineContext().isActive) {
+                throw error
+            }
             val facts = transportFacts(clientRequestId)
             val response = RaftHttpExecutorResponse(
                 code = 0,

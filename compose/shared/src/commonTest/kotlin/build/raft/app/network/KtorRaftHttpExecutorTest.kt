@@ -342,10 +342,7 @@ class KtorRaftHttpExecutorTest {
         private val gen0Failure: (() -> Throwable)?,
         /** Generation 0 refuses every call before it reaches the engine (nothing is sent), after the lane was replaced. */
         private val gen0RefusalBeforeSend: (() -> Throwable)? = null,
-        /**
-         * Generation 0 fails every call after the engine has sent it. Thrown in the caller's coroutine (not inside
-         * MockEngine, where a bare CancellationException cancels the engine job and the call never completes).
-         */
+        /** Generation 0 fails every call after the engine has sent it (the answer is lost on the way back). */
         private val gen0FailureAfterSend: (() -> Throwable)? = null,
     ) : RaftKtorClientProvider {
         var generation = 0L
@@ -488,10 +485,12 @@ class KtorRaftHttpExecutorTest {
             lane.onSend = { gen -> if (gen == 0L) lane.refreshConnections("foreground_after_background") }
             val logs = mutableListOf<String>()
 
-            runCatching {
+            val response = withTimeout(10_000) {
                 executorOn(lane, logs).execute(RaftRequestPriority.Visible, "https://api.raft.test/api/messages", "POST", emptyMap(), "{}", true)
             }
 
+            // Answered as a transport failure at once, not left waiting out the call's budget.
+            assertEquals(0, response.code)
             assertEquals(listOf(0L), lane.sent, "sent once, never re-run")
             assertFalse(logs.any { "_retry_" in it }, logs.joinToString("\n"))
         }
@@ -503,10 +502,11 @@ class KtorRaftHttpExecutorTest {
         val lane = LostConnectionLane(gen0Failure = null, gen0RefusalBeforeSend = { CancellationException("Darwin session is closed") })
         val logs = mutableListOf<String>()
 
-        runCatching {
+        val response = withTimeout(10_000) {
             executorOn(lane, logs).execute(RaftRequestPriority.Visible, "https://api.raft.test/api/messages", "POST", emptyMap(), "{}", true)
         }
 
+        assertEquals(0, response.code)
         assertTrue(lane.sent.isEmpty(), "${lane.sent}")
         assertFalse(logs.any { "_retry_superseded_session" in it }, logs.joinToString("\n"))
     }
