@@ -21,7 +21,11 @@ import build.raft.app.components.RaftDesignSystemTheme
 import build.raft.app.thread.LocalThreadInlineVideoPlayer
 import build.raft.app.thread.LocalThreadInlineVideoPreviewHost
 import build.raft.app.thread.RaftThreadAttachmentItem
+import build.raft.app.thread.ThreadAttachmentOpenUiState
 import build.raft.app.thread.ThreadInlineVideoAttachmentCard
+import build.raft.app.base.BridgeAttachmentDownloadProgress
+import build.raft.app.transfer.RaftTransferPhase
+import build.raft.app.transfer.RaftTransferProgress
 import build.raft.app.thread.ThreadInlineVideoPreviewHost
 import build.raft.app.thread.ThreadInlineVideoPreviewStatus
 import build.raft.app.thread.ThreadInlineVideoPreviewUiState
@@ -59,7 +63,11 @@ class ThreadInlineVideoDownloadActionUiTest {
             requestPreview = { _, _ -> },
         )
 
-    private fun ComposeUiTest.show(pending: Boolean, calls: Calls) {
+    private fun ComposeUiTest.show(
+        pending: Boolean,
+        calls: Calls,
+        openState: ThreadAttachmentOpenUiState? = null,
+    ) {
         setContent {
             val pager = remember { object : Pager() {}.apply { pageData = PageData(JSONObject()) } }
             CompositionLocalProvider(
@@ -80,6 +88,7 @@ class ThreadInlineVideoDownloadActionUiTest {
                         onDownload = { calls.download++ },
                         onOpenPreview = { calls.preview++ },
                         pending = pending,
+                        openState = openState,
                     )
                 }
             }
@@ -114,5 +123,50 @@ class ThreadInlineVideoDownloadActionUiTest {
 
         assertFalse(shown("Download clip.mp4"), "no Download while the upload is in flight")
         assertFalse(shown("Open clip.mp4 in preview"), "no Open in preview while the upload is in flight")
+    }
+
+    @Test
+    fun aSaveInFlightTurnsTheButtonIntoProgressAndIgnoresMoreTaps() = runRobolectricComposeUiTest {
+        val calls = Calls()
+        @OptIn(RaftCoreInternalApi::class)
+        val transfer =
+            RaftTransferProgress.decoded(
+                bytesDone = 42L,
+                bytesTotal = 100L,
+                phase = RaftTransferPhase.Running,
+                percent = 42,
+                bytesPerSecond = null,
+            )
+        show(
+            pending = false,
+            calls = calls,
+            openState =
+                ThreadAttachmentOpenUiState(
+                    status = "downloading",
+                    downloadId = "dl-1",
+                    progress = BridgeAttachmentDownloadProgress(downloadId = "dl-1", transfer = transfer),
+                ),
+        )
+
+        assertFalse(shown("Download clip.mp4"), "the arrow is gone while the save runs")
+        val button = onNodeWithContentDescription("Downloading 42%").assertIsDisplayed()
+        button.performClick()
+        button.performClick()
+        waitForIdle()
+        assertEquals(0, calls.download, "taps while it runs start no second download")
+    }
+
+    @Test
+    fun aFailedSaveTurnsTheButtonIntoRetry() = runRobolectricComposeUiTest {
+        val calls = Calls()
+        show(
+            pending = false,
+            calls = calls,
+            openState = ThreadAttachmentOpenUiState(status = "download_failed", downloadId = "dl-1"),
+        )
+
+        onNodeWithContentDescription("Try again").assertIsDisplayed().performClick()
+        waitForIdle()
+        assertEquals(1, calls.download)
     }
 }
