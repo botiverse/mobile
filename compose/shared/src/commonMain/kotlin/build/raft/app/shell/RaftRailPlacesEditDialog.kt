@@ -21,6 +21,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.isSpecified
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -55,7 +56,6 @@ import build.raft.app.origin
 import build.raft.app.raftAppEntryOriginOf
 import build.raft.app.resources.*
 import build.raft.app.settings.iconName
-import build.raft.app.thread.RaftConnectedAppLogo
 import build.raft.app.thread.icon
 import build.raft.app.thread.key
 import build.raft.designsystem.components.RaftAvatarSize
@@ -72,6 +72,7 @@ import build.raft.designsystem.components.RaftIconButton
 import build.raft.designsystem.components.RaftIconButtonSize
 import build.raft.designsystem.components.RaftSeparator
 import build.raft.designsystem.text.RaftText
+import build.raft.designsystem.theme.LocalRaftContentColor
 import build.raft.designsystem.theme.RaftTheme
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -584,10 +585,13 @@ private fun PlaceRowLeadingIcon(
 ) {
     val app = place.app
     if (place.isApp && app != null) {
-        RaftConnectedAppLogo(
+        RaftAppPlaceIcon(
             name = app.name,
             logoUrl = resolveIconUrl(app.iconUrl),
-            size = RaftAvatarSize.Xs,
+            monochromeIconUrl = resolveIconUrl(app.monochromeIconUrl),
+            ink = LocalRaftContentColor.current.takeIf { it.isSpecified } ?: RaftTheme.colors.foreground,
+            glyphSize = 18.dp,
+            logoSize = RaftAvatarSize.Xs,
         )
     } else if (isRaftRailBuiltInPlaceId(place.key) && raftNavShowsOttie(RaftNavPresentation.Rail, place.key)) {
         HomeAssistantFace(Modifier.size(20.dp), size = 20.dp)

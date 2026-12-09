@@ -110,6 +110,7 @@ internal fun projectRailItemsFromServerPlaces(
                         enabled = true,
                         isAppPlace = true,
                         avatarSource = resolveIconUrl(app.iconUrl),
+                        monochromeIconSource = resolveIconUrl(app.monochromeIconUrl),
                         avatarFallbackLabel = app.name,
                     )
                 }

@@ -78,7 +78,6 @@ import build.raft.app.data.clampWireRaftMobileBarCount
 import build.raft.app.data.resolveAppLinkIconUrl
 import build.raft.app.raftArgbHex
 import build.raft.app.resources.*
-import build.raft.app.thread.RaftConnectedAppLogo
 import build.raft.designsystem.components.RaftAvatarSize
 import build.raft.designsystem.components.RaftButton
 import build.raft.designsystem.components.RaftButtonSize
@@ -436,6 +435,8 @@ internal sealed interface MobilePlacesEditTileVisual {
     data class App(
         val app: RaftRailPlaceApp,
         val resolvedLogoUrl: String?,
+        /** The App's resolved monochrome icon, drawn as a glyph in the tile's tint; null = the logo. */
+        val resolvedMonochromeIconUrl: String? = null,
     ) : MobilePlacesEditTileVisual {
         override val label: String get() = app.name
     }
@@ -457,6 +458,7 @@ private fun resolveEditTileVisual(
     return MobilePlacesEditTileVisual.App(
         app = app,
         resolvedLogoUrl = resolveAppIconUrl(app.iconUrl),
+        resolvedMonochromeIconUrl = resolveAppIconUrl(app.monochromeIconUrl),
     )
 }
 
@@ -478,10 +480,13 @@ private fun MobilePlacesTileIcon(
                 modifier = Modifier.size(20.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                RaftConnectedAppLogo(
+                RaftAppPlaceIcon(
                     name = visual.app.name,
                     logoUrl = visual.resolvedLogoUrl,
-                    size = RaftAvatarSize.Xs,
+                    monochromeIconUrl = visual.resolvedMonochromeIconUrl,
+                    ink = builtInTint,
+                    glyphSize = 20.dp,
+                    logoSize = RaftAvatarSize.Xs,
                 )
             }
         }

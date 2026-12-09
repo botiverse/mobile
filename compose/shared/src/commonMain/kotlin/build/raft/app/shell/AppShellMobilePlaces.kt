@@ -1019,6 +1019,7 @@ internal fun projectNativeTabletRailItemsFromMobilePlaces(
                     nativeBadgeCount = 0,
                     isAppPlace = true,
                     avatarSource = resolveIconUrl(app.iconUrl),
+                    monochromeIconSource = resolveIconUrl(app.monochromeIconUrl),
                     avatarFallbackLabel = app.name,
                 )
             }

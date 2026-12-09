@@ -97,6 +97,12 @@ data class RaftNativeTabBarItem(
     val avatarFallbackLabel: String? = null,
     /** True when this tab represents a third-party installed Raft App (`app:<clientId>`). */
     val isAppPlace: Boolean = false,
+    /**
+     * [avatar] is the App's monochrome icon (white + alpha, padding baked in): the host draws it
+     * as a template image tinted by the bar like the Lucide tabs, with no rounded-square clip.
+     * False = an original-colour logo.
+     */
+    val avatarIsGlyph: Boolean = false,
 )
 
 /**
@@ -364,7 +370,10 @@ internal fun RaftNativeTabBarPublisher(
     val avatar = remember(avatarBitmap) { avatarBitmap?.let(::raftNativeTabBarAvatar) }
     // Registered icons for third-party App tabs on the bottom bar (`tab_bar_apps_v1`), decoded via
     // the shared image loader and bridged as ARGB bitmaps so iOS renders original-color logos.
+    // An App's monochrome icon (#proj-apps:#152) wins once decoded and is drawn as a template
+    // glyph; until then, or when it fails, the logo stays (never an empty tab).
     val appAvatars = LinkedHashMap<String, RaftNativeTabBarAvatar>()
+    val appGlyphKeys = LinkedHashSet<String>()
     for (item in items) {
         if (item.isAppPlace) {
             androidx.compose.runtime.key("native-tab-app-icon:${item.key}") {
@@ -374,19 +383,29 @@ internal fun RaftNativeTabBarPublisher(
                     }
                 val bitmap = rememberAsyncImageBitmap(model, RaftNativeTabBarAppIconDecodePx)
                 val decoded = remember(bitmap) { bitmap?.let(::raftNativeTabBarAvatar) }
-                if (decoded != null) {
+                val glyphModel =
+                    item.monochromeIconSource?.let { source ->
+                        raftAvatarImageCandidates(source, apiBaseUrl).firstOrNull()
+                    }
+                val glyphBitmap = rememberAsyncImageBitmap(glyphModel, RaftNativeTabBarAppIconDecodePx)
+                val glyphDecoded = remember(glyphBitmap) { glyphBitmap?.let(::raftNativeTabBarAvatar) }
+                if (glyphDecoded != null) {
+                    appAvatars[item.key] = glyphDecoded
+                    appGlyphKeys += item.key
+                } else if (decoded != null) {
                     appAvatars[item.key] = decoded
                 }
             }
         }
     }
     val state =
-        remember(items, avatar, appAvatars.toMap()) {
+        remember(items, avatar, appAvatars.toMap(), appGlyphKeys.toSet()) {
             raftNativeTabBarState(
                 items = items,
                 visible = true,
                 panelAvatar = avatar,
                 appAvatars = appAvatars.toMap(),
+                appGlyphKeys = appGlyphKeys.toSet(),
             )
         }
     DisposableEffect(bridge, state) {
@@ -403,13 +422,17 @@ internal fun raftNativeTabBarState(
     visible: Boolean,
     panelAvatar: RaftNativeTabBarAvatar? = null,
     appAvatars: Map<String, RaftNativeTabBarAvatar> = emptyMap(),
+    appGlyphKeys: Set<String> = emptySet(),
 ): RaftNativeTabBarState =
     RaftNativeTabBarState(
         items = items.map { item ->
             raftNativeTabBarItem(item).let { mapped ->
                 when {
                     item.opensPanel -> mapped.copy(avatar = panelAvatar)
-                    item.isAppPlace -> mapped.copy(avatar = appAvatars[item.key])
+                    item.isAppPlace -> {
+                        val appAvatar = appAvatars[item.key]
+                        mapped.copy(avatar = appAvatar, avatarIsGlyph = appAvatar != null && item.key in appGlyphKeys)
+                    }
                     else -> mapped
                 }
             }

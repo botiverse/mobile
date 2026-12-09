@@ -417,7 +417,8 @@ private extension RaftIosTabBarItemSpec {
             opensPanel: item.opensPanel,
             accessibilityLabel: item.accessibilityLabel,
             avatarFallbackLabel: item.avatarFallbackLabel,
-            isAppPlace: item.isAppPlace
+            isAppPlace: item.isAppPlace,
+            appImageIsGlyph: item.avatarIsGlyph
         )
     }
 }

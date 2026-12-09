@@ -294,6 +294,7 @@ internal fun appShellPhoneBottomTabs(
                     nativeBadgeCount = 0,
                     isAppPlace = true,
                     avatarSource = resolveAppIconUrl(appPlace.iconUrl),
+                    monochromeIconSource = resolveAppIconUrl(appPlace.monochromeIconUrl),
                     avatarFallbackLabel = appPlace.name,
                 )
             serverTab != null && item.key == AppShellServerTabKey ->
