@@ -759,7 +759,7 @@ internal fun RaftAppShellNetworkBanner(modifier: Modifier = Modifier) {
             modifier =
                 modifier
                     .fillMaxWidth()
-                    .background(RaftTheme.colors.canvas)
+                    .background(RaftTheme.colors.layerCanvas)
                     .raftSafeAreaHorizontalPadding()
                     .padding(horizontal = RaftAppSpacing.Md, vertical = RaftAppSpacing.Sm),
             contentAlignment = Alignment.TopCenter,
