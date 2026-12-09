@@ -70,6 +70,26 @@ class RaftThreadReplyWindowCacheTest {
         assertEquals(150, storage.values.size)
     }
 
+    /**
+     * A first load decodes only the most recently written windows by recency (the v12 cap), not every
+     * stored row: the parents the frame shows are read by id, however old (Tenny review of #6654).
+     */
+    @Test
+    fun aFirstLoadReadsFewRecentRowsAndTheShownParentsById() = runTest {
+        val storage = RaftInMemoryThreadReplyWindowStorage()
+        RaftThreadReplyWindowCache(storage, this)
+            .record((1..150).map { index -> projection("parent-$index", "thread-$index", replies = 1, replyCount = index) })
+        advanceUntilIdle()
+
+        val windows = RaftThreadReplyWindowCache(storage, this).load(page(), listOf("parent-1"))
+
+        assertEquals(RaftThreadReplyWindowCache.DefaultRecentReadLimit + 1, windows.size)
+        assertTrue("parent-1" in windows, "a shown parent beyond the recent rows is read by id")
+        assertTrue("parent-150" in windows)
+        assertTrue("parent-2" !in windows, "older rows are not decoded on a first load")
+        assertEquals(150, storage.values.size, "retention still keeps every stored parent")
+    }
+
     /** A realtime reply on a parent this process never read lands on its stored summary, not beside it. */
     @Test
     fun aLiveReplyFoldsOntoTheStoredSummaryOfAParentNotReadYet() = runTest {
