@@ -101,6 +101,12 @@ private data class RaftLegacyThreadReplyWindow(
     private val storage: RaftThreadReplyWindowStorage,
     private val scope: CoroutineScope,
     private val maxParentsPerPage: Int = DefaultMaxParentsPerPage,
+    /**
+     * Rows a page's first load reads by recency. The parents on screen are read by id
+     * ([ensureParentsLoadedLocked]), so this only warms memory and stays small: decoding up to
+     * [maxParentsPerPage] JSON windows on every conversation open would grow with the table.
+     */
+    private val recentReadLimit: Int = DefaultRecentReadLimit,
     private val diagnosticsLogger: (String) -> Unit = {},
 ) {
     /** A live change for a parent whose stored row was not read yet; applied in arrival order. */
@@ -342,7 +348,7 @@ private data class RaftLegacyThreadReplyWindow(
                 if (pages[page.key]?.recentLoaded == true) return
                 clearGeneration
             }
-        val rows = runCatchingStorage("read_recent") { storage.readRecent(page, maxParentsPerPage) } ?: return
+        val rows = runCatchingStorage("read_recent") { storage.readRecent(page, recentReadLimit.coerceAtMost(maxParentsPerPage)) } ?: return
         synchronized(lock) {
             if (generation != clearGeneration) return
             val memory = pages.getOrPut(page.key) { PageMemory(page) }
@@ -503,6 +509,9 @@ private data class RaftLegacyThreadReplyWindow(
          * (`CanonicalMessageV2RetentionPolicy.maxFactsPerScope`), so every stored parent can keep its summary.
          */
         const val DefaultMaxParentsPerPage = 500
+
+        /** Rows read by recency when a page first loads (the v12 snapshot's cap); see [recentReadLimit]. */
+        const val DefaultRecentReadLimit = 64
 
         /** [ThreadRepliesPageIdentity.key]'s separator. */
         const val PageKeySeparator = "\u001f"

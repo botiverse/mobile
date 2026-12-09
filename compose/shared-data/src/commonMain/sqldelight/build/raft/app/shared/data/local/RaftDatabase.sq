@@ -275,6 +275,7 @@ ON messagePreviewEntity(environmentId, serverId, principalId, consumerId, scopeK
 -- beside the stored messages so a page read from disk renders the same complete rows as a network page.
 -- Keyed by the replies page (server + principal + parent conversation) and the parent message id.
 -- `windowJson` is the accepted ThreadRepliesReadModel; `updatedAtMs` orders the per-conversation retention.
+-- `replyCount` is written for inspection only and never read: the count shown comes from `windowJson`.
 CREATE TABLE threadReplySummaryEntity (
   serverId TEXT NOT NULL,
   principalId TEXT NOT NULL,
