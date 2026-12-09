@@ -9,11 +9,11 @@
     "web": [
       "packages/shared/src/activityRowPosition.ts (activityRowLeftOut, mergeAnswer: liveMovedSeq)",
       "packages/web/src/store/inboxRowPosition.ts (mergeAnswerByPosition, applyRowAnswer)"
+    ],
+    "app": [
+      "botiverse/mobile#6621 (ActivityRowPosition.kt, SharedActivityStore.kt: mergeAnswerByPositionLocked, applyRowAnswerLocked)"
     ]
   },
-  "knownGaps": [
-    { "client": "app", "reason": "The app's merge keeps only rows inserted from a live event; a lifted row a lagging first window leaves out is not kept for its row read.", "followUp": "#raft-architecture:#66 mobile port" }
-  ],
   "given": { "row": { "unreadCount": 0, "hasMention": false, "position": "100", "mentionOnly": false } },
   "steps": [
     { "act": "liveMessage", "seq": "105", "counts": true, "mentionsViewer": false },
