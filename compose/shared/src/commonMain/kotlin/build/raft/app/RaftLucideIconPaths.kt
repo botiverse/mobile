@@ -1808,6 +1808,17 @@ internal object RaftLucideIconPaths {
                         RaftLucidePathSpec("M6.5 20H3.4c0-1 2.6-1.925 2.6-3.5a1.5 1.5 0 0 0-2.6-1.02"),
                     ),
                 )
+            RaftLucideIconName.ListPlus ->
+                RaftLucideIconSpec(
+                    "list-plus",
+                    listOf(
+                        RaftLucidePathSpec("M16 5H3"),
+                        RaftLucidePathSpec("M11 12H3"),
+                        RaftLucidePathSpec("M16 19H3"),
+                        RaftLucidePathSpec("M18 9v6"),
+                        RaftLucidePathSpec("M21 12h-6"),
+                    ),
+                )
             RaftLucideIconName.ListTree ->
                 RaftLucideIconSpec(
                     "list-tree",

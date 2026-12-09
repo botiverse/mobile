@@ -751,6 +751,7 @@ private fun SharedHomeIntent.toSharedHomeShellHomeIntentDiagnosticsLabel(): Stri
         is SharedHomeIntent.TogglePinned -> "patch:pin:$conversationId"
         is SharedHomeIntent.CreateSidebarSection -> "patch:section-create:$name"
         is SharedHomeIntent.BulkMoveSidebarItems -> "patch:section-bulk-move:${entries.size}"
+        is SharedHomeIntent.PlaceNewChannelInSidebar -> "patch:place-new-channel:$channelId"
         is SharedHomeIntent.UndoBulkMoveSidebarItems -> "patch:section-bulk-undo:${undo.size}"
         is SharedHomeIntent.RenameSidebarSection -> "patch:section-rename:$sectionId"
         is SharedHomeIntent.DeleteSidebarSection -> "patch:section-delete:$sectionId"

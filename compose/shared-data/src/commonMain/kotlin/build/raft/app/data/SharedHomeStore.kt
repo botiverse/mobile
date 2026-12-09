@@ -342,6 +342,22 @@ private data class HomeNotificationAuthority(
     // `sidebarOrderMutex`: if a pin landed meanwhile, the deferred stale result is
     // dropped instead of clobbering the authoritative pin.
     private var sidebarPinChangeVersion: Long = 0L
+    private var sidebarOrderMutationsInFlight: Int = 0
+
+    private suspend fun executeSidebarOrderUpdate(
+        request: SettingsServerSidebarOrderUpdateRequest
+    ): DataResult<SettingsServerSidebarOrderSnapshot> {
+        sidebarOrderMutationsInFlight += 1
+        return try {
+            updateSidebarOrder(request).also { result ->
+                if (result is DataResult.Content) {
+                    sidebarPinChangeVersion += 1
+                }
+            }
+        } finally {
+            sidebarOrderMutationsInFlight = (sidebarOrderMutationsInFlight - 1).coerceAtLeast(0)
+        }
+    }
     private var channelActivityMuteRequestSeq: Long = 0L
     private val channelActivityMuteRequests = linkedMapOf<ChannelId, ChannelActivityMuteRequest>()
     private val backgroundUnreadByScope =
@@ -1093,6 +1109,8 @@ private data class HomeNotificationAuthority(
                 )
             is SharedHomeIntent.BulkMoveSidebarItems ->
                 bulkMoveSidebarItems(intent.entries, intent.target)
+            is SharedHomeIntent.PlaceNewChannelInSidebar ->
+                placeNewChannelInSidebar(intent.channelId, intent.target)
             is SharedHomeIntent.UndoBulkMoveSidebarItems ->
                 undoBulkMoveSidebarItems(intent.undo, intent.removeEmptySectionId, intent.serverId)
             is SharedHomeIntent.RenameSidebarSection ->
@@ -3753,6 +3771,7 @@ private data class HomeNotificationAuthority(
         // being appended after it. `applySidebarOrderLocally` merges it on arrival; the
         // bounded await below only waits a short cap before publishing channels alone.
         val sidebarFetchPinChangeVersion = sidebarPinChangeVersion
+        val sidebarFetchStartedDuringMutation = sidebarOrderMutationsInFlight > 0
         val sidebarOrderDeferred =
             activeServer?.let { serverId ->
                 scope.async {
@@ -3880,9 +3899,14 @@ private data class HomeNotificationAuthority(
                     withTimeoutOrNull(SIDEBAR_ORDER_FIRST_PAINT_WAIT_MS) { deferred.await() }
                 }
             }.getOrNull()
+        val canApplyFetchedSidebarOrder =
+            !sidebarFetchStartedDuringMutation &&
+                sidebarOrderMutationsInFlight == 0 &&
+                sidebarPinChangeVersion == sidebarFetchPinChangeVersion
         val freshSnapshotWithSidebar =
             if (
-                earlySidebarOrder is DataResult.Content &&
+                canApplyFetchedSidebarOrder &&
+                    earlySidebarOrder is DataResult.Content &&
                     freshSnapshot != null &&
                     activeServer == freshSnapshot.server.id
             ) {
@@ -3896,6 +3920,8 @@ private data class HomeNotificationAuthority(
         // result, no second fetch, and Pin/Unpin dispatched meanwhile stays serialized.
         if (
             sidebarOrderDeferred != null &&
+                !sidebarFetchStartedDuringMutation &&
+                earlySidebarOrder == null &&
                 freshSnapshotWithSidebar === freshSnapshot
         ) {
             sidebarOrderDeferred?.let { deferred ->
@@ -3905,11 +3931,12 @@ private data class HomeNotificationAuthority(
                         sidebarOrderMutex.withLock {
                             val current =
                                 _state.value.content as? SharedHomeContentState.Content ?: return@withLock
-                            // A pin dispatched between this fetch's launch and its late
-                            // apply already wrote the authoritative snapshot — drop the
-                            // stale deferred result instead of clobbering the pin.
+                            // A pin or section write dispatched between this fetch's launch
+                            // and its late apply already wrote the authoritative snapshot —
+                            // drop the stale deferred result instead of clobbering it.
                             if (
                                 current.snapshot.server.id == activeServer &&
+                                    sidebarOrderMutationsInFlight == 0 &&
                                     sidebarPinChangeVersion == sidebarFetchPinChangeVersion
                             ) {
                                 applySidebarOrderLocally(
@@ -4747,7 +4774,7 @@ private data class HomeNotificationAuthority(
             sectionPlacements = nextPlacements.takeIf { it != previous.sectionPlacements },
             sectionsVersion = previous.sectionsVersion.takeIf { nextPlacements != previous.sectionPlacements }
         )
-        when (val result = updateSidebarOrder(request)) {
+        when (val result = executeSidebarOrderUpdate(request)) {
             is DataResult.Content -> applySidebarOrderLocally(serverId = serverId, next = result.data)
             is DataResult.Empty -> Unit
             is DataResult.Error -> {
@@ -4783,7 +4810,7 @@ private data class HomeNotificationAuthority(
         val request = SettingsServerSidebarOrderUpdateRequest(
             pinnedSortMode = mode.wireValue
         )
-        when (val result = updateSidebarOrder(request)) {
+        when (val result = executeSidebarOrderUpdate(request)) {
             is DataResult.Content -> applySidebarOrderLocally(serverId = serverId, next = result.data)
             is DataResult.Empty -> Unit
             is DataResult.Error,
@@ -5034,6 +5061,7 @@ private data class HomeNotificationAuthority(
                 return@withLock
             }
             val next = mutate(previous) ?: return@withLock
+            sidebarPinChangeVersion += 1
             applySidebarOrderLocally(serverId = serverId, next = next)
             val request =
                 SettingsServerSidebarOrderUpdateRequest(
@@ -5046,7 +5074,7 @@ private data class HomeNotificationAuthority(
                     // the server keeps the conversation pinned.
                     pinned = next.pinned.takeIf { it != previous.pinned }
                 )
-            when (val result = updateSidebarOrder(request)) {
+            when (val result = executeSidebarOrderUpdate(request)) {
                 is DataResult.Content -> applySidebarOrderLocally(serverId = serverId, next = result.data)
                 is DataResult.Empty -> Unit
                 is DataResult.Error -> {
@@ -5141,6 +5169,34 @@ private data class HomeNotificationAuthority(
                     previous
                 }
             withPinned.copy(sectionPlacements = result.next.sectionPlacements)
+        }
+    }
+
+    private suspend fun placeNewChannelInSidebar(
+        channelId: String,
+        target: SidebarBulkMoveTarget,
+    ) {
+        if (channelId.isBlank() || target == SidebarBulkMoveTarget.Home) return
+        mutateSidebarSections("Unable to place channel in sidebar") { previous ->
+            val currentState =
+                SidebarBulkMoveState(
+                    sectionPlacements = previous.sectionPlacements,
+                    pinned = previous.typedPinnedOrLegacy(),
+                )
+            val updated =
+                newChannelSidebarPlacementUpdate(
+                    state = currentState,
+                    customSections = previous.customSections,
+                    channelId = channelId,
+                    target = target,
+                ) ?: return@mutateSidebarSections null
+            val withPinned =
+                if (updated.pinned != currentState.pinned) {
+                    previous.withCanonicalTypedPinned(updated.pinned)
+                } else {
+                    previous
+                }
+            withPinned.copy(sectionPlacements = updated.sectionPlacements)
         }
     }
 
@@ -6940,6 +6996,7 @@ private fun SharedHomeIntent.toSharedHomeIntentDiagnosticsLabel(): String =
         is SharedHomeIntent.SetJointChannelSortMode -> "${SharedHomeChannelFoldEvent.Patch.wireName}:joint-channel-sort:$mode"
         is SharedHomeIntent.CreateSidebarSection -> "${SharedHomeChannelFoldEvent.Patch.wireName}:section-create:$name"
         is SharedHomeIntent.BulkMoveSidebarItems -> "${SharedHomeChannelFoldEvent.Patch.wireName}:section-bulk-move:${entries.size}"
+        is SharedHomeIntent.PlaceNewChannelInSidebar -> "${SharedHomeChannelFoldEvent.Patch.wireName}:place-new-channel:$channelId"
         is SharedHomeIntent.UndoBulkMoveSidebarItems -> "${SharedHomeChannelFoldEvent.Patch.wireName}:section-bulk-undo:${undo.size}"
         is SharedHomeIntent.RenameSidebarSection -> "${SharedHomeChannelFoldEvent.Patch.wireName}:section-rename:$sectionId"
         is SharedHomeIntent.DeleteSidebarSection -> "${SharedHomeChannelFoldEvent.Patch.wireName}:section-delete:$sectionId"
@@ -8226,6 +8283,10 @@ sealed interface SharedHomeIntent {
         val entries: List<SidebarBulkMoveEntry>,
         val target: SidebarBulkMoveTarget,
     ) : SharedHomeIntent
+    data class PlaceNewChannelInSidebar(
+        val channelId: String,
+        val target: SidebarBulkMoveTarget,
+    ) : SharedHomeIntent
     data class UndoBulkMoveSidebarItems(
         val undo: List<SidebarBulkMoveUndoEntry>,
         val removeEmptySectionId: String? = null,
@@ -8354,6 +8415,7 @@ private val SharedHomeIntent.loadsHome: Boolean
             is SharedHomeIntent.SetJointChannelSortMode,
             is SharedHomeIntent.CreateSidebarSection,
             is SharedHomeIntent.BulkMoveSidebarItems,
+            is SharedHomeIntent.PlaceNewChannelInSidebar,
             is SharedHomeIntent.UndoBulkMoveSidebarItems,
             is SharedHomeIntent.RenameSidebarSection,
             is SharedHomeIntent.DeleteSidebarSection,
@@ -8413,6 +8475,7 @@ private val SharedHomeIntent.cancelsBackgroundRefresh: Boolean
             is SharedHomeIntent.SetJointChannelSortMode,
             is SharedHomeIntent.CreateSidebarSection,
             is SharedHomeIntent.BulkMoveSidebarItems,
+            is SharedHomeIntent.PlaceNewChannelInSidebar,
             is SharedHomeIntent.UndoBulkMoveSidebarItems,
             is SharedHomeIntent.RenameSidebarSection,
             is SharedHomeIntent.DeleteSidebarSection,
@@ -8472,6 +8535,7 @@ private val SharedHomeIntent.debouncesInFlightHomeLoad: Boolean
             is SharedHomeIntent.SetJointChannelSortMode,
             is SharedHomeIntent.CreateSidebarSection,
             is SharedHomeIntent.BulkMoveSidebarItems,
+            is SharedHomeIntent.PlaceNewChannelInSidebar,
             is SharedHomeIntent.UndoBulkMoveSidebarItems,
             is SharedHomeIntent.RenameSidebarSection,
             is SharedHomeIntent.DeleteSidebarSection,

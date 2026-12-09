@@ -2910,6 +2910,7 @@
     <string name="channel_create_label_description">Description</string>
     <string name="channel_create_placeholder_description">What is this channel about?</string>
     <string name="channel_create_label_visibility">Visibility</string>
+    <string name="channel_create_label_sidebar_section">Place in sidebar</string>
     <string name="channel_create_visibility_public">Public</string>
     <string name="channel_create_visibility_private">Private</string>
     <string name="channel_create_label_members">Members</string>
@@ -3050,6 +3051,16 @@
     <string name="home_section_hide_empty">Hide empty sections</string>
     <string name="home_section_joined_channels_only">Joined channels only</string>
     <string name="home_section_create_channel">Create channel</string>
+    <string name="home_section_add_conversations_menu">Add conversations</string>
+    <string name="home_section_add_to_section_aria">Add to %1$s</string>
+    <string name="home_section_add_moves">Conversations in another section move here.</string>
+    <string name="home_section_add_where">In %1$s</string>
+    <string name="home_section_add_title">Add conversations to %1$s</string>
+    <string name="home_section_add_filter">Filter by name</string>
+    <string name="home_section_add_empty">No matching conversations</string>
+    <string name="home_section_add_submit_zero">Add</string>
+    <string name="home_section_add_submit_one">Add 1 conversation</string>
+    <string name="home_section_add_submit_other">Add %1$d conversations</string>
     <string name="home_section_empty">No conversations</string>
     <string name="home_channels_empty">No channels yet</string>
     <string name="home_channels_empty_joined_only">No joined channels</string>

@@ -197,6 +197,7 @@ enum class RaftLucideIconName(val wireName: String) {
     List("list"),
     ListChecks("list-checks"),
     ListOrdered("list-ordered"),
+    ListPlus("list-plus"),
     ListTree("list-tree"),
     ListTodo("list-todo"),
     LocateFixed("locate-fixed"),

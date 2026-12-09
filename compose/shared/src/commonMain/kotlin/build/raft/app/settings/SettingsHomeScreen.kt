@@ -382,6 +382,8 @@ internal fun SharedHomeScreen(
     /** Server switcher "Invite Human" for the given server; null hides the entry. */
     onInviteHuman: ((serverId: String) -> Unit)? = null,
     onCreateChannel: () -> Unit,
+    /** Custom section `+` / context menu "Create channel" pre-filled with that section (slock#18661). */
+    onCreateChannelInSection: ((sectionId: String) -> Unit)? = null,
     /**
      * The External section's "+": Create Channel with External chosen, shown only to those Create
      * Channel offers External to ([externalChannelCreateAccess]: owners and admins).
@@ -1023,6 +1025,7 @@ internal fun SharedHomeScreen(
                 hideEmptySections = hideEmptySections,
                 joinedChannelsOnly = joinedChannelsOnly,
                 canArchiveChannels = false,
+                canCreateChannel = build.raft.app.model.serverRoleCanCreateChannel(snapshot.server.role),
                 channelAuthorityResolver =
                     if (channelAuthorityStore != null) {
                         { channelId ->
@@ -1065,6 +1068,7 @@ internal fun SharedHomeScreen(
                         onIntent(SharedHomeIntent.DismissServerSwitcher)
                     },
                 onCreateChannelClick = onCreateChannel,
+                onCreateChannelInSection = onCreateChannelInSection,
                 // Web useSidebarViewState `canCreateJointChannel`.
                 onCreateJointChannelClick = onCreateJointChannel?.takeIf { externalChannelCreateAccess(snapshot.server.role) },
                 onSearchClick = {
@@ -1452,6 +1456,7 @@ private fun SharedHomeSessionShell(
         onServerOrderChange = onServerOrderChange,
         onCreateServerClick = onCreateServerClick,
         onInviteHumanClick = homeServerSwitcherInviteClick(currentServer, onInviteHuman, onServerSwitcherDismiss),
+        canCreateChannel = build.raft.app.model.serverRoleCanCreateChannel(currentServer?.role),
         onCreateChannelClick = onCreateChannelClick,
         scrollToTopRequest = scrollToTopRequest,
     )

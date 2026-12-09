@@ -2906,6 +2906,7 @@
     <string name="channel_create_label_description">說明</string>
     <string name="channel_create_placeholder_description">這個頻道的用途是什麼？</string>
     <string name="channel_create_label_visibility">可見性</string>
+    <string name="channel_create_label_sidebar_section">放在側邊欄</string>
     <string name="channel_create_visibility_public">公開</string>
     <string name="channel_create_visibility_private">私人</string>
     <string name="channel_create_label_members">成員</string>
@@ -3046,6 +3047,16 @@
     <string name="home_section_hide_empty">隱藏空白區段</string>
     <string name="home_section_joined_channels_only">只顯示已加入</string>
     <string name="home_section_create_channel">建立頻道</string>
+    <string name="home_section_add_conversations_menu">新增對話</string>
+    <string name="home_section_add_to_section_aria">新增到「%1$s」</string>
+    <string name="home_section_add_moves">已在其他區段的對話，會移到這裡。</string>
+    <string name="home_section_add_where">在「%1$s」</string>
+    <string name="home_section_add_title">新增對話到「%1$s」</string>
+    <string name="home_section_add_filter">依名稱篩選</string>
+    <string name="home_section_add_empty">沒有相符的對話</string>
+    <string name="home_section_add_submit_zero">新增</string>
+    <string name="home_section_add_submit_one">新增 1 個對話</string>
+    <string name="home_section_add_submit_other">新增 %1$d 個對話</string>
     <string name="home_section_empty">沒有對話</string>
     <string name="home_channels_empty">還沒有頻道</string>
     <string name="home_channels_empty_joined_only">沒有已加入的頻道</string>

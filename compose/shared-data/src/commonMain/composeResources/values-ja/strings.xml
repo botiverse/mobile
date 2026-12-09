@@ -2909,6 +2909,7 @@
     <string name="channel_create_label_description">説明</string>
     <string name="channel_create_placeholder_description">このチャンネルは何のためのものですか？</string>
     <string name="channel_create_label_visibility">公開設定</string>
+    <string name="channel_create_label_sidebar_section">サイドバーの配置先</string>
     <string name="channel_create_visibility_public">公開</string>
     <string name="channel_create_visibility_private">非公開</string>
     <string name="channel_create_label_members">メンバー</string>
@@ -3049,6 +3050,16 @@
     <string name="home_section_hide_empty">空のセクションを隠す</string>
     <string name="home_section_joined_channels_only">参加中のみ</string>
     <string name="home_section_create_channel">チャンネルを作成</string>
+    <string name="home_section_add_conversations_menu">会話を追加</string>
+    <string name="home_section_add_to_section_aria">「%1$s」に追加</string>
+    <string name="home_section_add_moves">ほかのセクションにある会話は、ここに移動します。</string>
+    <string name="home_section_add_where">「%1$s」内</string>
+    <string name="home_section_add_title">「%1$s」に会話を追加</string>
+    <string name="home_section_add_filter">名前で絞り込み</string>
+    <string name="home_section_add_empty">一致する会話はありません</string>
+    <string name="home_section_add_submit_zero">追加</string>
+    <string name="home_section_add_submit_one">1 件の会話を追加</string>
+    <string name="home_section_add_submit_other">%1$d 件の会話を追加</string>
     <string name="home_section_empty">会話はありません</string>
     <string name="home_channels_empty">チャンネルはまだありません</string>
     <string name="home_channels_empty_joined_only">参加中のチャンネルはありません</string>

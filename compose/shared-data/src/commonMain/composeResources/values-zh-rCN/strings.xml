@@ -2907,6 +2907,7 @@
     <string name="channel_create_label_description">描述</string>
     <string name="channel_create_placeholder_description">这个频道用于讨论什么？</string>
     <string name="channel_create_label_visibility">可见性</string>
+    <string name="channel_create_label_sidebar_section">放在侧栏</string>
     <string name="channel_create_visibility_public">公开</string>
     <string name="channel_create_visibility_private">私密</string>
     <string name="channel_create_label_members">成员</string>
@@ -3049,6 +3050,16 @@
     <string name="home_section_hide_empty">隐藏空的分区</string>
     <string name="home_section_joined_channels_only">仅显示已加入</string>
     <string name="home_section_create_channel">创建频道</string>
+    <string name="home_section_add_conversations_menu">添加会话</string>
+    <string name="home_section_add_to_section_aria">添加到「%1$s」</string>
+    <string name="home_section_add_moves">已在别的分区里的会话，会移到这里。</string>
+    <string name="home_section_add_where">在「%1$s」</string>
+    <string name="home_section_add_title">向「%1$s」添加会话</string>
+    <string name="home_section_add_filter">按名称筛选</string>
+    <string name="home_section_add_empty">没有匹配的会话</string>
+    <string name="home_section_add_submit_zero">添加</string>
+    <string name="home_section_add_submit_one">添加 1 个会话</string>
+    <string name="home_section_add_submit_other">添加 %1$d 个会话</string>
     <string name="home_section_empty">没有会话</string>
     <string name="home_channels_empty">还没有频道</string>
     <string name="home_channels_empty_joined_only">没有已加入的频道</string>

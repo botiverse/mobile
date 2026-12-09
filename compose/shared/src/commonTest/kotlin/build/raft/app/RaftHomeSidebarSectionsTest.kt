@@ -357,10 +357,18 @@ class RaftHomeSidebarSectionsTest {
 
     @Test
     fun customSectionMenuMirrorsWebSectionContextMenu() {
-        val items = raftHomeSectionMenuItems(sortMode = RaftSidebarSortMode.Recent, hideEmptySections = true)
+        val withCreate =
+            raftHomeSectionMenuItems(
+                sortMode = RaftSidebarSortMode.Recent,
+                hideEmptySections = true,
+                custom = true,
+                canCreateChannel = true,
+            )
         assertEquals(
             listOf(
-                "sort:manual" to false,
+                "add-conversations" to false,
+                "create-channel" to false,
+                "sort:manual" to true,
                 "sort:recent" to false,
                 "sort:az" to false,
                 "toggle-hide-empty" to true,
@@ -368,11 +376,34 @@ class RaftHomeSidebarSectionsTest {
                 "create" to false,
                 "delete" to true,
             ),
-            items.map { it.id to it.dividerBefore }
+            withCreate.map { it.id to it.dividerBefore }
         )
-        assertEquals(listOf("sort:recent", "toggle-hide-empty"), items.filter { it.checked }.map { it.id })
-        assertEquals("Sort", items.first().groupLabel)
-        assertEquals("Display", items.single { it.id == "toggle-hide-empty" }.groupLabel)
+        assertEquals(RaftLucideIconName.ListPlus, withCreate.first().icon)
+        assertEquals(RaftLucideIconName.Hash, withCreate[1].icon)
+        assertEquals(listOf("sort:recent", "toggle-hide-empty"), withCreate.filter { it.checked }.map { it.id })
+        assertEquals("Sort", withCreate.single { it.id == "sort:manual" }.groupLabel)
+        assertEquals("Display", withCreate.single { it.id == "toggle-hide-empty" }.groupLabel)
+
+        val withoutCreate =
+            raftHomeSectionMenuItems(
+                sortMode = RaftSidebarSortMode.Recent,
+                hideEmptySections = true,
+                custom = true,
+                canCreateChannel = false,
+            )
+        assertEquals(
+            listOf(
+                "add-conversations" to false,
+                "sort:manual" to true,
+                "sort:recent" to false,
+                "sort:az" to false,
+                "toggle-hide-empty" to true,
+                "rename" to true,
+                "create" to false,
+                "delete" to true,
+            ),
+            withoutCreate.map { it.id to it.dividerBefore }
+        )
     }
 
     @Test
