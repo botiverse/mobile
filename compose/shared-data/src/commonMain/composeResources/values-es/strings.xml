@@ -99,6 +99,7 @@
     <string name="common_clear_filter">Quitar filtro de %1$s</string>
     <string name="common_filter_values">%1$s: %2$s</string>
     <string name="common_list_pair">%1$s, %2$s</string>
+    <string name="dialog_sheet_or">o</string>
     <string name="common_play">Reproducir</string>
     <string name="common_pause">Pausar</string>
     <string name="common_show_password">Mostrar contraseña</string>
@@ -6441,7 +6442,7 @@
     <string name="channel_external_invite_error_not_found">Este canal no admite invitaciones externas en este momento.</string>
     <string name="channel_external_invite_error_generic">Algo salió mal. Inténtalo de nuevo.</string>
     <string name="channel_external_invite_servers_label">Conectar tus servidores</string>
-    <string name="channel_external_invite_connect_servers_link">Conectar tus servidores</string>
+    <string name="channel_external_invite_connect_servers_link">Conectar tus otros servidores</string>
     <string name="channel_external_invite_servers_search">Buscar servidores</string>
     <string name="channel_external_invite_servers_clear_search">Borrar búsqueda</string>
     <string name="channel_external_invite_servers_no_match">Sin coincidencias</string>

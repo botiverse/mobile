@@ -99,6 +99,7 @@
     <string name="common_clear_filter">Clear %1$s</string>
     <string name="common_filter_values">%1$s: %2$s</string>
     <string name="common_list_pair">%1$s, %2$s</string>
+    <string name="dialog_sheet_or">or</string>
     <string name="common_play">Play</string>
     <string name="common_pause">Pause</string>
     <string name="common_show_password">Show password</string>
@@ -6655,7 +6656,7 @@
     <string name="channel_external_invite_error_not_found">This channel can't take external invites right now.</string>
     <string name="channel_external_invite_error_generic">Something went wrong. Try again.</string>
     <string name="channel_external_invite_servers_label">Connect your servers</string>
-    <string name="channel_external_invite_connect_servers_link">Connect your servers</string>
+    <string name="channel_external_invite_connect_servers_link">Connect your other servers</string>
     <string name="channel_external_invite_servers_search">Search servers</string>
     <string name="channel_external_invite_servers_clear_search">Clear search</string>
     <string name="channel_external_invite_servers_no_match">No matches</string>

@@ -239,6 +239,7 @@ class ExternalChannelCopyCatalogTest {
             "channel_external_invite_status_invalid",
             "channel_external_invite_status_self",
             "channel_external_invite_connect_servers_link",
+            "dialog_sheet_or",
             "external_invite_invited_by_no_guest",
             "external_invite_in_channel_title",
             "external_invite_in_channel_description",
@@ -251,14 +252,14 @@ class ExternalChannelCopyCatalogTest {
 
     private val expectedV5ReviewStatusCopy =
         mapOf(
-            "base" to mapOf("channel_external_invite_group_invited" to "Invited by email", "channel_external_invite_group_not_sent" to "Not sent", "channel_external_invite_status_self" to "That's you"),
-            "zh-rCN" to mapOf("channel_external_invite_group_invited" to "将通过邮件邀请", "channel_external_invite_group_not_sent" to "未发送", "channel_external_invite_status_self" to "这是你自己"),
-            "zh-rTW" to mapOf("channel_external_invite_group_invited" to "將透過電子郵件邀請", "channel_external_invite_group_not_sent" to "未傳送", "channel_external_invite_status_self" to "這是你自己"),
-            "ja" to mapOf("channel_external_invite_group_invited" to "メールで招待します", "channel_external_invite_group_not_sent" to "送信されません", "channel_external_invite_status_self" to "あなた自身です"),
-            "ko" to mapOf("channel_external_invite_group_invited" to "이메일로 초대함", "channel_external_invite_group_not_sent" to "보내지 않음", "channel_external_invite_status_self" to "나 자신"),
-            "es" to mapOf("channel_external_invite_group_invited" to "Invitados por correo", "channel_external_invite_group_not_sent" to "No enviados", "channel_external_invite_status_self" to "Eres tú"),
-            "pt-rBR" to mapOf("channel_external_invite_group_invited" to "Convidados por e-mail", "channel_external_invite_group_not_sent" to "Não enviados", "channel_external_invite_status_self" to "É você"),
-            "ru" to mapOf("channel_external_invite_group_invited" to "Приглашены по почте", "channel_external_invite_group_not_sent" to "Не отправлены", "channel_external_invite_status_self" to "Это вы"),
+            "base" to mapOf("channel_external_invite_group_invited" to "Invited by email", "channel_external_invite_group_not_sent" to "Not sent", "channel_external_invite_status_self" to "That's you", "channel_external_invite_connect_servers_link" to "Connect your other servers", "dialog_sheet_or" to "or"),
+            "zh-rCN" to mapOf("channel_external_invite_group_invited" to "将通过邮件邀请", "channel_external_invite_group_not_sent" to "未发送", "channel_external_invite_status_self" to "这是你自己", "channel_external_invite_connect_servers_link" to "连接你的其他服务器", "dialog_sheet_or" to "或"),
+            "zh-rTW" to mapOf("channel_external_invite_group_invited" to "將透過電子郵件邀請", "channel_external_invite_group_not_sent" to "未傳送", "channel_external_invite_status_self" to "這是你自己", "channel_external_invite_connect_servers_link" to "連結你的其他伺服器", "dialog_sheet_or" to "或"),
+            "ja" to mapOf("channel_external_invite_group_invited" to "メールで招待します", "channel_external_invite_group_not_sent" to "送信されません", "channel_external_invite_status_self" to "あなた自身です", "channel_external_invite_connect_servers_link" to "所属している他のサーバーを接続", "dialog_sheet_or" to "または"),
+            "ko" to mapOf("channel_external_invite_group_invited" to "이메일로 초대함", "channel_external_invite_group_not_sent" to "보내지 않음", "channel_external_invite_status_self" to "나 자신", "channel_external_invite_connect_servers_link" to "내 다른 서버 연결", "dialog_sheet_or" to "또는"),
+            "es" to mapOf("channel_external_invite_group_invited" to "Invitados por correo", "channel_external_invite_group_not_sent" to "No enviados", "channel_external_invite_status_self" to "Eres tú", "channel_external_invite_connect_servers_link" to "Conectar tus otros servidores", "dialog_sheet_or" to "o"),
+            "pt-rBR" to mapOf("channel_external_invite_group_invited" to "Convidados por e-mail", "channel_external_invite_group_not_sent" to "Não enviados", "channel_external_invite_status_self" to "É você", "channel_external_invite_connect_servers_link" to "Conectar seus outros servidores", "dialog_sheet_or" to "ou"),
+            "ru" to mapOf("channel_external_invite_group_invited" to "Приглашены по почте", "channel_external_invite_group_not_sent" to "Не отправлены", "channel_external_invite_status_self" to "Это вы", "channel_external_invite_connect_servers_link" to "Подключить другие свои серверы", "dialog_sheet_or" to "или"),
         )
 
     // botiverse/slock #18047: Pro raises file upload limits (200 MB per-file cap remains) rather than lifting them.

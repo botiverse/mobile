@@ -99,6 +99,7 @@
     <string name="common_clear_filter">%1$sの絞り込みを解除</string>
     <string name="common_filter_values">%1$s: %2$s</string>
     <string name="common_list_pair">%1$s、%2$s</string>
+    <string name="dialog_sheet_or">または</string>
     <string name="common_play">再生</string>
     <string name="common_pause">一時停止</string>
     <string name="common_show_password">パスワードを表示</string>
@@ -6654,7 +6655,7 @@
     <string name="channel_external_invite_error_not_found">このチャンネルでは現在、外部招待を送信できません。</string>
     <string name="channel_external_invite_error_generic">問題が発生しました。もう一度お試しください。</string>
     <string name="channel_external_invite_servers_label">所属しているサーバーを接続</string>
-    <string name="channel_external_invite_connect_servers_link">所属しているサーバーを接続</string>
+    <string name="channel_external_invite_connect_servers_link">所属している他のサーバーを接続</string>
     <string name="channel_external_invite_servers_search">サーバーを検索</string>
     <string name="channel_external_invite_servers_clear_search">検索をクリア</string>
     <string name="channel_external_invite_servers_no_match">一致する項目がありません</string>

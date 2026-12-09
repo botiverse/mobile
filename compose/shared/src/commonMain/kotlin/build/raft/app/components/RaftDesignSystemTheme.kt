@@ -135,6 +135,7 @@ internal fun raftAppDesignSystemStrings(): RaftStrings =
         clearFilter = stringResource(Res.string.common_clear_filter),
         filterValues = stringResource(Res.string.common_filter_values),
         listPair = stringResource(Res.string.common_list_pair),
+        dialogSheetOr = stringResource(Res.string.dialog_sheet_or),
     )
 
 /** Provides [raftAppDesignSystemStrings] as [LocalRaftStrings] to [content]. */
