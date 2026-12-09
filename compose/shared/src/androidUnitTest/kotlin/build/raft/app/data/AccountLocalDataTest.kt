@@ -11,7 +11,9 @@ import build.raft.app.network.sync.CanonicalMessageV2GenerationEngine
 import build.raft.app.network.sync.CanonicalMessageV2ProductionCanary
 import build.raft.app.network.sync.CanonicalMessageV2SnapshotCommitObserver
 import build.raft.app.network.sync.DurablePartitionKey
+import build.raft.app.network.sync.RaftStoredThreadReplyWindowRow
 import build.raft.app.network.sync.RaftThreadReplyWindowCache
+import build.raft.app.network.sync.ThreadRepliesPageIdentity
 import build.raft.app.network.sync.SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID
 import build.raft.app.network.sync.SqlDelightCanonicalMessageV2Store
 import kotlinx.coroutines.CoroutineScope
@@ -121,8 +123,17 @@ class AccountLocalDataTest {
 
     @Test
     fun losingAServerDropsItsReplyWindows() = serverLossDrops(
-        write = { server -> replyWindowStorage.write(replyPageKey(server, USER_A), "replies-$server") },
-        read = { server -> replyWindowStorage.read(replyPageKey(server, USER_A)) },
+        write = { server ->
+            replyWindowStorage.write(
+                replyPage(server, USER_A),
+                listOf(RaftStoredThreadReplyWindowRow("parent-1", "thread-1", 1, "replies-$server")),
+                deletes = emptyList(),
+                maxParentsPerPage = 500,
+            )
+        },
+        read = { server ->
+            replyWindowStorage.readParents(replyPage(server, USER_A), listOf("parent-1")).singleOrNull()?.windowJson
+        },
     )
 
     @Test
@@ -264,7 +275,7 @@ class AccountLocalDataTest {
 
         fun activityKey(userId: String, serverId: String) = "mvi:persist:activity:v1:user:$userId:server:$serverId:filter:all"
 
-        fun replyPageKey(serverId: String, principalId: String) =
-            listOf(serverId, principalId, "channel", "channel-1").joinToString("\u001f")
+        fun replyPage(serverId: String, principalId: String) =
+            ThreadRepliesPageIdentity(serverId, principalId, "channel", "channel-1")
     }
 }

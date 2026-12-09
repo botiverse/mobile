@@ -6,6 +6,7 @@ import build.raft.app.data.ThreadReplySummariesSnapshot
 import build.raft.app.get
 import build.raft.app.isCurrentOrSuccessorForLocalSend
 import build.raft.app.messages
+import build.raft.app.model.ThreadReplyUpdated
 import build.raft.app.model.ThreadUpdated
 import build.raft.app.network.sync.RaftThreadReplyWindowCache
 import build.raft.app.network.sync.ReplyPreview
@@ -339,5 +340,40 @@ internal fun foldProcessWideThreadUpdatedIntoReplyCaches(
         }
     }
     replyWindowCache?.foldLiveReply(identity, latestReply, event.replyCount)
+    return true
+}
+
+/**
+ * dm:@artin:#209: an edited reply (`thread:reply_updated`) rewrites its row in the stored reply summary
+ * of its parent, whichever page is open, so the parent's conversation read from disk later shows the
+ * edit. Only a window that holds the reply changes ([RaftThreadReplyWindowCache.applyReplyUpdate]).
+ */
+internal fun foldProcessWideThreadReplyUpdatedIntoReplyCache(
+    event: ThreadReplyUpdated,
+    serverId: String,
+    principalId: String,
+    replyWindowCache: RaftThreadReplyWindowCache?,
+): Boolean {
+    val cache = replyWindowCache ?: return false
+    val identity =
+        ThreadRepliesScopeIdentity(
+            page =
+                ThreadRepliesPageIdentity(
+                    serverId = serverId,
+                    principalId = principalId,
+                    parentScopeKind = event.parentChannelType,
+                    parentScopeId = event.parentChannelId.value,
+                ),
+            parentMessageId = event.parentMessageId.value,
+            threadChannelId = event.threadChannelId.value,
+        ).takeIf(ThreadRepliesScopeIdentity::isValid) ?: return false
+    cache.applyReplyUpdate(
+        identity = identity,
+        messageId = event.messageId.value,
+        seq = event.seq,
+        content = event.content,
+        updatedAt = event.updatedAt,
+        attachmentCount = event.attachmentCount,
+    )
     return true
 }

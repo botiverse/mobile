@@ -492,6 +492,7 @@ internal class SharedThreadStore(
             staleTokenStillCurrent = ::staleTokenStillCurrent,
             routeStillCurrent = ::routeStillCurrent,
             launchSecondaryTimelineRefresh = ::launchSecondaryTimelineRefresh,
+            fillStoredReplySummaries = ::withStoredReplySummaries,
         )
     /**
      * Newer pages and realtime gap recovery (resume / heartbeat / join-ack catch-up); see
@@ -1659,7 +1660,11 @@ internal class SharedThreadStore(
         val seededReplyWindows =
             if ((cached == null || durableAnchoredOverCached) && current == null && producerContext != null) {
                 if (shouldAdoptDurableFrame) {
-                    seedCachedReplyWindows(routeContextPayload, producerContext)
+                    seedCachedReplyWindows(
+                        routeContextPayload,
+                        producerContext,
+                        parentMessageIds = durableLastKnown?.messages?.replyParentIdsForStoredSummaries().orEmpty(),
+                    )
                 } else {
                     scope.launch { seedCachedReplyWindows(routeContextPayload, producerContext) }
                     emptyMap()
@@ -2222,15 +2227,41 @@ internal class SharedThreadStore(
     private suspend fun seedCachedReplyWindows(
         routePayload: RaftThreadScreenPayload,
         context: ReplyCacheProducerContext,
+        parentMessageIds: Collection<String> = emptyList(),
     ): Map<String, ThreadRepliesAcceptedProjection> {
         val page = captureThreadRepliesPageIdentity(routePayload, context) ?: return emptyMap()
-        val windows = dataSource.cachedReplyWindowsIfCurrent(page, context)
+        // The most recently written summaries, plus those of the parents the durable frame shows.
+        val windows = dataSource.cachedReplyWindowsIfCurrent(page, context, parentMessageIds)
         val seeded = threadRepliesSyncHost.seedCachedWindows(page, windows)
         diagnosticsLogger?.invoke(
             "thread_reply_windows_seed threadId=${routePayload.sourceThreadId.orEmpty()} " +
                 "cached=${windows.size} seeded=${seeded.size}"
         )
         return seeded
+    }
+
+    /**
+     * dm:@artin:#209: a page read from the durable message store (older or newer page) has rows that
+     * carry only their reply count. Its reply parents take their inline replies (participants, latest
+     * reply) from the stored reply summaries, so the page renders the same complete rows a network
+     * page does, with no request. A parent with no stored summary yet keeps its count; the next
+     * conversation refresh asks the summaries of every loaded parent and stores them.
+     */
+    private suspend fun withStoredReplySummaries(
+        routePayload: RaftThreadScreenPayload,
+        messages: List<RaftThreadMessageItem>,
+    ): List<RaftThreadMessageItem> {
+        if (routePayload.surfaceKind == RaftThreadSurfaceKind.ReplyThread) return messages
+        val parentMessageIds = messages.replyParentIdsForStoredSummaries()
+        if (parentMessageIds.isEmpty()) return messages
+        val context = dataSource.captureReplyCacheProducerContext() ?: return messages
+        val page = captureThreadRepliesPageIdentity(routePayload, context) ?: return messages
+        val windows = dataSource.storedReplyWindowsForParentsIfCurrent(page, context, parentMessageIds)
+        diagnosticsLogger?.invoke(
+            "thread_durable_page_reply_summaries threadId=${routePayload.sourceThreadId.orEmpty()} " +
+                "parents=${parentMessageIds.size} stored=${windows.size}"
+        )
+        return messages.withCachedReplyWindows(windows)
     }
 
     private suspend fun captureThreadRepliesPageIdentity(

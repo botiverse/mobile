@@ -400,30 +400,47 @@ internal fun RaftThreadScreenPayload.withMergedCachedReplyWindows(
     windows: Map<String, RaftCachedThreadReplyWindow>,
 ): RaftThreadScreenPayload {
     if (windows.isEmpty()) return this
-    fun RaftThreadMessageItem.fill(): RaftThreadMessageItem {
-        val window = windows[id] ?: return this
-        val ownThreadChannelId = threadChannelId?.trim()?.takeIf { it.isNotBlank() }
-        if (ownThreadChannelId != null && ownThreadChannelId != window.threadChannelId) return this
-        val mergedModel = mergeMonotonicInlineReplies(inlineReplies, window.model) ?: return this
-        val nextCount = maxOf(replyCount, mergedModel.replyCount)
-        val nextThreadId = ownThreadChannelId ?: window.threadChannelId
-        if (nextThreadId == threadChannelId && nextCount == replyCount && mergedModel == inlineReplies) {
-            return this
-        }
-        return copy(
-            threadChannelId = nextThreadId,
-            replyCount = nextCount,
-            inlineReplies = mergedModel,
-        )
-    }
-    val filledMessages = messages.map { it.fill() }
-    val filledOrigin = originMessage?.fill()
+    val filledMessages = messages.map { it.withCachedReplyWindow(windows) }
+    val filledOrigin = originMessage?.withCachedReplyWindow(windows)
     return if (filledMessages == messages && filledOrigin == originMessage) {
         this
     } else {
         copy(messages = filledMessages, originMessage = filledOrigin)
     }
 }
+
+/**
+ * dm:@artin:#209: rows read from the durable message store carry only their reply count; their
+ * inline replies (participants, latest reply) are the stored reply summaries in [windows].
+ */
+internal fun List<RaftThreadMessageItem>.withCachedReplyWindows(
+    windows: Map<String, RaftCachedThreadReplyWindow>,
+): List<RaftThreadMessageItem> =
+    if (windows.isEmpty()) this else map { it.withCachedReplyWindow(windows) }
+
+private fun RaftThreadMessageItem.withCachedReplyWindow(
+    windows: Map<String, RaftCachedThreadReplyWindow>,
+): RaftThreadMessageItem {
+    val window = windows[id] ?: return this
+    val ownThreadChannelId = threadChannelId?.trim()?.takeIf { it.isNotBlank() }
+    if (ownThreadChannelId != null && ownThreadChannelId != window.threadChannelId) return this
+    val mergedModel = mergeMonotonicInlineReplies(inlineReplies, window.model) ?: return this
+    val nextCount = maxOf(replyCount, mergedModel.replyCount)
+    val nextThreadId = ownThreadChannelId ?: window.threadChannelId
+    if (nextThreadId == threadChannelId && nextCount == replyCount && mergedModel == inlineReplies) {
+        return this
+    }
+    return copy(
+        threadChannelId = nextThreadId,
+        replyCount = nextCount,
+        inlineReplies = mergedModel,
+    )
+}
+
+/** Reply parents of [this] page (server messages with replies), whose summaries a disk page reads. */
+internal fun List<RaftThreadMessageItem>.replyParentIdsForStoredSummaries(): List<String> =
+    filter { message -> message.replyCount > 0 && message.id.isNotBlank() && !message.hasLocalSendState() }
+        .map { it.id }
 
 /**
  * The replies window currently rendered under [event]'s parent, used to seed a reply scope the
