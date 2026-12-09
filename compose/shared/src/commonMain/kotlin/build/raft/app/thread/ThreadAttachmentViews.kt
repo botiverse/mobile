@@ -34,7 +34,6 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.setValue
 import coil3.compose.AsyncImagePainter
@@ -315,9 +314,6 @@ internal fun ThreadImageAttachmentContent(
     val localModelFlow = remember(attachment.id) { sentImages.localModelFlow(attachment.id) }
     val localModel by localModelFlow.collectAsState(initial = sentImages.localModel(attachment.id))
     val mayAnimate = raftImageMayBeAnimated(attachment.mimeType, attachment.name)
-    // dm:@artin:#208: set once every device-local source of a just-sent image failed; the tile then
-    // loads the server copy (blank while it resolves) instead of drawing the broken-image icon.
-    var deviceLocalSourcesFailed by remember(attachment.id) { mutableStateOf(false) }
     val sourcePlan =
         threadInlineImageSourcePlan(
             thumbnailUrl = effectiveThumbnailUrl,
@@ -325,7 +321,6 @@ internal fun ThreadImageAttachmentContent(
             localModel = localModel,
             mayAnimate = mayAnimate,
             rasterPreviewUrl = effectiveRasterPreviewUrl,
-            deviceLocalSourcesFailed = deviceLocalSourcesFailed,
         )
     val fallbackHostAvailable = fallbackHost != null
     val shouldRequestRemoteFallback = sourcePlan.requestRemoteFallback && !fallbackFailed && !fallbackRefreshing
@@ -368,24 +363,12 @@ internal fun ThreadImageAttachmentContent(
             0
         }
     var failedSources by remember(sourcePlan.source, sourcePlan.fallbackSource, reloadKey) { mutableIntStateOf(0) }
-    val fallsBackToServerCopy =
-        fallbackHostAvailable &&
-            threadInlineImageFallsBackToServerCopy(
-                plan = sourcePlan,
-                sourceCount = sourceCount,
-                failedSources = failedSources,
-                deviceLocalSourcesFailed = deviceLocalSourcesFailed,
-            )
-    if (fallsBackToServerCopy) {
-        SideEffect { deviceLocalSourcesFailed = true }
-    }
     val failed =
-        !fallsBackToServerCopy &&
-            threadInlineImageShowsFailure(
-                sourceCount = sourceCount,
-                failedSources = failedSources,
-                awaitingRemoteFallback = (shouldRequestRemoteFallback || fallbackRefreshing) && fallbackHostAvailable
-            )
+        threadInlineImageShowsFailure(
+            sourceCount = sourceCount,
+            failedSources = failedSources,
+            awaitingRemoteFallback = (shouldRequestRemoteFallback || fallbackRefreshing) && fallbackHostAvailable
+        )
     // A GIF's thumbnail is an animated WebP (slock #16159): it plays as the web's <img> does, but
     // only while the tile is on screen and its page is the one shown (not a kept-alive tab or a
     // page under the top one); RaftCachedImage also stops it while the app is in the background.
