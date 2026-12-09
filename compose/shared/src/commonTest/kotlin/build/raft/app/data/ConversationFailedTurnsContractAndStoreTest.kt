@@ -13,8 +13,10 @@ import build.raft.app.model.MemberId
 import build.raft.app.model.MessageId
 import build.raft.app.model.ServerId
 import build.raft.app.model.parseRaftTimestampEpochMillisOrNull
+import build.raft.app.thread.FailedTurnShowableGate
 import build.raft.app.thread.RaftThreadScreenPayload
 import build.raft.app.thread.failedTurnConversationTarget
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
@@ -533,11 +535,12 @@ class ConversationFailedTurnsContractAndStoreTest {
 
     /** A store whose reads each wait on their own deferred, so a test controls when each lands. */
     private class GatedFailedTurnReads {
-        val pending = mutableListOf<CompletableDeferred<List<AgentFailedTurnNotice>>>()
+        val pending = mutableListOf<CompletableDeferred<List<AgentFailedTurnNotice>?>>()
         val calls: Int get() = pending.size
 
-        suspend fun fetch(): List<AgentFailedTurnNotice> {
-            val read = CompletableDeferred<List<AgentFailedTurnNotice>>()
+        /** Completing a read with null is a failed read (what the real fetcher returns on error). */
+        suspend fun fetch(): List<AgentFailedTurnNotice>? {
+            val read = CompletableDeferred<List<AgentFailedTurnNotice>?>()
             pending += read
             return read.await()
         }
@@ -644,15 +647,117 @@ class ConversationFailedTurnsContractAndStoreTest {
         assertEquals(2, reads.calls)
     }
 
+    /** A network client that answers each failed-turns read with the next queued response. */
+    private class QueuedFailedTurnsClient(vararg responses: HomeNetworkResponse) : RaftNetworkClient {
+        private val queue = ArrayDeque(responses.toList())
+        var calls = 0
+
+        override suspend fun request(
+            priority: DataRequestPriority,
+            path: String,
+            method: String,
+            query: List<Pair<String, String>>,
+            serverIdOverride: ServerId?,
+            bodyText: String?,
+        ): HomeNetworkResponse {
+            calls++
+            return queue.removeFirst()
+        }
+    }
+
+    private fun TestScope.realFetcherStore(client: RaftNetworkClient, clock: () -> Long) =
+        SharedConversationFailedTurnStore(
+            scope = backgroundScope,
+            fetchNotices = { serverId, target -> fetchConversationFailedTurns(client, serverId, target) },
+            fetchDetail = { _, _, _ -> null },
+            dispatchRetry = { _, _ -> AgentFailedTurnRetryResult.Success },
+            now = clock,
+        )
+
+    private val oneNoticeBody =
+        """{"failedTurns":[{"turnId":"t-held","agentId":"a1","serverId":"srv-1","channelId":"ch-1",""" +
+            """"parentMessageId":null,"failureClass":"TimeoutError","resetsAt":null,"partialOutput":false,""" +
+            """"canRetry":true,"canManage":false,"managerDisplayName":null,"providerName":"OpenAI",""" +
+            """"runtimeName":"Codex","createdAt":"2026-12-02T10:00:00.000Z"}]}"""
+
+    @Test
+    fun theRealFetcherReportsFailedReadsAsNull() = runTest {
+        val target = FailedTurnConversationTarget(channelId = "ch-1")
+        val client =
+            QueuedFailedTurnsClient(
+                HomeNetworkResponse(code = 503, bodyText = """{"error":"upstream"}"""),
+                HomeNetworkResponse(code = 0, bodyText = null),
+                HomeNetworkResponse(code = 200, bodyText = """{"unexpected":true}"""),
+                HomeNetworkResponse(code = 200, bodyText = """{"failedTurns":[]}"""),
+            )
+        assertNull(fetchConversationFailedTurns(client, ServerId(server), target))
+        assertNull(fetchConversationFailedTurns(client, ServerId(server), target))
+        assertNull(fetchConversationFailedTurns(client, ServerId(server), target))
+        assertEquals(emptyList(), fetchConversationFailedTurns(client, ServerId(server), target))
+    }
+
     @Test
     fun aFailedReadIsNotFreshSoTheNextOpenReadsAgain() = runTest {
+        val client =
+            QueuedFailedTurnsClient(
+                HomeNetworkResponse(code = 503, bodyText = """{"error":"upstream"}"""),
+                HomeNetworkResponse(code = 0, bodyText = null),
+                HomeNetworkResponse(code = 200, bodyText = oneNoticeBody),
+            )
+        val store = realFetcherStore(client) { 1_000L }
+        val target = FailedTurnConversationTarget(channelId = "ch-1")
+        store.acquire(server, target)
+        runCurrent()
+        store.release(server, target)
+        store.acquire(server, target)
+        runCurrent()
+        assertEquals(2, client.calls)
+        store.release(server, target)
+        store.acquire(server, target)
+        runCurrent()
+        assertEquals(3, client.calls)
+        assertEquals(listOf("t-held"), store.state.value.heldNoticesFor(server, target).map { it.notice.turnId })
+    }
+
+    @Test
+    fun aFailedReadKeepsThePreviousNoticesAndIsNotFresh() = runTest {
+        var clock = 1_000L
+        val client =
+            QueuedFailedTurnsClient(
+                HomeNetworkResponse(code = 200, bodyText = oneNoticeBody),
+                HomeNetworkResponse(code = 403, bodyText = """{"code":"forbidden"}"""),
+                HomeNetworkResponse(code = 0, bodyText = null),
+            )
+        val store = realFetcherStore(client) { clock }
+        val target = FailedTurnConversationTarget(channelId = "ch-1")
+        store.acquire(server, target)
+        runCurrent()
+        assertEquals(listOf("t-held"), store.state.value.heldNoticesFor(server, target).map { it.notice.turnId })
+
+        // A reconnect read is refused: the held notice stays.
+        clock = 2_000L
+        store.refresh(server, target)
+        runCurrent()
+        assertEquals(2, client.calls)
+        assertEquals(listOf("t-held"), store.state.value.heldNoticesFor(server, target).map { it.notice.turnId })
+
+        // The refused read did not count as fresh (the 200 at 1 000 ms still would have), so a
+        // read-unless-fresh reads again; that offline read keeps the notice too.
+        store.refreshIfStale(server, target)
+        runCurrent()
+        assertEquals(3, client.calls)
+        assertEquals(listOf("t-held"), store.state.value.heldNoticesFor(server, target).map { it.notice.turnId })
+    }
+
+    @Test
+    fun aStrayCancellationDoesNotLeaveTheReadStuckInFlight() = runTest {
         var calls = 0
         val store =
             SharedConversationFailedTurnStore(
                 scope = backgroundScope,
                 fetchNotices = { _, _ ->
                     calls++
-                    error("offline")
+                    if (calls == 1) throw CancellationException("request timed out") else emptyList()
                 },
                 fetchDetail = { _, _, _ -> null },
                 dispatchRetry = { _, _ -> AgentFailedTurnRetryResult.Success },
@@ -661,10 +766,108 @@ class ConversationFailedTurnsContractAndStoreTest {
         val target = FailedTurnConversationTarget(channelId = "ch-1")
         store.acquire(server, target)
         runCurrent()
-        store.release(server, target)
-        store.acquire(server, target)
+        assertEquals(1, calls)
+
+        // Not registered as in flight any more: a forced refresh reads at once (no follow-up queued
+        // behind a dead read), and so does a reopen.
+        store.refresh(server, target)
         runCurrent()
         assertEquals(2, calls)
+    }
+
+    @Test
+    fun aReadLandingAfterTheLastMountLeftWithARefreshQueuedIsNotFresh() = runTest {
+        val reads = GatedFailedTurnReads()
+        val store = gatedStore(reads) { 1_000L }
+        val target = FailedTurnConversationTarget(channelId = "ch-1")
+        store.acquire(server, target)
+        runCurrent()
+        store.refresh(server, target)
+        store.release(server, target)
+        reads.pending[0].complete(listOf(noticeFixture()))
+        runCurrent()
+        // No follow-up runs for an unmounted conversation, and the stale result is not kept.
+        assertEquals(1, reads.calls)
+        assertTrue(store.state.value.heldNoticesFor(server, target).isEmpty())
+
+        // A remount within the fresh window reads again.
+        store.acquire(server, target)
+        runCurrent()
+        assertEquals(2, reads.calls)
+    }
+
+    @Test
+    fun refreshIfStaleReadsAfterARefusedReadButNotAfterAFreshOne() = runTest {
+        var clock = 1_000L
+        val reads = GatedFailedTurnReads()
+        val store = gatedStore(reads) { clock }
+        val target = FailedTurnConversationTarget(channelId = "ch-1")
+
+        // Opened while previewing: the read is refused. Joining reads again.
+        store.acquire(server, target)
+        runCurrent()
+        reads.pending[0].complete(null)
+        runCurrent()
+        store.refreshIfStale(server, target)
+        runCurrent()
+        assertEquals(2, reads.calls)
+        reads.pending[1].complete(listOf(noticeFixture()))
+        runCurrent()
+        assertEquals(1, store.state.value.heldNoticesFor(server, target).size)
+
+        // The line becoming showable right after a read succeeded adds no read.
+        clock = 1_100L
+        store.refreshIfStale(server, target)
+        runCurrent()
+        assertEquals(2, reads.calls)
+
+        // Past the fresh window it reads.
+        clock = 1_000L + CONVERSATION_FAILED_TURNS_FRESH_READ_TTL_MS + 1
+        store.refreshIfStale(server, target)
+        runCurrent()
+        assertEquals(3, reads.calls)
+        reads.pending[2].complete(emptyList())
+        runCurrent()
+    }
+
+    @Test
+    fun refreshIfStaleDuringAnInFlightReadRetriesOnlyIfThatReadFails() = runTest {
+        val reads = GatedFailedTurnReads()
+        val store = gatedStore(reads) { 1_000L }
+        val target = FailedTurnConversationTarget(channelId = "ch-1")
+
+        // The page's composer flag settles while the first read is in flight and that read succeeds.
+        store.acquire(server, target)
+        runCurrent()
+        store.refreshIfStale(server, target)
+        reads.pending[0].complete(emptyList())
+        runCurrent()
+        assertEquals(1, reads.calls)
+
+        // Joined while a refused read was in flight: exactly one more read after it fails.
+        val other = FailedTurnConversationTarget(channelId = "ch-2")
+        store.acquire(server, other)
+        runCurrent()
+        store.refreshIfStale(server, other)
+        reads.pending[1].complete(null)
+        runCurrent()
+        assertEquals(3, reads.calls)
+        reads.pending[2].complete(null)
+        runCurrent()
+        assertEquals(3, reads.calls)
+    }
+
+    @Test
+    fun showableGateFiresOnlyWhenTheLineTurnsOn() {
+        val loadingThenShown = FailedTurnShowableGate(canShow = false)
+        assertTrue(loadingThenShown.becameShowable(true))
+        assertFalse(loadingThenShown.becameShowable(true))
+        assertFalse(loadingThenShown.becameShowable(false))
+        assertTrue(loadingThenShown.becameShowable(true))
+
+        val shownFromTheStart = FailedTurnShowableGate(canShow = true)
+        assertFalse(shownFromTheStart.becameShowable(true))
+        assertFalse(shownFromTheStart.becameShowable(false))
     }
 
     @Test

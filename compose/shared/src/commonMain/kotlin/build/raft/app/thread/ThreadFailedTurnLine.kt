@@ -268,6 +268,20 @@ internal fun RaftThreadScreenPayload.failedTurnConversationTarget(): FailedTurnC
     }
 
 /**
+ * Tracks [agentTypingLineCanShow] for one bound conversation and says when it turns on after
+ * having been off (the user joined a previewed channel): the read made while it was off may have
+ * been refused, so the store re-reads unless a read already succeeded.
+ */
+internal class FailedTurnShowableGate(private var canShow: Boolean) {
+    /** Records [now]; true only for an off → on flip. */
+    fun becameShowable(now: Boolean): Boolean {
+        val flipped = now && !canShow
+        canShow = now
+        return flipped
+    }
+}
+
+/**
  * Binds an open conversation to [SharedConversationFailedTurnStore].
  * When [failedTurnNoticeEnabled] is false, performs zero HTTP requests, registers zero listeners,
  * and returns null immediately.
@@ -306,6 +320,12 @@ internal fun rememberThreadFailedTurns(
         }
     }
 
+    val canShow = payload.agentTypingLineCanShow()
+    val showableGate = remember(store, server, target) { FailedTurnShowableGate(canShow) }
+    LaunchedEffect(showableGate, canShow) {
+        if (showableGate.becameShowable(canShow)) store.refreshIfStale(server, target)
+    }
+
     val rawHeldNotices by
         key(store, server, target) {
             val initialHeldNotices = remember { store.state.value.heldNoticesFor(server, target) }
@@ -333,7 +353,7 @@ internal fun rememberThreadFailedTurns(
             }
         }
     }
-    if (heldNotices.isEmpty() || !payload.agentTypingLineCanShow()) return null
+    if (heldNotices.isEmpty() || !canShow) return null
 
     // Only subscribe to retrying/raw-detail updates when this conversation actually has held notices.
     val storeState by store.state.collectAsState()

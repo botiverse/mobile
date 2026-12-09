@@ -165,15 +165,19 @@ private val conversationWorkerStateJson = Json {
 }
 
 /** Parses `GET /api/conversations/worker-state` (`{ "states": [...] }`), keeping valid entries only. */
-@RaftCoreInternalApi fun parseConversationWorkerStateResponse(bodyText: String?): List<ConversationWorkerStateUpdated> {
-    if (bodyText.isNullOrBlank()) return emptyList()
+@RaftCoreInternalApi fun parseConversationWorkerStateResponse(bodyText: String?): List<ConversationWorkerStateUpdated> =
+    parseConversationWorkerStateResponseOrNull(bodyText).orEmpty()
+
+/** Like [parseConversationWorkerStateResponse], but null when the body has no `states` array. */
+private fun parseConversationWorkerStateResponseOrNull(bodyText: String?): List<ConversationWorkerStateUpdated>? {
+    if (bodyText.isNullOrBlank()) return null
     val root =
         try {
             conversationWorkerStateJson.parseToJsonElement(bodyText) as? JsonObject
         } catch (_: Exception) {
             null
-        } ?: return emptyList()
-    val states = root["states"] as? JsonArray ?: return emptyList()
+        } ?: return null
+    val states = root["states"] as? JsonArray ?: return null
     return states.mapNotNull(::parseConversationWorkerStateJson)
 }
 
@@ -190,12 +194,16 @@ private fun JsonObject.optionalStrictString(key: String): Pair<Boolean, String?>
     return true to primitive.content.takeIf { it.isNotBlank() }
 }
 
-/** `GET /api/conversations/worker-state?channelId=...&parentMessageId=...` (or `taskId=...`). */
+/**
+ * `GET /api/conversations/worker-state?channelId=...&parentMessageId=...` (or `taskId=...`). Returns
+ * null when the read failed (network error, non-2xx, or a body without a `states` array) so callers
+ * keep what they hold.
+ */
 @RaftCoreInternalApi suspend fun fetchConversationWorkerState(
     networkClient: RaftNetworkClient,
     serverId: ServerId,
     target: WorkerConversationTarget,
-): List<ConversationWorkerStateUpdated> {
+): List<ConversationWorkerStateUpdated>? {
     val query = buildList {
         add("channelId" to target.channelId)
         val task = target.taskId?.takeIf { it.isNotBlank() }
@@ -214,10 +222,10 @@ private fun JsonObject.optionalStrictString(key: String): Pair<Boolean, String?>
         } catch (cancellation: CancellationException) {
             throw cancellation
         } catch (_: Exception) {
-            return emptyList()
+            return null
         }
-    if (!response.isSuccessful) return emptyList()
-    return parseConversationWorkerStateResponse(response.bodyText)
+    if (!response.isSuccessful) return null
+    return parseConversationWorkerStateResponseOrNull(response.bodyText)
 }
 
 private fun holdWorkerState(
@@ -251,7 +259,8 @@ const val CONVERSATION_WORKER_STATE_FRESH_READ_TTL_MS: Long = 5_000L
  */
 class SharedConversationWorkerStateStore @RaftCoreInternalApi constructor(
     private val scope: CoroutineScope,
-    private val fetchStates: suspend (ServerId, WorkerConversationTarget) -> List<ConversationWorkerStateUpdated>,
+    /** Returns null when the read failed: the store then keeps what it holds and does not count it fresh. */
+    private val fetchStates: suspend (ServerId, WorkerConversationTarget) -> List<ConversationWorkerStateUpdated>?,
     private val isEnabledForServer: (String) -> Boolean = { true },
     private val now: () -> Long = ::defaultNowMillis,
     private val freshReadTtlMs: Long = CONVERSATION_WORKER_STATE_FRESH_READ_TTL_MS,
@@ -371,33 +380,49 @@ class SharedConversationWorkerStateStore @RaftCoreInternalApi constructor(
         val requestStartMs = now()
         val job =
             scope.launch(start = CoroutineStart.LAZY) {
-                var succeeded = true
-                val fetched =
-                    try {
-                        fetchStates(ServerId(cleanServer), target)
-                    } catch (cancellation: CancellationException) {
-                        throw cancellation
-                    } catch (_: Exception) {
-                        succeeded = false
-                        emptyList()
-                    }
-                val next =
-                    synchronized(lock) {
-                        if (inFlightReads[key] !== read) return@synchronized null
-                        inFlightReads.remove(key)
-                        if (mutableState.value.serverId != cleanServer) return@synchronized null
-                        replaceLocked(key, fetched, now(), requestStartMs)
-                        if (succeeded) lastReadAtMs[key] = now() else lastReadAtMs.remove(key)
-                        when {
-                            (mountedCounts[key] ?: 0) <= 0 -> {
-                                if (!succeeded) forgetLocked(key)
-                                null
-                            }
-                            read.followUp -> startReadLocked(cleanServer, key, target)
-                            else -> null
+                try {
+                    // null = the read failed: keep what is held, and do not count it fresh.
+                    val fetched =
+                        try {
+                            fetchStates(ServerId(cleanServer), target)
+                        } catch (cancellation: CancellationException) {
+                            throw cancellation
+                        } catch (_: Exception) {
+                            null
                         }
+                    val next =
+                        synchronized(lock) {
+                            if (inFlightReads[key] !== read) return@synchronized null
+                            inFlightReads.remove(key)
+                            if (mutableState.value.serverId != cleanServer) return@synchronized null
+                            if (fetched != null) {
+                                replaceLocked(key, fetched, now(), requestStartMs)
+                            }
+                            val mounted = (mountedCounts[key] ?: 0) > 0
+                            // A read that lands after the last mount left with a refresh still queued
+                            // is already stale: a remount must read again.
+                            if (fetched != null && (mounted || !read.followUp)) {
+                                lastReadAtMs[key] = now()
+                            } else {
+                                lastReadAtMs.remove(key)
+                            }
+                            when {
+                                !mounted -> {
+                                    if (key !in lastReadAtMs) forgetLocked(key)
+                                    null
+                                }
+                                read.followUp -> startReadLocked(cleanServer, key, target)
+                                else -> null
+                            }
+                        }
+                    next?.start()
+                } finally {
+                    // A stray CancellationException (or the job being cancelled) must not leave this
+                    // read registered as in flight, or the conversation would never read again.
+                    synchronized(lock) {
+                        if (inFlightReads[key] === read) inFlightReads.remove(key)
                     }
-                next?.start()
+                }
             }
         read.job = job
         inFlightReads[key] = read
