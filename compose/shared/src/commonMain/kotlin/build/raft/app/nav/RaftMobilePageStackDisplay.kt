@@ -364,10 +364,10 @@ internal fun RaftStackPageActivity(
     toastAvoidActive: Boolean = active,
     content: @Composable () -> Unit,
 ) = RaftStackPageActivity(
-    if (resumed) Lifecycle.State.RESUMED else Lifecycle.State.CREATED,
-    active,
-    toastAvoidActive,
-    content,
+    maxLifecycle = if (resumed) Lifecycle.State.RESUMED else Lifecycle.State.CREATED,
+    active = active,
+    toastAvoidActive = toastAvoidActive,
+    content = content,
 )
 
 /** [RaftStackPageActivity] with its lifecycle cap given. */
