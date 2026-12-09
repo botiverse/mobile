@@ -27,7 +27,7 @@ on:
         type: string
         default: ""
       configuration:
-        description: "Xcode / Kotlin/Native build configuration: Debug (default; QA bootstrap & UI-test friendly) | Release (optimized K/N LTO + Swift -O for 60Hz iOS perf rc-gate; pair with macos_runner=instabox-macos-large or xcode-27-xlarge so Release LTO does not OOM on 7GB xcode-27)"
+        description: "Xcode / Kotlin/Native build configuration: Debug (default; QA bootstrap & UI-test friendly) | Release (optimized K/N LTO + Swift -O for 60Hz iOS perf rc-gate; macos_runner=auto picks instabox-macos-large for Release so the LTO link does not OOM on 7GB xcode-27)"
         required: false
         type: choice
         default: "Debug"
@@ -45,11 +45,12 @@ on:
         type: string
         default: ""
       macos_runner:
-        description: "xcode-27 (default; free GitHub Xcode 27 image on public repo, 7GB; Debug only) | instabox-macos-large (opt-in paid, 12-core Apple Silicon, 16GB RAM, Xcode 27.2 GA; for Release LTO) | xcode-27-xlarge (GitHub paid, 14GB RAM, Xcode 27.1) | macos-latest (free, Xcode <= 26.6 only)"
+        description: "auto (default: instabox-macos-large for configuration=Release, xcode-27 for Debug) | xcode-27 (free GitHub Xcode 27 image on public repo, 7GB; Debug only) | instabox-macos-large (paid, 12-core Apple Silicon, 16GB RAM, Xcode 27.2 GA; for Release LTO) | xcode-27-xlarge (GitHub paid, 14GB RAM, Xcode 27.1) | macos-latest (free, Xcode <= 26.6 only)"
         required: false
         type: choice
-        default: "xcode-27"
+        default: "auto"
         options:
+          - auto
           - xcode-27
           - instabox-macos-large
           - xcode-27-xlarge
@@ -131,7 +132,7 @@ jobs:
   build-app:
     name: Build installable Simulator app
     # push has no inputs: free GitHub xcode-27 + Xcode 27.1 + Debug. workflow_call passes the same inputs.
-    runs-on: ${{ inputs.macos_runner || 'xcode-27' }}
+    runs-on: ${{ ((inputs.macos_runner || 'auto') == 'auto') && ((inputs.configuration || 'Debug') == 'Release' && 'instabox-macos-large' || 'xcode-27') || inputs.macos_runner }}
     env:
       LANG: en_US.UTF-8
       LC_ALL: en_US.UTF-8
@@ -143,7 +144,7 @@ jobs:
         id: config
         shell: bash
         env:
-          RUNNER: ${{ inputs.macos_runner || 'xcode-27' }}
+          RUNNER: ${{ ((inputs.macos_runner || 'auto') == 'auto') && ((inputs.configuration || 'Debug') == 'Release' && 'instabox-macos-large' || 'xcode-27') || inputs.macos_runner }}
           REQUESTED_XCODE_APP: ${{ inputs.xcode_app_path }}
           BUILD_CONFIG: ${{ inputs.configuration || 'Debug' }}
           HOME_SCREENSHOT: ${{ inputs.home_screenshot && 'true' || 'false' }}
