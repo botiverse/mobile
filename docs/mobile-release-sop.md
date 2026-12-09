@@ -378,7 +378,7 @@ change-logs/X.Y.Z/play/{zh-CN,en,ja}.md
   or any default-off server/local switch not yet rolled out to everyone — for
   example `agent_lounge_v0`, `channel_announcement_v0`, `quote_reply_v0`,
   `mobile_ios_native_nav_v1`, `mobile_raft_sign_in_v0`,
-  `mobile_screenshot_feedback_v0`, `app_web_step_up_v1`), even if their
+  `app_web_step_up_v1`), even if their
   changesets landed in the train. Verify every candidate bullet against
   `SharedServerFeatureFlags.kt` and `botiverse/slock`
   `packages/shared/src/featureFlags.ts` before aggregating.

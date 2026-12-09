@@ -516,7 +516,7 @@ internal fun CoroutineScope.observeProcessReadReceiptAuthLifecycle(
  *
  * The other keys in [DiagnosticFeatureFlagOverrideRegistry.supportedKeys]
  * (`sync_core_read_state_v1`, `mobile_activity_stable_order_v1`,
- * `thread_markdown_single_paragraph_light_v0`, `mobile_screenshot_feedback_v0`,
+ * `thread_markdown_single_paragraph_light_v0`,
  * `mobile_web_container_v1`, `mobile_realtime_pull_refresh_off_v0`) read raw server state via
  * [SharedServerFeatureFlags.isEnabled] and invoke [DiagnosticFeatureFlagOverrideRegistry.decide]
  * at their own consumer sites (including channel-exact `sync_core_read_state_v1`). Applying the
@@ -6090,7 +6090,6 @@ internal class RaftSharedStoreProvider private constructor(
                             {
                                 RaftShareSuggestionsHostProvider.clear("auth_session_authenticated")
                                 ProcessDiagnosticFeatureFlagOverrides.registry.clearObservations()
-                                build.raft.app.settings.RaftScreenshotFeedbackRuntime.notifyEligibilitySignalChanged()
                                 processServerMembersCore.invalidateAll(reason = "authenticated")
                                 activityUnreadSummaryStore.invalidateAll(reason = "authenticated")
                             }
@@ -6103,8 +6102,6 @@ internal class RaftSharedStoreProvider private constructor(
                                 RaftMinBuildGate.onSignedOut()
                                 RaftEarlyAccessPolicyHost.onSignedOut()
                                 ProcessDiagnosticFeatureFlagOverrides.registry.clearObservations()
-                                build.raft.app.settings.RaftScreenshotFeedbackRuntime.notifyEligibilitySignalChanged()
-                                build.raft.app.settings.RaftScreenshotFeedbackRuntime.controller.onEligibilityLost()
                                 RaftFcmProbeHost.onSignedOut()
                                 RaftAuthMeSingleFlight.Process.clear()
                                 processServerMembersCore.invalidateAll(reason = "cleared")
@@ -6137,14 +6134,12 @@ internal class RaftSharedStoreProvider private constructor(
                     .collect {
                         serverFeatureFlags.onLastKnownBindingChanged()
                         syncEarlyAccessPolicy()
-                        build.raft.app.settings.RaftScreenshotFeedbackRuntime.notifyEligibilitySignalChanged()
                         RaftFcmProbeHost.onFeatureFlagChanged()
                     }
             }
             CoroutineScope(SupervisorJob()).launch {
                 serverFeatureFlags.snapshotRevision.collect {
                     syncEarlyAccessPolicy()
-                    build.raft.app.settings.RaftScreenshotFeedbackRuntime.notifyEligibilitySignalChanged()
                     RaftFcmProbeHost.onFeatureFlagChanged()
                 }
             }

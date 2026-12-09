@@ -1216,7 +1216,6 @@ internal fun AppShellStackRootTabEffect(
     val stackRootTab = build.raft.app.nav.LocalRaftStackRootTab.current
     SideEffect {
         stackRootTab?.tab = selectedTab
-        RaftScreenshotFeedbackRuntime.updateActiveShellTab(selectedTab)
     }
 }
 

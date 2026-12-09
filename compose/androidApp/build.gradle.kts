@@ -707,7 +707,6 @@ android {
         )
         buildConfigField("Boolean", "READ_STATE_DIAGNOSTIC_OVERRIDE_ENABLED", "false")
         buildConfigField("Boolean", "QA_SESSION_BOOTSTRAP_ENABLED", "false")
-        buildConfigField("Boolean", "SCREENSHOT_FEEDBACK_ENABLED", "false")
         buildConfigField("Boolean", "HANDS_APK_UPDATE_ENABLED", "true")
         buildConfigField("Boolean", "HANDS_DELTA_UPDATE_ENABLED", "false")
         // RaftNav3StackFlag's build default: the Navigation 3 page stack, on for everyone from 1.19.1
@@ -742,7 +741,6 @@ android {
             buildConfigField("Boolean", "PERFORMANCE_TRACE_RING_ENABLED", "true")
             buildConfigField("Boolean", "READ_STATE_DIAGNOSTIC_OVERRIDE_ENABLED", "true")
             buildConfigField("Boolean", "QA_SESSION_BOOTSTRAP_ENABLED", "true")
-            buildConfigField("Boolean", "SCREENSHOT_FEEDBACK_ENABLED", "true")
             buildConfigField("String", "HANDS_CHANNEL", "\"debug\"")
             buildConfigField("Boolean", "HANDS_DELTA_UPDATE_ENABLED", "true")
             buildConfigField("Boolean", "NAV3_STACK_DEFAULT_ON", "true")

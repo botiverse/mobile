@@ -47,7 +47,6 @@ import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import build.raft.app.cmp.RaftOverlayProvider
 import build.raft.app.cmp.RaftPageProvider
 import build.raft.app.cmp.RaftCmpRouter
-import build.raft.app.settings.RaftScreenshotFeedbackRootOverlay
 import build.raft.app.cmp.host.LocalRaftHost
 import build.raft.app.cmp.host.LocalRaftPageArgs
 import build.raft.app.cmp.host.RaftCmpPageArgs
@@ -114,7 +113,6 @@ object RaftPageRegistry {
         RaftCmpRouter.installPageProvider(RaftPageProvider { pageName -> content(pageName) })
         RaftCmpRouter.installOverlayProvider(
             RaftOverlayProvider {
-                RaftScreenshotFeedbackRootOverlay()
                 build.raft.app.shell.RaftServiceNoticeRootOverlay()
             }
         )

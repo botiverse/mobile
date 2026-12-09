@@ -1,7 +1,5 @@
 <resources>
     <string name="app_name">Raft</string>
-    <string name="screenshot_feedback_action">フィードバックを送信</string>
-    <string name="screenshot_feedback_content_description">この画面についてフィードバックを送信</string>
     <string name="slock_activity_widget_name">Raft アクティビティ</string>
     <string name="slock_activity_widget_description">選択中の Raft ワークスペースの未読アクティビティと保存済みカウンター。</string>
     <string name="slock_agent_status_widget_name">Raft ライブエージェント</string>

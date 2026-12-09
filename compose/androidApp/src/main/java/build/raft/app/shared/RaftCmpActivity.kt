@@ -30,9 +30,6 @@ import build.raft.app.data.RAFT_EARLY_ACCESS_GUIDE_GOOGLE_PLAY_BETA
 import build.raft.app.data.RAFT_GOOGLE_PLAY_BETA_URL
 import build.raft.app.data.RaftAppAppearanceRuntime
 import build.raft.app.data.RaftServicesPrivacyGate
-import build.raft.app.data.RaftTelemetryPrivacy
-import build.raft.app.settings.RaftScreenshotFeedbackRuntime
-import build.raft.app.settings.extractScreenshotFeedbackPageContext
 import build.raft.app.settings.raftReleaseNotesUrlForVersion
 import build.raft.app.RaftWindowFocusScope
 import build.raft.app.RaftDatabaseLaunchReadiness
@@ -1026,13 +1023,6 @@ internal open class RaftCmpActivity :
         val pages = nav3Stack?.pages ?: return null
         return pages.lastOrNull()?.takeIf { pages.size > 1 }?.contentKey
     }
-    private val screenshotFeedbackEventGate =
-            ScreenshotFeedbackEventGate(SCREENSHOT_FEEDBACK_MINIMUM_INTERVAL_MILLIS)
-    private val screenshotFeedbackListeningGate = ScreenshotFeedbackListeningGate()
-    private var screenCaptureObserver: ScreenCaptureObserver? = null
-    private var screenCaptureObserverStarted = false
-    private var screenshotFeedbackPolicyJob: Job? = null
-    private var screenshotFeedbackCaptureJob: Job? = null
     private val pageName: String
         get() = resolvedPageName(intent)
 
@@ -1119,7 +1109,6 @@ internal open class RaftCmpActivity :
         RaftAppAppearanceRuntime.ensureLoaded()
         setContentView(R.layout.activity_raft)
         applyHostCanvasColor(hostWindowBackgroundColor())
-        RaftScreenshotFeedbackRuntime.buildConfigAlphaEnabled = BuildConfig.SCREENSHOT_FEEDBACK_ENABLED
         registerAndroidShellWindow(intent)
         // task #151: this page is the top of its task now (Activity-path push rules, RaftActivityPageOpens).
         RaftActivityPageOpens.Process.created(this, taskId, pageName, activityRoutePageData(resolvedPageData(intent).text))
@@ -1850,12 +1839,6 @@ internal open class RaftCmpActivity :
         AndroidLoginTransitionRouting.onDestroyed(
             this, loginTransitionToken, isChangingConfigurations,
         )
-        screenshotFeedbackPolicyJob?.cancel()
-        screenshotFeedbackPolicyJob = null
-        screenshotFeedbackCaptureJob?.cancel()
-        screenshotFeedbackCaptureJob = null
-        stopScreenCaptureObserver()
-        screenCaptureObserver = null
         removeHomeColdStartFirstDrawListener()
         removeHomeColdStartNativeHold(reason = "destroy")
         removeCmpFirstFrameListener()
@@ -1920,121 +1903,10 @@ internal open class RaftCmpActivity :
         super.onSaveInstanceState(outState)
     }
 
-    override fun onStart() {
-        super.onStart()
-        startScreenshotFeedbackEligibilityObserver()
-    }
-
     override fun onStop() {
         threadAttachmentPickerLatch.onHostPausedOrStopped()
         RaftRecentsTaskColor.recordStop(this, pageName, hostCanvasArgb, recentsTaskColor.appliedArgb)
-        screenshotFeedbackPolicyJob?.cancel()
-        screenshotFeedbackPolicyJob = null
-        screenshotFeedbackCaptureJob?.cancel()
-        screenshotFeedbackCaptureJob = null
-        stopScreenCaptureObserver()
         super.onStop()
-    }
-
-    private fun startScreenshotFeedbackEligibilityObserver() {
-        screenshotFeedbackPolicyJob?.cancel()
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return
-        screenshotFeedbackPolicyJob =
-            lifecycleScope.launch {
-                RaftScreenshotFeedbackRuntime
-                    .observeEligibility(buildAlphaEnabled = BuildConfig.SCREENSHOT_FEEDBACK_ENABLED)
-                    .collect { eligible ->
-                        val shouldListen =
-                            shouldEnableScreenshotFeedback(
-                                serverFlagEnabled = eligible,
-                                buildAlphaEnabled = false,
-                                signedIn = eligible,
-                                privacyMode = RaftTelemetryPrivacy.state.value,
-                                sdkInt = Build.VERSION.SDK_INT,
-                            )
-                        if (shouldListen) {
-                            ensureScreenCaptureObserverStarted()
-                        } else {
-                            stopScreenCaptureObserver()
-                        }
-                    }
-            }
-    }
-
-    private fun ensureScreenCaptureObserverStarted() {
-        if (screenCaptureObserverStarted) return
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return
-        val observer =
-            screenCaptureObserver
-                ?: Android14ScreenCaptureObserver(
-                    activity = this,
-                    executor = ContextCompat.getMainExecutor(this),
-                    onScreenCaptured = ::handleSystemScreenCaptured,
-                ).also { screenCaptureObserver = it }
-        screenCaptureObserverStarted = true
-        observer.start(screenshotFeedbackListeningGate.start())
-    }
-
-    private fun stopScreenCaptureObserver() {
-        screenCaptureObserverStarted = false
-        screenshotFeedbackListeningGate.stop()
-        screenCaptureObserver?.stop()
-    }
-
-    private fun handleSystemScreenCaptured(generation: Long) {
-        if (!screenshotFeedbackListeningGate.accepts(generation)) return
-        if (isFinishing || isDestroyed) return
-        if (!screenshotFeedbackEventGate.accept(SystemClock.elapsedRealtime())) return
-        if (
-            !RaftScreenshotFeedbackRuntime.isCurrentlyEligible(
-                buildAlphaEnabled = BuildConfig.SCREENSHOT_FEEDBACK_ENABLED,
-            )
-        ) {
-            return
-        }
-        val activeArgs =
-            nav3Stack?.pages?.lastOrNull()?.args
-                ?: RaftScreenshotFeedbackRuntime.currentActivePageArgs()
-                ?: RaftCmpPageArgs.fromJsonText(pageName, resolvedPageData(intent).text)
-        val decorView = window?.decorView
-        val viewportWidthPx = decorView?.width?.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
-        val viewportHeightPx = decorView?.height?.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
-        val fallbackServerId =
-            runCatching {
-                KeyValueAuthSessionStore(androidMMKVAuthKeyValueStore(applicationContext))
-                    .readCommittedSessionSnapshot()
-                    ?.currentServerId
-            }.getOrNull()
-        val pageContext =
-            extractScreenshotFeedbackPageContext(
-                pageName = activeArgs.pageName,
-                pageData = activeArgs.pageData,
-                activeTab = RaftScreenshotFeedbackRuntime.currentActiveShellTab(),
-                fallbackServerId = fallbackServerId,
-                viewportWidthPx = viewportWidthPx,
-                viewportHeightPx = viewportHeightPx,
-                appVersion = BuildConfig.VERSION_NAME,
-                buildNumber = BuildConfig.VERSION_CODE.toString(),
-                platform = "android",
-            )
-        RaftAppLog.record(
-            "SlockScreenshotFeedback",
-            "screenshot_detected route=${pageContext.pageName} tab=${pageContext.activeTab.orEmpty()}",
-        )
-        screenshotFeedbackCaptureJob?.cancel()
-        screenshotFeedbackCaptureJob =
-            lifecycleScope.launch {
-                val screenshotFile =
-                    captureWindowScreenshotFeedbackFile(
-                        activity = this@RaftCmpActivity,
-                        cacheDir = applicationContext.cacheDir,
-                    )
-                RaftScreenshotFeedbackRuntime.onScreenshotCaptured(
-                    screenshot = screenshotFile,
-                    pageContext = pageContext,
-                    buildAlphaEnabled = BuildConfig.SCREENSHOT_FEEDBACK_ENABLED,
-                )
-            }
     }
 
     private fun registerAndroidShellWindow(intent: Intent?) {

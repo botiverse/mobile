@@ -1,7 +1,5 @@
 <resources>
     <string name="app_name">Raft</string>
-    <string name="screenshot_feedback_action">Enviar feedback</string>
-    <string name="screenshot_feedback_content_description">Enviar feedback sobre esta tela</string>
     <string name="slock_activity_widget_name">Atividade do Raft</string>
     <string name="slock_activity_widget_description">Contadores de Atividade não lida e Salvos do espaço de trabalho do Raft selecionado.</string>
     <string name="slock_agent_status_widget_name">Agentes ativos do Raft</string>

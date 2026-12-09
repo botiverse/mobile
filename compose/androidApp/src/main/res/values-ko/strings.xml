@@ -1,7 +1,5 @@
 <resources>
     <string name="app_name">Raft</string>
-    <string name="screenshot_feedback_action">피드백 보내기</string>
-    <string name="screenshot_feedback_content_description">이 화면에 대한 피드백 보내기</string>
     <string name="slock_activity_widget_name">Raft 활동</string>
     <string name="slock_activity_widget_description">선택한 Raft 워크스페이스의 읽지 않은 활동 및 저장한 메시지 개수예요.</string>
     <string name="slock_agent_status_widget_name">Raft 실시간 에이전트</string>
