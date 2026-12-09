@@ -1,6 +1,6 @@
 [versions]
 agp = "9.5.3"
-kotlin = "2.4.21"
+kotlin = "2.5.0"
 ksp = "2.3.12"
 composePlugin = "1.12.2"
 # Compose Multiplatform 1.12.x ships Material3 on its own line (1.9.0 = Jetpack Material3 1.4.0).
@@ -49,7 +49,7 @@ sqldelight = "2.4.1"
 # Jar SHA-256 pinned in desktopApp/build.gradle.kts (verifyPinnedDesktopJars): bump both together.
 wrywebview = "1.0.0-beta-02"
 # FileKit (MIT): the system open / save panels on desktop (macOS NSOpenPanel / NSSavePanel through
-# JNA). :desktopApp only; built against Kotlin 2.4.21 / coroutines 1.11.0 like the app.
+# JNA). :desktopApp only; built against Kotlin 2.4.21 / coroutines 1.11.0 (JVM jars, fine on the app's Kotlin 2.5.0).
 # Jar SHA-256s pinned in desktopApp/build.gradle.kts (verifyPinnedDesktopJars): bump both together.
 filekit = "0.17.1"
 # JetBrains Runtime API (Apache-2.0): the macOS custom title bar (RaftDesktopTitleBar). :desktopApp
