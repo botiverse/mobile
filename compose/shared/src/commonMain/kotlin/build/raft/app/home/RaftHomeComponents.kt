@@ -803,6 +803,8 @@ data class RaftHomeShellLabels(
     val closeChat: String = "Close Chat",
     val archive: String = "Archive",
     val leaveChannel: String = "Leave Channel",
+    val copyChannelName: String = "Copy channel name",
+    val channelNameCopied: String = "Channel name copied",
     val sortChannels: String = "Sort",
     val saveSort: String = "Save",
     val sortManual: String = "Manual",
@@ -866,6 +868,8 @@ data class RaftHomeShellLabels(
             closeChat = stringResource(Res.string.home_action_close_chat),
             archive = stringResource(Res.string.home_action_archive),
             leaveChannel = stringResource(Res.string.channel_settings_leave),
+            copyChannelName = stringResource(Res.string.home_action_copy_channel_name),
+            channelNameCopied = stringResource(Res.string.home_channel_name_copied),
             sortChannels = stringResource(Res.string.home_action_sort),
             saveSort = stringResource(Res.string.common_save),
             sortManual = stringResource(Res.string.home_sort_manual),
@@ -1167,6 +1171,10 @@ private fun RaftHomePageContent(routeVisibleTick: Int = 0) {
         },
         onLeaveChannel = { conversationId ->
             unsupportedStandaloneHomeAction("leaveChannel", conversationId)
+        },
+        onCopyChannelName = { name, toast ->
+            bridge.copyToPasteboard(name)
+            bridge.briefToast(toast)
         },
         agentStatusResolver = agentStatusResolver,
         memberAvatarResolver = memberAvatarResolver,
@@ -1952,6 +1960,8 @@ internal class RaftStructuralHomeShellCallbacks(
     val onArchiveChannel: (String) -> Unit = {},
     /** Row menu "Leave Channel": the host confirms, then leaves (botiverse/slock #11289). */
     val onLeaveChannel: (String) -> Unit = {},
+    /** Row menu "Copy channel name": the host puts [name] on the pasteboard and shows [toast]. */
+    val onCopyChannelName: (name: String, toast: String) -> Unit = { _, _ -> },
     val agentStatusResolver: RaftAgentStatusResolver = EmptyRaftAgentStatusResolver,
     val memberAvatarResolver: RaftMemberAvatarResolver = EmptyRaftMemberAvatarResolver,
     val pinnedMemberProfileResolver: (String) -> RaftHomePinnedMemberItem? = { null },
@@ -2087,6 +2097,7 @@ internal fun RaftStructuralHomeShell(
     onCloseDirectMessage: (String) -> Unit = {},
     onArchiveChannel: (String) -> Unit = {},
     onLeaveChannel: (String) -> Unit = {},
+    onCopyChannelName: (name: String, toast: String) -> Unit = { _, _ -> },
     agentStatusResolver: RaftAgentStatusResolver = EmptyRaftAgentStatusResolver,
     memberAvatarResolver: RaftMemberAvatarResolver = EmptyRaftMemberAvatarResolver,
     // botiverse/slock #11273: which DM peers are App Bots (the Bot badge, no presence or runtime).
@@ -2225,6 +2236,7 @@ internal fun RaftStructuralHomeShell(
                 onCloseDirectMessage = onCloseDirectMessage,
                 onArchiveChannel = onArchiveChannel,
                 onLeaveChannel = onLeaveChannel,
+                onCopyChannelName = onCopyChannelName,
                 agentStatusResolver = agentStatusResolver,
                 memberAvatarResolver = memberAvatarResolver,
                 pinnedMemberProfileResolver = pinnedMemberProfileResolver,
@@ -2360,6 +2372,7 @@ private fun RaftStructuralHomeShellContent(
     val onCloseDirectMessage = callbacks.onCloseDirectMessage
     val onArchiveChannel = callbacks.onArchiveChannel
     val onLeaveChannel = callbacks.onLeaveChannel
+    val onCopyChannelName = callbacks.onCopyChannelName
     val agentStatusResolver = callbacks.agentStatusResolver
     val memberAvatarResolver = callbacks.memberAvatarResolver
     val pinnedMemberProfileResolver = callbacks.pinnedMemberProfileResolver
@@ -4421,6 +4434,8 @@ private fun RaftStructuralHomeShellContent(
                             "close-dm" -> onCloseDirectMessage(activeConversationId)
                             "archive-channel" -> onArchiveChannel(activeConversationId)
                             "leave-channel" -> onLeaveChannel(activeConversationId)
+                            "copy-channel-name" ->
+                                onCopyChannelName(activeConversation.name, labels.channelNameCopied)
                             // task #512: opens the move-to-section submenu on the
                             // same anchor (pinMenuAnchor survives menu close).
                             "move-to-section" -> moveToSectionConversationId = activeConversationId
@@ -5439,6 +5454,10 @@ internal fun raftHomeConversationMenuItems(
                 )
             )
         }
+        // slock #18724: copy the bare channel name (public, private and joint channels only).
+        if (conversation.homeConversationCanCopyName()) {
+            add(RaftBaseMenuItem(id = "copy-channel-name", label = labels.copyChannelName, icon = RaftLucideIconName.Copy))
+        }
         add(
             RaftBaseMenuItem(
                 id = "toggle-pin",
@@ -6001,6 +6020,15 @@ internal fun RaftHomeConversationItem.homeChannelKind(): String =
                 ?: kind.lowercase()
         }
     }
+
+/** "Copy channel name" is offered for public, private and joint channels: not DMs, lounges, threads or tasks. */
+internal fun RaftHomeConversationItem.homeConversationCanCopyName(): Boolean =
+    agentLounge == null &&
+        name.isNotBlank() &&
+        when (parseConversationKindOrNull(kind)) {
+            ConversationKind.Channel, ConversationKind.Joint -> true
+            else -> false
+        }
 
 internal fun RaftHomeConversationItem.isDirectMessageConversation(): Boolean =
     parseConversationKindOrNull(kind) == ConversationKind.DirectMessage

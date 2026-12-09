@@ -3043,6 +3043,8 @@
     <string name="home_section_remove_emoji">이모지 제거</string>
     <string name="home_section_move_to_pinned">고정됨</string>
     <string name="home_section_menu_sort_title">정렬</string>
+    <string name="home_action_copy_channel_name">채널 이름 복사</string>
+    <string name="home_channel_name_copied">채널 이름을 복사했습니다</string>
     <string name="home_section_menu_display_title">표시</string>
     <string name="home_section_hide_empty">빈 섹션 숨기기</string>
     <string name="home_section_joined_channels_only">참여한 채널만</string>

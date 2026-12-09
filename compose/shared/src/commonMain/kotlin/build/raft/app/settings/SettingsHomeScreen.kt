@@ -1353,6 +1353,10 @@ internal fun SharedHomeScreen(
                 onLeaveChannel = { conversationId ->
                     leaveConfirmChannel = conversationsByThreadId[conversationId] as? HomeChannelRow
                 },
+                onCopyChannelName = { name, toast ->
+                    bridge.copyToPasteboard(name)
+                    bridge.briefToast(toast)
+                },
                 agentStatusResolver = agentStatusResolver,
                 memberAvatarResolver = memberAvatarResolver,
                 memberAppBotResolver = memberAppBotResolver,

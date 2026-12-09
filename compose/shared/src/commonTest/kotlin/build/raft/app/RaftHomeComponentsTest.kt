@@ -497,6 +497,35 @@ class RaftHomeComponentsTest {
     }
 
     @Test
+    fun conversationMenuOffersCopyChannelNameOnlyForChannelKinds() {
+        fun offers(item: RaftHomeConversationItem) =
+            raftHomeConversationMenuItems(
+                conversation = item,
+                pinTargetIsPinned = false,
+                sortableFromMenu = false,
+                activeIsDirectMessage = item.kind == "dm",
+                activeCanArchive = false
+            ).any { it.id == "copy-channel-name" }
+
+        assertTrue(offers(RaftHomeConversationItem(id = "c1", name = "general", kind = "channel", channelType = "public")))
+        assertTrue(offers(RaftHomeConversationItem(id = "c2", name = "secret", kind = "channel", channelType = "private")))
+        assertTrue(offers(RaftHomeConversationItem(id = "c3", name = "partners", kind = "joint")))
+        assertFalse(offers(RaftHomeConversationItem(id = "d1", name = "alice", kind = "dm")))
+        assertFalse(offers(RaftHomeConversationItem(id = "t1", name = "a thread", kind = "thread")))
+        assertFalse(offers(RaftHomeConversationItem(id = "c4", name = "", kind = "channel")))
+        assertEquals(
+            RaftBaseMenuItem(id = "copy-channel-name", label = "Copy channel name", icon = RaftLucideIconName.Copy),
+            raftHomeConversationMenuItems(
+                conversation = RaftHomeConversationItem(id = "c1", name = "general", kind = "channel"),
+                pinTargetIsPinned = false,
+                sortableFromMenu = false,
+                activeIsDirectMessage = false,
+                activeCanArchive = false
+            ).single { it.id == "copy-channel-name" }
+        )
+    }
+
+    @Test
     fun homeSidebarSelectionPrefersTopActionOverConversation() {
         assertEquals(
             RaftHomeSidebarSelection(topAction = RaftHomeSidebarTopSelection.Activity),

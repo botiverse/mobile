@@ -3047,6 +3047,8 @@
     <string name="home_section_remove_emoji">Remove emoji</string>
     <string name="home_section_move_to_pinned">Pinned</string>
     <string name="home_section_menu_sort_title">Sort</string>
+    <string name="home_action_copy_channel_name">Copy channel name</string>
+    <string name="home_channel_name_copied">Channel name copied</string>
     <string name="home_section_menu_display_title">Display</string>
     <string name="home_section_hide_empty">Hide empty sections</string>
     <string name="home_section_joined_channels_only">Joined channels only</string>
