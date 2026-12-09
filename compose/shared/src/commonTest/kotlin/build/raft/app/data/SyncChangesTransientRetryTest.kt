@@ -214,4 +214,19 @@ class SyncChangesTransientRetryTest {
         assertTrue(delays.all { it in 2_000L..5_000L })
         assertTrue(delays.any { it < 2_500L } && delays.any { it > 4_500L })
     }
+
+    @Test
+    fun `a foreground return pull that timed out schedules no short retry once the app is in the background`() = runTest {
+        cursors.write(syncTestScope, "c1.1.1")
+        val api = ScriptedSyncChangesApi(RaftSyncChangesFetch.Failed("timeout"))
+        val retry = RaftSyncTransientRetry(scope = backgroundScope, isForeground = { false })
+
+        request(engine(api), retry, "foreground", startedOnForegroundReturn = true)
+        runCurrent()
+        assertFalse(retry.isPending(syncTestScope))
+
+        advanceTimeBy(SYNC_CHANGES_TRANSIENT_RETRY_MAX_MILLIS + 1L)
+        runCurrent()
+        assertEquals(1, api.sinces.size)
+    }
 }

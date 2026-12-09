@@ -5,6 +5,7 @@ import build.raft.app.data.MobileHttpAppState
 import build.raft.app.data.MobileHttpRequestLifecycleContext
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.ClientEngineClosedException
+import io.ktor.client.request.HttpSendPipeline
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.MockRequestHandleScope
 import io.ktor.client.engine.mock.respond
@@ -337,7 +338,11 @@ class KtorRaftHttpExecutorTest {
      * A lane like iOS's (#proj-mobile:#602): generation 0 fails with [gen0Failure] (null: answers),
      * later generations answer 200; a lost connection replaces the lane, as the Darwin lane does.
      */
-    private class LostConnectionLane(private val gen0Failure: (() -> Throwable)?) : RaftKtorClientProvider {
+    private class LostConnectionLane(
+        private val gen0Failure: (() -> Throwable)?,
+        /** Generation 0 refuses every call before it reaches the engine (nothing is sent), after the lane was replaced. */
+        private val gen0RefusalBeforeSend: (() -> Throwable)? = null,
+    ) : RaftKtorClientProvider {
         var generation = 0L
         val sent = mutableListOf<Long>()
         val connectionLost = mutableListOf<Long>()
@@ -355,7 +360,15 @@ class KtorRaftHttpExecutorTest {
                         if (failure != null) throw failure
                         respond("""{"ok":true}""", HttpStatusCode.OK)
                     }
-                ) { configureRaftKtorClient() }
+                ) { configureRaftKtorClient() }.also { client ->
+                    val refusal = gen0RefusalBeforeSend
+                    if (gen == 0L && refusal != null) {
+                        client.sendPipeline.intercept(HttpSendPipeline.Before) {
+                            refreshConnections("test")
+                            throw refusal()
+                        }
+                    }
+                }
             }
         }
 
@@ -428,18 +441,62 @@ class KtorRaftHttpExecutorTest {
 
     @Test
     fun aCallRefusedByAClientTheLaneJustClosedRunsOnTheCurrentClient() = runBlocking {
-        for (refusal in listOf<() -> Throwable>({ ClientEngineClosedException() }, { CancellationException("Darwin session is closed") })) {
-            // The lane is replaced between handing out its client and the call starting on it.
-            val lane = LostConnectionLane(refusal)
-            lane.onSend = { gen -> if (gen == 0L) lane.refreshConnections("test") }
+        // The lane is replaced between handing out its client and the call starting on it: the closed
+        // engine refuses the call before it is sent, so it runs once on the current client, POST included.
+        for (method in listOf("POST", "GET")) {
+            val lane = LostConnectionLane(gen0Failure = null, gen0RefusalBeforeSend = { ClientEngineClosedException() })
             val logs = mutableListOf<String>()
 
-            val response = executorOn(lane, logs).execute(RaftRequestPriority.Visible, "https://api.raft.test/api/messages", "POST", emptyMap(), "{}", true)
+            val response =
+                executorOn(lane, logs).execute(RaftRequestPriority.Visible, "https://api.raft.test/api/messages", method, emptyMap(), if (method == "POST") "{}" else null, method == "POST")
 
-            assertEquals(200, response.code)
-            assertEquals(listOf(0L, 1L), lane.sent)
-            assertTrue(logs.any { it.startsWith("slock_http_execute_retry_superseded_session lane=visible_nonidempotent") }, logs.joinToString("\n"))
+            assertEquals(200, response.code, method)
+            assertEquals(listOf(1L), lane.sent, "sent once, on the current client: $method")
+            assertTrue(logs.any { it.startsWith("slock_http_execute_retry_superseded_session") }, logs.joinToString("\n"))
         }
+    }
+
+    @Test
+    fun aGetRefusedWithACancellationByAClosedClientRunsOnTheCurrentClient() = runBlocking {
+        val lane = LostConnectionLane(gen0Failure = null, gen0RefusalBeforeSend = { CancellationException("Darwin session is closed") })
+        val logs = mutableListOf<String>()
+
+        val response = executorOn(lane, logs).execute(RaftRequestPriority.Visible, "https://api.raft.test/api/channels", "GET", emptyMap(), null, false)
+
+        assertEquals(200, response.code)
+        assertEquals(listOf(1L), lane.sent)
+    }
+
+    @Test
+    fun aPostThatReachedTheEngineIsNeverRunAgainWhenItsLaneIsReplaced() = runBlocking {
+        // Review of #6658: a POST on the wire when the lane is replaced fails with a CancellationException
+        // ("Darwin session is closed"); nothing proves it was not sent, so it must not be posted twice.
+        for (failure in listOf<() -> Throwable>({ CancellationException("Darwin session is closed") }, { IllegalStateException("closed") })) {
+            val lane = LostConnectionLane(failure)
+            lane.onSend = { gen -> if (gen == 0L) lane.refreshConnections("foreground_after_background") }
+            val logs = mutableListOf<String>()
+
+            runCatching {
+                executorOn(lane, logs).execute(RaftRequestPriority.Visible, "https://api.raft.test/api/messages", "POST", emptyMap(), "{}", true)
+            }
+
+            assertEquals(listOf(0L), lane.sent, "sent once, never re-run")
+            assertFalse(logs.any { "_retry_" in it }, logs.joinToString("\n"))
+        }
+    }
+
+    @Test
+    fun aPostRefusedWithOnlyACancellationIsNotRunAgain() = runBlocking {
+        // A CancellationException without ClientEngineClosedException does not prove the POST was not sent.
+        val lane = LostConnectionLane(gen0Failure = null, gen0RefusalBeforeSend = { CancellationException("Darwin session is closed") })
+        val logs = mutableListOf<String>()
+
+        runCatching {
+            executorOn(lane, logs).execute(RaftRequestPriority.Visible, "https://api.raft.test/api/messages", "POST", emptyMap(), "{}", true)
+        }
+
+        assertTrue(lane.sent.isEmpty(), "${lane.sent}")
+        assertFalse(logs.any { "_retry_superseded_session" in it }, logs.joinToString("\n"))
     }
 
     @Test

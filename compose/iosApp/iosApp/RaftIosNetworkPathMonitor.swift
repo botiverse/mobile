@@ -28,6 +28,7 @@ final class RaftIosNetworkPathMonitor {
     private var pendingOnline: DispatchWorkItem?
     private var primaryInterfaceChanges = RaftIosPrimaryInterfaceChangeDetector()
     private var pendingRecycle: DispatchWorkItem?
+    private var pendingRecycleChange: String?
     private var currentPathSatisfied = false
 
     private init() {}
@@ -55,8 +56,17 @@ final class RaftIosNetworkPathMonitor {
         ) {
             scheduleOnline(reason: reason)
         }
-        if let change = primaryInterfaceChanges.update(satisfied: satisfied, primaryInterface: interfaces.first) {
-            scheduleConnectionRecycle(change: change)
+        if satisfied {
+            let primary = RaftIosPrimaryInterfaceChangeDetector.primary(of: interfaces)
+            if let change = primaryInterfaceChanges.update(satisfied: true, primaryInterface: primary), let primary {
+                // Repeats of the same pending change do not restart its debounce.
+                if change != pendingRecycleChange {
+                    scheduleConnectionRecycle(change: change, primary: primary)
+                }
+            } else {
+                // Back on the interface the lanes were built for before the debounce ended: nothing to do.
+                cancelPendingRecycle()
+            }
         }
         let signature = Self.signature(of: path)
         guard signature != lastSignature else { return }
@@ -98,12 +108,18 @@ final class RaftIosNetworkPathMonitor {
         queue.asyncAfter(deadline: .now() + Self.onlineDebounceSeconds, execute: item)
     }
 
-    // Runs on `queue`. Debounced like the online post; a newer change replaces a pending one.
-    private func scheduleConnectionRecycle(change: String) {
+    // Runs on `queue`. Debounced like the online post; a newer change replaces a pending one. The
+    // detector learns the new interface only when the recycle runs: one skipped because the path went
+    // unsatisfied is reported again by the next satisfied update.
+    private func scheduleConnectionRecycle(change: String, primary: String) {
         pendingRecycle?.cancel()
+        pendingRecycleChange = change
         let item = DispatchWorkItem { [weak self] in
-            guard let self, self.currentPathSatisfied else { return }
+            guard let self else { return }
             self.pendingRecycle = nil
+            self.pendingRecycleChange = nil
+            guard self.currentPathSatisfied else { return }
+            self.primaryInterfaceChanges.recycled(for: primary)
             DispatchQueue.main.async {
                 RaftIosHostNetworkStatusKt.raftRefreshIosConnectionsForNetworkChange(reason: "ios_path_\(change)")
             }
@@ -118,6 +134,13 @@ final class RaftIosNetworkPathMonitor {
         }
         pendingRecycle = item
         queue.asyncAfter(deadline: .now() + Self.onlineDebounceSeconds, execute: item)
+    }
+
+    // Runs on `queue`.
+    private func cancelPendingRecycle() {
+        pendingRecycle?.cancel()
+        pendingRecycle = nil
+        pendingRecycleChange = nil
     }
 
     static func interfaceNames(of path: NWPath) -> [String] {

@@ -94,6 +94,7 @@ import kotlin.random.Random
                             InFlightRefresh(
                                 originalSession = current,
                                 result = result,
+                                startedInVisibilityGeneration = visibilityGeneration(),
                             )
                         inFlightByRefreshToken[refreshToken] = flight
                         FlightSelection.Owner(flight)
@@ -281,8 +282,9 @@ import kotlin.random.Random
                 "refresh_attempt_interrupted action=reissue_on_resume reason=$safeReason caller=$safeCaller " +
                     "elapsedMs=$elapsedMillis"
             )
-            return refreshAttempt(refreshToken, attempt)
-                ?: ambiguousRefreshFailure("refresh_retry_timeout", first as? AuthApiResult.Failure)
+            val reissue = refreshAttempt(refreshToken, attempt)
+                ?: return ambiguousRefreshFailure("refresh_retry_timeout", first as? AuthApiResult.Failure)
+            return reissue.keepingFirstAttemptDiagnostics(first)
         }
         if (elapsedMillis > AUTH_REFRESH_REPLAY_RETRY_WINDOW_MILLIS) {
             criticalLogger(
@@ -297,7 +299,21 @@ import kotlin.random.Random
         )
         val retry = refreshAttempt(refreshToken, attempt)
             ?: return ambiguousRefreshFailure("refresh_retry_timeout", first as? AuthApiResult.Failure)
-        return retry
+        return retry.keepingFirstAttemptDiagnostics(first)
+    }
+
+    /**
+     * A second attempt that also got no status keeps the first attempt's transport diagnostics
+     * (#proj-mobile:#602): why the refresh got stuck in the first place (a stale connection, the gate, a
+     * retirement), which the telemetry is after; the second attempt's own are kept only when the first
+     * had none. Any other answer is returned as it is.
+     */
+    private fun AuthApiResult<AuthRefreshResponse>.keepingFirstAttemptDiagnostics(
+        first: AuthApiResult<AuthRefreshResponse>?,
+    ): AuthApiResult<AuthRefreshResponse> {
+        if (this !is AuthApiResult.Failure || code != 0) return this
+        val firstDiagnostics = (first as? AuthApiResult.Failure)?.transportDiagnostics ?: return this
+        return copy(transportDiagnostics = firstDiagnostics)
     }
 
     private suspend fun refreshAttempt(
@@ -365,11 +381,12 @@ import kotlin.random.Random
                         // is shared with every caller for a short window. Without it each queued request
                         // starts its own attempt as soon as the previous one fails: 7 refreshes in
                         // 200 ms on 11-30 22:10, and a chain of 8 s timeouts at 23:29.
-                        // #proj-mobile:#602: only within the visibility generation it failed in; a failure
-                        // from before the app left is no answer for the requests of its return. An attempt
-                        // dropped because the app left is not cached at all.
+                        // #proj-mobile:#602: only within the visibility generation the flight started in; a
+                        // failure of a flight that began before the app left (its same-token retry has no
+                        // interruption check and may time out after the return) is no answer for the
+                        // requests of the return. An attempt dropped because the app left is not cached.
                         recentTransientFailureByRefreshToken[exchange.originalSession.refreshToken] =
-                            RecentTransientRefreshFailure(exchange, sessionStore, visibilityGeneration())
+                            RecentTransientRefreshFailure(exchange, sessionStore, flight.startedInVisibilityGeneration)
                     }
                 }
                 else -> Unit
@@ -697,6 +714,8 @@ private data class RefreshFailureDiagnosis(
 private data class InFlightRefresh(
     val originalSession: StoredAuthSession,
     val result: CompletableDeferred<RefreshExchange>,
+    /** The process visibility generation the flight started in: its transient failure is cached under it. */
+    val startedInVisibilityGeneration: Long,
 )
 
 private sealed interface FlightSelection {

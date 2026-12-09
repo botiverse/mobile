@@ -478,14 +478,18 @@ import kotlin.time.TimeSource
     }
 
     /**
-     * The call, plus at most one more attempt:
+     * The call, plus at most two more attempts.
+     *
+     * First, a call refused because its client was closed by a lane replacement before it started runs
+     * on the current client. It never left the device: for a non-idempotent call only Ktor's
+     * [ClientEngineClosedException] proves that ([isClosedClientFailure]).
+     *
+     * Then, on the result of that, at most one of:
      * - an idempotent call that timed out while the platform replaced its lane's connections (a stuck
      *   reused HTTP/2 connection on iOS, Hands 43837e84) runs once more on the fresh ones, with a shorter
      *   idle timeout so the retry fits the call's budget;
      * - an idempotent call whose connection was lost under it ([RaftKtorClientProvider.isConnectionLost],
-     *   iOS) runs once more within what is left of its budget (#proj-mobile:#602);
-     * - a call refused because its client was closed by a lane replacement before it started runs on the
-     *   current client (it never left the device).
+     *   iOS) runs once more within what is left of its budget (#proj-mobile:#602).
      */
     private suspend fun runCall(
         spec: KtorCallSpec,
@@ -669,7 +673,7 @@ import kotlin.time.TimeSource
                 spec.kind.mayRunAgainOnSupersededClient() &&
                 currentCoroutineContext().isActive &&
                 clients.generation(spec.priority) != attemptGeneration &&
-                error.isClosedClientFailure()
+                error.isClosedClientFailure(cancellationCounts = spec.kind == RaftKtorCallKind.Idempotent)
             ) {
                 return KtorAttempt(RaftHttpExecutorResponse(code = 0, bodyText = null, errorBodyText = null), timedOut = false, supersededClient = true)
             }
@@ -754,12 +758,18 @@ private fun RaftKtorCallKind.mayRunAgainOnSupersededClient(): Boolean =
     this == RaftKtorCallKind.Idempotent || this == RaftKtorCallKind.NonIdempotent
 
 /**
- * The call was refused because its client (engine) was closed before it started: Ktor's
- * [ClientEngineClosedException], or a CancellationException raised by the closed engine / Darwin session
- * ("Darwin session is closed", a call context whose parent engine job had completed). The request was
- * never handed to the platform, so running it again is safe for any method.
+ * The call was refused because its client (engine) was closed before it started.
+ *
+ * Proof that the request was never sent is Ktor's [ClientEngineClosedException]: Ktor 3.6.2 throws it in
+ * `HttpClientEngine.executeWithinCallContext` when the engine is closed, before `execute(requestData)`
+ * hands the request to the platform. That is the only case where a non-idempotent call (POST, PUT, PATCH,
+ * DELETE) runs again: re-running one that reached the engine could send a message twice.
+ *
+ * With [cancellationCounts] (idempotent calls only), a CancellationException raised by the closed engine
+ * or Darwin session ("Darwin session is closed", a call context whose parent engine job had completed)
+ * counts too. It does not say whether the request left the device, and running a GET twice is harmless.
  */
-private fun Throwable.isClosedClientFailure(): Boolean {
+private fun Throwable.isClosedClientFailure(cancellationCounts: Boolean): Boolean {
     var current: Throwable? = this
     var depth = 0
     while (current != null && depth < 6) {
@@ -767,7 +777,7 @@ private fun Throwable.isClosedClientFailure(): Boolean {
         current = current.cause.takeIf { it !== current }
         depth += 1
     }
-    return this is CancellationException
+    return cancellationCounts && this is CancellationException
 }
 
 /** Uploads keep their long total budgets; a stalled socket (no byte either way) still fails after 60 s. */

@@ -24,7 +24,9 @@ class SharedAuthRefreshInterruptedTest {
         }
     }
 
-    private val retired = AuthApiResult.Failure(code = 0, errorBodyText = "network_request_lifecycle_retired")
+    private val retiredDiagnostics = "engine=ktor_darwin status=none kind=CANCELLED rawCode=none detail=lifecycle_retired"
+    private val retired =
+        AuthApiResult.Failure(code = 0, errorBodyText = "network_request_lifecycle_retired", transportDiagnostics = retiredDiagnostics)
 
     @Test
     fun aRefreshInterruptedByTheReturnIsReissuedAtOnceWithTheSameAttempt() = runBlocking {
@@ -73,7 +75,15 @@ class SharedAuthRefreshInterruptedTest {
         val api =
             FakeRefreshAuthApi(
                 refreshTokenAssertion = "ceiling-refresh",
-                responses = listOf(retired),
+                responses =
+                    listOf(
+                        retired,
+                        AuthApiResult.Failure(
+                            code = 0,
+                            errorBodyText = "network_error: The network connection was lost.",
+                            transportDiagnostics = "engine=ktor_darwin status=none kind=UNKNOWN rawCode=none detail=NSURLErrorDomain_Code=-1005",
+                        ),
+                    ),
                 beforeResponse = { call ->
                     if (call == 1) {
                         visibility.edge(toForeground = false)
@@ -94,8 +104,11 @@ class SharedAuthRefreshInterruptedTest {
         val result =
             coordinator.refreshSession(failedAccessToken = "ceiling-access", clearOnUnauthorized = false, reason = "http_401", caller = "sync")
 
-        assertEquals(0, assertIs<SharedAuthRefreshResult.Failure>(result).response.code)
+        val response = assertIs<SharedAuthRefreshResult.Failure>(result).response
+        assertEquals(0, response.code)
         assertEquals(AUTH_REFRESH_MAX_ATTEMPTS, api.refreshCalls)
+        // Review of #6658: the re-issued answer keeps why the first attempt got stuck.
+        assertEquals(retiredDiagnostics, response.transportDiagnostics)
     }
 
     @Test
@@ -123,6 +136,7 @@ class SharedAuthRefreshInterruptedTest {
         val droppedResponse = assertIs<SharedAuthRefreshResult.Failure>(dropped).response
         assertEquals(0, droppedResponse.code)
         assertEquals(AUTH_REFRESH_INTERRUPTED_CODE, droppedResponse.contractCode)
+        assertEquals(retiredDiagnostics, droppedResponse.transportDiagnostics)
         assertEquals(1, api.refreshCalls, "no second attempt while in the background")
         assertEquals("leave-access", store.readSession()?.accessToken, "an interrupted refresh never touches the session")
 
@@ -169,6 +183,47 @@ class SharedAuthRefreshInterruptedTest {
             coordinator.refreshSession(failedAccessToken = "edge-access", clearOnUnauthorized = false, reason = "proactive_expired", caller = "sync")
 
         assertEquals("edge-new-access", assertIs<SharedAuthRefreshResult.Success>(resumed).session.accessToken)
+        assertEquals(3, api.refreshCalls)
+    }
+
+    @Test
+    fun aFlightWhoseSameTokenRetryRanAcrossTheReturnIsNotServedAfterIt() = runBlocking {
+        // Review of #6658: the first attempt failed with no edge, its same-token retry (no interruption
+        // check) failed after the app left and came back. The failure is cached under the generation the
+        // flight started in, so the requests of the return refresh again instead of reusing it for 5 s.
+        val now = 14_000_000L
+        val visibility = Visibility()
+        val store = InMemoryRaftAuthSessionStore(authRefreshFixtureSession("span-access", "span-refresh"))
+        val offline = AuthApiResult.Failure(code = 0, errorBodyText = """{"error":"network_error"}""")
+        val api =
+            FakeRefreshAuthApi(
+                refreshTokenAssertion = "span-refresh",
+                responses = listOf(offline, offline, AuthApiResult.Success(AuthRefreshResponse("span-new-access", "span-new-refresh"))),
+                beforeResponse = { call ->
+                    if (call == 2) {
+                        visibility.edge(toForeground = false)
+                        visibility.edge(toForeground = true)
+                    }
+                },
+            )
+        val coordinator =
+            SharedAuthRefreshCoordinator(
+                sessionStore = store,
+                authApi = api,
+                clockMillis = { now },
+                visibilityGeneration = { visibility.generation },
+                processForeground = { visibility.foreground },
+            )
+
+        val failed =
+            coordinator.refreshSession(failedAccessToken = "span-access", clearOnUnauthorized = false, reason = "http_401", caller = "a")
+        assertIs<SharedAuthRefreshResult.Failure>(failed)
+        assertEquals(2, api.refreshCalls)
+
+        val resumed =
+            coordinator.refreshSession(failedAccessToken = "span-access", clearOnUnauthorized = false, reason = "proactive_expired", caller = "sync")
+
+        assertEquals("span-new-access", assertIs<SharedAuthRefreshResult.Success>(resumed).session.accessToken)
         assertEquals(3, api.refreshCalls)
     }
 }

@@ -36,13 +36,25 @@ final class RaftIosPrimaryInterfaceChangeDetectorTests: XCTestCase {
     func testFirstSatisfiedUpdateOnlySetsTheState() {
         var detector = RaftIosPrimaryInterfaceChangeDetector()
         XCTAssertNil(detector.update(satisfied: true, primaryInterface: "wifi"))
+        XCTAssertEqual(detector.primaryInEffect, "wifi")
     }
 
-    func testWifiToCellularIsAChange() {
+    func testWifiToCellularIsAChangeUntilTheLanesWereRecycled() {
         var detector = RaftIosPrimaryInterfaceChangeDetector()
         _ = detector.update(satisfied: true, primaryInterface: "wifi")
         XCTAssertEqual(detector.update(satisfied: true, primaryInterface: "cellular"), "wifi_to_cellular")
+        XCTAssertEqual(detector.update(satisfied: true, primaryInterface: "cellular"), "wifi_to_cellular")
+        detector.recycled(for: "cellular")
         XCTAssertNil(detector.update(satisfied: true, primaryInterface: "cellular"))
+    }
+
+    func testASkippedRecycleIsReportedAgainOnTheNextSatisfiedUpdate() {
+        var detector = RaftIosPrimaryInterfaceChangeDetector()
+        _ = detector.update(satisfied: true, primaryInterface: "wifi")
+        XCTAssertEqual(detector.update(satisfied: true, primaryInterface: "cellular"), "wifi_to_cellular")
+        // The debounced recycle found the path unsatisfied and did not run (no recycled(for:)).
+        XCTAssertNil(detector.update(satisfied: false, primaryInterface: nil))
+        XCTAssertEqual(detector.update(satisfied: true, primaryInterface: "cellular"), "wifi_to_cellular")
     }
 
     func testOfflineAndBackOnTheSameInterfaceIsNoChange() {
@@ -50,7 +62,21 @@ final class RaftIosPrimaryInterfaceChangeDetectorTests: XCTestCase {
         _ = detector.update(satisfied: true, primaryInterface: "wifi")
         XCTAssertNil(detector.update(satisfied: false, primaryInterface: nil))
         XCTAssertNil(detector.update(satisfied: true, primaryInterface: "wifi"))
-        XCTAssertNil(detector.update(satisfied: false, primaryInterface: nil))
-        XCTAssertEqual(detector.update(satisfied: true, primaryInterface: "cellular"), "wifi_to_cellular")
+    }
+
+    func testVpnAndLoopbackAreNotThePrimaryInterface() {
+        XCTAssertEqual(RaftIosPrimaryInterfaceChangeDetector.primary(of: ["other", "wifi", "cellular"]), "wifi")
+        XCTAssertEqual(RaftIosPrimaryInterfaceChangeDetector.primary(of: ["loopback", "cellular"]), "cellular")
+        XCTAssertNil(RaftIosPrimaryInterfaceChangeDetector.primary(of: ["other"]))
+    }
+}
+
+final class RaftIosNetworkOnlineEdgeDetectorRoutedInterfaceTests: XCTestCase {
+    func testVpnOrHotspotChurnIsNotAnEdge() {
+        var detector = RaftIosNetworkOnlineEdgeDetector()
+        _ = detector.update(satisfied: true, interfaces: ["wifi"])
+        XCTAssertNil(detector.update(satisfied: true, interfaces: ["other", "wifi"]))
+        XCTAssertNil(detector.update(satisfied: true, interfaces: ["wifi", "loopback"]))
+        XCTAssertEqual(detector.update(satisfied: true, interfaces: ["other", "cellular"]), "interfaces_changed")
     }
 }
