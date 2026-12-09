@@ -503,7 +503,17 @@ internal fun MembersListContent(
                 MembersAgentUsageBody(
                     state = usageState,
                     loadState = usageLoad,
-                    figures = usageFigures,
+                    figures =
+                        // A phone has no cache-reads switch and counts none (web #18762).
+                        if (usageState.withCacheReads && minOf(lazyMaxWidth, MembersUsageContentMaxWidth) < MembersUsageTableMinWidth) {
+                            remember(usageLoad, usageListed, usageState.view) {
+                                (usageLoad as? AgentUsageLoadState.Ready)?.let { ready ->
+                                    summarizeMembersUsage(ready.response, usageListed, usageState.view, withCacheReads = false)
+                                }
+                            }
+                        } else {
+                            usageFigures
+                        },
                     agents = agents,
                     today = usageToday,
                     timeContext = agentUsage.timeContext,

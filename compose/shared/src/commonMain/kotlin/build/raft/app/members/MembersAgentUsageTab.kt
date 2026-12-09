@@ -111,6 +111,8 @@ import kotlinx.coroutines.CancellationException
 
 internal object AgentUsageTestTags {
     const val Tab = "agent-usage-tab"
+    const val Legend = "agent-usage-legend"
+    const val LegendTokens = "agent-usage-legend-tokens"
     const val PeriodTrigger = "agent-usage-period"
     const val PeriodMenuOptionPrefix = "agent-usage-period-"
     const val CacheReadsSwitch = "agent-usage-cache-reads"

@@ -7149,6 +7149,10 @@
     <string name="members_usage_summary_heading_one">%1$d agente que você pode ver · %2$s</string>
     <string name="members_usage_summary_heading_few">%1$d agentes que você pode ver · %2$s</string>
     <string name="members_usage_summary_heading_other">%1$d agentes que você pode ver · %2$s</string>
+    <string name="members_usage_summary_heading_count_one">%1$d agente que você pode ver</string>
+    <string name="members_usage_summary_heading_count_few">%1$d agentes que você pode ver</string>
+    <string name="members_usage_summary_heading_count_other">%1$d agentes que você pode ver</string>
+    <string name="members_usage_sort_label">Ordenar: %1$s, %2$s</string>
     <string name="members_usage_all_tokens">todos os tokens</string>
     <string name="members_usage_without_cache_reads">sem leituras de cache</string>
     <string name="members_usage_reporting">Agentes com dados</string>
@@ -7167,7 +7171,7 @@
     <string name="members_usage_runtime_no_usage">O runtime não informa o uso</string>
     <string name="members_usage_table_label">Uso de tokens dos agentes</string>
     <string name="members_usage_sort_name">Nome</string>
-    <string name="members_usage_sort_change">Variação</string>
+    <string name="members_usage_sort_change">Variação de tokens</string>
     <string name="members_usage_sort_highest_first">Maior primeiro</string>
     <string name="members_usage_sort_lowest_first">Menor primeiro</string>
     <string name="members_usage_sort_name_asc">De A a Z</string>

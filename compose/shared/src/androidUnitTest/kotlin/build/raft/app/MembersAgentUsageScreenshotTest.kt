@@ -49,6 +49,11 @@ class MembersAgentUsageScreenshotTest {
     @Test
     fun phoneDark() = capture("members.agents-usage.zh.dark", RaftAppAppearance.Dark)
 
+    /** 320dp: the period drops under the heading and the legend's figures wrap (web light-320-usage). */
+    @Test
+    @Config(qualifiers = "w320dp-h1100dp-xxhdpi")
+    fun narrowLight() = capture("members.agents-usage.zh.320", RaftAppAppearance.Light)
+
     @Test
     @Config(qualifiers = "w1024dp-h900dp-mdpi")
     fun wide() = capture("members.agents-usage.zh.wide", RaftAppAppearance.Light, underTopBar = true)

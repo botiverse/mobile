@@ -2,14 +2,17 @@ package build.raft.app.members
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -28,6 +31,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Path
@@ -36,8 +40,8 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -75,7 +79,10 @@ import build.raft.designsystem.components.RaftButtonVariant
 import build.raft.designsystem.components.RaftCard
 import build.raft.designsystem.components.RaftDropdownMenu
 import build.raft.designsystem.components.RaftMenuItem
+import build.raft.designsystem.components.RaftMenuLabel
 import build.raft.designsystem.components.RaftMenuSeparator
+import build.raft.designsystem.components.RaftPickerTriggerButton
+import build.raft.designsystem.components.RaftPickerTriggerSize
 import build.raft.designsystem.components.RaftSectionEyebrow
 import build.raft.designsystem.components.RaftSegment
 import build.raft.designsystem.components.RaftSegmentedControl
@@ -87,7 +94,9 @@ import build.raft.designsystem.components.raftSafeAreaHorizontalPadding
 import build.raft.designsystem.components.rememberRaftSkeletonDelayPassed
 import build.raft.designsystem.motion.rememberRaftReducedMotion
 import build.raft.designsystem.text.RaftText
+import build.raft.designsystem.theme.LocalRaftContentColor
 import build.raft.designsystem.theme.RaftTheme
+import build.raft.designsystem.tokens.RaftRadius
 import build.raft.designsystem.tokens.RaftUiPalette
 import kotlinx.coroutines.CancellationException
 
@@ -223,9 +232,12 @@ internal fun MembersAgentsViewBar(
 ) {
     val detailsLabel = stringResource(Res.string.members_view_details)
     val usageLabel = stringResource(Res.string.members_view_usage)
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+    // A phone's period is in the summary card, under its heading (web #18762); a table's is here.
+    val showPeriod = maxWidth >= MembersUsageTableMinWidth
     Row(
         modifier =
-            modifier
+            Modifier
                 .fillMaxWidth()
                 .raftSafeAreaHorizontalPadding()
                 .padding(start = MembersListContainerInset + RaftAppSpacing.Sm, end = MembersListContainerInset + RaftAppSpacing.Sm, top = RaftAppSpacing.Xs, bottom = RaftAppSpacing.Xs),
@@ -249,9 +261,10 @@ internal fun MembersAgentsViewBar(
             )
         }
         Spacer(Modifier.weight(1f))
-        if (state.agentsView == MembersAgentsView.Usage) {
+        if (showPeriod && state.agentsView == MembersAgentsView.Usage) {
             AgentUsagePeriodSelect(view = state.view, today = today, onChange = { state.view = it })
         }
+    }
     }
 }
 
@@ -323,7 +336,7 @@ internal fun MembersAgentUsageBody(
                 }
             else -> {
                 item(key = "usage_summary") {
-                    MembersUsageSummary(state = state, figures = figures, today = today, timeContext = timeContext)
+                    MembersUsageSummary(state = state, figures = figures, today = today, timeContext = timeContext, phone = !table)
                 }
                 item(key = "usage_heading") {
                     MembersUsageListHeading(count = shown.size, state = state, showSort = !table)
@@ -400,10 +413,13 @@ private fun MembersUsageSummary(
     figures: MembersUsageFigures,
     today: String,
     timeContext: RaftTimeContext,
+    phone: Boolean,
 ) {
     val colors = RaftTheme.colors
     val typography = RaftTheme.typography
     val view = state.view
+    // A phone counts no cache reads (it has no switch for them); the headline says so.
+    val withCacheReads = state.withCacheReads && !phone
     val total = figures.total
     val period =
         when {
@@ -425,27 +441,39 @@ private fun MembersUsageSummary(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 RaftSectionEyebrow(
-                    text = membersUsageSummaryHeading(figures.visible, period),
+                    text =
+                        if (phone) {
+                            membersUsageSummaryHeadingCount(figures.visible)
+                        } else {
+                            membersUsageSummaryHeading(figures.visible, period)
+                        },
                     modifier = Modifier.align(Alignment.CenterVertically).testTag(MembersUsageTestTags.SummaryHeading),
                 )
-                AgentUsageCacheReadsToggle(
-                    checked = state.withCacheReads,
-                    onCheckedChange = { state.withCacheReads = it },
-                    testTag = MembersUsageTestTags.CacheReads,
-                )
+                if (phone) {
+                    // The period lives here on a phone, right under (or beside) the heading.
+                    Box(Modifier.align(Alignment.CenterVertically)) {
+                        AgentUsagePeriodSelect(view = view, today = today, onChange = { state.view = it })
+                    }
+                } else {
+                    AgentUsageCacheReadsToggle(
+                        checked = state.withCacheReads,
+                        onCheckedChange = { state.withCacheReads = it },
+                        testTag = MembersUsageTestTags.CacheReads,
+                    )
+                }
             }
             AgentUsageHeadline(
                 figures = total,
-                withCacheReads = state.withCacheReads,
+                withCacheReads = withCacheReads,
                 picked = view.day != null,
                 note =
                     stringResource(
-                        if (state.withCacheReads) Res.string.members_usage_all_tokens else Res.string.members_usage_without_cache_reads
+                        if (withCacheReads) Res.string.members_usage_all_tokens else Res.string.members_usage_without_cache_reads
                     ),
                 headlineTestTag = MembersUsageTestTags.Total,
                 changeTestTag = MembersUsageTestTags.Change,
             )
-            Row(
+            if (!phone) Row(
                 modifier = Modifier.semantics(mergeDescendants = true) {}.testTag(MembersUsageTestTags.Reporting),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -473,9 +501,10 @@ private fun MembersUsageSummary(
             )
             MembersAgentUsageDayBars(
                 days = total.days,
-                withCacheReads = state.withCacheReads,
+                withCacheReads = withCacheReads,
                 selectedDay = view.day,
                 onSelectDay = { picked -> state.view = AgentUsageView(range = view.range, day = picked) },
+                figuresInLegend = phone,
             )
         }
     }
@@ -536,27 +565,45 @@ private fun MembersUsageListHeading(
     }
 }
 
+/**
+ * The sort (web #18762 `MembersUsageSortMenu`): a picker trigger that shows the key, filled once off
+ * the default, its arrows wide to narrow for highest (or Z) first; the menu holds the key under
+ * "Sort", then the order. A new key starts at its own first order.
+ */
 @Composable
 private fun MembersUsageSortMenu(state: MembersAgentUsageListState) {
     var expanded by remember { mutableStateOf(false) }
     val sort = state.sort
+    val keyLabel = sort.key.label()
+    val orderLabel = sort.orderLabel()
+    val name = stringResource(Res.string.members_usage_sort_label, keyLabel, orderLabel)
     Box {
-        RaftButton(
-            text = sort.key.label(),
+        RaftPickerTriggerButton(
             onClick = { expanded = true },
-            variant = RaftButtonVariant.Ghost,
-            size = RaftButtonSize.Md,
-            leadingIcon = {
-                // The catalog has no arrow-down / arrow-up: arrow-right turned to point the order.
-                RaftContentLucideIcon(
-                    RaftLucideIconName.ArrowRight,
-                    size = 16.dp,
-                    modifier = Modifier.rotate(if (sort.descending) 90f else -90f),
-                )
-            },
-            trailingIcon = { RaftContentLucideIcon(RaftLucideIconName.ChevronDown, size = 16.dp) },
-            modifier = Modifier.testTag(MembersUsageTestTags.SortTrigger),
-        )
+            hasValue = sort != MembersUsageSort.Default,
+            size = RaftPickerTriggerSize.Default,
+            horizontalPadding = 10.dp,
+            contentGap = 6.dp,
+            modifier =
+                Modifier
+                    .semantics { contentDescription = name }
+                    .testTag(MembersUsageTestTags.SortTrigger),
+        ) {
+            RaftContentLucideIcon(
+                if (sort.descending) RaftLucideIconName.ArrowDownWideNarrow else RaftLucideIconName.ArrowUpNarrowWide,
+                size = 14.dp,
+            )
+            RaftText(
+                text = keyLabel,
+                style = RaftTheme.typography.control.copy(fontWeight = FontWeight.SemiBold),
+                color = LocalRaftContentColor.current,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                // The trigger's name says key and order ("Sort: Tokens, Highest first").
+                modifier = Modifier.clearAndSetSemantics {},
+            )
+            RaftContentLucideIcon(RaftLucideIconName.ChevronDown, size = 12.dp)
+        }
         RaftDropdownMenu(
             expanded = expanded,
             onDismissRequest = { expanded = false },
@@ -564,6 +611,7 @@ private fun MembersUsageSortMenu(state: MembersAgentUsageListState) {
             offset = 4.dp,
             alignEnd = true,
         ) {
+            RaftMenuLabel(stringResource(Res.string.list_toolbar_sort))
             MembersUsageMenuSortKeys.forEach { key ->
                 RaftMenuItem(
                     text = key.label(),
@@ -576,23 +624,16 @@ private fun MembersUsageSortMenu(state: MembersAgentUsageListState) {
                 )
             }
             RaftMenuSeparator()
-            val byName = sort.key == MembersUsageSortKey.Name
             // The key's first order leads: highest first, or A to Z.
             val first = MembersUsageSort.first(sort.key).descending
             listOf(first, !first).forEach { descending ->
-                val label =
-                    when {
-                        byName && !descending -> stringResource(Res.string.members_usage_sort_name_asc)
-                        byName -> stringResource(Res.string.members_usage_sort_name_desc)
-                        descending -> stringResource(Res.string.members_usage_sort_highest_first)
-                        else -> stringResource(Res.string.members_usage_sort_lowest_first)
-                    }
+                val option = sort.copy(descending = descending)
                 RaftMenuItem(
-                    text = label,
+                    text = option.orderLabel(),
                     checked = sort.descending == descending,
                     onClick = {
                         expanded = false
-                        state.sort = sort.copy(descending = descending)
+                        state.sort = option
                     },
                     modifier = Modifier.testTag(if (descending) MembersUsageTestTags.SortDescending else MembersUsageTestTags.SortAscending),
                 )
@@ -600,6 +641,15 @@ private fun MembersUsageSortMenu(state: MembersAgentUsageListState) {
         }
     }
 }
+
+@Composable
+private fun MembersUsageSort.orderLabel(): String =
+    when {
+        key == MembersUsageSortKey.Name && !descending -> stringResource(Res.string.members_usage_sort_name_asc)
+        key == MembersUsageSortKey.Name -> stringResource(Res.string.members_usage_sort_name_desc)
+        descending -> stringResource(Res.string.members_usage_sort_highest_first)
+        else -> stringResource(Res.string.members_usage_sort_lowest_first)
+    }
 
 @Composable
 private fun UsageUnreportedReason.membersUsageNote(): String =
@@ -616,8 +666,9 @@ private fun MemberProfile.usageName(): String = displayName.ifBlank { handle }
 private val MembersUsageRowShape = RoundedCornerShape(8.dp)
 
 /**
- * A phone's row: the avatar and name with the tokens at its end; under them the share of the
- * total as a thin bar and its percent, then the change. An agent with no usage says why instead.
+ * A phone's row (web #18762 `UsagePhoneRow`): the avatar, the name with the tokens at its end; under
+ * them the share of the total as a bar and the change in a 72dp box at the end. The share is said,
+ * not shown, for a screen reader. An agent with no usage says why, its tokens "—".
  */
 @Composable
 private fun MembersUsagePhoneRow(
@@ -630,6 +681,8 @@ private fun MembersUsagePhoneRow(
     val colors = RaftTheme.colors
     val typography = RaftTheme.typography
     val dash = stringResource(Res.string.agent_usage_no_value)
+    val shareLabel = stringResource(Res.string.members_usage_column_share)
+    val shareText = share?.let { formatAgentUsagePercent(it) } ?: dash
     Row(
         modifier =
             Modifier
@@ -638,10 +691,10 @@ private fun MembersUsagePhoneRow(
                 .padding(horizontal = RaftAppSpacing.Sm, vertical = 10.dp)
                 .testTag("${MembersUsageTestTags.RowPrefix}${member.id.value}"),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalAlignment = Alignment.CenterVertically,
+        verticalAlignment = Alignment.Top,
     ) {
         MembersAvatar(member = member, avatarSize = 28.dp, showStatusOverlay = false, memberAvatarResolver = memberAvatarResolver)
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 RaftText(
                     text = member.usageName(),
@@ -651,60 +704,64 @@ private fun MembersUsagePhoneRow(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f).alignByBaseline(),
                 )
-                if (row.noUsage == null) {
-                    RaftText(
-                        text = row.tokens?.let(::formatAgentUsageTokens) ?: dash,
-                        style = typography.callout.copy(fontFamily = typography.monoMeta.fontFamily, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"),
-                        color = colors.foreground,
-                        maxLines = 1,
-                        modifier = Modifier.alignByBaseline().testTag(MembersUsageTestTags.Tokens),
-                    )
-                }
+                RaftText(
+                    text = row.tokens?.let(::formatAgentUsageTokens) ?: dash,
+                    style = typography.monoMeta.copy(fontFeatureSettings = "tnum"),
+                    color = colors.foreground,
+                    maxLines = 1,
+                    modifier = Modifier.alignByBaseline().testTag(MembersUsageTestTags.Tokens),
+                )
             }
             val reason = row.noUsage
             if (reason != null) {
                 RaftText(
                     text = reason.membersUsageNote(),
-                    style = typography.caption,
-                    color = colors.foregroundHint,
+                    style = typography.footnote,
+                    color = colors.foregroundMuted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.testTag(MembersUsageTestTags.Note),
                 )
             } else {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    MembersUsageShareBar(share = share, modifier = Modifier.weight(1f))
-                    RaftText(
-                        text = share?.let { formatAgentUsagePercent(it) } ?: dash,
-                        style = typography.monoMeta.copy(fontFeatureSettings = "tnum"),
-                        color = colors.foregroundMuted,
-                        maxLines = 1,
-                        textAlign = TextAlign.End,
-                        modifier = Modifier.widthIn(min = 44.dp).testTag(MembersUsageTestTags.Share),
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    MembersUsageShareBar(
+                        share = share,
+                        modifier =
+                            Modifier
+                                .weight(1f)
+                                .semantics { contentDescription = "$shareLabel $shareText" }
+                                .testTag(MembersUsageTestTags.Share),
                     )
-                    MembersUsageChange(change = row.change, modifier = Modifier.widthIn(min = 56.dp))
+                    MembersUsageChange(change = row.change, modifier = Modifier.width(72.dp))
                 }
             }
         }
     }
 }
 
-/** The share of the total as a thin bar: lavender on the muted track (the bars' new-input hue). */
+/**
+ * The share of the total as a bar (web `ShareBar`): Meter's track and sticker fill, 6dp, the info
+ * hue with a 1.5dp ink edge on `fill-medium`. Not a Meter: a share is no allowance.
+ */
 @Composable
 private fun MembersUsageShareBar(share: Double?, modifier: Modifier = Modifier) {
+    val colors = RaftTheme.colors
     val fraction = (share ?: 0.0).coerceIn(0.0, 1.0).toFloat()
-    Box(
+    val shape = RoundedCornerShape(RaftRadius.Sticker)
+    BoxWithConstraints(
         modifier
-            .height(4.dp)
-            .background(RaftTheme.colors.fillMuted, RoundedCornerShape(2.dp))
-            .clearAndSetSemantics {},
+            .height(6.dp)
+            .clip(shape)
+            .background(colors.fillMedium, shape),
     ) {
-        if (fraction > 0f) {
+        if (share != null && share > 0.0) {
             Box(
                 Modifier
-                    .fillMaxWidth(fraction)
-                    .height(4.dp)
-                    .background(RaftUiPalette.paletteLavender600, RoundedCornerShape(2.dp)),
+                    .width(maxOf(6.dp, maxWidth * fraction))
+                    .fillMaxHeight()
+                    .clip(shape)
+                    .background(RaftUiPalette.info, shape)
+                    .border(1.5.dp, RaftUiPalette.stickerInk, shape),
             )
         }
     }
@@ -996,4 +1053,12 @@ private fun membersUsageFootnote(count: Int): String =
         AgentUsagePluralForm.One -> stringResource(Res.string.members_usage_footnote_one, count)
         AgentUsagePluralForm.Few -> stringResource(Res.string.members_usage_footnote_few, count)
         AgentUsagePluralForm.Other -> stringResource(Res.string.members_usage_footnote_other, count)
+    }
+
+@Composable
+private fun membersUsageSummaryHeadingCount(count: Int): String =
+    when (agentUsagePluralForm(count.toLong())) {
+        AgentUsagePluralForm.One -> stringResource(Res.string.members_usage_summary_heading_count_one, count)
+        AgentUsagePluralForm.Few -> stringResource(Res.string.members_usage_summary_heading_count_few, count)
+        AgentUsagePluralForm.Other -> stringResource(Res.string.members_usage_summary_heading_count_other, count)
     }

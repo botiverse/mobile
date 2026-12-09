@@ -7149,6 +7149,10 @@
     <string name="members_usage_summary_heading_one">볼 수 있는 에이전트 %1$d개 · %2$s</string>
     <string name="members_usage_summary_heading_few">볼 수 있는 에이전트 %1$d개 · %2$s</string>
     <string name="members_usage_summary_heading_other">볼 수 있는 에이전트 %1$d개 · %2$s</string>
+    <string name="members_usage_summary_heading_count_one">볼 수 있는 에이전트 %1$d개</string>
+    <string name="members_usage_summary_heading_count_few">볼 수 있는 에이전트 %1$d개</string>
+    <string name="members_usage_summary_heading_count_other">볼 수 있는 에이전트 %1$d개</string>
+    <string name="members_usage_sort_label">정렬: %1$s, %2$s</string>
     <string name="members_usage_all_tokens">전체 토큰</string>
     <string name="members_usage_without_cache_reads">캐시 읽기 제외</string>
     <string name="members_usage_reporting">보고한 에이전트</string>
@@ -7167,7 +7171,7 @@
     <string name="members_usage_runtime_no_usage">런타임이 사용량을 보고하지 않음</string>
     <string name="members_usage_table_label">에이전트 토큰 사용량</string>
     <string name="members_usage_sort_name">이름</string>
-    <string name="members_usage_sort_change">변화</string>
+    <string name="members_usage_sort_change">토큰 변화</string>
     <string name="members_usage_sort_highest_first">높은 순</string>
     <string name="members_usage_sort_lowest_first">낮은 순</string>
     <string name="members_usage_sort_name_asc">A부터 Z</string>

@@ -7149,6 +7149,10 @@
     <string name="members_usage_summary_heading_one">你可檢視的 %1$d 個 Agent · %2$s</string>
     <string name="members_usage_summary_heading_few">你可檢視的 %1$d 個 Agent · %2$s</string>
     <string name="members_usage_summary_heading_other">你可檢視的 %1$d 個 Agent · %2$s</string>
+    <string name="members_usage_summary_heading_count_one">你可檢視的 %1$d 個 Agent</string>
+    <string name="members_usage_summary_heading_count_few">你可檢視的 %1$d 個 Agent</string>
+    <string name="members_usage_summary_heading_count_other">你可檢視的 %1$d 個 Agent</string>
+    <string name="members_usage_sort_label">排序：%1$s，%2$s</string>
     <string name="members_usage_all_tokens">全部 token</string>
     <string name="members_usage_without_cache_reads">不含快取讀取</string>
     <string name="members_usage_reporting">有回報的 Agent</string>
@@ -7167,9 +7171,9 @@
     <string name="members_usage_runtime_no_usage">執行環境不提供用量</string>
     <string name="members_usage_table_label">Agent 的 token 用量</string>
     <string name="members_usage_sort_name">名稱</string>
-    <string name="members_usage_sort_change">變化</string>
-    <string name="members_usage_sort_highest_first">最高在前</string>
-    <string name="members_usage_sort_lowest_first">最低在前</string>
+    <string name="members_usage_sort_change">Token 變化</string>
+    <string name="members_usage_sort_highest_first">由高到低</string>
+    <string name="members_usage_sort_lowest_first">由低到高</string>
     <string name="members_usage_sort_name_asc">A 到 Z</string>
     <string name="members_usage_sort_name_desc">Z 到 A</string>
     <string name="agent_readiness_generic_title">暫時無法回覆</string>

@@ -2,14 +2,19 @@ package build.raft.app
 
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import build.raft.app.data.AppLocale
 import build.raft.app.data.HomeNetworkResponse
 import build.raft.app.data.stringDescLocaleType
+import build.raft.app.members.AgentUsageTestTags
 import build.raft.app.members.MembersAgentsView
 import build.raft.app.members.MembersUsageTestTags
 import build.raft.app.model.MemberProfile
@@ -19,6 +24,7 @@ import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 import org.junit.Rule
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -83,12 +89,20 @@ class MembersAgentUsageListUiTest {
 
             // 654K + 163K + 25K over the last 7 days, cache reads off.
             onNodeWithTag(MembersUsageTestTags.Total, useUnmergedTree = true).assertTextContains("842K")
-            onNodeWithTag(MembersUsageTestTags.SummaryHeading).assertTextContains("4 agents you can see · 7 days")
-            onNodeWithTag(MembersUsageTestTags.Reporting).assertTextContains("3", substring = true)
+            // A phone's card (web #18762): the count alone, the period in its own dropdown, no
+            // cache-reads switch, no reporting line, no readout over the bars: the legend has the figures.
+            onNodeWithTag(MembersUsageTestTags.SummaryHeading).assertTextEquals("4 agents you can see")
+            onNodeWithText("excl. cache reads").assertExists()
+            onAllNodesWithTag(MembersUsageTestTags.CacheReads, useUnmergedTree = true).assertCountEquals(0)
+            onAllNodesWithTag(MembersUsageTestTags.Reporting, useUnmergedTree = true).assertCountEquals(0)
+            onAllNodesWithTag(AgentUsageTestTags.Readout, useUnmergedTree = true).assertCountEquals(0)
+            onAllNodesWithTag(AgentUsageTestTags.LegendTokens, useUnmergedTree = true).fetchSemanticsNodes().let { assertTrue(it.isNotEmpty()) }
             assertEquals(listOf("agent-tenny", "agent-lagoon", "agent-volta", "agent-quarry"), rowOrder())
             row("agent-tenny").assertTextContains("654K", substring = true)
-            row("agent-tenny").assertTextContains("77.7%", substring = true)
+            // The share is said, not shown.
+            row("agent-tenny").assert(hasContentDescription("Share of total 77.7%", substring = true))
             row("agent-quarry").assertTextContains("Computer needs an update", substring = true)
+            row("agent-quarry").assertTextContains("—", substring = true)
 
             row("agent-lagoon").performClick()
             assertEquals("agent-lagoon", opened?.id?.value)
@@ -101,9 +115,10 @@ class MembersAgentUsageListUiTest {
             waitUntil(timeoutMillis = 5_000) {
                 onAllNodesWithTag(MembersUsageTestTags.SortTrigger, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
             }
-            onNodeWithTag(MembersUsageTestTags.SortTrigger).assertTextContains("Tokens")
+            onNodeWithTag(MembersUsageTestTags.SortTrigger).assert(hasContentDescription("Sort: Tokens, Highest first"))
             onNodeWithTag(MembersUsageTestTags.SortTrigger, useUnmergedTree = true).performClick()
             waitForIdle()
+            onNodeWithTag("${MembersUsageTestTags.SortKeyPrefix}Change").assertTextEquals("Change in tokens")
             onNodeWithTag("${MembersUsageTestTags.SortKeyPrefix}Name", useUnmergedTree = true).performClick()
             waitForIdle()
             assertEquals(listOf("agent-lagoon", "agent-quarry", "agent-tenny", "agent-volta"), rowOrder())
@@ -113,6 +128,7 @@ class MembersAgentUsageListUiTest {
             onNodeWithTag(MembersUsageTestTags.SortDescending).assertTextContains("Z to A").performClick()
             waitForIdle()
             assertEquals(listOf("agent-volta", "agent-tenny", "agent-quarry", "agent-lagoon"), rowOrder())
+            onNodeWithTag(MembersUsageTestTags.SortTrigger).assert(hasContentDescription("Sort: Name, Z to A"))
         }
 
     @Test

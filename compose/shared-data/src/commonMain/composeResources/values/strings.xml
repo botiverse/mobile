@@ -7151,6 +7151,10 @@
     <string name="members_usage_summary_heading_one">%1$d agent you can see · %2$s</string>
     <string name="members_usage_summary_heading_few">%1$d agents you can see · %2$s</string>
     <string name="members_usage_summary_heading_other">%1$d agents you can see · %2$s</string>
+    <string name="members_usage_summary_heading_count_one">%1$d agent you can see</string>
+    <string name="members_usage_summary_heading_count_few">%1$d agents you can see</string>
+    <string name="members_usage_summary_heading_count_other">%1$d agents you can see</string>
+    <string name="members_usage_sort_label">Sort: %1$s, %2$s</string>
     <string name="members_usage_all_tokens">all tokens</string>
     <string name="members_usage_without_cache_reads">excl. cache reads</string>
     <string name="members_usage_reporting">Agents reporting</string>
@@ -7169,7 +7173,7 @@
     <string name="members_usage_runtime_no_usage">Runtime reports no usage</string>
     <string name="members_usage_table_label">Agents' token usage</string>
     <string name="members_usage_sort_name">Name</string>
-    <string name="members_usage_sort_change">Change</string>
+    <string name="members_usage_sort_change">Change in tokens</string>
     <string name="members_usage_sort_highest_first">Highest first</string>
     <string name="members_usage_sort_lowest_first">Lowest first</string>
     <string name="members_usage_sort_name_asc">A to Z</string>

@@ -7150,6 +7150,10 @@
     <string name="members_usage_summary_heading_one">表示できるエージェント %1$d 件 · %2$s</string>
     <string name="members_usage_summary_heading_few">表示できるエージェント %1$d 件 · %2$s</string>
     <string name="members_usage_summary_heading_other">表示できるエージェント %1$d 件 · %2$s</string>
+    <string name="members_usage_summary_heading_count_one">表示できるエージェント %1$d 件</string>
+    <string name="members_usage_summary_heading_count_few">表示できるエージェント %1$d 件</string>
+    <string name="members_usage_summary_heading_count_other">表示できるエージェント %1$d 件</string>
+    <string name="members_usage_sort_label">並べ替え: %1$s、%2$s</string>
     <string name="members_usage_all_tokens">全トークン</string>
     <string name="members_usage_without_cache_reads">キャッシュ読み取りを除く</string>
     <string name="members_usage_reporting">報告のあるエージェント</string>
@@ -7168,9 +7172,9 @@
     <string name="members_usage_runtime_no_usage">ランタイムが使用量を報告しません</string>
     <string name="members_usage_table_label">エージェントのトークン使用量</string>
     <string name="members_usage_sort_name">名前</string>
-    <string name="members_usage_sort_change">変化</string>
-    <string name="members_usage_sort_highest_first">高い順</string>
-    <string name="members_usage_sort_lowest_first">低い順</string>
+    <string name="members_usage_sort_change">トークンの変化</string>
+    <string name="members_usage_sort_highest_first">多い順</string>
+    <string name="members_usage_sort_lowest_first">少ない順</string>
     <string name="members_usage_sort_name_asc">A から Z</string>
     <string name="members_usage_sort_name_desc">Z から A</string>
     <string name="agent_readiness_generic_title">現在応答できません</string>
