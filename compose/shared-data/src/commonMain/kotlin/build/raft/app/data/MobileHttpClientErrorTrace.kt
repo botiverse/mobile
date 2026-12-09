@@ -167,6 +167,19 @@ private fun Boolean?.toMobileHttpAppState(): MobileHttpAppState =
     }
 }
 
+/**
+ * An NSURLErrorDomain code as Ktor's DarwinHttpRequestException spells it (`Domain=NSURLErrorDomain
+ * Code=-1005`, `_Code=-1005` once tokenized) or as [build.raft.app.network.raftTransportErrorToken] does
+ * (`NSURLErrorDomain:-1005`).
+ */
+private fun nsUrlErrorCodeRegex(codes: String): Regex = Regex("""nsurlerrordomain(?:[ _]code=|:)-($codes)(?![0-9])""")
+
+/** NSURLErrorNotConnectedToInternet (-1009), NSURLErrorInternationalRoamingOff (-1018), NSURLErrorDataNotAllowed (-1020). */
+private val NSURL_OFFLINE_CODE_REGEX = nsUrlErrorCodeRegex("1009|1018|1020")
+
+/** NSURLErrorNetworkConnectionLost (-1005). */
+private val NSURL_CONNECTION_LOST_CODE_REGEX = nsUrlErrorCodeRegex("1005")
+
 private fun classifyNetworkTransportErrorCode(diagLower: String, bodyLower: String): MobileHttpErrorCode {
     val combined = "$diagLower $bodyLower"
     return when {
@@ -174,7 +187,8 @@ private fun classifyNetworkTransportErrorCode(diagLower: String, bodyLower: Stri
             "not_connected_to_internet" in combined ||
             "network_unreachable" in combined ||
             "no_internet" in combined ||
-            "nsurlerrornotconnectedtointernet" in combined -> MobileHttpErrorCode.Offline
+            "nsurlerrornotconnectedtointernet" in combined ||
+            NSURL_OFFLINE_CODE_REGEX.containsMatchIn(combined) -> MobileHttpErrorCode.Offline
         "kind=timeout" in diagLower ||
             "network_timeout" in bodyLower ||
             "timed_out" in combined ||
@@ -196,7 +210,12 @@ private fun classifyNetworkTransportErrorCode(diagLower: String, bodyLower: Stri
             "eofexception" in combined ||
             "econnreset" in combined ||
             "connection_lost" in combined ||
-            "networkconnectionlost" in combined -> MobileHttpErrorCode.Reset
+            "networkconnectionlost" in combined ||
+            // iOS: Ktor's DarwinHttpRequestException carries the NSError description
+            // (`Code=-1005 "The network connection was lost."`), never a class name (#proj-mobile:#602).
+            "network connection was lost" in combined ||
+            "network_connection_was_lost" in combined ||
+            NSURL_CONNECTION_LOST_CODE_REGEX.containsMatchIn(combined) -> MobileHttpErrorCode.Reset
         "kind=connect" in diagLower ||
             "network_connect" in bodyLower ||
             "connectexception" in combined ||
@@ -424,7 +443,7 @@ private object MobileHttpTraceMonotonicClock {
     }
 }
 
-private fun parseTransportFactBoolean(diagnostics: String?, key: String): Boolean? {
+internal fun parseTransportFactBoolean(diagnostics: String?, key: String): Boolean? {
     if (diagnostics.isNullOrBlank()) return null
     val prefix = "$key="
     val value =

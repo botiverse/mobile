@@ -2462,6 +2462,8 @@ sealed interface AuthApiResult<out T> {
         val contractCode: String? = null,
         val traceId: String? = null,
         val responseHeaders: Map<String, List<String>> = emptyMap(),
+        /** The transport's diagnostics of a request that got no status (#proj-mobile:#602), else null. */
+        val transportDiagnostics: String? = null,
     ) : AuthApiResult<Nothing>
 }
 
@@ -2674,6 +2676,8 @@ data class AuthNetworkResponse(
     val bodyText: String?,
     val errorBodyText: String? = null,
     val responseHeaders: Map<String, List<String>> = emptyMap(),
+    /** The transport's diagnostics (`engine=… kind=…`) of a request that got no status, else null. */
+    val transportDiagnostics: String? = null,
 ) {
     val isSuccessful: Boolean
         get() = code in 200..299
@@ -2906,6 +2910,7 @@ private fun AuthNetworkResponse.toAuthApiFailure(): AuthApiResult.Failure =
         errorBodyText = errorBodyText,
         traceId = traceId,
         responseHeaders = responseHeaders,
+        transportDiagnostics = transportDiagnostics.takeIf { code == 0 },
     )
 
 private fun List<String>.authServerOrderDiagnosticsValue(): String =

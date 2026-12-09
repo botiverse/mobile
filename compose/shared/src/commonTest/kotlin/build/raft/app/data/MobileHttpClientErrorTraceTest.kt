@@ -123,6 +123,32 @@ class MobileHttpClientErrorTraceTest {
     }
 
     @Test
+    fun darwinNsUrlErrorDescriptionsClassifyAsResetAndOffline() {
+        // #proj-mobile:#602: Ktor's DarwinHttpRequestException carries the NSError description, no class name.
+        fun code(body: String, diag: String) = classifyMobileHttpFailure(0, body, diag)?.errorCode
+        assertEquals(
+            MobileHttpErrorCode.Reset,
+            code(
+                "network_error: Exception in http request: Error Domain=NSURLErrorDomain Code=-1005 \"The network connection was lost.\"",
+                "engine=ktor_darwin status=none kind=UNKNOWN rawCode=none detail=reason=DarwinHttpRequestException",
+            ),
+        )
+        assertEquals(
+            MobileHttpErrorCode.Reset,
+            code("network_error", "engine=ktor_darwin status=none kind=UNKNOWN detail=Error_Domain=NSURLErrorDomain_Code=-1005"),
+        )
+        assertEquals(
+            MobileHttpErrorCode.Offline,
+            code("network_connect: Error Domain=NSURLErrorDomain Code=-1009", "engine=ktor_darwin status=none kind=CONNECT"),
+        )
+        // -10050 is not -1005.
+        assertEquals(
+            MobileHttpErrorCode.Other,
+            code("network_error: Error Domain=NSURLErrorDomain Code=-10050", "engine=ktor_darwin status=none kind=UNKNOWN"),
+        )
+    }
+
+    @Test
     fun successesCancellationsAndRedactSensitiveRequestsAreSkipped() {
         assertNull(classifyMobileHttpFailure(200, null, null))
         assertNull(classifyMobileHttpFailure(204, null, null))

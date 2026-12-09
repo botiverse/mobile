@@ -212,4 +212,173 @@ class SyncChangesContractTest {
         assertEquals(RaftSyncChangesFetch.Failed("http_500"), syncChangesFetchOf(HomeNetworkResponse(500, null)))
         assertEquals(RaftSyncChangesFetch.Failed("contract_mismatch"), syncChangesFetchOf(HomeNetworkResponse(200, "{}")))
     }
+
+    // #proj-mobile:#602: a request that never got the network's answer is not `http_0`.
+    @Test
+    fun `a request retired at a visibility edge maps to cancelled`() {
+        val fetch =
+            syncChangesFetchOf(
+                HomeNetworkResponse(
+                    code = 0,
+                    bodyText = null,
+                    errorBodyText = "network_request_lifecycle_retired",
+                    transportDiagnostics =
+                        "engine=ktor_darwin status=none kind=CANCELLED rawCode=CANCELED detail=lifecycle_retired " +
+                            "requestGeneration=3 lifecycleGeneration=4 methodClass=read outcome=cancelled replay=false",
+                )
+            )
+        assertEquals(RaftSyncChangesFetch.Failed(SYNC_CHANGES_FAILURE_CANCELLED), fetch)
+    }
+
+    @Test
+    fun `a platform cancelled task maps to cancelled`() {
+        val fetch =
+            syncChangesFetchOf(
+                HomeNetworkResponse(
+                    code = 0,
+                    bodyText = null,
+                    errorBodyText = "network_cancelled: Exception in http request: Error Domain=NSURLErrorDomain Code=-999 \"cancelled\"",
+                    transportDiagnostics = "engine=ktor_darwin status=none kind=CANCELLED rawCode=none detail=reason=DarwinHttpRequestException",
+                )
+            )
+        assertEquals(RaftSyncChangesFetch.Failed(SYNC_CHANGES_FAILURE_CANCELLED), fetch)
+    }
+
+    @Test
+    fun `a reachability gate answer maps to gate_blocked`() {
+        val fetch =
+            syncChangesFetchOf(
+                HomeNetworkResponse(
+                    code = 0,
+                    bodyText = null,
+                    errorBodyText = "network_connect: Could not connect to the server.",
+                    transportDiagnostics = "engine=reachability_gate status=none kind=CONNECT gate=open retryInMs=800 epoch=0",
+                )
+            )
+        assertEquals(SYNC_CHANGES_FAILURE_GATE_BLOCKED, assertIs<RaftSyncChangesFetch.Failed>(fetch).code)
+    }
+
+    @Test
+    fun `a connection lost on a reused connection stays http_0 and carries its transport facts`() {
+        val fetch =
+            assertIs<RaftSyncChangesFetch.Failed>(
+                syncChangesFetchOf(
+                    HomeNetworkResponse(
+                        code = 0,
+                        bodyText = null,
+                        errorBodyText =
+                            "network_error: Exception in http request: Error Domain=NSURLErrorDomain Code=-1005 " +
+                                "\"The network connection was lost.\"",
+                        transportDiagnostics =
+                            "engine=ktor_darwin status=none kind=UNKNOWN rawCode=none " +
+                                "detail=reason=DarwinHttpRequestException_detail=Error_Domain=NSURLErrorDomain_Code=-1005 " +
+                                "protocol=none bodyBytes=0 totalMs=12 reusedConnection=true",
+                    )
+                )
+            )
+        assertEquals("http_0", fetch.code)
+        assertEquals(RaftSyncFetchTransport(kind = "reset", reusedConnection = true), fetch.transport)
+    }
+
+    @Test
+    fun `a transport timeout stays timeout and carries its transport facts`() {
+        val fetch =
+            assertIs<RaftSyncChangesFetch.Failed>(
+                syncChangesFetchOf(
+                    HomeNetworkResponse(
+                        code = 0,
+                        bodyText = null,
+                        errorBodyText = "network_timeout: Request timeout has expired",
+                        transportDiagnostics = "engine=ktor_okhttp status=none kind=TIMEOUT rawCode=none detail=timeout reusedConnection=false",
+                    )
+                )
+            )
+        assertEquals("timeout", fetch.code)
+        assertEquals(RaftSyncFetchTransport(kind = "timeout", reusedConnection = false), fetch.transport)
+    }
+
+    @Test
+    fun `a request answered by a failed proactive refresh maps to auth_refresh_failed and was not sent`() {
+        val fetch =
+            assertIs<RaftSyncChangesFetch.Failed>(
+                syncChangesFetchOf(
+                    HomeNetworkResponse(
+                        code = 0,
+                        bodyText = null,
+                        errorBodyText = "network_timeout",
+                        transportDiagnostics =
+                            "engine=auth_refresh status=none kind=AUTH_REFRESH detail=proactive_refresh_failed " +
+                                "refreshFailure=cancelled reusedConnection=true refreshContract=refresh_replay_window_elapsed",
+                    )
+                )
+            )
+        assertEquals(SYNC_CHANGES_FAILURE_AUTH_REFRESH_FAILED, fetch.code)
+        // Why the refresh got no reply is the transport fact (AndyLok's stuck auth/refresh case).
+        assertEquals(
+            RaftSyncFetchTransport(kind = "cancelled", reusedConnection = true, notSentReason = SYNC_CHANGES_FAILURE_AUTH_REFRESH_FAILED),
+            fetch.transport,
+        )
+    }
+
+    @Test
+    fun `a request whose refresh after a 401 failed was answered and stays a counted failure`() {
+        val fetch =
+            assertIs<RaftSyncChangesFetch.Failed>(
+                syncChangesFetchOf(
+                    HomeNetworkResponse(
+                        code = 0,
+                        bodyText = null,
+                        errorBodyText = "network_timeout",
+                        transportDiagnostics =
+                            "engine=auth_refresh status=none kind=AUTH_REFRESH detail=refresh_after_401_failed " +
+                                "refreshFailure=timeout refreshContract=none",
+                    )
+                )
+            )
+        assertEquals("timeout", fetch.code)
+        assertTrue(isTransientSyncChangesFailure(fetch.code))
+        assertEquals(RaftSyncFetchTransport(kind = "timeout", reusedConnection = null), fetch.transport)
+
+        val reset =
+            assertIs<RaftSyncChangesFetch.Failed>(
+                syncChangesFetchOf(
+                    HomeNetworkResponse(
+                        code = 0,
+                        bodyText = null,
+                        errorBodyText = "network_request_lifecycle_retired",
+                        transportDiagnostics =
+                            "engine=auth_refresh status=none kind=AUTH_REFRESH detail=refresh_after_401_failed " +
+                                "refreshFailure=cancelled refreshContract=none",
+                    )
+                )
+            )
+        // A retired refresh after a 401 is still the server's 401: not `cancelled`.
+        assertEquals("http_0", reset.code)
+        assertEquals("cancelled", reset.transport?.kind)
+    }
+
+    @Test
+    fun `a gate answer says it was not sent`() {
+        val fetch =
+            assertIs<RaftSyncChangesFetch.Failed>(
+                syncChangesFetchOf(
+                    HomeNetworkResponse(
+                        code = 0,
+                        bodyText = null,
+                        transportDiagnostics = "engine=reachability_gate status=none kind=CONNECT gate=open retryInMs=800 epoch=0",
+                    )
+                )
+            )
+        assertEquals(SYNC_CHANGES_FAILURE_GATE_BLOCKED, fetch.transport?.notSentReason)
+    }
+
+    @Test
+    fun `client side failure codes are exactly cancelled gate_blocked and auth_refresh_failed`() {
+        assertTrue(isClientSideSyncChangesFailure(SYNC_CHANGES_FAILURE_CANCELLED))
+        assertTrue(isClientSideSyncChangesFailure(SYNC_CHANGES_FAILURE_GATE_BLOCKED))
+        assertTrue(isClientSideSyncChangesFailure(SYNC_CHANGES_FAILURE_AUTH_REFRESH_FAILED))
+        listOf("http_0", "timeout", "http_503", "preempted", "scope_retired").forEach { code ->
+            kotlin.test.assertFalse(isClientSideSyncChangesFailure(code), code)
+        }
+    }
 }

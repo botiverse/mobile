@@ -41,6 +41,12 @@ import kotlin.random.Random
     private val scope: CoroutineScope,
     private val delayMillis: () -> Long = { syncTransientRetryDelayMillis(Random.Default) },
     private val logger: (String) -> Unit = {},
+    /**
+     * Whether the app is in the foreground. The retry is scheduled and runs only then (as
+     * [RaftSyncRetryAfter]'s re-pull): a return to the foreground pulls anyway, and a pull in the
+     * background is CPU the OS may kill the app for (#wg-mobile-feedback:#373).
+     */
+    private val isForeground: () -> Boolean = { true },
 ) {
     private val lock = SynchronizedObject()
     private val pending = mutableMapOf<RaftSyncScope, Job>()
@@ -56,11 +62,20 @@ import kotlin.random.Random
     }
 
     /**
-     * A pull of [key] ended with [result]. A first transient failure that kept the cursor, in a
-     * pull that was not itself the retry ([wasRetry]), schedules [retry] once after [delayMillis].
+     * A pull of [key] ended with [result]. A first transient failure that kept the cursor, or a
+     * client-side failure ([isClientSideSyncChangesFailure]) with or without a cursor, in a pull that
+     * was not itself the retry ([wasRetry]), schedules [retry] once after [delayMillis]. The client-side
+     * case matters with no cursor (a first sync after sign-in or server select): it asks for no
+     * full-refetch fallback (#proj-mobile:#602), so without the retry it would wait for another trigger.
      */
     fun onPullFinished(key: RaftSyncScope, result: RaftSyncPullResult, wasRetry: Boolean, retry: suspend () -> Unit) {
-        if (wasRetry || result !is RaftSyncPullResult.Failed || !result.cursorKept) return
+        if (wasRetry || result !is RaftSyncPullResult.Failed) return
+        if (!result.cursorKept && !isClientSideSyncChangesFailure(result.code)) return
+        if (!isForeground()) {
+            // A pull cancelled because the app left lands here: the return's own pull does the job.
+            logger("sync_changes_transient_retry serverId=${key.serverId} result=skipped reason=background code=${result.code}")
+            return
+        }
         val waitMillis = delayMillis()
         lateinit var job: Job
         job =
@@ -69,6 +84,10 @@ import kotlin.random.Random
                 // Off the waiting list before it pulls: a trigger from now on has nothing to cancel.
                 val stillScheduled = synchronized(lock) { (pending[key] === job).also { if (it) pending.remove(key) } }
                 if (!stillScheduled) return@launch
+                if (!isForeground()) {
+                    logger("sync_changes_transient_retry serverId=${key.serverId} result=skipped reason=background")
+                    return@launch
+                }
                 logger("sync_changes_transient_retry serverId=${key.serverId} result=pulling")
                 retry()
             }

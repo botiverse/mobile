@@ -9,6 +9,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertIs
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
 
 class RaftNetworkAuthMiddlewareTest {
     @Test
@@ -762,6 +765,88 @@ class RaftNetworkAuthMiddlewareTest {
         assertEquals(409, response.code)
         assertEquals(1, blockCalls)
         assertEquals(1, refreshCalls)
+    }
+
+    @Test
+    fun failedProactiveRefreshOfAProvenExpiredTokenAnswersWithoutSendingAndSaysSo() = runBlocking {
+        // #proj-mobile:#602: the answer is a status-less response for a request that never left the
+        // device; its diagnostics say so, so sync/changes can tell it from a transport http_0.
+        val nowMs = 1_800_000_000_000L
+        val expiredJwt = testJwt(iatSec = (nowMs / 1_000L) - 1_200L, expSec = (nowMs / 1_000L) - 300L)
+        val clock = RaftAccessTokenClock()
+        clock.learnFromFreshToken(expiredJwt, nowMs - 1_200_000L)
+        val store = InMemoryRaftAuthSessionStore(sampleSession(accessToken = expiredJwt, refreshToken = "refresh-1"))
+        val middleware =
+            RaftNetworkAuthMiddleware(
+                sessionStore = store,
+                authApi =
+                    FakeAuthApi(
+                        refreshTokenAssertion = "refresh-1",
+                        refreshResult =
+                            AuthApiResult.Failure(
+                                code = 0,
+                                errorBodyText = "network_timeout",
+                                contractCode = "replay window=elapsed",
+                                transportDiagnostics = "engine=ktor_darwin status=none kind=TIMEOUT rawCode=none detail=timeout reusedConnection=true",
+                            ),
+                    ),
+                accessTokenClock = clock,
+                nowMillis = { nowMs },
+            )
+        var blockCalls = 0
+        val response =
+            middleware.request(serverIdOverride = ServerId("server-1")) {
+                blockCalls += 1
+                HomeNetworkResponse(code = 200, bodyText = """{"ok":true}""")
+            }
+
+        assertEquals(0, response.code)
+        assertEquals(0, blockCalls)
+        val diagnostics = assertNotNull(response.transportDiagnostics)
+        assertTrue(diagnostics.startsWith(AUTH_REFRESH_FAILED_ENGINE_TOKEN), diagnostics)
+        assertTrue(diagnostics.contains("detail=$AUTH_REFRESH_FAILED_DETAIL_PROACTIVE"), diagnostics)
+        assertTrue(diagnostics.contains("$AUTH_REFRESH_FAILURE_KEY=timeout"), diagnostics)
+        assertTrue(diagnostics.contains("reusedConnection=true"), diagnostics)
+        // The contract code is one token: no space or `=` can split the diagnostics.
+        assertTrue(diagnostics.endsWith("refreshContract=replay_window_elapsed"), diagnostics)
+
+        val fetch = assertIs<RaftSyncChangesFetch.Failed>(syncChangesFetchOf(response))
+        assertEquals(SYNC_CHANGES_FAILURE_AUTH_REFRESH_FAILED, fetch.code)
+        assertEquals("timeout", fetch.transport?.kind)
+        assertEquals(SYNC_CHANGES_FAILURE_AUTH_REFRESH_FAILED, fetch.transport?.notSentReason)
+    }
+
+    @Test
+    fun aFailedRefreshsOwnTransportFactsNameItsFailureOverTheCoordinatorsTimeoutBody() = runBlocking {
+        val nowMs = 1_800_000_000_000L
+        val expiredJwt = testJwt(iatSec = (nowMs / 1_000L) - 1_200L, expSec = (nowMs / 1_000L) - 300L)
+        val clock = RaftAccessTokenClock()
+        clock.learnFromFreshToken(expiredJwt, nowMs - 1_200_000L)
+        val store = InMemoryRaftAuthSessionStore(sampleSession(accessToken = expiredJwt, refreshToken = "refresh-reset"))
+        val middleware =
+            RaftNetworkAuthMiddleware(
+                sessionStore = store,
+                authApi =
+                    FakeAuthApi(
+                        refreshTokenAssertion = "refresh-reset",
+                        refreshResult =
+                            AuthApiResult.Failure(
+                                code = 0,
+                                errorBodyText = """{"error":"network_timeout","message":"refresh result is ambiguous"}""",
+                                contractCode = "refresh_replay_window_elapsed",
+                                transportDiagnostics = "engine=ktor_darwin status=none kind=UNKNOWN rawCode=none detail=reason=DarwinHttpRequestException_detail=Error_Domain=NSURLErrorDomain_Code=-1005 reusedConnection=true",
+                            ),
+                    ),
+                accessTokenClock = clock,
+                nowMillis = { nowMs },
+            )
+
+        val response = middleware.request(serverIdOverride = ServerId("server-1")) { error("never sent") }
+
+        val diagnostics = assertNotNull(response.transportDiagnostics)
+        assertTrue(diagnostics.contains("$AUTH_REFRESH_FAILURE_KEY=reset"), diagnostics)
+        assertTrue(diagnostics.contains("reusedConnection=true"), diagnostics)
+        assertTrue(diagnostics.endsWith("refreshContract=refresh_replay_window_elapsed"), diagnostics)
     }
 
     @Test

@@ -1914,7 +1914,11 @@ internal class RaftSharedStoreProvider private constructor(
 
     /** The one retry after a first transient pull failure, per scope (#proj-mobile:#112). */
     private val syncTransientRetry: RaftSyncTransientRetry by lazy {
-        RaftSyncTransientRetry(scope = threadSendScope, logger = sharedInfoLogger("SlockSync", "sync_changes"))
+        RaftSyncTransientRetry(
+            scope = threadSendScope,
+            logger = sharedInfoLogger("SlockSync", "sync_changes"),
+            isForeground = { RaftStaleReadRecoverySignals.foreground.value },
+        )
     }
 
     /** The waits a pull's answer asks for (`retryAfterMs`, a delayed `inboxReset`), per scope. */
@@ -2008,7 +2012,10 @@ internal class RaftSharedStoreProvider private constructor(
      * ([RaftSyncPullResult.Failed.needsFullRefetchFallback]): the caller's full-list refetch it stood
      * in for (web client, Scout 10-27). A first transient failure on a cursor keeps it and does not
      * run [onFailed]: one retry pull 30–60 s later ([RaftSyncTransientRetry]) carries [onFailed] on,
-     * unless a normal trigger pulls first (#proj-mobile:#112). Callers must not refetch on their own
+     * unless a normal trigger pulls first (#proj-mobile:#112). A client-side failure (`cancelled`,
+     * `gate_blocked`, `auth_refresh_failed`, #proj-mobile:#602) runs no [onFailed] and gets that one
+     * retry too, with or without a cursor. The retry is scheduled and runs only in the foreground.
+     * Callers must not refetch on their own
      * around this; a false return (no pull) is theirs to handle. [transientRetry]: this is that one
      * retry (it schedules none of its own).
      */
@@ -6366,6 +6373,10 @@ internal class RaftSharedStoreProvider private constructor(
                             )
                         }
                         val returnBoundary = kotlin.time.TimeSource.Monotonic.markNow()
+                        // #proj-mobile:#602: a pull the user walked away from (the app left the foreground
+                        // before it finished) is told apart from one that failed in the foreground.
+                        val returnBackgroundEntries =
+                            RaftProcessNetworkRequestLifetime.coordinator.visibilitySnapshot().backgroundEntryCount
                         val syncOutcome = kotlinx.coroutines.CompletableDeferred<Boolean>()
                         val pulled =
                             provider.requestSyncChangesPull(
@@ -6390,6 +6401,9 @@ internal class RaftSharedStoreProvider private constructor(
                                                     durationMillis = returnBoundary.elapsedNow().inWholeMilliseconds,
                                                     outcome = outcome,
                                                     timestampMillis = ProcessRaftDatetimeFoundationOwner.nowEpochMillis(),
+                                                    backgroundedDuring =
+                                                        RaftProcessNetworkRequestLifetime.coordinator
+                                                            .visibilitySnapshot().backgroundEntryCount != returnBackgroundEntries,
                                                 ),
                                         )
                                     }

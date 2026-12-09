@@ -172,4 +172,34 @@ class SharedAuthRefreshSingleFlightTest {
         assertEquals("holder-new-access", (result as SharedAuthRefreshResult.Success).session.accessToken)
         assertEquals(1, otherApi.refreshCalls)
     }
+
+    @Test
+    fun anAmbiguousRefreshKeepsTheFirstAttemptsTransportDiagnostics() = runBlocking {
+        // #proj-mobile:#602: a slow refresh whose connection was reset is reported as reset, not as a
+        // bare timeout: the replay-window answer carries the first attempt's diagnostics.
+        var now = 4_000_000L
+        val diagnostics = "engine=ktor_darwin status=none kind=UNKNOWN rawCode=none detail=reason=DarwinHttpRequestException_detail=Error_Domain=NSURLErrorDomain_Code=-1005 reusedConnection=true"
+        val store = InMemoryRaftAuthSessionStore(authRefreshFixtureSession("slow-access", "slow-refresh"))
+        val api =
+            FakeRefreshAuthApi(
+                refreshTokenAssertion = "slow-refresh",
+                responses =
+                    listOf(
+                        AuthApiResult.Failure(
+                            code = 0,
+                            errorBodyText = "network_error: The network connection was lost.",
+                            transportDiagnostics = diagnostics,
+                        )
+                    ),
+                beforeResponse = { now += 9_000L },
+            )
+        val result =
+            SharedAuthRefreshCoordinator(sessionStore = store, authApi = api, clockMillis = { now })
+                .refreshSession(failedAccessToken = "slow-access", clearOnUnauthorized = false, reason = "proactive_expired", caller = "sync")
+
+        val failure = (result as SharedAuthRefreshResult.Failure).response
+        assertEquals(1, api.refreshCalls, "past the replay window: no second attempt")
+        assertEquals("refresh_replay_window_elapsed", failure.contractCode)
+        assertEquals(diagnostics, failure.transportDiagnostics)
+    }
 }

@@ -2066,7 +2066,8 @@ private fun RaftHttpExecutorResponse.toAuthNetworkResponse(): AuthNetworkRespons
         code = code,
         bodyText = bodyText?.takeUnless { it.isBlank() },
         errorBodyText = errorBodyText?.takeUnless { it.isBlank() },
-        responseHeaders = responseHeaders
+        responseHeaders = responseHeaders,
+        transportDiagnostics = transportDiagnostics?.takeIf { code == 0 && it.isNotBlank() },
     )
 
 private fun DataRequestPriority.toNetworkPriority(): RaftRequestPriority =
