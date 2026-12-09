@@ -196,6 +196,77 @@ class ToAnswerStoreTest {
     }
 
     @Test
+    fun parseToAnswerListResponseParsesJointConversationCanonicalIdAndNormalizesRedundantValues() {
+        val body =
+            """
+            {
+              "items": [
+                {
+                  "messageId": "m-joint-task",
+                  "kind": "question",
+                  "addressee": "you",
+                  "conversation": {
+                    "id": "task-conv-local",
+                    "type": "task",
+                    "name": "task-7",
+                    "parent": { "id": "chan-local", "type": "channel", "name": "design" },
+                    "canonicalId": "task-conv-canonical"
+                  },
+                  "createdAt": "2026-12-09T11:00:00.000Z"
+                },
+                {
+                  "messageId": "m-joint-thread",
+                  "kind": "confirm",
+                  "addressee": "anyone",
+                  "conversation": {
+                    "id": "thread-local",
+                    "type": "thread",
+                    "name": "thread-abc",
+                    "parent": { "id": "chan-local", "type": "channel", "name": "design" },
+                    "parentMessageId": "msg-joint-root",
+                    "canonicalId": "  thread-canonical  "
+                  },
+                  "createdAt": "2026-12-09T11:01:00.000Z"
+                },
+                {
+                  "messageId": "m-same-id",
+                  "kind": "question",
+                  "addressee": "you",
+                  "conversation": {
+                    "id": "chan-1",
+                    "type": "channel",
+                    "name": "proj-mobile",
+                    "canonicalId": "chan-1"
+                  },
+                  "createdAt": "2026-12-09T11:02:00.000Z"
+                },
+                {
+                  "messageId": "m-blank-id",
+                  "kind": "question",
+                  "addressee": "you",
+                  "conversation": {
+                    "id": "chan-2",
+                    "type": "channel",
+                    "name": "general",
+                    "canonicalId": "   "
+                  },
+                  "createdAt": "2026-12-09T11:03:00.000Z"
+                }
+              ],
+              "count": 4
+            }
+            """.trimIndent()
+
+        val parsed = assertNotNull(parseToAnswerListResponse(body))
+        assertEquals(4, parsed.items.size)
+        assertEquals("task-conv-canonical", parsed.items[0].conversation.canonicalId)
+        assertEquals("thread-canonical", parsed.items[1].conversation.canonicalId)
+        assertEquals("msg-joint-root", parsed.items[1].conversation.parentMessageId)
+        assertNull(parsed.items[2].conversation.canonicalId, "canonicalId equal to local id is omitted")
+        assertNull(parsed.items[3].conversation.canonicalId, "blank canonicalId is omitted")
+    }
+
+    @Test
     fun flagOffNeverFetchesAndIgnoresRealtimeEvents() = runTest {
         val api = FakeToAnswerApi()
         val store =

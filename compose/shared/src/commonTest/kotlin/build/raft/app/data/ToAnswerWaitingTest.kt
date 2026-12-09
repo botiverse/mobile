@@ -65,8 +65,9 @@ class ToAnswerWaitingTest {
             ),
         )
 
-    // As the server sends them (toAnswerList conversationsOf): a task's conversation and a Joint
-    // channel's local thread carry no parentMessageId.
+    // As the server sends them (toAnswerList conversationsOf): a task's conversation carries no
+    // parentMessageId; a local thread that names neither (an older server's Joint thread) is found
+    // by its own id.
     private fun inTask(id: String): ToAnswerItem =
         card(
             id,
@@ -120,6 +121,68 @@ class ToAnswerWaitingTest {
         assertEquals(3, index.byChannel["chan-design"], "the sidebar's channel: its own card and its thread's")
         assertEquals(1, index.byChannel["chan-release"], "a task's card marks its channel")
         assertFalse("chan-design" in index.byParentMessage, "a card in the channel itself hangs off no message")
+    }
+
+    @Test
+    fun countsJointConversationUnderLocalAndCanonicalIdsAndParentChannel() {
+        val jointTask =
+            card(
+                "jt",
+                ToAnswerConversation(
+                    id = "task-local",
+                    type = "task",
+                    name = "task-7",
+                    parent = designParent,
+                    canonicalId = "task-canonical",
+                ),
+            )
+        val jointThread =
+            card(
+                "jh",
+                ToAnswerConversation(
+                    id = "thread-local",
+                    type = "thread",
+                    name = "thread-abc",
+                    parent = designParent,
+                    parentMessageId = "msg-joint-root",
+                    canonicalId = "thread-canonical",
+                ),
+            )
+        val redundantCanonical =
+            card(
+                "jr",
+                ToAnswerConversation(
+                    id = "same-conv",
+                    type = "channel",
+                    name = "same",
+                    canonicalId = "same-conv",
+                ),
+            )
+        val index =
+            toAnswerWaitingIndex(
+                items = listOf(jointTask, jointThread, redundantCanonical),
+                ended = emptyMap(),
+                serverId = "srv-1",
+            )
+        assertEquals(1, index.byConversation["task-local"], "Activity's row, by the local face")
+        assertEquals(1, index.byConversation["task-canonical"], "the task card, by the canonical conversation it carries")
+        assertEquals(1, index.byConversation["thread-local"])
+        assertEquals(1, index.byConversation["thread-canonical"])
+        assertEquals(1, index.byParentMessage["msg-joint-root"])
+        assertEquals(2, index.byChannel["chan-design"], "counted once each, in the local parent channel")
+        assertEquals(1, index.byConversation["same-conv"], "canonicalId matching local id must not double-count")
+        assertEquals(1, index.waitingInTask(messageId = "msg-host", conversationChannelId = "task-canonical"))
+        assertEquals(1, index.waitingInThreadOf(parentMessageId = "msg-joint-root", threadChannelId = "thread-canonical"))
+
+        val afterEnded =
+            toAnswerWaitingIndex(
+                items = listOf(jointTask, jointThread),
+                ended = mapOf("jt" to ToAnswerEnded(state = "executed", byName = "Ann")),
+                serverId = "srv-1",
+            )
+        assertEquals(0, afterEnded.waitingInConversation("task-local"))
+        assertEquals(0, afterEnded.waitingInConversation("task-canonical"))
+        assertEquals(1, afterEnded.waitingInChannel("chan-design"))
     }
 
     @Test
