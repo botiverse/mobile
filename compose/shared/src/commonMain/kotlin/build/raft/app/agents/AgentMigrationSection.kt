@@ -1271,6 +1271,7 @@ internal fun AgentMigrationStartDialog(
                 runtimeFilter = picker.runtimeChoices.map { it.runtime }
             },
             pickerModelOverride = picker,
+            listSettled = listSettled,
         )
     }
 }
@@ -1326,6 +1327,7 @@ internal fun ColumnScope.AgentMigrationStartForm(
     onResetRuntimes: () -> Unit = {},
     onShowAllRuntimes: () -> Unit = {},
     pickerModelOverride: AgentMigrationTargetPickerModel? = null,
+    listSettled: Boolean = true,
 ) {
     val colors = RaftTheme.colors
     val typography = RaftTheme.typography
@@ -1371,6 +1373,7 @@ internal fun ColumnScope.AgentMigrationStartForm(
             onResetRuntimes = onResetRuntimes,
             onShowAllRuntimes = onShowAllRuntimes,
             pickerModelOverride = pickerModelOverride,
+            listSettled = listSettled,
         )
         if (offersLeaveOut) {
             AgentMigrationLeaveOutPicker(
