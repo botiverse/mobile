@@ -10,7 +10,7 @@
       "packages/shared/src/inboxRowsPull.ts (reduceInboxRowsPull)"
     ],
     "server": [
-      "not sent yet (inbox_row.v2 first-window since=, #raft-architecture:#67 §1, #68)"
+      "packages/server/src/routes/channels.ts (GET /api/channels/inbox first window: snapshotSyncCursor, the older of since and the heartbeat's cursor; services/readModelHeartbeat.ts olderSnapshotCursor); pinned by packages/server/src/routes/channels.inbox.syncCursor.api.test.ts"
     ]
   },
   "knownGaps": [
