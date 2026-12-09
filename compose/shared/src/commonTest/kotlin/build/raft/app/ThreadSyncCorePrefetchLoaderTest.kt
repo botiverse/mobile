@@ -25,6 +25,7 @@ import build.raft.app.thread.SharedThreadPrefetchSource
 import build.raft.app.thread.SharedThreadPrewarmJoinOutcome
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -213,6 +214,9 @@ class ThreadSyncCorePrefetchLoaderTest {
         val release = CompletableDeferred<Unit>()
         rig.repository.getThreadStarted = started
         rig.repository.releaseGetThread = release
+        // The fake repository stands for the network client: the prefetch's read is on the wire (a prefetch an
+        // open took over before any read of its own is skipped, not a hit).
+        rig.repository.onGetThread = { currentCoroutineContext()[RaftPrefetchRequestContext]?.beginRequest()?.markSent() }
         queue.submitViewport(
             surfaceKey = "surface",
             owner = assertNotNull(rig.dataSource.syncCorePrefetchOwnerKey()),
