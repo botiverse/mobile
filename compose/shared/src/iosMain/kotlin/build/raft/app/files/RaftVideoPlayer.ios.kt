@@ -38,6 +38,7 @@ import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.ObjCAction
 import kotlinx.cinterop.ObjCSignatureOverride
 import kotlinx.cinterop.useContents
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.delay
@@ -121,9 +122,10 @@ private var raftIosResolvedSpeedBadgeTexts: Pair<String, Map<Float, String>>? = 
  *
  * Resolved off the main thread, not with [stringResource]: the formatted lookup has no resolved
  * string cache, so every first composition of a player ran `runBlocking { getString(...) }` on the
- * main thread four times, and inside the Compose UI test harness (composition nested in
- * `runOnUiThread`'s `runBlocking`) that never resumed and hung shared iosTest. Until the texts
- * arrive (the first player in a language only; later ones read the cache) the pill shows the bare
+ * main thread four times. In shared iosTest (no compose-resources catalog in the test binary, and
+ * composition nested in the UI test harness's own `runBlocking`) that failing lookup never returned
+ * and hung the suite. Until the texts arrive (the first player in a language only; later ones read
+ * the cache), or if the catalog cannot be read, the pill shows the bare
  * speed label, as [raftVideoSpeedBadgeText] does for an unknown rate; nobody can long-press a
  * player in the few milliseconds that takes.
  */
@@ -134,10 +136,20 @@ private fun raftIosSpeedBadgeTexts(): Map<Float, String> {
     val texts by produceState(initialValue = cached ?: emptyMap(), localeTag) {
         value = raftIosResolvedSpeedBadgeTexts?.takeIf { it.first == localeTag }?.second
             ?: withContext(Dispatchers.IO) {
-                RaftVideoPlaybackSpeedOptions.associateWith { rate ->
-                    Res.string.video_player_long_press_speed_badge.format(raftVideoSpeedLabel(rate)).resolve()
+                try {
+                    RaftVideoPlaybackSpeedOptions.associateWith { rate ->
+                        Res.string.video_player_long_press_speed_badge.format(raftVideoSpeedLabel(rate)).resolve()
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // A catalog that cannot be read (no compose-resources in the iosTest binary)
+                    // must not take the player down: keep the bare speed labels.
+                    NSLog("[RaftMedia] speed badge texts unavailable: ${e::class.simpleName}")
+                    null
                 }
-            }.also { raftIosResolvedSpeedBadgeTexts = localeTag to it }
+            }?.also { raftIosResolvedSpeedBadgeTexts = localeTag to it }
+            ?: emptyMap()
     }
     return cached ?: texts
 }
