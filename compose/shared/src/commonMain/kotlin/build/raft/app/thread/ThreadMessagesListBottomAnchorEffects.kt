@@ -75,6 +75,10 @@ internal fun ThreadMessagesListBottomAnchorEffects(
     lastThreadViewportHeightDpState: MutableState<Float>,
     pendingComposerLayoutBottomAnchorState: MutableState<Boolean>,
     focusedAnchorState: ThreadFocusedAnchorState,
+    /** #proj-mobile:#601: holds the initial positioning of a stale durable stand-in (ThreadOpenGapHold.kt). */
+    gapHold: ThreadOpenGapHold? = null,
+    /** After a timed-out hold positioned the stand-in: anchor it on its newest row instead of following. */
+    onGapHoldTimedOutPositioned: () -> Unit = {},
 ) {
     var allowBottomAutoAnchor by allowBottomAutoAnchorState
     var initialBottomAnchorReady by initialBottomAnchorReadyState
@@ -159,6 +163,23 @@ internal fun ThreadMessagesListBottomAnchorEffects(
             ThreadInitialBottomAnchorStage.Anchor,
             ThreadInitialBottomAnchorStage.Settled -> Unit
         }
+        if (!initialBottomAnchorReady && gapHold != null) {
+            // #proj-mobile:#601: a stale durable stand-in is drawn (a reversed list rests on its end)
+            // but not declared positioned until the network page replaces it or the bound passes. The
+            // effect restarts when the page changes the newest row; the wait also ends when the page
+            // lands with the same newest row.
+            val remaining = gapHold.remainingMs(currentPayloadState.value)
+            if (remaining > 0L) {
+                diagnosticsLogger("thread_open_gap_hold action=hold remainingMs=$remaining")
+                withTimeoutOrNull(remaining) {
+                    snapshotFlow { currentPayloadState.value.isStaleStandIn() }.first { stale -> !stale }
+                }
+                gapHold.remainingMs(currentPayloadState.value)
+                diagnosticsLogger(
+                    "thread_open_gap_hold action=end end=${gapHold.end} heldMs=${gapHold.heldMs}"
+                )
+            }
+        }
         if (!initialBottomAnchorReady) {
             var initialBottomAnchorRetries = 0
             while (!initialBottomAnchorReady) {
@@ -218,6 +239,11 @@ internal fun ThreadMessagesListBottomAnchorEffects(
                             listState.threadViewportGeometryDiagnostics(initialBottomAnchorTargetItemIndex)
                     )
                     initialBottomAnchorReady = true
+                    if (gapHold != null && gapHold.timedOut && !gapHold.anchoredAfterTimeout) {
+                        gapHold.anchoredAfterTimeout = true
+                        allowBottomAutoAnchor = false
+                        onGapHoldTimedOutPositioned()
+                    }
                     return@LaunchedEffect
                 }
                 diagnosticsLogger(

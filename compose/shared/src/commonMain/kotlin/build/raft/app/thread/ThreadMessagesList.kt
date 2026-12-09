@@ -1350,6 +1350,49 @@ private fun ThreadMessagesListContent(
                 }
             }
         }
+    // #proj-mobile:#601: the open gap hold (ThreadOpenGapHold.kt). Created with the list instance, which
+    // is composed when the page is pushed, so its bound runs from the open and overlaps the push slide.
+    val gapHoldServerId =
+        (LocalThreadViewerServerId.current ?: adaptiveStoreScope.initialServerId)?.trim()?.takeIf { it.isNotEmpty() }
+    val gapHold =
+        remember(threadInstanceKey) {
+            ThreadOpenGapHold(
+                enabled =
+                    adaptiveSharedStores.serverFeatureFlags.isThreadOpenGapHoldEnabled(
+                        gapHoldServerId?.let { build.raft.app.model.ServerId(it) }
+                    ),
+                openedAtMs = ThreadOpenClock.nowMs(),
+            )
+        }
+    // A hold that timed out positioned the stand-in on its end: anchor it on its newest row, so the
+    // network page lands below without moving it (the reading anchor holds it; the jump pill offers
+    // the new messages) instead of following the latest.
+    val anchorStandInAfterGapHold: () -> Unit =
+        remember(readingAnchorOwner, timelinePlacementTracker) {
+            {
+                val payload = readingAnchorPayloadState.value
+                val newestId = payload.messages.lastOrNull()?.id
+                val index = newestId?.let { payload.threadMessageListItemIndex(it) } ?: -1
+                val item = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }
+                if (newestId != null && item != null && listState.reverse && !listState.isScrollInProgress) {
+                    timelinePlacementTracker.clear()
+                    readingAnchorOwner.keeper.anchorOn(newestId)
+                    listState.noteDispatchOwner(ThreadViewportOwnerTag.GapHoldAnchor)
+                    dispatchViewportEvent(
+                        LazyViewportEvent.Anchor(
+                            target = LazyViewportAnchorTarget.Message(newestId),
+                            offset = item.offset,
+                            layoutGeneration = viewportLayoutGeneration,
+                            fallback = LazyViewportAnchorFallback.Free
+                        )
+                    )
+                }
+                diagnosticsLogger(
+                    "thread_open_gap_hold action=anchor_stand_in anchored=${item != null} " +
+                        "messageId=${newestId?.take(8).orEmpty()}"
+                )
+            }
+        }
     val latestOnThreadEventState = rememberUpdatedState(onThreadEvent)
     // Row actions that change the tapped row in place keep that row as the reading anchor.
     val onThreadEventKeepingAnchor =
@@ -1526,6 +1569,7 @@ private fun ThreadMessagesListContent(
         openKey = threadInstanceKey,
         slice = renderPayload,
         messageListKeys = messageListKeys,
+        gapHold = gapHold,
         backgroundRefreshing = renderConfig.backgroundRefreshing,
         visibleLoadingPlaceholderCount = unifiedLoadingDecision.visibleLoadingPlaceholderCount,
         listState = listState,
@@ -2423,6 +2467,8 @@ private fun ThreadMessagesListContent(
         lastComposerKeyboardInsetDpState = lastComposerKeyboardInsetDpState,
         lastThreadViewportHeightDpState = lastThreadViewportHeightDpState,
         pendingComposerLayoutBottomAnchorState = pendingComposerLayoutBottomAnchorState,
+        gapHold = gapHold,
+        onGapHoldTimedOutPositioned = anchorStandInAfterGapHold,
         focusedAnchorState = focusedAnchorState,
     )
     ThreadReactionAtlasProvider {

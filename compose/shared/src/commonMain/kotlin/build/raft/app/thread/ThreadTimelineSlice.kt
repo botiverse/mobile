@@ -52,6 +52,8 @@ internal data class ThreadTimelineSlice(
     val beginningReplyCount: Int? = null,
     /** Task #1125: the frame is the offline durable stand-in (see [RaftThreadScreenPayload.durableLastKnown]). */
     val durableLastKnown: Boolean = false,
+    /** #proj-mobile:#601: the durable stand-in's tail is known not to be the latest ([RaftThreadScreenPayload.durableTailGapKnown]). */
+    val durableTailGapKnown: Boolean = false,
     /** The main load failed (see [RaftThreadScreenPayload.mainLoadFailed]); gates the offline tip. */
     val mainLoadFailed: Boolean = false,
     /** Task #168: the stand-in reaches the conversation's start (see [RaftThreadScreenPayload.durableReachedOldest]). */
@@ -161,6 +163,7 @@ internal fun RaftThreadScreenPayload.toThreadTimelineSlice(): ThreadTimelineSlic
         sourceThreadId = sourceThreadId,
         parentMessageId = parentMessageId?.takeIf { surfaceKind == RaftThreadSurfaceKind.ReplyThread && it.isNotBlank() },
         durableLastKnown = durableLastKnown,
+        durableTailGapKnown = durableLastKnown && durableTailGapKnown,
         mainLoadFailed = mainLoadFailed,
         durableReachedOldest = durableReachedOldest,
         alignOwnMessagesRight = alignOwnMessagesRight,

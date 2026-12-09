@@ -448,6 +448,16 @@ internal suspend fun applyUnifiedLocalThreadOpen(
         originNeedsSilentHydration = originNeedsSilentHydration,
         messages = mergedTimeline.messages,
         durableLastKnown = true,
+        // #proj-mobile:#601: a preview stub newer than every stored message sits past an unproven gap
+        // (seq is sparse: nothing proves the messages between), so the stored tail is not the latest.
+        durableTailGapKnown =
+            (baseDurablePayload?.durableTailGapKnown == true) ||
+                mergedTimeline.messages.lastOrNull()?.id.let { newestId ->
+                    newestId != null &&
+                        canonicalMessages.isNotEmpty() &&
+                        newestId in mergedTimeline.previewSuppliedIds &&
+                        canonicalMessages.none { it.id == newestId }
+                },
         durableReachedOldest = baseReachedOldest,
         canLoadMoreBefore =
             if (isReplyThread && (baseReachedOldest || knownRepliesCoveredLocally)) {

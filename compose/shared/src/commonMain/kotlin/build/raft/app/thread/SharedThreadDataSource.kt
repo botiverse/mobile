@@ -851,6 +851,15 @@ internal class SharedThreadDataSource(
         expectedProvenance: ReplyCacheProvenance
     ): String? = provenanceOwner.staleConversationCauseIfCurrent(threadId, expectedProvenance)
 
+    /** #proj-mobile:#601: the newest message realtime or a resume delivered for [threadId] in this process. */
+    internal fun latestDeliveredMessage(
+        threadId: String,
+        provenance: ReplyCacheProvenance,
+    ): ThreadDeliveredMessage? {
+        val ownerScopeId = provenance.threadPayloadOwnerScopeId ?: return null
+        return payloadCache.latestDeliveredMessage(provenance.serverId, threadId, ownerScopeId)
+    }
+
     /** A canonical refresh of [threadId] landed: its local copies are current again. */
     internal fun clearStaleConversation(threadId: String, provenance: ReplyCacheProvenance) {
         val ownerScopeId = provenance.threadPayloadOwnerScopeId ?: return

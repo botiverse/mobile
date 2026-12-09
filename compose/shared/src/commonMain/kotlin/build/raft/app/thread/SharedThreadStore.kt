@@ -1310,6 +1310,24 @@ internal class SharedThreadStore(
                 "thread_start_stale_refetch threadId=${threadId.orEmpty()} cause=$staleConversationCause"
             )
         }
+        // #proj-mobile:#601: the newest message realtime or a resume delivered for this conversation. A
+        // retained memory frame that misses it was left before it arrived and never received it: showing
+        // it positions a stale tail the refresh then pushes away. It is not shown; the open falls through
+        // to the durable frame, which is marked as behind when it misses it too.
+        val deliveredLatest =
+            threadId?.let { candidateThreadId ->
+                producerContext?.let { context -> dataSource.latestDeliveredMessage(candidateThreadId, context.provenance) }
+            }
+        val memoryBehindDelivered: (RaftThreadScreenPayload, String) -> Boolean = { candidate, source ->
+            candidate.isBehindDeliveredMessage(deliveredLatest).also { behind ->
+                if (behind) {
+                    diagnosticsLogger?.invoke(
+                        "thread_start_memory_behind_delivered threadId=${threadId.orEmpty()} source=$source " +
+                            "deliveredSeq=${deliveredLatest?.seq} memorySeq=${candidate.newestServerSeqOrNull()}"
+                    )
+                }
+            }
+        }
         val cached =
             threadId
                 ?.takeIf { staleConversationCause == null }
@@ -1320,6 +1338,7 @@ internal class SharedThreadStore(
                 }
                 ?.takeIf { routeIdentity.canRenderTimelineCandidates }
                 ?.takeIf { it.isUsableCachedPayloadForRoute(routeContextPayload) }
+                ?.takeUnless { memoryBehindDelivered(it, "cache") }
                 ?.withRouteContext(routeContextPayload)
                 ?.withStoreResolvedReplyOriginFrom(routeContextPayload)
                 ?.withoutInFlightPagingLoading()
@@ -1359,6 +1378,7 @@ internal class SharedThreadStore(
                             dataSource.supersededCachedPayloadIfCurrent(candidateThreadId, context.provenance)
                         }
                     }
+                    ?.takeUnless { memoryBehindDelivered(it, "superseded") }
                     ?.takeIf { routeIdentity.canRenderTimelineCandidates }
                     ?.takeIf { it.isUsableCachedPayloadForRoute(routeContextPayload) && it.hasRenderableThreadContent() }
                     ?.withRouteContext(routeContextPayload)
@@ -1593,7 +1613,14 @@ internal class SharedThreadStore(
             } else {
                 null
             }
-        val durableLastKnown = durableLastKnownResult?.payload
+        val durableLastKnown =
+            durableLastKnownResult?.payload?.let { durable ->
+                if (!durable.durableTailGapKnown && durable.isBehindDeliveredMessage(deliveredLatest)) {
+                    durable.copy(durableTailGapKnown = true)
+                } else {
+                    durable
+                }
+            }
         val durableLastKnownScope = durableLastKnownResult?.scope
         if (!staleTokenStillCurrent(staleToken, "thread_start", "after_durable_read", routeContextPayload)) {
             return

@@ -3628,7 +3628,10 @@ internal class RaftSharedStoreProvider private constructor(
         )
         // Phase 3b: only the process owner saves the realtime applied seq, so only it stores resume replays.
         realtimeDomainEventOwner.installCanonicalMessageV2ResumeGateway(
-            RealtimeResumeCanonicalMessageV2Gateway(canonicalMessageV2ResumeIngest),
+            RealtimeResumeCanonicalMessageV2Gateway(
+                canonicalMessageV2ResumeIngest,
+                onMessageDelivered = ::recordThreadDeliveredMessage,
+            ),
         )
         realtimeAuthorityProvider.start(threadSendScope)
         ProcessRealtimeIngressCoordinator(
@@ -3872,7 +3875,31 @@ internal class RaftSharedStoreProvider private constructor(
      * storage Phase 3a: every frame is stored (the canary only decides the head-segment claim).
      */
     private fun buildCanonicalMessageV2OwnerGateway(): CanonicalMessageV2OwnerGateway =
-        RealtimeIngestCanonicalMessageV2OwnerGateway(ingest = canonicalMessageV2RealtimeIngest, canary = canonicalMessageV2Canary)
+        RealtimeIngestCanonicalMessageV2OwnerGateway(
+            ingest = canonicalMessageV2RealtimeIngest,
+            canary = canonicalMessageV2Canary,
+            onMessageDelivered = ::recordThreadDeliveredMessage,
+        )
+
+    /**
+     * #proj-mobile:#601: a message realtime or a resume delivered for a conversation. The thread store
+     * remembers the newest per conversation, so a retained memory frame or a durable frame that misses
+     * it is known to be behind (SharedThreadPayloadStore.latestDeliveredMessage).
+     */
+    private fun recordThreadDeliveredMessage(
+        partition: DurablePartitionKey,
+        conversationId: String,
+        messageId: String,
+        seq: Long,
+    ) {
+        threadPayloadStore.recordDeliveredMessage(
+            serverId = partition.serverId,
+            threadId = conversationId,
+            ownerScopeId = sharedThreadTimelineOwnerScopeId(partition.environmentId, partition.principalId, partition.serverId),
+            messageId = messageId,
+            seq = seq,
+        )
+    }
 
 
     /**

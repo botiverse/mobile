@@ -502,6 +502,13 @@ import kotlinx.atomicfu.locks.synchronized
 @RaftCoreInternalApi class RealtimeIngestCanonicalMessageV2OwnerGateway(
     private val ingest: CanonicalMessageV2RealtimeIngest,
     private val canary: CanonicalMessageV2ProductionCanary,
+    /**
+     * #proj-mobile:#601: every `message:new` frame of the current grant, before it is stored (memory only,
+     * never throws into the owner): the thread store remembers the newest message each conversation was
+     * delivered, so a local copy that misses it is known to be behind.
+     */
+    private val onMessageDelivered: (partition: DurablePartitionKey, conversationId: String, messageId: String, seq: Long) -> Unit =
+        { _, _, _, _ -> },
 ) : CanonicalMessageV2OwnerGateway {
     override suspend fun accept(
         grant: RealtimeGrantRecord,
@@ -509,6 +516,7 @@ import kotlinx.atomicfu.locks.synchronized
         transportEpoch: Long?,
     ): CanonicalMessageV2CanaryOutcome {
         val partition = grant.durablePartition(SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID)
+        noteDelivered(partition, foldInput)
         return ingest.enqueue(partition, foldInput, transportEpoch, ingest.partitionGeneration(partition)).await().toCanaryOutcome()
     }
 
@@ -519,7 +527,22 @@ import kotlinx.atomicfu.locks.synchronized
     ): suspend () -> Unit {
         val partition = grant.durablePartition(SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID)
         val expectedGeneration = ingest.partitionGeneration(partition)
-        return { ingest.enqueue(partition, foldInput, transportEpoch, expectedGeneration).await() }
+        return {
+            noteDelivered(partition, foldInput)
+            ingest.enqueue(partition, foldInput, transportEpoch, expectedGeneration).await()
+        }
+    }
+
+    private fun noteDelivered(partition: DurablePartitionKey, foldInput: CanonicalMessageFoldInput) {
+        if (foldInput.kind != CanonicalMessageFoldKind.New) return
+        val row = foldInput.row
+        try {
+            onMessageDelivered(partition, row.channelId, row.id, row.seq)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
+            // Best effort: a missed note only means a later open is not known to be behind.
+        }
     }
 
     override suspend fun noteTransportEpoch(grant: RealtimeGrantRecord, transportEpoch: Long) {
