@@ -56,7 +56,7 @@ internal fun BoxScope.ThreadMessagesListOverlays(
     shareSelectionCaptureActive: Boolean,
     renderPayload: ThreadTimelineSlice,
     renderConfig: ThreadTimelineRenderConfig,
-    duplicateMessageRandomIds: Set<String>,
+    messageListKeys: ThreadMessageListKeys,
     listState: ThreadListViewport,
     listWidthPxState: IntState,
     reverseLayout: Boolean,
@@ -107,11 +107,11 @@ internal fun BoxScope.ThreadMessagesListOverlays(
         // Built on first read only: the viewport is read while the rail or the sheet shows, so a
         // phone without the sheet open never maps its rows.
         val outlineKeyToMessageId =
-            remember(renderPayload.messages, renderPayload.originMessage?.id, duplicateMessageRandomIds) {
+            remember(renderPayload.originMessage?.id, messageListKeys) {
                 lazy {
-                    buildMap {
+                    buildMap<Any, String> {
                         renderPayload.originMessage?.id?.let { put(ThreadOriginListItemKey, it) }
-                        renderPayload.messages.forEach { put(it.messageListItemKey(duplicateMessageRandomIds), it.id) }
+                        putAll(messageListKeys.messageIdByKey)
                     }
                 }
             }

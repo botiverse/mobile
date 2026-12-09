@@ -114,7 +114,7 @@ internal fun LazyListScope.threadMessageItems(
     bottomSpacerAndAnchorTrailingHeight: Dp,
     reverseLayout: Boolean,
     listState: ThreadListViewport,
-    duplicateMessageRandomIds: Set<String>,
+    messageListKeys: ThreadMessageListKeys,
     threadRowProbeSessionMarker: String,
     firstViewportProbe: ThreadFirstViewportProbe,
     imeTailDrawProbe: ThreadImeTailDrawProbe,
@@ -393,8 +393,7 @@ internal fun LazyListScope.threadMessageItems(
     items(
         messageCount,
         key = { slot ->
-            renderPayload.messages[if (reverseLayout) messageCount - 1 - slot else slot]
-                .messageListItemKey(duplicateMessageRandomIds)
+            messageListKeys.keyAt(if (reverseLayout) messageCount - 1 - slot else slot)
         }
     ) { slot ->
         // `index` stays the forward (oldest-first) message index in both layouts.
@@ -911,7 +910,7 @@ internal fun LazyListScope.threadMessageItems(
                                 )
                             },
                             longPressGestureInstanceKey =
-                                message.messageListItemKey(duplicateMessageRandomIds),
+                                messageListKeys.keyAt(index),
                             // A quote card's tap (web useJumpToQuotedMessage): the thread's first
                             // message scrolls to its row as the timeline's jump does; any other
                             // is focused here, loaded around first.

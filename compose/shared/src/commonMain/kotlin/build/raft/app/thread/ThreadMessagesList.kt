@@ -1116,9 +1116,12 @@ private fun ThreadMessagesListContent(
         remember(threadInstanceKey, coroutineScope) {
             ThreadImeTailPixelProbeRunner(coroutineScope)
         }
-    val duplicateMessageRandomIds =
-        remember(renderPayload.messages) {
-            renderPayload.messages.threadDuplicateRandomIds()
+    // One key per message row for this list instance, stable across copies of a message that carry
+    // different fields (randomId present or not): ThreadMessageListKeys.kt (#proj-mobile:#601).
+    val messageListKeyRegistry = remember(threadInstanceKey) { ThreadMessageListKeyRegistry() }
+    val messageListKeys =
+        remember(messageListKeyRegistry, renderPayload.messages) {
+            messageListKeyRegistry.keysFor(renderPayload.messages)
         }
     // Phase 1 (#172) instrumentation: per-Thread session marker that
     // uniquely identifies this Thread entry. Combined with the row-level
@@ -1522,6 +1525,7 @@ private fun ThreadMessagesListContent(
     ThreadMessagesListOpenTrace(
         openKey = threadInstanceKey,
         slice = renderPayload,
+        messageListKeys = messageListKeys,
         backgroundRefreshing = renderConfig.backgroundRefreshing,
         visibleLoadingPlaceholderCount = unifiedLoadingDecision.visibleLoadingPlaceholderCount,
         listState = listState,
@@ -2815,7 +2819,7 @@ private fun ThreadMessagesListContent(
                 bottomSpacerAndAnchorTrailingHeight = bottomSpacerAndAnchorTrailingHeight,
                 reverseLayout = reverseLayout,
                 listState = listState,
-                duplicateMessageRandomIds = duplicateMessageRandomIds,
+                messageListKeys = messageListKeys,
                 threadRowProbeSessionMarker = threadRowProbeSessionMarker,
                 firstViewportProbe = firstViewportProbe,
                 imeTailDrawProbe = imeTailDrawProbe,
@@ -3010,10 +3014,10 @@ private fun ThreadMessagesListContent(
                 listOfNotNull(renderPayload.originMessage?.id) + renderPayload.messages.map { it.id }
             }
         val selectToHereKeyToMessageId =
-            remember(renderPayload.messages, renderPayload.originMessage?.id, duplicateMessageRandomIds) {
+            remember(renderPayload.originMessage?.id, messageListKeys) {
                 buildMap<Any, String> {
                     renderPayload.originMessage?.id?.let { put(ThreadOriginListItemKey, it) }
-                    renderPayload.messages.forEach { put(it.messageListItemKey(duplicateMessageRandomIds), it.id) }
+                    putAll(messageListKeys.messageIdByKey)
                 }
             }
         val selectToHereVisibleRowMinPx = with(LocalDensity.current) { ThreadSelectToHereVisibleRowMin.roundToPx() }
@@ -3051,7 +3055,7 @@ private fun ThreadMessagesListContent(
             shareSelectionCaptureActive = shareSelectionCaptureActive,
             renderPayload = renderPayload,
             renderConfig = renderConfig,
-            duplicateMessageRandomIds = duplicateMessageRandomIds,
+            messageListKeys = messageListKeys,
             listState = listState,
             listWidthPxState = lazyWindowViewportWidthPxState,
             reverseLayout = reverseLayout,

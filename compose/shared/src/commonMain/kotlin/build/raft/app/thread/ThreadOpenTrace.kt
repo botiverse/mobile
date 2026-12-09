@@ -161,6 +161,9 @@ internal interface ThreadOpenFrameRows {
      * overlap when classifying `content_mutation:replace`.
      */
     fun isPersistentChromeKey(key: Any): Boolean = false
+
+    /** The message id a row [key] shows, null for structural rows (or when unknown). */
+    fun messageId(key: Any): String? = null
 }
 
 /** Everything else a frame reads; one instance per recorder, refilled every frame. */
@@ -186,6 +189,15 @@ internal class ThreadOpenFrameInputs {
     var visibleLoadingPlaceholderCount: Int = 0
     /** Unified Message Sync Engine Phase 1b: true once the reply thread's origin parent message is rendered. */
     var hasOriginContent: Boolean = false
+
+    /** The newest loaded message's id (#proj-mobile:#601: what the list was positioned on). */
+    var newestMessageId: String? = null
+
+    /** Loaded messages newer than the one with this id; -1 when it is no longer loaded. Set once per recorder. */
+    var messagesNewerThan: (String) -> Int = { -1 }
+
+    /** Loaded rows whose list key is held across a change of their fields (ThreadMessageListKeys.heldKeyRows). */
+    var heldKeyRows: Int = 0
 }
 
 /** One process-wide monotonic clock for every session, so reopen gaps compare. */
@@ -265,6 +277,8 @@ internal class ThreadOpenTraceSession(
     private var prevCount = -1
     private var prevHasContent = false
     private var curKeys = arrayOfNulls<Any>(ThreadOpenMaxTrackedRows)
+    private var prevIds = arrayOfNulls<String>(ThreadOpenMaxTrackedRows)
+    private var curIds = arrayOfNulls<String>(ThreadOpenMaxTrackedRows)
     private var curOffsets = IntArray(ThreadOpenMaxTrackedRows)
     private var curSizes = IntArray(ThreadOpenMaxTrackedRows)
     private var prevTotal = -1
@@ -296,6 +310,22 @@ internal class ThreadOpenTraceSession(
     var maxVisibleLoadingPlaceholderCount: Int = 0
         private set
     private var observedFirstFrame = false
+
+    // #proj-mobile:#601: what a post-positioning insert / replace is made of.
+    /** Visible rows that came back under another key in the next frame (the same message, re-keyed). */
+    var rekeyedRows = 0
+        private set
+    /** Most loaded rows whose key was held across a field change in any frame. */
+    var maxHeldKeyRows = 0
+        private set
+    private var positionedNewestId: String? = null
+    /**
+     * Messages the network answer put below the newest message the list was positioned on (the
+     * cached tail's staleness): null when not positioned before the answer, -1 when that message
+     * was no longer loaded (more than a page arrived, or the window was swapped).
+     */
+    var tailGapRows: Int? = null
+        private set
 
     // The first [ThreadOpenMaxShiftRecords] shifts.
     private val shiftT = IntArray(ThreadOpenMaxShiftRecords)
@@ -347,8 +377,17 @@ internal class ThreadOpenTraceSession(
         if (inputs.userTouching) return finish(ThreadOpenEnd.UserTookOver, t)
         mark(ThreadOpenMilestone.FirstFrame, t)
         if (inputs.pageInMotion) sawInMotion = true else if (sawInMotion) mark(ThreadOpenMilestone.TransitionEnd, t)
+        val positionedBefore = milestones[ThreadOpenMilestone.TargetPositioned.ordinal] >= 0
+        val networkBefore = milestones[ThreadOpenMilestone.NetworkApplied.ordinal] >= 0
         observeContent(inputs, t)
-        if (inputs.positioned) mark(ThreadOpenMilestone.TargetPositioned, t)
+        if (inputs.positioned && !positionedBefore) {
+            mark(ThreadOpenMilestone.TargetPositioned, t)
+            if (!networkBefore) positionedNewestId = inputs.newestMessageId
+        }
+        if (!networkBefore && positionedBefore && milestones[ThreadOpenMilestone.NetworkApplied.ordinal] >= 0) {
+            tailGapRows = positionedNewestId?.let(inputs.messagesNewerThan)
+        }
+        if (inputs.heldKeyRows > maxHeldKeyRows) maxHeldKeyRows = inputs.heldKeyRows
         observeRows(rows, inputs, t)
         val positionedAt = milestones[ThreadOpenMilestone.TargetPositioned.ordinal]
         val networkAt = milestones[ThreadOpenMilestone.NetworkApplied.ordinal]
@@ -412,6 +451,7 @@ internal class ThreadOpenTraceSession(
             curKeys[i] = key
             curOffsets[i] = rows.offset(i)
             curSizes[i] = rows.size(i)
+            curIds[i] = rows.messageId(key)
             if (!rows.isPersistentChromeKey(key)) curHasContent = true
         }
         val total = rows.totalItems
@@ -430,7 +470,11 @@ internal class ThreadOpenTraceSession(
             for (i in 0 until count) {
                 val key = curKeys[i] ?: continue
                 val p = indexOfPrevious(key)
-                if (p < 0) continue
+                if (p < 0) {
+                    val id = curIds[i]
+                    if (id != null && indexOfPreviousId(id, count) >= 0) rekeyedRows += 1
+                    continue
+                }
                 commonAny = true
                 if (!rows.isPersistentChromeKey(key)) commonContent = true
                 val moved = abs(curOffsets[i] - prevOffsets[p])
@@ -496,9 +540,11 @@ internal class ThreadOpenTraceSession(
         val k = prevKeys; prevKeys = curKeys; curKeys = k
         val o = prevOffsets; prevOffsets = curOffsets; curOffsets = o
         val s = prevSizes; prevSizes = curSizes; curSizes = s
+        val ids = prevIds; prevIds = curIds; curIds = ids
         for (i in count until ThreadOpenMaxTrackedRows) {
             if (prevKeys[i] == null) break
             prevKeys[i] = null
+            prevIds[i] = null
         }
         prevCount = count
         prevHasContent = curHasContent
@@ -512,6 +558,23 @@ internal class ThreadOpenTraceSession(
 
     private fun indexOfPrevious(key: Any?): Int {
         for (j in 0 until prevCount) if (prevKeys[j] == key) return j
+        return -1
+    }
+
+    /** A previous-frame row showing message [id] whose key is gone from this frame. */
+    private fun indexOfPreviousId(id: String, curCount: Int): Int {
+        for (j in 0 until prevCount) {
+            if (prevIds[j] != id) continue
+            val previousKey = prevKeys[j]
+            var stillShown = false
+            for (i in 0 until curCount) {
+                if (curKeys[i] == previousKey) {
+                    stillShown = true
+                    break
+                }
+            }
+            if (!stillShown) return j
+        }
         return -1
     }
 
@@ -630,6 +693,9 @@ internal class ThreadOpenTraceSession(
             timeToStableMs?.let { put("time_to_stable_ms", it) }
             firstContentMs?.let { put("first_content_ms", it) }
             put("visible_loading_placeholder_count", maxVisibleLoadingPlaceholderCount)
+            put("rekeyed_rows", rekeyedRows)
+            put("held_key_rows", maxHeldKeyRows)
+            tailGapRows?.let { put("tail_gap_rows", it) }
             put("first_frame_loading_placeholder_count", firstFrameLoadingPlaceholderCount)
             put("preview_refetch_body_diff_changed", build.raft.app.network.sync.MessageSyncEngineMetrics.previewRefetchBodyDiffChangedCount)
             put("preview_refetch_body_diff_unchanged", build.raft.app.network.sync.MessageSyncEngineMetrics.previewRefetchBodyDiffUnchangedCount)
