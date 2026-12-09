@@ -395,7 +395,7 @@ class KtorRaftHttpExecutorTest {
 
     @Test
     fun aGetWhoseConnectionWasLostRunsOnceMoreOnAFreshConnection() = runBlocking {
-        val lane = LostConnectionLane { ConnectionLostException() }
+        val lane = LostConnectionLane(gen0Failure = { ConnectionLostException() })
         val logs = mutableListOf<String>()
 
         val response = executorOn(lane, logs).execute(RaftRequestPriority.Background, "https://api.raft.test/api/sync/changes", "GET", emptyMap(), null, false)
@@ -408,7 +408,7 @@ class KtorRaftHttpExecutorTest {
 
     @Test
     fun aGetWhoseConnectionWasLostKeepsItsPerAttemptBudget() = runBlocking {
-        val lane = LostConnectionLane { ConnectionLostException() }
+        val lane = LostConnectionLane(gen0Failure = { ConnectionLostException() })
         val logs = mutableListOf<String>()
 
         // Less budget than a second attempt needs: the first failure stands.
@@ -430,7 +430,7 @@ class KtorRaftHttpExecutorTest {
 
     @Test
     fun aPostWhoseConnectionWasLostIsNeverResent() = runBlocking {
-        val lane = LostConnectionLane { ConnectionLostException() }
+        val lane = LostConnectionLane(gen0Failure = { ConnectionLostException() })
 
         val response = executorOn(lane, mutableListOf()).execute(RaftRequestPriority.Visible, "https://api.raft.test/api/messages", "POST", emptyMap(), "{}", true)
 
