@@ -137,7 +137,9 @@ jobs:
       LANG: en_US.UTF-8
       LC_ALL: en_US.UTF-8
     # Home screenshot adds a simulator boot/download + UI test; Release runs Kotlin/Native LTO.
-    timeout-minutes: ${{ (inputs.home_screenshot || (inputs.configuration || 'Debug') == 'Release') && 120 || 60 }}
+    # Debug: a cold xcode-27 build took ~56 min on Kotlin 2.4 and 60+ on Kotlin 2.5.0 (compile ~47 min,
+    # debug framework link ~20 min), so 60 cancelled every push build; 90 leaves headroom.
+    timeout-minutes: ${{ (inputs.home_screenshot || (inputs.configuration || 'Debug') == 'Release') && 120 || 90 }}
     steps:
       # Validate runner / Xcode pairing, build configuration, and K/N heap/cache flavor.
       - name: Check runner / Xcode pairing
