@@ -56,7 +56,9 @@ class SyncCorePrefetchDurableRoundTripTest {
 
             assertEquals(SyncCorePrefetchResult.Fetched, outcome.result, "outcome=$outcome logs=${rig.logs}")
             assertTrue(rig.repository.replyRequests.isEmpty(), "no reply-by-parent request")
-            assertTrue(rig.network.paths.isEmpty(), "the durable write fetched nothing: ${rig.network.paths}")
+            // The reply scope's parent is confirmed by the server (channel detail reads); the page itself is the
+            // prefetch's, not fetched again.
+            assertEquals(listOf("channels/thread-1", "channels/channel-1"), rig.network.paths)
             assertNotNull(rig.dataSource.cachedPayload("thread-1"), "the memory slot holds it too")
 
             // The memory copy is dropped (e.g. #601 invalidates a closed conversation on realtime): the open
