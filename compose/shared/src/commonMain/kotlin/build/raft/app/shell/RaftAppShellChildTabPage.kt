@@ -17,7 +17,7 @@ import build.raft.app.RaftUnifiedDialogHostProvider
 import build.raft.app.compat.pager.LocalActivity
 import build.raft.app.compat.pager.Page
 import build.raft.app.compat.pager.Pager
-import build.raft.app.compat.ui.LocalRaftPageActive
+import build.raft.app.compat.ui.LocalRaftPageShown
 import build.raft.app.resources.*
 import build.raft.app.settings.AppShellChildTabRegistry
 import build.raft.app.settings.PageErrorContent
@@ -69,14 +69,17 @@ private fun RaftAppShellChildTabPageContent() {
         return
     }
     // The tab pager places this child in the same frame the selection changes and provides that
-    // placement through LocalRaftPageActive. The registry entry is only refreshed in the shell's
+    // placement through LocalRaftPageShown. The registry entry is only refreshed in the shell's
     // SideEffect (after composition), so reading the selection from it lagged one frame: the
     // newly placed tab composed as inactive (or, on its first visit, as an empty placeholder
     // because the retained set lagged too) and the shell flashed a blank / half-rendered frame.
+    // LocalRaftPageShown, not LocalRaftPageActive: a page pushed over the shell turns the shell's
+    // input off at once, but the tab it covers keeps its content until that push settles, so the
+    // whole Home tab is not rebuilt as inactive in the middle of the slide (#proj-mobile:#603).
     val active =
         appShellChildTabContentActive(
             parentVisible = entry.parentVisible,
-            placedActive = LocalRaftPageActive.current
+            placedActive = LocalRaftPageShown.current
         )
     val retained = tab in entry.retainedTabs
     LaunchedEffect(shellId, tab, entry.debugId) {

@@ -1,0 +1,195 @@
+package build.raft.app.nav
+
+import androidx.compose.foundation.layout.Box
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import build.raft.app.RobolectricComposeActivityRule
+import build.raft.app.compat.ui.LocalRaftPageActive
+import build.raft.app.compat.ui.LocalRaftPageShown
+import build.raft.app.runRobolectricComposeUiTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+import kotlinx.serialization.json.JsonObject
+import org.junit.Rule
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+/**
+ * #proj-mobile:#603: a page pushed over the root page (the app shell) covers it without changing what
+ * the shell shows until the push settles. During the slide the shell keeps its lifecycle (no
+ * `viewDidDisappear`), keeps [LocalRaftPageShown] and does not recompose; only its input
+ * ([LocalRaftPageActive]: back handlers) goes off at once. After the settle it is stopped as before.
+ * A push undone mid slide returns to the shell with no lifecycle dip.
+ */
+@OptIn(ExperimentalTestApi::class)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class RaftStackRootCoverUiTest {
+    @get:Rule
+    val activities = RobolectricComposeActivityRule()
+
+    private class Probe {
+        var shellLifecycle: Lifecycle? = null
+        val shellEvents = mutableListOf<Lifecycle.Event>()
+        var shellActive = true
+        var shellShown = true
+        var shownReaderCompositions = 0
+        var cover: RaftStackRootCover? = null
+        var awaitRequested by mutableStateOf(false)
+        var awaited = false
+    }
+
+    @Composable
+    private fun Host(stack: RaftPageStack, probe: Probe) {
+        RaftMobilePageStackDisplay(stack) { page ->
+            if (page === stack.pages.first()) {
+                val owner = LocalLifecycleOwner.current
+                probe.shellLifecycle = owner.lifecycle
+                DisposableEffect(owner) {
+                    val observer = LifecycleEventObserver { _, event -> probe.shellEvents += event }
+                    owner.lifecycle.addObserver(observer)
+                    onDispose { owner.lifecycle.removeObserver(observer) }
+                }
+                probe.cover = LocalRaftStackRootCover.current
+                ActiveReader(probe)
+                ShownReader(probe)
+                CoverAwaiter(probe)
+                Box(Modifier.testTag(SHELL))
+            } else {
+                Box(Modifier.testTag(PAGE))
+            }
+        }
+    }
+
+    @Composable
+    private fun ActiveReader(probe: Probe) {
+        val active = LocalRaftPageActive.current
+        SideEffect { probe.shellActive = active }
+    }
+
+    @Composable
+    private fun CoverAwaiter(probe: Probe) {
+        val cover = LocalRaftStackRootCover.current
+        val requested = probe.awaitRequested
+        LaunchedEffect(requested) {
+            if (requested && cover != null) {
+                cover.awaitPushSettled()
+                probe.awaited = true
+            }
+        }
+    }
+
+    /** Stands for the shell's Home tab: it reads [LocalRaftPageShown] the way the child tab page does. */
+    @Composable
+    private fun ShownReader(probe: Probe) {
+        val shown = LocalRaftPageShown.current
+        SideEffect {
+            probe.shellShown = shown
+            probe.shownReaderCompositions++
+        }
+    }
+
+    @Test
+    fun aPushKeepsTheShellResumedAndShownUntilItSettles() =
+        runRobolectricComposeUiTest {
+            val stack = RaftPageStack()
+            val probe = Probe()
+            setContent { Host(stack, probe) }
+            waitForIdle()
+            assertEquals(Lifecycle.State.RESUMED, probe.shellLifecycle!!.currentState)
+            val compositionsBefore = probe.shownReaderCompositions
+            probe.shellEvents.clear()
+
+            mainClock.autoAdvance = false
+            runOnIdle {
+                probe.awaitRequested = true
+                stack.open("about", JsonObject(emptyMap()), from = stack.pages.first())
+            }
+            // The push frame, then about a third of the 300ms slide.
+            mainClock.advanceTimeByFrame()
+            mainClock.advanceTimeBy(100)
+            runOnIdle {
+                assertEquals(true, probe.cover?.coveredInPush, "the push still slides in over the shell")
+                assertFalse(probe.shellActive, "the covered shell's input (back handlers) goes off at once")
+                assertTrue(probe.shellShown, "the shell keeps showing its content during the slide")
+                assertEquals(Lifecycle.State.RESUMED, probe.shellLifecycle!!.currentState)
+                assertTrue(probe.shellEvents.isEmpty(), "no lifecycle change mid slide: ${probe.shellEvents}")
+                assertEquals(compositionsBefore, probe.shownReaderCompositions, "the shell's content recomposed mid slide")
+                assertFalse(probe.awaited, "awaitPushSettled returned before the push settled")
+            }
+
+            mainClock.autoAdvance = true
+            waitForIdle()
+            assertEquals(false, probe.cover?.coveredInPush)
+            assertFalse(
+                probe.shellLifecycle!!.currentState.isAtLeast(Lifecycle.State.STARTED),
+                "settled: the covered shell is stopped, ${probe.shellLifecycle!!.currentState}",
+            )
+            assertFalse(probe.shellShown, "settled: the covered shell no longer shows its content")
+            assertTrue(probe.awaited, "awaitPushSettled returns once the push settled")
+        }
+
+    @Test
+    fun aPushUndoneMidSlideReturnsToTheShellWithNoLifecycleDip() =
+        runRobolectricComposeUiTest {
+            val stack = RaftPageStack()
+            val probe = Probe()
+            setContent { Host(stack, probe) }
+            waitForIdle()
+            probe.shellEvents.clear()
+
+            mainClock.autoAdvance = false
+            runOnIdle {
+                probe.awaitRequested = true
+                stack.open("about", JsonObject(emptyMap()), from = stack.pages.first())
+            }
+            mainClock.advanceTimeByFrame()
+            mainClock.advanceTimeBy(100)
+            runOnIdle { stack.back() }
+            mainClock.autoAdvance = true
+            waitForIdle()
+
+            assertEquals(1, stack.pages.size)
+            assertEquals(Lifecycle.State.RESUMED, probe.shellLifecycle!!.currentState)
+            assertTrue(probe.shellEvents.isEmpty(), "the shell went through ${probe.shellEvents}")
+            assertTrue(probe.shellActive)
+            assertTrue(probe.shellShown)
+            assertTrue(probe.awaited, "an undone push ends the wait too")
+        }
+
+    @Test
+    fun theRootCoverRulesForTheLifecycleCap() {
+        // Settled shell on top.
+        assertEquals(Lifecycle.State.RESUMED, raftStackRootMaxLifecycle(top = true, settled = true, coveredInPush = false))
+        // A push sliding in over the settled shell: unchanged.
+        val covered = raftStackRootCoveredInPush(top = false, settled = true, rootShown = true)
+        assertTrue(covered)
+        assertEquals(Lifecycle.State.RESUMED, raftStackRootMaxLifecycle(top = false, settled = true, coveredInPush = covered))
+        // Settled push (the pushed page is the settled top page): stopped.
+        assertFalse(raftStackRootCoveredInPush(top = false, settled = false, rootShown = false))
+        assertEquals(Lifecycle.State.CREATED, raftStackRootMaxLifecycle(top = false, settled = false, coveredInPush = false))
+        // Predictive back from a page over the shell: the page, not the shell, is the settled top.
+        assertFalse(raftStackRootCoveredInPush(top = false, settled = false, rootShown = true))
+        // A pop landing on the shell, not settled yet.
+        assertEquals(Lifecycle.State.STARTED, raftStackRootMaxLifecycle(top = true, settled = false, coveredInPush = false))
+    }
+
+    private companion object {
+        const val SHELL = "shell"
+        const val PAGE = "page"
+    }
+}

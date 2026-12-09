@@ -335,6 +335,8 @@ internal sealed interface SharedThreadIntent {
         val payload: RaftThreadScreenPayload,
         val initialParentDirectoryHint: ApplyParentDirectoryHint? = null,
         val initialParentDirectoryHintServerId: String? = null,
+        /** A Channel / DM's positive own Home row ([resolveInitialConversationAccessHint]). */
+        val initialConversationAccessHint: InitialConversationAccessHint? = null,
     ) : SharedThreadIntent
     data class ApplyRouteIntent(val payload: RaftThreadScreenPayload) : SharedThreadIntent
     data object Refresh : SharedThreadIntent

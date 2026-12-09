@@ -7,11 +7,16 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.key
 import androidx.compose.runtime.saveable.SaveableStateHolder
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.layout
@@ -198,29 +203,99 @@ private fun RaftMobileStackRootPage(
                 }
             }
         }
+    val cover = remember(stack, motion) { RaftStackRootCover(stack, motion) }
     key(root.contentKey) {
         Box(modifier.fillMaxSize().then(placedModifier)) {
             RaftStackPageViewModels {
                 val top = stack.pages.lastOrNull() === root
                 val settled = motion.settledTop == root.contentKey
-                val maxLifecycle =
-                    when {
-                        top && settled -> Lifecycle.State.RESUMED
-                        top -> Lifecycle.State.STARTED
-                        else -> Lifecycle.State.CREATED
-                    }
+                val coveredInPush = raftStackRootCoveredInPush(top = top, settled = settled, rootShown = motion.rootShown)
+                val maxLifecycle = raftStackRootMaxLifecycle(top = top, settled = settled, coveredInPush = coveredInPush)
                 CompositionLocalProvider(
                     LocalRaftStackPageInMotion provides (top && !settled),
                     LocalRaftStackPageLeaving provides false,
+                    LocalRaftStackRootCover provides cover,
                 ) {
                     RaftProvideStackPageHostImeInsets(active = top) {
-                        RaftStackPageActivity(maxLifecycle = maxLifecycle, active = top && settled, toastAvoidActive = top) { pageContent(root) }
+                        RaftStackPageActivity(
+                            maxLifecycle = maxLifecycle,
+                            active = top && settled,
+                            toastAvoidActive = top,
+                            shown = (top && settled) || coveredInPush,
+                        ) { pageContent(root) }
                     }
                 }
             }
         }
     }
 }
+
+/**
+ * Whether the root page (the app shell) is drawn under a push that is still sliding in over it: it
+ * was the settled top page when the push started, the push has not settled yet, and the scenes still
+ * draw it. False once the push settles (the pushed page becomes the settled top page), when the push
+ * is undone mid slide (the root page is on top again), and for a predictive back preview from a page
+ * over it (that page, not the root, is the settled top page).
+ */
+internal fun raftStackRootCoveredInPush(top: Boolean, settled: Boolean, rootShown: Boolean): Boolean =
+    !top && settled && rootShown
+
+/**
+ * The root page's lifecycle cap. A push covering it keeps the lifecycle it had (RESUMED: on
+ * Android a page is visible from RESUMED, see raftPagerHostLifecycleVisible) until the push
+ * settles, as an Activity is stopped only once the one opened over it is shown. Dropping it on the
+ * push's first frame sent the whole shell `viewDidDisappear` and rebuilt it in the middle of the
+ * slide (#proj-mobile:#603). A push undone mid slide therefore returns to the shell with no
+ * CREATED / STARTED dip.
+ */
+internal fun raftStackRootMaxLifecycle(top: Boolean, settled: Boolean, coveredInPush: Boolean): Lifecycle.State =
+    when {
+        top && settled -> Lifecycle.State.RESUMED
+        coveredInPush -> Lifecycle.State.RESUMED
+        top -> Lifecycle.State.STARTED
+        else -> Lifecycle.State.CREATED
+    }
+
+/**
+ * The root page's view of the pushes over it, for work the root page starts as it pushes a page and
+ * that must not change what it draws during the slide ([awaitPushSettled]). Provided to the root
+ * page of the phone page stack only; null on every other host and page.
+ */
+@Stable
+internal class RaftStackRootCover(
+    private val stack: RaftPageStack,
+    private val motion: RaftMobileStackMotion,
+) {
+    /** True while a push still slides in over the root page (see [raftStackRootCoveredInPush]). */
+    val coveredInPush: Boolean
+        get() {
+            val root = stack.pages.firstOrNull() ?: return false
+            return raftStackRootCoveredInPush(
+                top = stack.pages.lastOrNull() === root,
+                settled = motion.settledTop == root.contentKey,
+                rootShown = motion.rootShown,
+            )
+        }
+
+    /**
+     * Suspends until the push the root page just asked for has settled over it, or was undone mid
+     * slide; returns at once when no push covers the root page within [startWithinMillis] (the open
+     * was refused, or replaced the top page), and after [settleWithinMillis] at most once it started.
+     */
+    suspend fun awaitPushSettled(
+        startWithinMillis: Long = RaftStackRootCoverStartMillis,
+        settleWithinMillis: Long = RaftMobileStackSettleFallbackMillis,
+    ) {
+        withTimeoutOrNull(startWithinMillis) { snapshotFlow { coveredInPush }.first { it } } ?: return
+        withTimeoutOrNull(settleWithinMillis) { snapshotFlow { coveredInPush }.first { !it } }
+    }
+}
+
+/** The root page's [RaftStackRootCover]; null outside the root page of the phone page stack. */
+internal val LocalRaftStackRootCover = staticCompositionLocalOf<RaftStackRootCover?> { null }
+
+/** How long a push asked for by the root page may take to start covering it (its first frame). */
+private const val RaftStackRootCoverStartMillis = 500L
 
 /** Entry metadata of the root page's slot in the scenes ([RaftMobileStackRootPage] draws the page). */
 internal data object RaftMobileStackRootSlotKey : NavMetadataKey<Boolean>
@@ -301,11 +376,12 @@ internal fun RaftStackPageActivity(
     maxLifecycle: Lifecycle.State,
     active: Boolean,
     toastAvoidActive: Boolean = active,
+    shown: Boolean = active,
     content: @Composable () -> Unit,
 ) {
     val owner = rememberLifecycleOwner(maxLifecycle = maxLifecycle)
     CompositionLocalProvider(LocalLifecycleOwner provides owner) {
-        RaftProvidePageActive(active = active, toastAvoidActive = toastAvoidActive, content = content)
+        RaftProvidePageActive(active = active, toastAvoidActive = toastAvoidActive, shown = shown, content = content)
     }
 }
 

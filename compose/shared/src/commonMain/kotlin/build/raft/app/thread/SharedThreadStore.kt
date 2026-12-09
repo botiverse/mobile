@@ -721,6 +721,7 @@ internal class SharedThreadStore(
                     initialPayload = intent.payload,
                     initialParentDirectoryHint = intent.initialParentDirectoryHint,
                     initialParentDirectoryHintServerId = intent.initialParentDirectoryHintServerId,
+                    initialConversationAccessHint = intent.initialConversationAccessHint,
                 )
             is SharedThreadIntent.ApplyRouteIntent -> applyRouteIntent(intent.payload)
             SharedThreadIntent.Refresh -> {
@@ -1170,6 +1171,7 @@ internal class SharedThreadStore(
         initialPayload: RaftThreadScreenPayload,
         initialParentDirectoryHint: SharedThreadIntent.ApplyParentDirectoryHint? = null,
         initialParentDirectoryHintServerId: String? = null,
+        initialConversationAccessHint: InitialConversationAccessHint? = null,
     ) {
         activityPreviewRetryJob?.cancel()
         activityPreviewRetryJob = null
@@ -1183,6 +1185,7 @@ internal class SharedThreadStore(
                 producerContext = producerContext,
                 initialParentDirectoryHint = initialParentDirectoryHint,
                 initialParentDirectoryHintServerId = initialParentDirectoryHintServerId,
+                initialConversationAccessHint = initialConversationAccessHint,
             )
         } finally {
             releaseForegroundLoadLease(expected = lease, reason = "start_finished")
@@ -1245,6 +1248,7 @@ internal class SharedThreadStore(
         producerContext: ReplyCacheProducerContext?,
         initialParentDirectoryHint: SharedThreadIntent.ApplyParentDirectoryHint? = null,
         initialParentDirectoryHintServerId: String? = null,
+        initialConversationAccessHint: InitialConversationAccessHint? = null,
     ) {
         focusedOriginHydrationJob?.cancel()
         focusedOriginHydrationJob = null
@@ -1490,6 +1494,11 @@ internal class SharedThreadStore(
                     routeIdentity = routeIdentity,
                     hint = initialParentDirectoryHint,
                     hintServerId = initialParentDirectoryHintServerId,
+                    sessionServerId = producerContext.provenance.serverId,
+                ) ?: resolveInitialConversationAccessSeed(
+                    visiblePayload = immediateVisiblePayload,
+                    routeIdentity = routeIdentity,
+                    hint = initialConversationAccessHint.takeUnless { keptAccess },
                     sessionServerId = producerContext.provenance.serverId,
                 )
             var immediateStale = false
@@ -1964,6 +1973,11 @@ internal class SharedThreadStore(
                         routeIdentity = routeIdentity,
                         hint = initialParentDirectoryHint,
                         hintServerId = initialParentDirectoryHintServerId,
+                        sessionServerId = producerContext?.provenance?.serverId,
+                    ) ?: resolveInitialConversationAccessSeed(
+                        visiblePayload = visiblePayload,
+                        routeIdentity = routeIdentity,
+                        hint = initialConversationAccessHint.takeUnless { keptResolvedAccess },
                         sessionServerId = producerContext?.provenance?.serverId,
                     )
                 } else {
@@ -5157,6 +5171,7 @@ internal class SharedThreadViewModel(
     fun ensureStarted(
         initialParentDirectoryHint: SharedThreadIntent.ApplyParentDirectoryHint? = null,
         initialParentDirectoryHintServerId: String? = null,
+        initialConversationAccessHint: InitialConversationAccessHint? = null,
     ) {
         if (startDispatched) return
         startDispatched = true
@@ -5165,6 +5180,7 @@ internal class SharedThreadViewModel(
                 payload = initialPayload,
                 initialParentDirectoryHint = initialParentDirectoryHint,
                 initialParentDirectoryHintServerId = initialParentDirectoryHintServerId,
+                initialConversationAccessHint = initialConversationAccessHint,
             )
         )
     }

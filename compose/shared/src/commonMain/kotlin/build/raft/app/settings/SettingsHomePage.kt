@@ -169,6 +169,8 @@ import build.raft.app.reduceRaftAdaptiveWorkspace
 import build.raft.app.rememberActivityArrivalVisits
 import build.raft.app.shell.rememberAppShellDesktopRailPlacesHost
 import build.raft.app.rememberAppShellHomeAssistantEntry
+import build.raft.app.shell.AppShellPushSelectionHold
+import build.raft.app.nav.LocalRaftStackRootCover
 import build.raft.app.shell.AppShellBuiltInContentLayer
 import build.raft.app.shell.AppShellMobileAppBackResult
 import build.raft.app.shell.AppShellMobileAppTabActionMenuHost
@@ -1205,6 +1207,12 @@ private fun RaftAppShellReadyContent(
         activeAppShellCanonicalFinalSinksState = activeAppShellCanonicalFinalSinksState,
     )
     val appShellCoroutineScope = rememberCoroutineScope()
+    // #proj-mobile:#603: a conversation opened from Home with a push is selected once the push settles.
+    val stackRootCover = LocalRaftStackRootCover.current
+    val homePushSelection =
+        remember(appShellCoroutineScope, stackRootCover) {
+            AppShellPushSelectionHold(appShellCoroutineScope, stackRootCover?.let { cover -> suspend { cover.awaitPushSettled() } })
+        }
     // Hands (artin 2026-10-22): raw host Offline waits out a 3s grace before the banner shows.
     val networkBannerGate =
         remember(appShellCoroutineScope) { RaftAppShellNetworkBannerGate(appShellCoroutineScope) }
@@ -3059,7 +3067,9 @@ private fun RaftAppShellReadyContent(
                     "anchor" to (anchorMessageId != null).toString()
                 )
         )
-        homeShellStore.dispatch(SharedHomeShellIntent.SetSelectedConversation(conversation.threadId.value))
+        val selectConversation: () -> Unit = {
+            homeShellStore.dispatch(SharedHomeShellIntent.SetSelectedConversation(conversation.threadId.value))
+        }
         val liveTimeFormat =
             RaftTimeFormatRuntime.currentOrNull
                 ?: liveNav.liveReadySession().appShellThreadTimeFormat()
@@ -3076,7 +3086,10 @@ private fun RaftAppShellReadyContent(
                 onWarn = { bridge.logWarn(it) },
                 anchorMessageId = anchorMessageId,
                 originFallback = originFallback
-            ) ?: return
+            ) ?: run {
+                homePushSelection.select(opensWithPush = false, selectConversation)
+                return
+            }
         bridge.log(
             "home_open_thread_launch source=$source threadId=${conversation.threadId.value} " +
                 "sourceThreadId=${launchPayload.sourceThreadId.orEmpty()} surface=${launchPayload.surfaceKind} " +
@@ -3085,8 +3098,13 @@ private fun RaftAppShellReadyContent(
         )
         val effectiveServerId = liveNav.liveReadyServerId()
         val adaptiveIdentity = effectiveServerId?.let(launchPayload::toRaftAdaptiveDetailIdentity)
-        if (openLaunchPayloadInAdaptiveDetail(launchPayload, adaptiveDefaultLanding, effectiveServerId) != null) return
+        // The wide layout opens the conversation beside Home (no push): its row highlights at once.
+        if (openLaunchPayloadInAdaptiveDetail(launchPayload, adaptiveDefaultLanding, effectiveServerId) != null) {
+            homePushSelection.select(opensWithPush = false, selectConversation)
+            return
+        }
         if (adaptiveDefaultLanding) {
+            homePushSelection.select(opensWithPush = false, selectConversation)
             bridge.log("home_open_conversation_landing_refused threadId=${conversation.threadId.value}")
             return
         }
@@ -3111,6 +3129,8 @@ private fun RaftAppShellReadyContent(
             }
         }
         foregroundBannerStore.topPageFocus.clearPending()
+        // The push covers the shell: its selection waits for the push to settle (#proj-mobile:#603).
+        homePushSelection.select(opensWithPush = true, selectConversation)
         pager.openStandaloneThreadLaunchPayload(
             launchPayload = launchPayload,
             storeScope = liveNav.liveNavigationStoreScope(effectiveServerId),
@@ -7680,7 +7700,14 @@ private fun RaftAppShellReadyContent(
                                                 )
                                             }
                                     }
-                                    homeShellStore.dispatch(SharedHomeShellIntent.Home(intent))
+                                    // The Home row reports the conversation it just opened: held with that
+                                    // open's push while it slides in (#proj-mobile:#603).
+                                    val heldWithPush =
+                                        intent is SharedHomeIntent.SelectConversation &&
+                                            homePushSelection.holdWithPush {
+                                                homeShellStore.dispatch(SharedHomeShellIntent.Home(intent))
+                                            }
+                                    if (!heldWithPush) homeShellStore.dispatch(SharedHomeShellIntent.Home(intent))
                                     if (intent is SharedHomeIntent.SelectServer) {
                                         bridge.performanceMarker(
                                             phase = "home_server_switch_store_dispatched",
