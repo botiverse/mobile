@@ -43,6 +43,11 @@ import kotlinx.coroutines.Job
  * fetch on its own scope): that work registers itself with [track], and the queue counts the prefetch
  * as in flight until [awaitTracked] returns. [abort] (owner change, app backgrounded) makes every later
  * request of this prefetch fail before it is sent, so such work ends at its next request.
+ *
+ * An open may take the prefetch over ([tryTakeOverForOpen]) only while none of its requests waits unsent
+ * (a Background read the scheduler still holds, e.g. behind the reconnect burst cap, or a read joined to a
+ * flight that has not answered): from then on its requests go out at the open's priority, without the
+ * header, so the open never waits behind the background lane.
  */
 @RaftCoreInternalApi class RaftPrefetchRequestContext(val tier: RaftPrefetchTier) : AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<RaftPrefetchRequestContext>
@@ -54,8 +59,10 @@ import kotlinx.coroutines.Job
     private var lastRetryAfterMillis: Long? = null
     private var abortedFlag = false
     private var trackedJobs: List<Job> = emptyList()
+    private var unsentCount = 0
+    private var takenOverFlag = false
 
-    /** Requests sent (or joined) inside this prefetch. */
+    /** Requests this prefetch put on the wire itself (a read joined to another flight or answered from cache is not one). */
     val sent: Int get() = synchronized(lock) { sentCount }
 
     /** Writes refused inside this prefetch; always 0 unless a code path tried to write. */
@@ -92,13 +99,58 @@ import kotlinx.coroutines.Job
         }
     }
 
+    /** True once an open took this prefetch over ([tryTakeOverForOpen]). */
+    val takenOverByOpen: Boolean get() = synchronized(lock) { takenOverFlag }
+
+    /** Requests of this prefetch started but not yet let out by the scheduler (or not yet answered, when joined). */
+    val unsentRequests: Int get() = synchronized(lock) { unsentCount }
+
+    /**
+     * A request of this prefetch starts. Null once an open took it over (the request goes out as the open's);
+     * otherwise a ticket that stays "unsent" until [RaftPrefetchSendTicket.markSent] or [RaftPrefetchSendTicket.close].
+     */
+    fun beginRequest(): RaftPrefetchSendTicket? =
+        synchronized(lock) {
+            if (takenOverFlag) return null
+            unsentCount += 1
+            RaftPrefetchSendTicket(this)
+        }
+
+    /**
+     * An open wants this prefetch's answer. True (and every later request goes out at the open's priority)
+     * only when no request of it waits unsent; false: the open must fetch for itself.
+     */
+    fun tryTakeOverForOpen(): Boolean =
+        synchronized(lock) {
+            if (takenOverFlag) return true
+            if (unsentCount > 0) return false
+            takenOverFlag = true
+            true
+        }
+
+    internal fun ticketSent(ticket: RaftPrefetchSendTicket) {
+        synchronized(lock) {
+            if (ticket.settled) return
+            ticket.settled = true
+            unsentCount -= 1
+            sentCount += 1
+        }
+    }
+
+    internal fun ticketClosed(ticket: RaftPrefetchSendTicket) {
+        synchronized(lock) {
+            if (ticket.settled) return
+            ticket.settled = true
+            unsentCount -= 1
+        }
+    }
+
     fun noteRefusedWrite() {
         synchronized(lock) { refusedWriteCount += 1 }
     }
 
     fun noteAnswer(status: Int, retryAfterMillis: Long?) {
         synchronized(lock) {
-            sentCount += 1
             val current = worstStatus
             if (current == null || raftPrefetchStatusRank(status) > raftPrefetchStatusRank(current)) {
                 worstStatus = status
@@ -106,6 +158,25 @@ import kotlinx.coroutines.Job
             }
         }
     }
+}
+
+/**
+ * One request of a [RaftPrefetchRequestContext], carried in the request's coroutine context. The network
+ * client marks it [markSent] when the scheduler lets it out on this prefetch's own coroutine (so a read
+ * joined to another flight, or answered from a cache, is never counted as sent), and [close]s it when the
+ * request returns.
+ */
+@RaftCoreInternalApi class RaftPrefetchSendTicket internal constructor(
+    private val owner: RaftPrefetchRequestContext,
+) : AbstractCoroutineContextElement(Key) {
+    companion object Key : CoroutineContext.Key<RaftPrefetchSendTicket>
+
+    /** Guarded by the owner's lock. */
+    internal var settled: Boolean = false
+
+    fun markSent() = owner.ticketSent(this)
+
+    fun close() = owner.ticketClosed(this)
 }
 
 /** 429 outranks 5xx, which outranks no answer, which outranks everything else. */

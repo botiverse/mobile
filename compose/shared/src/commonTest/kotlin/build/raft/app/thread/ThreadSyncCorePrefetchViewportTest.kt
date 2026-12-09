@@ -153,4 +153,45 @@ class ThreadSyncCorePrefetchViewportTest {
             )
         assertEquals(listOf("thread-1"), on?.targets?.map { it.channelId })
     }
+
+    @Test
+    fun aRowGainingItsFirstReplyChangesTheReportedKeyButTheSameRowsDoNot() {
+        // Review 2 of #6663: only a changed visible-id list was reported, so a first reply (or a task linked)
+        // on a row in view never became a target until the person scrolled.
+        val before = listOf(row("m1"), row("m2"))
+        val after = listOf(row("m1", threadChannelId = "thread-1", replyCount = 1), row("m2"))
+        val keysBefore = threadVisibleSyncCorePrefetchRowKeys(listOf(0, 1), firstMessageListItemIndex = 0, messages = before)
+        val keysAfter = threadVisibleSyncCorePrefetchRowKeys(listOf(0, 1), firstMessageListItemIndex = 0, messages = after)
+        assertEquals(listOf("m1", "m2"), keysAfter.map { it.substringBefore('|') })
+        assertEquals(false, keysBefore == keysAfter, "the first reply re-reports the viewport")
+        val moreReplies = listOf(row("m1", threadChannelId = "thread-1", replyCount = 5), row("m2"))
+        assertEquals(
+            keysAfter,
+            threadVisibleSyncCorePrefetchRowKeys(listOf(0, 1), firstMessageListItemIndex = 0, messages = moreReplies),
+            "a reply count that stays above zero changes no target",
+        )
+    }
+
+    @Test
+    fun theFlagTurningOnOrTheSameTargetsAgainAreHandledByTheRouteMemory() {
+        val messages = listOf(row("m1", threadChannelId = "thread-1", replyCount = 2))
+        val empty = ThreadLinkedTasksProjection(authoritative = true, lookup = emptyMap())
+        val memory = ThreadSyncCorePrefetchViewportMemory()
+        var enabled = false
+        fun report() =
+            threadSyncCorePrefetchViewportIntent(
+                serverId = "server-1",
+                enabled = { enabled },
+                thread = channel,
+                visibleMessageIds = listOf("m1"),
+                messages = messages,
+                linkedTasks = empty,
+                memory = memory,
+            )
+        assertNull(report(), "flag off")
+        assertEquals(listOf("m1"), memory.visibleMessageIds, "remembered for when the flag turns on")
+        enabled = true
+        assertEquals(listOf("thread-1"), report()?.targets?.map { it.channelId })
+        assertNull(report(), "the same targets again do not wake the store")
+    }
 }

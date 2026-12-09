@@ -97,21 +97,23 @@ internal fun ThreadMessagesListPagingEffects(
     }
     // #proj-mobile:#604: report the visible message ids so the route can queue Sync Core P1
     // prefetch targets (reply threads, task conversations). The queue settles and budgets itself.
-    // Keyed on the page only: a timeline update re-reads the ids, but only a changed visible-id list
-    // is reported (a busy channel whose viewport stays put reports nothing).
+    // Keyed on the page only: a timeline update re-reads the visible rows, but only a change of the
+    // visible ids or of a field their targets depend on (threadSyncCorePrefetchRowKey) is reported, so a
+    // busy channel whose viewport stays put reports nothing, and a first reply in view still does.
     val currentSyncCorePrefetchPayload = rememberUpdatedState(renderPayload)
     LaunchedEffect(threadInstanceKey) {
         snapshotFlow {
             val payload = currentSyncCorePrefetchPayload.value
-            threadVisibleMessageIds(
+            threadVisibleSyncCorePrefetchRowKeys(
                 visibleListItemIndexes = listState.layoutInfo.visibleItemsInfo.map { item -> item.index },
                 firstMessageListItemIndex = payload.firstMessageListItemIndex(),
                 messages = payload.messages,
             )
         }
             .distinctUntilChanged()
-            .collect { ids ->
+            .collect { rowKeys ->
                 // The page's handler is stable and reads the latest route state.
+                val ids = rowKeys.map { key -> key.substringBefore('|') }
                 onThreadEvent(ThreadSyncCorePrefetchViewportAction, encodeThreadSyncCorePrefetchViewport(ids))
             }
     }

@@ -14,6 +14,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
@@ -232,6 +233,12 @@ import kotlinx.serialization.json.JsonPrimitive
     private val tier: RaftPrefetchTier = RaftPrefetchTier.P1,
     private val nowMillis: () -> Long = foregroundLoadGate.nowMillis,
     private val diagnostics: (String) -> Unit = {},
+    /**
+     * Ticks when the flags may have changed (production: the server feature flags' snapshot revision): the
+     * pump looks again at once, so turning the flag off drops what waits and aborts what is in flight, and
+     * pages re-report their viewport so turning it on takes effect without a scroll.
+     */
+    val flagRevision: StateFlow<Long> = MutableStateFlow(0L),
 ) {
     private class Pending(val target: SyncCorePrefetchTarget, val enqueuedAtMillis: Long)
 
@@ -240,11 +247,17 @@ import kotlinx.serialization.json.JsonPrimitive
      * never start it twice), then running. It stays here until its work has really ended, even after
      * [cancelled] (another owner, the app backgrounded), so the concurrency limit holds across [clear].
      */
-    private class InFlight(val owner: String) {
+    private class InFlight(val owner: String, val target: SyncCorePrefetchTarget) {
         var job: Job? = null
         var request: RaftPrefetchRequestContext? = null
         var cancelled: Boolean = false
+        /** A foreground open of this target while it was in flight ([onForegroundThreadOpened]). */
+        var openedAtMillis: Long? = null
+        /** How an open that joined it while in flight was served ([onOpenReuse]); reported once it is fetched. */
+        var openReuse: OpenReuse? = null
     }
+
+    private class OpenReuse(val servedFromPrefetch: Boolean, val reuse: String, val atMillis: Long)
 
     private class Fetched(
         val target: SyncCorePrefetchTarget,
@@ -333,7 +346,7 @@ import kotlinx.serialization.json.JsonPrimitive
         val aborted =
             synchronized(lock) {
                 val ownerChanged = ownerKey != null && ownerKey != owner
-                val abortedWork = if (ownerChanged) clearOwnerLocked() else emptyList()
+                val abortedWork = if (ownerChanged) clearOwnerLocked() else ClearedOwner.None
                 val unchanged = !ownerChanged && this.surfaceKey == surfaceKey && submittedKeys == keys
                 ownerKey = owner
                 this.surfaceKey = surfaceKey
@@ -350,12 +363,12 @@ import kotlinx.serialization.json.JsonPrimitive
                 if (pending.isNotEmpty() || inFlight.isNotEmpty()) ensurePumpLocked()
                 abortedWork
             }
-        aborted.forEach(::abort)
+        finishCleared(aborted, reason = "owner_changed")
         if (ownerJob != null) watchOwnerJob(ownerJob, surfaceKey)
         if (changed && admitted.isNotEmpty()) {
             diagnostics("sync_core_prefetch_viewport surface=$surfaceKey targets=${admitted.size} submitted=${targets.size}")
         }
-        if (changed || aborted.isNotEmpty()) poke()
+        if (changed || aborted.inFlight.isNotEmpty()) poke()
     }
 
     /** One completion handler per page lifetime, however often it submits; removed when the page ends. */
@@ -394,13 +407,22 @@ import kotlinx.serialization.json.JsonPrimitive
 
     /** Sign-out / account, environment, server or auth generation change: drop everything, abort what is in flight. */
     fun clear() {
-        val aborted = synchronized(lock) { clearOwnerLocked().also { ownerKey = null } }
-        aborted.forEach(::abort)
+        val cleared = synchronized(lock) { clearOwnerLocked().also { ownerKey = null } }
+        finishCleared(cleared, reason = "cleared")
         poke()
     }
 
-    /** Drops this owner's state; the in-flight entries stay (they end soon) and are returned to be aborted. */
-    private fun clearOwnerLocked(): List<InFlight> {
+    private class ClearedOwner(val inFlight: List<InFlight>, val fetched: List<Fetched>) {
+        companion object {
+            val None = ClearedOwner(emptyList(), emptyList())
+        }
+    }
+
+    /**
+     * Drops this owner's state; the in-flight entries stay (they end soon) and are returned to be aborted,
+     * with the fetched targets whose outcome window it cuts short.
+     */
+    private fun clearOwnerLocked(): ClearedOwner {
         val running = inFlight.values.toList()
         running.forEach { it.cancelled = true }
         pending = emptyList()
@@ -408,8 +430,23 @@ import kotlinx.serialization.json.JsonPrimitive
         fetcher = null
         surfaceKey = null
         lastAttemptAtMillis.clear()
+        val dropped = fetched.values.toList()
         fetched.clear()
-        return running
+        return ClearedOwner(running, dropped)
+    }
+
+    /**
+     * Aborts what [cleared] left in flight, and closes the outcome of each fetched target it dropped: nobody
+     * can open it under this owner any more, so it reports `hit = false` now (`reuse` = [reason]) instead of
+     * vanishing from `prefetch_wasted_ratio`.
+     */
+    private fun finishCleared(cleared: ClearedOwner, reason: String) {
+        cleared.inFlight.forEach(::abort)
+        if (cleared.fetched.isEmpty()) return
+        val now = nowMillis()
+        cleared.fetched.forEach { entry ->
+            emitOutcome(entry, hit = false, opened = entry.openedAtMillis != null, reuse = reason, atMillis = now)
+        }
     }
 
     private fun abort(entry: InFlight) {
@@ -435,6 +472,7 @@ import kotlinx.serialization.json.JsonPrimitive
                             }
                         }
                         deviceConditions.changes?.let { changes -> launch { changes.collect { poke() } } }
+                        launch { flagRevision.drop(1).collect { poke() } }
                     }
                 try {
                     pumpLoop()
@@ -473,6 +511,9 @@ import kotlinx.serialization.json.JsonPrimitive
      * when nothing waits and nothing is in flight (the pump ends; the next submit starts it again).
      */
     private suspend fun step(): Long? {
+        // The kill switch comes before every other gate (background, settle, backoff, pause): the flag turned
+        // off drops what waits and aborts what is in flight.
+        if (dropDisabled()) return 0L
         val now = nowMillis()
         val decision =
             synchronized(lock) {
@@ -494,17 +535,6 @@ import kotlinx.serialization.json.JsonPrimitive
             is Decision.Wait -> return decision.millis
             Decision.Look -> Unit
         }
-        // The kill switch: the flag turned off since the viewport was queued drops what waits.
-        val servers = synchronized(lock) { pending.map { it.target.serverId }.distinct() }
-        val disabled = servers.filterNot(::isEnabled).toSet()
-        if (disabled.isNotEmpty()) {
-            synchronized(lock) {
-                pending = pending.filter { it.target.serverId !in disabled }
-                submittedKeys = null
-            }
-            diagnostics("sync_core_prefetch_drop reason=flag_off servers=${disabled.size}")
-            return 0L
-        }
         val device = deviceConditions.current()
         if (device.undetermined) return budget.undeterminedPollMillis
         device.pauseReason?.let { return budget.conditionsPollMillis }
@@ -520,7 +550,7 @@ import kotlinx.serialization.json.JsonPrimitive
                 // A key still in flight waits; it is skipped as recent once that one is done.
                 val next = pending.firstOrNull { it.target.key !in inFlight } ?: return@synchronized null
                 pending = pending.filter { it !== next }
-                val entry = InFlight(owner)
+                val entry = InFlight(owner, next.target)
                 inFlight[next.target.key] = entry
                 Reservation(next, boundFetcher, entry)
             } ?: return Long.MAX_VALUE
@@ -532,6 +562,8 @@ import kotlinx.serialization.json.JsonPrimitive
         }
         val tokenWait =
             synchronized(lock) {
+                // Cleared (owner change, app backgrounded, flag off) while it was looked at: no token is taken.
+                if (reservation.entry.cancelled || ownerKey != reservation.entry.owner) return@synchronized 0L
                 refillLocked(nowMillis())
                 if (tokens > 0) {
                     tokens -= 1
@@ -555,6 +587,30 @@ import kotlinx.serialization.json.JsonPrimitive
         }
         launchPrefetch(reservation, device)
         return 0L
+    }
+
+    /** True when the flag is off for a server something waits or runs for: that work was dropped / aborted. */
+    private fun dropDisabled(): Boolean {
+        val servers =
+            synchronized(lock) {
+                (pending.map { it.target.serverId } + inFlight.values.filter { !it.cancelled }.map { it.target.serverId })
+                    .distinct()
+            }
+        if (servers.isEmpty()) return false
+        val disabled = servers.filterNot(::isEnabled).toSet()
+        if (disabled.isEmpty()) return false
+        val aborted =
+            synchronized(lock) {
+                val hadPending = pending.any { it.target.serverId in disabled }
+                pending = pending.filter { it.target.serverId !in disabled }
+                if (hadPending) submittedKeys = null
+                inFlight.values
+                    .filter { !it.cancelled && it.target.serverId in disabled }
+                    .onEach { it.cancelled = true }
+            }
+        aborted.forEach(::abort)
+        diagnostics("sync_core_prefetch_drop reason=flag_off servers=${disabled.size} aborted=${aborted.size}")
+        return true
     }
 
     private class Reservation(val next: Pending, val fetcher: SyncCorePrefetchFetcher, val entry: InFlight)
@@ -633,7 +689,7 @@ import kotlinx.serialization.json.JsonPrimitive
                 }
                 val job =
                     scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
-                        runPrefetch(reservation.next, reservation.fetcher, entry.owner, device, request)
+                        runPrefetch(reservation.next, reservation.fetcher, entry, device, request)
                     }
                 entry.job = job
                 entry.request = request
@@ -649,10 +705,11 @@ import kotlinx.serialization.json.JsonPrimitive
     private suspend fun runPrefetch(
         next: Pending,
         boundFetcher: SyncCorePrefetchFetcher,
-        owner: String,
+        entry: InFlight,
         device: SyncCorePrefetchDeviceState,
         request: RaftPrefetchRequestContext,
     ) {
+        val owner = entry.owner
         val target = next.target
         val startedAt = nowMillis()
         var cancelledBy: CancellationException? = null
@@ -705,6 +762,11 @@ import kotlinx.serialization.json.JsonPrimitive
                 consecutiveFailures = 0
                 pausedForFailures = false
             }
+            // Nothing of its own went out (fresh after all, joined another prewarm, promoted by an open):
+            // the token it took is given back.
+            if (outcome.result == SyncCorePrefetchResult.Skipped && request.sent == 0) {
+                tokens = (tokens + 1).coerceAtMost(budget.bucketCapacity)
+            }
         }
         emitCompleted(target, outcome, request, device, queuedMs = startedAt - next.enqueuedAtMillis, durationMs = finishedAt - startedAt)
         diagnostics(
@@ -713,7 +775,7 @@ import kotlinx.serialization.json.JsonPrimitive
                 "durationMs=${finishedAt - startedAt} requests=${request.sent} refusedWrites=${request.refusedWrites}"
         )
         cancelledBy?.let { throw it }
-        if (outcome.result == SyncCorePrefetchResult.Fetched) trackFetched(target, finishedAt, owner)
+        if (outcome.result == SyncCorePrefetchResult.Fetched) trackFetched(entry, finishedAt)
     }
 
     private fun rememberAttemptLocked(key: String, atMillis: Long) {
@@ -724,15 +786,28 @@ import kotlinx.serialization.json.JsonPrimitive
         }
     }
 
-    private fun trackFetched(target: SyncCorePrefetchTarget, completedAtMillis: Long, owner: String) {
+    private fun trackFetched(entry: InFlight, completedAtMillis: Long) {
+        val target = entry.target
+        var joinedOpen: Pair<Fetched, OpenReuse>? = null
         val token =
             synchronized(lock) {
                 // Fetched for an owner that is gone: nobody can open it any more.
-                if (ownerKey != owner) return
+                if (ownerKey != entry.owner) return
                 val token = ++nextFetchedToken
-                fetched[target.key] = Fetched(target, completedAtMillis, token)
+                val tracked = Fetched(target, completedAtMillis, token, openedAtMillis = entry.openedAtMillis)
+                val reuse = entry.openReuse
+                if (reuse != null) {
+                    // An open joined it while it was in flight: that open's outcome is this target's.
+                    joinedOpen = tracked to reuse
+                    return@synchronized null
+                }
+                fetched[target.key] = tracked
                 token
             }
+        joinedOpen?.let { (tracked, reuse) ->
+            emitOutcome(tracked, hit = reuse.servedFromPrefetch, opened = true, reuse = reuse.reuse, atMillis = reuse.atMillis)
+        }
+        token ?: return
         scope.launch {
             delay(budget.outcomeWindowMillis)
             val expired =
@@ -753,9 +828,23 @@ import kotlinx.serialization.json.JsonPrimitive
         val now = nowMillis()
         val entry =
             synchronized(lock) {
-                fetched.values
-                    .firstOrNull { it.target.serverId == serverId && it.target.channelId == channelId }
-                    ?.also { fetched.remove(it.target.key) }
+                val done =
+                    fetched.values
+                        .firstOrNull { it.target.serverId == serverId && it.target.channelId == channelId }
+                        ?.also { fetched.remove(it.target.key) }
+                if (done == null) {
+                    // Still in flight (the open joined it): remembered, reported once it is fetched.
+                    inFlight.values
+                        .firstOrNull {
+                            !it.cancelled && it.openReuse == null &&
+                                it.target.serverId == serverId && it.target.channelId == channelId
+                        }
+                        ?.let { running ->
+                            running.openReuse = OpenReuse(servedFromPrefetch, reuse, now)
+                            if (running.openedAtMillis == null) running.openedAtMillis = now
+                        }
+                }
+                done
             } ?: return
         emitOutcome(entry, hit = servedFromPrefetch, opened = true, reuse = reuse, atMillis = now)
     }
@@ -774,6 +863,18 @@ import kotlinx.serialization.json.JsonPrimitive
                         parentChannelId = target.parentChannelId.orEmpty(),
                         parentMessageId = target.parentMessageId.orEmpty(),
                     )
+                }
+                .forEach { entry -> if (entry.openedAtMillis == null) entry.openedAtMillis = now }
+            inFlight.values
+                .filter { entry ->
+                    val target = entry.target
+                    !entry.cancelled &&
+                        thread.matches(
+                            serverId = target.serverId,
+                            threadId = target.channelId,
+                            parentChannelId = target.parentChannelId.orEmpty(),
+                            parentMessageId = target.parentMessageId.orEmpty(),
+                        )
                 }
                 .forEach { entry -> if (entry.openedAtMillis == null) entry.openedAtMillis = now }
         }

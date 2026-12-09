@@ -1,5 +1,14 @@
 package build.raft.app.thread
 
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import build.raft.app.RaftThreadSurfaceKind
 import build.raft.app.data.SyncCorePrefetchKind
 import build.raft.app.data.SyncCorePrefetchTarget
@@ -37,8 +46,48 @@ internal fun threadVisibleMessageIds(
     }
 
 /**
+ * What a visible row contributes to its targets: a change of any of these re-reports the viewport even
+ * when the visible ids stay put (a first reply, a reply thread's stream resolved, unread replies, a task
+ * linked or its status). Only the visible rows are keyed, so this is cheap per frame.
+ */
+internal fun threadSyncCorePrefetchRowKey(message: RaftThreadMessageItem): String =
+    buildString {
+        append(message.id)
+        append('|').append(message.threadChannelId.orEmpty())
+        append('|').append(if (message.replyCount > 0) '1' else '0')
+        append('|').append(if (message.unreadReplyCount > 0) '1' else '0')
+        append('|').append(message.taskId.orEmpty())
+        append('|').append(message.taskNumber ?: -1)
+        append('|').append(message.taskStatus.orEmpty())
+    }
+
+/**
+ * The visible row keys ([threadSyncCorePrefetchRowKey]) of the list, from the visible lazy item indexes,
+ * the same rows as [threadVisibleMessageIds].
+ */
+internal fun threadVisibleSyncCorePrefetchRowKeys(
+    visibleListItemIndexes: List<Int>,
+    firstMessageListItemIndex: Int,
+    messages: List<RaftThreadMessageItem>,
+): List<String> =
+    visibleListItemIndexes.mapNotNull { index ->
+        messages.getOrNull(index - firstMessageListItemIndex)?.let(::threadSyncCorePrefetchRowKey)
+    }
+
+/**
+ * The page's last viewport report (route side, outlives the per-composition event handler): the visible ids
+ * it was built from, so a flag or linked-task change can build it again without a scroll, and the targets it
+ * last dispatched, so the same targets again do not wake the store.
+ */
+internal class ThreadSyncCorePrefetchViewportMemory {
+    var visibleMessageIds: List<String> = emptyList()
+    var dispatchedTargets: List<SyncCorePrefetchTarget>? = null
+}
+
+/**
  * The intent a viewport report becomes, or null when the flag is off for [serverId] (checked first: with
- * the flag off nothing is built and the store is not woken).
+ * the flag off nothing is built and the store is not woken), or when [memory] says these targets were the
+ * last ones dispatched.
  */
 internal fun threadSyncCorePrefetchViewportIntent(
     serverId: String?,
@@ -47,11 +96,19 @@ internal fun threadSyncCorePrefetchViewportIntent(
     visibleMessageIds: List<String>,
     messages: List<RaftThreadMessageItem>,
     linkedTasks: ThreadLinkedTasksProjection,
+    memory: ThreadSyncCorePrefetchViewportMemory? = null,
 ): SharedThreadIntent.SubmitSyncCorePrefetchViewport? {
-    if (!enabled(serverId)) return null
-    return SharedThreadIntent.SubmitSyncCorePrefetchViewport(
-        threadSyncCorePrefetchTargets(serverId, thread, visibleMessageIds, messages, linkedTasks),
-    )
+    memory?.visibleMessageIds = visibleMessageIds
+    if (!enabled(serverId)) {
+        memory?.dispatchedTargets = null
+        return null
+    }
+    val targets = threadSyncCorePrefetchTargets(serverId, thread, visibleMessageIds, messages, linkedTasks)
+    if (memory != null) {
+        if (targets == (memory.dispatchedTargets ?: emptyList<SyncCorePrefetchTarget>())) return null
+        memory.dispatchedTargets = targets
+    }
+    return SharedThreadIntent.SubmitSyncCorePrefetchViewport(targets)
 }
 
 /**
@@ -124,4 +181,40 @@ private fun RaftThreadMessageItem.linkedTasks(projection: ThreadLinkedTasksProje
     val listed = projection.sourceTaskLists[id].orEmpty()
     val single = projection.lookup.threadLinkedTaskForMessage(this)
     return if (single == null || listed.any { it.id == single.id }) listed else listed + single
+}
+
+@Composable
+internal fun rememberThreadSyncCorePrefetchViewportMemory(): ThreadSyncCorePrefetchViewportMemory =
+    remember { ThreadSyncCorePrefetchViewportMemory() }
+
+/**
+ * Builds the page's last viewport report again when what its targets depend on changes outside the list:
+ * the flag ([flagRevision] ticks: turned on, the viewport is queued without a scroll) or the linked tasks.
+ * [memory] keeps the same targets from waking the store again.
+ */
+@Composable
+internal fun ThreadSyncCorePrefetchRefreshEffect(
+    flagRevision: StateFlow<Long>,
+    linkedTasks: ThreadLinkedTasksProjection,
+    handler: ThreadRouteEventHandler,
+    memory: ThreadSyncCorePrefetchViewportMemory,
+) {
+    val currentLinkedTasks = rememberUpdatedState(linkedTasks)
+    val currentHandler = rememberUpdatedState(handler)
+    LaunchedEffect(flagRevision, memory) {
+        combine(flagRevision, snapshotFlow { currentLinkedTasks.value }) { revision, tasks -> revision to tasks }
+            .distinctUntilChanged()
+            .drop(1)
+            .collect {
+                if (memory.visibleMessageIds.isEmpty()) return@collect
+                currentHandler.value.handle(
+                    action = ThreadSyncCorePrefetchViewportAction,
+                    itemId = encodeThreadSyncCorePrefetchViewport(memory.visibleMessageIds),
+                    attachmentId = null,
+                    tab = null,
+                    markdownActionId = null,
+                    eventThreadChannelId = null,
+                )
+            }
+    }
 }

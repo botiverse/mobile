@@ -17,6 +17,18 @@ import build.raft.app.data.ReadReceiptCoordinator
 import build.raft.app.data.ReadReceiptOwner
 import build.raft.app.data.ReadReceiptResult
 import build.raft.app.data.SelectedServerStore
+import build.raft.app.data.SyncCoreBackgroundPrefetchQueue
+import build.raft.app.data.SyncCorePrefetchDeviceState
+import build.raft.app.data.SyncCorePrefetchNetwork
+import build.raft.app.data.SyncCorePrefetchOutcomeTraceName
+import build.raft.app.thread.SharedThreadPrefetchSource
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import build.raft.app.data.SyncCorePrefetchKind
 import build.raft.app.data.SyncCorePrefetchResult
 import build.raft.app.data.SyncCorePrefetchTarget
@@ -48,6 +60,7 @@ import kotlin.time.TestTimeSource
  * stream with one GET, never POSTs `channels/:parent/threads`, never marks anything read, and leaves
  * the page where the open takes it without another request.
  */
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class ThreadSyncCorePrefetchLoaderTest {
     @Test
     fun aReplyThreadPrefetchReadsTheStreamWithoutWritesAndTheOpenConsumesIt() = runTest {
@@ -143,7 +156,174 @@ class ThreadSyncCorePrefetchLoaderTest {
         rig.readScope.cancel()
     }
 
+    @Test
+    fun aReadyPrefetchPastTheOpensWindowIsReallyFetchedAgain() = runTest {
+        // Review 2 of #6663: isFresh said "not fresh" past the 120 s window, so the queue spent a token, but the
+        // fetch went through prewarm(), which answered the old ready payload: no request, readyAt unchanged.
+        val readyClock = TestTimeSource()
+        val rig = prefetchRig(readyClock)
+        val owner = assertNotNull(rig.dataSource.syncCorePrefetchOwnerKey())
+        val first = withContext(RaftPrefetchRequestContext(RaftPrefetchTier.P1)) { rig.dataSource.syncCorePrefetchFetcher.fetch(rig.target, owner) }
+        assertEquals(SyncCorePrefetchResult.Fetched, first.result)
+        assertEquals(1, rig.repository.getThreadRequests.size)
+        readyClock += 121.seconds
+        assertFalse(rig.dataSource.syncCorePrefetchFetcher.isFresh(rig.target))
+
+        val again = withContext(RaftPrefetchRequestContext(RaftPrefetchTier.P1)) { rig.dataSource.syncCorePrefetchFetcher.fetch(rig.target, owner) }
+
+        assertEquals(SyncCorePrefetchResult.Fetched, again.result, "again=$again")
+        assertEquals(2, rig.repository.getThreadRequests.size, "the stale slot was fetched again")
+        assertTrue(rig.dataSource.syncCorePrefetchFetcher.isFresh(rig.target), "its ready time moved")
+        readyClock += 119.seconds
+        assertTrue(rig.dataSource.syncCorePrefetchFetcher.isFresh(rig.target), "a full window from the new fetch")
+        rig.readScope.cancel()
+    }
+
+    @Test
+    fun aFreshReadyPrefetchIsSkippedNotCountedAsFetched() = runTest {
+        val rig = prefetchRig()
+        val owner = assertNotNull(rig.dataSource.syncCorePrefetchOwnerKey())
+        withContext(RaftPrefetchRequestContext(RaftPrefetchTier.P1)) { rig.dataSource.syncCorePrefetchFetcher.fetch(rig.target, owner) }
+        val again = withContext(RaftPrefetchRequestContext(RaftPrefetchTier.P1)) { rig.dataSource.syncCorePrefetchFetcher.fetch(rig.target, owner) }
+        assertEquals(SyncCorePrefetchResult.Skipped, again.result)
+        assertEquals("fresh", again.errorCode)
+        assertEquals(1, rig.repository.getThreadRequests.size)
+        rig.readScope.cancel()
+    }
+
+    @Test
+    fun anOpenThatJoinsThePrefetchInFlightCountsAsAHit() = runTest {
+        // Review 2 of #6663: the open's reuse (ThreadPayloadFetch -> notePrewarmReuse -> onOpenReuse) arrived while
+        // the prefetch was still in flight, before the queue tracked it, and was dropped: counted as wasted.
+        val rig = prefetchRig()
+        val emitted = mutableListOf<Pair<String, JsonObject>>()
+        val queue =
+            SyncCoreBackgroundPrefetchQueue(
+                scope = backgroundScope,
+                foregroundLoadGate = rig.payloadStore.foregroundLoadGate,
+                enabled = { true },
+                deviceConditions = { SyncCorePrefetchDeviceState(SyncCorePrefetchNetwork.Unmetered) },
+                appForeground = MutableStateFlow(true),
+                telemetry = { _, name, attrs -> emitted += name to attrs },
+                nowMillis = { testScheduler.currentTime },
+            )
+        rig.payloadStore.syncCorePrefetchQueue = queue
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        rig.repository.getThreadStarted = started
+        rig.repository.releaseGetThread = release
+        queue.submitViewport(
+            surfaceKey = "surface",
+            owner = assertNotNull(rig.dataSource.syncCorePrefetchOwnerKey()),
+            targets = listOf(rig.target),
+            fetcher = rig.dataSource.syncCorePrefetchFetcher,
+        )
+        advanceTimeBy(300)
+        runCurrent()
+        started.await()
+        assertEquals(1, queue.inFlightCount)
+
+        val open =
+            async {
+                rig.dataSource.fetchThreadPayload(
+                    basePayload = replyPayload(parentMessageId = "m1", threadId = "thread-m1"),
+                    reusePrewarm = true,
+                )
+            }
+        runCurrent()
+        release.complete(Unit)
+        val opened = assertIs<DataResult.Content<RaftThreadScreenPayload>>(open.await())
+        runCurrent()
+
+        assertEquals(listOf("reply-1", "reply-2"), opened.data.messages.map { it.id })
+        assertEquals(1, rig.repository.getThreadRequests.size, "the open joined the prefetch's request")
+        val outcome = emitted.filter { it.first == SyncCorePrefetchOutcomeTraceName }.map { it.second }.single()
+        assertEquals(JsonPrimitive(true), outcome["hit"])
+        assertEquals(JsonPrimitive(true), outcome["served_from_prefetch"])
+        rig.payloadStore.syncCorePrefetchQueue = null
+        rig.readScope.cancel()
+    }
+
+    @Test
+    fun anOpenNeverWaitsOnAPrefetchWhoseReadIsUnsent() = runTest {
+        // Review 2 of #6663: promoteQueuedPrewarm gave up once the prefetch's fetch had started, though its
+        // Background GET was still held by the scheduler; the open then joined it for up to 5 s.
+        val store = SharedThreadPayloadStore(backgroundScope, prewarmStartIntervalMillis = 0L)
+        val request = RaftPrefetchRequestContext(RaftPrefetchTier.P1)
+        val held = CompletableDeferred<Unit>()
+        val prefetch =
+            async {
+                runCatching {
+                    store.prefetchPrewarm("server-1", "thread-1", "owner-1", request) {
+                        request.beginRequest() // queued behind the burst cap: not sent
+                        held.await()
+                        DataResult.Content(replyPayload(parentMessageId = "m1", threadId = "thread-1"))
+                    }
+                }
+            }
+        runCurrent()
+        assertEquals(1, request.unsentRequests)
+
+        assertTrue(store.promoteQueuedPrewarm("server-1", "thread-1", "owner-1"), "detached: the open fetches itself")
+        runCurrent()
+        assertTrue(prefetch.isCompleted, "the unsent prefetch was cancelled")
+        assertEquals(null, store.joinOrConsumePrewarmWithOutcome("server-1", "thread-1", "owner-1").result, "nothing to wait on")
+    }
+
+    @Test
+    fun anOpenJoinsAPrefetchWhoseReadsAreOnTheWire() = runTest {
+        val store = SharedThreadPayloadStore(backgroundScope, prewarmStartIntervalMillis = 0L)
+        val request = RaftPrefetchRequestContext(RaftPrefetchTier.P1)
+        val held = CompletableDeferred<Unit>()
+        val prefetch =
+            async {
+                store.prefetchPrewarm("server-1", "thread-1", "owner-1", request) {
+                    request.beginRequest()?.markSent()
+                    held.await()
+                    DataResult.Content(replyPayload(parentMessageId = "m1", threadId = "thread-1"))
+                }
+            }
+        runCurrent()
+
+        assertFalse(store.promoteQueuedPrewarm("server-1", "thread-1", "owner-1"), "joined, not detached")
+        assertTrue(request.takenOverByOpen, "its later reads go out as the open's")
+        val join = async { store.joinOrConsumePrewarmWithOutcome("server-1", "thread-1", "owner-1") }
+        held.complete(Unit)
+        assertIs<DataResult.Content<RaftThreadScreenPayload>>(join.await().result)
+        assertEquals(SharedThreadPrefetchSource.Fetched, prefetch.await().source)
+    }
+
+    @Test
+    fun aPrefetchDoesNotHoldThePrewarmPool() = runTest {
+        // Review 2 of #6663: the prefetch went through prewarm(), taking the shared prewarm pool and start rate,
+        // so the Activity / unread-pill prewarms waited behind it.
+        val store = SharedThreadPayloadStore(backgroundScope, maxConcurrentPrewarms = 1, prewarmStartIntervalMillis = 0L)
+        val held = CompletableDeferred<Unit>()
+        val prefetch =
+            async {
+                store.prefetchPrewarm("server-1", "thread-1", "owner-1", RaftPrefetchRequestContext(RaftPrefetchTier.P1)) {
+                    held.await()
+                    DataResult.Content(replyPayload(parentMessageId = "m1", threadId = "thread-1"))
+                }
+            }
+        runCurrent()
+        val prewarmStarted = CompletableDeferred<Unit>()
+        val prewarm =
+            async {
+                store.prewarm("server-1", "thread-2", "owner-1") {
+                    prewarmStarted.complete(Unit)
+                    DataResult.Content(replyPayload(parentMessageId = "m2", threadId = "thread-2"))
+                }
+            }
+        runCurrent()
+        assertTrue(prewarmStarted.isCompleted, "the Activity prewarm did not wait for the prefetch")
+        prewarm.await()
+        held.complete(Unit)
+        prefetch.await()
+    }
+
     private class PrefetchRig(
+        val payloadStore: SharedThreadPayloadStore,
         val readScope: CoroutineScope,
         val readReceipts: RecordingReadReceiptRepository,
         val networkApi: FakeThreadApi,
@@ -153,7 +333,10 @@ class ThreadSyncCorePrefetchLoaderTest {
     )
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-    private fun TestScope.prefetchRig(readyClock: TestTimeSource = TestTimeSource()): PrefetchRig {
+    private fun TestScope.prefetchRig(
+        readyClock: TestTimeSource = TestTimeSource(),
+        maxConcurrentPrewarms: Int = 4,
+    ): PrefetchRig {
         val readScope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
         val readReceipts = RecordingReadReceiptRepository(DataResult.Content(ReadReceiptResult()))
         val networkApi = FakeThreadApi()
@@ -183,7 +366,13 @@ class ThreadSyncCorePrefetchLoaderTest {
                         )
                     )
             )
-        val payloadStore = SharedThreadPayloadStore(backgroundScope, prewarmStartIntervalMillis = 0L, prewarmReadyTimeSource = readyClock)
+        val payloadStore =
+            SharedThreadPayloadStore(
+                backgroundScope,
+                maxConcurrentPrewarms = maxConcurrentPrewarms,
+                prewarmStartIntervalMillis = 0L,
+                prewarmReadyTimeSource = readyClock,
+            )
         val dataSource =
             testSharedThreadDataSource(
                 storeScope = backgroundScope,
@@ -206,6 +395,6 @@ class ThreadSyncCorePrefetchLoaderTest {
                 replyCount = 2,
                 unread = true,
             )
-        return PrefetchRig(readScope, readReceipts, networkApi, repository, dataSource, target)
+        return PrefetchRig(payloadStore, readScope, readReceipts, networkApi, repository, dataSource, target)
     }
 }

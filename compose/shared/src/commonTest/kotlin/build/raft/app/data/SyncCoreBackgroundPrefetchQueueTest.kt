@@ -20,6 +20,12 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
+/** One request of the prefetch went on the wire and was answered [status]. */
+private fun RaftPrefetchRequestContext.sendAnswer(status: Int, retryAfterMillis: Long?) {
+    beginRequest()?.markSent()
+    noteAnswer(status, retryAfterMillis)
+}
+
 /** #proj-mobile:#604: the P1 background prefetch queue's pacing, pauses and telemetry, on a virtual clock. */
 @OptIn(ExperimentalCoroutinesApi::class)
 class SyncCoreBackgroundPrefetchQueueTest {
@@ -27,7 +33,7 @@ class SyncCoreBackgroundPrefetchQueueTest {
 
     private class FakeFetcher(
         var answer: suspend (SyncCorePrefetchTarget, RaftPrefetchRequestContext?) -> SyncCorePrefetchFetchOutcome = { _, request ->
-            request?.noteAnswer(200, null)
+            request?.sendAnswer(200, null)
             SyncCorePrefetchFetchOutcome(SyncCorePrefetchResult.Fetched)
         },
     ) : SyncCorePrefetchFetcher {
@@ -60,6 +66,7 @@ class SyncCoreBackgroundPrefetchQueueTest {
         val clock: () -> Long = { testScope.testScheduler.currentTime }
         val gate = SharedForegroundLoadGate(nowMillis = clock)
         val foreground = MutableStateFlow(true)
+        val flagRevision = MutableStateFlow(0L)
         val emitted = mutableListOf<Emitted>()
         val fetcher = FakeFetcher().also { it.clock = clock }
         val queue =
@@ -75,6 +82,7 @@ class SyncCoreBackgroundPrefetchQueueTest {
                     },
                 appForeground = foreground,
                 telemetry = { serverId, name, attrs -> emitted += Emitted(serverId, name, attrs) },
+                flagRevision = flagRevision,
             )
 
         fun submit(vararg targets: SyncCorePrefetchTarget, owner: String = "owner-a", ownerJob: Job? = null) {
@@ -182,10 +190,10 @@ class SyncCoreBackgroundPrefetchQueueTest {
         val h = Harness(this, backgroundScope, device = SyncCorePrefetchDeviceState(SyncCorePrefetchNetwork.Metered))
         h.fetcher.answer = { target, request ->
             if (target.channelId == "a") {
-                request?.noteAnswer(429, 1_000L)
+                request?.sendAnswer(429, 1_000L)
                 SyncCorePrefetchFetchOutcome(SyncCorePrefetchResult.Error, "rate_limited")
             } else {
-                request?.noteAnswer(200, null)
+                request?.sendAnswer(200, null)
                 SyncCorePrefetchFetchOutcome(SyncCorePrefetchResult.Fetched)
             }
         }
@@ -210,10 +218,10 @@ class SyncCoreBackgroundPrefetchQueueTest {
         val h = Harness(this, backgroundScope, device = SyncCorePrefetchDeviceState(SyncCorePrefetchNetwork.Metered))
         h.fetcher.answer = { target, request ->
             if (target.channelId == "a") {
-                request?.noteAnswer(429, 3_600_000L)
+                request?.sendAnswer(429, 3_600_000L)
                 SyncCorePrefetchFetchOutcome(SyncCorePrefetchResult.Error, "rate_limited")
             } else {
-                request?.noteAnswer(200, null)
+                request?.sendAnswer(200, null)
                 SyncCorePrefetchFetchOutcome(SyncCorePrefetchResult.Fetched)
             }
         }
@@ -233,7 +241,7 @@ class SyncCoreBackgroundPrefetchQueueTest {
         // Metered: one at a time, so the second target starts only after the first failed.
         val h = Harness(this, backgroundScope, device = SyncCorePrefetchDeviceState(SyncCorePrefetchNetwork.Metered))
         h.fetcher.answer = { _, request ->
-            request?.noteAnswer(503, null)
+            request?.sendAnswer(503, null)
             SyncCorePrefetchFetchOutcome(SyncCorePrefetchResult.Error, "server_error")
         }
         h.submit(reply("a"), reply("b", distance = 1), reply("c", distance = 2), reply("d", distance = 3))
@@ -251,7 +259,7 @@ class SyncCoreBackgroundPrefetchQueueTest {
         runCurrent()
         assertEquals(3, h.fetcher.fetched.size)
         h.fetcher.answer = { _, request ->
-            request?.noteAnswer(200, null)
+            request?.sendAnswer(200, null)
             SyncCorePrefetchFetchOutcome(SyncCorePrefetchResult.Fetched)
         }
         h.gate.acquire(SharedForegroundThreadKey(serverId = "server-1", threadId = "elsewhere")).release()
@@ -492,14 +500,14 @@ class SyncCoreBackgroundPrefetchQueueTest {
                 // The prewarm slot: another scope, not cancelled with the queue's job.
                 val work =
                     backgroundScope.launch {
-                        request?.noteAnswer(429, 60_000L)
+                        request?.sendAnswer(429, 60_000L)
                         gate.await()
                     }
                 request?.track(work)
                 work.join()
                 SyncCorePrefetchFetchOutcome(SyncCorePrefetchResult.Fetched)
             } else {
-                request?.noteAnswer(200, null)
+                request?.sendAnswer(200, null)
                 SyncCorePrefetchFetchOutcome(SyncCorePrefetchResult.Fetched)
             }
         }
@@ -535,8 +543,8 @@ class SyncCoreBackgroundPrefetchQueueTest {
         // Review of #6663: a Retry-After on a channel detail or reply-count read of a fetched prefetch was ignored.
         val h = Harness(this, backgroundScope, device = SyncCorePrefetchDeviceState(SyncCorePrefetchNetwork.Metered))
         h.fetcher.answer = { target, request ->
-            request?.noteAnswer(200, null)
-            if (target.channelId == "a") request?.noteAnswer(429, 20_000L)
+            request?.sendAnswer(200, null)
+            if (target.channelId == "a") request?.sendAnswer(429, 20_000L)
             SyncCorePrefetchFetchOutcome(SyncCorePrefetchResult.Fetched)
         }
         h.submit(reply("a"), reply("b", distance = 1))
@@ -566,7 +574,7 @@ class SyncCoreBackgroundPrefetchQueueTest {
         h.fetcher.freshCheck = { target -> if (target.channelId == "a" && checks++ == 0) freshAnswer.await() else false }
         h.fetcher.answer = { target, request ->
             if (target.channelId == "a") release.await()
-            request?.noteAnswer(200, null)
+            request?.sendAnswer(200, null)
             SyncCorePrefetchFetchOutcome(SyncCorePrefetchResult.Fetched)
         }
         h.submit(reply("a"))
@@ -645,5 +653,138 @@ class SyncCoreBackgroundPrefetchQueueTest {
         runCurrent()
         assertEquals(0, h.queue.inFlightCount)
         assertEquals(JsonPrimitive("cancelled"), h.events(SyncCorePrefetchCompletedTraceName).single()["result"])
+    }
+
+    @Test
+    fun anOpenThatJoinsThePrefetchInFlightIsAHit() = runTest {
+        // Review 2 of #6663: the open that joins a prefetch still in flight reports its reuse before the queue
+        // tracked the target as fetched, so it was dropped and the target counted as wasted.
+        val h = Harness(this, backgroundScope)
+        val release = CompletableDeferred<Unit>()
+        h.fetcher.answer = { _, request ->
+            request?.sendAnswer(200, null)
+            release.await()
+            SyncCorePrefetchFetchOutcome(SyncCorePrefetchResult.Fetched)
+        }
+        h.submit(reply("a"))
+        advanceTimeBy(300)
+        runCurrent()
+        assertEquals(1, h.queue.inFlightCount)
+        h.gate.acquire(SharedForegroundThreadKey(serverId = "server-1", threadId = "a")).release()
+        h.queue.onOpenReuse("server-1", "a", servedFromPrefetch = true, reuse = "joined_in_flight")
+        assertEquals(emptyList(), h.events(SyncCorePrefetchOutcomeTraceName), "reported once it is fetched")
+        release.complete(Unit)
+        runCurrent()
+        val outcome = h.events(SyncCorePrefetchOutcomeTraceName).single()
+        assertEquals(JsonPrimitive(true), outcome["hit"])
+        assertEquals(JsonPrimitive(true), outcome["opened"])
+        assertEquals(JsonPrimitive("joined_in_flight"), outcome["reuse"])
+        advanceTimeBy(600_000)
+        runCurrent()
+        assertEquals(1, h.events(SyncCorePrefetchOutcomeTraceName).size, "no second (wasted) outcome when the window closes")
+    }
+
+    @Test
+    fun theFlagTurningOffDropsWhatWaitsBeforeTheBackoffAndAbortsWhatRuns() = runTest {
+        // Review 2 of #6663: the kill switch was read after the background / settle / backoff / pause gates, and
+        // what was in flight kept running.
+        val h = Harness(this, backgroundScope, device = SyncCorePrefetchDeviceState(SyncCorePrefetchNetwork.Metered))
+        h.fetcher.answer = { target, request ->
+            if (target.channelId == "a") {
+                request?.sendAnswer(503, null)
+                SyncCorePrefetchFetchOutcome(SyncCorePrefetchResult.Error)
+            } else {
+                awaitCancellation()
+            }
+        }
+        h.submit(reply("a"), reply("b", distance = 1), reply("c", distance = 2))
+        advanceTimeBy(300)
+        runCurrent()
+        assertEquals(listOf("a"), h.fetchedIds())
+        // 10 s backoff after the 503; "b" and "c" wait.
+        advanceTimeBy(10_000)
+        runCurrent()
+        assertEquals(listOf("a", "b"), h.fetchedIds())
+        assertEquals(1, h.queue.inFlightCount)
+        h.enabled = false
+        h.flagRevision.value += 1
+        runCurrent()
+        assertEquals(emptyList(), h.queue.pendingTargets, "dropped at once")
+        assertEquals(0, h.queue.inFlightCount, "what ran was aborted")
+        assertEquals(
+            JsonPrimitive("cancelled"),
+            h.events(SyncCorePrefetchCompletedTraceName).last()["result"],
+        )
+    }
+
+    @Test
+    fun aKeyClearedWhileItWasCheckedTakesNoToken() = runTest {
+        // Review 2 of #6663: the token was taken even when the reserved key was cleared during isFresh.
+        val h = Harness(this, backgroundScope)
+        val checking = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        h.fetcher.freshCheck = {
+            checking.complete(Unit)
+            release.await()
+            false
+        }
+        h.submit(reply("a"))
+        advanceTimeBy(300)
+        runCurrent()
+        assertTrue(checking.isCompleted)
+        h.queue.clear()
+        release.complete(Unit)
+        runCurrent()
+        assertEquals(emptyList(), h.fetchedIds())
+        assertEquals(4, h.queue.availableTokens)
+    }
+
+    @Test
+    fun clearReportsTheOutcomeOfWhatItDrops() = runTest {
+        // Review 2 of #6663: clear() forgot the fetched targets without an outcome event.
+        val h = Harness(this, backgroundScope)
+        h.submit(task("t"))
+        advanceTimeBy(300)
+        runCurrent()
+        assertEquals(listOf("t"), h.fetchedIds())
+        h.queue.clear()
+        val outcome = h.events(SyncCorePrefetchOutcomeTraceName).single()
+        assertEquals(JsonPrimitive(false), outcome["hit"])
+        assertEquals(JsonPrimitive(false), outcome["opened"])
+        assertEquals(JsonPrimitive("cleared"), outcome["reuse"])
+        advanceTimeBy(600_000)
+        runCurrent()
+        assertEquals(1, h.events(SyncCorePrefetchOutcomeTraceName).size)
+    }
+
+    @Test
+    fun aPrefetchThatSentNothingGivesItsTokenBack() = runTest {
+        val h = Harness(this, backgroundScope)
+        h.fetcher.answer = { _, _ -> SyncCorePrefetchFetchOutcome(SyncCorePrefetchResult.Skipped, errorCode = "fresh") }
+        h.submit(reply("a"))
+        advanceTimeBy(300)
+        runCurrent()
+        assertEquals(listOf("a"), h.fetchedIds())
+        assertEquals(4, h.queue.availableTokens)
+        assertEquals(JsonPrimitive(0), h.events(SyncCorePrefetchCompletedTraceName).single()["requests"])
+    }
+
+    @Test
+    fun theFlagTurningOffDuringABackoffDropsWhatWaitsAtOnce() = runTest {
+        val h = Harness(this, backgroundScope, device = SyncCorePrefetchDeviceState(SyncCorePrefetchNetwork.Metered))
+        h.fetcher.answer = { _, request ->
+            request?.sendAnswer(503, null)
+            SyncCorePrefetchFetchOutcome(SyncCorePrefetchResult.Error)
+        }
+        h.submit(reply("a"), reply("b", distance = 1))
+        advanceTimeBy(300)
+        runCurrent()
+        assertEquals(listOf("a"), h.fetchedIds())
+        advanceTimeBy(1_000)
+        assertEquals(listOf("b"), h.queue.pendingTargets.map { it.channelId }, "waits out the 10 s backoff")
+        h.enabled = false
+        h.flagRevision.value += 1
+        runCurrent()
+        assertEquals(emptyList(), h.queue.pendingTargets, "the kill switch does not wait for the backoff")
     }
 }

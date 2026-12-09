@@ -30,7 +30,7 @@ import kotlin.coroutines.EmptyCoroutineContext
  * task conversation or a reply thread, exactly as its open would, and leaves the answer where that open
  * reads it:
  *
- * - memory: the app-scope payload cache's single-flight prewarm slot ([SharedThreadPayloadStore.prewarm]),
+ * - memory: the app-scope payload cache's single-flight prewarm slot ([SharedThreadPayloadStore.prefetchPrewarm]),
  *   which the open consumes without a request ([SharedThreadPayloadStore.joinOrConsumePrewarmWithOutcome])
  *   or shows as its first frame;
  * - durable: the open's own verified page write ([SharedThreadDataSource.persistEnteredPageIfCurrent],
@@ -97,12 +97,14 @@ internal class ThreadSyncCorePrefetchLoader(
         // context (header, Background, no writes) into it.
         val prefetchRequestElement = currentCoroutineContext()[RaftPrefetchRequestContext]
         val prefetchRequest = prefetchRequestElement ?: EmptyCoroutineContext
-        val result =
+        val prefetched =
             try {
-                payloadCache.prewarm(
+                // A ready prewarm past the open's ready window is fetched again (the open would not take it).
+                payloadCache.prefetchPrewarm(
                     serverId = target.serverId,
                     threadId = target.channelId,
                     ownerScopeId = ownerScopeId,
+                    request = prefetchRequestElement,
                 ) {
                     // This runs on the payload store's scope: the queue counts it as in flight until it ends,
                     // and an aborted prefetch (owner change, app backgrounded) does not start it.
@@ -138,10 +140,20 @@ internal class ThreadSyncCorePrefetchLoader(
                 throw throwable
             }
         persistEnteredPage(ticket, enteredPage, basePayload, context)
+        val result = prefetched.result
         diagnosticsLogger(
             "sync_core_prefetch_load kind=${target.kind.wireValue} target=${target.channelId.take(8)} " +
-                "result=${result.threadDiagnosticsResult()} durable=${enteredPage != null && ticket != null}"
+                "result=${result.threadDiagnosticsResult()} source=${prefetched.source.name} " +
+                "durable=${enteredPage != null && ticket != null}"
         )
+        // Nothing of the prefetch's own was fetched: not a prefetched target (no token's worth, no outcome).
+        when (prefetched.source) {
+            SharedThreadPrefetchSource.Fetched -> Unit
+            SharedThreadPrefetchSource.ReadyFresh ->
+                return SyncCorePrefetchFetchOutcome(SyncCorePrefetchResult.Skipped, errorCode = "fresh")
+            SharedThreadPrefetchSource.JoinedInFlight ->
+                return SyncCorePrefetchFetchOutcome(SyncCorePrefetchResult.Skipped, errorCode = "joined_prewarm")
+        }
         return when (result) {
             is DataResult.Content -> SyncCorePrefetchFetchOutcome(SyncCorePrefetchResult.Fetched)
             is DataResult.Empty -> SyncCorePrefetchFetchOutcome(SyncCorePrefetchResult.Empty, errorCode = result.reason.name)

@@ -145,6 +145,8 @@ internal class ThreadRouteEventHandler(
     val haptics: RaftHaptics? = null,
     val threadLimitLocked: Boolean = false,
     val onJointSurface: Boolean = false,
+    /** #proj-mobile:#604: the page's last prefetch viewport report (kept across compositions). */
+    val syncCorePrefetchMemory: ThreadSyncCorePrefetchViewportMemory? = null,
 ) {
     val renderSlice by renderSliceState
     var pendingReactionKeys by pendingReactionKeysState
@@ -332,6 +334,7 @@ internal class ThreadRouteEventHandler(
                         visibleMessageIds = decodeThreadSyncCorePrefetchViewport(itemId),
                         messages = renderedTimelineSlice.messages,
                         linkedTasks = linkedTasksProjection,
+                        memory = syncCorePrefetchMemory,
                     )?.let { intent -> threadViewModel.dispatch(intent) }
                     return@ThreadPageContent
                 }

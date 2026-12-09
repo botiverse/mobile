@@ -73,7 +73,14 @@ private object IosSyncCorePrefetchNetworkPath {
                 }
             }
         if (!shouldStart) return
-        val created = nw_path_monitor_create() ?: return
+        val created = nw_path_monitor_create()
+        if (created == null) {
+            // No path monitor: the network cannot be read at all. Unknown but allowed (one at a time, as on a
+            // metered link) rather than "undetermined" forever, which would re-poll every second.
+            synchronized(lock) { latest = SyncCorePrefetchDeviceState(network = SyncCorePrefetchNetwork.Metered) }
+            updateCount.update { it + 1 }
+            return
+        }
         synchronized(lock) { monitor = created }
         nw_path_monitor_set_update_handler(created) { path ->
             val state =

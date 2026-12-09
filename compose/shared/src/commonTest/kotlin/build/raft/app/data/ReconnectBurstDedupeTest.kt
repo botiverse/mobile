@@ -155,6 +155,31 @@ class ReconnectBurstDedupeTest {
         assertEquals(2, executor.calls("channels/$channel"), "the queued prefetch still answers its own caller")
     }
 
+    @Test
+    fun anOpenCannotTakeOverAPrefetchWhoseReadIsHeldByTheBurstCap() = runTest {
+        // Review 2 of #6663: an open joined a prefetch whose Background GET the scheduler still held, and waited
+        // up to 5 s for it. The prefetch says whether a read of it waits unsent; only then may an open join it.
+        val executor = HeldExecutor()
+        val scheduler = RaftRequestScheduler(nowMillis = { testScheduler.currentTime })
+        val client = client(executor, scheduler)
+        scheduler.limitBackgroundFor(durationMillis = 15_000L, maxInFlight = 1)
+
+        val holder = async { client.request(DataRequestPriority.Background, "channels/c1/threads") }
+        runCurrent()
+        val request = RaftPrefetchRequestContext(RaftPrefetchTier.P1)
+        val prefetch = async { withContext(request) { client.request(DataRequestPriority.Foreground, "messages/channel/c2") } }
+        runCurrent()
+        assertEquals(0, executor.calls("messages/channel/c2"), "held behind the cap")
+        assertEquals(1, request.unsentRequests)
+        assertEquals(false, request.tryTakeOverForOpen(), "the open must fetch for itself")
+
+        executor.release.complete(Unit)
+        listOf(holder, prefetch).awaitAll()
+        assertEquals(0, request.unsentRequests)
+        assertEquals(1, request.sent)
+        assertEquals(true, request.tryTakeOverForOpen())
+    }
+
     private fun TestScope.client(
         executor: RaftHttpExecutor,
         scheduler: RaftRequestScheduler,

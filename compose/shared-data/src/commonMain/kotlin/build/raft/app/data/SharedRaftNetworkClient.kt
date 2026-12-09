@@ -34,6 +34,8 @@ import build.raft.app.network.combineDownloadedChunks
 import build.raft.app.network.raftStreamingGet
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.withContext
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.time.TimeSource
 
 @RaftCoreInternalApi const val RAFT_UPLOAD_SCHEDULER_DISPATCH_MARGIN_MILLIS = 15_000L
@@ -304,20 +306,29 @@ import kotlin.time.TimeSource
                 errorBodyText = RaftPrefetchWriteRefusedBody,
             )
         }
+        // An open that took this prefetch over waits on it: its reads go out as the open's own (the caller's
+        // priority, no prefetch header), never behind the Background lane.
+        val ticket = prefetch.beginRequest()
         val response =
-            requestInternalResolved(
-                priority = DataRequestPriority.Background,
-                path = path,
-                method = method,
-                query = query,
-                serverIdOverride = serverIdOverride,
-                bodyText = bodyText,
-                expectedAuthority = expectedAuthority,
-                extraHeaders = extraHeaders + prefetch.headers(),
-                totalTimeoutMillis = totalTimeoutMillis,
-                perAttemptTimeoutMillis = perAttemptTimeoutMillis,
-                includeServerId = includeServerId,
-            )
+            try {
+                withContext(ticket ?: EmptyCoroutineContext) {
+                    requestInternalResolved(
+                        priority = if (ticket != null) DataRequestPriority.Background else priority,
+                        path = path,
+                        method = method,
+                        query = query,
+                        serverIdOverride = serverIdOverride,
+                        bodyText = bodyText,
+                        expectedAuthority = expectedAuthority,
+                        extraHeaders = if (ticket != null) extraHeaders + prefetch.headers() else extraHeaders,
+                        totalTimeoutMillis = totalTimeoutMillis,
+                        perAttemptTimeoutMillis = perAttemptTimeoutMillis,
+                        includeServerId = includeServerId,
+                    )
+                }
+            } finally {
+                ticket?.close()
+            }
         prefetch.noteAnswer(response.code, response.raftRetryAfterMillis())
         return response
     }
@@ -485,7 +496,9 @@ import kotlin.time.TimeSource
                             random = primaryRetryRandom,
                             nowEpochMillis = nowMillis,
                         )
-                    if (delayMillis != null) {
+                    // #proj-mobile:#604: an aborted background prefetch does not keep retrying.
+                    val prefetchAborted = currentCoroutineContext()[RaftPrefetchRequestContext]?.aborted == true
+                    if (delayMillis != null && !prefetchAborted) {
                         retryState =
                             PrimaryReadRetryState(
                                 retries = retryState.retries + 1,
@@ -557,6 +570,8 @@ import kotlin.time.TimeSource
                 if (!expectedAuthority.matchesCurrentEnvironment(currentBaseUrl())) {
                     return@scheduled routeEnvironmentChangedResponse()
                 }
+                // #proj-mobile:#604: a prefetch read this coroutine itself puts on the wire (not one it joined).
+                currentCoroutineContext()[RaftPrefetchSendTicket]?.markSent()
                 val transportResponse =
                     authMiddleware(requestBaseUrl).request(
                         serverIdOverride = serverIdOverride,

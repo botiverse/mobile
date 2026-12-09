@@ -4670,6 +4670,7 @@ private fun SharedThreadRouteContentContent(
     // local function: a method of its own, so this one only loads what it captures for the call
     // (no remembered lambdas here). data and callbacks are immutable: data.bridge is `bridge`.
     val settingsPageLinkKey = "thread-settings:$threadInstanceKey"
+    val syncCorePrefetchMemory = rememberThreadSyncCorePrefetchViewportMemory()
     fun buildThreadRouteEventHandler(): ThreadRouteEventHandler =
         ThreadRouteEventHandler(
             bridge = data.bridge,
@@ -4727,6 +4728,7 @@ private fun SharedThreadRouteContentContent(
             taskAssigneeOptions = taskAssigneeOptions,
             renderedThread = renderedThread,
             linkNavigator = linkNavigator,
+            syncCorePrefetchMemory = syncCorePrefetchMemory,
             renderedTimelineSlice = renderedTimelineSlice,
             filesViewModel = filesViewModel,
             routeAuthRequiredFn = { result -> routeAuthRequired(result) },
@@ -4761,6 +4763,12 @@ private fun SharedThreadRouteContentContent(
                 ),
         )
     val threadRouteEventHandler = buildThreadRouteEventHandler()
+    ThreadSyncCorePrefetchRefreshEffect(
+        flagRevision = sharedStores.syncCorePrefetchQueue.flagRevision,
+        linkedTasks = linkedTasksProjection,
+        handler = threadRouteEventHandler,
+        memory = syncCorePrefetchMemory,
+    )
     val stableOnThreadEvent = rememberStableThreadEventHandler(threadRouteEventHandler)
     val stableOnComposerEvent = rememberStableComposerEventHandler(threadRouteComposerActions)
     val stableSuspendCallbacks = rememberStableThreadSuspendCallbacks(bridge = bridge, threadViewModel = threadViewModel)

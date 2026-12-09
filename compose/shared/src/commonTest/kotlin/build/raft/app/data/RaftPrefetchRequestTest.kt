@@ -107,9 +107,64 @@ class RaftPrefetchRequestTest {
         request.noteAnswer(503, null)
         request.noteAnswer(429, 7_000L)
         request.noteAnswer(200, null)
-        assertEquals(4, request.sent)
+        assertEquals(0, request.sent, "an answer alone is not a request this prefetch sent")
         assertEquals(429, request.status)
         assertEquals(7_000L, request.retryAfterMillis)
+    }
+
+    @Test
+    fun anAbortedPrefetchStopsRetryingAPrimaryUnavailableRead() = runTest {
+        // Review 2 of #6663: the primary-unavailable read retry loop ignored the prefetch's abort.
+        val request = RaftPrefetchRequestContext(RaftPrefetchTier.P1)
+        val executor =
+            RecordingExecutor(
+                RaftHttpExecutorResponse(
+                    code = 503,
+                    bodyText = null,
+                    errorBodyText = """{"code":"primary_unavailable","error":"Primary database is temporarily unavailable."}""",
+                ),
+                onCall = { request.abort() },
+            )
+        val sleeps = mutableListOf<Long>()
+        val client = client(executor, primaryRetrySleep = { sleeps += it })
+
+        val response = withContext(request) { client.request(DataRequestPriority.Background, "messages/channel/thread-1") }
+
+        assertEquals(503, response.code)
+        assertEquals(1, executor.calls.size, "aborted while the first answer came back: no retry")
+        assertEquals(emptyList(), sleeps)
+    }
+
+    @Test
+    fun aJoinedChannelDetailAnswerIsNotARequestOfThePrefetch() = runTest {
+        // Review 2 of #6663: `requests` counted a read the prefetch joined (or took from the coalescer's cache).
+        val channel = "550e8400-e29b-41d4-a716-446655440010"
+        val executor = RecordingExecutor()
+        val client = client(executor)
+        client.request(DataRequestPriority.Foreground, "channels/$channel")
+        val request = RaftPrefetchRequestContext(RaftPrefetchTier.P1)
+
+        val response = withContext(request) { client.request(DataRequestPriority.Foreground, "channels/$channel") }
+
+        assertEquals(200, response.code)
+        assertEquals(1, executor.calls.size, "answered by the coalescer")
+        assertEquals(0, request.sent)
+        assertEquals(0, request.unsentRequests)
+    }
+
+    @Test
+    fun aPrefetchTakenOverByAnOpenSendsItsLaterReadsAsTheOpens() = runTest {
+        val executor = RecordingExecutor()
+        val client = client(executor)
+        val request = RaftPrefetchRequestContext(RaftPrefetchTier.P1)
+        withContext(request) { client.request(DataRequestPriority.Foreground, "messages/channel/thread-1") }
+        assertTrue(request.tryTakeOverForOpen(), "nothing of it waits unsent")
+
+        withContext(request) { client.request(DataRequestPriority.Foreground, "messages/channel/thread-1/replies") }
+
+        val later = executor.calls.last()
+        assertEquals(RaftRequestPriority.Foreground, later.priority)
+        assertNull(later.headers[RaftPrefetchHeader])
     }
 
     @Test
@@ -118,7 +173,10 @@ class RaftPrefetchRequestTest {
         assertTrue(RaftPrefetchHeader in RaftFetchObservabilityHeaders)
     }
 
-    private fun TestScope.client(executor: RaftHttpExecutor): SharedRaftNetworkClient =
+    private fun TestScope.client(
+        executor: RaftHttpExecutor,
+        primaryRetrySleep: suspend (Long) -> Unit = {},
+    ): SharedRaftNetworkClient =
         SharedRaftNetworkClient(
             sessionStore =
                 InMemoryRaftAuthSessionStore(
@@ -134,12 +192,14 @@ class RaftPrefetchRequestTest {
             requestScheduler = RaftRequestScheduler(nowMillis = { testScheduler.currentTime }),
             executor = executor,
             inFlightGets = RaftInFlightGetDedupe(nowMillis = { testScheduler.currentTime }),
+            primaryRetrySleep = primaryRetrySleep,
         )
 
     private class Call(val priority: RaftRequestPriority, val url: String, val method: String, val headers: Map<String, String>)
 
     private class RecordingExecutor(
         private val answer: RaftHttpExecutorResponse = RaftHttpExecutorResponse(code = 200, bodyText = "{}", errorBodyText = null),
+        private val onCall: () -> Unit = {},
     ) : RaftHttpExecutor {
         val calls = mutableListOf<Call>()
 
@@ -152,6 +212,7 @@ class RaftPrefetchRequestTest {
             jsonBody: Boolean
         ): RaftHttpExecutorResponse {
             calls += Call(priority, url, method.uppercase(), headers)
+            onCall()
             return answer
         }
 
