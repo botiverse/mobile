@@ -2203,8 +2203,19 @@ internal class SharedThreadStore(
             (lastRoutePayload ?: currentPayload)
                 .withRouteIntentFrom(routeCandidatePayload)
                 .withoutTransientLocalSendingMessages()
-        reducePayloadPatch { currentPayload ->
-            currentPayload.withRouteIntentFrom(routeCandidatePayload)
+        val provenance = dataSource.currentReplyCacheProvenance()
+        reducePayloadPatch { current ->
+            val withIntent = current.withRouteIntentFrom(routeCandidatePayload)
+            val targetLocalId = withIntent.focusedMessageId?.takeIf { it.isLocalPendingSendMessageId() }
+            if (targetLocalId != null && provenance != null && withIntent.messages.none { it.id == targetLocalId }) {
+                dataSource.restorePendingLocalSends(
+                    provenance = provenance,
+                    route = withIntent.resolveThreadRouteIdentity(),
+                    canonicalPayload = withIntent,
+                )
+            } else {
+                withIntent
+            }
         }
     }
 
@@ -2822,6 +2833,19 @@ internal class SharedThreadStore(
                                                         merged
                                                     }
                                                 }
+                                        } else if (result is DataResult.Empty && result.reason == EmptyReason.NoMessages) {
+                                            val retainedLocal =
+                                                foldedNextPayload.messages
+                                                    .withRetainedTransientLocalSendingMessagesFrom(currentPayload.messages)
+                                                    .withRetainedLocalFailedMessagesFrom(currentPayload.messages)
+                                            if (retainedLocal.isEmpty()) {
+                                                foldedNextPayload
+                                            } else {
+                                                foldedNextPayload.copy(
+                                                    status = "content",
+                                                    messages = retainedLocal,
+                                                )
+                                            }
                                         } else {
                                             foldedNextPayload
                                         }

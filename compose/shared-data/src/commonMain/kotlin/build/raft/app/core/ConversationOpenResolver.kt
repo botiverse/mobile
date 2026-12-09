@@ -25,7 +25,8 @@ import build.raft.app.model.isInternalJointStorageIdentity
     MessageLink,
     // The personal assistant's otter on a composer: opens the owner's DM with the assistant.
     AssistantOtter,
-    // A Drafts row (drafts_section_v0): opens where the draft was typed, at the latest messages.
+    // A Drafts row (drafts_section_v0): composer drafts open at the latest messages (`messageId == null`);
+    // failed-send rows carry their local send id to scroll to and highlight the failed bubble.
     Draft
 }
 
@@ -399,10 +400,10 @@ private fun ConversationOpenSourceMessageIdentity.resolveOpenAnchorMessageId(
         ConversationOpenSource.Markdown,
         ConversationOpenSource.ParentConversation,
         ConversationOpenSource.AuthResume,
-        ConversationOpenSource.MessageLink -> messageId
+        ConversationOpenSource.MessageLink,
+        ConversationOpenSource.Draft -> messageId
         ConversationOpenSource.AppShortcut,
-        ConversationOpenSource.AssistantOtter,
-        ConversationOpenSource.Draft -> null
+        ConversationOpenSource.AssistantOtter -> null
     }?.takeIf { it.isNotBlank() }
 
 private fun InboxItem.toActivityOpenThreadLaunchOriginFallback(): ThreadLaunchOriginFallback? {

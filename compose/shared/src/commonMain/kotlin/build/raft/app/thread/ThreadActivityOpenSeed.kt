@@ -563,5 +563,6 @@ internal fun activitySeedAuthorName(
  */
 internal fun RaftThreadScreenPayload.lacksFocusedAnchor(): Boolean {
     val anchor = focusedMessageId?.takeIf { it.isNotBlank() } ?: return false
+    if (anchor.isLocalPendingSendMessageId()) return false
     return messages.none { it.id == anchor } && originMessage?.id != anchor && parentMessageId != anchor
 }
