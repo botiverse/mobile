@@ -25,7 +25,9 @@ import kotlinx.coroutines.launch
  * Mirrors slock desktop `apps/desktop/src/main/webPreviewRaftSignIn.ts` and web
  * `packages/web/src/features/desktopBrowserSignIn/DesktopBrowserSignInHost.tsx`:
  * - Pending lock (one in-flight server check per page; dropping a shown sheet triggers quiet period).
- * - 10 s quiet period after a shown request ends or a server/registration refusal.
+ * - 10 s quiet period after a non-approved shown request ends or a server/registration refusal;
+ *   successful silent consent-skip arms a separate 10 s silent-skip quiet period so consecutive
+ *   sign-ins fall back to the sheet without being blocked.
  * - 10 min request lifetime matching the server authorization code lifetime.
  * - Main-frame document commit, page close, account switch, or environment change drops any pending
  *   or shown request immediately (nothing loaded).
@@ -38,7 +40,7 @@ import kotlinx.coroutines.launch
 /** A pending request lives this long: the server's authorization code lifetime (slock `REQUEST_LIFETIME_MS`). */
 internal const val RAFT_SIGN_IN_REQUEST_LIFETIME_MS: Long = 10 * 60_000L
 
-/** After a shown request ends or the server refuses one, this page raises nothing for this long (slock `RAISE_AGAIN_AFTER_MS`). */
+/** After a non-approved shown request ends or the server refuses one, this page raises nothing for this long; after a silent consent-skip succeeds, silent skip pauses for this long so a consecutive sign-in shows the sheet instead (slock `RAISE_AGAIN_AFTER_MS`). */
 internal const val RAFT_SIGN_IN_RAISE_AGAIN_AFTER_MS: Long = 10_000L
 
 /** Tapjacking guard on Continue: disabled for 1 s after first ready and again after app resume (slock `APPROVE_AFTER_MS`). */
@@ -218,6 +220,7 @@ internal class RaftBrowserSignInSession(
 
     private var pageGeneration: Long = 0L
     private var quietUntilMs: Long = Long.MIN_VALUE
+    private var silentSkipQuietUntilMs: Long = Long.MIN_VALUE
     private var pending: PendingRequest? = null
     private var closed: Boolean = false
 
@@ -496,7 +499,7 @@ internal class RaftBrowserSignInSession(
                 setupQuery = setupQuery,
                 servers = currentPending.servers,
                 effectivePreferredServerId = effectivePreferredServerId,
-                allowServerSkipEarlyExit = true,
+                allowServerSkipEarlyExit = nowMs() >= silentSkipQuietUntilMs,
             )
         if (!isPendingLive(currentPending)) return
 
@@ -508,12 +511,16 @@ internal class RaftBrowserSignInSession(
         }
 
         val skipTarget =
-            raftSignInSkipTarget(
-                request = setupRequest,
-                lookups = foundLookups.map { it.toRuleLookup() },
-                servers = currentPending.servers.map { RaftSignInServer(it.id, it.slug) },
-                preferredServerId = effectivePreferredServerId,
-            )
+            if (nowMs() >= silentSkipQuietUntilMs) {
+                raftSignInSkipTarget(
+                    request = setupRequest,
+                    lookups = foundLookups.map { it.toRuleLookup() },
+                    servers = currentPending.servers.map { RaftSignInServer(it.id, it.slug) },
+                    preferredServerId = effectivePreferredServerId,
+                )
+            } else {
+                null
+            }
         if (skipTarget != null) {
             val approveTarget =
                 when (skipTarget) {
@@ -528,7 +535,8 @@ internal class RaftBrowserSignInSession(
                 val successUrl = raftSignInSuccessUrl(approved.returnUrl, approved.code, setupQuery.state)
                 val validatedUrl = successUrl?.let { raftSignInResultUrl(it, answer.returnUrl, raftHostsProvider()) }
                 if (validatedUrl != null) {
-                    forgetPending(currentPending, armQuiet = true)
+                    forgetPending(currentPending, armQuiet = false)
+                    silentSkipQuietUntilMs = maxOf(silentSkipQuietUntilMs, nowMs() + RAFT_SIGN_IN_RAISE_AGAIN_AFTER_MS)
                     _uiState.value = _uiState.value.copy(resolving = false)
                     val loadRefusal = loadAnswer(currentPending, validatedUrl)
                     logEvent(if (loadRefusal == null) "completed" else "dropped", currentPending, loadRefusal)
@@ -632,7 +640,7 @@ internal class RaftBrowserSignInSession(
                         val expectedReturnUrl = active.returnUrl ?: setupRequest.returnUrl
                         val successUrl = raftSignInSuccessUrl(outcome.returnUrl, outcome.code, setupQuery.state)
                         val validatedUrl = successUrl?.let { raftSignInResultUrl(it, expectedReturnUrl, raftHostsProvider()) }
-                        forgetPending(active, armQuiet = true)
+                        forgetPending(active, armQuiet = validatedUrl == null)
                         _uiState.value = _uiState.value.copy(sheet = null)
                         val unloaded = loadAnswer(active, validatedUrl)
                         logEvent(if (unloaded == null) "completed" else "dropped", active, unloaded)
