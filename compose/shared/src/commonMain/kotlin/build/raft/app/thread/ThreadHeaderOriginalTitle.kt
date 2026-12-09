@@ -1,6 +1,8 @@
 package build.raft.app.thread
 
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.ExperimentalAnimationApi
+import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
@@ -23,6 +25,9 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.AlignmentLine
+import androidx.compose.ui.layout.FirstBaseline
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -32,13 +37,12 @@ import androidx.compose.ui.semantics.expand
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
+import build.raft.designsystem.components.RaftAvatarSize
 import build.raft.designsystem.components.RaftHoverTier
 import build.raft.designsystem.components.RaftTooltip
 import build.raft.designsystem.components.raftClickable
@@ -55,6 +59,14 @@ import build.raft.app.data.extractQuoteReplyPreviewText
 import build.raft.app.externalAuthorShownName
 import build.raft.app.get
 import build.raft.app.markdown.markdownToPreviewText
+import build.raft.app.members.EmptyRaftMemberAvatarResolver
+import build.raft.app.members.RaftMemberAvatar
+import build.raft.app.members.RaftMemberAvatarIdentity
+import build.raft.app.members.RaftMemberAvatarResolver
+import build.raft.app.model.MemberKind
+import build.raft.app.MemberKindWireContract
+import build.raft.app.parsedMemberKindOrNull
+import build.raft.app.projectedMemberKindOrNull
 import build.raft.app.origin
 import build.raft.app.post
 import build.raft.app.rememberExternalAuthorFallbackName
@@ -62,6 +74,7 @@ import build.raft.app.reportUnknownTypeDropped
 import build.raft.app.resources.*
 import build.raft.app.strictProjectionDiagnosticsLogger
 import build.raft.app.toJson
+import build.raft.app.withRaftFontWeight
 import kotlinx.coroutines.flow.distinctUntilChanged
 
 /*
@@ -69,9 +82,15 @@ import kotlinx.coroutines.flow.distinctUntilChanged
  * `threadHeaderTitle.ts` / `ThreadPanelHeader.tsx`): "Thread" while the message the thread started
  * from is in view at the top of the replies; once it scrolls out of view, its sender and first line
  * ("Juno: Can we ship…") on one line, ellipsized. Only the words change (the head keeps its height
- * and its "#channel · N replies" line); the two faces cross-fade. No avatar and no Agent tag, as a
- * reply's author name. Its accessible name is the words shown with "Thread:" before them; the head
- * is not a live region, so the change is not announced.
+ * and its "#channel · N replies" line); the two faces cross-fade. Its accessible name is the words
+ * shown with "Thread:" before them; the head is not a live region, so the change is not announced.
+ *
+ * Phone deviation from web (#proj-mobile:#610): the swapped face draws the sender's small avatar and
+ * name, then the first line, with no separator between them (web writes "Juno: Can we…" with the
+ * localized `titleOriginalSeparator`, which in zh / ja is the full-width "：" and read as a wide gap
+ * in a phone top bar). The avatar is the one the pull-down under the title draws for the same
+ * message ([RaftMemberAvatar]); no Agent tag, as a reply's author name. The separator string stays
+ * for the textual forms only (the semantics text and the iOS native bar's plain title).
  */
 
 /** What the title can say about the thread's original message (web `ThreadHeaderOriginal`). */
@@ -88,6 +107,10 @@ internal sealed interface ThreadHeaderOriginal {
         val sender: String,
         val text: String,
         val behindHistory: Boolean = false,
+        /** The sender's face: kind (null draws the labeled face), id and the avatar the message carries. */
+        val senderKind: MemberKind? = null,
+        val senderId: String? = null,
+        val senderAvatarWireValue: String? = null,
     ) : ThreadHeaderOriginal
 
     /** Retracted or gone: the title stays "Thread"; the place name only opens the conversation. */
@@ -137,7 +160,14 @@ internal fun resolveThreadHeaderOriginal(
             setOf(origin.authorId)
         ) ?: return null
     val text = threadHeaderOriginalFirstLine(origin.body, origin.attachments, imageLabel, fileLabel) ?: return null
-    return ThreadHeaderOriginal.Shown(messageId = origin.id, sender = sender, text = text)
+    return ThreadHeaderOriginal.Shown(
+        messageId = origin.id,
+        sender = sender,
+        text = text,
+        senderKind = origin.authorKind.projectedMemberKindOrNull(),
+        senderId = origin.authorId.takeIf { it.isNotBlank() },
+        senderAvatarWireValue = origin.avatarWireValue,
+    )
 }
 
 /**
@@ -154,7 +184,15 @@ internal fun threadHeaderHiddenOriginal(
         threadHeaderSafeTitleOrNull(hiddenTarget.senderName, setOf(hiddenTarget.senderId))
             ?: unknownSenderLabel.takeIf { it.isNotBlank() }
             ?: return null
-    return ThreadHeaderOriginal.Shown(messageId = hiddenTarget.messageId, sender = sender, text = text, behindHistory = true)
+    return ThreadHeaderOriginal.Shown(
+        messageId = hiddenTarget.messageId,
+        sender = sender,
+        text = text,
+        behindHistory = true,
+        senderKind = hiddenTarget.senderType.parsedMemberKindOrNull(MemberKindWireContract.MessageSender),
+        senderId = hiddenTarget.senderId.takeIf { it.isNotBlank() },
+        senderAvatarWireValue = hiddenTarget.senderAvatarUrl,
+    )
 }
 
 /**
@@ -412,6 +450,7 @@ internal fun threadHeaderOriginalTitleText(original: ThreadHeaderOriginal.Shown,
  * its sender (the title's weight) and first line (medium), ellipsized on one line. The faces
  * cross-fade (Compose follows the system's "remove animations" on Android). [state] null: [normalTitle].
  */
+@OptIn(ExperimentalAnimationApi::class)
 @Composable
 internal fun ThreadHeaderTitleText(
     normalTitle: String,
@@ -422,6 +461,9 @@ internal fun ThreadHeaderTitleText(
     pullable: Boolean = false,
     pullOpen: Boolean = false,
     onTogglePull: (() -> Unit)? = null,
+    /** Scopes the sender avatar's directory read and image cache (the pull-down's `avatarServerId`). */
+    avatarServerId: String? = null,
+    memberAvatarResolver: RaftMemberAvatarResolver = EmptyRaftMemberAvatarResolver,
 ) {
     val original = state?.original
     val shown = (original as? ThreadHeaderOriginal.Shown)?.takeIf { state.swapped }
@@ -454,10 +496,9 @@ internal fun ThreadHeaderTitleText(
         return
     }
     if (!pullable) {
-        Crossfade(
-            targetState = shown,
+        updateTransition(shown, label = "threadHeaderTitle").Crossfade(
             animationSpec = tween(ThreadHeaderTitleFadeMillis),
-            label = "threadHeaderTitle",
+            contentKey = ::threadHeaderTitleFaceKey,
             modifier =
                 modifier
                     .testTag(ThreadHeaderTitleTestTag)
@@ -468,13 +509,7 @@ internal fun ThreadHeaderTitleText(
                         text = AnnotatedString(visibleText)
                     },
         ) { face ->
-            Text(
-                text = face?.let { threadHeaderOriginalTitleAnnotated(it, separator) } ?: AnnotatedString(normalTitle),
-                style = style,
-                color = color,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            ThreadHeaderTitleFace(face, normalTitle, style, color, avatarServerId, memberAvatarResolver)
         }
         return
     }
@@ -515,29 +550,120 @@ internal fun ThreadHeaderTitleText(
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Crossfade(
-                targetState = shown,
+            updateTransition(shown, label = "threadHeaderTitle").Crossfade(
                 animationSpec = tween(ThreadHeaderTitleFadeMillis),
-                label = "threadHeaderTitle",
+                contentKey = ::threadHeaderTitleFaceKey,
                 modifier = Modifier.weight(1f, fill = false).clearAndSetSemantics {},
             ) { face ->
-                Text(
-                    text = face?.let { threadHeaderOriginalTitleAnnotated(it, separator) } ?: AnnotatedString(normalTitle),
-                    style = style,
-                    color = color,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                ThreadHeaderTitleFace(face, normalTitle, style, color, avatarServerId, memberAvatarResolver)
             }
             ThreadHeaderTitleChevron(open = pullOpen)
         }
     }
 }
 
-private fun threadHeaderOriginalTitleAnnotated(original: ThreadHeaderOriginal.Shown, separator: String): AnnotatedString =
-    buildAnnotatedString {
-        append(original.sender)
-        append(separator)
-        // web: the message's words are medium, the sender keeps the title's weight.
-        withStyle(SpanStyle(fontWeight = FontWeight.Medium)) { append(original.text) }
+/**
+ * What makes a new face of the title: the message and its words. The sender's face data (kind, id,
+ * avatar) is not part of it, so an avatar that arrives later updates in place instead of fading
+ * the whole title again.
+ */
+private fun threadHeaderTitleFaceKey(face: ThreadHeaderOriginal.Shown?): Any? =
+    face?.let { Triple(it.messageId, it.sender, it.text) }
+
+/** One face of the title: [normalTitle] (null [face]) or the original's avatar, sender and first line. */
+@Composable
+private fun ThreadHeaderTitleFace(
+    face: ThreadHeaderOriginal.Shown?,
+    normalTitle: String,
+    style: TextStyle,
+    color: Color,
+    avatarServerId: String?,
+    memberAvatarResolver: RaftMemberAvatarResolver,
+) {
+    if (face == null) {
+        Text(text = normalTitle, style = style, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        return
     }
+    val textStyle = remember(style) { style.withRaftFontWeight(FontWeight.Medium) }
+    Layout(
+        content = {
+            RaftMemberAvatar(
+                identity = RaftMemberAvatarIdentity(face.senderKind, face.senderId, serverId = avatarServerId),
+                label = face.sender,
+                avatarSize = ThreadHeaderTitleAvatarSize.edge,
+                carriedAvatarWireValue = face.senderAvatarWireValue,
+                resolver = memberAvatarResolver,
+            )
+            // The sender keeps the title's weight; web: the message's words are medium (the Space Grotesk
+            // Medium face: a bare fontWeight on the bold family still drew bold).
+            Text(text = face.sender, style = style, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                text = face.text,
+                style = textStyle,
+                color = color,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        },
+    ) { measurables, constraints ->
+        val (avatarMeasurable, nameMeasurable, textMeasurable) = measurables
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val avatar = avatarMeasurable.measure(loose)
+        val avatarGap = ThreadHeaderTitleAvatarGap.roundToPx()
+        val textGap = ThreadHeaderTitleTextGap.roundToPx()
+        val maxWidth = if (constraints.hasBoundedWidth) constraints.maxWidth else Constraints.Infinity
+        val words = (maxWidth - avatar.width - avatarGap).coerceAtLeast(0)
+        val name =
+            nameMeasurable.measure(
+                loose.copy(
+                    maxWidth =
+                        if (maxWidth == Constraints.Infinity) {
+                            Constraints.Infinity
+                        } else {
+                            threadHeaderTitleNameMaxWidth(
+                                wordsWidth = words,
+                                textNaturalWidth = textMeasurable.maxIntrinsicWidth(constraints.maxHeight),
+                                textGap = textGap,
+                            )
+                        }
+                )
+            )
+        val textMax =
+            if (maxWidth == Constraints.Infinity) Constraints.Infinity else (words - name.width - textGap).coerceAtLeast(0)
+        val text = textMeasurable.measure(loose.copy(maxWidth = textMax))
+        val width =
+            (avatar.width + avatarGap + name.width + (if (text.width > 0) textGap + text.width else 0))
+                .coerceIn(constraints.minWidth, maxWidth)
+        val height = maxOf(avatar.height, name.height, text.height).coerceIn(constraints.minHeight, constraints.maxHeight)
+        val nameY = (height - name.height) / 2
+        val nameBaseline = name[FirstBaseline]
+        val alignment: Map<AlignmentLine, Int> =
+            if (nameBaseline == AlignmentLine.Unspecified) emptyMap() else mapOf(FirstBaseline to nameY + nameBaseline)
+        layout(width, height, alignment) {
+            avatar.placeRelative(0, (height - avatar.height) / 2)
+            val nameX = avatar.width + avatarGap
+            name.placeRelative(nameX, nameY)
+            text.placeRelative(nameX + name.width + textGap, (height - text.height) / 2)
+        }
+    }
+}
+
+/**
+ * The sender's widest: all the room when the first line fits beside it; else it leaves the first
+ * line its natural width, up to [ThreadHeaderTitleTextShare] of the words' room, so a long name
+ * ellipsizes before the first line is squeezed out.
+ */
+internal fun threadHeaderTitleNameMaxWidth(wordsWidth: Int, textNaturalWidth: Int, textGap: Int): Int {
+    val reserved = minOf(textNaturalWidth + textGap, (wordsWidth * ThreadHeaderTitleTextShare).toInt())
+    return (wordsWidth - reserved).coerceAtLeast(0)
+}
+
+/** 19dp, raft-ui `xs`: the size of a face beside one line of headline text. */
+private val ThreadHeaderTitleAvatarSize = RaftAvatarSize.Xs
+private val ThreadHeaderTitleAvatarGap = 6.dp
+
+/** About a space of the headline: the gap between the sender and the first line, in place of ":". */
+private val ThreadHeaderTitleTextGap = 5.dp
+
+/** The share of the words' room a long first line keeps against a long sender name. */
+private const val ThreadHeaderTitleTextShare = 0.4f

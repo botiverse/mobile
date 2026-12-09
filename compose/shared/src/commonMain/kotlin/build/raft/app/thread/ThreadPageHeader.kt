@@ -348,6 +348,8 @@ internal fun ThreadPageHeader(
     activityMutedIndicatorVisible: Boolean = payload.threadActivityMutedIndicatorVisible(null),
     agentStatusResolver: RaftAgentStatusResolver = EmptyRaftAgentStatusResolver,
     memberAvatarResolver: RaftMemberAvatarResolver = EmptyRaftMemberAvatarResolver,
+    /** Scopes the swapped title's sender avatar (directory read, image cache). */
+    avatarServerId: String? = null,
     applyTopSafeArea: Boolean = true,
     showActions: Boolean = true,
     /** False for a channel / DM shown as the detail pane of a split (list on its left), as on web desktop. */
@@ -946,6 +948,8 @@ internal fun ThreadPageHeader(
                             pullable = pullable,
                             pullOpen = pullOpen,
                             onTogglePull = toggleOriginalPull,
+                            avatarServerId = avatarServerId,
+                            memberAvatarResolver = memberAvatarResolver,
                         )
                         if (
                             loungeHeader == null &&

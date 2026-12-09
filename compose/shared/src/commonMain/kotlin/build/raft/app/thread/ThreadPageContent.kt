@@ -1284,6 +1284,7 @@ private fun rememberThreadPageContentScaffoldSlotsContent(
                     activityMutedIndicatorVisible = activityMutedIndicatorVisible,
                     agentStatusResolver = agentStatusResolver,
                     memberAvatarResolver = memberAvatarResolver,
+                    avatarServerId = forwardServerId?.value,
                     showBack = !threadInSplitDetailPane(),
                     // Task v2 & reply thread pull-down: header Back closes the covering panel first, then leaves the page.
                     onBack =
