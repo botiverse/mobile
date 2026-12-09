@@ -512,6 +512,12 @@ internal class SharedThreadComposerDraftPersistence(
         },
     /** Test seam for the write→retirement race; production leaves it null. */
     private val beforeTemporaryFileRefsRetirementFence: (() -> Unit)? = null,
+    /**
+     * Temporary files a message being sent owns (dm:@artin:#210): the draft that sent them never
+     * retires them; the pending send does, once it is done with them.
+     */
+    private val pendingSendFileClaims: build.raft.app.thread.ThreadPendingSendFileClaimRegistry =
+        build.raft.app.thread.ThreadPendingSendFileClaims.registry,
     /** When a draft's text was last edited ([EditedAtSuffix]); tests pass a fixed clock. */
     private val nowEpochMillis: () -> Long = { Clock.System.now().toEpochMilliseconds() }
 ) {
@@ -1136,8 +1142,15 @@ internal class SharedThreadComposerDraftPersistence(
         // lock.  The reservation is the fence: a concurrent save which tries to claim one of
         // these refs fails closed instead of racing the native callback.
         val reserved = lock.withLock {
+            // A ref a pending send claimed left the draft because it was sent: that send owns it
+            // now (the sent-image local copy and the pending row read it) and retires it itself.
+            val ownedBySend = pendingSendFileClaims.claimedAmong(normalized)
+            if (ownedBySend.isNotEmpty()) {
+                safeDiagnostics("thread_composer_draft_temp_retire_handed_to_send refs=${ownedBySend.size}")
+            }
             val stillUnreferenced =
                 normalized -
+                    ownedBySend -
                     activeKeys()
                         .flatMap { activeKey -> readUnlocked(activeKey)?.uploadedAttachments.orEmpty() }
                         .temporaryFileRefs()
