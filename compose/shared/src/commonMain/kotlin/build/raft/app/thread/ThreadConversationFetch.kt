@@ -317,6 +317,13 @@ internal class ThreadConversationFetch(
     ): FocusedInitialContextOutcome {
         val focusedMessageId = basePayload.focusedMessageId?.takeIf { it.isNotBlank() }
             ?: return FocusedInitialContextOutcome.NotAttemptedOrTransient
+        if (focusedMessageId.isLocalPendingSendMessageId()) {
+            // A local pending/failed send exists only in ThreadPendingSendJournal, never on the
+            // server: requesting `messages/context/<localId>` would always 400/404 and drop focus
+            // via TargetMissing. Fall through to the normal latest thread fetch so
+            // `restorePendingLocalSends` attaches the failed bubble and the viewport focuses it.
+            return FocusedInitialContextOutcome.NotAttemptedOrTransient
+        }
         val replyParentMessageId =
             basePayload.parentMessageId?.takeIf { it.isNotBlank() }
                 ?: basePayload.originParentMessageId?.takeIf { it.isNotBlank() }

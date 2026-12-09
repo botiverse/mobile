@@ -668,7 +668,10 @@ internal class ThreadDurableCacheGateway(
         memberResolver: (String) -> UnifiedLocalMemberProfile? = { null },
     ): SharedThreadDurableLastKnownResult? {
         val pageSize = threadPageSize(partition.serverId)
-        val focusedId = routePayload.focusedMessageId?.trim()?.takeIf { it.isNotEmpty() }
+        val focusedId =
+            routePayload.focusedMessageId
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() && !it.isLocalPendingSendMessageId() }
         // Phase 2d: prefer bounded SQLite timeline reads (newest page or anchored island window),
         // falling back to newest / legacy `read` only when allowed (cold offline opens so
         // `anchorPendingStandIn` stays available when the target message is not stored yet).

@@ -323,7 +323,9 @@ internal data class RaftDraftEntry(
     val editedAtEpochMillis: Long?,
     val place: RaftDraftPlace,
     val isFailedSend: Boolean = false,
+    val failedSendLocalId: String? = null,
     val attachmentCount: Int = 0,
+    val parentConversationKind: ConversationKind? = null,
 )
 
 /** The Drafts list and the conversations still to ask the server about. */
@@ -379,8 +381,21 @@ internal fun raftDraftListing(
     drafts.forEach { draft ->
         if (draft.text.isBlank()) return@forEach
         when (val resolution = draft.record.resolveRaftDraftPlace(directory, lookups, draftServerId = draft.serverId)) {
-            is RaftDraftPlaceResolution.Placed ->
-                entries += RaftDraftEntry(draft.record.key, draft.text, draft.editedAtEpochMillis, resolution.place)
+            is RaftDraftPlaceResolution.Placed -> {
+                val resolvedParentKind =
+                    (resolution.place as? RaftDraftPlace.Thread)?.let { thread ->
+                        directory.conversationRow(thread.parentChannelId)?.kind
+                            ?: lookups[thread.parentChannelId]?.toConversationKindOrNull()
+                    }
+                entries +=
+                    RaftDraftEntry(
+                        key = draft.record.key,
+                        text = draft.text,
+                        editedAtEpochMillis = draft.editedAtEpochMillis,
+                        place = resolution.place,
+                        parentConversationKind = resolvedParentKind,
+                    )
+            }
             is RaftDraftPlaceResolution.NeedsLookup -> lookupIds += resolution.channelId
             RaftDraftPlaceResolution.NotHere -> Unit
         }
@@ -396,7 +411,13 @@ internal fun raftDraftListing(
                 mentionChannelId = failed.mentionChannelId,
             )
         when (val resolution = record.resolveRaftDraftPlace(directory, lookups, draftServerId = failed.serverId)) {
-            is RaftDraftPlaceResolution.Placed ->
+            is RaftDraftPlaceResolution.Placed -> {
+                val resolvedParentKind =
+                    (resolution.place as? RaftDraftPlace.Thread)?.let { thread ->
+                        failed.parentConversationKind
+                            ?: directory.conversationRow(thread.parentChannelId)?.kind
+                            ?: lookups[thread.parentChannelId]?.toConversationKindOrNull()
+                    }
                 entries +=
                     RaftDraftEntry(
                         key = entryKey,
@@ -404,8 +425,11 @@ internal fun raftDraftListing(
                         editedAtEpochMillis = failed.createdAtEpochMillis,
                         place = resolution.place,
                         isFailedSend = true,
+                        failedSendLocalId = failed.localId,
                         attachmentCount = failed.attachmentCount,
+                        parentConversationKind = resolvedParentKind,
                     )
+            }
             is RaftDraftPlaceResolution.NeedsLookup -> lookupIds += resolution.channelId
             RaftDraftPlaceResolution.NotHere -> Unit
         }
@@ -443,6 +467,15 @@ internal fun raftDraftListing(
         artifactDraftsSettled = artifactDrafts.settled,
     )
 }
+
+private fun RaftDraftChannelPlace.toConversationKindOrNull(): ConversationKind? =
+    when (type) {
+        "dm" -> ConversationKind.DirectMessage
+        "joint" -> ConversationKind.Joint
+        "channel", "private" -> ConversationKind.Channel
+        RaftTaskConversationChannelKind -> ConversationKind.Task
+        else -> null
+    }
 
 private fun RaftDraftPlace.canonicalDraftListIdentity(): String =
     when (this) {
@@ -861,21 +894,27 @@ internal fun RaftDraftEntry.toHomeMessageOpenRequest(
     serverId: String,
     directory: RaftDraftDirectory,
     conversationDirectory: SharedConversationDirectoryState,
-): HomeMessageOpenRequest? =
-    when (val place = place) {
+): HomeMessageOpenRequest? {
+    val targetAnchorMessageId =
+        failedSendLocalId?.trim()?.takeIf { it.isNotBlank() }
+            ?: key.takeIf { isFailedSend && it.startsWith(RaftFailedSendEntryKeyPrefix) }
+                ?.removePrefix(RaftFailedSendEntryKeyPrefix)
+                ?.trim()
+                ?.takeIf { it.isNotBlank() }
+    return when (val place = place) {
         is RaftDraftPlace.Task ->
             HomeMessageOpenRequest(
                 conversationIdentity = taskConversationLaunchIdentity(ChannelId(place.conversationChannelId)),
-                anchorMessageId = null,
+                anchorMessageId = targetAnchorMessageId,
             )
         is RaftDraftPlace.Conversation ->
             directory.conversationRow(place.channelId)
-                ?.let { row -> HomeMessageOpenRequest(row.toThreadLaunchConversationIdentity(), anchorMessageId = null) }
+                ?.let { row -> HomeMessageOpenRequest(row.toThreadLaunchConversationIdentity(), anchorMessageId = targetAnchorMessageId) }
                 ?: resolveRaftDraftOpenRequest(
                     serverId,
                     ConversationOpenSourceMessageIdentity(
                         source = ConversationOpenSource.Draft,
-                        messageId = null,
+                        messageId = targetAnchorMessageId,
                         channelId = place.channelId,
                         conversationKind = if (place.directMessage) ConversationKind.DirectMessage else ConversationKind.Channel,
                     ),
@@ -887,13 +926,13 @@ internal fun RaftDraftEntry.toHomeMessageOpenRequest(
                 serverId,
                 ConversationOpenSourceMessageIdentity(
                     source = ConversationOpenSource.Draft,
-                    messageId = null,
+                    messageId = targetAnchorMessageId,
                     channelId = null,
                     threadChannelId = place.threadChannelId,
                     parentChannelId = place.parentChannelId,
                     parentMessageId = place.parentMessageId,
                     conversationKind = ConversationKind.Thread,
-                    parentConversationKind = parentRow?.kind,
+                    parentConversationKind = parentRow?.kind ?: parentConversationKind,
                     jointChannelId = parentRow?.jointChannelId,
                 ),
                 conversationDirectory,
@@ -902,6 +941,7 @@ internal fun RaftDraftEntry.toHomeMessageOpenRequest(
         // Artifact drafts open in the Artifact viewer with comments expanded, not as a conversation thread.
         is RaftDraftPlace.Artifact -> null
     }
+}
 
 private fun resolveRaftDraftOpenRequest(
     serverId: String,

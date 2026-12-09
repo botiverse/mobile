@@ -90,7 +90,7 @@ internal fun RaftThreadScreenPayload.preserveStableTimelineFrom(
             .withKnownRetractionsFrom(previous.messages + listOfNotNull(previous.originMessage))
             .preserveStableItemsFrom(previous.messages) { item -> item.id }
     val stableStatus =
-        if (stableMessages.any { it.isTransientLocalSendingMessage() } && status == "empty") {
+        if (stableMessages.any { it.hasLocalSendState() } && status == "empty") {
             "content"
         } else {
             status
@@ -819,7 +819,7 @@ internal fun DataResult<RaftThreadScreenPayload>.takeUnlessWarmedConversationMis
     if (warmed.surfaceKind == RaftThreadSurfaceKind.ReplyThread || route.surfaceKind == RaftThreadSurfaceKind.ReplyThread) {
         return this
     }
-    val anchor = route.focusedMessageId?.takeIf { it.isNotBlank() }
+    val anchor = route.focusedMessageId?.takeIf { it.isNotBlank() && !it.isLocalPendingSendMessageId() }
     val answersRoute =
         if (anchor != null) {
             warmed.messages.any { message -> message.id == anchor }

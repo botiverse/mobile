@@ -7,8 +7,10 @@ import build.raft.app.data.HomeDirectMessageRow
 import build.raft.app.data.InMemoryRaftKeyValueStore
 import build.raft.app.data.RaftDraftChannelPlace
 import build.raft.app.data.RaftDraftPlaceKind
+import build.raft.app.data.RaftPendingOutboxStore
 import build.raft.app.data.SharedConversationDirectoryState
 import build.raft.app.data.ThreadPendingSendFailedListing
+import build.raft.app.data.ThreadPendingSendJournal
 import build.raft.app.data.parseRaftDraftChannelPlace
 import build.raft.app.model.ChannelId
 import build.raft.app.model.ConversationKind
@@ -18,12 +20,19 @@ import build.raft.app.model.TaskStatus
 import build.raft.app.model.TaskSummary
 import build.raft.app.model.ThreadId
 import build.raft.app.model.topLevelThreadId
+import build.raft.app.settings.buildStandaloneConversationThreadLaunchPayload
+import build.raft.app.thread.RaftThreadMessageItem
+import build.raft.app.thread.RaftThreadPendingSendContext
+import build.raft.app.thread.ThreadMessageDeliverySending
+import build.raft.app.thread.ThreadTransientLocalSendIdPrefix
 import build.raft.app.thread.appendThreadQuoteToComposer
 import build.raft.app.thread.key
+import build.raft.app.thread.toInitialPayloadOrNull
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -973,5 +982,245 @@ class RaftDraftsTest {
         assertEquals("50+", formatHomeDraftsCount(50, hasMore = true))
         assertEquals("99+", formatHomeDraftsCount(100, hasMore = false))
         assertEquals("99+", formatHomeDraftsCount(100, hasMore = true))
+    }
+
+    @Test
+    fun failedSendDraftRowsOpenTargetingLocalSendIdAcrossAllConversationKinds() {
+        val dmLocalId = "${ThreadTransientLocalSendIdPrefix}dm-1"
+        val channelLocalId = "${ThreadTransientLocalSendIdPrefix}chan-1"
+        val replyExistingLocalId = "${ThreadTransientLocalSendIdPrefix}reply-existing"
+        val replyFirstLocalId = "${ThreadTransientLocalSendIdPrefix}reply-first"
+        val taskLocalId = "${ThreadTransientLocalSendIdPrefix}task-1"
+
+        val drafts = listOf(draft(root("general"), "composer draft stays unanchored", 50, serverId = "s1"))
+        val failed =
+            listOf(
+                ThreadPendingSendFailedListing(
+                    localId = dmLocalId,
+                    serverId = "s1",
+                    sendChannelId = "dm-alice",
+                    parentMessageId = null,
+                    mentionChannelId = "dm-alice",
+                    text = "failed dm msg",
+                    attachmentCount = 0,
+                    createdAtEpochMillis = 500,
+                    errorCode = "network_error",
+                    errorMessage = null,
+                ),
+                ThreadPendingSendFailedListing(
+                    localId = channelLocalId,
+                    serverId = "s1",
+                    sendChannelId = "general",
+                    parentMessageId = null,
+                    mentionChannelId = "general",
+                    text = "failed channel msg",
+                    attachmentCount = 0,
+                    createdAtEpochMillis = 400,
+                    errorCode = "network_error",
+                    errorMessage = null,
+                ),
+                ThreadPendingSendFailedListing(
+                    localId = replyExistingLocalId,
+                    serverId = "s1",
+                    sendChannelId = "thread-1",
+                    parentMessageId = "msg-1",
+                    mentionChannelId = "general",
+                    text = "failed reply in existing thread",
+                    attachmentCount = 0,
+                    createdAtEpochMillis = 300,
+                    errorCode = "network_error",
+                    errorMessage = null,
+                    parentConversationKind = ConversationKind.Channel,
+                ),
+                ThreadPendingSendFailedListing(
+                    localId = replyFirstLocalId,
+                    serverId = "s1",
+                    sendChannelId = "general",
+                    parentMessageId = "msg-2",
+                    mentionChannelId = "general",
+                    text = "failed first reply before thread exists",
+                    attachmentCount = 0,
+                    createdAtEpochMillis = 200,
+                    errorCode = "network_error",
+                    errorMessage = null,
+                    parentConversationKind = ConversationKind.Channel,
+                ),
+                ThreadPendingSendFailedListing(
+                    localId = taskLocalId,
+                    serverId = "s1",
+                    sendChannelId = "conv-7",
+                    parentMessageId = null,
+                    mentionChannelId = "conv-7",
+                    text = "failed task msg",
+                    attachmentCount = 0,
+                    createdAtEpochMillis = 100,
+                    errorCode = "network_error",
+                    errorMessage = null,
+                ),
+            )
+
+        val listing = raftDraftListing(drafts, directory, lookups = emptyMap(), failedSends = failed)
+        val byKey = listing.entries.associateBy { it.key }
+        val emptyConvDir = SharedConversationDirectoryState()
+
+        val dmReq = assertNotNull(byKey["failed-send:$dmLocalId"]?.toHomeMessageOpenRequest("s1", directory, emptyConvDir))
+        assertEquals(ConversationKind.DirectMessage, dmReq.conversationIdentity.kind)
+        assertEquals(ChannelId("dm-alice"), dmReq.conversationIdentity.channelId)
+        assertEquals(dmLocalId, dmReq.anchorMessageId)
+
+        val chanReq = assertNotNull(byKey["failed-send:$channelLocalId"]?.toHomeMessageOpenRequest("s1", directory, emptyConvDir))
+        assertEquals(ConversationKind.Channel, chanReq.conversationIdentity.kind)
+        assertEquals(ChannelId("general"), chanReq.conversationIdentity.channelId)
+        assertEquals(channelLocalId, chanReq.anchorMessageId)
+
+        val replyExistingReq = assertNotNull(byKey["failed-send:$replyExistingLocalId"]?.toHomeMessageOpenRequest("s1", directory, emptyConvDir))
+        assertEquals(ConversationKind.Thread, replyExistingReq.conversationIdentity.kind)
+        assertEquals(ChannelId("general"), replyExistingReq.conversationIdentity.thread?.parentChannelId)
+        assertEquals(MessageId("msg-1"), replyExistingReq.conversationIdentity.thread?.parentMessageId)
+        assertEquals(ChannelId("thread-1"), replyExistingReq.conversationIdentity.thread?.streamChannelId)
+        assertEquals(replyExistingLocalId, replyExistingReq.anchorMessageId)
+
+        val replyFirstReq = assertNotNull(byKey["failed-send:$replyFirstLocalId"]?.toHomeMessageOpenRequest("s1", directory, emptyConvDir))
+        assertEquals(ConversationKind.Thread, replyFirstReq.conversationIdentity.kind)
+        assertEquals(ChannelId("general"), replyFirstReq.conversationIdentity.thread?.parentChannelId)
+        assertEquals(MessageId("msg-2"), replyFirstReq.conversationIdentity.thread?.parentMessageId)
+        assertNull(replyFirstReq.conversationIdentity.thread?.streamChannelId)
+        assertEquals(replyFirstLocalId, replyFirstReq.anchorMessageId)
+
+        val taskReq = assertNotNull(byKey["failed-send:$taskLocalId"]?.toHomeMessageOpenRequest("s1", directory, emptyConvDir))
+        assertEquals(ConversationKind.Task, taskReq.conversationIdentity.kind)
+        assertEquals(ChannelId("conv-7"), taskReq.conversationIdentity.channelId)
+        assertEquals(taskLocalId, taskReq.anchorMessageId)
+
+        // Regular composer draft still opens unanchored at the latest messages.
+        val composerReq = assertNotNull(byKey["send=general|parent=_|mention=general"]?.toHomeMessageOpenRequest("s1", directory, emptyConvDir))
+        assertNull(composerReq.anchorMessageId)
+
+        // Each failed-send open request builds a valid launch payload with a fresh focus nonce.
+        listOf(dmReq, chanReq, replyExistingReq, replyFirstReq, taskReq).forEach { req ->
+            val wire =
+                assertNotNull(
+                    buildStandaloneConversationThreadLaunchPayload(
+                        conversation = req.conversationIdentity,
+                        timeContext = null,
+                        anchorMessageId = req.anchorMessageId,
+                    )
+                )
+            assertEquals(req.anchorMessageId, wire.focusedMessageId)
+            assertTrue(wire.focusedMessageRequestNonce > 0)
+            val screen = assertNotNull(wire.toInitialPayloadOrNull(wire.instanceId))
+            assertEquals(req.anchorMessageId, screen.focusedMessageId)
+            assertEquals(wire.focusedMessageRequestNonce, screen.focusedMessageRequestNonce)
+        }
+    }
+
+    @Test
+    fun failedSendInLookedUpUnjoinedReplyThreadPreservesParentKindAndLaunchesCleanly() {
+        val localId = "${ThreadTransientLocalSendIdPrefix}reply-unjoined"
+        val failed =
+            listOf(
+                ThreadPendingSendFailedListing(
+                    localId = localId,
+                    serverId = "s1",
+                    sendChannelId = "thread-unjoined",
+                    parentMessageId = "msg-42",
+                    mentionChannelId = "unjoined-wg",
+                    text = "failed reply in unjoined channel",
+                    attachmentCount = 0,
+                    createdAtEpochMillis = 900,
+                    errorCode = "network_error",
+                    errorMessage = null,
+                    // Even when the journal row didn't supply parentConversationKind, lookup resolves it.
+                    parentConversationKind = null,
+                ),
+            )
+        val lookups =
+            mapOf<String, RaftDraftChannelPlace?>(
+                "unjoined-wg" to RaftDraftChannelPlace("unjoined-wg", "channel"),
+            )
+        val listing = raftDraftListing(emptyList(), directory, lookups = lookups, failedSends = failed)
+        val entry = listing.entries.single()
+        assertEquals(ConversationKind.Channel, entry.parentConversationKind)
+
+        val request = assertNotNull(entry.toHomeMessageOpenRequest("s1", directory, SharedConversationDirectoryState()))
+        assertEquals(localId, request.anchorMessageId)
+        assertEquals(RaftThreadSurfaceKind.Channel, request.conversationIdentity.thread?.parentSurfaceKind)
+        assertEquals("channel", request.conversationIdentity.thread?.parentChannelKind)
+
+        val wire =
+            assertNotNull(
+                buildStandaloneConversationThreadLaunchPayload(
+                    conversation = request.conversationIdentity,
+                    timeContext = null,
+                    anchorMessageId = request.anchorMessageId,
+                )
+            )
+        val screen = assertNotNull(wire.toInitialPayloadOrNull(wire.instanceId))
+        assertEquals(RaftThreadSurfaceKind.ReplyThread, screen.surfaceKind)
+        assertEquals(RaftThreadSurfaceKind.Channel, screen.parentSurfaceKind)
+        assertEquals(localId, screen.focusedMessageId)
+        assertTrue(screen.focusedMessageRequestNonce > 0)
+    }
+
+    @Test
+    fun journalDecodeFailedListingExtractsChannelFromRouteParentKeyAndPreservesParentKind() {
+        val journal = ThreadPendingSendJournal(outboxStore = RaftPendingOutboxStore(InMemoryRaftKeyValueStore()), nowMillis = { 500L })
+        val provenance =
+            ReplyCacheProvenance(
+                environmentId = "env-test",
+                principalId = "u1",
+                serverId = "s1",
+                generation = 1L,
+                authGeneration = 1L,
+                selectionGeneration = 1L,
+                bindingGeneration = 1L,
+            )
+        val replyRoute =
+            resolveThreadRouteIdentity(
+                surfaceKind = RaftThreadSurfaceKind.ReplyThread,
+                channelKind = null,
+                instanceId = "reply-stream:thread-wg-cost",
+                sourceThreadId = "thread-wg-cost",
+                streamChannelId = "thread-wg-cost",
+                parentChannelId = "wg-cost",
+                parentMessageId = "msg-root",
+                parentConversationKind = ConversationKind.Channel,
+            )
+        val localId = "${ThreadTransientLocalSendIdPrefix}reply-wg-cost-1"
+        val pendingMessage =
+            RaftThreadMessageItem(
+                id = localId,
+                authorId = "u1",
+                authorName = "Artin",
+                isOwn = true,
+                body = "然后注意不要泄露到开源仓库",
+                threadChannelId = "thread-wg-cost",
+                createdAtEpochMillis = 500L,
+                deliveryState = ThreadMessageDeliverySending,
+                randomId = "rand-wg-cost-1",
+                pendingSendContext =
+                    RaftThreadPendingSendContext(
+                        channelId = "thread-wg-cost",
+                        body = "然后注意不要泄露到开源仓库",
+                        asTask = false,
+                        attachmentIds = emptyList(),
+                        attachments = emptyList(),
+                        // Simulate a row without context.mentionChannelId so routeParentKey fallback runs.
+                        mentionChannelId = null,
+                        parentMessageId = null,
+                        streamChannelId = "thread-wg-cost",
+                        memberScopedMentions = false,
+                        randomId = "rand-wg-cost-1",
+                    ),
+            )
+        assertTrue(journal.persistSending(provenance, replyRoute, pendingMessage))
+        assertTrue(journal.markFailed(provenance, replyRoute, localId, errorCode = "network_error", errorMessage = "offline"))
+
+        val listed = journal.listFailedSendsForServer("env-test", "u1", "s1").single()
+        assertEquals(localId, listed.localId)
+        assertEquals("thread-wg-cost", listed.sendChannelId)
+        assertEquals("wg-cost", listed.mentionChannelId)
+        assertEquals("msg-root", listed.parentMessageId)
+        assertEquals(ConversationKind.Channel, listed.parentConversationKind)
     }
 }

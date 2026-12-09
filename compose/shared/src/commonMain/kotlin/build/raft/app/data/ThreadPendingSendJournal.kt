@@ -39,6 +39,7 @@ internal data class ThreadPendingSendFailedListing(
     val createdAtEpochMillis: Long,
     val errorCode: String?,
     val errorMessage: String?,
+    val parentConversationKind: ConversationKind? = null,
 )
 
 /**
@@ -1471,15 +1472,32 @@ internal class ThreadPendingSendJournal private constructor(
         val serverId = row.serverId.trim().takeIf { it.isNotBlank() } ?: return null
         return runCatching {
             val context = json.decodeFromString<RaftThreadPendingSendContext>(row.pendingContextJson)
+            val routeParentChannelId =
+                row.routeParentKey
+                    ?.substringBefore(':')
+                    ?.trim()
+                    ?.takeIf { it.isNotBlank() }
+            val routeParentMessageId =
+                row.routeParentKey
+                    ?.substringAfter(':', missingDelimiterValue = "")
+                    ?.trim()
+                    ?.takeIf { it.isNotBlank() }
             val sendChannelId =
                 context.streamChannelId?.trim()?.takeIf { it.isNotBlank() }
                     ?: context.channelId.trim().takeIf { it.isNotBlank() }
                     ?: return@runCatching null
-            val parentMessageId = context.parentMessageId?.trim()?.takeIf { it.isNotBlank() }
+            val parentMessageId =
+                context.parentMessageId?.trim()?.takeIf { it.isNotBlank() }
+                    ?: routeParentMessageId
             val mentionChannelId =
                 context.mentionChannelId?.trim()?.takeIf { it.isNotBlank() }
-                    ?: row.routeParentKey?.trim()?.takeIf { it.isNotBlank() }
+                    ?: routeParentChannelId
                     ?: context.channelId.trim().takeIf { it.isNotBlank() }
+            val parentConversationKind =
+                row.routeParentConversationKind
+                    ?.trim()
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { encoded -> runCatching { ConversationKind.valueOf(encoded) }.getOrNull() }
             val attachmentCount = maxOf(context.attachments.size, context.attachmentIds.size)
             if (context.body.isBlank() && attachmentCount <= 0) return@runCatching null
             ThreadPendingSendFailedListing(
@@ -1493,6 +1511,7 @@ internal class ThreadPendingSendJournal private constructor(
                 createdAtEpochMillis = row.createdAtMs,
                 errorCode = row.lastErrorCode,
                 errorMessage = row.lastErrorMessage,
+                parentConversationKind = parentConversationKind,
             )
         }.getOrNull()
     }

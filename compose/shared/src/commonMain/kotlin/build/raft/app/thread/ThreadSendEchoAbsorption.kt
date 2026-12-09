@@ -32,6 +32,16 @@ internal fun List<RaftThreadMessageItem>.absorbingCanonicalSendEchoes(
 
 internal const val ThreadTransientLocalSendIdPrefix = "local-send-"
 
+/**
+ * True when [this] names a local optimistic/failed send row (`local-send-...`) owned by
+ * [build.raft.app.data.ThreadPendingSendJournal]. Local rows never exist on the server or in
+ * canonical SQLite storage, so focused opens targeting them must load the latest canonical
+ * window and let `restorePendingLocalSends` attach the local row rather than fetching
+ * `messages/context/<id>` or querying a SQLite `AroundMessageId` island.
+ */
+internal fun String?.isLocalPendingSendMessageId(): Boolean =
+    this?.trim()?.startsWith(ThreadTransientLocalSendIdPrefix) == true
+
 internal enum class ThreadSendEchoMatchPolicy {
     ExactRandomId,
     LegacyCompatible
