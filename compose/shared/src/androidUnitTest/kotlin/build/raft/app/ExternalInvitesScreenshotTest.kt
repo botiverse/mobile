@@ -10,7 +10,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import build.raft.app.components.RaftDesignSystemTheme
+import build.raft.app.components.RaftSlotIcon
 import build.raft.app.data.ExternalInviteGuestElsewhere
 import build.raft.app.data.ExternalInvitePreview
 import build.raft.app.data.InviteConnectableServer
@@ -97,7 +99,11 @@ class ExternalInvitesScreenshotTest {
                     closeLabel = stringResource(Res.string.common_close),
                     footerLink =
                         if (state.preview == null && state.servers.isEmpty()) {
-                            RaftDialogSheetLink(label = stringResource(Res.string.channel_external_invite_connect_servers_link), onClick = {})
+                            RaftDialogSheetLink(
+                                label = stringResource(Res.string.channel_external_invite_connect_servers_link),
+                                onClick = {},
+                                icon = { RaftSlotIcon(RaftLucideIconName.Server, size = 16.dp) },
+                            )
                         } else {
                             null
                         },

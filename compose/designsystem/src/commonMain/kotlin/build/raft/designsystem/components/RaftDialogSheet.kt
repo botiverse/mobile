@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -39,6 +40,7 @@ import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
@@ -76,9 +78,11 @@ import build.raft.designsystem.tokens.RaftStroke
  *   change of the body's height (a step, a list that loads) grows or shrinks the sheet over
  *   [RaftMotion.ResizeMillis] (at once with reduced motion). It clears the home indicator; keep
  *   the phone's 16dp margin inside it.
- * - [footerLink]: what the web puts in the dialog's footer as a link (`DialogSheetFooterLink`).
- *   A phone sheet has no footer, so it ends the body as a full-width outline button (32dp, a
- *   finger's 44dp to tap): a quiet link on a phone reads as plain text.
+ * - [footerLink]: what the web puts in the dialog's footer as a "go somewhere else" navigation
+ *   link (`DialogSheetFooterLink`, raft-design #1645 / slock #18700). A phone sheet has no footer,
+ *   so it ends the body with a labeled [RaftSeparator] ("or" from [LocalRaftStrings.current.dialogSheetOr],
+ *   or [RaftDialogSheetLink.dividerLabel]) and a full-width `Default` `Lg` navigation row: optional
+ *   leading 16dp icon, left-aligned regular-weight label, and trailing [RaftGlyph.ChevronRight].
  * - A dialog with steps passes [onBack] from its second step on: the head's start button is then
  *   a back arrow ([RaftGlyph.ArrowLeft], named [backLabel], which the caller localizes) that goes to the previous step instead of
  *   closing (raft-ui `DialogSheetBack`), with no × beside it (raft-ui dialog.md, stdrc 2026-10-22: the
@@ -104,18 +108,35 @@ fun RaftDialogSheetSurface(
     content: @Composable ColumnScope.() -> Unit,
 ) = RaftDialogSheetSurfaceImpl(title, commitLabel, onCommit, onClose, modifier, commitEnabled, commitLoading, commitVariant, commitIcon, closeLabel, closeEnabled, clearNavigationBar = false, onBack = onBack, backLabel = backLabel, footerLink = footerLink, content = content)
 
+/** Test tag on the labeled "or" [RaftSeparator] above a phone sheet's `footerLink` navigation row. */
+const val RaftDialogSheetFooterLinkOrTag = "sheet-footer-link-or"
+
+/** Test tag on the trailing chevron inside a phone sheet's `footerLink` navigation row. */
+const val RaftDialogSheetFooterLinkChevronTag = "sheet-footer-link-chevron"
+
 /**
- * A link the web writes in the dialog's footer (`DialogSheetFooterLink`, "Connect your
- * servers"): a full-width outline button at the end of [RaftDialogSheetSurface]'s body on a
- * phone, a muted link at the start of [RaftDialogSheetCenteredSurface]'s footer.
+ * A "go somewhere else" navigation link the web writes in the dialog's footer
+ * (`DialogSheetFooterLink`, e.g. "Connect your other servers"): on a phone
+ * ([RaftDialogSheetSurface]) a labeled "or" [RaftSeparator] above a full-width `Default` `Lg`
+ * navigation row with an optional leading 16dp [icon], left-aligned regular-weight [label], and
+ * trailing [RaftGlyph.ChevronRight]; on a tablet/desktop ([RaftDialogSheetCenteredSurface]) a
+ * muted link at the start of the footer.
+ *
+ * Plain secondary actions inside a scrolling phone sheet body (such as "Withdraw") use
+ * [RaftDialogSheetBodyLink] instead, which stays a plain full-width outline button without an "or"
+ * separator or chevron.
  */
 @Immutable
-data class RaftDialogSheetLink(
+class RaftDialogSheetLink(
     val label: String,
     val onClick: () -> Unit,
     val enabled: Boolean = true,
-    /** A test tag on the button or the link. */
+    /** A test tag on the navigation row, button, or link. */
     val testTag: String? = null,
+    /** Optional leading 16dp icon slot on a phone sheet's footer navigation row (drawn in [LocalRaftContentColor]). */
+    val icon: (@Composable () -> Unit)? = null,
+    /** Optional label for the separator above the phone sheet's navigation row; defaults to [LocalRaftStrings.current.dialogSheetOr]. */
+    val dividerLabel: String? = null,
 )
 
 @Composable
@@ -205,21 +226,80 @@ private fun RaftDialogSheetSurfaceImpl(
                     CompositionLocalProvider(LocalRaftDialogSheetCentered provides false) { content() }
                 }
                 if (footerLink != null) {
-                    RaftButton(
-                        text = footerLink.label,
-                        onClick = footerLink.onClick,
-                        modifier =
-                            Modifier
-                                // 8dp above and 16dp below keep the 44dp reach clear of the body and the edge.
-                                .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 16.dp)
-                                .fillMaxWidth()
-                                .then(footerLink.testTag?.let { Modifier.testTag(it) } ?: Modifier),
-                        variant = RaftButtonVariant.Default,
-                        size = RaftButtonSize.Md,
-                        enabled = footerLink.enabled,
-                        widenTouchTarget = true,
-                    )
+                    RaftDialogSheetFooterNavigationRow(footerLink)
                 }
+            }
+        }
+    }
+}
+
+/**
+ * Phone dialog sheet "go somewhere else" footer navigation row (raft-design #1645, slock #18700):
+ * a labeled [RaftSeparator] ("or" from [LocalRaftStrings.current.dialogSheetOr], or
+ * [RaftDialogSheetLink.dividerLabel]) with 8dp below it, over a full-width `Default` `Lg` button
+ * surface containing an optional 16dp leading icon, a left-aligned regular-weight label, and a
+ * trailing [RaftGlyph.ChevronRight].
+ */
+@Composable
+private fun RaftDialogSheetFooterNavigationRow(footerLink: RaftDialogSheetLink) {
+    val colors = RaftTheme.colors
+    val controls = RaftTheme.controls
+    val look = raftButtonLook(RaftButtonVariant.Default, enabled = footerLink.enabled, frameless = false, colors = colors)
+    val metrics = raftButtonMetrics(RaftButtonSize.Lg, RaftButtonVariant.Default, controls)
+    val start = (if (footerLink.icon != null) metrics.iconSidePaddingX else metrics.paddingX) + RaftStroke.Control
+    val end = metrics.iconSidePaddingX + RaftStroke.Control
+    val dividerLabel = footerLink.dividerLabel ?: LocalRaftStrings.current.dialogSheetOr
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        RaftSeparator(
+            label = dividerLabel,
+            modifier = Modifier.testTag(RaftDialogSheetFooterLinkOrTag),
+        )
+        RaftButtonBox(
+            look = look,
+            onClick = footerLink.onClick,
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .raftSlot("button")
+                    .heightIn(min = metrics.height)
+                    .then(footerLink.testTag?.let { Modifier.testTag(it) } ?: Modifier),
+            enabled = footerLink.enabled,
+            loading = false,
+            loadingLabel = LocalRaftStrings.current.loading,
+            interactionSource = null,
+            widenTouchTarget = metrics.height < RaftTouchTargetSize,
+            cornerRadius = controls.controlRadius,
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(start = start, end = end, top = 4.dp, bottom = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(metrics.gap),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (footerLink.icon != null) {
+                    Box(Modifier.size(16.dp), contentAlignment = Alignment.Center) {
+                        footerLink.icon.invoke()
+                    }
+                }
+                RaftText(
+                    text = footerLink.label,
+                    modifier = Modifier.weight(1f),
+                    style = RaftTheme.typography.subhead.copy(fontWeight = FontWeight.Normal),
+                    color = look.ink,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                RaftGlyphIcon(
+                    glyph = RaftGlyph.ChevronRight,
+                    modifier = Modifier.testTag(RaftDialogSheetFooterLinkChevronTag),
+                    size = 16.dp,
+                    color = if (footerLink.enabled) colors.foregroundMuted else colors.foregroundDisabled,
+                )
             }
         }
     }
@@ -232,11 +312,14 @@ private fun RaftDialogSheetSurfaceImpl(
 val LocalRaftDialogSheetCentered = staticCompositionLocalOf<Boolean?> { null }
 
 /**
- * The web's `DialogSheetFooterLink` written in the body (raft-ui: "in a phone sheet, at the end of
- * the body, since the footer is hidden there") for a body that scrolls itself: its scrolling
- * column's last item, scrolling with it rather than pinned under it as [RaftDialogSheet]'s
- * `footerLink` is. In the phone sheet it is that same full-width outline button; in the centred
- * dialog nothing (the caller puts its footer's button in `footerStart`).
+ * A plain full-width secondary action button (e.g. "Withdraw") placed at the end of a scrolling
+ * phone sheet's body so it scrolls with the content; in the centred dialog it renders nothing (the
+ * caller puts its footer button in `footerStart`).
+ *
+ * Distinct from [RaftDialogSheet]'s `footerLink`, which is for "go somewhere else" navigation rows
+ * (rendering an "or" separator, optional leading icon, regular-weight label, and trailing chevron
+ * on a phone sheet): [RaftDialogSheetBodyLink] intentionally stays a plain outline [RaftButton]
+ * with no "or" divider and no chevron.
  */
 @Composable
 fun RaftDialogSheetBodyLink(link: RaftDialogSheetLink?, modifier: Modifier = Modifier) {
@@ -315,8 +398,10 @@ internal fun raftDialogSheetWindowProperties(centered: Boolean): RaftWindowDialo
  * the title with × at the end, the body, and a footer with a ghost Cancel ([cancelLabel]) and the
  * commit button. It appears without animation. [footerStart] and [cancelVisible] are the centred
  * footer's ([RaftDialogSheetCenteredSurface]); a phone sheet has no footer. [footerLink] is the
- * web's footer link: in the centred footer's start, and on a phone a full-width outline button at
- * the end of the body, so callers pass it here rather than drawing it in the body.
+ * web's "go somewhere else" footer link: in the centred footer's start as a muted link, and on a
+ * phone an "or" [RaftSeparator] over a full-width `Default` `Lg` navigation row (optional 16dp
+ * leading icon, left-aligned regular-weight label, trailing chevron) at the end of the body, so
+ * callers pass it here rather than drawing it in the body.
  *
  * Either way × (and Cancel) and Back call [onDismissRequest]; a tap on the scrim does not, so a
  * stray tap loses nothing. [closeEnabled] false disables × and Cancel while the commit is in

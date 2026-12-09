@@ -70,6 +70,11 @@ data class RaftStrings(
      * Lagoon"); the ideographic comma "%1$s、%2$s" in Chinese and Japanese.
      */
     val listPair: String = "%1\$s, %2\$s",
+    /**
+     * The word in the separator above a phone dialog sheet's footer navigation row
+     * ([build.raft.designsystem.components.RaftDialogSheet] `footerLink`, raft-ui `DialogSheetFooterLink`).
+     */
+    val dialogSheetOr: String = "or",
 )
 
 /**

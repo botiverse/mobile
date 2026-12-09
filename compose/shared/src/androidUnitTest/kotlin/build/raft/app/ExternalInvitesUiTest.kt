@@ -34,6 +34,8 @@ import build.raft.app.thread.ThreadMemberRemovalGateState
 import build.raft.app.thread.ThreadMembersPageContent
 import build.raft.app.thread.dispatch
 import build.raft.designsystem.components.LocalRaftSpinnerStillStep
+import build.raft.designsystem.components.RaftDialogSheetFooterLinkChevronTag
+import build.raft.designsystem.components.RaftDialogSheetFooterLinkOrTag
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -285,6 +287,10 @@ class ExternalInvitesUiTest {
         waitForIdle()
         assertTrue(shown("They'll get an email to join, with or without a Raft account, and see only #launch-week, including its earlier messages."))
         assertEquals(1, count(ExternalInviteConnectServersLinkTag))
+        assertEquals(1, count(RaftDialogSheetFooterLinkOrTag))
+        assertEquals(1, count(RaftDialogSheetFooterLinkChevronTag))
+        assertTrue(shown("or"))
+        assertTrue(shown("Connect your other servers"))
         assertEquals(0, inviteSource.ownServersCalls)
 
         onNode(hasSetTextAction(), useUnmergedTree = true).performTextInput("lena@contoso.com")

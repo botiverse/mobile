@@ -99,6 +99,7 @@
     <string name="common_clear_filter">清除%1$s篩選</string>
     <string name="common_filter_values">%1$s：%2$s</string>
     <string name="common_list_pair">%1$s、%2$s</string>
+    <string name="dialog_sheet_or">或者</string>
     <string name="common_play">播放</string>
     <string name="common_pause">暫停</string>
     <string name="common_show_password">顯示密碼</string>
@@ -6441,7 +6442,7 @@
     <string name="channel_external_invite_error_not_found">這個頻道目前無法傳送外部邀請。</string>
     <string name="channel_external_invite_error_generic">發生錯誤，請再試一次。</string>
     <string name="channel_external_invite_servers_label">連結你的伺服器</string>
-    <string name="channel_external_invite_connect_servers_link">連結你的伺服器</string>
+    <string name="channel_external_invite_connect_servers_link">連結你的其他伺服器</string>
     <string name="channel_external_invite_servers_search">搜尋伺服器</string>
     <string name="channel_external_invite_servers_clear_search">清除搜尋</string>
     <string name="channel_external_invite_servers_no_match">沒有相符的結果</string>

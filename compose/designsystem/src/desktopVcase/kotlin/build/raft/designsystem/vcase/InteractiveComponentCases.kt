@@ -1063,9 +1063,10 @@ fun DialogSheetGallery() {
 /**
  * [RaftDialogSheetSurface] as tall as its content (Kirby, 2026-11-27 in #proj-mobile:c2a6f94a):
  * each frame is a 600dp phone window's bottom, the sheet capped at 540dp (its 90%). One field
- * leaves a short sheet; [RaftDialogSheetLink] ends the body as a full-width outline button
- * (32dp, 44 to tap); a long list stops at the cap and scrolls inside. Last, the same link at the
- * centred dialog's footer start, as the web's `DialogSheetFooterLink`.
+ * leaves a short sheet; [RaftDialogSheetLink] ends the body with a labeled "or" separator above
+ * a full-width `Default` `Lg` navigation row (icon, regular-weight label, trailing chevron); a
+ * long list stops at the cap and scrolls inside. Last, the same link at the centred dialog's
+ * footer start, as the web's `DialogSheetFooterLink`.
  */
 @VCase("ds.dialog-sheet.fit")
 @Composable
@@ -1086,14 +1087,19 @@ fun DialogSheetFit() {
                     RaftTextField("", {}, Modifier.fillMaxWidth().padding(16.dp), placeholder = "name@example.com")
                 }
             }
-            PhoneFrame("footerLink: a full-width outline button") { modifier ->
+            PhoneFrame("footerLink: or + navigation row") { modifier ->
                 RaftDialogSheetSurface(
                     title = "Invite people",
                     commitLabel = "Next",
                     onCommit = {},
                     onClose = {},
                     modifier = modifier,
-                    footerLink = RaftDialogSheetLink(label = "Connect your servers", onClick = {}),
+                    footerLink =
+                        RaftDialogSheetLink(
+                            label = "Connect your other servers",
+                            onClick = {},
+                            icon = { RaftGlyphIcon(RaftGlyph.Cpu, size = 16.dp) },
+                        ),
                 ) {
                     RaftTextField("", {}, Modifier.fillMaxWidth().padding(16.dp), placeholder = "name@example.com")
                 }
@@ -1116,7 +1122,7 @@ fun DialogSheetFit() {
                 onCommit = {},
                 onClose = {},
                 modifier = Modifier.width(448.dp),
-                footerLink = RaftDialogSheetLink(label = "Connect your servers", onClick = {}),
+                footerLink = RaftDialogSheetLink(label = "Connect your other servers", onClick = {}),
             ) {
                 RaftTextField("", {}, Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp), placeholder = "name@example.com")
             }

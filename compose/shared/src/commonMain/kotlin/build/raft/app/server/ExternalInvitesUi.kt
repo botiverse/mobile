@@ -41,6 +41,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import build.raft.app.components.RaftDesignSystemTheme
+import build.raft.app.components.RaftSlotIcon
 import build.raft.app.components.rememberRaftTextareaEditorModifier
 import build.raft.app.data.ChannelExternalInvite
 import build.raft.app.data.EXTERNAL_INVITE_EXPIRY_DAYS
@@ -410,7 +411,7 @@ internal fun ExternalInviteSheet(
             // Web ExternalInviteSteps: keep Back visible and disabled while busy (never morph to Cancel/×).
             onBack = if (preview != null) onBack else null,
             backLabel = stringResource(Res.string.channel_external_invite_back),
-            // Web DialogSheetFooterLink: the centred footer's muted link, a phone sheet's outline button.
+            // Web DialogSheetFooterLink: the centred footer's muted link, a phone sheet's "or" + navigation row.
             // Never show alongside an inline "Connect your servers" checklist on the same screen.
             footerLink =
                 if (preview == null && onConnectServers != null && dialog.servers.isEmpty()) {
@@ -419,6 +420,7 @@ internal fun ExternalInviteSheet(
                         onClick = onConnectServers,
                         enabled = !dialog.busy,
                         testTag = ExternalInviteConnectServersLinkTag,
+                        icon = { RaftSlotIcon(RaftLucideIconName.Server, size = 16.dp) },
                     )
                 } else {
                     null
