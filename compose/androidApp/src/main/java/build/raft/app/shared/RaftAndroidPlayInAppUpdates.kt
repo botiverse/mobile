@@ -355,18 +355,46 @@ internal fun playInAppUpdateStatusBridgePayload(
     )
 }
 
+internal fun playListingUrl(packageName: String): String =
+    "https://play.google.com/store/apps/details?id=${packageName.trim()}"
+
+internal fun isPlayListingUrl(url: String, packageName: String): Boolean {
+    val pkg = packageName.trim()
+    if (pkg.isEmpty()) return false
+    val normalized = url.trim()
+    val expectedListing = playListingUrl(pkg)
+    return normalized == expectedListing || normalized.startsWith("$expectedListing&")
+}
+
 internal fun shouldInterceptPlayImmediateUpdate(
     url: String,
     packageName: String,
     minBuildGateDecision: RaftMinBuildGateDecision,
 ): Boolean {
     if (minBuildGateDecision !is RaftMinBuildGateDecision.Block) return false
-    val pkg = packageName.trim()
-    if (pkg.isEmpty()) return false
-    val normalized = url.trim()
-    val expectedListing = "https://play.google.com/store/apps/details?id=$pkg"
-    return normalized == expectedListing || normalized.startsWith("$expectedListing&")
+    return isPlayListingUrl(url, packageName)
 }
+
+internal const val PLAY_STORE_PACKAGE = "com.android.vending"
+
+internal fun playStoreMarketUri(packageName: String): String = "market://details?id=${packageName.trim()}"
+
+internal enum class PlayStoreOpenTarget(val logLabel: String) {
+    PLAY_APP("play_app"),
+    WEB("web"),
+    IN_APP("in_app"),
+}
+
+/** Which way to open the Play listing: the Play Store app, an external browser, then the in-app browser. */
+internal fun choosePlayStoreOpenTarget(
+    playStoreAppResolvable: Boolean,
+    externalBrowserResolvable: Boolean,
+): PlayStoreOpenTarget =
+    when {
+        playStoreAppResolvable -> PlayStoreOpenTarget.PLAY_APP
+        externalBrowserResolvable -> PlayStoreOpenTarget.WEB
+        else -> PlayStoreOpenTarget.IN_APP
+    }
 
 internal fun playInAppUpdateActivityResultLabel(
     requestCode: Int,

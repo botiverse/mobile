@@ -11,6 +11,27 @@ import org.junit.Test
 
 class RaftAndroidPlayInAppUpdatesTest {
     @Test
+    fun choosesPlayAppThenExternalBrowserThenInAppBrowserForStoreOpen() {
+        assertEquals(PlayStoreOpenTarget.PLAY_APP, choosePlayStoreOpenTarget(true, true))
+        assertEquals(PlayStoreOpenTarget.PLAY_APP, choosePlayStoreOpenTarget(true, false))
+        assertEquals(PlayStoreOpenTarget.WEB, choosePlayStoreOpenTarget(false, true))
+        assertEquals(PlayStoreOpenTarget.IN_APP, choosePlayStoreOpenTarget(false, false))
+        assertEquals("play_app", PlayStoreOpenTarget.PLAY_APP.logLabel)
+        assertEquals("web", PlayStoreOpenTarget.WEB.logLabel)
+        assertEquals("in_app", PlayStoreOpenTarget.IN_APP.logLabel)
+    }
+
+    @Test
+    fun buildsMarketUriAndRecognisesOnlyTheOwnListingUrl() {
+        assertEquals("market://details?id=build.raft.app", playStoreMarketUri("build.raft.app"))
+        assertEquals("https://play.google.com/store/apps/details?id=build.raft.app", playListingUrl("build.raft.app"))
+        assertTrue(isPlayListingUrl("https://play.google.com/store/apps/details?id=build.raft.app&hl=en", "build.raft.app"))
+        assertFalse(isPlayListingUrl("https://play.google.com/store/apps/details?id=build.raft.app.other", "build.raft.app"))
+        assertFalse(isPlayListingUrl("https://example.com", "build.raft.app"))
+        assertFalse(isPlayListingUrl("https://play.google.com/store/apps/details?id=", ""))
+    }
+
+    @Test
     fun mapsAvailableUpdateWithPriorityAndStalenessIntoBridgePayload() {
         val snapshot =
             playSnapshot(
