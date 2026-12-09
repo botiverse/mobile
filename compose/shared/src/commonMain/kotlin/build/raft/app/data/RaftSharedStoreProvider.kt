@@ -1331,6 +1331,10 @@ internal class RaftSharedStoreProvider private constructor(
         return serverFeatureFlags.isUnifiedMessageStoreEnabledForAccount(preferred)
     }
 
+    /** #proj-mobile:#601: per-server `mobile_thread_open_gap_hold_v0` (default OFF). */
+    internal fun isThreadOpenGapHoldEnabled(serverId: String? = null): Boolean =
+        serverFeatureFlags.isThreadOpenGapHoldEnabled(serverId?.trim()?.takeIf { it.isNotEmpty() }?.let(::ServerId))
+
     /**
      * RFC v9 §6.3 Guardrail 3: returns true while `(environmentId, serverId, principalId)` is
      * awaiting post-re-login authoritative channel-list reconciliation before showing cached rows.

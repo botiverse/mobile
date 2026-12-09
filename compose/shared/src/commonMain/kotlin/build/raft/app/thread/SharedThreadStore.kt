@@ -1312,14 +1312,19 @@ internal class SharedThreadStore(
         }
         // #proj-mobile:#601: the newest message realtime or a resume delivered for this conversation. A
         // retained memory frame that misses it was left before it arrived and never received it: showing
-        // it positions a stale tail the refresh then pushes away. It is not shown; the open falls through
-        // to the durable frame, which is marked as behind when it misses it too.
+        // it positions a stale tail the refresh then pushes away. With the gap hold flag on it is not shown
+        // on a latest open; the open falls through to the durable frame, which is marked as behind when it
+        // misses it too. Flag off (or an anchored open, which does not position the tail) keeps it.
         val deliveredLatest =
             threadId?.let { candidateThreadId ->
                 producerContext?.let { context -> dataSource.latestDeliveredMessage(candidateThreadId, context.provenance) }
             }
+        val dropMemoryBehindDelivered =
+            deliveredLatest != null &&
+                routeContextPayload.focusedMessageId.isNullOrBlank() &&
+                dataSource.isThreadOpenGapHoldEnabledFor(producerContext?.provenance?.serverId)
         val memoryBehindDelivered: (RaftThreadScreenPayload, String) -> Boolean = { candidate, source ->
-            candidate.isBehindDeliveredMessage(deliveredLatest).also { behind ->
+            dropMemoryBehindDelivered && candidate.isBehindDeliveredMessage(deliveredLatest).also { behind ->
                 if (behind) {
                     diagnosticsLogger?.invoke(
                         "thread_start_memory_behind_delivered threadId=${threadId.orEmpty()} source=$source " +
@@ -2497,6 +2502,10 @@ internal class SharedThreadStore(
         }
         launchTaskConversationTitle(existing, basePayload, staleToken)
         val refreshObservedMessageIds = existing.messages.mapTo(mutableSetOf()) { message -> message.id }
+        val deliveredSeqAtRefreshStart =
+            basePayload.resolveThreadRouteIdentity().timelineChannelId?.let { conversationId ->
+                dataSource.latestDeliveredMessage(conversationId, refreshProvenance)?.seq
+            }
         val repliesPageIdentity = captureThreadRepliesPageIdentity(basePayload, refreshProducerContext)
         val repliesRebaselineGeneration =
             repliesPageIdentity?.let { page ->
@@ -3113,6 +3122,10 @@ internal class SharedThreadStore(
         if (result is DataResult.Content) {
             basePayload.resolveThreadRouteIdentity().timelineChannelId?.let { conversationId ->
                 dataSource.clearStaleConversation(conversationId, refreshProvenance)
+                // #proj-mobile:#601: the page is as current as the server was when it was requested, so the
+                // delivered record known then no longer marks copies as behind (it cannot latch on a message
+                // the list never shows). One delivered during the request is kept.
+                dataSource.clearDeliveredMessageUpTo(conversationId, refreshProvenance, deliveredSeqAtRefreshStart)
             }
         }
         // The route may only learn it is a task conversation from this commit.

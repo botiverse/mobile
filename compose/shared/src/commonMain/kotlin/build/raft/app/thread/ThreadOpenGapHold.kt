@@ -1,5 +1,9 @@
 package build.raft.app.thread
 
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
+
 /** The longest the initial positioning waits for the network page, from the open (#proj-mobile:#601). */
 internal const val ThreadOpenGapHoldBoundMs = 400L
 
@@ -10,7 +14,20 @@ internal object ThreadOpenGapHoldEnd {
 
     /** The bound passed first: the stand-in is positioned as today (following the latest). */
     const val Timeout = "timeout"
+
+    /** The user scrolled or navigated during the hold: the list stays where they took it. */
+    const val User = "user"
 }
+
+/** What the hold watches while it waits (read from the list's snapshot state in production). */
+internal data class ThreadOpenGapHoldSignal(
+    /** The frame shown is still the stale durable stand-in ([isStaleStandIn]). */
+    val standInStale: Boolean,
+    /** A scroll the list did not issue itself is in progress (a drag or its fling). */
+    val userScrolling: Boolean,
+    /** [ThreadListViewport.userNavigationCount] now. */
+    val userNavigationCount: Int,
+)
 
 /**
  * The thread open gap hold (#proj-mobile:#601, flag `mobile_thread_open_gap_hold_v0`).
@@ -70,6 +87,39 @@ internal class ThreadOpenGapHold(
             return 0L
         }
         return remaining
+    }
+
+    /**
+     * Waits while the initial positioning of the current frame is held: until the stand-in is replaced,
+     * the bound passes, or the user takes over the viewport (a drag / fling, or an explicit navigation
+     * counted from [userNavigationCountAtStart]). Returns true when the user took over: the caller must
+     * not position the list (it stays where the user took it, as a drag before the hold does).
+     */
+    suspend fun holdInitialPositioning(
+        slice: () -> ThreadTimelineSlice,
+        signals: Flow<ThreadOpenGapHoldSignal>,
+        userNavigationCountAtStart: Int,
+        log: (String) -> Unit = {},
+    ): Boolean {
+        val remaining = remainingMs(slice())
+        if (remaining <= 0L) return false
+        log("thread_open_gap_hold action=hold remainingMs=$remaining")
+        var userTookOver = false
+        withTimeoutOrNull(remaining) {
+            signals.first { signal ->
+                if (signal.userScrolling || signal.userNavigationCount != userNavigationCountAtStart) {
+                    userTookOver = true
+                }
+                userTookOver || !signal.standInStale
+            }
+        }
+        if (userTookOver) {
+            if (end == null) finish(ThreadOpenGapHoldEnd.User, nowMs())
+        } else {
+            remainingMs(slice())
+        }
+        log("thread_open_gap_hold action=end end=$end heldMs=$heldMs")
+        return userTookOver
     }
 
     private fun finish(reason: String, now: Long) {

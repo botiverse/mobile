@@ -452,12 +452,11 @@ internal suspend fun applyUnifiedLocalThreadOpen(
         // (seq is sparse: nothing proves the messages between), so the stored tail is not the latest.
         durableTailGapKnown =
             (baseDurablePayload?.durableTailGapKnown == true) ||
-                mergedTimeline.messages.lastOrNull()?.id.let { newestId ->
-                    newestId != null &&
-                        canonicalMessages.isNotEmpty() &&
-                        newestId in mergedTimeline.previewSuppliedIds &&
-                        canonicalMessages.none { it.id == newestId }
-                },
+                previewStubPastStoredTail(
+                    mergedMessages = mergedTimeline.messages,
+                    previewSuppliedIds = mergedTimeline.previewSuppliedIds,
+                    canonicalMessageIds = canonicalMessages.map { it.id },
+                ),
         durableReachedOldest = baseReachedOldest,
         canLoadMoreBefore =
             if (isReplyThread && (baseReachedOldest || knownRepliesCoveredLocally)) {
@@ -774,4 +773,18 @@ private fun MessagePreviewRecord.toInlineReplyPreviewOrNull(
         truncated = truncated,
         attachmentCount = attachmentCount.takeIf { it > 0 },
     )
+}
+
+/**
+ * #proj-mobile:#601: the merged local timeline's newest row is a preview stub that no stored message
+ * backs, while some stored messages exist: the stub sits past an unproven gap (seq is sparse), so the
+ * stored tail is not the conversation's latest. With nothing stored, the stubs are the whole copy.
+ */
+internal fun previewStubPastStoredTail(
+    mergedMessages: List<RaftThreadMessageItem>,
+    previewSuppliedIds: Set<String>,
+    canonicalMessageIds: List<String>,
+): Boolean {
+    val newestId = mergedMessages.lastOrNull()?.id ?: return false
+    return canonicalMessageIds.isNotEmpty() && newestId in previewSuppliedIds && newestId !in canonicalMessageIds
 }

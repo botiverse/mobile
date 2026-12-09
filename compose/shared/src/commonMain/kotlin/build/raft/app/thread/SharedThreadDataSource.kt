@@ -212,6 +212,8 @@ internal class SharedThreadDataSource(
     private val durableDbDispatcher: CoroutineDispatcher = RaftMessageDbDispatcher,
     /** Unified Message Sync Engine Phase 1b: user-scoped `mobile_unified_message_store_v0` gate. */
     private val isUnifiedMessageStoreEnabled: (serverId: String?) -> Boolean = { false },
+    /** #proj-mobile:#601: per-server `mobile_thread_open_gap_hold_v0` gate (default OFF). */
+    private val isThreadOpenGapHoldEnabled: (serverId: String?) -> Boolean = { false },
     /** RFC v9 §6.3 Guardrail 3: blocks cached display on same-account re-login before channel-list reconciliation. */
     private val isDurableReadBlockedByReLoginReconcile: (environmentId: String, serverId: String, principalId: String) -> Boolean = { _, _, _ -> false },
     /** Unified Message Sync Engine Phase 1b: ingests accepted channel thread summary previews off-Main. */
@@ -321,6 +323,7 @@ internal class SharedThreadDataSource(
         threadParseDispatcher: CoroutineDispatcher = RaftJsonParseDispatcher,
         durableDbDispatcher: CoroutineDispatcher = RaftMessageDbDispatcher,
         isUnifiedMessageStoreEnabled: (serverId: String?) -> Boolean = { false },
+        isThreadOpenGapHoldEnabled: (serverId: String?) -> Boolean = { false },
         isDurableReadBlockedByReLoginReconcile: (environmentId: String, serverId: String, principalId: String) -> Boolean = { _, _, _ -> false },
         onIngestChannelSummaries: ((ReplyCacheProvenance, Collection<ThreadRepliesAcceptedProjection>) -> Unit)? = null,
         onReplyThreadMaterialized: ((ReplyCacheProvenance, oldThreadId: String, resolvedThreadId: String) -> Unit)? = null,
@@ -362,6 +365,7 @@ internal class SharedThreadDataSource(
         activityOpenSeedSource = activityOpenSeedSource,
         durableDbDispatcher = durableDbDispatcher,
         isUnifiedMessageStoreEnabled = isUnifiedMessageStoreEnabled,
+        isThreadOpenGapHoldEnabled = isThreadOpenGapHoldEnabled,
         isDurableReadBlockedByReLoginReconcile = isDurableReadBlockedByReLoginReconcile,
         onIngestChannelSummaries = onIngestChannelSummaries,
         onReplyThreadMaterialized = onReplyThreadMaterialized,
@@ -859,6 +863,17 @@ internal class SharedThreadDataSource(
         val ownerScopeId = provenance.threadPayloadOwnerScopeId ?: return null
         return payloadCache.latestDeliveredMessage(provenance.serverId, threadId, ownerScopeId)
     }
+
+    /**
+     * #proj-mobile:#601: a network page of [threadId] landed. Drops the delivered record unless a newer
+     * message was delivered after [upToSeq] (the record's seq when the request started).
+     */
+    internal fun clearDeliveredMessageUpTo(threadId: String, provenance: ReplyCacheProvenance, upToSeq: Long?) {
+        val ownerScopeId = provenance.threadPayloadOwnerScopeId ?: return
+        payloadCache.clearDeliveredMessageUpTo(provenance.serverId, threadId, ownerScopeId, upToSeq)
+    }
+
+    internal fun isThreadOpenGapHoldEnabledFor(serverId: String?): Boolean = isThreadOpenGapHoldEnabled(serverId)
 
     /** A canonical refresh of [threadId] landed: its local copies are current again. */
     internal fun clearStaleConversation(threadId: String, provenance: ReplyCacheProvenance) {

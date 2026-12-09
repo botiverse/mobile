@@ -1135,6 +1135,7 @@ private fun ThreadPageScreen(
                     sharedStores.homeActivityStoreOrNull(storeScope)?.state?.value?.toThreadActivityOpenSeedSource()
                 },
                 isUnifiedMessageStoreEnabled = sharedStores::isUnifiedMessageStoreEnabled,
+                isThreadOpenGapHoldEnabled = sharedStores::isThreadOpenGapHoldEnabled,
                 isDurableReadBlockedByReLoginReconcile = sharedStores::isDurableReadBlockedByReLoginReconcile,
                 onIngestChannelSummaries = sharedStores::ingestChannelSummaryPreviewsAsync,
                 onReplyThreadMaterialized = sharedStores::clearStaleThreadPreviewsOnMaterializedIdAsync,
