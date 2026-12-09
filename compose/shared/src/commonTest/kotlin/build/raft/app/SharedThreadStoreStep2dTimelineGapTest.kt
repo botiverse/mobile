@@ -201,6 +201,71 @@ class SharedThreadStoreStep2dTimelineGapTest {
         scopeJob.cancelAndJoin()
     }
 
+    /**
+     * dm:@artin:#208: rows read from a proven local segment carry only their reply count, never the
+     * inline reply previews (participant avatars, latest reply). Scrolling up onto them must ask the
+     * reply summaries again, as a network older page does, or they show only "N replies" for good.
+     */
+    @Test
+    fun provenLocalOlderPageWithReplyParentsRequestsReplySummariesForThem() = runTest {
+        val scopeJob = SupervisorJob()
+        val scope = CoroutineScope(coroutineContext + scopeJob)
+        val repo =
+            SharedThreadStoreTestFakes.FakeConversationRepository(
+                threadResult = DataResult.Content(repoSnapshot((61L..80L).toList())),
+            )
+        val reader =
+            TimelineFakeReader { anchor ->
+                when (anchor) {
+                    is ThreadDurableTimelineAnchor.Before ->
+                        when (anchor.beforeSeq) {
+                            61L ->
+                                timelinePage(
+                                    seqs = 41L..60L,
+                                    hasOlderStored = true,
+                                    insideProvenSegment = true,
+                                    replyCountsBySeq = mapOf(50L to 76),
+                                )
+                            41L ->
+                                timelinePage(
+                                    seqs = 21L..40L,
+                                    hasOlderStored = false,
+                                    insideProvenSegment = true,
+                                )
+                            else -> null
+                        }
+                    else -> null
+                }
+            }
+        val store =
+            SharedThreadStore(
+                dataSource(backgroundScope, SharedThreadStoreTest.FakeThreadApi(), reader, conversationRepository = repo),
+                scope = scope,
+            )
+        store.accept(SharedThreadIntent.Start(basePayload()))
+        runCurrent()
+        store.accept(SharedThreadIntent.SetPagingAvailability(canLoadMoreBefore = true, canLoadMoreAfter = false))
+        assertFalse(store.state.value.payload.durableLastKnown)
+        val summaryRequestsBefore = repo.getThreadReplySummariesRequests.size
+
+        store.accept(SharedThreadIntent.LoadOlder)
+        runCurrent()
+        assertEquals((41L..80L).toList(), store.state.value.payload.messages.mapNotNull { it.seq })
+        val afterReplyPage = repo.getThreadReplySummariesRequests.drop(summaryRequestsBefore)
+        assertTrue(
+            afterReplyPage.any { (_, parentIds) -> MessageId("v2-50") in parentIds },
+            "the disk page's reply parent must get its reply summaries: $afterReplyPage",
+        )
+
+        // A disk page with no reply parents stays zero-network.
+        val summaryRequestsAfterReplyPage = repo.getThreadReplySummariesRequests.size
+        store.accept(SharedThreadIntent.LoadOlder)
+        runCurrent()
+        assertEquals((21L..80L).toList(), store.state.value.payload.messages.mapNotNull { it.seq })
+        assertEquals(summaryRequestsAfterReplyPage, repo.getThreadReplySummariesRequests.size)
+        scopeJob.cancelAndJoin()
+    }
+
     @Test
     fun touchUserAccessRunsOffMainAndNeverFiresOnRejectedReads() = runTest {
         val scopeJob = SupervisorJob()
@@ -857,11 +922,15 @@ class SharedThreadStoreStep2dTimelineGapTest {
         scopeKind: String = "channel",
         scopeId: String = "channel-1",
         replyParent: ThreadDurableReplyParent? = null,
+        replyCountsBySeq: Map<Long, Int> = emptyMap(),
     ): ThreadDurableTimelinePage {
         val sorted = seqs.toList().sorted()
         return ThreadDurableTimelinePage(
             scope = SyncScopeKey(partition(ownerA), scopeId, scopeKind),
-            envelopes = sorted.map { seq -> envelope(seq, scopeId = scopeId, replyParent = replyParent) },
+            envelopes =
+                sorted.map { seq ->
+                    envelope(seq, scopeId = scopeId, replyParent = replyParent, replyCount = replyCountsBySeq[seq] ?: 0)
+                },
             cursor =
                 PersistedCursor(
                     latestSeq = sorted.maxOrNull(),
@@ -887,12 +956,14 @@ class SharedThreadStoreStep2dTimelineGapTest {
         seq: Long,
         scopeId: String = "channel-1",
         replyParent: ThreadDurableReplyParent? = null,
+        replyCount: Int = 0,
     ): CanonicalMessageEnvelopeV2 =
         CanonicalMessageEnvelopeV2(
             fact =
                 CanonicalMessageNodeV2(
                     id = "v2-$seq",
                     seq = seq,
+                    replyCount = replyCount,
                     senderType = "user",
                     senderId = "u-a",
                     content = "body $seq",
