@@ -56,10 +56,9 @@ import build.raft.designsystem.components.RaftListRowGroup
 import build.raft.designsystem.components.RaftListRowVariant
 import build.raft.designsystem.components.RaftSheet
 import build.raft.designsystem.components.RaftTextField
+import build.raft.designsystem.components.collectIsHoveredAsStateDirect
+import build.raft.designsystem.components.collectIsPressedAsStateDirect
 import build.raft.designsystem.components.raftClickable
-import build.raft.designsystem.components.raftIsFocused
-import build.raft.designsystem.components.raftIsHovered
-import build.raft.designsystem.components.raftIsPressed
 import build.raft.designsystem.components.rememberRaftInteractionSource
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.LocalRaftContentColor
@@ -294,10 +293,9 @@ internal fun HomeSidebarCustomSectionEmptyLine(
 ) {
     val colors = RaftTheme.colors
     val interactionSource = rememberRaftInteractionSource()
-    val hovered = raftIsHovered(interactionSource)
-    val pressed = raftIsPressed(interactionSource)
-    val focused = raftIsFocused(interactionSource)
-    val ink = if (enabled && (hovered || pressed || focused)) colors.foreground else colors.foregroundHint
+    val hovered by interactionSource.collectIsHoveredAsStateDirect()
+    val pressed by interactionSource.collectIsPressedAsStateDirect()
+    val ink = if (enabled && (hovered || pressed)) colors.foreground else colors.foregroundHint
     // Match `HomeSidebarSectionEmptyHint` outer inset (12dp horizontal, 6dp vertical) while giving
     // the button a tight inner highlight pill (`-mx-1.5 -my-0.5 px-1.5 py-0.5` on web) so row height
     // stays identical to the previous static hint line. `raftClickable` widens the touch target to 44dp
