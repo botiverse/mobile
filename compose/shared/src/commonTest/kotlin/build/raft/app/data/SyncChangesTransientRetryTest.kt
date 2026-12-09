@@ -24,6 +24,7 @@ class SyncChangesTransientRetryTest {
         retry: RaftSyncTransientRetry,
         trigger: String,
         transientRetry: Boolean = false,
+        startedOnForegroundReturn: Boolean = false,
     ) {
         if (!transientRetry) retry.onTriggerPull(syncTestScope)
         // The provider's long-lived scope (threadSendScope), not the finished pull's.
@@ -31,7 +32,7 @@ class SyncChangesTransientRetryTest {
         pulls.launch {
             val result = engine.pull(syncTestScope, trigger)
             if (result is RaftSyncPullResult.Failed && result.needsFullRefetchFallback) fallbacks += trigger
-            retry.onPullFinished(syncTestScope, result, wasRetry = transientRetry) {
+            retry.onPullFinished(syncTestScope, result, wasRetry = transientRetry, startedOnForegroundReturn = startedOnForegroundReturn) {
                 pulls.request(engine, retry, "transient_retry", transientRetry = true)
             }
         }
@@ -158,5 +159,59 @@ class SyncChangesTransientRetryTest {
         assertFalse(retry.isPending(syncTestScope))
         // The scripted API would fail on a second request: none was made.
         assertEquals(1, api.sinces.size)
+    }
+
+    // #proj-mobile:#602: the scoped exception to #112 for a no-answer pull of this device's own return.
+    private fun kotlinx.coroutines.test.TestScope.firstRetryAtMillis(
+        failure: String,
+        startedOnForegroundReturn: Boolean,
+    ): Long {
+        cursors.write(syncTestScope, "c1.1.1")
+        val api = ScriptedSyncChangesApi(RaftSyncChangesFetch.Failed(failure), RaftSyncChangesFetch.Failed(failure))
+        // The production delays: random in their windows.
+        val retry = RaftSyncTransientRetry(scope = backgroundScope)
+        request(engine(api), retry, "foreground", startedOnForegroundReturn = startedOnForegroundReturn)
+        runCurrent()
+        assertEquals(1, api.sinces.size)
+        var elapsed = 0L
+        while (api.sinces.size == 1 && elapsed <= SYNC_CHANGES_TRANSIENT_RETRY_MAX_MILLIS) {
+            advanceTimeBy(100L)
+            runCurrent()
+            elapsed += 100L
+        }
+        assertEquals(2, api.sinces.size, "the retry pulled")
+        return elapsed
+    }
+
+    @Test
+    fun `a foreground return pull that timed out retries in 2 to 5 seconds`() = runTest {
+        val at = firstRetryAtMillis("timeout", startedOnForegroundReturn = true)
+        assertTrue(at in SYNC_CHANGES_FOREGROUND_RETURN_RETRY_MIN_MILLIS..SYNC_CHANGES_FOREGROUND_RETURN_RETRY_MAX_MILLIS + 100L, "$at")
+    }
+
+    @Test
+    fun `a foreground return pull with no status retries in 2 to 5 seconds`() = runTest {
+        val at = firstRetryAtMillis("http_0", startedOnForegroundReturn = true)
+        assertTrue(at in SYNC_CHANGES_FOREGROUND_RETURN_RETRY_MIN_MILLIS..SYNC_CHANGES_FOREGROUND_RETURN_RETRY_MAX_MILLIS + 100L, "$at")
+    }
+
+    @Test
+    fun `a reconnect pull outside a foreground return that timed out keeps 30 to 60 seconds`() = runTest {
+        val at = firstRetryAtMillis("timeout", startedOnForegroundReturn = false)
+        assertTrue(at in SYNC_CHANGES_TRANSIENT_RETRY_MIN_MILLIS..SYNC_CHANGES_TRANSIENT_RETRY_MAX_MILLIS + 100L, "$at")
+    }
+
+    @Test
+    fun `a 5xx after a foreground return keeps 30 to 60 seconds`() = runTest {
+        val at = firstRetryAtMillis("http_503", startedOnForegroundReturn = true)
+        assertTrue(at in SYNC_CHANGES_TRANSIENT_RETRY_MIN_MILLIS..SYNC_CHANGES_TRANSIENT_RETRY_MAX_MILLIS + 100L, "$at")
+    }
+
+    @Test
+    fun `the foreground return retry waits a random 2 to 5 seconds`() {
+        val random = Random(7)
+        val delays = List(500) { syncForegroundReturnRetryDelayMillis(random) }
+        assertTrue(delays.all { it in 2_000L..5_000L })
+        assertTrue(delays.any { it < 2_500L } && delays.any { it > 4_500L })
     }
 }

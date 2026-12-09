@@ -66,3 +66,38 @@ import kotlin.time.TimeSource
         RaftKtorProcessClients.refreshConnectionsIfCreated(reason = "foreground_after_background_${backgroundMillis / 1_000L}s")
     }
 }
+
+/**
+ * When this process last came back to the foreground (a background → foreground edge; the first
+ * visibility a process reports is not a return), in [nowMillis] time (#proj-mobile:#602).
+ */
+@RaftCoreInternalApi class RaftForegroundReturnClock(
+    private val nowMillis: () -> Long = raftDeviceTimeIncludingSleepMillis(),
+) {
+    private val lock = SynchronizedObject()
+    private var lastForeground: Boolean? = null
+    private var lastReturnAtMillis: Long? = null
+
+    fun onProcessVisibility(foreground: Boolean) {
+        synchronized(lock) {
+            if (foreground && lastForeground == false) lastReturnAtMillis = nowMillis()
+            lastForeground = foreground
+        }
+    }
+
+    /** Whether the process is in the foreground and came back to it at most [windowMillis] ago. */
+    fun returnedWithin(windowMillis: Long): Boolean =
+        synchronized(lock) {
+            val at = lastReturnAtMillis ?: return@synchronized false
+            lastForeground == true && nowMillis() - at in 0..windowMillis
+        }
+}
+
+/** The process's [RaftForegroundReturnClock], fed by [updateRaftProcessNetworkVisibility]. */
+@RaftCoreInternalApi object RaftProcessForegroundReturn {
+    private val clock = RaftForegroundReturnClock()
+
+    fun onProcessVisibility(foreground: Boolean) = clock.onProcessVisibility(foreground)
+
+    fun returnedWithin(windowMillis: Long): Boolean = clock.returnedWithin(windowMillis)
+}

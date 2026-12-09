@@ -27,3 +27,13 @@ fun raftPostIosHostNetworkOnline(source: String) {
         source = "ios_host",
     )
 }
+
+/**
+ * The satisfied network path's primary interface changed (Wi-Fi ⇄ cellular, wired; #proj-mobile:#602):
+ * the connections pooled on the previous interface are stranded, so every Darwin lane is replaced, as on
+ * a return after a long background (running calls finish on their own session). `RaftIosNetworkPathMonitor`
+ * calls it debounced, only on an actual change of the primary interface, never on every path update.
+ */
+fun raftRefreshIosConnectionsForNetworkChange(reason: String) {
+    build.raft.app.network.RaftKtorProcessClients.refreshConnectionsIfCreated(reason = reason)
+}

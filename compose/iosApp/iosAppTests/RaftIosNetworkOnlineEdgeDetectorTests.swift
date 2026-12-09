@@ -30,3 +30,27 @@ final class RaftIosNetworkOnlineEdgeDetectorTests: XCTestCase {
         XCTAssertEqual(detector.update(satisfied: true, interfaces: ["wifi"]), "satisfied")
     }
 }
+
+/// #proj-mobile:#602: the transport's lanes are replaced only when the primary interface type changes.
+final class RaftIosPrimaryInterfaceChangeDetectorTests: XCTestCase {
+    func testFirstSatisfiedUpdateOnlySetsTheState() {
+        var detector = RaftIosPrimaryInterfaceChangeDetector()
+        XCTAssertNil(detector.update(satisfied: true, primaryInterface: "wifi"))
+    }
+
+    func testWifiToCellularIsAChange() {
+        var detector = RaftIosPrimaryInterfaceChangeDetector()
+        _ = detector.update(satisfied: true, primaryInterface: "wifi")
+        XCTAssertEqual(detector.update(satisfied: true, primaryInterface: "cellular"), "wifi_to_cellular")
+        XCTAssertNil(detector.update(satisfied: true, primaryInterface: "cellular"))
+    }
+
+    func testOfflineAndBackOnTheSameInterfaceIsNoChange() {
+        var detector = RaftIosPrimaryInterfaceChangeDetector()
+        _ = detector.update(satisfied: true, primaryInterface: "wifi")
+        XCTAssertNil(detector.update(satisfied: false, primaryInterface: nil))
+        XCTAssertNil(detector.update(satisfied: true, primaryInterface: "wifi"))
+        XCTAssertNil(detector.update(satisfied: false, primaryInterface: nil))
+        XCTAssertEqual(detector.update(satisfied: true, primaryInterface: "cellular"), "wifi_to_cellular")
+    }
+}
