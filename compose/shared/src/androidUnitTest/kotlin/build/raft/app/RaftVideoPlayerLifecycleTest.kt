@@ -151,9 +151,112 @@ class RaftVideoPlayerLifecycleTest {
         assertFalse(raftAndroidVideoShouldAutoHideControls(isPlaying = true, isScrubbing = true, isAudioOnly = false, hasError = false))
         assertFalse(raftAndroidVideoShouldAutoHideControls(isPlaying = true, isScrubbing = false, isAudioOnly = true, hasError = false))
         assertFalse(raftAndroidVideoShouldAutoHideControls(isPlaying = true, isScrubbing = false, isAudioOnly = false, hasError = true))
+        assertFalse(
+            raftAndroidVideoShouldAutoHideControls(
+                isPlaying = true,
+                isScrubbing = false,
+                isAudioOnly = false,
+                hasError = false,
+                isLongPressSpeeding = true,
+            ),
+        )
 
         assertFalse(raftAndroidVideoShouldShowInlineControls(widthDp = 1f, heightDp = 1f))
         assertTrue(raftAndroidVideoShouldShowInlineControls(widthDp = 320f, heightDp = 180f))
+    }
+
+    @Test
+    fun longPressSpeedZoneTargetRateAndEligibilityContract() {
+        // Right half (including exact midpoint) qualifies; left half and invalid inputs do not.
+        assertFalse(raftAndroidVideoIsInLongPressSpeedZone(xPx = 0f, widthPx = 400f))
+        assertFalse(raftAndroidVideoIsInLongPressSpeedZone(xPx = 199.9f, widthPx = 400f))
+        assertTrue(raftAndroidVideoIsInLongPressSpeedZone(xPx = 200f, widthPx = 400f))
+        assertTrue(raftAndroidVideoIsInLongPressSpeedZone(xPx = 399f, widthPx = 400f))
+        assertFalse(raftAndroidVideoIsInLongPressSpeedZone(xPx = 200f, widthPx = 0f))
+        assertFalse(raftAndroidVideoIsInLongPressSpeedZone(xPx = 200f, widthPx = -100f))
+        assertFalse(raftAndroidVideoIsInLongPressSpeedZone(xPx = Float.NaN, widthPx = 400f))
+        assertFalse(raftAndroidVideoIsInLongPressSpeedZone(xPx = 200f, widthPx = Float.POSITIVE_INFINITY))
+
+        // Temporary hold rate jumps to at least 2x without slowing down faster base speeds.
+        assertEquals(2.0f, raftAndroidVideoLongPressTargetRate(0.5f))
+        assertEquals(2.0f, raftAndroidVideoLongPressTargetRate(1.0f))
+        assertEquals(2.0f, raftAndroidVideoLongPressTargetRate(1.25f))
+        assertEquals(2.0f, raftAndroidVideoLongPressTargetRate(1.5f))
+        assertEquals(2.0f, raftAndroidVideoLongPressTargetRate(2.0f))
+        assertEquals(2.5f, raftAndroidVideoLongPressTargetRate(2.5f))
+        assertEquals(2.0f, raftAndroidVideoLongPressTargetRate(Float.NaN))
+
+        // Eligible only during active non-scrubbing video playback without error/end/dormancy.
+        assertTrue(
+            raftAndroidVideoCanLongPressSpeed(
+                audioOnly = false,
+                isPlaying = true,
+                hasError = false,
+                isEnded = false,
+                isDormant = false,
+                isScrubbing = false,
+            ),
+        )
+        assertFalse(
+            raftAndroidVideoCanLongPressSpeed(
+                audioOnly = true,
+                isPlaying = true,
+                hasError = false,
+                isEnded = false,
+                isDormant = false,
+                isScrubbing = false,
+            ),
+        )
+        assertFalse(
+            raftAndroidVideoCanLongPressSpeed(
+                audioOnly = false,
+                isPlaying = false,
+                hasError = false,
+                isEnded = false,
+                isDormant = false,
+                isScrubbing = false,
+            ),
+        )
+        assertFalse(
+            raftAndroidVideoCanLongPressSpeed(
+                audioOnly = false,
+                isPlaying = true,
+                hasError = true,
+                isEnded = false,
+                isDormant = false,
+                isScrubbing = false,
+            ),
+        )
+        assertFalse(
+            raftAndroidVideoCanLongPressSpeed(
+                audioOnly = false,
+                isPlaying = true,
+                hasError = false,
+                isEnded = true,
+                isDormant = false,
+                isScrubbing = false,
+            ),
+        )
+        assertFalse(
+            raftAndroidVideoCanLongPressSpeed(
+                audioOnly = false,
+                isPlaying = true,
+                hasError = false,
+                isEnded = false,
+                isDormant = true,
+                isScrubbing = false,
+            ),
+        )
+        assertFalse(
+            raftAndroidVideoCanLongPressSpeed(
+                audioOnly = false,
+                isPlaying = true,
+                hasError = false,
+                isEnded = false,
+                isDormant = false,
+                isScrubbing = true,
+            ),
+        )
     }
 
     @Test

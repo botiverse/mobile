@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -74,6 +75,7 @@ import build.raft.designsystem.gesture.LocalRaftScrollInProgress
 import build.raft.designsystem.gesture.raftClaimsHorizontalDragFirst
 import build.raft.designsystem.gesture.raftKeepsBackSwipe
 import build.raft.designsystem.gesture.raftKeepsHorizontalDrags
+import build.raft.designsystem.haptics.rememberRaftHaptics
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
 import build.raft.designsystem.tokens.RaftRadius
@@ -84,6 +86,7 @@ import kotlinx.coroutines.delay
 
 internal const val RaftAndroidVideoCenterButtonTestTag = "raft-android-video-center-button"
 internal const val RaftAndroidVideoScrubBarTestTag = "raft-android-video-scrub-bar"
+internal const val RaftAndroidVideoLongPressSpeedBadgeTestTag = "raft-android-video-long-press-speed-badge"
 
 @Stable
 internal class RaftAndroidVideoUiState {
@@ -100,6 +103,7 @@ internal class RaftAndroidVideoUiState {
     var durationMs by mutableLongStateOf(0L)
     var muted by mutableStateOf(false)
     var rate by mutableFloatStateOf(1f)
+    var temporarySpeedRate by mutableStateOf<Float?>(null)
     var isFullscreen by mutableStateOf(false)
 
     val isPlaying: Boolean
@@ -116,6 +120,8 @@ internal interface RaftAndroidVideoActions {
     fun toggleMuted()
 
     fun cycleRate()
+
+    fun setTemporaryRate(rate: Float?)
 
     fun enterFullscreen()
 
@@ -144,6 +150,7 @@ internal fun RaftAndroidVideoControlsOverlay(
     modifier: Modifier = Modifier,
 ) {
     val latestActions by rememberUpdatedState(actions)
+    val haptics = rememberRaftHaptics()
     val isListScrolling = LocalRaftScrollInProgress.current
     val currentIsListScrolling by rememberUpdatedState(isListScrolling)
     val layoutDirection = LocalLayoutDirection.current
@@ -153,16 +160,29 @@ internal fun RaftAndroidVideoControlsOverlay(
     var interactionNonce by remember { mutableIntStateOf(0) }
     var barScrubFraction by remember { mutableStateOf<Float?>(null) }
     var surfaceDragState by remember { mutableStateOf<SurfaceDragScrubState?>(null) }
+    var isLongPressSpeedHolding by remember { mutableStateOf(false) }
     var doubleTapFeedback by remember { mutableStateOf<DoubleTapSeekFeedback?>(null) }
     var doubleTapToken by remember { mutableIntStateOf(0) }
 
     val isScrubbing = barScrubFraction != null || surfaceDragState != null
+    val isLongPressSpeeding = isLongPressSpeedHolding || state.temporarySpeedRate != null
+    val canLongPressSpeed =
+        raftAndroidVideoCanLongPressSpeed(
+            audioOnly = audioOnly,
+            isPlaying = state.isPlaying,
+            hasError = state.hasError,
+            isEnded = state.isEnded,
+            isDormant = state.isDormant,
+            isScrubbing = isScrubbing,
+        )
+    val currentCanLongPressSpeed by rememberUpdatedState(canLongPressSpeed)
     val shouldAutoHide =
         raftAndroidVideoShouldAutoHideControls(
             isPlaying = state.isPlaying,
             isScrubbing = isScrubbing,
             isAudioOnly = audioOnly,
             hasError = state.hasError,
+            isLongPressSpeeding = isLongPressSpeeding,
         )
 
     // Keep controls visible when audio-only, paused/ended, dormant, or errored; auto-hide 3s after
@@ -170,6 +190,20 @@ internal fun RaftAndroidVideoControlsOverlay(
     LaunchedEffect(audioOnly, state.hasError, state.isEnded, state.isDormant) {
         if (audioOnly || state.hasError || state.isEnded || state.isDormant) {
             controlsVisible = true
+        }
+    }
+    LaunchedEffect(canLongPressSpeed) {
+        if (!canLongPressSpeed && (isLongPressSpeedHolding || state.temporarySpeedRate != null)) {
+            isLongPressSpeedHolding = false
+            latestActions.setTemporaryRate(null)
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            if (isLongPressSpeedHolding || state.temporarySpeedRate != null) {
+                isLongPressSpeedHolding = false
+                latestActions.setTemporaryRate(null)
+            }
         }
     }
     LaunchedEffect(controlsVisible, shouldAutoHide, interactionNonce) {
@@ -214,8 +248,9 @@ internal fun RaftAndroidVideoControlsOverlay(
             val cutoutPadding = if (fullscreen) WindowInsets.displayCutout.asPaddingValues() else null
 
             // Video gesture surface: single-tap toggles controls, double-tap left/center/right
-            // seeks -10s / play-pause / +10s, horizontal drag scrubs cleanly while vertical drags
-            // pass straight through to the conversation list.
+            // seeks -10s / play-pause / +10s, long-press right half temporarily speeds up to 2x,
+            // horizontal drag scrubs cleanly while vertical drags pass straight through to the
+            // conversation list.
             Box(
                 modifier =
                     Modifier
@@ -334,6 +369,73 @@ internal fun RaftAndroidVideoControlsOverlay(
                                     if (claimed && !committed) {
                                         surfaceDragState = null
                                     }
+                                }
+                            }
+                        }
+                        .pointerInput(audioOnly) {
+                            if (audioOnly) return@pointerInput
+                            val touchSlop = viewConfiguration.touchSlop
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = true)
+                                if (
+                                    currentIsListScrolling() ||
+                                    !currentCanLongPressSpeed ||
+                                    !raftAndroidVideoIsInLongPressSpeedZone(down.position.x, size.width.toFloat())
+                                ) {
+                                    return@awaitEachGesture
+                                }
+                                val endedEarly =
+                                    withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                                        var ended = false
+                                        while (!ended) {
+                                            val event = awaitPointerEvent()
+                                            val change = event.changes.firstOrNull { it.id == down.id }
+                                            ended =
+                                                event.changes.count { it.pressed } > 1 ||
+                                                    change == null ||
+                                                    !change.pressed ||
+                                                    change.isConsumed ||
+                                                    currentIsListScrolling() ||
+                                                    !currentCanLongPressSpeed ||
+                                                    (change.position - down.position).getDistance() > touchSlop
+                                        }
+                                        true
+                                    }
+                                if (endedEarly != null || !currentCanLongPressSpeed || currentIsListScrolling()) {
+                                    return@awaitEachGesture
+                                }
+                                var engaged = false
+                                fun releaseTemporarySpeed() {
+                                    if (!engaged) return
+                                    engaged = false
+                                    val shouldClear = isLongPressSpeedHolding || state.temporarySpeedRate != null
+                                    isLongPressSpeedHolding = false
+                                    if (shouldClear) {
+                                        latestActions.setTemporaryRate(null)
+                                    }
+                                }
+                                try {
+                                    val targetRate = raftAndroidVideoLongPressTargetRate(state.rate)
+                                    engaged = true
+                                    isLongPressSpeedHolding = true
+                                    haptics.longPress()
+                                    latestActions.setTemporaryRate(targetRate)
+                                    while (true) {
+                                        val event = awaitPointerEvent()
+                                        event.changes.forEach { it.consume() }
+                                        val primary = event.changes.firstOrNull { it.id == down.id }
+                                        if (event.changes.none { it.pressed } || primary == null || !primary.pressed) {
+                                            break
+                                        }
+                                        val draggedVerticallyOut =
+                                            primary.position.y < -touchSlop ||
+                                                primary.position.y > size.height.toFloat() + touchSlop
+                                        if (draggedVerticallyOut || !currentCanLongPressSpeed) {
+                                            releaseTemporarySpeed()
+                                        }
+                                    }
+                                } finally {
+                                    releaseTemporarySpeed()
                                 }
                             }
                         },
@@ -725,6 +827,52 @@ internal fun RaftAndroidVideoControlsOverlay(
                             name = centerIcon,
                             size = centerIconSize,
                             color = RaftUiPalette.white, // raft-color: play icon on dark pill
+                        )
+                    }
+                }
+            }
+
+            // Top-center speed HUD pill while holding the right half for temporary 2x playback.
+            val activeTemporaryRate = state.temporarySpeedRate
+            if (activeTemporaryRate != null && !audioOnly) {
+                val speedLabel = raftAndroidVideoSpeedLabel(activeTemporaryRate)
+                val badgeText = stringResource(Res.string.video_player_long_press_speed_badge, speedLabel)
+                RaftAndroidVideoCenterPill(
+                    modifier =
+                        Modifier
+                            .align(Alignment.TopCenter)
+                            .then(
+                                if (cutoutPadding != null) {
+                                    Modifier.padding(top = cutoutPadding.calculateTopPadding())
+                                } else {
+                                    Modifier
+                                },
+                            )
+                            .padding(top = if (fullscreen) RaftSpacing.Md else RaftSpacing.Sm)
+                            .testTag(RaftAndroidVideoLongPressSpeedBadgeTestTag),
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(horizontalArrangement = Arrangement.spacedBy((-2).dp)) {
+                            RaftSlotIcon(
+                                name = RaftLucideIconName.Play,
+                                size = 12.dp,
+                                color = RaftUiPalette.info,
+                            )
+                            RaftSlotIcon(
+                                name = RaftLucideIconName.Play,
+                                size = 12.dp,
+                                color = RaftUiPalette.info,
+                            )
+                        }
+                        RaftText(
+                            text = badgeText,
+                            style = RaftTheme.typography.monoMeta.copy(fontWeight = FontWeight.SemiBold),
+                            color = RaftUiPalette.white, // raft-color: speed HUD text on dark pill
+                            maxLines = 1,
+                            softWrap = false,
                         )
                     }
                 }

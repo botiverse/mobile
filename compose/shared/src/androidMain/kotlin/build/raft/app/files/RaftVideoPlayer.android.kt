@@ -200,6 +200,7 @@ internal class RaftAndroidVideoView(
     private var appliedSeekRequestId: Int? = null
     private var appliedHostMuted: Boolean? = null
     private var appliedHostRate: Float? = null
+    private var temporaryRate: Float? = null
     private val progressContract = RaftVideoProgressContract()
     private val terminalGate = RaftVideoPlaybackAttemptGate(progressContract.currentGeneration)
     private var awaitingAttemptStart = false
@@ -283,9 +284,7 @@ internal class RaftAndroidVideoView(
         created.setMediaItem(MediaItem.fromUri(src))
         created.playWhenReady = false
         created.volume = if (uiState.muted) 0f else 1f
-        if (created.playbackParameters.speed != uiState.rate) {
-            created.playbackParameters = PlaybackParameters(uiState.rate)
-        }
+        syncPlayerPlaybackRate(created)
         created.addListener(createPlayerListener(created))
         playerView.player = created
         if (savedPositionMs > 0L && !uiState.isEnded) {
@@ -332,6 +331,9 @@ internal class RaftAndroidVideoView(
                         uiState.hasError = false
                         uiState.isEnded = false
                         uiState.playWhenReady = ownerPlayer.playWhenReady
+                        if (!ownerPlayer.playWhenReady) {
+                            clearTemporaryRate()
+                        }
                         val nextState = if (ownerPlayer.playWhenReady) PlayState.PLAYING else PlayState.PAUSED
                         reportState(nextState)
                         pollProgressOnce(progressContract.currentGeneration)
@@ -342,11 +344,13 @@ internal class RaftAndroidVideoView(
                     Player.STATE_ENDED -> {
                         uiState.isBuffering = false
                         uiState.playWhenReady = ownerPlayer.playWhenReady
+                        clearTemporaryRate()
                         budgetToken?.let { budget.markActivity(it, playing = false, touch = false) }
                         pollProgressOnce(progressContract.currentGeneration, nativeEnded = true)
                     }
                     Player.STATE_IDLE -> {
                         uiState.isBuffering = false
+                        clearTemporaryRate()
                     }
                 }
             }
@@ -354,6 +358,9 @@ internal class RaftAndroidVideoView(
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 if (stopped || player !== ownerPlayer) return
                 uiState.playWhenReady = playWhenReady
+                if (!playWhenReady) {
+                    clearTemporaryRate()
+                }
                 budgetToken?.let { budget.markActivity(it, playing = playWhenReady, touch = playWhenReady) }
                 if (ownerPlayer.playbackState == Player.STATE_READY) {
                     reportState(if (playWhenReady) PlayState.PLAYING else PlayState.PAUSED)
@@ -396,6 +403,7 @@ internal class RaftAndroidVideoView(
                 if (stopped || player !== ownerPlayer) return
                 uiState.isBuffering = false
                 uiState.hasError = true
+                clearTemporaryRate()
                 budgetToken?.let { budget.markActivity(it, playing = false, touch = false) }
                 reportState(PlayState.ERROR)
             }
@@ -411,6 +419,7 @@ internal class RaftAndroidVideoView(
 
     private fun releasePlayerToDormant(unregisterFromBudget: Boolean) {
         if (stopped || fullscreenContainer != null) return
+        clearTemporaryRate()
         val current = player
         val token = budgetToken
         budgetToken = null
@@ -448,6 +457,7 @@ internal class RaftAndroidVideoView(
 
     fun setAudioOnly(value: Boolean) {
         audioOnly = value
+        if (value) clearTemporaryRate()
     }
 
     fun applyPlayControl(control: VideoPlayControl) {
@@ -526,7 +536,32 @@ internal class RaftAndroidVideoView(
 
     override fun cycleRate() {
         if (stopped) return
+        temporaryRate = null
+        uiState.temporarySpeedRate = null
         setEffectiveRate(raftAndroidVideoNextSpeed(uiState.rate))
+    }
+
+    override fun setTemporaryRate(rate: Float?) {
+        if (stopped) return
+        if (rate == null) {
+            clearTemporaryRate()
+            return
+        }
+        val canApply =
+            !audioOnly &&
+                player != null &&
+                uiState.isPlaying &&
+                !uiState.hasError &&
+                !uiState.isEnded &&
+                !uiState.isDormant
+        if (!canApply) {
+            clearTemporaryRate()
+            return
+        }
+        val target = if (rate.isFinite()) rate.coerceAtLeast(0.25f) else raftAndroidVideoLongPressTargetRate(uiState.rate)
+        temporaryRate = target
+        uiState.temporarySpeedRate = target
+        syncPlayerPlaybackRate()
     }
 
     override fun retryAfterError() {
@@ -547,14 +582,28 @@ internal class RaftAndroidVideoView(
         player?.volume = if (muted) 0f else 1f
     }
 
+    private fun effectivePlaybackRate(): Float = temporaryRate ?: uiState.rate
+
+    private fun syncPlayerPlaybackRate(activePlayer: ExoPlayer? = player) {
+        val target = effectivePlaybackRate()
+        activePlayer?.let { currentPlayer ->
+            if (currentPlayer.playbackParameters.speed != target) {
+                currentPlayer.playbackParameters = PlaybackParameters(target)
+            }
+        }
+    }
+
+    private fun clearTemporaryRate() {
+        if (temporaryRate == null && uiState.temporarySpeedRate == null) return
+        temporaryRate = null
+        uiState.temporarySpeedRate = null
+        syncPlayerPlaybackRate()
+    }
+
     private fun setEffectiveRate(rate: Float) {
         val target = if (rate.isFinite()) rate.coerceAtLeast(0.25f) else 1f
         uiState.rate = target
-        player?.let { activePlayer ->
-            if (activePlayer.playbackParameters.speed != target) {
-                activePlayer.playbackParameters = PlaybackParameters(target)
-            }
-        }
+        syncPlayerPlaybackRate()
     }
 
     private fun play() {
@@ -586,6 +635,7 @@ internal class RaftAndroidVideoView(
 
     private fun pause() {
         if (stopped) return
+        clearTemporaryRate()
         player?.pause()
     }
 
@@ -596,6 +646,7 @@ internal class RaftAndroidVideoView(
      */
     fun pauseForHostBackground() {
         if (stopped) return
+        clearTemporaryRate()
         val activePlayer = player
         if (activePlayer != null && activePlayer.playWhenReady) {
             activePlayer.pause()
@@ -622,6 +673,7 @@ internal class RaftAndroidVideoView(
 
     private fun release() {
         if (stopped) return
+        clearTemporaryRate()
         stopped = true
         val token = budgetToken
         budgetToken = null
@@ -738,6 +790,7 @@ internal class RaftAndroidVideoView(
             if (terminalGate.acceptsTerminal(progress.generation)) {
                 val terminal = progressContract.ended(duration, progress.generation)
                 savedPositionMs = 0L
+                clearTemporaryRate()
                 uiState.isEnded = true
                 uiState.positionMs = terminal.currentMs
                 uiState.durationMs = terminal.durationMs
@@ -765,6 +818,7 @@ internal class RaftAndroidVideoView(
 
     override fun enterFullscreen() {
         if (stopped || audioOnly || fullscreenContainer != null) return
+        clearTemporaryRate()
         val activity = hostActivity ?: return
         if (activity.isFinishing || activity.isDestroyed) return
         val content = activity.findViewById<ViewGroup>(android.R.id.content) ?: return
@@ -826,6 +880,7 @@ internal class RaftAndroidVideoView(
 
     override fun exitFullscreen() {
         val container = fullscreenContainer ?: return
+        clearTemporaryRate()
         fullscreenContainer = null
         val overlayView = fullscreenComposeView
         fullscreenComposeView = null

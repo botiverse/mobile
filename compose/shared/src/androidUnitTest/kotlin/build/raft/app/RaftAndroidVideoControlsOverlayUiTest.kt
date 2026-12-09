@@ -10,6 +10,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.doubleClick
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
@@ -20,6 +21,7 @@ import build.raft.app.compat.ui.PlayState
 import kotlin.math.abs
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import org.junit.Rule
 import org.junit.runner.RunWith
@@ -35,8 +37,12 @@ class RaftAndroidVideoControlsOverlayUiTest {
     @get:Rule
     val activities = RobolectricComposeActivityRule()
 
-    private class RecordingVideoActions : RaftAndroidVideoActions {
+    private class RecordingVideoActions(
+        private val uiState: RaftAndroidVideoUiState? = null,
+    ) : RaftAndroidVideoActions {
         var togglePlayCount = 0
+        val seekRelativeDeltas = mutableListOf<Long>()
+        val temporaryRateEvents = mutableListOf<Float?>()
 
         override fun togglePlayOrReplay() {
             togglePlayCount += 1
@@ -44,11 +50,18 @@ class RaftAndroidVideoControlsOverlayUiTest {
 
         override fun seekToUserTime(targetMs: Long) = Unit
 
-        override fun seekRelative(deltaMs: Long) = Unit
+        override fun seekRelative(deltaMs: Long) {
+            seekRelativeDeltas += deltaMs
+        }
 
         override fun toggleMuted() = Unit
 
         override fun cycleRate() = Unit
+
+        override fun setTemporaryRate(rate: Float?) {
+            temporaryRateEvents += rate
+            uiState?.temporarySpeedRate = rate
+        }
 
         override fun enterFullscreen() = Unit
 
@@ -63,6 +76,16 @@ class RaftAndroidVideoControlsOverlayUiTest {
             hasFirstFrame = true
             durationMs = 16_000L
             positionMs = 0L
+        }
+
+    private fun readyPlayingState(): RaftAndroidVideoUiState =
+        RaftAndroidVideoUiState().apply {
+            playState = PlayState.PLAYING
+            playWhenReady = true
+            hasFirstFrame = true
+            durationMs = 30_000L
+            positionMs = 5_000L
+            rate = 1.0f
         }
 
     private fun assertInlineCardPlacement(
@@ -208,5 +231,185 @@ class RaftAndroidVideoControlsOverlayUiTest {
         onNodeWithTag(RaftAndroidVideoCenterButtonTestTag).assertIsDisplayed().performClick()
         waitForIdle()
         assertEquals(1, actions.togglePlayCount)
+    }
+
+    private fun assertRightHalfLongPressSpeedsUpAndRestores(
+        fullscreen: Boolean,
+        width: Dp,
+        height: Dp,
+    ) = runRobolectricComposeUiTest {
+        val state = readyPlayingState()
+        val actions = RecordingVideoActions(state)
+
+        setContent {
+            Box(modifier = Modifier.size(width = width, height = height).testTag("video-container")) {
+                RaftAndroidVideoControlsOverlay(
+                    state = state,
+                    actions = actions,
+                    fullscreen = fullscreen,
+                    audioOnly = false,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+        }
+        waitForIdle()
+
+        // Let controls auto-hide so we also verify releasing long-press does not pop controls back open.
+        mainClock.advanceTimeBy(RaftAndroidVideoControlsAutoHideMs + 100L)
+        waitForIdle()
+        onNodeWithTag(RaftAndroidVideoScrubBarTestTag).assertDoesNotExist()
+
+        onNodeWithTag("video-container").performTouchInput {
+            down(Offset(this.width * 0.75f, this.height * 0.4f))
+        }
+        mainClock.advanceTimeBy(600L)
+        waitForIdle()
+
+        assertEquals(2.0f, state.temporarySpeedRate)
+        assertEquals(listOf<Float?>(2.0f), actions.temporaryRateEvents)
+        onNodeWithTag(RaftAndroidVideoLongPressSpeedBadgeTestTag).assertIsDisplayed()
+        onNodeWithTag(RaftAndroidVideoScrubBarTestTag).assertDoesNotExist()
+
+        onNodeWithTag("video-container").performTouchInput {
+            up()
+        }
+        mainClock.advanceTimeBy(500L)
+        waitForIdle()
+
+        assertNull(state.temporarySpeedRate)
+        assertEquals(listOf(2.0f, null), actions.temporaryRateEvents)
+        onNodeWithTag(RaftAndroidVideoLongPressSpeedBadgeTestTag).assertDoesNotExist()
+        onNodeWithTag(RaftAndroidVideoScrubBarTestTag).assertDoesNotExist()
+    }
+
+    @Test
+    fun longPressRightHalfInlineEngagesTemporary2xSpeedAndRestoresOnReleaseWithoutTogglingControls() =
+        assertRightHalfLongPressSpeedsUpAndRestores(fullscreen = false, width = 360.dp, height = 202.dp)
+
+    @Test
+    fun longPressRightHalfFullscreenEngagesTemporary2xSpeedAndRestoresOnRelease() =
+        assertRightHalfLongPressSpeedsUpAndRestores(fullscreen = true, width = 390.dp, height = 700.dp)
+
+    @Test
+    fun longPressLeftHalfDoesNotEngageTemporarySpeed() = runRobolectricComposeUiTest {
+        val state = readyPlayingState()
+        val actions = RecordingVideoActions(state)
+
+        setContent {
+            Box(modifier = Modifier.size(width = 360.dp, height = 202.dp).testTag("video-container")) {
+                RaftAndroidVideoControlsOverlay(
+                    state = state,
+                    actions = actions,
+                    fullscreen = false,
+                    audioOnly = false,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+        }
+        waitForIdle()
+
+        onNodeWithTag("video-container").performTouchInput {
+            down(Offset(width * 0.25f, height * 0.4f))
+        }
+        mainClock.advanceTimeBy(600L)
+        waitForIdle()
+
+        assertNull(state.temporarySpeedRate)
+        assertTrue(actions.temporaryRateEvents.isEmpty())
+        onNodeWithTag(RaftAndroidVideoLongPressSpeedBadgeTestTag).assertDoesNotExist()
+
+        onNodeWithTag("video-container").performTouchInput {
+            up()
+        }
+        waitForIdle()
+    }
+
+    @Test
+    fun longPressRightHalfDoesNotEngageWhenPausedOrErrored() = runRobolectricComposeUiTest {
+        val state = readyPausedState()
+        val actions = RecordingVideoActions(state)
+
+        setContent {
+            Box(modifier = Modifier.size(width = 360.dp, height = 202.dp).testTag("video-container")) {
+                RaftAndroidVideoControlsOverlay(
+                    state = state,
+                    actions = actions,
+                    fullscreen = false,
+                    audioOnly = false,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+        }
+        waitForIdle()
+
+        onNodeWithTag("video-container").performTouchInput {
+            down(Offset(width * 0.75f, height * 0.4f))
+        }
+        mainClock.advanceTimeBy(600L)
+        waitForIdle()
+
+        assertNull(state.temporarySpeedRate)
+        assertTrue(actions.temporaryRateEvents.isEmpty())
+        onNodeWithTag(RaftAndroidVideoLongPressSpeedBadgeTestTag).assertDoesNotExist()
+
+        onNodeWithTag("video-container").performTouchInput {
+            up()
+        }
+        waitForIdle()
+
+        state.hasError = true
+        state.playState = PlayState.ERROR
+        waitForIdle()
+
+        onNodeWithTag("video-container").performTouchInput {
+            down(Offset(width * 0.75f, height * 0.4f))
+        }
+        mainClock.advanceTimeBy(600L)
+        waitForIdle()
+
+        assertNull(state.temporarySpeedRate)
+        assertTrue(actions.temporaryRateEvents.isEmpty())
+        onNodeWithTag(RaftAndroidVideoLongPressSpeedBadgeTestTag).assertDoesNotExist()
+
+        onNodeWithTag("video-container").performTouchInput {
+            up()
+        }
+        waitForIdle()
+    }
+
+    @Test
+    fun doubleTapRightStillSeeksForwardAndSingleTapStillTogglesControls() = runRobolectricComposeUiTest {
+        val state = readyPlayingState()
+        val actions = RecordingVideoActions(state)
+
+        setContent {
+            Box(modifier = Modifier.size(width = 360.dp, height = 202.dp).testTag("video-container")) {
+                RaftAndroidVideoControlsOverlay(
+                    state = state,
+                    actions = actions,
+                    fullscreen = false,
+                    audioOnly = false,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+        }
+        waitForIdle()
+
+        onNodeWithTag(RaftAndroidVideoScrubBarTestTag).assertIsDisplayed()
+
+        onNodeWithTag("video-container").performTouchInput {
+            doubleClick(Offset(width * 0.8f, height * 0.4f))
+        }
+        waitForIdle()
+        assertEquals(listOf(RaftAndroidVideoSeekJumpMs), actions.seekRelativeDeltas)
+        assertTrue(actions.temporaryRateEvents.isEmpty())
+
+        onNodeWithTag("video-container").performTouchInput {
+            click(Offset(width * 0.75f, height * 0.4f))
+        }
+        mainClock.advanceTimeBy(500L)
+        waitForIdle()
+        onNodeWithTag(RaftAndroidVideoScrubBarTestTag).assertDoesNotExist()
+        assertTrue(actions.temporaryRateEvents.isEmpty())
     }
 }

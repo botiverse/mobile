@@ -9,6 +9,8 @@ internal const val RaftAndroidVideoSeekJumpMs = 10_000L
 internal const val RaftAndroidVideoHorizontalDragSpanCapMs = 90_000L
 internal const val RaftAndroidVideoControlsAutoHideMs = 3_000L
 internal const val RaftAndroidVideoSeekBadgeDurationMs = 750L
+internal const val RaftAndroidVideoLongPressSpeedRate = 2.0f
+internal const val RaftAndroidVideoLongPressZoneStartFraction = 0.5f
 internal const val RaftAndroidVideoMinOverlaySizeDp = 48f
 internal const val RaftAndroidVideoFullscreenScrubBarHeightDp = 40f
 internal const val RaftAndroidVideoInlineScrubBarHeightDp = 32f
@@ -53,6 +55,40 @@ internal fun raftAndroidVideoNextSpeed(current: Float): Float {
     return if (index < 0) RaftAndroidVideoPlaybackSpeeds.first()
     else RaftAndroidVideoPlaybackSpeeds[(index + 1) % RaftAndroidVideoPlaybackSpeeds.size]
 }
+
+/**
+ * Returns true when a touch at [xPx] lies inside the right-hand long-press speed-up zone
+ * (`x >= width * 0.5`).
+ */
+internal fun raftAndroidVideoIsInLongPressSpeedZone(
+    xPx: Float,
+    widthPx: Float,
+): Boolean {
+    if (!xPx.isFinite() || !widthPx.isFinite() || widthPx <= 0f) return false
+    return xPx >= widthPx * RaftAndroidVideoLongPressZoneStartFraction
+}
+
+/**
+ * Computes the temporary speed-up rate for right-side long-press: jumps to at least 2x without
+ * slowing down if the user already selected a faster playback speed.
+ */
+internal fun raftAndroidVideoLongPressTargetRate(baseRate: Float): Float {
+    val safeBase = if (baseRate.isFinite()) baseRate.coerceAtLeast(0.25f) else 1f
+    return maxOf(safeBase, RaftAndroidVideoLongPressSpeedRate)
+}
+
+/**
+ * Right-side long-press speed-up is only allowed during active video playback when no error,
+ * terminal end, dormancy, or active scrub is in progress.
+ */
+internal fun raftAndroidVideoCanLongPressSpeed(
+    audioOnly: Boolean,
+    isPlaying: Boolean,
+    hasError: Boolean,
+    isEnded: Boolean,
+    isDormant: Boolean,
+    isScrubbing: Boolean,
+): Boolean = !audioOnly && isPlaying && !hasError && !isEnded && !isDormant && !isScrubbing
 
 /** Formats a playback speed like `1x`, `1.25x`, `1.5x`, `2x`, `0.5x`. */
 internal fun raftAndroidVideoSpeedLabel(rate: Float): String {
@@ -205,13 +241,14 @@ internal fun raftAndroidVideoFormatSeekDelta(deltaMs: Long): String {
     }
 }
 
-/** Controls auto-hide only during active, non-scrubbing video playback with no error. */
+/** Controls auto-hide only during active, non-scrubbing, non-speed-holding video playback with no error. */
 internal fun raftAndroidVideoShouldAutoHideControls(
     isPlaying: Boolean,
     isScrubbing: Boolean,
     isAudioOnly: Boolean,
     hasError: Boolean,
-): Boolean = isPlaying && !isScrubbing && !isAudioOnly && !hasError
+    isLongPressSpeeding: Boolean = false,
+): Boolean = isPlaying && !isScrubbing && !isAudioOnly && !hasError && !isLongPressSpeeding
 
 /** Skips composing the visual controller over hidden 1dp audio engines (e.g. `ThreadInlineAudioPreview`). */
 internal fun raftAndroidVideoShouldShowInlineControls(
