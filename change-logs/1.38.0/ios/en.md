@@ -1,3 +1,6 @@
+✨ **New**
+- **Voice dictation for everyone**: Members on every server can now tap the mic in the composer to turn speech into text as they talk, then review it before sending (not available to guests).
+
 🔧 **Improved**
 - **Smoother transitions, foreground resume & lighter background sync**: Reduced frame drops and redundant redraws when opening reply threads, task conversations, or switching chats, and sped up foreground resume; realtime heartbeats now track visible conversations to avoid unnecessary background syncs on quiet chats.
 - **Upgraded Select Text & cleaner message menu**: Select Text now opens in clean Plain Text with Markdown syntax stripped and a top toggle to switch between Plain text and Markdown; copy actions are grouped together in the message menu and the retired "New message menu (Beta)" setting has been removed; task hand-off cards and task titles and descriptions can now be long-pressed to select and copy text.

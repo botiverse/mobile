@@ -1,5 +1,5 @@
 ✨ **New**
-- **Long-press for 2x video playback**: Hold the right half of the video player during inline or fullscreen playback to temporarily play at 2x speed with a top speed pill; releasing, pausing, finishing, or switching views restores your previous speed without interfering with taps, double-tap seek, or scrubbing.
+- **Voice dictation for everyone**: Members on every server can now tap the mic in the composer to turn speech into text as they talk, then review it before sending (not available to guests).
 
 🔧 **Improved**
 - **Smoother conversation transitions & lighter background sync**: Reduced frame drops and redundant redraws when opening reply threads, task conversations, or switching chats; realtime heartbeats now track visible conversations to avoid unnecessary background syncs on quiet chats.
