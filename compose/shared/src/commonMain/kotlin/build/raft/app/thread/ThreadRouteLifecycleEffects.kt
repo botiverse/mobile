@@ -74,6 +74,9 @@ internal fun ThreadRouteLifecycleEffects(
         }
     }
 
+    LaunchedEffect(threadViewModel, threadHostForeground) {
+        threadViewModel.setAppForeground(threadHostForeground)
+    }
     LaunchedEffect(active, threadVisibleResumeGate, threadVisibleResumeGate.pendingVisibleResume) {
         if (active) {
             threadVisibleResumeGate.onRouteBecameVisible(latestCurrentSession?.currentServerId)
@@ -90,7 +93,7 @@ internal fun ThreadRouteLifecycleEffects(
         threadViewModel = threadViewModel,
         serverId = currentSession?.currentServerId,
         active = active,
-        contentReady = payload.status == "content" && !payload.mainLoadFailed,
+        contentReady = payload.status == "content" && !payload.mainLoadFailed && !payload.hasFailedActivityPreview(),
         resumeGate = threadVisibleResumeGate,
         onCatchUp = { trigger ->
             val serverId = latestCurrentSession?.currentServerId
@@ -106,7 +109,9 @@ internal fun ThreadRouteLifecycleEffects(
     // on demand; when the server confirms `channel:joined`, catch up from the visible tail so messages
     // sent while the socket was joining the room are not missed.
     val latestMutePageLoungeChannelId by rememberUpdatedState(mutePageLounge?.channelId?.value)
-    val latestLoungeContentReady by rememberUpdatedState(payload.status == "content" && !payload.mainLoadFailed)
+    val latestLoungeContentReady by rememberUpdatedState(
+        payload.status == "content" && !payload.mainLoadFailed && !payload.hasFailedActivityPreview()
+    )
     if (mutePageLounge != null) {
         LaunchedEffect(sharedStores.channelJoinedSignals, threadInstanceKey) {
             sharedStores.channelJoinedSignals.events.collect { signal ->
@@ -175,6 +180,7 @@ internal fun ThreadRouteLifecycleEffects(
                         return@launch
                     }
                     threadHostForeground = isRaftHostVisible(storeScope.shellInstanceId)
+                    threadViewModel.setAppForeground(threadHostForeground)
                     latestOnHostForegroundChanged(threadHostForeground)
                     bridge.log("thread_lifecycle_visibility hostForeground=$threadHostForeground routeActive=$latestRouteActive")
                     if (

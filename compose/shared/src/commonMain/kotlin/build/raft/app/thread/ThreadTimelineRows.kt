@@ -871,7 +871,8 @@ internal fun ThreadOriginCard(
                                 focused = focusedMessageId == origin.id,
                                 searchMatch = searchMatchMessageId == origin.id,
                                 longMessageCollapse = longMessageCollapse,
-                                onToggleLongMessage = { onToggleLongMessage(origin.id) }
+                                onToggleLongMessage = { onToggleLongMessage(origin.id) },
+                                onRetryActivityPreview = { onThreadEvent("retryActivityPreview", origin.id, null, null) },
                             )
                         }
                     }

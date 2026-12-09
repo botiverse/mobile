@@ -155,7 +155,8 @@ internal fun ThreadOfflineStandInRecoveryEffects(
         payload.durableLastKnown,
         payload.backgroundRefreshing,
         payload.status,
-        payload.errorCode
+        payload.errorCode,
+        payload.hasFailedActivityPreview(),
     ) {
         val current = threadViewModel.state.value.payload
         if (offlineStandInRecovery.onPayloadSettled(current)) refreshOfflineStandIn("network_recovered_deferred", current)

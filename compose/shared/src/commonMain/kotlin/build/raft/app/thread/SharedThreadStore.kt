@@ -119,6 +119,13 @@ private const val ThreadInitialAccessLookupTimeoutMillis = 1_000L
  */
 private const val ReplyParentAuthorityFallbackDelayMillis = 4_000L
 
+/**
+ * Bounded silent retry delays when a canonical thread load fails transiently (or returns without
+ * covering a truncated Activity preview) while a shown message still has
+ * [RaftThreadMessageItem.activityPreviewTruncated] = true.
+ */
+internal val SharedThreadActivityPreviewSilentRetryDelaysMillis: List<Long> = listOf(1_500L, 3_000L)
+
 internal class SharedThreadStore(
     private val dataSource: SharedThreadDataSource,
     private val scope: CoroutineScope,
@@ -167,6 +174,7 @@ internal class SharedThreadStore(
     private val resolvedQuotesStore: build.raft.app.data.SharedResolvedQuotesStore? = null,
     private val localMessageWriteCoordinator: SyncCoreLocalMessageWriteCoordinator? = null,
     private val projectionDispatcher: CoroutineDispatcher? = null,
+    private val activityPreviewSilentRetryDelaysMillis: List<Long> = SharedThreadActivityPreviewSilentRetryDelaysMillis,
 ) {
     private val freshnessLock = SynchronizedObject()
     private val freshnessGate =
@@ -328,6 +336,8 @@ internal class SharedThreadStore(
     // is applied once they have (see [applyParentDirectoryHint]) instead of being lost.
     private var deferredParentDirectoryHintJob: Job? = null
     private var cappedRefreshFollowUpJob: Job? = null
+    private var activityPreviewRetryJob: Job? = null
+    private var appForeground: Boolean = true
     private var homeContextHydrationJob: Job? = null
     private var taskConversationTitleJob: Job? = null
     private var taskConversationTitleJobKey: String? = null
@@ -585,8 +595,11 @@ internal class SharedThreadStore(
     fun dispatch(intent: SharedThreadIntent) {
         when (intent) {
             is SharedThreadIntent.Start,
-            SharedThreadIntent.Refresh -> {
+            SharedThreadIntent.Refresh,
+            SharedThreadIntent.RetryActivityPreviewHydration -> {
                 loadJob?.cancel()
+                activityPreviewRetryJob?.cancel()
+                activityPreviewRetryJob = null
                 if (intent is SharedThreadIntent.Start) {
                     cancelLoadingRevealTimer()
                     _state.update { current ->
@@ -711,6 +724,8 @@ internal class SharedThreadStore(
                 )
             is SharedThreadIntent.ApplyRouteIntent -> applyRouteIntent(intent.payload)
             SharedThreadIntent.Refresh -> {
+                activityPreviewRetryJob?.cancel()
+                activityPreviewRetryJob = null
                 markLoadingRevealElapsedImmediately()
                 refresh(
                     lastRoutePayload ?: _state.value.payload,
@@ -718,6 +733,7 @@ internal class SharedThreadStore(
                     explicitRetry = true
                 )
             }
+            SharedThreadIntent.RetryActivityPreviewHydration -> retryActivityPreviewHydration()
             SharedThreadIntent.RetryAccessResolution -> retryAccessResolution()
             is SharedThreadIntent.AppendSentPage -> appendSentPage(intent.page)
             is SharedThreadIntent.ApplyLocalSendFailure ->
@@ -891,12 +907,18 @@ internal class SharedThreadStore(
                 try {
                     val currentState = _state.value
                     val recoverFailedMainLoad =
-                        (currentState.payload.durableLastKnown || currentState.payload.mainLoadFailed) &&
+                        (
+                            currentState.payload.durableLastKnown ||
+                                currentState.payload.mainLoadFailed ||
+                                currentState.payload.hasFailedActivityPreview()
+                        ) &&
                             currentState.accessResolution != ThreadAccessResolution.NoPermission &&
                             !isConversationUnavailableErrorCode(currentState.payload.errorCode)
                     if (recoverFailedMainLoad) {
                         val basePayload = lastRoutePayload ?: currentState.payload
                         val nextStaleToken = advanceRouteStaleToken()
+                        activityPreviewRetryJob?.cancel()
+                        activityPreviewRetryJob = null
                         if (!currentState.initialHomeAccessLookupComplete) {
                             launchInitialAccessResolution(basePayload, nextStaleToken)
                         }
@@ -905,6 +927,7 @@ internal class SharedThreadStore(
                         succeeded =
                             !settled.payload.durableLastKnown &&
                                 !settled.payload.mainLoadFailed &&
+                                !settled.payload.hasFailedActivityPreview() &&
                                 settled.accessResolution != ThreadAccessResolution.Error
                     } else {
                         succeeded = refreshLatestAfterVisibleMaxSeq()
@@ -974,6 +997,8 @@ internal class SharedThreadStore(
         initialAccessResolutionJob = null
         cappedRefreshFollowUpJob?.cancel()
         cappedRefreshFollowUpJob = null
+        activityPreviewRetryJob?.cancel()
+        activityPreviewRetryJob = null
         homeContextHydrationJob?.cancel()
         homeContextHydrationJob = null
         taskConversationTitleJob?.cancel()
@@ -1146,6 +1171,8 @@ internal class SharedThreadStore(
         initialParentDirectoryHint: SharedThreadIntent.ApplyParentDirectoryHint? = null,
         initialParentDirectoryHintServerId: String? = null,
     ) {
+        activityPreviewRetryJob?.cancel()
+        activityPreviewRetryJob = null
         armLoadingRevealTimer()
         val producerContext = dataSource.captureReplyCacheProducerContext()
         synchronized(initialProducerContextLock) { initialProducerContextRef = producerContext }
@@ -2303,16 +2330,29 @@ internal class SharedThreadStore(
             .copy(replySummariesAuthority = previous.replySummariesAuthority)
     }
 
+    private data class RefreshOutcome(
+        val scheduleNextActivityPreviewSilentRetry: Boolean = false,
+    )
+
     private suspend fun refresh(
         basePayload: RaftThreadScreenPayload,
         staleToken: MviStaleToken = routeStaleToken,
         reusePrewarm: Boolean = false,
-        explicitRetry: Boolean = false
-    ) {
+        explicitRetry: Boolean = false,
+        activityPreviewSilentRetryAttempt: Int = 0,
+    ): RefreshOutcome {
         val refreshStartedAt = TimeSource.Monotonic.markNow()
         val realtimeFold = beginInFlightRealtimeFold(staleToken)
-        try {
-            refreshOnce(basePayload, staleToken, reusePrewarm, explicitRetry, refreshStartedAt, realtimeFold)
+        return try {
+            refreshOnce(
+                basePayload = basePayload,
+                staleToken = staleToken,
+                reusePrewarm = reusePrewarm,
+                explicitRetry = explicitRetry,
+                refreshStartedAt = refreshStartedAt,
+                realtimeFold = realtimeFold,
+                activityPreviewSilentRetryAttempt = activityPreviewSilentRetryAttempt,
+            )
         } catch (cancelled: CancellationException) {
             // Hands 7e198cab: a refresh cut short (the page was left, or a newer route replaced it) used to
             // leave no result line, so a log could not tell "still loading" from "abandoned".
@@ -2333,14 +2373,15 @@ internal class SharedThreadStore(
         explicitRetry: Boolean,
         refreshStartedAt: TimeSource.Monotonic.ValueTimeMark,
         realtimeFold: InFlightRealtimeFold,
-    ) {
-        val refreshProducerContext = dataSource.captureReplyCacheProducerContext() ?: return
+        activityPreviewSilentRetryAttempt: Int = 0,
+    ): RefreshOutcome {
+        val refreshProducerContext = dataSource.captureReplyCacheProducerContext() ?: return RefreshOutcome()
         val refreshProvenance = refreshProducerContext.provenance
         if (
             explicitRetry &&
             !dataSource.clearRememberedReplyThreadAccessFailure(basePayload, refreshProducerContext)
         ) {
-            return
+            return RefreshOutcome()
         }
         var refreshStartState = _state.value
         val resolvingInitialAccessAtStart =
@@ -2370,10 +2411,10 @@ internal class SharedThreadStore(
                             }.committed
                     }
                 if (admitted == null) {
-                    return
+                    return RefreshOutcome()
                 }
             }
-            if (!dataSource.isCurrentReplyCacheProvenanceForLocalSend(refreshProvenance)) return
+            if (!dataSource.isCurrentReplyCacheProvenanceForLocalSend(refreshProvenance)) return RefreshOutcome()
             launchInitialAccessResolution(basePayload, staleToken)
         } else if (retryingReadOnlyParentAccess) {
             // A readable reply timeline must stay terminal while Refresh retries
@@ -2383,7 +2424,7 @@ internal class SharedThreadStore(
         }
         val existing = refreshStartState.payload
         if (!routeStillCurrent(basePayload, "thread_refresh", "start", existing)) {
-            return
+            return RefreshOutcome()
         }
         launchTaskConversationTitle(existing, basePayload, staleToken)
         val refreshObservedMessageIds = existing.messages.mapTo(mutableSetOf()) { message -> message.id }
@@ -2412,7 +2453,7 @@ internal class SharedThreadStore(
         }
         if (!dataSource.isCurrentReplyCacheProvenanceForLocalSend(refreshProvenance)) {
             dropForOwnerChange("before_loading")
-            return
+            return RefreshOutcome()
         }
         val hasRenderableContent = existing.hasRenderableThreadContent()
         diagnosticsLogger?.invoke(
@@ -2431,7 +2472,7 @@ internal class SharedThreadStore(
                 val clearSupersededNewer =
                     existing.newerMessagesStatus == "loading" &&
                         loadNewerState?.staleToken?.isCurrent(staleToken) != true
-                existing.withRouteContext(basePayload).copy(
+                existing.withRouteContext(basePayload).withActivityPreviewsRetrying().copy(
                     backgroundRefreshing = true,
                     olderMessagesStatus = if (clearSupersededOlder) "idle" else existing.olderMessagesStatus,
                     newerMessagesStatus = if (clearSupersededNewer) "idle" else existing.newerMessagesStatus,
@@ -2457,7 +2498,7 @@ internal class SharedThreadStore(
             }
         if (loadingAdmitted == null) {
             dropForOwnerChange("loading_apply")
-            return
+            return RefreshOutcome()
         }
         afterRefreshLoadingStateApplied?.invoke(_state.value.payload)
         if (!hasRenderableContent) {
@@ -2514,7 +2555,7 @@ internal class SharedThreadStore(
             (result is DataResult.Error && result.error.code == ReplyCacheProvenanceStaleCode)
         ) {
             dropForOwnerChange("after_fetch", result)
-            return
+            return RefreshOutcome()
         }
         if (
             !staleTokenStillCurrent(staleToken, "thread_refresh", "after_fetch", basePayload, latest) ||
@@ -2526,7 +2567,7 @@ internal class SharedThreadStore(
                     "result=${result.threadDiagnosticsResult()} ignored=true reason=stale_route " +
                     "durationMs=${refreshStartedAt.elapsedNow().inWholeMilliseconds}"
             )
-            return
+            return RefreshOutcome()
         }
         if (refetchCapped && result is DataResult.Content) {
             // The capped result is superseded: a delete or edit that landed mid-fetch may be missing
@@ -2540,7 +2581,27 @@ internal class SharedThreadStore(
                     "durationMs=${refreshStartedAt.elapsedNow().inWholeMilliseconds}"
             )
             launchCappedRefreshFollowUp(basePayload, staleToken)
-            return
+            return RefreshOutcome()
+        }
+        if (
+            !explicitRetry &&
+            result is DataResult.Error &&
+            result.isTransientThreadRefreshError() &&
+            latest.hasTruncatedActivityPreview() &&
+            appForeground &&
+            activityPreviewSilentRetryAttempt < activityPreviewSilentRetryDelaysMillis.size
+        ) {
+            abortRepliesRebaseline()
+            diagnosticsLogger?.invoke(
+                "thread_refresh_result threadId=${basePayload.sourceThreadId.orEmpty()} " +
+                    "result=${result.threadDiagnosticsResult()} ignored=false reason=activity_preview_silent_retry " +
+                    "attempt=$activityPreviewSilentRetryAttempt " +
+                    "durationMs=${refreshStartedAt.elapsedNow().inWholeMilliseconds}"
+            )
+            if (activityPreviewSilentRetryAttempt == 0) {
+                launchActivityPreviewSilentRetry(basePayload, staleToken)
+            }
+            return RefreshOutcome(scheduleNextActivityPreviewSilentRetry = true)
         }
         val repliesProjectedResult =
             (result as? DataResult.Content)
@@ -2556,7 +2617,7 @@ internal class SharedThreadStore(
                 }
         if (!dataSource.isCurrentReplyCacheProvenanceForLocalSend(refreshProvenance)) {
             dropForOwnerChange("after_rebaseline", result)
-            return
+            return RefreshOutcome()
         }
         val visiblePayload =
             repliesProjectedResult
@@ -2565,12 +2626,26 @@ internal class SharedThreadStore(
                     preserveAuxiliaryProjectionFromPrevious = true,
                 )
                 ?.asLoadedEmptyReplyThreadPayload()
+        val contentHasUncoveredTruncatedPreview =
+            result is DataResult.Content && visiblePayload?.hasTruncatedActivityPreview() == true
+        val willSilentRetryOnUncoveredContent =
+            contentHasUncoveredTruncatedPreview &&
+                !explicitRetry &&
+                appForeground &&
+                activityPreviewSilentRetryAttempt < activityPreviewSilentRetryDelaysMillis.size
         val errorBase = anchorPendingFallbackFor(latest) ?: latest
         val fellBackFromAnchorPending = result is DataResult.Error && errorBase !== latest
         val nextPayload =
             when (result) {
                 is DataResult.Content ->
                     (visiblePayload ?: result.data.withRouteContext(basePayload).asLoadedEmptyReplyThreadPayload())
+                        .let { payload ->
+                            if (contentHasUncoveredTruncatedPreview && !willSilentRetryOnUncoveredContent) {
+                                payload.withActivityPreviewsSettled()
+                            } else {
+                                payload
+                            }
+                        }
                         .copy(errorCode = null, errorServerMessage = null, errorTraceId = null)
                 is DataResult.Empty ->
                     if (result.reason == EmptyReason.NoMessages) {
@@ -2629,7 +2704,7 @@ internal class SharedThreadStore(
                     )
                 } else {
                     base.copy(
-                        backgroundRefreshing = false,
+                        backgroundRefreshing = willSilentRetryOnUncoveredContent,
                         durableLastKnown = nextDurableLastKnown,
                         mainLoadFailed = nextMainLoadFailed,
                     )
@@ -2733,12 +2808,20 @@ internal class SharedThreadStore(
                                             !currentState.canonicalAccessResolved
                                     val refreshStableNextPayload =
                                         if (result is DataResult.Content) {
-                                            foldedNextPayload.preserveStableTimelineFrom(
-                                                previous = currentPayload,
-                                                preserveAuxiliaryProjectionFromPrevious = true,
-                                                refreshObservedMessageIds = refreshObservedMessageIds,
-                                                sendEchoMatchPolicy = ThreadSendEchoMatchPolicy.ExactRandomId,
-                                            )
+                                            foldedNextPayload
+                                                .preserveStableTimelineFrom(
+                                                    previous = currentPayload,
+                                                    preserveAuxiliaryProjectionFromPrevious = true,
+                                                    refreshObservedMessageIds = refreshObservedMessageIds,
+                                                    sendEchoMatchPolicy = ThreadSendEchoMatchPolicy.ExactRandomId,
+                                                )
+                                                .let { merged ->
+                                                    if (merged.hasTruncatedActivityPreview() && !willSilentRetryOnUncoveredContent) {
+                                                        merged.withActivityPreviewsSettled()
+                                                    } else {
+                                                        merged
+                                                    }
+                                                }
                                         } else {
                                             foldedNextPayload
                                         }
@@ -2939,7 +3022,7 @@ internal class SharedThreadStore(
             } else {
                 abortRepliesRebaseline()
             }
-            return
+            return RefreshOutcome()
         }
         if (result !is DataResult.Error) anchorPendingStandIn = null
         if (committedPayload?.focusedTargetMissing == true) {
@@ -2973,7 +3056,7 @@ internal class SharedThreadStore(
             }
         }
         if (currentProvenance == null) {
-            return
+            return RefreshOutcome()
         }
         diagnosticsLogger?.invoke(
             "thread_refresh_result threadId=${basePayload.sourceThreadId.orEmpty()} " +
@@ -2994,6 +3077,13 @@ internal class SharedThreadStore(
                     !basePayload.needsReplyThreadStreamResolution(),
             launchMembersHydration = nextPayload.hasRenderableThreadContent()
         )
+        if (willSilentRetryOnUncoveredContent && _state.value.payload.hasTruncatedActivityPreview()) {
+            if (activityPreviewSilentRetryAttempt == 0) {
+                launchActivityPreviewSilentRetry(basePayload, staleToken)
+            }
+            return RefreshOutcome(scheduleNextActivityPreviewSilentRetry = true)
+        }
+        return RefreshOutcome()
     }
 
     /**
@@ -3219,6 +3309,153 @@ internal class SharedThreadStore(
                     refresh(basePayload, staleToken)
                 }
             }
+    }
+
+    /**
+     * Bounded silent retries when a truncated Activity preview failed transiently on initial load.
+     * Runs in a single coroutine cancelled by [clear], route switches, manual retries, or
+     * [setAppForeground] (`false`).
+     */
+    private fun launchActivityPreviewSilentRetry(basePayload: RaftThreadScreenPayload, staleToken: MviStaleToken) {
+        activityPreviewRetryJob?.cancel()
+        activityPreviewRetryJob =
+            scope.launch {
+                for (retryIndex in activityPreviewSilentRetryDelaysMillis.indices) {
+                    val delayMillis = activityPreviewSilentRetryDelaysMillis[retryIndex]
+                    delay(delayMillis)
+                    val current = _state.value.payload
+                    if (
+                        !staleTokenStillCurrent(staleToken, "thread_activity_preview_retry", "fire", basePayload, current) ||
+                        !routeStillCurrent(basePayload, "thread_activity_preview_retry", "fire", current)
+                    ) {
+                        return@launch
+                    }
+                    if (!current.hasTruncatedActivityPreview()) {
+                        reducePayloadPatch { latest ->
+                            if (staleToken.isCurrent(routeStaleToken) && latest.backgroundRefreshing) {
+                                latest.copy(backgroundRefreshing = false)
+                            } else {
+                                latest
+                            }
+                        }
+                        return@launch
+                    }
+                    if (!appForeground) {
+                        reducePayloadPatch { latest ->
+                            if (staleToken.isCurrent(routeStaleToken) && latest.hasTruncatedActivityPreview()) {
+                                latest.withActivityPreviewsSettled().copy(
+                                    backgroundRefreshing = false,
+                                    mainLoadFailed = true,
+                                )
+                            } else {
+                                latest
+                            }
+                        }
+                        return@launch
+                    }
+                    val nextAttempt = retryIndex + 1
+                    diagnosticsLogger?.invoke(
+                        "thread_activity_preview_silent_retry threadId=${basePayload.sourceThreadId.orEmpty()} " +
+                            "attempt=$nextAttempt delayMs=$delayMillis"
+                    )
+                    val outcome =
+                        refresh(
+                            basePayload = basePayload,
+                            staleToken = staleToken,
+                            reusePrewarm = false,
+                            explicitRetry = false,
+                            activityPreviewSilentRetryAttempt = nextAttempt,
+                        )
+                    if (!outcome.scheduleNextActivityPreviewSilentRetry) {
+                        return@launch
+                    }
+                }
+            }
+    }
+
+    fun setAppForeground(foreground: Boolean) {
+        val wasForeground = appForeground
+        appForeground = foreground
+        if (!foreground) {
+            val hadPendingRetry = activityPreviewRetryJob?.isActive == true
+            activityPreviewRetryJob?.cancel()
+            activityPreviewRetryJob = null
+            if (hadPendingRetry && loadJob?.isActive != true) {
+                reducePayloadPatch { current ->
+                    if (!current.hasTruncatedActivityPreview()) {
+                        if (current.backgroundRefreshing) current.copy(backgroundRefreshing = false) else current
+                    } else {
+                        current.withActivityPreviewsSettled().copy(
+                            backgroundRefreshing = false,
+                            mainLoadFailed = true,
+                        )
+                    }
+                }
+            }
+            return
+        }
+        if (!wasForeground) {
+            val currentState = _state.value
+            val canAutoRecover =
+                currentState.payload.hasFailedActivityPreview() &&
+                    currentState.accessResolution != ThreadAccessResolution.NoPermission &&
+                    !isConversationUnavailableErrorCode(currentState.payload.errorCode) &&
+                    loadJob?.isActive != true &&
+                    !currentState.payload.backgroundRefreshing
+            if (canAutoRecover) {
+                val basePayload = lastRoutePayload ?: currentState.payload
+                val nextStaleToken = advanceRouteStaleToken()
+                activityPreviewRetryJob?.cancel()
+                activityPreviewRetryJob = null
+                reducePayloadPatch { payload ->
+                    payload.withActivityPreviewsRetrying().copy(
+                        backgroundRefreshing = true,
+                        errorCode = null,
+                        errorServerMessage = null,
+                        errorTraceId = null,
+                    )
+                }
+                loadJob =
+                    scope.launch {
+                        refresh(
+                            basePayload = basePayload,
+                            staleToken = nextStaleToken,
+                            reusePrewarm = false,
+                            explicitRetry = false,
+                        )
+                    }
+            }
+        }
+    }
+
+    private suspend fun retryActivityPreviewHydration() {
+        val current = _state.value
+        if (
+            current.accessResolution == ThreadAccessResolution.NoPermission ||
+            isConversationUnavailableErrorCode(current.payload.errorCode)
+        ) {
+            return
+        }
+        if (!current.payload.hasFailedActivityPreview() && !current.payload.hasTruncatedActivityPreview()) {
+            return
+        }
+        activityPreviewRetryJob?.cancel()
+        activityPreviewRetryJob = null
+        markLoadingRevealElapsedImmediately()
+        reducePayloadPatch { payload ->
+            payload.withActivityPreviewsRetrying().copy(
+                backgroundRefreshing = true,
+                errorCode = null,
+                errorServerMessage = null,
+                errorTraceId = null,
+            )
+        }
+        refresh(
+            basePayload = lastRoutePayload ?: _state.value.payload,
+            staleToken = advanceRouteStaleToken(),
+            reusePrewarm = false,
+            explicitRetry = true,
+        )
     }
 
     private suspend fun applySupersededCanonicalAccess(
@@ -3521,6 +3758,8 @@ internal class SharedThreadStore(
         // Their stale-token checks prevent a late page from replacing the tail.
         loadJob?.cancel()
         loadJob = null
+        activityPreviewRetryJob?.cancel()
+        activityPreviewRetryJob = null
         secondaryTimelineRefreshJob?.cancel()
         secondaryTimelineRefreshJob = null
         val staleToken = advanceRouteStaleToken()
@@ -3560,6 +3799,27 @@ internal class SharedThreadStore(
         if (messageJumpInFlightTarget != null || _state.value.unreadThreadJumpLoading) {
             diagnosticsLogger?.invoke("thread_resume_catchup_skip reason=jump_in_flight")
             return false
+        }
+        val currentState = _state.value
+        if (
+            currentState.payload.hasFailedActivityPreview() &&
+            currentState.accessResolution != ThreadAccessResolution.NoPermission &&
+            !isConversationUnavailableErrorCode(currentState.payload.errorCode) &&
+            loadJob?.isActive != true &&
+            !currentState.payload.backgroundRefreshing
+        ) {
+            val basePayload = lastRoutePayload ?: currentState.payload
+            val nextStaleToken = advanceRouteStaleToken()
+            activityPreviewRetryJob?.cancel()
+            activityPreviewRetryJob = null
+            refresh(
+                basePayload = basePayload,
+                staleToken = nextStaleToken,
+                reusePrewarm = false,
+                explicitRetry = false,
+            )
+            val settled = _state.value
+            return !settled.payload.hasFailedActivityPreview() && !settled.payload.mainLoadFailed
         }
         return threadRealtimeGapRecovery.refreshLatestAfterVisibleMaxSeq()
     }
@@ -4442,6 +4702,8 @@ internal class SharedThreadStore(
         // Invalidate an older focused refresh or incremental page request, as jumpToLatest does.
         loadJob?.cancel()
         loadJob = null
+        activityPreviewRetryJob?.cancel()
+        activityPreviewRetryJob = null
         realtimeGapRecoveryJob?.cancel()
         realtimeGapRecoveryJob = null
         secondaryTimelineRefreshJob?.cancel()
@@ -4512,6 +4774,8 @@ internal class SharedThreadStore(
         }
         loadJob?.cancel()
         loadJob = null
+        activityPreviewRetryJob?.cancel()
+        activityPreviewRetryJob = null
         realtimeGapRecoveryJob?.cancel()
         realtimeGapRecoveryJob = null
         secondaryTimelineRefreshJob?.cancel()
@@ -4931,6 +5195,12 @@ internal class SharedThreadViewModel(
     fun clearFreshnessObserver() {
         if (storeDelegate.isInitialized()) {
             store.clearFreshnessObserver()
+        }
+    }
+
+    fun setAppForeground(foreground: Boolean) {
+        if (storeDelegate.isInitialized()) {
+            store.setAppForeground(foreground)
         }
     }
 

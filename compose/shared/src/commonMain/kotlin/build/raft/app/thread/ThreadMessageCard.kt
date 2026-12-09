@@ -687,6 +687,8 @@ private data class ThreadMessageCardCallbacks(
     val onShowAuthorDescription: ((String, RaftPopoverAnchor) -> Unit)? = null,
     /** A quote reply's card was tapped: the quoted message's id ([ThreadQuoteReplyBody]); null: cards don't jump. */
     val onJumpToQuotedMessage: ((String) -> Unit)? = null,
+    /** Explicit retry for a truncated Activity preview whose full canonical body failed to load. */
+    val onRetryActivityPreview: (() -> Unit)? = null,
 )
 
 internal @Composable
@@ -779,6 +781,7 @@ fun ThreadMessageCard(
     /** Hands 60eace4a: true while the timeline's canonical refresh is in flight so unhydrated Activity preview stand-ins can show a loading indicator. */
     activityPreviewRefreshing: Boolean = false,
     activityPreviewRefreshRevealDelayMs: Long = ThreadActivityPreviewSeedLoadingRevealDelayMs,
+    onRetryActivityPreview: (() -> Unit)? = null,
 )
  {
     // RFC 077 PR 2b (web MessageItem `retracted`) & Delete for me (slock #18123): a retracted or
@@ -877,6 +880,7 @@ fun ThreadMessageCard(
                 quotedPermalinkLookup = quotedPermalinkLookup,
                 onShowAuthorDescription = onShowAuthorDescription,
                 onJumpToQuotedMessage = onJumpToQuotedMessage,
+                onRetryActivityPreview = onRetryActivityPreview,
             ),
     )
 }
@@ -958,6 +962,7 @@ private fun ThreadMessageCardContent(
     val translation = data.translation
     val onToggleTranslationOriginal = callbacks.onToggleTranslationOriginal
     val onRetryTranslation = callbacks.onRetryTranslation
+    val onRetryActivityPreview = callbacks.onRetryActivityPreview
     val onOpenForwardBundle = callbacks.onOpenForwardBundle
     val longMessageCollapse = data.longMessageCollapse
     val onToggleLongMessage = callbacks.onToggleLongMessage
@@ -2279,7 +2284,9 @@ private fun ThreadMessageCardContent(
                                                 if (message.activityPreviewTruncated) {
                                                     ThreadMessageFullBodyLoadingIndicator()
                                                 } else {
-                                                    ThreadMessageFullBodyLoadFailedNote()
+                                                    ThreadMessageFullBodyLoadFailedNote(
+                                                        onRetry = onRetryActivityPreview?.takeIf { interactive && !shareSelectionActive },
+                                                    )
                                                 }
                                             }
                                         } else {

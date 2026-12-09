@@ -69,6 +69,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -88,9 +89,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.text.font.FontWeight
@@ -126,7 +129,12 @@ import build.raft.app.SharedTaskStatusChipMeta
 import build.raft.app.SharedThreadComposerDraftRecord
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import build.raft.app.components.RaftDesignSystemTheme
+import build.raft.designsystem.components.RaftTextLink
+import build.raft.designsystem.components.RaftTextLinkVariant
 import build.raft.designsystem.components.raftClickable
+import build.raft.designsystem.text.RaftText
+import build.raft.designsystem.theme.RaftTheme
 
 /**
  * raft-ui MessageItem `located`: the row fill is `info-soft` at [locatedStrength] (0..1, from
@@ -347,15 +355,60 @@ internal fun threadMessageRendersRichBody(message: RaftThreadMessageItem, richCo
 /**
  * Ends a cut Activity preview whose full message failed to load
  * ([RaftThreadMessageItem.activityPreviewLoadFailed]): a muted note, so the cut text never reads as
- * the whole message.
+ * the whole message. When [onRetry] is provided, renders a compact clickable Retry link beside it.
  */
 @Composable
-internal fun ThreadMessageFullBodyLoadFailedNote(modifier: Modifier = Modifier) {
-    Text(
-        text = stringResource(Res.string.thread_message_load_full_failed),
-        style = RaftType.Caption.copy(color = RaftColor.TextMutedGray),
-        modifier = modifier.padding(top = RaftAppSpacing.Xs),
-    )
+internal fun ThreadMessageFullBodyLoadFailedNote(
+    modifier: Modifier = Modifier,
+    onRetry: (() -> Unit)? = null,
+) {
+    if (onRetry == null) {
+        Text(
+            text = stringResource(Res.string.thread_message_load_full_failed),
+            style = RaftType.Caption.copy(color = RaftColor.TextMutedGray),
+            modifier = modifier.padding(top = RaftAppSpacing.Xs),
+        )
+        return
+    }
+    RaftDesignSystemTheme {
+        val colors = RaftTheme.colors
+        val typography = RaftTheme.typography
+        Row(
+            modifier =
+                modifier
+                    .padding(top = RaftAppSpacing.Xs)
+                    .threadMessageInlineControl(
+                        role = "activity_preview_retry",
+                        onNearTap = onRetry,
+                    )
+                    // raw-click: widens the Retry link's hit area to the failed-note line; RaftTextLink keeps button semantics and hover/press feedback
+                    .pointerInput(onRetry) { detectTapGestures(onTap = { onRetry() }) },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(RaftAppSpacing.Xs),
+        ) {
+            RaftText(
+                text = stringResource(Res.string.thread_message_load_full_failed),
+                style = typography.caption,
+                color = colors.foregroundHint,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            RaftText(
+                text = "·",
+                style = typography.caption,
+                color = colors.foregroundHint,
+                modifier = Modifier.clearAndSetSemantics {},
+            )
+            RaftTextLink(
+                text = stringResource(Res.string.common_retry),
+                onClick = onRetry,
+                variant = RaftTextLinkVariant.Strong,
+                style = typography.caption,
+                maxLines = 1,
+            )
+        }
+    }
 }
 
 @Composable
