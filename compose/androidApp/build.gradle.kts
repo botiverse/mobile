@@ -879,7 +879,9 @@ val generateReleaseOssLicenses by tasks.registering(GenerateOssLicensesTask::cla
     sourceConfigurations.set(
         listOf(
             ":androidApp:releaseRuntimeClasspath",
-            ":shared:commonMainImplementationDependenciesMetadata",
+            // Kotlin 2.5.0 removed `commonMainImplementationDependenciesMetadata`; this is the
+            // commonMain compile-scope metadata configuration KGP resolves itself.
+            ":shared:commonMainResolvableDependenciesMetadata",
             ":shared:releaseRuntimeClasspath"
         )
     )
