@@ -1,7 +1,6 @@
 package build.raft.app.shell
 
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -24,8 +23,14 @@ import build.raft.designsystem.components.RaftAvatarSize
 
 /** How an App's place is drawn where Raft draws its own places as single-colour glyphs. */
 internal enum class RaftAppPlaceIconPresentation {
-    /** The App's `monochromeIconUrl`, tinted in the item's colour like a built-in glyph. */
+    /** The App's `monochromeIconUrl` has loaded: tinted in the item's colour like a built-in glyph. */
     Glyph,
+
+    /**
+     * The monochrome icon is still loading: the coloured logo stays drawn (with its own initials
+     * while it loads) and the glyph loads above it, so a cold cache never shows an empty box.
+     */
+    LogoWhileGlyphLoads,
 
     /** The App's coloured logo ([RaftConnectedAppLogo]): no monochrome icon, or it failed to load. */
     Logo,
@@ -33,8 +38,8 @@ internal enum class RaftAppPlaceIconPresentation {
 
 /**
  * raft-design AppRail "An App's monochrome icon" (#proj-apps:#152, raft-design#1646): the glyph
- * while the App has a monochrome icon that has not failed; the logo when the field is null/blank
- * or the image failed, so a failed load never leaves an empty box.
+ * once the App's monochrome icon has loaded; the logo while it loads, when the field is
+ * null/blank, or when the image failed, so neither a slow nor a failed load leaves an empty box.
  */
 internal fun raftAppPlaceIconPresentation(
     monochromeIconUrl: String?,
@@ -45,8 +50,10 @@ internal fun raftAppPlaceIconPresentation(
         glyphState == ConnectedAppLogoImageState.Failed
     ) {
         RaftAppPlaceIconPresentation.Logo
-    } else {
+    } else if (glyphState == ConnectedAppLogoImageState.Loaded) {
         RaftAppPlaceIconPresentation.Glyph
+    } else {
+        RaftAppPlaceIconPresentation.LogoWhileGlyphLoads
     }
 
 /**
@@ -69,13 +76,27 @@ internal fun RaftAppPlaceIcon(
     val glyphUrl = monochromeIconUrl?.trim()?.takeIf { it.isNotEmpty() }
     var glyphState by remember(glyphUrl) { mutableStateOf(initialConnectedAppLogoImageState(glyphUrl)) }
     when (raftAppPlaceIconPresentation(glyphUrl, glyphState)) {
-        RaftAppPlaceIconPresentation.Glyph ->
-            Box(modifier = modifier.size(glyphSize), contentAlignment = Alignment.Center) {
+        RaftAppPlaceIconPresentation.Logo ->
+            RaftConnectedAppLogo(
+                name = name,
+                logoUrl = logoUrl,
+                modifier = modifier,
+                size = logoSize,
+            )
+        RaftAppPlaceIconPresentation.Glyph,
+        RaftAppPlaceIconPresentation.LogoWhileGlyphLoads,
+        ->
+            Box(modifier = modifier, contentAlignment = Alignment.Center) {
+                // The logo stays underneath until the glyph has loaded; the glyph image keeps its
+                // slot (same group, keyed by URL) so finishing the load does not restart it.
+                if (glyphState != ConnectedAppLogoImageState.Loaded) {
+                    RaftConnectedAppLogo(name = name, logoUrl = logoUrl, size = logoSize)
+                }
                 key(glyphUrl) {
                     RaftCachedImage(
                         source = glyphUrl,
                         contentDescription = null,
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier.size(glyphSize),
                         contentScale = ContentScale.Fit,
                         colorFilter = ColorFilter.tint(ink),
                         onImageStateChange = { state ->
@@ -84,12 +105,5 @@ internal fun RaftAppPlaceIcon(
                     )
                 }
             }
-        RaftAppPlaceIconPresentation.Logo ->
-            RaftConnectedAppLogo(
-                name = name,
-                logoUrl = logoUrl,
-                modifier = modifier,
-                size = logoSize,
-            )
     }
 }

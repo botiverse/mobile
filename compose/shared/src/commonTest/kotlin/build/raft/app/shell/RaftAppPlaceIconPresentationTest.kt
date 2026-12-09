@@ -11,8 +11,8 @@ import kotlin.test.assertTrue
 
 /**
  * raft-design AppRail "An App's monochrome icon" (#proj-apps:#152): the places lists draw the
- * monochrome icon as a glyph while it has one that has not failed, and the coloured logo when the
- * field is null or the image fails to load (never an empty box).
+ * monochrome icon as a glyph once it has loaded, and the coloured logo while it loads, when the
+ * field is null, or when the image fails to load (never an empty box).
  */
 class RaftAppPlaceIconPresentationTest {
     private val mono = "https://api.raft.test/api/integration-icons/stamp-mono.webp"
@@ -26,9 +26,10 @@ class RaftAppPlaceIconPresentationTest {
     }
 
     @Test
-    fun monochromeIconIsTheGlyphWhileLoadingAndOnceLoaded() {
+    fun monochromeIconKeepsTheLogoWhileLoadingAndIsTheGlyphOnceLoaded() {
         val loading = initialConnectedAppLogoImageState(mono)
-        assertEquals(RaftAppPlaceIconPresentation.Glyph, raftAppPlaceIconPresentation(mono, loading))
+        assertEquals(ConnectedAppLogoImageState.Loading, loading)
+        assertEquals(RaftAppPlaceIconPresentation.LogoWhileGlyphLoads, raftAppPlaceIconPresentation(mono, loading))
         val loaded = reduceConnectedAppLogoImageState(mono, ConnectedAppLogoPainterEvent.Success)
         assertEquals(RaftAppPlaceIconPresentation.Glyph, raftAppPlaceIconPresentation(mono, loaded))
     }
