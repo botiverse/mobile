@@ -508,22 +508,18 @@ internal fun threadInlineImageSourcePlan(
     localModel: String?,
     mayAnimate: Boolean = false,
     rasterPreviewUrl: String? = null,
-    /**
-     * Every source this device held itself (the sent-image local copy, a picker / editor file URI on
-     * a pending row) already failed: only server sources remain, and a missing one is requested.
-     */
-    deviceLocalSourcesFailed: Boolean = false,
 ): ThreadInlineImageSourcePlan {
-    fun String?.usable(): String? =
-        this?.takeIf { it.isNotBlank() && !(deviceLocalSourcesFailed && isThreadInlineImageDeviceLocalSource(it)) }
-    val thumbnail = thumbnailUrl.usable()
-    val rasterPreview = rasterPreviewUrl.usable()
+    val thumbnail = thumbnailUrl?.takeIf { it.isNotBlank() }
+    val rasterPreview = rasterPreviewUrl?.takeIf { it.isNotBlank() }
     val previewSource = thumbnail ?: rasterPreview
     val previewIsRaster = thumbnail == null && rasterPreview != null
-    val fallback = fallbackUrl.usable()
-    val local = localModel?.takeIf { it.isNotBlank() && !deviceLocalSourcesFailed }
+    val fallback = fallbackUrl?.takeIf { it.isNotBlank() }
+    val local = localModel?.takeIf { it.isNotBlank() }
     if (local != null) {
-        if (mayAnimate && thumbnail != null) {
+        // Only the server thumbnail (a bounded animated WebP) plays. A pending row's thumbnail is
+        // the picked file itself: that row shows the local copy, as its sent message does, so the
+        // pending -> sent handoff keeps one source (dm:@artin:#210).
+        if (mayAnimate && thumbnail != null && thumbnail.isThreadInlineImageServerUrl()) {
             return ThreadInlineImageSourcePlan(
                 source = thumbnail,
                 fallbackSource = local,
@@ -546,31 +542,10 @@ internal fun threadInlineImageSourcePlan(
     )
 }
 
-/**
- * A source this device holds itself, not a server URL: the just-sent image's local copy
- * (`raft-sent-attachment:`) or the picker / editor file a pending row shows (`file:`, `content:`...).
- */
-internal fun isThreadInlineImageDeviceLocalSource(source: String?): Boolean {
-    val clean = source?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: return false
-    return !clean.startsWith("https://") && !clean.startsWith("http://")
+private fun String.isThreadInlineImageServerUrl(): Boolean {
+    val clean = trim().lowercase()
+    return clean.startsWith("https://") || clean.startsWith("http://")
 }
-
-/**
- * dm:@artin:#208: an image this device just sent whose every source failed, and one of them was a
- * device-local one (its local copy, or the picked file on the pending row). It must not draw the
- * broken-image placeholder: the server copy exists (the upload finished before the send), so the
- * tile drops its local sources and waits for the server one instead.
- */
-internal fun threadInlineImageFallsBackToServerCopy(
-    plan: ThreadInlineImageSourcePlan,
-    sourceCount: Int,
-    failedSources: Int,
-    deviceLocalSourcesFailed: Boolean,
-): Boolean =
-    !deviceLocalSourcesFailed &&
-        sourceCount > 0 &&
-        failedSources >= sourceCount &&
-        listOfNotNull(plan.source, plan.fallbackSource).any(::isThreadInlineImageDeviceLocalSource)
 
 /**
  * Whether an inline image load error belongs to an expiring signed URL (either a batch-resolved

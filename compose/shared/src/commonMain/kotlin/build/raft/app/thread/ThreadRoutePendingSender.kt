@@ -522,6 +522,8 @@ internal class ThreadRoutePendingSender(
                         attachmentIds = context.attachmentIds,
                         timeoutMillis = ThreadSentImageLocalSeedRetireWaitMs
                     )
+                    // The send owned these files since admission (dm:@artin:#210); it is done with them.
+                    ThreadPendingSendFileClaims.registry.release(context.ownedTemporaryFileRefs)
                     bridge.retireFilePreviewTemporaryFiles(
                         sessionId = "thread-send-$localMessageId",
                         fileRefs = context.ownedTemporaryFileRefs

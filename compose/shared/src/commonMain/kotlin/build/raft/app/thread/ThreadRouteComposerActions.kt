@@ -295,6 +295,19 @@ internal class ThreadRouteComposerActions(
                 timestampLabel = localTimestampLabel,
                 resolvedQuotes = optimisticResolvedQuotes,
             )
+        // dm:@artin:#210: before the pending row exists. The send takes over the draft's temporary
+        // files (the draft clear below must not retire them; the send retires them at its end),
+        // and the local copy of each image is seeded from them under its server attachment id,
+        // the id the pending row and the sent message share. Both rows render that one local
+        // model, so the bubble shows the picked image from the first frame through the handoff.
+        threadComposerSendTakeOverLocalImages(
+            ownedTemporaryFileRefs = ownedTemporaryFileRefs,
+            localImageSources =
+                threadSentAttachmentLocalImageSources(
+                    attachments = currentDraftState.uploadedAttachments,
+                    attachmentIds = attachmentIds
+                ),
+        )
         if (
             !threadViewModel.admitLocalSend(
                 message = localMessage,
@@ -309,6 +322,8 @@ internal class ThreadRouteComposerActions(
             )
         ) {
             bridge.logWarn("thread_composer_send_rejected reason=owner_changed_before_admission")
+            // The draft keeps its files: give them back (the seeded local copies stay harmless).
+            ThreadPendingSendFileClaims.registry.release(ownedTemporaryFileRefs)
             return false
         }
         composerDraftViewModel.dispatch(SharedThreadComposerDraftIntent.BeginSend)
@@ -325,14 +340,6 @@ internal class ThreadRouteComposerActions(
         // The draft went out with its ready attachments: forget its uploads (the send gate let it
         // through only with none in flight).
         attachmentUploads.retireDraft(currentDraftState.draftKey, RaftAttachmentUploadCancelReason.DraftSent)
-        // Before the request: the canonical echo may beat the HTTP response, and it must already
-        // resolve these attachment ids to the local image instead of downloading it again.
-        build.raft.app.image.RaftSentAttachmentLocalImages.registry.register(
-            threadSentAttachmentLocalImageSources(
-                attachments = currentDraftState.uploadedAttachments,
-                attachmentIds = attachmentIds
-            )
-        )
         sendPendingLocalMessage(
             localMessageId = localMessageId,
             context = pendingContext,
