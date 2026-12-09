@@ -3043,6 +3043,8 @@
     <string name="home_section_remove_emoji">Убрать эмодзи</string>
     <string name="home_section_move_to_pinned">Закреплённые</string>
     <string name="home_section_menu_sort_title">Сортировка</string>
+    <string name="home_action_copy_channel_name">Копировать название канала</string>
+    <string name="home_channel_name_copied">Название канала скопировано</string>
     <string name="home_section_menu_display_title">Отображение</string>
     <string name="home_section_hide_empty">Скрывать пустые разделы</string>
     <string name="home_section_joined_channels_only">Только мои каналы</string>

@@ -3043,6 +3043,8 @@
     <string name="home_section_remove_emoji">移除表情符號</string>
     <string name="home_section_move_to_pinned">已釘選</string>
     <string name="home_section_menu_sort_title">排序</string>
+    <string name="home_action_copy_channel_name">複製頻道名稱</string>
+    <string name="home_channel_name_copied">已複製頻道名稱</string>
     <string name="home_section_menu_display_title">顯示</string>
     <string name="home_section_hide_empty">隱藏空白區段</string>
     <string name="home_section_joined_channels_only">只顯示已加入</string>

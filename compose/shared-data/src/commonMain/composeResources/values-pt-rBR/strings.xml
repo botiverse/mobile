@@ -3043,6 +3043,8 @@
     <string name="home_section_remove_emoji">Remover emoji</string>
     <string name="home_section_move_to_pinned">Fixadas</string>
     <string name="home_section_menu_sort_title">Ordenar</string>
+    <string name="home_action_copy_channel_name">Copiar nome do canal</string>
+    <string name="home_channel_name_copied">Nome do canal copiado</string>
     <string name="home_section_menu_display_title">Exibição</string>
     <string name="home_section_hide_empty">Ocultar seções vazias</string>
     <string name="home_section_joined_channels_only">Só canais em que entrou</string>

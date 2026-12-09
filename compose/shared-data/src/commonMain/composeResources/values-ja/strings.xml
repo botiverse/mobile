@@ -3046,6 +3046,8 @@
     <string name="home_section_remove_emoji">絵文字を削除</string>
     <string name="home_section_move_to_pinned">ピン留め済み</string>
     <string name="home_section_menu_sort_title">並べ替え</string>
+    <string name="home_action_copy_channel_name">チャンネル名をコピー</string>
+    <string name="home_channel_name_copied">チャンネル名をコピーしました</string>
     <string name="home_section_menu_display_title">表示</string>
     <string name="home_section_hide_empty">空のセクションを隠す</string>
     <string name="home_section_joined_channels_only">参加中のみ</string>
