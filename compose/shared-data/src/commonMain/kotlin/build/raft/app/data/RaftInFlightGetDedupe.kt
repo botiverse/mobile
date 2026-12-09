@@ -30,7 +30,10 @@ import build.raft.app.network.RaftRequestQueueListener
  * Background GET may wait for a slot before it is sent. Such a GET is joined only by another
  * Background ask (any time while queued; its window starts when it leaves for the wire). A
  * Foreground or Visible ask never joins a Background GET that has not been sent: it sends its own,
- * which later asks join, so opening a conversation after a reconnect never waits behind the cap.
+ * which later asks join, so opening a conversation after a reconnect never waits behind the cap. The
+ * same holds while a primary-unavailable retry of a Background GET waits for its slot again. A
+ * Foreground or Visible ask that joins a background prefetch's GET once it is on the wire promotes it
+ * ([RaftPrefetchSharedRead.tryJoin]): its retry goes out at that ask's priority.
  *
  * Write barrier: a write (any non-GET) of the same account on the same environment, started or
  * finished after a GET was sent, closes that GET to joiners. A read acked mid-flight followed by a
@@ -61,14 +64,29 @@ import build.raft.app.network.RaftRequestQueueListener
         val writeScope: WriteScope get() = WriteScope(baseUrl, sessionUserId)
     }
 
-    private class Flight(var startedAtMillis: Long, val writeSequence: Long, val priority: RaftRequestPriority) {
+    private class Flight(
+        var startedAtMillis: Long,
+        val writeSequence: Long,
+        val priority: RaftRequestPriority,
+        /** The sender's read when it is a background prefetch's (#proj-mobile:#604). */
+        val prefetchRead: RaftPrefetchSharedRead?,
+    ) {
         val answer = CompletableDeferred<HomeNetworkResponse>()
         /** Waiting in the scheduler's Background queue: not sent yet, so any identical ask may join. */
         var queued: Boolean = false
         var sentNoted: Boolean = false
+        /** A primary-unavailable retry of it waits in the scheduler's Background queue again. */
+        var retryQueued: Boolean = false
 
-        /** A Background GET the scheduler has not let out yet (queued, or not yet admitted). */
-        val unsentBackground: Boolean get() = priority == RaftRequestPriority.Background && !sentNoted
+        /**
+         * A Background GET the scheduler has not let out yet (queued, or not yet admitted, or its retry queued in
+         * the Background lane). A prefetch read's retry promoted for a joiner or an open (#proj-mobile:#604) is
+         * queued at that priority, not Background: a later Foreground / Visible ask joins it.
+         */
+        val unsentBackground: Boolean
+            get() =
+                priority == RaftRequestPriority.Background &&
+                    (!sentNoted || (retryQueued && prefetchRead?.backgroundRetryPending != false))
     }
 
     /** The sender went away before an answer; a waiter sends the request itself. */
@@ -95,9 +113,14 @@ import build.raft.app.network.RaftRequestQueueListener
 
     private fun queueListener(flight: Flight): RaftRequestQueueListener =
         RaftRequestQueueListener(
-            onQueued = { synchronized(lock) { if (!flight.sentNoted) flight.queued = true } },
+            onQueued = {
+                synchronized(lock) {
+                    if (!flight.sentNoted) flight.queued = true else flight.retryQueued = true
+                }
+            },
             onSent = {
                 synchronized(lock) {
+                    flight.retryQueued = false
                     if (!flight.sentNoted) {
                         flight.sentNoted = true
                         if (flight.queued) {
@@ -121,6 +144,7 @@ import build.raft.app.network.RaftRequestQueueListener
         priority: RaftRequestPriority = RaftRequestPriority.Visible,
         send: suspend () -> HomeNetworkResponse,
     ): HomeNetworkResponse {
+        val prefetchRead = currentCoroutineContext()[RaftPrefetchSharedRead]
         while (true) {
             val now = nowMillis()
             var mine: Flight? = null
@@ -133,13 +157,15 @@ import build.raft.app.network.RaftRequestQueueListener
                         !existing.answer.isCompleted &&
                         (priority == RaftRequestPriority.Background || !existing.unsentBackground) &&
                         (existing.queued || now - existing.startedAtMillis <= joinWindowMillis) &&
-                        existing.writeSequence == writeSequence
+                        existing.writeSequence == writeSequence &&
+                        // Last: a Foreground / Visible joiner promotes a prefetch's read (its retry is theirs).
+                        existing.prefetchRead?.tryJoin(priority) != false
                     ) {
                         joined += 1
                         existing
                     } else {
                         // May replace an unsent Background [existing]; it still answers its own waiters.
-                        Flight(now, writeSequence, priority).also { flight ->
+                        Flight(now, writeSequence, priority, prefetchRead).also { flight ->
                             flights[key] = flight
                             mine = flight
                             sent += 1

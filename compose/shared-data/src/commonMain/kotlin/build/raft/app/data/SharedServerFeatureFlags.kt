@@ -555,6 +555,14 @@ const val MOBILE_UNIFIED_MESSAGE_STORE_V0_FEATURE_FLAG_KEY: String = "mobile_uni
  */
 const val MOBILE_THREAD_OPEN_GAP_HOLD_V0_FEATURE_FLAG_KEY: String = "mobile_thread_open_gap_hold_v0"
 
+/**
+ * Sync Core silent background prefetch, Phase 1 (#proj-mobile:#604, RFC v2; default OFF): while a channel
+ * is open, the latest page of the task conversations and reply threads in its viewport is fetched in the
+ * background ([SyncCoreBackgroundPrefetchQueue], `X-Raft-Prefetch: p1`) into the stores their open reads,
+ * so opening one shows fresh content at once. OFF: nothing is queued and no request is sent.
+ */
+const val MOBILE_SYNC_CORE_PREFETCH_V0_FEATURE_FLAG_KEY: String = "mobile_sync_core_prefetch_v0"
+
 /** Effective Early access policy across a signed-in account's joined servers. */
 data class RaftEarlyAccessFlagPolicy(
     val visible: Boolean = false,
@@ -676,6 +684,8 @@ val REGISTERED_SERVER_FEATURE_FLAG_KEYS: List<String> = listOf(
     MOBILE_UNIFIED_MESSAGE_STORE_V0_FEATURE_FLAG_KEY,
     // Thread open gap hold (#proj-mobile:#601, default OFF; FFA rule for internal servers).
     MOBILE_THREAD_OPEN_GAP_HOLD_V0_FEATURE_FLAG_KEY,
+    // Sync Core silent background prefetch, Phase 1 (#proj-mobile:#604, default OFF).
+    MOBILE_SYNC_CORE_PREFETCH_V0_FEATURE_FLAG_KEY,
     // Minimum supported build (RaftMinBuildGate): the threshold is the flag's variant.
     MOBILE_MIN_BUILD_ANDROID_V1_FEATURE_FLAG_KEY,
     MOBILE_MIN_BUILD_IOS_V1_FEATURE_FLAG_KEY,

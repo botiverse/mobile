@@ -8,6 +8,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import build.raft.app.messages
@@ -93,6 +94,28 @@ internal fun ThreadMessagesListPagingEffects(
         }
             .distinctUntilChanged()
             .collect { index -> onVisibleReadTailChange(index) }
+    }
+    // #proj-mobile:#604: report the visible message ids so the route can queue Sync Core P1
+    // prefetch targets (reply threads, task conversations). The queue settles and budgets itself.
+    // Keyed on the page only: a timeline update re-reads the visible rows, but only a change of the
+    // visible ids or of a field their targets depend on (threadSyncCorePrefetchRowKey) is reported, so a
+    // busy channel whose viewport stays put reports nothing, and a first reply in view still does.
+    val currentSyncCorePrefetchPayload = rememberUpdatedState(renderPayload)
+    LaunchedEffect(threadInstanceKey) {
+        snapshotFlow {
+            val payload = currentSyncCorePrefetchPayload.value
+            threadVisibleSyncCorePrefetchRowKeys(
+                visibleListItemIndexes = listState.layoutInfo.visibleItemsInfo.map { item -> item.index },
+                firstMessageListItemIndex = payload.firstMessageListItemIndex(),
+                messages = payload.messages,
+            )
+        }
+            .distinctUntilChanged()
+            .collect { rowKeys ->
+                // The page's handler is stable and reads the latest route state.
+                val ids = rowKeys.map { key -> key.substringBefore('|') }
+                onThreadEvent(ThreadSyncCorePrefetchViewportAction, encodeThreadSyncCorePrefetchViewport(ids))
+            }
     }
     // Task #168 step 1: tell the store whether the list follows the latest message, so a large-gap
     // catch-up never replaces the timeline under a reader who scrolled up (it detaches from the tail

@@ -507,6 +507,8 @@ internal object SharedThreadStoreTestFakes {
     ) : ConversationRepository {
         var getThreadStarted: CompletableDeferred<Unit>? = null
         var releaseGetThread: CompletableDeferred<Unit>? = null
+        /** Runs first in [getThread], in the caller's coroutine (e.g. to stand for the read reaching the wire). */
+        var onGetThread: (suspend () -> Unit)? = null
         /** Task v2: `GET /channels/:id` refs by conversation id; any other id answers "not a task". */
         var taskConversationRefs: Map<ChannelId, TaskConversationChannelRef> = emptyMap()
         val taskConversationRefRequests: MutableList<ChannelId> = mutableListOf()
@@ -563,6 +565,7 @@ internal object SharedThreadStoreTestFakes {
             getThreadRequests += threadId
             getThreadIncludeFollowedSummaries += includeFollowedSummaries
             getThreadLimits += limit
+            onGetThread?.invoke()
             getThreadStarted?.complete(Unit)
             releaseGetThread?.await()
             if (threadDelayMillis > 0L) {

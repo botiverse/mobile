@@ -32,6 +32,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
@@ -82,6 +83,21 @@ private data class SharedThreadPayloadEntry(
     val generation: SharedThreadFreshnessGeneration
 )
 
+/** #proj-mobile:#604: where a background prefetch's answer came from ([SharedThreadPayloadStore.prefetchPrewarm]). */
+internal enum class SharedThreadPrefetchSource {
+    /** The prefetch's own flight fetched it (and the slot is ready again). */
+    Fetched,
+    /** A ready prewarm inside the open's ready window: nothing was fetched. */
+    ReadyFresh,
+    /** Another prewarm's flight was already running: its answer, no request of the prefetch's own. */
+    JoinedInFlight,
+}
+
+internal class SharedThreadPrefetch(
+    val result: DataResult<RaftThreadScreenPayload>,
+    val source: SharedThreadPrefetchSource,
+)
+
 /**
  * App-scope first-frame cache shared by Activity prewarm and visible Thread stores.
  *
@@ -115,6 +131,13 @@ internal class SharedThreadPayloadStore(
     private val prewarmReadyMaxAgeMillis: Long = SharedThreadPrewarmReadyMaxAgeMillis,
     private val prewarmReadyTimeSource: TimeSource = TimeSource.Monotonic,
 ) {
+    /**
+     * #proj-mobile:#604: the app's Sync Core background prefetch queue, installed once by the provider
+     * (null in tests and when not installed). Lives here for the same reason as [foregroundLoadGate]:
+     * this store is the one object every thread page shares.
+     */
+    internal var syncCorePrefetchQueue: build.raft.app.data.SyncCoreBackgroundPrefetchQueue? = null
+
     private val payloads = MutableStateFlow<Map<SharedThreadOwnedPayloadCacheKey, SharedThreadPayloadEntry>>(emptyMap())
     // Least recently used first. Guarded by [recencyLock]; lock order is ledger -> recency, never
     // the reverse, because commits run inside `freshnessLedger.runIfCurrent`.
@@ -144,6 +167,12 @@ internal class SharedThreadPayloadStore(
     private val failedPrewarmTakeoverResultGenerations =
         mutableMapOf<SharedThreadOwnedPayloadCacheKey, SharedThreadFreshnessGeneration>()
     private var lastPrewarmStartedAt: TimeMark? = null
+    /**
+     * #proj-mobile:#604: the background prefetch request behind an in-flight prewarm flight (guarded by
+     * [prewarmMutex]); an open takes such a flight over only when none of its reads waits unsent.
+     */
+    private val prewarmPrefetchRequests =
+        mutableMapOf<SharedThreadOwnedPayloadCacheKey, Pair<Deferred<DataResult<RaftThreadScreenPayload>>, build.raft.app.data.RaftPrefetchRequestContext>>()
     /** Reference opens (thread, message, task refs): local first, one shared fetch phase, resolutions kept. */
     internal val referenceResolver: SharedReferenceResolver = SharedReferenceResolver()
     // A task conversation's task / parent channel never change: keep every ref this process read
@@ -694,68 +723,7 @@ internal class SharedThreadPayloadStore(
                     ?.takeIf { prewarmInFlightGenerations[key] === generation }
                     ?: failedPrewarmTakeovers[key]
                         ?.takeIf { failedPrewarmTakeoverGenerations[key] === generation }
-                    ?: scope.async(start = CoroutineStart.LAZY) {
-                        try {
-                            val result =
-                                prewarmPool.withPermit {
-                                    awaitPrewarmStartRateLimit()
-                                    val currentJob = currentCoroutineContext()[Job]
-                                    val stillOwned =
-                                        prewarmMutex.withLock {
-                                            if (
-                                                prewarmInFlightGenerations[key] === generation &&
-                                                prewarmInFlight[key] === currentJob
-                                            ) {
-                                                prewarmFetchStartedGenerations[key] = generation
-                                                true
-                                            } else {
-                                                false
-                                            }
-                                        }
-                                    if (!stillOwned) {
-                                        throw CancellationException("queued thread prewarm was promoted")
-                                    }
-                                    fetch()
-                                }
-                            prewarmMutex.withLock {
-                                val currentJob = currentCoroutineContext()[Job]
-                                if (
-                                    prewarmInFlightGenerations[key] === generation &&
-                                    prewarmInFlight[key] === currentJob
-                                ) {
-                                    freshnessLedger.runIfCurrent(generation) {
-                                        if (result is DataResult.Content) {
-                                            commitEntry(key, SharedThreadPayloadEntry(result.data, generation))
-                                            prewarmReadyGenerations[key] = generation
-                                            prewarmReadyAt[key] = prewarmReadyTimeSource.markNow()
-                                            prewarmFailures.remove(key)
-                                            prewarmFailureGenerations.remove(key)
-                                            failedPrewarmTakeoverResults.remove(key)
-                                            failedPrewarmTakeoverResultGenerations.remove(key)
-                                        } else {
-                                            prewarmFailures[key] = result
-                                            prewarmFailureGenerations[key] = generation
-                                        }
-                                    }
-                                }
-                            }
-                            result
-                        } finally {
-                            val currentJob = currentCoroutineContext()[Job]
-                            prewarmMutex.withLock {
-                                if (prewarmInFlight[key] === currentJob) {
-                                    prewarmInFlight.remove(key)
-                                    prewarmInFlightGenerations.remove(key)
-                                    prewarmFetchStartedGenerations.remove(key)
-                                }
-                            }
-                        }
-                    }.also { candidate ->
-                        prewarmFailures.remove(key)
-                        failedPrewarmTakeoverResults.remove(key)
-                        failedPrewarmTakeoverResultGenerations.remove(key)
-                        prewarmInFlight[key] = candidate
-                        prewarmInFlightGenerations[key] = generation
+                    ?: newPrewarmFlightLocked(key, generation, pooled = true, fetch = fetch).also { candidate ->
                         created = candidate
                     }
             }
@@ -763,6 +731,201 @@ internal class SharedThreadPayloadStore(
         val shared = deferred ?: error("prewarm generation lookup missing")
         created?.start()
         shared.await()
+    }
+
+    /**
+     * A new prewarm flight for [key] under [generation], registered as the in-flight prewarm (not started).
+     * Caller holds [prewarmMutex]. [pooled] flights (Activity / unread-pill prewarms) share [prewarmPool]
+     * and the start rate limit; the background prefetch (#proj-mobile:#604) is not pooled: its queue has
+     * its own concurrency and token bucket, so it never delays those prewarms.
+     */
+    private fun newPrewarmFlightLocked(
+        key: SharedThreadOwnedPayloadCacheKey,
+        generation: SharedThreadFreshnessGeneration,
+        pooled: Boolean,
+        fetch: suspend () -> DataResult<RaftThreadScreenPayload>,
+    ): Deferred<DataResult<RaftThreadScreenPayload>> =
+        scope.async(start = CoroutineStart.LAZY) {
+            try {
+                val result =
+                    if (pooled) {
+                        prewarmPool.withPermit {
+                            awaitPrewarmStartRateLimit()
+                            claimPrewarmFetchStart(key, generation)
+                            fetch()
+                        }
+                    } else {
+                        claimPrewarmFetchStart(key, generation)
+                        fetch()
+                    }
+                prewarmMutex.withLock {
+                    val currentJob = currentCoroutineContext()[Job]
+                    if (
+                        prewarmInFlightGenerations[key] === generation &&
+                        prewarmInFlight[key] === currentJob
+                    ) {
+                        freshnessLedger.runIfCurrent(generation) {
+                            if (result is DataResult.Content) {
+                                commitEntry(key, SharedThreadPayloadEntry(result.data, generation))
+                                prewarmReadyGenerations[key] = generation
+                                prewarmReadyAt[key] = prewarmReadyTimeSource.markNow()
+                                prewarmFailures.remove(key)
+                                prewarmFailureGenerations.remove(key)
+                                failedPrewarmTakeoverResults.remove(key)
+                                failedPrewarmTakeoverResultGenerations.remove(key)
+                            } else {
+                                prewarmFailures[key] = result
+                                prewarmFailureGenerations[key] = generation
+                            }
+                        }
+                    }
+                }
+                result
+            } finally {
+                val currentJob = currentCoroutineContext()[Job]
+                prewarmMutex.withLock {
+                    if (prewarmInFlight[key] === currentJob) {
+                        prewarmInFlight.remove(key)
+                        prewarmInFlightGenerations.remove(key)
+                        prewarmFetchStartedGenerations.remove(key)
+                    }
+                    if (prewarmPrefetchRequests[key]?.first === currentJob) prewarmPrefetchRequests.remove(key)
+                }
+            }
+        }.also { candidate ->
+            prewarmFailures.remove(key)
+            failedPrewarmTakeoverResults.remove(key)
+            failedPrewarmTakeoverResultGenerations.remove(key)
+            prewarmInFlight[key] = candidate
+            prewarmInFlightGenerations[key] = generation
+        }
+
+    /** The flight is about to send: it can no longer be promoted away (see [promoteQueuedPrewarm]). */
+    private suspend fun claimPrewarmFetchStart(
+        key: SharedThreadOwnedPayloadCacheKey,
+        generation: SharedThreadFreshnessGeneration,
+    ) {
+        val currentJob = currentCoroutineContext()[Job]
+        val stillOwned =
+            prewarmMutex.withLock {
+                if (
+                    prewarmInFlightGenerations[key] === generation &&
+                    prewarmInFlight[key] === currentJob
+                ) {
+                    prewarmFetchStartedGenerations[key] = generation
+                    true
+                } else {
+                    false
+                }
+            }
+        if (!stillOwned) {
+            throw CancellationException("queued thread prewarm was promoted")
+        }
+    }
+
+    /**
+     * #proj-mobile:#604: the background prefetch's load of [threadId] into the prewarm slot the open reads.
+     * Unlike [prewarm]:
+     * - a ready prewarm older than the ready window is not an answer (the open would fetch for itself):
+     *   it is fetched again, so the slot turns ready again with a new ready time;
+     * - a ready one inside the window answers [SharedThreadPrefetchSource.ReadyFresh] and a flight already
+     *   running answers [SharedThreadPrefetchSource.JoinedInFlight] (no request of the prefetch's own);
+     * - its flight does not take [prewarmPool] nor the prewarm start rate (the queue has its own limits), so
+     *   Activity / unread-pill prewarms never wait for it; and it records [request], so an open joins it
+     *   only when none of its reads waits unsent ([promoteQueuedPrewarm]).
+     */
+    suspend fun prefetchPrewarm(
+        serverId: String,
+        threadId: String,
+        ownerScopeId: String,
+        request: build.raft.app.data.RaftPrefetchRequestContext?,
+        fetch: suspend () -> DataResult<RaftThreadScreenPayload>,
+    ): SharedThreadPrefetch = coroutineScope {
+        val key = sharedThreadOwnedPayloadCacheKey(ownerScopeId, serverId, threadId)
+        val generation = freshnessLedger.capture(serverId, threadId, ownerScopeId)
+        var cached: RaftThreadScreenPayload? = null
+        var created: Deferred<DataResult<RaftThreadScreenPayload>>? = null
+        val deferred =
+            prewarmMutex.withLock {
+                if (prewarmReadyGenerations[key] !== generation) {
+                    prewarmReadyGenerations.remove(key)
+                }
+                if (prewarmFailureGenerations[key] !== generation) {
+                    prewarmFailures.remove(key)
+                    prewarmFailureGenerations.remove(key)
+                }
+                if (prewarmInFlightGenerations[key] !== generation) {
+                    prewarmInFlight.remove(key)
+                    prewarmInFlightGenerations.remove(key)
+                    prewarmFetchStartedGenerations.remove(key)
+                    failedPrewarmTakeovers.remove(key)
+                    failedPrewarmTakeoverGenerations.remove(key)
+                    failedPrewarmTakeoverResults.remove(key)
+                    failedPrewarmTakeoverResultGenerations.remove(key)
+                }
+                if (prewarmReadyGenerations[key] === generation) {
+                    // No ready time is not fresh: the prefetch fetches it again (every ready transition sets one).
+                    val readyAt = prewarmReadyAt[key]
+                    val withinWindow =
+                        readyAt != null && readyAt.elapsedNow().inWholeMilliseconds <= prewarmReadyMaxAgeMillis
+                    cached = payloads.value[key]
+                        ?.takeIf { entry -> entry.generation === generation && withinWindow }
+                        ?.payload
+                    if (cached != null) return@withLock null
+                    // Expired (or gone): the entry stays a first frame; the slot is fetched again.
+                    prewarmReadyGenerations.remove(key)
+                    prewarmReadyAt.remove(key)
+                }
+                prewarmInFlight[key]
+                    ?.takeIf { prewarmInFlightGenerations[key] === generation }
+                    ?: failedPrewarmTakeovers[key]
+                        ?.takeIf { failedPrewarmTakeoverGenerations[key] === generation }
+                    ?: newPrewarmFlightLocked(key, generation, pooled = false, fetch = fetch).also { candidate ->
+                        created = candidate
+                        if (request != null) prewarmPrefetchRequests[key] = candidate to request
+                    }
+            }
+        cached?.let { return@coroutineScope SharedThreadPrefetch(DataResult.Content(it), SharedThreadPrefetchSource.ReadyFresh) }
+        val shared = deferred ?: error("prefetch generation lookup missing")
+        val mine = created
+        if (mine != null) {
+            mine.start()
+            SharedThreadPrefetch(mine.await(), SharedThreadPrefetchSource.Fetched)
+        } else {
+            SharedThreadPrefetch(shared.await(), SharedThreadPrefetchSource.JoinedInFlight)
+        }
+    }
+
+    /**
+     * #proj-mobile:#604: true while an open of [threadId] would take a ready prewarm as its final answer
+     * ([joinOrConsumePrewarmWithOutcome]'s [SharedThreadPrewarmJoinOutcome.ConsumedReady]): ready under the
+     * current generation and not older than the ready window. A cache entry past that window is a first
+     * frame only, so the background prefetch does not count it as fresh.
+     */
+    suspend fun hasFreshReadyPrewarm(
+        serverId: String,
+        threadId: String,
+        ownerScopeId: String
+    ): Boolean {
+        val key = sharedThreadOwnedPayloadCacheKey(ownerScopeId, serverId, threadId)
+        return prewarmMutex.withLock {
+            val generation = freshnessLedger.capture(serverId, threadId, ownerScopeId)
+            val readyAt = prewarmReadyAt[key]
+            prewarmReadyGenerations[key] === generation &&
+                payloads.value[key]?.generation === generation &&
+                readyAt != null &&
+                readyAt.elapsedNow().inWholeMilliseconds <= prewarmReadyMaxAgeMillis
+        }
+    }
+
+    /**
+     * #proj-mobile:#604: an open of [threadId] decided whether a prewarm answered it ([servedFromPrefetch]:
+     * no request of its own). Tells the background prefetch queue, which reports the outcome of a target it
+     * fetched (`mobile.prefetch.outcome`).
+     */
+    internal fun notePrewarmReuse(serverId: String, threadId: String, servedFromPrefetch: Boolean, reuse: String) {
+        val queue = syncCorePrefetchQueue ?: return
+        runCatching { queue.onOpenReuse(serverId, threadId, servedFromPrefetch, reuse) }
     }
 
     /**
@@ -783,7 +946,15 @@ internal class SharedThreadPayloadStore(
                 prewarmInFlight[key]
                     ?.takeIf { prewarmInFlightGenerations[key] === generation }
                     ?: return@withLock
-            if (prewarmFetchStartedGenerations[key] === generation) return@withLock
+            if (prewarmFetchStartedGenerations[key] === generation) {
+                // #proj-mobile:#604: a background prefetch's flight is joined only when none of its reads
+                // waits unsent (the open then takes it over: its later reads go out as the open's). One
+                // still held by the scheduler is detached like a queued prewarm; the open fetches itself.
+                // Only a look: the hold is taken by the join that follows ([joinOrConsumePrewarmWithOutcome]),
+                // which also gives it back, so one open never holds the prefetch twice.
+                val prefetch = prewarmPrefetchRequests[key]?.takeIf { it.first === candidate }?.second
+                if (prefetch == null || prefetch.canTakeOverForOpen()) return@withLock
+            }
             prewarmInFlight.remove(key)
             prewarmInFlightGenerations.remove(key)
             prewarmFetchStartedGenerations.remove(key)
@@ -791,6 +962,43 @@ internal class SharedThreadPayloadStore(
         }
         queued?.cancel()
         return queued != null
+    }
+
+    /**
+     * #proj-mobile:#604: an open is about to join [inFlight]. A plain prewarm is joined as it is; a background
+     * prefetch's flight only when the open takes it over (none of its reads waits unsent, not aborted). A
+     * refused one is detached (not cancelled: the prefetch still ends on its own) and false is returned: the
+     * open fetches itself. Caller holds [prewarmMutex].
+     */
+    private fun takeOverPrefetchFlightLocked(
+        key: SharedThreadOwnedPayloadCacheKey,
+        inFlight: Deferred<DataResult<RaftThreadScreenPayload>>,
+    ): SharedThreadPrefetchFlightTakeover {
+        val prefetch = prewarmPrefetchRequests[key]?.takeIf { it.first === inFlight }?.second
+            ?: return SharedThreadPrefetchFlightTakeover(joinable = true, held = null)
+        if (prefetch.tryTakeOverForOpen()) return SharedThreadPrefetchFlightTakeover(joinable = true, held = prefetch)
+        prewarmInFlight.remove(key)
+        prewarmInFlightGenerations.remove(key)
+        prewarmFetchStartedGenerations.remove(key)
+        return SharedThreadPrefetchFlightTakeover(joinable = false, held = null)
+    }
+
+    /** Detaches [flight] (not cancelled) from the prewarm and failed-takeover slots it still occupies. */
+    private suspend fun detachJoinedFlight(
+        key: SharedThreadOwnedPayloadCacheKey,
+        flight: Deferred<DataResult<RaftThreadScreenPayload>>,
+    ) {
+        prewarmMutex.withLock {
+            if (prewarmInFlight[key] === flight) {
+                prewarmInFlight.remove(key)
+                prewarmInFlightGenerations.remove(key)
+                prewarmFetchStartedGenerations.remove(key)
+            }
+            if (failedPrewarmTakeovers[key] === flight) {
+                failedPrewarmTakeovers.remove(key)
+                failedPrewarmTakeoverGenerations.remove(key)
+            }
+        }
     }
 
     suspend fun joinOrConsumePrewarm(
@@ -823,47 +1031,78 @@ internal class SharedThreadPayloadStore(
                         payloads.value[key]
                             ?.takeIf { entry -> entry.generation === generation }
                             ?.payload
-                            // Too old to be the final answer: the open fetches its own (the cache entry stays).
-                            ?.takeUnless {
-                                readyAt != null && readyAt.elapsedNow().inWholeMilliseconds > prewarmReadyMaxAgeMillis
+                            // Too old (or no ready time, like [prefetchPrewarm] and [hasFreshReadyPrewarm] read it) to
+                            // be the final answer: the open fetches its own (the cache entry stays).
+                            ?.takeIf {
+                                readyAt != null && readyAt.elapsedNow().inWholeMilliseconds <= prewarmReadyMaxAgeMillis
                             }
                     } else {
                         null
                     }
+                val inFlight = prewarmInFlight[key]?.takeIf { prewarmInFlightGenerations[key] === generation }
+                val flightPrefetch = inFlight?.let { flight -> prewarmPrefetchRequests[key]?.takeIf { it.first === flight }?.second }
+                val takeover = if (inFlight != null && cached == null) takeOverPrefetchFlightLocked(key, inFlight) else null
                 SharedThreadPrewarmLookup(
                     generation = generation,
                     cached = cached,
-                    inFlight = prewarmInFlight[key]
-                        ?.takeIf { prewarmInFlightGenerations[key] === generation },
+                    inFlight = inFlight,
                     failure = prewarmFailures[key]
-                        ?.takeIf { prewarmFailureGenerations[key] === generation }
+                        ?.takeIf { prewarmFailureGenerations[key] === generation },
+                    prefetchHeld = takeover?.joinable == false,
+                    heldPrefetch = takeover?.held,
+                    flightPrefetch = flightPrefetch,
                 )
             }
         lookup.cached?.let {
             return SharedThreadPrewarmJoin(DataResult.Content(it), SharedThreadPrewarmJoinOutcome.ConsumedReady)
         }
+        if (lookup.prefetchHeld) {
+            // #proj-mobile:#604: a background prefetch's flight (started after this open's promote looked) with
+            // a read still waiting unsent, or aborted: it was detached in the lookup; the open fetches itself.
+            return SharedThreadPrewarmJoin(null, SharedThreadPrewarmJoinOutcome.PrefetchHeld)
+        }
         val inFlight = lookup.inFlight
         val outcome: SharedThreadPrewarmJoinOutcome
         val result =
             if (inFlight != null) {
-                val joined =
-                    withTimeoutOrNull(prewarmJoinTimeoutMillis.coerceAtLeast(1L)) { inFlight.await() }
-                if (joined == null) {
-                    // The caller now fetches for itself under this same generation. Detach (do not
-                    // cancel) the slow prewarm, exactly like [promoteQueuedPrewarm] does, so its late
-                    // completion fails the `prewarmInFlight[key] === currentJob` commit guard instead
-                    // of overwriting the newer own-fetch entry and marking itself ready.
-                    prewarmMutex.withLock {
-                        if (prewarmInFlight[key] === inFlight) {
-                            prewarmInFlight.remove(key)
-                            prewarmInFlightGenerations.remove(key)
-                            prewarmFetchStartedGenerations.remove(key)
+                // #proj-mobile:#604: the hold this open took on a background prefetch ([takeOverPrefetchFlightLocked])
+                // is given back on every way out but its answer: a timeout, a cancelled or aborted flight, and this
+                // open's own cancellation. The prefetch is the open's load only while some open waits on it.
+                var keepHold = false
+                try {
+                    var flightCancelled = false
+                    val joined =
+                        try {
+                            withTimeoutOrNull(prewarmJoinTimeoutMillis.coerceAtLeast(1L)) { inFlight.await() }
+                        } catch (cancellation: CancellationException) {
+                            // This open's own cancellation goes on; a cancelled flight (another open promoted it
+                            // away) is not this open's end: it fetches itself, like after a timeout.
+                            currentCoroutineContext().ensureActive()
+                            flightCancelled = true
+                            null
                         }
+                    // An aborted prefetch's flight answers the open like a cancelled one: it fetches itself.
+                    if (joined == null || joined.isPrefetchAbortedAnswer(lookup.flightPrefetch)) {
+                        // The caller now fetches for itself under this same generation. Detach (do not
+                        // cancel) the slow prewarm, exactly like [promoteQueuedPrewarm] does, so its late
+                        // completion fails the `prewarmInFlight[key] === currentJob` commit guard instead
+                        // of overwriting the newer own-fetch entry and marking itself ready.
+                        detachJoinedFlight(key, inFlight)
+                        return SharedThreadPrewarmJoin(
+                            null,
+                            if (joined == null && !flightCancelled) {
+                                SharedThreadPrewarmJoinOutcome.JoinTimedOut
+                            } else {
+                                SharedThreadPrewarmJoinOutcome.JoinCancelled
+                            },
+                        )
                     }
-                    return SharedThreadPrewarmJoin(null, SharedThreadPrewarmJoinOutcome.JoinTimedOut)
+                    keepHold = true
+                    outcome = SharedThreadPrewarmJoinOutcome.JoinedInFlight
+                    joined
+                } finally {
+                    if (!keepHold) lookup.heldPrefetch?.releaseOpenTakeover()
                 }
-                outcome = SharedThreadPrewarmJoinOutcome.JoinedInFlight
-                joined
             } else if (lookup.failure != null) {
                 outcome = SharedThreadPrewarmJoinOutcome.StoredFailure
                 lookup.failure
@@ -889,6 +1128,8 @@ internal class SharedThreadPayloadStore(
         while (true) {
             var immediate: DataResult<RaftThreadScreenPayload>? = null
             var created: Deferred<DataResult<RaftThreadScreenPayload>>? = null
+            // #proj-mobile:#604: the background prefetch whose flight this open joined (it holds it).
+            var heldPrefetch: build.raft.app.data.RaftPrefetchRequestContext? = null
             lateinit var generation: SharedThreadFreshnessGeneration
             val deferred =
                 prewarmMutex.withLock {
@@ -919,7 +1160,14 @@ internal class SharedThreadPayloadStore(
                         return@withLock null
                     }
                     failedPrewarmTakeovers[key]
-                        ?: prewarmInFlight[key]?.takeIf { prewarmInFlightGenerations[key] === generation }
+                        // #proj-mobile:#604: a background prefetch's flight is joined only when the open takes it
+                        // over (its reads then go out as the open's); a refused one is detached and the open
+                        // fetches itself.
+                        ?: prewarmInFlight[key]
+                            ?.takeIf { flight ->
+                                prewarmInFlightGenerations[key] === generation &&
+                                    takeOverPrefetchFlightLocked(key, flight).also { heldPrefetch = it.held }.joinable
+                            }
                         ?: prewarmMutexTakeover(key, generation, fetch).also { candidate ->
                             failedPrewarmTakeovers[key] = candidate
                             failedPrewarmTakeoverGenerations[key] = generation
@@ -929,14 +1177,39 @@ internal class SharedThreadPayloadStore(
                             created = candidate
                         }
                 }
-            val result =
+            // Null: the joined flight was cancelled (or its prefetch aborted) under this open; it looks again.
+            val result: DataResult<RaftThreadScreenPayload>? =
                 immediate
                     ?: run {
                         val shared = deferred ?: error("failed prewarm takeover lookup missing")
                         created?.start()
-                        shared.await()
+                        // #proj-mobile:#604: a hold on a background prefetch is given back unless its answer is
+                        // taken (a cancelled or aborted flight, this open's own cancellation).
+                        var keepHold = false
+                        try {
+                            val answer =
+                                try {
+                                    shared.await()
+                                } catch (cancellation: CancellationException) {
+                                    // This open's own cancellation goes on; a joined flight cancelled under it
+                                    // (another open promoted it away) is not this open's end: it looks again
+                                    // and fetches itself.
+                                    currentCoroutineContext().ensureActive()
+                                    null
+                                }
+                            if (answer == null || answer.isPrefetchAbortedAnswer(heldPrefetch)) {
+                                // An aborted prefetch's flight is treated like a cancelled one.
+                                detachJoinedFlight(key, shared)
+                                null
+                            } else {
+                                keepHold = true
+                                answer
+                            }
+                        } finally {
+                            if (!keepHold) heldPrefetch?.releaseOpenTakeover()
+                        }
                     }
-            if (freshnessLedger.isCurrent(generation)) return@coroutineScope result
+            if (result != null && freshnessLedger.isCurrent(generation)) return@coroutineScope result
         }
         error("failed prewarm takeover loop exited unexpectedly")
     }
@@ -986,6 +1259,7 @@ internal class SharedThreadPayloadStore(
                                 if (result is DataResult.Content) {
                                     commitEntry(key, SharedThreadPayloadEntry(result.data, generation))
                                     prewarmReadyGenerations[key] = generation
+                                    prewarmReadyAt[key] = prewarmReadyTimeSource.markNow()
                                     prewarmFailures.remove(key)
                                     prewarmFailureGenerations.remove(key)
                                     failedPrewarmTakeoverResults.remove(key)
@@ -1030,6 +1304,7 @@ internal class SharedThreadPayloadStore(
         prewarmInFlight.clear()
         prewarmInFlightGenerations.clear()
         prewarmFetchStartedGenerations.clear()
+        prewarmPrefetchRequests.clear()
         prewarmReadyGenerations.clear()
         prewarmFailures.clear()
         prewarmFailureGenerations.clear()
@@ -1051,6 +1326,10 @@ internal enum class SharedThreadPrewarmJoinOutcome(val diagnosticsName: String) 
     ConsumedReady("consumed_ready"),
     JoinedInFlight("joined_in_flight"),
     JoinTimedOut("join_timeout"),
+    /** The in-flight prewarm the open joined was cancelled under it (another open promoted it away). */
+    JoinCancelled("join_cancelled"),
+    /** #proj-mobile:#604: a background prefetch's flight the open could not take over (a read unsent, or aborted). */
+    PrefetchHeld("prefetch_held"),
     StoredFailure("stored_failure"),
     None("no_prewarm"),
 }
@@ -1064,8 +1343,34 @@ private data class SharedThreadPrewarmLookup(
     val generation: SharedThreadFreshnessGeneration,
     val cached: RaftThreadScreenPayload?,
     val inFlight: Deferred<DataResult<RaftThreadScreenPayload>>?,
-    val failure: DataResult<RaftThreadScreenPayload>?
+    val failure: DataResult<RaftThreadScreenPayload>?,
+    /** The in-flight prewarm is a background prefetch the open could not take over (it was detached). */
+    val prefetchHeld: Boolean = false,
+    /** The background prefetch this open took a hold on (it gives it back unless it takes the answer). */
+    val heldPrefetch: build.raft.app.data.RaftPrefetchRequestContext? = null,
+    /** The background prefetch [inFlight] belongs to, if any. */
+    val flightPrefetch: build.raft.app.data.RaftPrefetchRequestContext? = null,
 )
+
+/** #proj-mobile:#604: whether an open may join a prewarm flight, and the prefetch hold it took to do so. */
+private class SharedThreadPrefetchFlightTakeover(
+    val joinable: Boolean,
+    val held: build.raft.app.data.RaftPrefetchRequestContext?,
+)
+
+/** The code a background prefetch's refused read ends its flight with (see [build.raft.app.data.RaftPrefetchAbortedBody]). */
+internal const val SharedThreadPrefetchAbortedCode = "prefetch_aborted"
+
+/**
+ * #proj-mobile:#604: a joined flight's answer that only says its background prefetch was aborted (its reads were
+ * refused before they were sent): not an answer for an open, which fetches itself as after a cancelled flight.
+ */
+private fun DataResult<RaftThreadScreenPayload>.isPrefetchAbortedAnswer(
+    prefetch: build.raft.app.data.RaftPrefetchRequestContext?,
+): Boolean =
+    this !is DataResult.Content &&
+        (prefetch?.aborted == true ||
+            (this is DataResult.Error && SharedThreadPrefetchAbortedCode in error.code))
 
 private const val SharedThreadTaskConversationRefCacheLimit = 256
 

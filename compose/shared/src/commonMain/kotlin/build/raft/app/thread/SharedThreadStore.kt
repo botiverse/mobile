@@ -712,7 +712,21 @@ internal class SharedThreadStore(
             is SharedThreadIntent.RecoverRealtimeGap -> {
                 scope.launch { recoverRealtimeGap(intent.serverSeq, intent.scopeSeqs) }
             }
+            is SharedThreadIntent.SubmitSyncCorePrefetchViewport -> {
+                scope.launch { submitSyncCorePrefetchViewport(intent.targets) }
+            }
         }
+    }
+
+    /** #proj-mobile:#604: this page's key in the background prefetch queue (one viewport per page). */
+    private val syncCorePrefetchSurfaceKey: String = "thread-store-${hashCode()}"
+
+    private suspend fun submitSyncCorePrefetchViewport(targets: List<build.raft.app.data.SyncCorePrefetchTarget>) {
+        dataSource.submitSyncCorePrefetchViewport(
+            surfaceKey = syncCorePrefetchSurfaceKey,
+            targets = targets,
+            ownerJob = scope.coroutineContext[Job],
+        )
     }
 
     suspend fun accept(intent: SharedThreadIntent) {
@@ -804,6 +818,7 @@ internal class SharedThreadStore(
                 jumpToMessage(intent.messageId, intent.switchToTab, intent.unreadThreadPill)
                 intent.prewarmThreadChannelId?.let { threadId -> prewarmUnreadThread(threadId, intent.messageId) }
             }
+            is SharedThreadIntent.SubmitSyncCorePrefetchViewport -> submitSyncCorePrefetchViewport(intent.targets)
             is SharedThreadIntent.ApplyMembersPatch -> applyMembersPatch(intent)
             is SharedThreadIntent.SetAddMemberStatus -> setAddMemberStatus(intent.status, intent.errorCode)
             is SharedThreadIntent.SetRemoveMemberStatus ->

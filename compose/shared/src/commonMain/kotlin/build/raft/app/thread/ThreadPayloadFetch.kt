@@ -282,10 +282,18 @@ internal class ThreadPayloadFetch(
         var failedPrewarm = false
         if (reusePrewarm && threadId != null) {
             val serverId = session.currentServerId.orEmpty()
-            fun logReuse(outcome: String, reason: String) =
+            fun logReuse(outcome: String, reason: String) {
                 diagnosticsLogger(
                     "thread_refresh_reuse_prewarm threadId=$threadId outcome=$outcome reason=$reason"
                 )
+                // #proj-mobile:#604: a prefetched target counts as a hit only when this open took it as its answer.
+                payloadCache.notePrewarmReuse(
+                    serverId = serverId,
+                    threadId = threadId,
+                    servedFromPrefetch = outcome != "own_fetch",
+                    reuse = if (outcome != "own_fetch") outcome else reason,
+                )
+            }
             if (payloadCache.promoteQueuedPrewarm(serverId, threadId, payloadOwnerScopeId)) {
                 diagnosticsLogger?.invoke(
                     "thread_prewarm_promote threadId=$threadId from=background_queue to=foreground"
@@ -309,7 +317,7 @@ internal class ThreadPayloadFetch(
                         logReuse("own_fetch", "prewarm_failed_${joined.outcome.diagnosticsName}")
                         failedPrewarm = true
                     }
-                    // JoinTimedOut leaves failedPrewarm false on purpose: the timed-out prewarm was detached
+                    // JoinTimedOut / JoinCancelled leave failedPrewarm false on purpose: the prewarm was detached
                     // (it can no longer commit), so there is nothing to take over; the open fetches itself.
                     // A warmed channel / DM page that does not answer this route (see
                     // takeUnlessWarmedConversationMisses) lands here too: it stays a first-frame candidate only.

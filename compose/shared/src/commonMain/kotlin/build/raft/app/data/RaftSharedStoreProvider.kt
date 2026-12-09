@@ -158,6 +158,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
@@ -1243,6 +1244,23 @@ internal class RaftSharedStoreProvider private constructor(
             RaftLastCountsPersistStorage(sharedPreferenceStore, RetiredMobileRecentlyUsedIndexKey).clearAll()
         }
     }
+
+    /**
+     * #proj-mobile:#604 Sync Core silent background prefetch (P1, behind
+     * [MOBILE_SYNC_CORE_PREFETCH_V0_FEATURE_FLAG_KEY], default off): one queue per process, yielding
+     * to [SharedThreadPayloadStore.foregroundLoadGate]. Thread pages reach it through the payload store.
+     * An account / server binding change clears it (the owner key changes).
+     */
+    internal val syncCorePrefetchQueue: SyncCoreBackgroundPrefetchQueue =
+        SyncCoreBackgroundPrefetchQueue(
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+            foregroundLoadGate = threadPayloadStore.foregroundLoadGate,
+            enabled = { serverId ->
+                serverFeatureFlags.isEnabled(ServerId(serverId), MOBILE_SYNC_CORE_PREFETCH_V0_FEATURE_FLAG_KEY)
+            },
+            diagnostics = sharedInfoLogger("SlockSyncCorePrefetch", "sync_core_prefetch"),
+            flagRevision = serverFeatureFlags.snapshotRevision,
+        ).also { queue -> threadPayloadStore.syncCorePrefetchQueue = queue }
 
     /**
      * Local per-account × per-server phone bottom-bar place tab count (1..4 places + Server = 2..5
@@ -3619,6 +3637,20 @@ internal class RaftSharedStoreProvider private constructor(
                     }
                     seenInitial = true
                 }
+        }
+        // #proj-mobile:#604: the background prefetch queue is dropped (in flight cancelled) on sign-out,
+        // account or environment switch, auth generation change and server switch, at once rather than
+        // on the next viewport submit.
+        threadSendScope.launch {
+            syncCorePrefetchClearSignals(
+                binding =
+                    replyCacheAuthContext.map { context ->
+                        context?.let { Triple(it.environmentId, it.accountId, it.authorityGeneration) }
+                    },
+                serverId =
+                    raftStoredSessionFlow(authStore.authSessionEvents) { authStore.readSession() }
+                        .map { it?.currentServerId },
+            ).collect { syncCorePrefetchQueue.clear() }
         }
         // Versioned badge SSOT (`#proj-notification:#9` Step 1, PR 2): reconcile `GET /api/me/badge`
         // on sign-in / cold launch, warm foreground return, reconnect, and `T = 30 s` hold expiry.
@@ -7063,3 +7095,19 @@ internal fun activityListOwnsBadge(
     stores: List<Pair<RaftShellStoreScope, SharedActivityStore>>,
     liveScopes: Set<RaftShellStoreScope>
 ): Boolean = stores.any { (scope, store) -> scope in liveScopes && store.ownsBadgeFor(owner) }
+
+/**
+ * #proj-mobile:#604: when the background prefetch queue must be cleared: the auth binding (environment,
+ * account, auth generation) or the selected server changed after the first reading, or there is no binding
+ * (signed out) at all.
+ */
+internal fun syncCorePrefetchClearSignals(binding: Flow<Any?>, serverId: Flow<String?>): Flow<Unit> =
+    flow {
+        var seenInitial = false
+        combine(binding, serverId) { owner, server -> owner to server }
+            .distinctUntilChanged()
+            .collect { (owner, _) ->
+                if (seenInitial || owner == null) emit(Unit)
+                seenInitial = true
+            }
+    }

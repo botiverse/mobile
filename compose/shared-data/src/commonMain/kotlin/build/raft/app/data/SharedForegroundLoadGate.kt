@@ -76,16 +76,34 @@ private const val SharedForegroundRecentOpenLimit = 32
     private val leases = MutableStateFlow<Map<Long, Lease>>(emptyMap())
     private val recentOpens = ArrayDeque<Lease>()
 
-    fun acquire(thread: SharedForegroundThreadKey?): Lease =
-        synchronized(lock) {
-            val lease = Lease(id = ++nextLeaseId, thread = thread, acquiredAtMillis = nowMillis())
-            leases.value = leases.value + (lease.id to lease)
-            if (thread != null) {
-                recentOpens.addLast(lease)
-                while (recentOpens.size > SharedForegroundRecentOpenLimit) recentOpens.removeFirst()
+    private var threadOpenListeners: List<(SharedForegroundThreadKey) -> Unit> = emptyList()
+
+    /**
+     * #proj-mobile:#604: told of every foreground open that names its thread, right after [acquire]
+     * recorded it (outside the lock). The background prefetch counts an open of a target it warmed.
+     */
+    fun addThreadOpenListener(listener: (SharedForegroundThreadKey) -> Unit) {
+        synchronized(lock) { threadOpenListeners = threadOpenListeners + listener }
+    }
+
+    fun acquire(thread: SharedForegroundThreadKey?): Lease {
+        var listeners: List<(SharedForegroundThreadKey) -> Unit> = emptyList()
+        val acquired =
+            synchronized(lock) {
+                val lease = Lease(id = ++nextLeaseId, thread = thread, acquiredAtMillis = nowMillis())
+                leases.value = leases.value + (lease.id to lease)
+                if (thread != null) {
+                    recentOpens.addLast(lease)
+                    while (recentOpens.size > SharedForegroundRecentOpenLimit) recentOpens.removeFirst()
+                    listeners = threadOpenListeners
+                }
+                lease
             }
-            lease
+        if (thread != null) {
+            listeners.forEach { listener -> runCatching { listener(thread) } }
         }
+        return acquired
+    }
 
     private fun release(lease: Lease): Boolean =
         synchronized(lock) {

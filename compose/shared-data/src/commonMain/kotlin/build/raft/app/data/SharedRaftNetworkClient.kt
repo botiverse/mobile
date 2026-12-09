@@ -34,6 +34,7 @@ import build.raft.app.network.combineDownloadedChunks
 import build.raft.app.network.raftStreamingGet
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.withContext
 import kotlin.time.TimeSource
 
 @RaftCoreInternalApi const val RAFT_UPLOAD_SCHEDULER_DISPATCH_MARGIN_MILLIS = 15_000L
@@ -265,6 +266,97 @@ import kotlin.time.TimeSource
         perAttemptTimeoutMillis: Long? = null,
         includeServerId: Boolean = true,
     ): HomeNetworkResponse {
+        // #proj-mobile:#604: inside a silent background prefetch every request is a Background read
+        // that names its tier; a write is refused before it leaves (see [RaftPrefetchRequestContext]).
+        val prefetch =
+            currentCoroutineContext()[RaftPrefetchRequestContext]
+                ?: return requestInternalResolved(
+                    priority = priority,
+                    path = path,
+                    method = method,
+                    query = query,
+                    serverIdOverride = serverIdOverride,
+                    bodyText = bodyText,
+                    expectedAuthority = expectedAuthority,
+                    extraHeaders = extraHeaders,
+                    totalTimeoutMillis = totalTimeoutMillis,
+                    perAttemptTimeoutMillis = perAttemptTimeoutMillis,
+                    includeServerId = includeServerId,
+                )
+        if (prefetch.aborted) {
+            // The queue dropped this prefetch (owner change, app backgrounded): work it started on another
+            // scope ends here instead of sending the rest of its reads.
+            return HomeNetworkResponse(
+                code = RaftPrefetchWriteRefusedCode,
+                bodyText = null,
+                errorBodyText = RaftPrefetchAbortedBody,
+            )
+        }
+        if (!raftPrefetchMaySend(method, bodyText)) {
+            prefetch.noteRefusedWrite()
+            warningLogger(
+                "endpoint category=${path.networkDiagnosticsCategory()} path=${path.networkDiagnosticsPath()} " +
+                    "method=${method.uppercase()} code=0 durationMs=0 result=prefetch_write_refused " +
+                    "prefetch=${prefetch.tier.wireValue}"
+            )
+            return HomeNetworkResponse(
+                code = RaftPrefetchWriteRefusedCode,
+                bodyText = null,
+                errorBodyText = RaftPrefetchWriteRefusedBody,
+            )
+        }
+        // An open that took this prefetch over waits on it: its reads go out as the open's own (the caller's
+        // priority, no prefetch header), never behind the Background lane.
+        val ticket = prefetch.beginRequest()
+        val sharedRead =
+            RaftPrefetchSharedRead(
+                openPriority = priority,
+                openHeaders = extraHeaders,
+                prefetchHeaders = extraHeaders + prefetch.headers(),
+                answeredForOpenAtStart = ticket == null,
+            )
+        val response =
+            try {
+                withContext(if (ticket != null) ticket + sharedRead else sharedRead) {
+                    requestInternalResolved(
+                        priority = if (ticket != null) DataRequestPriority.Background else priority,
+                        path = path,
+                        method = method,
+                        query = query,
+                        serverIdOverride = serverIdOverride,
+                        bodyText = bodyText,
+                        expectedAuthority = expectedAuthority,
+                        extraHeaders = if (ticket != null) sharedRead.prefetchHeaders else extraHeaders,
+                        totalTimeoutMillis = totalTimeoutMillis,
+                        perAttemptTimeoutMillis = perAttemptTimeoutMillis,
+                        includeServerId = includeServerId,
+                        prefetchRead = sharedRead,
+                    )
+                }
+            } finally {
+                ticket?.close()
+            }
+        // Only what the prefetch itself was answered feeds its backoff and pause: a read an open took over (or a
+        // retry that went out for an open that joined it) is the open's, its 5xx / 429 included.
+        if (!sharedRead.answeredForOpen) prefetch.noteAnswer(response.code, response.raftRetryAfterMillis())
+        return response
+    }
+
+    private suspend fun requestInternalResolved(
+        priority: DataRequestPriority,
+        path: String,
+        method: String,
+        query: List<Pair<String, String>>,
+        serverIdOverride: ServerId?,
+        bodyText: String?,
+        expectedAuthority: RaftExpectedAuthBinding?,
+        extraHeaders: Map<String, String> = emptyMap(),
+        totalTimeoutMillis: Long? = null,
+        perAttemptTimeoutMillis: Long? = null,
+        includeServerId: Boolean = true,
+        /** A read of a background prefetch: how its retries go out (see [prefetchRetryAttempt]). */
+        prefetchRead: RaftPrefetchSharedRead? = null,
+    ): HomeNetworkResponse {
         val session = sessionStore.readSession()
         val capturedServerScope = if (includeServerId && serverIdOverride == null) session.captureServerScope() else null
         val send: suspend () -> HomeNetworkResponse = {
@@ -281,6 +373,7 @@ import kotlin.time.TimeSource
                 totalTimeoutMillis = totalTimeoutMillis,
                 perAttemptTimeoutMillis = perAttemptTimeoutMillis,
                 includeServerId = includeServerId,
+                prefetchRead = prefetchRead,
             )
         }
         val baseUrl = expectedAuthority?.environmentId?.normalizedEnvironmentId() ?: currentBaseUrl()
@@ -335,7 +428,7 @@ import kotlin.time.TimeSource
                         serverId = effectiveServerId,
                         channelId = plainChannelId,
                     )
-                val response = channelDetailCoalescer.run(channelKey, send)
+                val response = channelDetailCoalescer.run(channelKey, priority.toNetworkPriority(), send)
                 if (expectedAuthority != null) {
                     val postBaseUrl = currentBaseUrl()
                     val postSession = sessionStore.readSession()
@@ -377,14 +470,17 @@ import kotlin.time.TimeSource
         perAttemptTimeoutMillis: Long? = null,
         includeServerId: Boolean = true,
         isPrimaryProbe: Boolean = false,
+        prefetchRead: RaftPrefetchSharedRead? = null,
     ): HomeNetworkResponse {
         val repeatableRead = !isPrimaryProbe && isRepeatableHttpMethod(method) && bodyText == null
         val normalizedPath = path.networkDiagnosticsPath()
         var retryState = PrimaryReadRetryState()
+        var attempt = PrefetchReadAttempt(priority, extraHeaders, ticket = null)
         while (true) {
-            val response =
+            val current = attempt
+            val sendOnce: suspend () -> HomeNetworkResponse = {
                 sendRequestOnce(
-                    priority = priority,
+                    priority = current.priority,
                     path = path,
                     method = method,
                     query = query,
@@ -392,11 +488,23 @@ import kotlin.time.TimeSource
                     capturedServerScope = capturedServerScope,
                     bodyText = bodyText,
                     expectedAuthority = expectedAuthority,
-                    extraHeaders = extraHeaders,
+                    extraHeaders = current.headers,
                     totalTimeoutMillis = totalTimeoutMillis,
                     perAttemptTimeoutMillis = perAttemptTimeoutMillis,
                     includeServerId = includeServerId,
                 )
+            }
+            val retryTicket = current.ticket
+            val response =
+                if (retryTicket == null) {
+                    sendOnce()
+                } else {
+                    try {
+                        withContext(retryTicket) { sendOnce() }
+                    } finally {
+                        retryTicket.close()
+                    }
+                }
             val primaryInfo = response.primaryUnavailableInfo()
             if (primaryInfo != null) {
                 if (!primaryInfo.isReplicaConflict) {
@@ -415,7 +523,10 @@ import kotlin.time.TimeSource
                             random = primaryRetryRandom,
                             nowEpochMillis = nowMillis,
                         )
-                    if (delayMillis != null) {
+                    // #proj-mobile:#604: an aborted background prefetch does not keep retrying, unless a
+                    // Foreground / Visible read joined its request: the retry is that caller's then.
+                    val prefetch = currentCoroutineContext()[RaftPrefetchRequestContext]
+                    if (delayMillis != null && !prefetchRetryStops(prefetch, prefetchRead)) {
                         retryState =
                             PrimaryReadRetryState(
                                 retries = retryState.retries + 1,
@@ -427,6 +538,9 @@ import kotlin.time.TimeSource
                                 "delayMs=$delayMillis"
                         )
                         primaryRetrySleep(delayMillis)
+                        // Aborted while it slept: it stops here too.
+                        if (prefetchRetryStops(prefetch, prefetchRead)) return response
+                        attempt = prefetchRetryAttempt(attempt, prefetch, prefetchRead)
                         continue
                     }
                 }
@@ -436,6 +550,56 @@ import kotlin.time.TimeSource
                 serviceNoticeStore?.noteServiceAnswered()
             }
             return response
+        }
+    }
+
+    /** One attempt of a read: its priority and headers, and (a prefetch's retry) the ticket it waits under. */
+    private class PrefetchReadAttempt(
+        val priority: DataRequestPriority,
+        val headers: Map<String, String>,
+        val ticket: RaftPrefetchSendTicket?,
+    )
+
+    /**
+     * #proj-mobile:#604: an aborted prefetch's read is not retried, unless a Foreground / Visible caller joined
+     * its request ([RaftPrefetchSharedRead.closeForAbort] refuses later ones).
+     */
+    private fun prefetchRetryStops(prefetch: RaftPrefetchRequestContext?, prefetchRead: RaftPrefetchSharedRead?): Boolean =
+        prefetch?.aborted == true && prefetchRead?.closeForAbort() != false
+
+    /**
+     * #proj-mobile:#604: the next attempt of a primary-unavailable retry of a prefetch's read.
+     * - A Foreground / Visible caller joined the shared request: the retry is that caller's (its priority, or the
+     *   open's when that is higher, without the prefetch header), never behind the background lane.
+     * - An open took the prefetch over: the retry is the open's read ([RaftPrefetchSharedRead.openPriority],
+     *   without the header).
+     * - Otherwise it is the prefetch's: Background with the header, waiting for the scheduler again under a new
+     *   ticket (an open cannot take the prefetch over while it waits).
+     * The joiner check and the Background decision are one step ([RaftPrefetchSharedRead.decideRetry]): a
+     * Foreground / Visible ask arriving after a Background retry was decided, until it leaves, is refused and
+     * sends its own request rather than waiting behind the background lane.
+     */
+    private fun prefetchRetryAttempt(
+        previous: PrefetchReadAttempt,
+        prefetch: RaftPrefetchRequestContext?,
+        prefetchRead: RaftPrefetchSharedRead?,
+    ): PrefetchReadAttempt {
+        prefetchRead ?: return previous
+        prefetch ?: return previous
+        return when (val route = prefetchRead.decideRetry { prefetch.beginRetry() }) {
+            is RaftPrefetchRetryRoute.Joined -> {
+                prefetchRead.noteAnsweredForOpen()
+                val joined = route.priority.toDataPriority()
+                val open = prefetchRead.openPriority.takeIf { prefetch.takenOverByOpen }
+                val retryPriority = if (open != null && open.ordinal < joined.ordinal) open else joined
+                PrefetchReadAttempt(retryPriority, prefetchRead.openHeaders, ticket = null)
+            }
+            is RaftPrefetchRetryRoute.Background ->
+                PrefetchReadAttempt(DataRequestPriority.Background, prefetchRead.prefetchHeaders, route.ticket)
+            RaftPrefetchRetryRoute.Open -> {
+                prefetchRead.noteAnsweredForOpen()
+                PrefetchReadAttempt(prefetchRead.openPriority, prefetchRead.openHeaders, ticket = null)
+            }
         }
     }
 
@@ -487,6 +651,10 @@ import kotlin.time.TimeSource
                 if (!expectedAuthority.matchesCurrentEnvironment(currentBaseUrl())) {
                     return@scheduled routeEnvironmentChangedResponse()
                 }
+                // #proj-mobile:#604: a prefetch read this coroutine itself puts on the wire (not one it joined).
+                currentCoroutineContext()[RaftPrefetchSendTicket]?.markSent()
+                // A decided Background retry is on the wire now: Foreground / Visible asks may join it again.
+                currentCoroutineContext()[RaftPrefetchSharedRead]?.noteSent()
                 val transportResponse =
                     authMiddleware(requestBaseUrl).request(
                         serverIdOverride = serverIdOverride,
@@ -2069,6 +2237,13 @@ private fun RaftHttpExecutorResponse.toAuthNetworkResponse(): AuthNetworkRespons
         responseHeaders = responseHeaders,
         transportDiagnostics = transportDiagnostics?.takeIf { code == 0 && it.isNotBlank() },
     )
+
+private fun RaftRequestPriority.toDataPriority(): DataRequestPriority =
+    when (this) {
+        RaftRequestPriority.Foreground -> DataRequestPriority.Foreground
+        RaftRequestPriority.Visible -> DataRequestPriority.Visible
+        RaftRequestPriority.Background -> DataRequestPriority.Background
+    }
 
 private fun DataRequestPriority.toNetworkPriority(): RaftRequestPriority =
     when (this) {

@@ -230,7 +230,10 @@ enum class InboxRefreshTrigger(val wireValue: String) {
  * request: the in-flight GET single flight ([RaftInFlightGetDedupe]) leaves them out of its key, so
  * labelling a read never changes which reads are shared.
  */
-@RaftCoreInternalApi val RaftFetchObservabilityHeaders: Set<String> = setOf(RaftFetchTriggerHeader, RaftFetchCoalescedHeader)
+@RaftCoreInternalApi val RaftFetchObservabilityHeaders: Set<String> =
+    // `X-Raft-Prefetch` (#proj-mobile:#604) labels a read too: an open asking for the same page a
+    // prefetch already has on the wire takes that answer instead of sending the read again.
+    setOf(RaftFetchTriggerHeader, RaftFetchCoalescedHeader, RaftPrefetchHeader)
 
 /**
  * The reason for a read the process unread summary store ([ProcessActivityUnreadStore]) makes, from

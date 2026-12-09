@@ -456,6 +456,13 @@ internal sealed interface SharedThreadIntent {
          */
         val unreadThreadPill: Boolean = true,
     ) : SharedThreadIntent
+    /**
+     * #proj-mobile:#604: the Sync Core background prefetch targets (task conversations, reply threads) of
+     * the channel viewport now, closest to its centre first; empty when the page has none to offer.
+     */
+    data class SubmitSyncCorePrefetchViewport(
+        val targets: List<build.raft.app.data.SyncCorePrefetchTarget>,
+    ) : SharedThreadIntent
     data class ApplyMembersPatch(
         val membersCount: Int,
         val members: List<RaftThreadMemberItem>,
