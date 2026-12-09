@@ -13,6 +13,7 @@ import build.raft.app.settings.appUpdateCanSkipVersion
 import build.raft.app.settings.appUpdateErrorMessage
 import build.raft.app.settings.appUpdatePageShouldRefreshOnResume
 import build.raft.app.settings.appUpdatePrimaryActionLabel
+import build.raft.app.settings.appUpdateTargetVersionCode
 import build.raft.app.settings.appUpdateShouldShowReleaseNotesLoadingCover
 import build.raft.app.settings.appUpdateVersionLabels
 import build.raft.app.settings.saveSkippedAppUpdateVersionCode
@@ -253,6 +254,43 @@ class AppUpdatePageTest {
         assertEquals("1.13.0" to "1.13.0", appUpdateVersionLabels("1.13.0", 11_300_008L, "1.13.0", 11_300_008L))
         // Unknown names stay blank (the page shows "-"), never "- (1)".
         assertEquals("" to "", appUpdateVersionLabels("", 1L, "", 2L))
+    }
+
+    @Test
+    fun targetVersionShowsWhilePreparingWithoutAnOffer() {
+        // artin 2026-12-09: the page opened while the Hands delta patch was preparing (99%), so the
+        // check skipped the network offer and the snapshot only knew the transaction target.
+        val preparing =
+            SharedSettingsUpdateCheckSnapshot(
+                currentVersionLabel = "1.37.1",
+                currentVersionCode = 13_701_002L,
+                transactionState = SharedSettingsUpdateTransactionState.Patching,
+                transactionTargetVersionCode = 13_800_001L,
+            ).withAppUpdateDisplayFallback(null)
+        assertEquals("", preparing.latestVersionLabel)
+        assertEquals(13_800_001L, preparing.appUpdateTargetVersionCode())
+        assertEquals(
+            "1.37.1" to "1.38.0",
+            appUpdateVersionLabels(
+                currentLabel = preparing.currentVersionLabel,
+                currentCode = preparing.currentVersionCode,
+                latestVersionLabel = preparing.latestVersionLabel,
+                latestCode = preparing.appUpdateTargetVersionCode(),
+            ),
+        )
+        // A known name wins over the derived one; same derived name gets the builds.
+        assertEquals("1.37.1" to "1.38.0-beta", appUpdateVersionLabels("1.37.1", 13_701_002L, "1.38.0-beta", 13_800_001L))
+        assertEquals(
+            "1.37.1 (13701001)" to "1.37.1 (13701002)",
+            appUpdateVersionLabels("1.37.1", 13_701_001L, "", 13_701_002L),
+        )
+        // The offer's code comes first; nothing known stays 0.
+        assertEquals(
+            13_900_001L,
+            SharedSettingsUpdateCheckSnapshot(latestVersionCode = 13_900_001L, transactionTargetVersionCode = 13_800_001L)
+                .appUpdateTargetVersionCode(),
+        )
+        assertEquals(0L, SharedSettingsUpdateCheckSnapshot().appUpdateTargetVersionCode())
     }
 
     @Test

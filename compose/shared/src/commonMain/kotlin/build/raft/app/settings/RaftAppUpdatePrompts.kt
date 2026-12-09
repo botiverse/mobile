@@ -517,8 +517,8 @@ internal fun RaftAppUpdateStrongPromptDialog(
         appUpdateVersionLabels(
             currentLabel = snapshot.currentVersionLabel,
             currentCode = snapshot.currentVersionCode,
-            latestLabel = snapshot.latestVersionLabel,
-            latestCode = snapshot.latestVersionCode,
+            latestVersionLabel = snapshot.latestVersionLabel,
+            latestCode = snapshot.appUpdateTargetVersionCode(),
         )
     val hasVersionPair = versionLabels.first.isNotBlank() && versionLabels.second.isNotBlank()
     val downloadSizeLabel =
