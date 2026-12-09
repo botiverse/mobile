@@ -4,6 +4,7 @@ import build.raft.app.data.MobileHttp401FailureDeferral
 import build.raft.app.data.MobileHttpAppState
 import build.raft.app.data.MobileHttpRequestLifecycleContext
 import io.ktor.client.HttpClient
+import io.ktor.client.engine.ClientEngineClosedException
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.MockRequestHandleScope
 import io.ktor.client.engine.mock.respond
@@ -327,6 +328,161 @@ class KtorRaftHttpExecutorTest {
         assertEquals(0, response.code)
         assertEquals(listOf(0L), lane.sent)
         assertEquals(1L, lane.generation, "the lane is still replaced for the next calls")
+    }
+
+    /** Stands in for iOS NSURLErrorNetworkConnectionLost (-1005) in common tests. */
+    private class ConnectionLostException : Exception("The network connection was lost.")
+
+    /**
+     * A lane like iOS's (#proj-mobile:#602): generation 0 fails with [gen0Failure] (null: answers),
+     * later generations answer 200; a lost connection replaces the lane, as the Darwin lane does.
+     */
+    private class LostConnectionLane(private val gen0Failure: (() -> Throwable)?) : RaftKtorClientProvider {
+        var generation = 0L
+        val sent = mutableListOf<Long>()
+        val connectionLost = mutableListOf<Long>()
+        var onSend: (Long) -> Unit = {}
+        private val clients = mutableMapOf<Long, HttpClient>()
+
+        override fun client(priority: RaftRequestPriority, kind: RaftKtorCallKind): HttpClient {
+            val gen = generation
+            return clients.getOrPut(gen) {
+                HttpClient(
+                    MockEngine {
+                        sent += gen
+                        onSend(gen)
+                        val failure = if (gen == 0L) gen0Failure?.invoke() else null
+                        if (failure != null) throw failure
+                        respond("""{"ok":true}""", HttpStatusCode.OK)
+                    }
+                ) { configureRaftKtorClient() }
+            }
+        }
+
+        override fun generation(priority: RaftRequestPriority): Long = generation
+
+        override fun isConnectionLost(error: Throwable): Boolean {
+            var current: Throwable? = error
+            while (current != null) {
+                if (current is ConnectionLostException) return true
+                current = current.cause.takeIf { it !== current }
+            }
+            return false
+        }
+
+        override fun recordConnectionLost(priority: RaftRequestPriority, generation: Long) {
+            connectionLost += generation
+            if (generation == this.generation) this.generation += 1
+        }
+
+        override fun refreshConnections(reason: String) {
+            generation += 1
+        }
+    }
+
+    @Test
+    fun aGetWhoseConnectionWasLostRunsOnceMoreOnAFreshConnection() = runBlocking {
+        val lane = LostConnectionLane { ConnectionLostException() }
+        val logs = mutableListOf<String>()
+
+        val response = executorOn(lane, logs).execute(RaftRequestPriority.Background, "https://api.raft.test/api/sync/changes", "GET", emptyMap(), null, false)
+
+        assertEquals(200, response.code)
+        assertEquals(listOf(0L, 1L), lane.sent)
+        assertEquals(listOf(0L), lane.connectionLost)
+        assertTrue(logs.any { it.startsWith("slock_http_execute_retry_connection_lost lane=background_idempotent") }, logs.joinToString("\n"))
+    }
+
+    @Test
+    fun aGetWhoseConnectionWasLostKeepsItsPerAttemptBudget() = runBlocking {
+        val lane = LostConnectionLane { ConnectionLostException() }
+        val logs = mutableListOf<String>()
+
+        // Less budget than a second attempt needs: the first failure stands.
+        val response =
+            executorOn(lane, logs).executeWithTotalTimeout(
+                RaftRequestPriority.Background,
+                "https://api.raft.test/api/sync/changes",
+                "GET",
+                emptyMap(),
+                null,
+                false,
+                totalTimeoutMillis = RAFT_KTOR_CONNECTION_LOST_RETRY_MIN_BUDGET_MILLIS - 1L,
+            )
+
+        assertEquals(0, response.code)
+        assertEquals(listOf(0L), lane.sent)
+        assertFalse(logs.any { "retry_connection_lost" in it }, logs.joinToString("\n"))
+    }
+
+    @Test
+    fun aPostWhoseConnectionWasLostIsNeverResent() = runBlocking {
+        val lane = LostConnectionLane { ConnectionLostException() }
+
+        val response = executorOn(lane, mutableListOf()).execute(RaftRequestPriority.Visible, "https://api.raft.test/api/messages", "POST", emptyMap(), "{}", true)
+
+        assertEquals(0, response.code)
+        assertEquals(listOf(0L), lane.sent)
+        assertTrue(lane.connectionLost.isEmpty())
+    }
+
+    @Test
+    fun aCallRefusedByAClientTheLaneJustClosedRunsOnTheCurrentClient() = runBlocking {
+        for (refusal in listOf<() -> Throwable>({ ClientEngineClosedException() }, { CancellationException("Darwin session is closed") })) {
+            // The lane is replaced between handing out its client and the call starting on it.
+            val lane = LostConnectionLane(refusal)
+            lane.onSend = { gen -> if (gen == 0L) lane.refreshConnections("test") }
+            val logs = mutableListOf<String>()
+
+            val response = executorOn(lane, logs).execute(RaftRequestPriority.Visible, "https://api.raft.test/api/messages", "POST", emptyMap(), "{}", true)
+
+            assertEquals(200, response.code)
+            assertEquals(listOf(0L, 1L), lane.sent)
+            assertTrue(logs.any { it.startsWith("slock_http_execute_retry_superseded_session lane=visible_nonidempotent") }, logs.joinToString("\n"))
+        }
+    }
+
+    @Test
+    fun aCallInFlightWhenTheLaneIsRefreshedFinishesOnItsOwnConnection() = runBlocking {
+        // #proj-mobile:#602: a foreground refresh replaces the pool for new calls only; the call already
+        // running keeps its answer (no cancellation, no re-run).
+        val lane = LostConnectionLane(gen0Failure = null)
+        lane.onSend = { gen -> if (gen == 0L) lane.refreshConnections("foreground_after_background") }
+        val logs = mutableListOf<String>()
+
+        val response = executorOn(lane, logs).execute(RaftRequestPriority.Background, "https://api.raft.test/api/sync/changes", "GET", emptyMap(), null, false)
+
+        assertEquals(200, response.code)
+        assertEquals(listOf(0L), lane.sent)
+        assertFalse(logs.any { "_retry_" in it }, logs.joinToString("\n"))
+    }
+
+    @Test
+    fun aRequestTimeoutOfACallWhoseBudgetIsItsSocketTimeoutCountsAsAStalledConnection() = runBlocking {
+        val outcomes = mutableListOf<Pair<Long, Boolean>>()
+        val client = HttpClient(MockEngine { throw HttpRequestTimeoutException("https://api.raft.test/api/sync/changes", 5_000L) }) { configureRaftKtorClient() }
+        val lane =
+            object : RaftKtorClientProvider {
+                override fun client(priority: RaftRequestPriority, kind: RaftKtorCallKind): HttpClient = client
+
+                override fun recordOutcome(priority: RaftRequestPriority, generation: Long, timedOut: Boolean) {
+                    outcomes += generation to timedOut
+                }
+            }
+
+        executorOn(lane, mutableListOf()).executeWithTotalTimeout(
+            RaftRequestPriority.Background,
+            "https://api.raft.test/api/sync/changes",
+            "GET",
+            emptyMap(),
+            null,
+            false,
+            totalTimeoutMillis = 5_000L,
+        )
+        // An ordinary call (30 s budget, 20 s idle timeout): its request timeout says nothing about the connection.
+        executorOn(lane, mutableListOf()).execute(RaftRequestPriority.Background, "https://api.raft.test/api/channels", "GET", emptyMap(), null, false)
+
+        assertEquals(listOf(0L to true, 0L to false), outcomes)
     }
 
     @Test
