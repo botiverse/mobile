@@ -1,5 +1,5 @@
 ✨ **New**
-- **Voice dictation for everyone**: Members on every server can now tap the mic in the composer to turn speech into text as they talk, then review it before sending (not available to guests).
+- **Voice dictation for everyone**: Members on every server can now tap the mic in the composer to turn speech into text as they talk, then review it before sending.
 
 🔧 **Improved**
 - **Smoother conversation transitions & lighter background sync**: Reduced frame drops and redundant redraws when opening reply threads, task conversations, or switching chats; realtime heartbeats now track visible conversations to avoid unnecessary background syncs on quiet chats.
