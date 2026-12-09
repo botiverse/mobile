@@ -278,7 +278,7 @@ class SharedRaftNetworkClientTest {
 
         val fetch = RaftSyncChangesNetworkApi(client).changes(ServerId("server-2"), since = "c1.1.1", limit = 500)
 
-        assertEquals(RaftSyncChangesFetch.Failed("timeout"), fetch)
+        assertEquals(RaftSyncChangesFetch.Failed("timeout", RaftSyncFetchTransport(kind = "timeout", reusedConnection = true)), fetch)
         assertEquals(listOf<Long?>(SYNC_CHANGES_REQUEST_TIMEOUT_MILLIS), executor.totalTimeouts)
     }
 
