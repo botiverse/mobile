@@ -135,8 +135,8 @@ internal fun threadSyncCorePrefetchTargets(
         val distance = kotlin.math.abs(index - center).toInt()
         val replyChannel = message.threadChannelId?.trim()?.takeIf { it.isNotEmpty() }
         if (replyChannel != null && replyChannel != openChannelId && message.replyCount > 0) {
-            targets.putIfAbsent(
-                replyChannel,
+            // getOrPut, not putIfAbsent: the first row naming a target wins (putIfAbsent is JVM-only).
+            targets.getOrPut(replyChannel) {
                 SyncCorePrefetchTarget(
                     serverId = server,
                     kind = SyncCorePrefetchKind.ReplyThread,
@@ -146,8 +146,8 @@ internal fun threadSyncCorePrefetchTargets(
                     replyCount = message.replyCount,
                     unread = message.unreadReplyCount > 0,
                     distanceFromCenter = distance,
-                ),
-            )
+                )
+            }
         }
         message.linkedTasks(linkedTasks).forEach { task ->
             if (task.status == TaskStatus.Done || task.status == TaskStatus.Closed) return@forEach
@@ -155,15 +155,14 @@ internal fun threadSyncCorePrefetchTargets(
                 ?.conversationChannelId?.value?.takeIf { it.isNotBlank() }
                 ?: return@forEach
             if (conversation == openChannelId) return@forEach
-            targets.putIfAbsent(
-                conversation,
+            targets.getOrPut(conversation) {
                 SyncCorePrefetchTarget(
                     serverId = server,
                     kind = SyncCorePrefetchKind.TaskConversation,
                     channelId = conversation,
                     distanceFromCenter = distance,
-                ),
-            )
+                )
+            }
         }
     }
     return targets.values.toList()
