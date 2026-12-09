@@ -131,6 +131,89 @@ class RaftArtifactViewerSystemBackTest {
     }
 
     @Test
+    fun twoBacksBeforeTheNextStateGoBackOnceThenClose() {
+        // Back twice in a row on the table's entry (anchor + 1), the page's popstate not yet reported:
+        // the first goes back in the page, the second closes instead of asking the page past the anchor.
+        val back = RaftArtifactViewerSystemBack()
+        val body = Body(back)
+        body.history(2)
+        body.history(3)
+        assertTrue(back.goBackInPage())
+        assertFalse(back.goBackInPage())
+        assertEquals(1, body.asked)
+        // The page's state then confirms the entry: still closes there.
+        body.history(2)
+        assertFalse(back.goBackInPage())
+        assertEquals(1, body.asked)
+    }
+
+    @Test
+    fun aBackThePageCouldNotTakeLeavesTheIndexAlone() {
+        val back = RaftArtifactViewerSystemBack()
+        val body = Body(back)
+        body.history(2)
+        body.history(4)
+        body.ready(true, reached = false)
+        assertFalse(back.goBackInPage())
+        body.ready(true)
+        assertTrue(back.goBackInPage())
+        assertTrue(back.goBackInPage())
+        assertFalse(back.goBackInPage())
+        assertEquals(3, body.asked) // the unreachable ask, then two that went back
+    }
+
+    @Test
+    fun aRebuiltWebViewAfterTheRendererIsGoneAnchorsAgain() {
+        // Android renderer gone: the WebView is rebuilt and its history starts again at 0.
+        val back = RaftArtifactViewerSystemBack()
+        val body = Body(back)
+        body.history(3)
+        body.history(5)
+        back.onDocumentReset(body.owner)
+        assertEquals(-1, back.anchorIndex)
+        assertFalse(back.goBackInPage())
+        assertEquals(0, body.asked)
+        // The restored document's first state is not yet a session entry (not armed): no anchor.
+        body.history(0, sessionEntry = false)
+        assertEquals(-1, back.anchorIndex)
+        // Armed on this Artifact again: anchored at the new list's index, not the old 3.
+        body.history(0)
+        assertEquals(0, back.anchorIndex)
+        assertFalse(back.goBackInPage())
+        body.history(1)
+        assertTrue(back.goBackInPage())
+        assertEquals(1, body.asked)
+    }
+
+    @Test
+    fun aNewDocumentLoadAnchorsAgainOnItsSessionEntry() {
+        val back = RaftArtifactViewerSystemBack()
+        val body = Body(back)
+        body.history(1)
+        body.history(2)
+        // A full document load commits: the old anchor no longer applies.
+        back.onDocumentReset(body.owner)
+        assertFalse(back.goBackInPage())
+        body.history(3)
+        assertEquals(3, back.anchorIndex)
+        assertFalse(back.goBackInPage())
+        assertEquals(0, body.asked)
+    }
+
+    @Test
+    fun anOldBodysDocumentResetNeverClearsTheNewBodysAnchor() {
+        val back = RaftArtifactViewerSystemBack()
+        val old = Body(back)
+        old.history(1)
+        val new = Body(back)
+        new.history(4)
+        new.history(5)
+        back.onDocumentReset(old.owner)
+        assertEquals(4, back.anchorIndex)
+        assertTrue(back.goBackInPage())
+    }
+
+    @Test
     fun historyBackScriptIsGuardedToTheTopLevelWebDocument() {
         val script = raftArtifactViewerHistoryBackScript(webOrigin)
         assertTrue("window.top !== window" in script)

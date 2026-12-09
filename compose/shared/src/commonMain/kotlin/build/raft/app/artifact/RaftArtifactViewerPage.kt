@@ -1845,6 +1845,9 @@ private fun RaftArtifactViewerWebBody(
             onLoadCommit = {
                 // A new document: it holds the token its injected session wrote.
                 orientation.onDocumentReset()
+                // Its history is anchored afresh on its next armed session entry.
+                lastNavigationState = null
+                systemBack.onDocumentReset(systemBackOwner)
                 platformLoadError = null
                 pageTokens.onDocumentLoaded(currentAppToken, build.raft.app.data.defaultNowMillis())
                 visible = true
@@ -1946,6 +1949,10 @@ private fun RaftArtifactViewerWebBody(
             routesMainFrameNavigation = { url -> raftArtifactViewerRoutesDocumentAsLink(url, scope.webOrigin, shownTarget.id) },
             onContentProcessGone = { reason ->
                 orientation.onDocumentReset()
+                // Android rebuilds the WebView (its back-forward list starts again at 0): the old
+                // anchor would point past the new history. Re-anchored on the next armed session entry.
+                lastNavigationState = null
+                systemBack.onDocumentReset(systemBackOwner)
                 documentReady = false
                 if (
                     !left &&
@@ -2059,8 +2066,28 @@ internal class RaftArtifactViewerSystemBack {
         if (anchorIndex < 0 && sessionEntry && historyIndex >= 0) anchorIndex = historyIndex
     }
 
-    /** True when the page took Back ([raftArtifactViewerHistoryBackScript]); false: close the viewer. */
-    fun goBackInPage(): Boolean = raftArtifactViewerSystemBackGoesBackInPage(historyIndex, anchorIndex, pageReady) && askPage()
+    /**
+     * A new document in this body's WebView (load commit), or its renderer gone (Android rebuilds
+     * the WebView with a fresh back-forward list): the index and anchor no longer describe it. Back
+     * closes until the next session entry of an armed body ([onHistory]) anchors again.
+     */
+    fun onDocumentReset(owner: Any) {
+        if (this.owner !== owner) return
+        historyIndex = -1
+        anchorIndex = -1
+    }
+
+    /**
+     * True when the page took Back ([raftArtifactViewerHistoryBackScript]); false: close the viewer.
+     * The index steps back at once, before the page's next navigation state: a second Back in the
+     * meantime never asks the page past the anchor (at worst it closes one entry early).
+     */
+    fun goBackInPage(): Boolean {
+        if (!raftArtifactViewerSystemBackGoesBackInPage(historyIndex, anchorIndex, pageReady)) return false
+        if (!askPage()) return false
+        historyIndex -= 1
+        return true
+    }
 
     private fun reset() {
         pageReady = false
