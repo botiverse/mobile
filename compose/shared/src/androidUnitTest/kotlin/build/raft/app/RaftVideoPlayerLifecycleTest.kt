@@ -128,14 +128,17 @@ class RaftVideoPlayerLifecycleTest {
         assertEquals(1.25f, raftAndroidVideoNextSpeed(1.0f))
         assertEquals(1.5f, raftAndroidVideoNextSpeed(1.25f))
         assertEquals(2.0f, raftAndroidVideoNextSpeed(1.5f))
-        assertEquals(0.5f, raftAndroidVideoNextSpeed(2.0f))
+        assertEquals(3.0f, raftAndroidVideoNextSpeed(2.0f))
+        assertEquals(0.5f, raftAndroidVideoNextSpeed(3.0f))
         assertEquals(1.0f, raftAndroidVideoNextSpeed(0.5f))
         assertEquals(1.0f, raftAndroidVideoNextSpeed(0.75f))
+        assertEquals(RaftVideoPlaybackSpeedOptions.sorted(), RaftAndroidVideoPlaybackSpeeds.sorted())
 
         assertEquals("1x", raftAndroidVideoSpeedLabel(1.0f))
         assertEquals("1.25x", raftAndroidVideoSpeedLabel(1.25f))
         assertEquals("1.5x", raftAndroidVideoSpeedLabel(1.5f))
         assertEquals("2x", raftAndroidVideoSpeedLabel(2.0f))
+        assertEquals("3x", raftAndroidVideoSpeedLabel(3.0f))
         assertEquals("0.5x", raftAndroidVideoSpeedLabel(0.5f))
 
         assertEquals("0:05", raftAndroidVideoFormatTime(5_000L, 45_000L))
@@ -184,7 +187,15 @@ class RaftVideoPlayerLifecycleTest {
         assertEquals(2.0f, raftAndroidVideoLongPressTargetRate(1.5f))
         assertEquals(2.0f, raftAndroidVideoLongPressTargetRate(2.0f))
         assertEquals(2.5f, raftAndroidVideoLongPressTargetRate(2.5f))
+        assertEquals(3.0f, raftAndroidVideoLongPressTargetRate(3.0f))
         assertEquals(2.0f, raftAndroidVideoLongPressTargetRate(Float.NaN))
+
+        // Slide-to-pick while holding: one 1.5x / 2x / 3x step per full step of travel, mirrored in RTL.
+        assertEquals(2.0f, raftAndroidVideoLongPressSlideRate(startRate = 2.0f, dragDeltaXPx = 39f, stepPx = 40f))
+        assertEquals(3.0f, raftAndroidVideoLongPressSlideRate(startRate = 2.0f, dragDeltaXPx = 40f, stepPx = 40f))
+        assertEquals(1.5f, raftAndroidVideoLongPressSlideRate(startRate = 2.0f, dragDeltaXPx = -40f, stepPx = 40f))
+        assertEquals(1.5f, raftAndroidVideoLongPressSlideRate(startRate = 2.0f, dragDeltaXPx = 40f, stepPx = 40f, rtl = true))
+        assertEquals(3.0f, raftAndroidVideoLongPressSlideRate(startRate = 2.0f, dragDeltaXPx = -40f, stepPx = 40f, rtl = true))
 
         // Eligible only during active non-scrubbing video playback without error/end/dormancy.
         assertTrue(

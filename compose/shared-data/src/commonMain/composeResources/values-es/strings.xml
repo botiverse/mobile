@@ -1383,6 +1383,7 @@
     <string name="video_player_speed">Velocidad de reproducción</string>
     <string name="video_player_replay">Volver a reproducir</string>
     <string name="video_player_long_press_speed_badge">Velocidad %1$s</string>
+    <string name="video_player_long_press_speed_slide_hint">Desliza hacia los lados para cambiar la velocidad</string>
     <string name="thread_audio_preview_loading">Cargando vista previa del audio</string>
     <string name="thread_audio_attachment_fallback_name">Audio adjunto</string>
     <string name="thread_audio_file_label">Archivo de audio</string>

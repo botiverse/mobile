@@ -6,6 +6,10 @@ callable build.raft.app.RaftExternalShareLaunchIngress.*
 callable build.raft.app.RaftExternalShareLaunchIngress.Companion.*
 callable build.raft.app.RaftHostStrings.*
 callable build.raft.app.RaftHostStrings.Companion.*
+function build.raft.app.RaftIosAvPlayerSpeedMenu.install
+callable build.raft.app.RaftIosAvPlayerSpeedMenu.Companion.*
+callable build.raft.app.RaftIosAvPlayerSpeedMenuHost.*
+callable build.raft.app.RaftIosAvPlayerSpeedMenuHost.Companion.*
 function build.raft.app.RaftIosComposerEditorFocusListener.composerEditorFocusChanged
 callable build.raft.app.RaftIosComposerEditorFocusListener.Companion.*
 callable build.raft.app.RaftIosComposerImagePasteHost.*
@@ -34,6 +38,7 @@ function build.raft.app.RaftIosVlcVideoEvents.onFailed
 function build.raft.app.RaftIosVlcVideoEvents.onFullscreenChanged
 function build.raft.app.RaftIosVlcVideoEvents.onPaused
 function build.raft.app.RaftIosVlcVideoEvents.onPlaying
+function build.raft.app.RaftIosVlcVideoEvents.onRateChanged
 function build.raft.app.RaftIosVlcVideoEvents.onReady
 function build.raft.app.RaftIosVlcVideoEvents.onTime
 callable build.raft.app.RaftIosVlcVideoEvents.Companion.*
@@ -408,6 +413,8 @@ callable kotlin.DoubleArray.*
 callable kotlin.DoubleArray.Companion.*
 callable kotlin.Exception.*
 callable kotlin.Exception.Companion.*
+callable kotlin.Float.*
+callable kotlin.Float.Companion.*
 callable kotlin.FloatArray.*
 callable kotlin.FloatArray.Companion.*
 callable kotlin.IllegalArgumentException.*

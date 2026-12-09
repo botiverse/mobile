@@ -2,14 +2,13 @@ package build.raft.app
 
 import android.content.pm.ActivityInfo
 import kotlin.math.abs
-import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
 internal const val RaftAndroidVideoSeekJumpMs = 10_000L
 internal const val RaftAndroidVideoHorizontalDragSpanCapMs = 90_000L
 internal const val RaftAndroidVideoControlsAutoHideMs = 3_000L
 internal const val RaftAndroidVideoSeekBadgeDurationMs = 750L
-internal const val RaftAndroidVideoLongPressSpeedRate = 2.0f
+internal const val RaftAndroidVideoLongPressSpeedRate = RaftVideoLongPressSpeedRate
 internal const val RaftAndroidVideoLongPressZoneStartFraction = 0.5f
 internal const val RaftAndroidVideoMinOverlaySizeDp = 48f
 internal const val RaftAndroidVideoFullscreenScrubBarHeightDp = 40f
@@ -17,7 +16,8 @@ internal const val RaftAndroidVideoInlineScrubBarHeightDp = 32f
 /** Inline bottom bar height: 32dp scrub bar + 32dp icon row + 4dp bottom padding (`RaftSpacing.Xs`). */
 internal const val RaftAndroidVideoInlineBottomBarClearanceDp = 68f
 
-internal val RaftAndroidVideoPlaybackSpeeds = listOf(1.0f, 1.25f, 1.5f, 2.0f, 0.5f)
+/** Tap-to-cycle order of the speed chip; the same speeds as [RaftVideoPlaybackSpeedOptions]. */
+internal val RaftAndroidVideoPlaybackSpeeds = listOf(1.0f, 1.25f, 1.5f, 2.0f, 3.0f, 0.5f)
 
 internal enum class RaftAndroidVideoTapZone {
     Rewind,
@@ -49,9 +49,9 @@ internal fun raftAndroidVideoFullscreenOrientation(
     }
 }
 
-/** Cycles through [RaftAndroidVideoPlaybackSpeeds] starting from `1x -> 1.25x -> 1.5x -> 2x -> 0.5x -> 1x`. */
+/** Cycles through [RaftAndroidVideoPlaybackSpeeds]: `1x -> 1.25x -> 1.5x -> 2x -> 3x -> 0.5x -> 1x`. */
 internal fun raftAndroidVideoNextSpeed(current: Float): Float {
-    val index = RaftAndroidVideoPlaybackSpeeds.indexOfFirst { abs(it - current) < 0.01f }
+    val index = RaftAndroidVideoPlaybackSpeeds.indexOfFirst { raftVideoSameRate(it, current) }
     return if (index < 0) RaftAndroidVideoPlaybackSpeeds.first()
     else RaftAndroidVideoPlaybackSpeeds[(index + 1) % RaftAndroidVideoPlaybackSpeeds.size]
 }
@@ -72,10 +72,19 @@ internal fun raftAndroidVideoIsInLongPressSpeedZone(
  * Computes the temporary speed-up rate for right-side long-press: jumps to at least 2x without
  * slowing down if the user already selected a faster playback speed.
  */
-internal fun raftAndroidVideoLongPressTargetRate(baseRate: Float): Float {
-    val safeBase = if (baseRate.isFinite()) baseRate.coerceAtLeast(0.25f) else 1f
-    return maxOf(safeBase, RaftAndroidVideoLongPressSpeedRate)
-}
+internal fun raftAndroidVideoLongPressTargetRate(baseRate: Float): Float = raftVideoLongPressTargetRate(baseRate)
+
+/**
+ * Slide-to-pick while holding the right-half long-press: every [RaftVideoLongPressSlideStepDp] of
+ * horizontal travel moves one step through [RaftVideoLongPressSlideRates] (`1.5x / 2x / 3x`), toward
+ * faster on the reading-direction end (right in LTR, left in RTL).
+ */
+internal fun raftAndroidVideoLongPressSlideRate(
+    startRate: Float,
+    dragDeltaXPx: Float,
+    stepPx: Float,
+    rtl: Boolean = false,
+): Float = raftVideoLongPressSlideRate(startRate, if (rtl) -dragDeltaXPx else dragDeltaXPx, stepPx)
 
 /**
  * Right-side long-press speed-up is only allowed during active video playback when no error,
@@ -90,18 +99,8 @@ internal fun raftAndroidVideoCanLongPressSpeed(
     isScrubbing: Boolean,
 ): Boolean = !audioOnly && isPlaying && !hasError && !isEnded && !isDormant && !isScrubbing
 
-/** Formats a playback speed like `1x`, `1.25x`, `1.5x`, `2x`, `0.5x`. */
-internal fun raftAndroidVideoSpeedLabel(rate: Float): String {
-    val safe = if (rate.isFinite()) rate.coerceAtLeast(0.25f) else 1f
-    val hundredths = (safe * 100f).roundToInt()
-    val whole = hundredths / 100
-    val frac = hundredths % 100
-    return when {
-        frac == 0 -> "${whole}x"
-        frac % 10 == 0 -> "${whole}.${frac / 10}x"
-        else -> "${whole}.${frac.toString().padStart(2, '0')}x"
-    }
-}
+/** Formats a playback speed like `1x`, `1.25x`, `1.5x`, `2x`, `3x`, `0.5x`. */
+internal fun raftAndroidVideoSpeedLabel(rate: Float): String = raftVideoSpeedLabel(rate)
 
 /** Maps a pointer x coordinate inside a scrub bar of width [widthPx] (with horizontal [insetPx]) to `0f..1f`. */
 internal fun raftAndroidVideoScrubFraction(

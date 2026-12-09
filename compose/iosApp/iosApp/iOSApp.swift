@@ -1127,6 +1127,8 @@ struct iOSApp: App {
         // WebM / MKV / ... attachments play in-app through MobileVLCKit (AVPlayer cannot demux them);
         // registered before the first page decides which attachments are previewable videos.
         RaftIosVlcVideo.install()
+        // AVPlayer's iOS 16+ playback speed menu offers the shared 0.5x-3x speeds.
+        RaftIosVideoSpeed.install()
         // Native AVAudioEngine PCM16 microphone recorder for composer streaming voice dictation (#wg-mobile-sync:#334).
         RaftIosVoiceDictationAudioRecorder.install()
         // iOS native navigation (mobile_ios_native_nav_v1): iPhone only; decided at the first page.

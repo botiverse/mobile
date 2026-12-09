@@ -37,6 +37,7 @@
 		A47300010000000000000001 /* RaftIosImagePaste.swift in Sources */ = {isa = PBXBuildFile; fileRef = A47300020000000000000001 /* RaftIosImagePaste.swift */; };
 		A48800010000000000000001 /* RaftIosVlcVideoPlayer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A48800020000000000000001 /* RaftIosVlcVideoPlayer.swift */; };
 		A48800010000000000000002 /* RaftIosVlcEngine.m in Sources */ = {isa = PBXBuildFile; fileRef = A48800020000000000000002 /* RaftIosVlcEngine.m */; };
+		A59700010000000000000001 /* RaftIosVideoSpeed.swift in Sources */ = {isa = PBXBuildFile; fileRef = A59700020000000000000001 /* RaftIosVideoSpeed.swift */; };
 		B7A1E0010000000000000125 /* RaftIosStoreReview.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7A1E0020000000000000125 /* RaftIosStoreReview.swift */; };
 		B7A1E0010000000000000210 /* RaftIosQaSessionBootstrapContract.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7A1E0020000000000000210 /* RaftIosQaSessionBootstrapContract.swift */; };
 		B7A1E0010000000000000211 /* RaftIosQaSessionBootstrapHost.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7A1E0020000000000000211 /* RaftIosQaSessionBootstrapHost.swift */; };
@@ -194,6 +195,7 @@
 		A48800020000000000000001 /* RaftIosVlcVideoPlayer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RaftIosVlcVideoPlayer.swift; sourceTree = "<group>"; };
 		A48800020000000000000002 /* RaftIosVlcEngine.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = RaftIosVlcEngine.m; sourceTree = "<group>"; };
 		A48800020000000000000003 /* RaftIosVlcEngine.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = RaftIosVlcEngine.h; sourceTree = "<group>"; };
+		A59700020000000000000001 /* RaftIosVideoSpeed.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RaftIosVideoSpeed.swift; sourceTree = "<group>"; };
 		B7A1E0020000000000000125 /* RaftIosStoreReview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RaftIosStoreReview.swift; sourceTree = "<group>"; };
 		B7A1E0020000000000000210 /* RaftIosQaSessionBootstrapContract.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RaftIosQaSessionBootstrapContract.swift; sourceTree = "<group>"; };
 		B7A1E0020000000000000211 /* RaftIosQaSessionBootstrapHost.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RaftIosQaSessionBootstrapHost.swift; sourceTree = "<group>"; };
@@ -497,6 +499,7 @@
 				A48800020000000000000001 /* RaftIosVlcVideoPlayer.swift */,
 				A48800020000000000000003 /* RaftIosVlcEngine.h */,
 				A48800020000000000000002 /* RaftIosVlcEngine.m */,
+				A59700020000000000000001 /* RaftIosVideoSpeed.swift */,
 				B7A1E0020000000000000125 /* RaftIosStoreReview.swift */,
 				B7A1E0020000000000000210 /* RaftIosQaSessionBootstrapContract.swift */,
 				B7A1E0020000000000000211 /* RaftIosQaSessionBootstrapHost.swift */,
@@ -1045,6 +1048,7 @@
 				A47300010000000000000001 /* RaftIosImagePaste.swift in Sources */,
 				A48800010000000000000001 /* RaftIosVlcVideoPlayer.swift in Sources */,
 				A48800010000000000000002 /* RaftIosVlcEngine.m in Sources */,
+				A59700010000000000000001 /* RaftIosVideoSpeed.swift in Sources */,
 				B7A1E0010000000000000125 /* RaftIosStoreReview.swift in Sources */,
 				B7A1E0010000000000000210 /* RaftIosQaSessionBootstrapContract.swift in Sources */,
 				B7A1E0010000000000000211 /* RaftIosQaSessionBootstrapHost.swift in Sources */,

@@ -11,6 +11,7 @@ import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.doubleClick
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
@@ -56,7 +57,9 @@ class RaftAndroidVideoControlsOverlayUiTest {
 
         override fun toggleMuted() = Unit
 
-        override fun cycleRate() = Unit
+        override fun cycleRate() {
+            uiState?.let { it.rate = raftAndroidVideoNextSpeed(it.rate) }
+        }
 
         override fun setTemporaryRate(rate: Float?) {
             temporaryRateEvents += rate
@@ -411,5 +414,94 @@ class RaftAndroidVideoControlsOverlayUiTest {
         waitForIdle()
         onNodeWithTag(RaftAndroidVideoScrubBarTestTag).assertDoesNotExist()
         assertTrue(actions.temporaryRateEvents.isEmpty())
+    }
+
+    @Test
+    fun slidingWhileHoldingPicksBetween1_5x2xAnd3xAndReleaseRestores() = runRobolectricComposeUiTest {
+        val state = readyPlayingState()
+        val actions = RecordingVideoActions(state)
+        var density = Density(1f)
+
+        setContent {
+            density = LocalDensity.current
+            Box(modifier = Modifier.size(width = 360.dp, height = 202.dp).testTag("video-container")) {
+                RaftAndroidVideoControlsOverlay(
+                    state = state,
+                    actions = actions,
+                    fullscreen = false,
+                    audioOnly = false,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+        }
+        waitForIdle()
+        val stepPx = with(density) { RaftVideoLongPressSlideStepDp.dp.toPx() }
+
+        // Let the controls auto-hide first, so the slide is also shown not to start a scrub
+        // (a scrub brings the scrub bar back).
+        mainClock.advanceTimeBy(RaftAndroidVideoControlsAutoHideMs + 100L)
+        waitForIdle()
+        onNodeWithTag(RaftAndroidVideoScrubBarTestTag).assertDoesNotExist()
+
+        onNodeWithTag("video-container").performTouchInput {
+            down(Offset(width * 0.6f, height * 0.4f))
+        }
+        mainClock.advanceTimeBy(600L)
+        waitForIdle()
+        assertEquals(2.0f, state.temporarySpeedRate)
+        onNodeWithTag(RaftAndroidVideoLongPressSpeedSlideHintTestTag).assertIsDisplayed()
+
+        // Half a step does nothing; a full step right picks 3x.
+        onNodeWithTag("video-container").performTouchInput { moveBy(Offset(stepPx * 0.5f, 0f)) }
+        mainClock.advanceTimeBy(50L)
+        waitForIdle()
+        assertEquals(2.0f, state.temporarySpeedRate)
+        onNodeWithTag("video-container").performTouchInput { moveBy(Offset(stepPx * 0.75f, 0f)) }
+        mainClock.advanceTimeBy(50L)
+        waitForIdle()
+        assertEquals(3.0f, state.temporarySpeedRate)
+
+        // Back past the start by a full step picks 1.5x; the scrub bar never claims the slide.
+        onNodeWithTag("video-container").performTouchInput { moveBy(Offset(-stepPx * 2.5f, 0f)) }
+        mainClock.advanceTimeBy(50L)
+        waitForIdle()
+        assertEquals(1.5f, state.temporarySpeedRate)
+        onNodeWithTag(RaftAndroidVideoScrubBarTestTag).assertDoesNotExist()
+
+        onNodeWithTag("video-container").performTouchInput { up() }
+        mainClock.advanceTimeBy(500L)
+        waitForIdle()
+
+        assertNull(state.temporarySpeedRate)
+        assertEquals(listOf(2.0f, 3.0f, 1.5f, null), actions.temporaryRateEvents)
+        assertEquals(1.0f, state.rate, "slide-to-pick is temporary and never changes the picked speed")
+        onNodeWithTag(RaftAndroidVideoLongPressSpeedBadgeTestTag).assertDoesNotExist()
+    }
+
+    @Test
+    fun speedChipCyclesUpTo3xAndBackTo1x() = runRobolectricComposeUiTest {
+        val state = readyPausedState()
+        val actions = RecordingVideoActions(state)
+
+        setContent {
+            Box(modifier = Modifier.size(width = 360.dp, height = 202.dp)) {
+                RaftAndroidVideoControlsOverlay(
+                    state = state,
+                    actions = actions,
+                    fullscreen = false,
+                    audioOnly = false,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+        }
+        waitForIdle()
+
+        val seen = mutableListOf(raftAndroidVideoSpeedLabel(state.rate))
+        repeat(RaftAndroidVideoPlaybackSpeeds.size) {
+            onNodeWithContentDescription(raftAndroidVideoSpeedLabel(state.rate), substring = true).performClick()
+            waitForIdle()
+            seen += raftAndroidVideoSpeedLabel(state.rate)
+        }
+        assertEquals(listOf("1x", "1.25x", "1.5x", "2x", "3x", "0.5x", "1x"), seen)
     }
 }

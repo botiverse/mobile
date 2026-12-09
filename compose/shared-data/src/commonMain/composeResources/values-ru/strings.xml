@@ -1383,6 +1383,7 @@
     <string name="video_player_speed">Скорость воспроизведения</string>
     <string name="video_player_replay">Воспроизвести снова</string>
     <string name="video_player_long_press_speed_badge">Скорость %1$s</string>
+    <string name="video_player_long_press_speed_slide_hint">Проведите вбок, чтобы изменить скорость</string>
     <string name="thread_audio_preview_loading">Загрузка предпросмотра аудио</string>
     <string name="thread_audio_attachment_fallback_name">Аудиовложение</string>
     <string name="thread_audio_file_label">Аудиофайл</string>

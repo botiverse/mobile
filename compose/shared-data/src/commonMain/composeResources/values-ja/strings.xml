@@ -1383,6 +1383,7 @@
     <string name="video_player_speed">再生速度</string>
     <string name="video_player_replay">もう一度再生</string>
     <string name="video_player_long_press_speed_badge">%1$s 倍速再生中</string>
+    <string name="video_player_long_press_speed_slide_hint">左右にスライドして速度を変更</string>
     <string name="thread_audio_preview_loading">音声プレビューを読み込み中</string>
     <string name="thread_audio_attachment_fallback_name">音声添付ファイル</string>
     <string name="thread_audio_file_label">音声ファイル</string>
