@@ -721,6 +721,78 @@ internal fun handsUpdateBridgeDecision(
     )
 }
 
+/**
+ * The build the Hands delta bridge reports as the update's target, with its name and notes.
+ *
+ * The Hands SDK records the whole target in its durable update transaction when an update starts
+ * from an offer (`targetVersionCode`, `targetVersionName`, `releaseNotes`), and every status it
+ * gives back carries them: while the delta patch downloads or prepares (the check skips the network
+ * offer then), once the APK waits, and after the process restarts. So the name of the build being
+ * installed comes from the transaction, not from the offer (absent) or the build number (artin
+ * 2026-12-09: "1.37.1 → -"). [decision] may move the target to the offer (a newer offer replaced
+ * the transaction): that build's name is the offer's.
+ */
+internal data class HandsUpdateTargetRecord(
+    val versionCode: Long = 0L,
+    val versionName: String = "",
+    val releaseNotes: String = "",
+)
+
+internal fun handsUpdateTransactionTarget(
+    decision: HandsUpdateBridgeDecision,
+    status: HandsUpdateStatus,
+    offer: HandsUpdateOffer?,
+): HandsUpdateTargetRecord {
+    val versionCode = decision.targetVersionCode?.takeIf { it > 0L } ?: return HandsUpdateTargetRecord()
+    return when (versionCode) {
+        status.targetVersionCode ->
+            HandsUpdateTargetRecord(
+                versionCode = versionCode,
+                versionName = status.targetVersionName?.trim().orEmpty(),
+                releaseNotes = status.releaseNotes.orEmpty(),
+            )
+        offer?.versionCode ->
+            HandsUpdateTargetRecord(
+                versionCode = versionCode,
+                versionName = offer?.versionName?.trim().orEmpty(),
+                releaseNotes = offer?.releaseNotes.orEmpty(),
+            )
+        else -> HandsUpdateTargetRecord(versionCode = versionCode)
+    }
+}
+
+/**
+ * The target fields of the Hands delta status payload: the transaction's recorded target, and the
+ * "latest" build (the offer when the check reached Hands, else the transaction's target) with the
+ * name and notes of that same build.
+ */
+internal fun handsDeltaUpdateTargetPayload(
+    target: HandsUpdateTargetRecord,
+    offer: HandsUpdateOffer?,
+): Map<String, Any> {
+    val transactionTarget =
+        mapOf(
+            "updateTransactionTargetVersionCode" to target.versionCode,
+            "updateTransactionTargetVersionLabel" to target.versionName,
+            "updateTransactionTargetChangelog" to target.releaseNotes,
+        )
+    val latest =
+        if (offer != null) {
+            mapOf(
+                "latestVersionLabel" to offer.versionName,
+                "latestVersionCode" to offer.versionCode,
+                "latestChangelog" to offer.releaseNotes.orEmpty(),
+            )
+        } else {
+            mapOf(
+                "latestVersionLabel" to target.versionName,
+                "latestVersionCode" to target.versionCode,
+                "latestChangelog" to target.releaseNotes,
+            )
+        }
+    return transactionTarget + latest
+}
+
 internal fun handsUpdateBridgeErrorCode(
     decision: HandsUpdateBridgeDecision,
     offerAvailable: Boolean,

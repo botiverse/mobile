@@ -1023,6 +1023,8 @@ class SettingsHandsFeedbackSubmission(
                         optString("updateTransactionState")
                     ),
                 transactionTargetVersionCode = optLong("updateTransactionTargetVersionCode", 0L),
+                transactionTargetVersionLabel = optString("updateTransactionTargetVersionLabel"),
+                transactionTargetChangelog = optString("updateTransactionTargetChangelog"),
                 transactionRetryable = optBoolean("updateTransactionRetryable", false),
                 statusLabel =
                     optString("updateCheckStatusLabel").ifBlank {
