@@ -22,6 +22,7 @@ import build.raft.app.data.SyncCorePrefetchDeviceState
 import build.raft.app.data.SyncCorePrefetchNetwork
 import build.raft.app.data.SyncCorePrefetchOutcomeTraceName
 import build.raft.app.thread.SharedThreadPrefetchSource
+import build.raft.app.thread.SharedThreadPrewarmJoinOutcome
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -291,6 +292,132 @@ class ThreadSyncCorePrefetchLoaderTest {
         held.complete(Unit)
         assertIs<DataResult.Content<RaftThreadScreenPayload>>(join.await().result)
         assertEquals(SharedThreadPrefetchSource.Fetched, prefetch.await().source)
+    }
+
+    @Test
+    fun anOpenWhosePromoteMissedThePrefetchDoesNotJoinItWhileItsReadIsUnsent() = runTest {
+        // Review 3 of #6663: the open's promote found nothing, the queue then created its flight, and the open's
+        // join awaited it without taking it over (its read Background-capped, up to the 5 s join timeout).
+        val store = SharedThreadPayloadStore(backgroundScope, prewarmStartIntervalMillis = 0L)
+        assertFalse(store.promoteQueuedPrewarm("server-1", "thread-1", "owner-1"), "nothing yet")
+        val request = RaftPrefetchRequestContext(RaftPrefetchTier.P1)
+        val held = CompletableDeferred<Unit>()
+        val prefetch =
+            async {
+                store.prefetchPrewarm("server-1", "thread-1", "owner-1", request) {
+                    val ticket = request.beginRequest() // queued behind the burst cap: not sent
+                    held.await()
+                    ticket?.close()
+                    DataResult.Content(replyPayload(parentMessageId = "m1", threadId = "thread-1"))
+                }
+            }
+        runCurrent()
+
+        val join = store.joinOrConsumePrewarmWithOutcome("server-1", "thread-1", "owner-1")
+
+        assertEquals(SharedThreadPrewarmJoinOutcome.PrefetchHeld, join.outcome, "the open fetches itself at once")
+        assertEquals(null, join.result)
+        assertFalse(request.takenOverByOpen)
+        assertEquals(SharedThreadPrewarmJoinOutcome.None, store.joinOrConsumePrewarmWithOutcome("server-1", "thread-1", "owner-1").outcome, "detached")
+        held.complete(Unit)
+        prefetch.await()
+        assertFalse(store.hasFreshReadyPrewarm("server-1", "thread-1", "owner-1"), "the detached flight did not commit")
+    }
+
+    @Test
+    fun anOpenThatJoinsAfterThePromoteTakesThePrefetchOver() = runTest {
+        val store = SharedThreadPayloadStore(backgroundScope, prewarmStartIntervalMillis = 0L)
+        val request = RaftPrefetchRequestContext(RaftPrefetchTier.P1)
+        val held = CompletableDeferred<Unit>()
+        val prefetch =
+            async {
+                store.prefetchPrewarm("server-1", "thread-1", "owner-1", request) {
+                    request.beginRequest()?.markSent()
+                    held.await()
+                    DataResult.Content(replyPayload(parentMessageId = "m1", threadId = "thread-1"))
+                }
+            }
+        runCurrent()
+
+        val join = async { store.joinOrConsumePrewarmWithOutcome("server-1", "thread-1", "owner-1") }
+        runCurrent()
+        assertTrue(request.takenOverByOpen, "the join took it over: its later reads go out as the open's")
+        held.complete(Unit)
+        assertEquals(SharedThreadPrewarmJoinOutcome.JoinedInFlight, join.await().outcome)
+        prefetch.await()
+    }
+
+    @Test
+    fun anOpenJoiningAPrewarmThatAnotherOpenPromotedAwayFetchesItself() = runTest {
+        // Review 3 of #6663: open B awaited a queued prewarm; open A's promote detached and cancelled it, and the
+        // flight's CancellationException ended B's load silently while B was still active.
+        val store = SharedThreadPayloadStore(backgroundScope, maxConcurrentPrewarms = 1, prewarmStartIntervalMillis = 0L)
+        val hold = CompletableDeferred<Unit>()
+        val blocker =
+            async {
+                store.prewarm("server-1", "thread-0", "owner-1") {
+                    hold.await()
+                    DataResult.Content(replyPayload(parentMessageId = "m0", threadId = "thread-0"))
+                }
+            }
+        runCurrent()
+        val queued =
+            async {
+                runCatching {
+                    store.prewarm("server-1", "thread-1", "owner-1") {
+                        DataResult.Content(replyPayload(parentMessageId = "m1", threadId = "thread-1"))
+                    }
+                }
+            }
+        runCurrent()
+        val joinB = async { store.joinOrConsumePrewarmWithOutcome("server-1", "thread-1", "owner-1") }
+        runCurrent()
+        assertFalse(joinB.isCompleted, "B waits on the queued prewarm")
+
+        assertTrue(store.promoteQueuedPrewarm("server-1", "thread-1", "owner-1"), "A detaches and cancels it")
+        runCurrent()
+
+        val joined = joinB.await()
+        assertEquals(null, joined.result, "B fetches itself")
+        assertEquals(SharedThreadPrewarmJoinOutcome.JoinTimedOut, joined.outcome)
+        queued.await()
+        hold.complete(Unit)
+        blocker.await()
+    }
+
+    @Test
+    fun aJoinerCancelledItselfIsNotTurnedIntoAnOwnFetch() = runTest {
+        val store = SharedThreadPayloadStore(backgroundScope, maxConcurrentPrewarms = 1, prewarmStartIntervalMillis = 0L)
+        val hold = CompletableDeferred<Unit>()
+        val prewarm =
+            async {
+                store.prewarm("server-1", "thread-1", "owner-1") {
+                    hold.await()
+                    DataResult.Content(replyPayload(parentMessageId = "m1", threadId = "thread-1"))
+                }
+            }
+        runCurrent()
+        val join = async { store.joinOrConsumePrewarmWithOutcome("server-1", "thread-1", "owner-1") }
+        runCurrent()
+        join.cancel()
+        runCurrent()
+        assertTrue(join.isCancelled, "its own cancellation goes on")
+        hold.complete(Unit)
+        prewarm.await()
+    }
+
+    @Test
+    fun aSlotMadeReadyByAFailedPrewarmTakeoverAgesOutOfTheReadyWindow() = runTest {
+        // Review 3 of #6663: the takeover path marked the slot ready without a ready time, and no ready time counted
+        // as inside the 120 s window, so the prefetch treated it as fresh forever.
+        val readyClock = TestTimeSource()
+        val store = SharedThreadPayloadStore(backgroundScope, prewarmStartIntervalMillis = 0L, prewarmReadyTimeSource = readyClock)
+        store.takeOverFailedPrewarm("server-1", "thread-1", "owner-1") {
+            DataResult.Content(replyPayload(parentMessageId = "m1", threadId = "thread-1"))
+        }
+        assertTrue(store.hasFreshReadyPrewarm("server-1", "thread-1", "owner-1"))
+        readyClock += 121.seconds
+        assertFalse(store.hasFreshReadyPrewarm("server-1", "thread-1", "owner-1"), "past the window: prefetched again")
     }
 
     @Test

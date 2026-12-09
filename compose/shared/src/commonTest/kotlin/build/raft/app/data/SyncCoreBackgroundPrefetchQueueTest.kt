@@ -787,4 +787,73 @@ class SyncCoreBackgroundPrefetchQueueTest {
         runCurrent()
         assertEquals(emptyList(), h.queue.pendingTargets, "the kill switch does not wait for the backoff")
     }
+
+    @Test
+    fun aPrefetchTakenOverBeforeAnyReadOfItsOwnIsSkippedAndGivesItsTokenBack() = runTest {
+        // Review 3 of #6663: an open took the prefetch over before it sent anything (every read was the open's),
+        // yet it was reported fetched and later hit = true.
+        val h = Harness(this, backgroundScope)
+        h.fetcher.answer = { _, request ->
+            assertTrue(request?.tryTakeOverForOpen() == true)
+            SyncCorePrefetchFetchOutcome(SyncCorePrefetchResult.Fetched)
+        }
+        h.submit(reply("a"))
+        advanceTimeBy(300)
+        runCurrent()
+        assertEquals(listOf("a"), h.fetchedIds())
+        val completed = h.events(SyncCorePrefetchCompletedTraceName).single()
+        assertEquals(JsonPrimitive("skipped"), completed["result"])
+        assertEquals(JsonPrimitive("taken_over_by_open"), completed["error_code"])
+        assertEquals(JsonPrimitive(0), completed["requests"])
+        assertEquals(4, h.queue.availableTokens)
+        h.queue.onOpenReuse("server-1", "a", servedFromPrefetch = true, reuse = "joined_in_flight")
+        advanceTimeBy(600_000)
+        runCurrent()
+        assertEquals(emptyList(), h.events(SyncCorePrefetchOutcomeTraceName), "not a prefetched target")
+    }
+
+    @Test
+    fun aPrefetchTakenOverAfterItsOwnReadStaysFetched() = runTest {
+        val h = Harness(this, backgroundScope)
+        h.fetcher.answer = { _, request ->
+            request?.sendAnswer(200, null)
+            assertTrue(request?.tryTakeOverForOpen() == true)
+            SyncCorePrefetchFetchOutcome(SyncCorePrefetchResult.Fetched)
+        }
+        h.submit(reply("a"))
+        advanceTimeBy(300)
+        runCurrent()
+        assertEquals(JsonPrimitive("fetched"), h.events(SyncCorePrefetchCompletedTraceName).single()["result"])
+        assertEquals(3, h.queue.availableTokens)
+    }
+
+    @Test
+    fun theKillSwitchDoesNotWaitForAForegroundLoad() = runTest {
+        // Review 3 of #6663: with a foreground load running the pump waited in awaitIdle(), so turning the flag off
+        // neither dropped what waited nor aborted what ran until that load ended.
+        val h = Harness(this, backgroundScope)
+        h.fetcher.answer = { target, request ->
+            if (target.channelId == "a") awaitCancellation()
+            request?.sendAnswer(200, null)
+            SyncCorePrefetchFetchOutcome(SyncCorePrefetchResult.Fetched)
+        }
+        h.submit(reply("a"))
+        advanceTimeBy(300)
+        runCurrent()
+        assertEquals(listOf("a"), h.fetchedIds())
+        val lease = h.gate.acquire(SharedForegroundThreadKey(serverId = "server-1", threadId = "channel-1"))
+        h.submit(reply("b"))
+        advanceTimeBy(300)
+        runCurrent()
+        assertEquals(listOf("a"), h.fetchedIds(), "waits for the foreground load")
+        assertEquals(listOf("b"), h.queue.pendingTargets.map { it.channelId })
+
+        h.enabled = false
+        h.flagRevision.value += 1
+        runCurrent()
+
+        assertEquals(emptyList(), h.queue.pendingTargets, "dropped while the foreground load still runs")
+        assertEquals(0, h.queue.inFlightCount, "what ran was aborted")
+        lease.release()
+    }
 }

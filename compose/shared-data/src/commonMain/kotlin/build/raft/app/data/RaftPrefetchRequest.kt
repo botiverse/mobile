@@ -41,13 +41,14 @@ import kotlinx.coroutines.Job
  *
  * Part of a prefetch can run outside the queue's coroutine (the payload store's prewarm slot runs the
  * fetch on its own scope): that work registers itself with [track], and the queue counts the prefetch
- * as in flight until [awaitTracked] returns. [abort] (owner change, app backgrounded) makes every later
- * request of this prefetch fail before it is sent, so such work ends at its next request.
+ * as in flight until [awaitTracked] returns. [abort] (owner change, app backgrounded, flag off) makes every
+ * later request of this prefetch fail before it is sent, so such work ends at its next request.
  *
  * An open may take the prefetch over ([tryTakeOverForOpen]) only while none of its requests waits unsent
  * (a Background read the scheduler still holds, e.g. behind the reconnect burst cap, or a read joined to a
- * flight that has not answered): from then on its requests go out at the open's priority, without the
- * header, so the open never waits behind the background lane.
+ * flight that has not answered, a primary-unavailable retry included) and it was not aborted: from then on
+ * its requests go out at the open's priority, without the header, so the open never waits behind the
+ * background lane. A taken-over prefetch is the open's load: [abort] no longer touches it.
  */
 @RaftCoreInternalApi class RaftPrefetchRequestContext(val tier: RaftPrefetchTier) : AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<RaftPrefetchRequestContext>
@@ -62,7 +63,11 @@ import kotlinx.coroutines.Job
     private var unsentCount = 0
     private var takenOverFlag = false
 
-    /** Requests this prefetch put on the wire itself (a read joined to another flight or answered from cache is not one). */
+    /**
+     * Requests this prefetch put on the wire itself (a read joined to another flight or answered from cache is
+     * not one; a primary-unavailable retry of a read counts once with it; reads after a takeover are the
+     * open's and not counted).
+     */
     val sent: Int get() = synchronized(lock) { sentCount }
 
     /** Writes refused inside this prefetch; always 0 unless a code path tried to write. */
@@ -76,12 +81,16 @@ import kotlinx.coroutines.Job
 
     fun headers(): Map<String, String> = mapOf(RaftPrefetchHeader to tier.wireValue)
 
-    /** True once [abort] ran: no further request of this prefetch is sent. */
+    /** True once [abort] ran (before any takeover): no further request of this prefetch is sent. */
     val aborted: Boolean get() = synchronized(lock) { abortedFlag }
 
-    /** Stops this prefetch: later requests inside it are refused before they are sent. */
+    /**
+     * Stops this prefetch: later requests inside it are refused before they are sent. A no-op once an open
+     * took it over ([tryTakeOverForOpen]): its flight is that open's load now, and an app backgrounded for a
+     * moment, a flag flip or another queue decision must not fail the open's reads.
+     */
     fun abort() {
-        synchronized(lock) { abortedFlag = true }
+        synchronized(lock) { if (!takenOverFlag) abortedFlag = true }
     }
 
     /** [job] does part of this prefetch outside the queue's own coroutine; see [awaitTracked]. */
@@ -109,21 +118,30 @@ import kotlinx.coroutines.Job
      * A request of this prefetch starts. Null once an open took it over (the request goes out as the open's);
      * otherwise a ticket that stays "unsent" until [RaftPrefetchSendTicket.markSent] or [RaftPrefetchSendTicket.close].
      */
-    fun beginRequest(): RaftPrefetchSendTicket? =
+    fun beginRequest(): RaftPrefetchSendTicket? = begin(countsAsSent = true)
+
+    /**
+     * A primary-unavailable retry of a read already counted in [sent] is about to wait for the scheduler
+     * again. Like [beginRequest] (null once taken over: the retry goes out as the open's), but its
+     * [RaftPrefetchSendTicket.markSent] does not count a second request.
+     */
+    fun beginRetry(): RaftPrefetchSendTicket? = begin(countsAsSent = false)
+
+    private fun begin(countsAsSent: Boolean): RaftPrefetchSendTicket? =
         synchronized(lock) {
             if (takenOverFlag) return null
             unsentCount += 1
-            RaftPrefetchSendTicket(this)
+            RaftPrefetchSendTicket(this, countsAsSent)
         }
 
     /**
      * An open wants this prefetch's answer. True (and every later request goes out at the open's priority)
-     * only when no request of it waits unsent; false: the open must fetch for itself.
+     * only when no request of it waits unsent and it was not aborted; false: the open must fetch for itself.
      */
     fun tryTakeOverForOpen(): Boolean =
         synchronized(lock) {
             if (takenOverFlag) return true
-            if (unsentCount > 0) return false
+            if (abortedFlag || unsentCount > 0) return false
             takenOverFlag = true
             true
         }
@@ -133,7 +151,7 @@ import kotlinx.coroutines.Job
             if (ticket.settled) return
             ticket.settled = true
             unsentCount -= 1
-            sentCount += 1
+            if (ticket.countsAsSent) sentCount += 1
         }
     }
 
@@ -168,6 +186,8 @@ import kotlinx.coroutines.Job
  */
 @RaftCoreInternalApi class RaftPrefetchSendTicket internal constructor(
     private val owner: RaftPrefetchRequestContext,
+    /** False for a retry's ticket ([RaftPrefetchRequestContext.beginRetry]): the read was counted once already. */
+    internal val countsAsSent: Boolean = true,
 ) : AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<RaftPrefetchSendTicket>
 

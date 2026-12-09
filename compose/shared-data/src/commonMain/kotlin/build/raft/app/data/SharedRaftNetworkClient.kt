@@ -324,6 +324,7 @@ import kotlin.time.TimeSource
                         totalTimeoutMillis = totalTimeoutMillis,
                         perAttemptTimeoutMillis = perAttemptTimeoutMillis,
                         includeServerId = includeServerId,
+                        prefetchOpenPriority = if (ticket != null) priority else null,
                     )
                 }
             } finally {
@@ -345,6 +346,8 @@ import kotlin.time.TimeSource
         totalTimeoutMillis: Long? = null,
         perAttemptTimeoutMillis: Long? = null,
         includeServerId: Boolean = true,
+        /** A background prefetch's read: the priority its retries take once an open took the prefetch over. */
+        prefetchOpenPriority: DataRequestPriority? = null,
     ): HomeNetworkResponse {
         val session = sessionStore.readSession()
         val capturedServerScope = if (includeServerId && serverIdOverride == null) session.captureServerScope() else null
@@ -362,6 +365,7 @@ import kotlin.time.TimeSource
                 totalTimeoutMillis = totalTimeoutMillis,
                 perAttemptTimeoutMillis = perAttemptTimeoutMillis,
                 includeServerId = includeServerId,
+                prefetchOpenPriority = prefetchOpenPriority,
             )
         }
         val baseUrl = expectedAuthority?.environmentId?.normalizedEnvironmentId() ?: currentBaseUrl()
@@ -458,14 +462,17 @@ import kotlin.time.TimeSource
         perAttemptTimeoutMillis: Long? = null,
         includeServerId: Boolean = true,
         isPrimaryProbe: Boolean = false,
+        prefetchOpenPriority: DataRequestPriority? = null,
     ): HomeNetworkResponse {
         val repeatableRead = !isPrimaryProbe && isRepeatableHttpMethod(method) && bodyText == null
         val normalizedPath = path.networkDiagnosticsPath()
         var retryState = PrimaryReadRetryState()
+        var attempt = PrefetchReadAttempt(priority, extraHeaders, ticket = null)
         while (true) {
-            val response =
+            val current = attempt
+            val sendOnce: suspend () -> HomeNetworkResponse = {
                 sendRequestOnce(
-                    priority = priority,
+                    priority = current.priority,
                     path = path,
                     method = method,
                     query = query,
@@ -473,11 +480,23 @@ import kotlin.time.TimeSource
                     capturedServerScope = capturedServerScope,
                     bodyText = bodyText,
                     expectedAuthority = expectedAuthority,
-                    extraHeaders = extraHeaders,
+                    extraHeaders = current.headers,
                     totalTimeoutMillis = totalTimeoutMillis,
                     perAttemptTimeoutMillis = perAttemptTimeoutMillis,
                     includeServerId = includeServerId,
                 )
+            }
+            val retryTicket = current.ticket
+            val response =
+                if (retryTicket == null) {
+                    sendOnce()
+                } else {
+                    try {
+                        withContext(retryTicket) { sendOnce() }
+                    } finally {
+                        retryTicket.close()
+                    }
+                }
             val primaryInfo = response.primaryUnavailableInfo()
             if (primaryInfo != null) {
                 if (!primaryInfo.isReplicaConflict) {
@@ -510,6 +529,7 @@ import kotlin.time.TimeSource
                                 "delayMs=$delayMillis"
                         )
                         primaryRetrySleep(delayMillis)
+                        attempt = prefetchRetryAttempt(attempt, extraHeaders, prefetchOpenPriority)
                         continue
                     }
                 }
@@ -519,6 +539,33 @@ import kotlin.time.TimeSource
                 serviceNoticeStore?.noteServiceAnswered()
             }
             return response
+        }
+    }
+
+    /** One attempt of a read: its priority and headers, and (a prefetch's retry) the ticket it waits under. */
+    private class PrefetchReadAttempt(
+        val priority: DataRequestPriority,
+        val headers: Map<String, String>,
+        val ticket: RaftPrefetchSendTicket?,
+    )
+
+    /**
+     * #proj-mobile:#604: the next attempt of a primary-unavailable retry. A background prefetch's read waits
+     * for the scheduler again under a new ticket (an open cannot take the prefetch over while it waits); once
+     * an open took it over, the retry is the open's read: [prefetchOpenPriority], without the prefetch header.
+     */
+    private suspend fun prefetchRetryAttempt(
+        previous: PrefetchReadAttempt,
+        extraHeaders: Map<String, String>,
+        prefetchOpenPriority: DataRequestPriority?,
+    ): PrefetchReadAttempt {
+        prefetchOpenPriority ?: return previous
+        val prefetch = currentCoroutineContext()[RaftPrefetchRequestContext] ?: return previous
+        val ticket = prefetch.beginRetry()
+        return if (ticket != null) {
+            PrefetchReadAttempt(previous.priority, previous.headers, ticket)
+        } else {
+            PrefetchReadAttempt(prefetchOpenPriority, extraHeaders - RaftPrefetchHeader, ticket = null)
         }
     }
 

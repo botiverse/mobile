@@ -1,16 +1,26 @@
 package build.raft.app.data
 
+import build.raft.app.SharedThreadStoreTestFixtures.replyPayload
 import build.raft.app.network.MultipartFile
 import build.raft.app.network.RaftHttpExecutor
 import build.raft.app.network.RaftHttpExecutorResponse
 import build.raft.app.network.RaftRequestPriority
 import build.raft.app.network.RaftRequestScheduler
 import build.raft.app.network.RaftWireTransferProgress
+import build.raft.app.thread.RaftThreadScreenPayload
+import build.raft.app.thread.SharedThreadPayloadStore
+import build.raft.app.thread.SharedThreadPrefetchSource
+import build.raft.app.thread.SharedThreadPrewarmJoinOutcome
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -19,6 +29,7 @@ import kotlin.test.assertTrue
  * read carrying `X-Raft-Prefetch: p1`; a write (markRead, createOrOpenThread, any POST) never leaves
  * the device; the worst answer and its `Retry-After` are recorded for the queue.
  */
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class RaftPrefetchRequestTest {
     @Test
     fun aPrefetchReadIsBackgroundAndCarriesTheTierHeader() = runTest {
@@ -168,10 +179,137 @@ class RaftPrefetchRequestTest {
     }
 
     @Test
+    fun anAbortedPrefetchCannotBeTakenOverAndATakenOverOneIgnoresAbort() {
+        val aborted = RaftPrefetchRequestContext(RaftPrefetchTier.P1)
+        aborted.abort()
+        assertFalse(aborted.tryTakeOverForOpen(), "its next read would fail: the open fetches itself")
+
+        val takenOver = RaftPrefetchRequestContext(RaftPrefetchTier.P1)
+        assertTrue(takenOver.tryTakeOverForOpen())
+        takenOver.abort()
+        assertFalse(takenOver.aborted, "the open's load is not the queue's to abort")
+    }
+
+    @Test
+    fun anAbortAfterAnOpenTookThePrefetchOverDoesNotFailTheOpensReads() = runTest {
+        // Review 3 of #6663: the client refused every later read of an aborted prefetch (code 0
+        // prefetch_aborted) though an open had taken it over; the open got an Error and fetched again.
+        val executor = RecordingExecutor()
+        val client = client(executor)
+        val request = RaftPrefetchRequestContext(RaftPrefetchTier.P1)
+        withContext(request) { client.request(DataRequestPriority.Foreground, "messages/channel/thread-1") }
+        assertTrue(request.tryTakeOverForOpen())
+
+        request.abort() // backgrounded for a moment, a flag flip, an owner decision of the queue
+        val later = withContext(request) { client.request(DataRequestPriority.Foreground, "messages/channel/thread-1/replies") }
+
+        assertEquals(200, later.code)
+        assertEquals(2, executor.calls.size)
+        assertEquals(RaftRequestPriority.Foreground, executor.calls.last().priority)
+        assertNull(executor.calls.last().headers[RaftPrefetchHeader])
+    }
+
+    @Test
+    fun aPrimaryUnavailableRetryAfterATakeoverGoesOutAsTheOpensRead() = runTest {
+        // Review 3 of #6663: the retry loop kept the Background priority and the prefetch header it started with,
+        // so after a takeover the open waited behind the background lane for the retry.
+        val request = RaftPrefetchRequestContext(RaftPrefetchTier.P1)
+        val executor = RecordingExecutor(answerAt = { index -> if (index == 0) primaryUnavailable else null })
+        val client = client(executor, primaryRetrySleep = { assertTrue(request.tryTakeOverForOpen(), "nothing waits unsent while it sleeps") })
+
+        val response = withContext(request) { client.request(DataRequestPriority.Foreground, "messages/channel/thread-1") }
+
+        assertEquals(200, response.code)
+        assertEquals(2, executor.calls.size)
+        assertEquals(RaftRequestPriority.Background, executor.calls.first().priority)
+        assertEquals("p1", executor.calls.first().headers[RaftPrefetchHeader])
+        assertEquals(RaftRequestPriority.Foreground, executor.calls.last().priority, "the retry is the open's")
+        assertNull(executor.calls.last().headers[RaftPrefetchHeader])
+        assertEquals(1, request.sent, "the retry after the takeover is not the prefetch's")
+    }
+
+    @Test
+    fun aPrimaryUnavailableRetryStaysAPrefetchReadAndCountsOnce() = runTest {
+        val request = RaftPrefetchRequestContext(RaftPrefetchTier.P1)
+        val unsentWhileRetrying = mutableListOf<Int>()
+        val executor = RecordingExecutor(answerAt = { index -> if (index == 0) primaryUnavailable else null })
+        val client = client(executor, primaryRetrySleep = { unsentWhileRetrying += request.unsentRequests })
+
+        withContext(request) { client.request(DataRequestPriority.Foreground, "messages/channel/thread-1") }
+
+        assertEquals(2, executor.calls.size)
+        assertTrue(executor.calls.all { it.priority == RaftRequestPriority.Background && it.headers[RaftPrefetchHeader] == "p1" })
+        assertEquals(1, request.sent, "a retry counts once with its read")
+        assertEquals(0, request.unsentRequests)
+        assertEquals(listOf(0), unsentWhileRetrying)
+    }
+
+    @Test
+    fun anOpenThatTookThePrefetchFlightOverGetsItsAnswerThoughThePrefetchWasAbortedMeanwhile() = runTest {
+        // Review 3 of #6663, end to end: the payload store's prefetch flight on the real client; an open takes it
+        // over while its first read is on the wire, the queue then aborts the prefetch (app backgrounded for a
+        // moment); the flight's second read still goes out, as the open's, and the open is served by the flight.
+        val firstOnTheWire = CompletableDeferred<Unit>()
+        val releaseFirst = CompletableDeferred<Unit>()
+        lateinit var executor: RecordingExecutor
+        executor =
+            RecordingExecutor(
+                onCall = {
+                    if (executor.calls.size == 1) {
+                        firstOnTheWire.complete(Unit)
+                        releaseFirst.await()
+                    }
+                },
+            )
+        val client = client(executor)
+        val store = SharedThreadPayloadStore(backgroundScope, prewarmStartIntervalMillis = 0L)
+        val request = RaftPrefetchRequestContext(RaftPrefetchTier.P1)
+        val prefetch =
+            async {
+                store.prefetchPrewarm("server-1", "thread-1", "owner-1", request) {
+                    withContext(request) {
+                        val page = client.request(DataRequestPriority.Foreground, "messages/channel/thread-1")
+                        val replies = client.request(DataRequestPriority.Foreground, "messages/channel/thread-1/replies")
+                        if (page.code == 200 && replies.code == 200) {
+                            DataResult.Content(replyPayload(parentMessageId = "m1", threadId = "thread-1"))
+                        } else {
+                            DataResult.Error(ScreenError(code = replies.errorBodyText ?: "failed", retryable = true))
+                        }
+                    }
+                }
+            }
+        runCurrent()
+        firstOnTheWire.await()
+        assertEquals(1, request.sent)
+
+        assertFalse(store.promoteQueuedPrewarm("server-1", "thread-1", "owner-1"), "joined, not detached")
+        val join = async { store.joinOrConsumePrewarmWithOutcome("server-1", "thread-1", "owner-1") }
+        runCurrent()
+        request.abort()
+        releaseFirst.complete(Unit)
+        val joined = join.await()
+
+        assertEquals(SharedThreadPrewarmJoinOutcome.JoinedInFlight, joined.outcome)
+        assertIs<DataResult.Content<RaftThreadScreenPayload>>(joined.result)
+        assertEquals(2, executor.calls.size, "one page read and one replies read, no second fetch")
+        assertEquals(RaftRequestPriority.Foreground, executor.calls.last().priority)
+        assertNull(executor.calls.last().headers[RaftPrefetchHeader])
+        assertEquals(SharedThreadPrefetchSource.Fetched, prefetch.await().source)
+        assertEquals(1, request.sent)
+    }
+
+    @Test
     fun thePrefetchHeaderIsAnObservabilityHeader() {
         // Excluded from the in-flight GET join key: a prefetch read joins an identical open read.
         assertTrue(RaftPrefetchHeader in RaftFetchObservabilityHeaders)
     }
+
+    private val primaryUnavailable =
+        RaftHttpExecutorResponse(
+            code = 503,
+            bodyText = null,
+            errorBodyText = """{"code":"primary_unavailable","error":"Primary database is temporarily unavailable."}""",
+        )
 
     private fun TestScope.client(
         executor: RaftHttpExecutor,
@@ -199,7 +337,9 @@ class RaftPrefetchRequestTest {
 
     private class RecordingExecutor(
         private val answer: RaftHttpExecutorResponse = RaftHttpExecutorResponse(code = 200, bodyText = "{}", errorBodyText = null),
-        private val onCall: () -> Unit = {},
+        private val onCall: suspend () -> Unit = {},
+        /** The answer to the call at this index, when it differs from [answer]. */
+        private val answerAt: (Int) -> RaftHttpExecutorResponse? = { null },
     ) : RaftHttpExecutor {
         val calls = mutableListOf<Call>()
 
@@ -211,9 +351,10 @@ class RaftPrefetchRequestTest {
             bodyText: String?,
             jsonBody: Boolean
         ): RaftHttpExecutorResponse {
+            val index = calls.size
             calls += Call(priority, url, method.uppercase(), headers)
             onCall()
-            return answer
+            return answerAt(index) ?: answer
         }
 
         override suspend fun executeMultipart(

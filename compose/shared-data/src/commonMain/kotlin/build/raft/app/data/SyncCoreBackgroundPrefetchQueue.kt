@@ -15,6 +15,9 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
@@ -219,8 +222,12 @@ import kotlinx.serialization.json.JsonPrimitive
  * has really ended (part of it runs on the payload store's scope), and the answers it saw still feed the
  * backoff. Nothing here marks anything read: a fetch is a read of the latest page only.
  *
- * Telemetry: [SyncCorePrefetchCompletedTraceName] per prefetch (`requests` = GETs it paid for with one
- * token) and [SyncCorePrefetchOutcomeTraceName] per fetched target ([onOpenReuse] or the window closing).
+ * Telemetry: [SyncCorePrefetchCompletedTraceName] per prefetch and [SyncCorePrefetchOutcomeTraceName] per
+ * fetched target ([onOpenReuse] or the window closing). Its `requests` counts the reads the prefetch put on
+ * the wire itself, paid for with one token: a primary-unavailable retry of a read counts once with it, a
+ * read joined to another flight or answered from a cache is not one, and the reads after an open took the
+ * prefetch over are the open's and not counted. A prefetch an open took over before any read of its own is
+ * reported `skipped` (`taken_over_by_open`) and gives its token back.
  */
 @RaftCoreInternalApi class SyncCoreBackgroundPrefetchQueue(
     private val scope: CoroutineScope,
@@ -540,7 +547,12 @@ import kotlinx.serialization.json.JsonPrimitive
         device.pauseReason?.let { return budget.conditionsPollMillis }
         if (synchronized(lock) { inFlight.size } >= device.maxConcurrency) return Long.MAX_VALUE
         if (foregroundLoadGate.activeCount() > 0) {
-            foregroundLoadGate.awaitIdle()
+            // A flag tick ends the wait too: the kill switch (next step) never waits for a foreground load.
+            val revision = flagRevision.value
+            merge<Any?>(
+                flow { emit(foregroundLoadGate.awaitIdle()) },
+                flagRevision.filter { it != revision },
+            ).first()
             return 0L
         }
         val reservation =
@@ -713,7 +725,7 @@ import kotlinx.serialization.json.JsonPrimitive
         val target = next.target
         val startedAt = nowMillis()
         var cancelledBy: CancellationException? = null
-        val outcome =
+        val fetchOutcome =
             try {
                 withContext(request) { boundFetcher.fetch(target, owner) }
             } catch (cancellation: CancellationException) {
@@ -730,6 +742,7 @@ import kotlinx.serialization.json.JsonPrimitive
         // Part of the fetch runs on the payload store's own scope: it counts as in flight until it has
         // really ended, and what it was answered (a 429 included) still feeds the backoff below.
         withContext(NonCancellable) { request.awaitTracked() }
+        val outcome = fetchOutcome.takenOverBeforeAnyRead(request)
         val finishedAt = nowMillis()
         val status = request.status
         val failure = status != null && (status == 429 || status >= 500 || status == 0)
@@ -777,6 +790,17 @@ import kotlinx.serialization.json.JsonPrimitive
         cancelledBy?.let { throw it }
         if (outcome.result == SyncCorePrefetchResult.Fetched) trackFetched(entry, finishedAt)
     }
+
+    /**
+     * An open took the prefetch over before any read of its own went out: every read was the open's, so it
+     * is no prefetched target (no hit to report) and its token is given back.
+     */
+    private fun SyncCorePrefetchFetchOutcome.takenOverBeforeAnyRead(request: RaftPrefetchRequestContext): SyncCorePrefetchFetchOutcome =
+        if (result == SyncCorePrefetchResult.Fetched && request.takenOverByOpen && request.sent == 0) {
+            SyncCorePrefetchFetchOutcome(SyncCorePrefetchResult.Skipped, errorCode = "taken_over_by_open")
+        } else {
+            this
+        }
 
     private fun rememberAttemptLocked(key: String, atMillis: Long) {
         lastAttemptAtMillis.remove(key)

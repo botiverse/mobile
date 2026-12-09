@@ -76,18 +76,17 @@ internal fun threadVisibleSyncCorePrefetchRowKeys(
 
 /**
  * The page's last viewport report (route side, outlives the per-composition event handler): the visible ids
- * it was built from, so a flag or linked-task change can build it again without a scroll, and the targets it
- * last dispatched, so the same targets again do not wake the store.
+ * it was built from, so a flag or linked-task change can build it again without a scroll. It does not
+ * remember what it dispatched: the queue drops the same viewport again by itself, and only the queue knows
+ * when it was cleared (owner change, flag off), after which the same targets must be submitted again.
  */
 internal class ThreadSyncCorePrefetchViewportMemory {
     var visibleMessageIds: List<String> = emptyList()
-    var dispatchedTargets: List<SyncCorePrefetchTarget>? = null
 }
 
 /**
  * The intent a viewport report becomes, or null when the flag is off for [serverId] (checked first: with
- * the flag off nothing is built and the store is not woken), or when [memory] says these targets were the
- * last ones dispatched.
+ * the flag off nothing is built and the store is not woken).
  */
 internal fun threadSyncCorePrefetchViewportIntent(
     serverId: String?,
@@ -99,15 +98,8 @@ internal fun threadSyncCorePrefetchViewportIntent(
     memory: ThreadSyncCorePrefetchViewportMemory? = null,
 ): SharedThreadIntent.SubmitSyncCorePrefetchViewport? {
     memory?.visibleMessageIds = visibleMessageIds
-    if (!enabled(serverId)) {
-        memory?.dispatchedTargets = null
-        return null
-    }
+    if (!enabled(serverId)) return null
     val targets = threadSyncCorePrefetchTargets(serverId, thread, visibleMessageIds, messages, linkedTasks)
-    if (memory != null) {
-        if (targets == (memory.dispatchedTargets ?: emptyList<SyncCorePrefetchTarget>())) return null
-        memory.dispatchedTargets = targets
-    }
     return SharedThreadIntent.SubmitSyncCorePrefetchViewport(targets)
 }
 
@@ -190,7 +182,6 @@ internal fun rememberThreadSyncCorePrefetchViewportMemory(): ThreadSyncCorePrefe
 /**
  * Builds the page's last viewport report again when what its targets depend on changes outside the list:
  * the flag ([flagRevision] ticks: turned on, the viewport is queued without a scroll) or the linked tasks.
- * [memory] keeps the same targets from waking the store again.
  */
 @Composable
 internal fun ThreadSyncCorePrefetchRefreshEffect(

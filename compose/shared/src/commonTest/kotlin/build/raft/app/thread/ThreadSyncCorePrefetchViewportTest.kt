@@ -173,7 +173,7 @@ class ThreadSyncCorePrefetchViewportTest {
     }
 
     @Test
-    fun theFlagTurningOnOrTheSameTargetsAgainAreHandledByTheRouteMemory() {
+    fun theFlagTurningOnIsHandledByTheRouteMemoryAndTheSameTargetsGoAgain() {
         val messages = listOf(row("m1", threadChannelId = "thread-1", replyCount = 2))
         val empty = ThreadLinkedTasksProjection(authoritative = true, lookup = emptyMap())
         val memory = ThreadSyncCorePrefetchViewportMemory()
@@ -192,6 +192,8 @@ class ThreadSyncCorePrefetchViewportTest {
         assertEquals(listOf("m1"), memory.visibleMessageIds, "remembered for when the flag turns on")
         enabled = true
         assertEquals(listOf("thread-1"), report()?.targets?.map { it.channelId })
-        assertNull(report(), "the same targets again do not wake the store")
+        // The queue drops an unchanged viewport itself; after it was cleared (owner change, flag off) only a
+        // report of the same targets puts them back, so the page never suppresses one.
+        assertEquals(listOf("thread-1"), report()?.targets?.map { it.channelId }, "the same targets are reported again")
     }
 }
