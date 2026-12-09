@@ -234,6 +234,11 @@ internal class ThreadRealtimeGapRecovery(
                         replyParent = initial.durableReplyParentOrNull(),
                     )
                 }?.takeIf { it.insideProvenSegment }
+                    ?.let { page ->
+                        // dm:@artin:#209: the page's reply parents render their stored reply summaries.
+                        val filled = threadPaging.fillStoredReplySummaries(initial, page.messages)
+                        if (filled == page.messages) page else page.copy(messages = filled)
+                    }
             val activePendingTarget =
                 realtimeGapRecoveryMutex.withLock {
                     loadNewerState?.takeIf { state -> state.id == loadId }?.pendingTargetSeq
