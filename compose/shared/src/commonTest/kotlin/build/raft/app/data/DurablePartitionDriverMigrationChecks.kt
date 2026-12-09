@@ -288,7 +288,7 @@ internal fun assertFileBackedDurablePartitionMigrationRollbackRetry(
             }
 
             openDriver(RaftDatabase.Schema, name).useDriver { driver ->
-                assertEquals(12L, driver.scalarLong("PRAGMA user_version"), "$platformName retry version")
+                assertEquals(13L, driver.scalarLong("PRAGMA user_version"), "$platformName retry version")
                 assertMigratedFixtureIntact(driver, "$platformName fail-at-$failAt retry")
                 assertEquals(expectedNonCoreMaster, driver.nonCoreMasterDefinitions())
                 assertEquals(expectedOutbox, driver.outboxRow())
@@ -296,7 +296,7 @@ internal fun assertFileBackedDurablePartitionMigrationRollbackRetry(
             }
 
             openDriver(RaftDatabase.Schema, name).useDriver { driver ->
-                assertEquals(12L, driver.scalarLong("PRAGMA user_version"), "$platformName second reopen version")
+                assertEquals(13L, driver.scalarLong("PRAGMA user_version"), "$platformName second reopen version")
                 assertEquals(1L, driver.scalarLong("SELECT COUNT(*) FROM messageEntity WHERE id='partition-message'"))
                 assertEquals(
                     11L,
@@ -362,7 +362,7 @@ private fun assertFileBackedV2ToV11RollbackRetry(
         }
 
         openDriver(RaftDatabase.Schema, name).useDriver { driver ->
-            assertEquals(12L, driver.scalarLong("PRAGMA user_version"), "$platformName v2 retry version")
+            assertEquals(13L, driver.scalarLong("PRAGMA user_version"), "$platformName v2 retry version")
             assertMigratedFixtureIntact(driver, "$platformName v2 retry")
             assertEquals(expectedNonCoreMaster, driver.nonCoreMasterDefinitions())
             assertEquals(expectedOutbox, driver.outboxRow())
@@ -370,7 +370,7 @@ private fun assertFileBackedV2ToV11RollbackRetry(
         }
 
         openDriver(RaftDatabase.Schema, name).useDriver { driver ->
-            assertEquals(12L, driver.scalarLong("PRAGMA user_version"), "$platformName v2 second reopen version")
+            assertEquals(13L, driver.scalarLong("PRAGMA user_version"), "$platformName v2 second reopen version")
             assertEquals(1L, driver.scalarLong("SELECT COUNT(*) FROM messageViewerOverlayEntity"))
             assertEquals(
                 Long.MAX_VALUE,
@@ -623,6 +623,8 @@ private fun SqlDriver.nonCoreMasterDefinitions(): List<DriverMasterDefinition> =
             "syncCursorEntity",
             "messagePreviewEntity",
             "messagePreviewEntity_partitionScopeWrittenAt",
+            "threadReplySummaryEntity",
+            "threadReplySummaryEntity_pageUpdatedAt",
             "messageSegmentEntity",
             "messageLocalRevEntity",
             "messageViewerOverlayEntity",

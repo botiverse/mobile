@@ -12,17 +12,51 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
-/** Durable key/value backing of [RaftThreadReplyWindowCache]; one value per replies page. */
-@RaftCoreInternalApi interface RaftThreadReplyWindowStorage {
-    suspend fun read(pageKey: String): String?
+/** One stored reply summary row of [RaftThreadReplyWindowStorage]: the window is the encoded model. */
+@RaftCoreInternalApi data class RaftStoredThreadReplyWindowRow(
+    val parentMessageId: String,
+    val threadChannelId: String,
+    val replyCount: Int,
+    val windowJson: String,
+)
 
-    suspend fun write(pageKey: String, value: String)
+/**
+ * Durable backing of [RaftThreadReplyWindowCache]: one row per thread parent message, keyed by its
+ * replies page ([ThreadRepliesPageIdentity]) and parent message id (`threadReplySummaryEntity`).
+ */
+@RaftCoreInternalApi interface RaftThreadReplyWindowStorage {
+    /** The stored rows of [parentMessageIds] in [page] (absent parents are left out). */
+    suspend fun readParents(
+        page: ThreadRepliesPageIdentity,
+        parentMessageIds: Collection<String>,
+    ): List<RaftStoredThreadReplyWindowRow>
+
+    /** The [limit] most recently written rows of [page]. */
+    suspend fun readRecent(page: ThreadRepliesPageIdentity, limit: Int): List<RaftStoredThreadReplyWindowRow>
+
+    /**
+     * Writes [upserts] and deletes [deletes] of [page] in one transaction, then keeps only the
+     * [maxParentsPerPage] most recently written rows of the page. With [replaceExisting] false an
+     * upsert never replaces a row the page already holds (legacy import).
+     */
+    suspend fun write(
+        page: ThreadRepliesPageIdentity,
+        upserts: List<RaftStoredThreadReplyWindowRow>,
+        deletes: Collection<String>,
+        maxParentsPerPage: Int,
+        replaceExisting: Boolean = true,
+    )
 
     suspend fun clearAll()
 
-    suspend fun pageKeys(): List<String>
+    /** Drops [serverId]'s rows ([principalId] null = of every principal). */
+    suspend fun dropServer(serverId: String, principalId: String?)
 
-    suspend fun delete(pageKeys: List<String>)
+    /**
+     * Reads and removes the schema v12 per-page JSON snapshots (page key to value); empty once
+     * they were imported.
+     */
+    suspend fun takeLegacyPages(): Map<String, String> = emptyMap()
 }
 
 /** One cached latest-replies window of a parent message. */
@@ -31,87 +65,131 @@ import kotlinx.serialization.json.Json
     val model: ThreadRepliesReadModel,
 )
 
+/** The schema v12 snapshot format (one JSON value per replies page), read only to import it. */
 @Serializable
-private data class RaftStoredThreadReplyWindowPage(
-    val parents: List<RaftStoredThreadReplyWindow> = emptyList(),
+private data class RaftLegacyThreadReplyWindowPage(
+    val parents: List<RaftLegacyThreadReplyWindow> = emptyList(),
 )
 
 @Serializable
-private data class RaftStoredThreadReplyWindow(
+private data class RaftLegacyThreadReplyWindow(
     val parentMessageId: String,
     val threadChannelId: String,
     val model: ThreadRepliesReadModel,
 )
 
 /**
- * Last accepted reply-preview windows (the replies block under a message: count + latest previews),
- * persisted per replies page ([ThreadRepliesPageIdentity]: server + principal + parent scope).
+ * The reply summaries of thread parent messages (the replies block under a message: reply count +
+ * the latest reply previews with their senders), stored per parent beside the stored messages and
+ * kept current from every source: authoritative summaries ([record]) and realtime replies and edits
+ * ([foldLiveReply], [applyReplyUpdate]).
  *
- * Before this cache the windows lived only in the per-screen [ThreadRepliesSyncHost] and the
- * in-memory thread payload cache ([build.raft.app.thread.RaftThreadMessageItem.inlineReplies] is
- * `@Transient`), so after a cold start every channel rendered its messages from the durable V2
- * frame with no replies block, and the block popped in only after the network page AND the
- * secondary summary fetch (Hands dd79da45). The store now seeds the sync host from here when a
- * screen opens, so the first frame shows the last known windows; the authoritative fetch still
- * replaces them.
+ * A row of the durable message store carries only its reply count; the inline previews are this
+ * store's. A page read from disk (first frame, older or newer page) takes its parents' summaries from
+ * here ([load], [loadParents]), so it renders the same complete rows as a network page without a
+ * request (dm:@artin:#208, #209). Until schema v13 the windows were one JSON value per conversation
+ * capped at its 64 most recently written parents, and only the first frame read them: older parents
+ * paged from disk showed only "N replies".
  *
- * Reads are memoized per page for the process; writes are write-behind on [scope] and always
- * persist the merged (disk + memory) page so a partial in-memory view never clobbers older
- * entries. The principal is part of the page key, so on sign-out only the memory
- * is dropped ([clearMemory]) and the same account reads its pages again (owner decision 2026-10-27, see AccountLocalData).
+ * Memory holds the parents read or written in this process; disk is the source of truth. Writes are
+ * write-behind on [scope]: a write lands in memory at once, the row on disk right after. A live fold
+ * or edit for a parent not read yet is queued and applied onto the disk row when it is read.
+ * The principal is part of the page, so on sign-out only the memory is dropped ([clearMemory]) and
+ * the same account reads its rows again (owner decision 2026-10-27, see AccountLocalData).
  */
 @RaftCoreInternalApi class RaftThreadReplyWindowCache(
     private val storage: RaftThreadReplyWindowStorage,
     private val scope: CoroutineScope,
     private val maxParentsPerPage: Int = DefaultMaxParentsPerPage,
+    /**
+     * Rows a page's first load reads by recency. The parents on screen are read by id
+     * ([ensureParentsLoadedLocked]), so this only warms memory and stays small: decoding up to
+     * [maxParentsPerPage] JSON windows on every conversation open would grow with the table.
+     */
+    private val recentReadLimit: Int = DefaultRecentReadLimit,
     private val diagnosticsLogger: (String) -> Unit = {},
 ) {
-    private data class PendingLiveReplyFold(
-        val identity: ThreadRepliesScopeIdentity,
-        val reply: ReplyPreview,
-        val replyCount: Int,
+    /** A live change for a parent whose stored row was not read yet; applied in arrival order. */
+    private class PendingChange(
+        val transform: (RaftCachedThreadReplyWindow?) -> RaftCachedThreadReplyWindow?,
     )
 
+    private class PageMemory(val page: ThreadRepliesPageIdentity) {
+        /** Parents whose stored state is known; null = known to have no row. Insertion order = recency. */
+        val windows = LinkedHashMap<String, RaftCachedThreadReplyWindow?>()
+        val dirty = mutableSetOf<String>()
+        val pending = mutableMapOf<String, MutableList<PendingChange>>()
+        var recentLoaded = false
+    }
+
     private val lock = SynchronizedObject()
-    private val pages = mutableMapOf<String, LinkedHashMap<String, RaftCachedThreadReplyWindow>>()
-    private val pendingLiveFolds = mutableMapOf<String, MutableList<PendingLiveReplyFold>>()
-    private val loadedPageKeys = mutableSetOf<String>()
-    private val dirtyPageKeys = mutableSetOf<String>()
+    private val pages = mutableMapOf<String, PageMemory>()
     private val ioMutex = Mutex()
     private var clearGeneration = 0L
     private var diskWipePending = false
+    private var legacyImported = false
 
-    /** Zero-I/O snapshot of windows already in memory (including pending live folds) for [page]. */
+    /** Zero-I/O snapshot of the windows of [page] already in memory, with queued live changes applied. */
     fun peekLoaded(page: ThreadRepliesPageIdentity): Map<String, RaftCachedThreadReplyWindow> {
         if (!page.isValid()) return emptyMap()
-        val pageKey = page.key
         return synchronized(lock) {
-            val base = pages[pageKey]
-            val pending = pendingLiveFolds[pageKey]
-            if (base.isNullOrEmpty() && pending.isNullOrEmpty()) return@synchronized emptyMap()
-            val merged = LinkedHashMap<String, RaftCachedThreadReplyWindow>(base.orEmpty())
-            pending?.forEach { fold ->
-                applyLiveFoldToMap(merged, fold.identity, fold.reply, fold.replyCount)
+            val memory = pages[page.key] ?: return@synchronized emptyMap()
+            val merged = LinkedHashMap<String, RaftCachedThreadReplyWindow>()
+            memory.windows.forEach { (parentMessageId, window) -> if (window != null) merged[parentMessageId] = window }
+            memory.pending.forEach { (parentMessageId, changes) ->
+                var window: RaftCachedThreadReplyWindow? = merged[parentMessageId]
+                changes.forEach { change -> window = change.transform(window) }
+                val result = window
+                if (result != null) merged[parentMessageId] = result else merged.remove(parentMessageId)
             }
             merged
         }
     }
 
-    /** The cached windows of [page] keyed by parent message id (reads disk once per page). */
-    suspend fun load(page: ThreadRepliesPageIdentity): Map<String, RaftCachedThreadReplyWindow> {
+    /**
+     * The windows of [page] for a screen's first frame: the most recently written ones plus those of
+     * [parentMessageIds] (the parents the frame shows), keyed by parent message id.
+     */
+    suspend fun load(
+        page: ThreadRepliesPageIdentity,
+        parentMessageIds: Collection<String> = emptyList(),
+    ): Map<String, RaftCachedThreadReplyWindow> {
         if (!page.isValid()) return emptyMap()
-        val pageKey = page.key
-        synchronized(lock) {
-            if (pageKey in loadedPageKeys) return pages[pageKey].orEmpty().toMap()
+        val parents = parentMessageIds.filter { it.isNotBlank() }.toSet()
+        ioMutex.withLock {
+            ensureRecentLoadedLocked(page)
+            ensureParentsLoadedLocked(page, parents)
+            settleLocked(page.key)
         }
-        ioMutex.withLock { ensureLoadedLocked(pageKey) }
-        return synchronized(lock) { pages[pageKey].orEmpty().toMap() }
+        return synchronized(lock) {
+            pages[page.key]?.windows.orEmpty().mapNotNull { (parentMessageId, window) ->
+                window?.let { parentMessageId to it }
+            }.toMap()
+        }
+    }
+
+    /** The stored windows of [parentMessageIds] in [page] (parents without one are left out). */
+    suspend fun loadParents(
+        page: ThreadRepliesPageIdentity,
+        parentMessageIds: Collection<String>,
+    ): Map<String, RaftCachedThreadReplyWindow> {
+        if (!page.isValid()) return emptyMap()
+        val parents = parentMessageIds.filter { it.isNotBlank() }.toSet()
+        if (parents.isEmpty()) return emptyMap()
+        ioMutex.withLock {
+            ensureParentsLoadedLocked(page, parents)
+            settleLocked(page.key)
+        }
+        return synchronized(lock) {
+            val windows = pages[page.key]?.windows ?: return@synchronized emptyMap()
+            parents.mapNotNull { parentMessageId -> windows[parentMessageId]?.let { parentMessageId to it } }.toMap()
+        }
     }
 
     /**
      * Monotonically folds a live reply frame (from off-page `thread:updated` or viewer send) onto
      * whatever window already exists on disk or in memory for [identity], without ever clobbering
-     * an existing multi-reply window with a lone frame. Works for first replies and uncached pages.
+     * an existing multi-reply window with a lone frame. Works for first replies and unread rows.
      */
     fun foldLiveReply(
         identity: ThreadRepliesScopeIdentity,
@@ -120,88 +198,91 @@ private data class RaftStoredThreadReplyWindow(
     ) {
         if (!identity.isValid()) return
         if (reply.messageId.isBlank()) return
-        val pageKey = identity.page.key
-        val shouldFlush =
-            synchronized(lock) {
-                if (pageKey in loadedPageKeys) {
-                    val windows = pages.getOrPut(pageKey) { LinkedHashMap() }
-                    val changed = applyLiveFoldToMap(windows, identity, reply, replyCount)
-                    if (changed) {
-                        dirtyPageKeys += pageKey
-                    }
-                    changed
-                } else {
-                    pendingLiveFolds.getOrPut(pageKey) { mutableListOf() }
-                        .add(PendingLiveReplyFold(identity, reply, replyCount))
-                    dirtyPageKeys += pageKey
-                    true
-                }
-            }
-        if (shouldFlush) {
-            scope.launch { flush(pageKey) }
+        change(identity) { existing ->
+            val baseline =
+                existing
+                    ?.takeIf { it.threadChannelId == identity.threadChannelId }
+                    ?.model
+                    ?: initialThreadRepliesReadModel(emptyList(), 0, InlineThreadReplyPreviewLimit)
+            val mergedCount = maxOf(replyCount.coerceAtLeast(0), baseline.replyCount)
+            val nextModel = baseline.applyReplyFrame(reply, mergedCount, InlineThreadReplyPreviewLimit)
+            if (nextModel.replies.isEmpty()) existing else RaftCachedThreadReplyWindow(identity.threadChannelId, nextModel)
         }
     }
 
-    private fun applyLiveFoldToMap(
-        windows: LinkedHashMap<String, RaftCachedThreadReplyWindow>,
+    /**
+     * An edited reply (`thread:reply_updated`): rewrites it in the stored window of its parent when the
+     * window holds it, as the open page's replies host does; nothing changes otherwise.
+     */
+    fun applyReplyUpdate(
         identity: ThreadRepliesScopeIdentity,
-        reply: ReplyPreview,
-        replyCount: Int,
-    ): Boolean {
-        val existing = windows[identity.parentMessageId]
-        val baseline =
-            existing
-                ?.takeIf { it.threadChannelId == identity.threadChannelId }
-                ?.model
-                ?: initialThreadRepliesReadModel(emptyList(), 0, InlineThreadReplyPreviewLimit)
-        val mergedCount = maxOf(replyCount.coerceAtLeast(0), baseline.replyCount)
-        val nextModel = baseline.applyReplyFrame(reply, mergedCount, InlineThreadReplyPreviewLimit)
-        if (nextModel.replies.isEmpty()) return false
-        val next = RaftCachedThreadReplyWindow(identity.threadChannelId, nextModel)
-        if (existing == next) return false
-        windows.remove(identity.parentMessageId)
-        windows[identity.parentMessageId] = next
-        while (windows.size > maxParentsPerPage) {
-            windows.remove(windows.keys.first())
+        messageId: String,
+        seq: Long,
+        content: String,
+        updatedAt: String,
+        attachmentCount: Int?,
+    ) {
+        if (!identity.isValid() || messageId.isBlank()) return
+        change(identity) { existing ->
+            val window = existing?.takeIf { it.threadChannelId == identity.threadChannelId } ?: return@change existing
+            val updated = window.model.applyReplyUpdate(messageId, seq, content, updatedAt, attachmentCount)
+            if (updated === window.model) existing else window.copy(model = updated)
         }
-        return true
+    }
+
+    private fun change(
+        identity: ThreadRepliesScopeIdentity,
+        transform: (RaftCachedThreadReplyWindow?) -> RaftCachedThreadReplyWindow?,
+    ) {
+        val pageKey = identity.page.key
+        val parentMessageId = identity.parentMessageId
+        val shouldFlush =
+            synchronized(lock) {
+                val memory = pages.getOrPut(pageKey) { PageMemory(identity.page) }
+                if (parentMessageId in memory.windows && parentMessageId !in memory.pending) {
+                    val existing = memory.windows[parentMessageId]
+                    val next = transform(existing)
+                    if (next == existing) return@synchronized false
+                    memory.put(parentMessageId, next)
+                } else {
+                    memory.pending.getOrPut(parentMessageId) { mutableListOf() }
+                        .add(PendingChange(transform))
+                }
+                true
+            }
+        if (shouldFlush) {
+            scope.launch { flush(identity.page) }
+        }
     }
 
     /**
      * Records accepted windows (authoritative summaries and realtime frames). A window with no
-     * conversation replies left is dropped from the page instead of being stored.
+     * conversation replies left is removed instead of being stored.
      */
     fun record(projections: Collection<ThreadRepliesAcceptedProjection>) {
         if (projections.isEmpty()) return
-        val changedPageKeys = mutableSetOf<String>()
+        val changedPages = mutableMapOf<String, ThreadRepliesPageIdentity>()
         synchronized(lock) {
             projections.forEach { projection ->
                 val identity = projection.identity
                 if (!identity.isValid()) return@forEach
-                val pageKey = identity.page.key
-                val windows = pages.getOrPut(pageKey) { LinkedHashMap() }
-                val existing = windows[identity.parentMessageId]
-                val next = RaftCachedThreadReplyWindow(identity.threadChannelId, projection.model)
-                if (projection.model.replies.isEmpty()) {
-                    if (windows.remove(identity.parentMessageId) != null) changedPageKeys += pageKey
-                    return@forEach
-                }
-                if (existing == next) return@forEach
-                // Re-insert so the most recently confirmed parents survive the size bound.
-                windows.remove(identity.parentMessageId)
-                windows[identity.parentMessageId] = next
-                while (windows.size > maxParentsPerPage) {
-                    windows.remove(windows.keys.first())
-                }
-                changedPageKeys += pageKey
+                val memory = pages.getOrPut(identity.page.key) { PageMemory(identity.page) }
+                val next =
+                    RaftCachedThreadReplyWindow(identity.threadChannelId, projection.model)
+                        .takeIf { projection.model.replies.isNotEmpty() }
+                val current = memory.windows[identity.parentMessageId]
+                // A message without replies that holds no window here has nothing to remove.
+                if (current == next) return@forEach
+                // Live changes still queued for this parent apply on top of it when it settles.
+                memory.put(identity.parentMessageId, next)
+                changedPages[identity.page.key] = identity.page
             }
-            dirtyPageKeys += changedPageKeys
         }
-        changedPageKeys.forEach { pageKey -> scope.launch { flush(pageKey) } }
+        changedPages.values.forEach { page -> scope.launch { flush(page) } }
     }
 
     /**
-     * Drops every cached window (auth session ended). Memory is cleared synchronously, so it can
+     * Drops every stored window (auth session ended). Memory is cleared synchronously, so it can
      * run inside the auth terminal-revision gate; pending write-behind flushes of the old
      * generation are discarded, and the disk wipe is queued behind any flush already writing.
      */
@@ -209,9 +290,6 @@ private data class RaftStoredThreadReplyWindow(
         synchronized(lock) {
             clearGeneration += 1
             pages.clear()
-            pendingLiveFolds.clear()
-            loadedPageKeys.clear()
-            dirtyPageKeys.clear()
             diskWipePending = true
         }
         scope.launch { ioMutex.withLock { wipeDiskIfPendingLocked() } }
@@ -219,104 +297,197 @@ private data class RaftStoredThreadReplyWindow(
 
     /**
      * Sign-out: drops the in-memory windows (and the old session's pending write-behind flushes) but keeps
-     * the disk pages; their keys carry the principal, so only the same account reads them again.
+     * the disk rows; their pages carry the principal, so only the same account reads them again.
      */
     fun clearMemory() {
         synchronized(lock) {
             clearGeneration += 1
             pages.clear()
-            pendingLiveFolds.clear()
-            loadedPageKeys.clear()
-            dirtyPageKeys.clear()
         }
     }
 
     /**
-     * Lost access to [serverId]: drops that server's pages ([principalId] null = of every principal) from
-     * memory and disk; the other servers' pages stay. Page keys start with `server␟principal␟`.
+     * Lost access to [serverId]: drops that server's windows ([principalId] null = of every principal) from
+     * memory and disk; the other servers' windows stay.
      */
     suspend fun dropServer(serverId: String, principalId: String? = null) {
         val server = serverId.trim().takeIf { it.isNotEmpty() } ?: return
         val principal = principalId?.trim()?.takeIf { it.isNotEmpty() }
-        fun matches(pageKey: String): Boolean {
-            val parts = pageKey.split(PageKeySeparator)
-            return parts.size >= 2 && parts[0] == server && (principal == null || parts[1] == principal)
-        }
         synchronized(lock) {
-            pages.keys.filter(::matches).forEach { pages.remove(it) }
-            pendingLiveFolds.keys.filter(::matches).forEach { pendingLiveFolds.remove(it) }
-            loadedPageKeys.removeAll(::matches)
-            dirtyPageKeys.removeAll(::matches)
+            pages.entries.removeAll { (_, memory) ->
+                memory.page.serverId == server && (principal == null || memory.page.principalId == principal)
+            }
         }
         ioMutex.withLock {
             wipeDiskIfPendingLocked()
-            runCatchingStorage("drop_server") { storage.delete(storage.pageKeys().filter(::matches)) }
+            importLegacyIfNeededLocked()
+            runCatchingStorage("drop_server") { storage.dropServer(server, principal) }
         }
     }
 
-    /** Must run under [ioMutex]: every disk read or write first completes a pending wipe. */
+    private suspend fun flush(page: ThreadRepliesPageIdentity) {
+        ioMutex.withLock { settleLocked(page.key) }
+    }
+
+    /** Must run under [ioMutex]: every disk read or write first completes a pending wipe and the legacy import. */
+    private suspend fun prepareDiskLocked() {
+        wipeDiskIfPendingLocked()
+        importLegacyIfNeededLocked()
+    }
+
     private suspend fun wipeDiskIfPendingLocked() {
         val pending = synchronized(lock) { diskWipePending.also { diskWipePending = false } }
         if (pending) runCatchingStorage("clear") { storage.clearAll() }
     }
 
-    private suspend fun flush(pageKey: String) {
-        ioMutex.withLock {
-            ensureLoadedLocked(pageKey)
-            val (generation, encoded) =
-                synchronized(lock) {
-                    if (!dirtyPageKeys.remove(pageKey)) return
-                    val parents =
-                        pages[pageKey].orEmpty().map { (parentMessageId, window) ->
-                            RaftStoredThreadReplyWindow(parentMessageId, window.threadChannelId, window.model)
-                        }
-                    clearGeneration to
-                        StorageJson.encodeToString(
-                            RaftStoredThreadReplyWindowPage.serializer(),
-                            RaftStoredThreadReplyWindowPage(parents),
-                        )
-                }
-            if (synchronized(lock) { generation != clearGeneration }) return
-            runCatchingStorage("write") { storage.write(pageKey, encoded) }
+    /** Must run under [ioMutex]. Reads the recent rows of [page] once per process (memory wins). */
+    private suspend fun ensureRecentLoadedLocked(page: ThreadRepliesPageIdentity) {
+        prepareDiskLocked()
+        val generation =
+            synchronized(lock) {
+                if (pages[page.key]?.recentLoaded == true) return
+                clearGeneration
+            }
+        val rows = runCatchingStorage("read_recent") { storage.readRecent(page, recentReadLimit.coerceIn(0, maxParentsPerPage)) } ?: return
+        synchronized(lock) {
+            if (generation != clearGeneration) return
+            val memory = pages.getOrPut(page.key) { PageMemory(page) }
+            // Oldest first, so the most recently written end up last (most recent) in memory.
+            rows.asReversed().forEach { row -> memory.adoptDiskRow(row.parentMessageId, row.decode()) }
+            memory.recentLoaded = true
         }
     }
 
-    /** Must run under [ioMutex]. Merges the disk page under the in-memory entries (memory wins). */
-    private suspend fun ensureLoadedLocked(pageKey: String) {
-        wipeDiskIfPendingLocked()
-        val generation = synchronized(lock) {
-            if (pageKey in loadedPageKeys) return
-            clearGeneration
-        }
-        val encoded = runCatchingStorage("read") { storage.read(pageKey) }
-        val stored =
-            encoded?.let { value ->
-                runCatching {
-                    StorageJson.decodeFromString(RaftStoredThreadReplyWindowPage.serializer(), value)
-                }.getOrNull()
+    /** Must run under [ioMutex]. Reads the rows of the [parentMessageIds] memory does not know yet. */
+    private suspend fun ensureParentsLoadedLocked(page: ThreadRepliesPageIdentity, parentMessageIds: Set<String>) {
+        prepareDiskLocked()
+        val (generation, missing) =
+            synchronized(lock) {
+                val known = pages[page.key]?.windows
+                clearGeneration to parentMessageIds.filter { known == null || it !in known }
             }
+        if (missing.isEmpty()) return
+        val rows =
+            missing.chunked(ReadChunkSize).flatMap { chunk ->
+                runCatchingStorage("read_parents") { storage.readParents(page, chunk) } ?: return
+            }
+        val byParent = rows.associateBy { it.parentMessageId }
         synchronized(lock) {
             if (generation != clearGeneration) return
-            val memory = pages[pageKey]
-            val merged = LinkedHashMap<String, RaftCachedThreadReplyWindow>()
-            stored?.parents?.forEach { parent ->
-                if (parent.parentMessageId.isNotBlank() && parent.threadChannelId.isNotBlank()) {
-                    merged[parent.parentMessageId] = RaftCachedThreadReplyWindow(parent.threadChannelId, parent.model)
-                }
+            val memory = pages.getOrPut(page.key) { PageMemory(page) }
+            missing.forEach { parentMessageId ->
+                memory.adoptDiskRow(parentMessageId, byParent[parentMessageId]?.decode())
             }
-            memory?.forEach { (parentMessageId, window) ->
-                merged.remove(parentMessageId)
-                merged[parentMessageId] = window
-            }
-            pendingLiveFolds.remove(pageKey)?.forEach { fold ->
-                applyLiveFoldToMap(merged, fold.identity, fold.reply, fold.replyCount)
-            }
-            while (merged.size > maxParentsPerPage) {
-                merged.remove(merged.keys.first())
-            }
-            pages[pageKey] = merged
-            loadedPageKeys += pageKey
         }
+    }
+
+    /**
+     * Must run under [ioMutex]. Reads the rows queued live changes need, applies the changes and
+     * writes every changed row of the page.
+     */
+    private suspend fun settleLocked(pageKey: String) {
+        val page = synchronized(lock) { pages[pageKey]?.page } ?: return
+        val needed = synchronized(lock) { pages[pageKey]?.pending?.keys?.toSet().orEmpty() }
+        if (needed.isNotEmpty()) ensureParentsLoadedLocked(page, needed)
+        prepareDiskLocked()
+        val (generation, upserts, deletes) =
+            synchronized(lock) {
+                val memory = pages[pageKey] ?: return
+                memory.pending.toList().forEach { (parentMessageId, changes) ->
+                    if (parentMessageId !in memory.windows) return@forEach
+                    var window = memory.windows[parentMessageId]
+                    changes.forEach { change -> window = change.transform(window) }
+                    memory.pending.remove(parentMessageId)
+                    if (window != memory.windows[parentMessageId]) memory.put(parentMessageId, window)
+                }
+                val upserts = mutableListOf<RaftStoredThreadReplyWindowRow>()
+                val deletes = mutableListOf<String>()
+                memory.dirty.forEach { parentMessageId ->
+                    val window = memory.windows[parentMessageId]
+                    if (window == null) {
+                        deletes += parentMessageId
+                    } else {
+                        upserts += window.encode(parentMessageId)
+                    }
+                }
+                memory.dirty.clear()
+                memory.trim(maxParentsPerPage)
+                Triple(clearGeneration, upserts, deletes)
+            }
+        if (upserts.isEmpty() && deletes.isEmpty()) return
+        if (synchronized(lock) { generation != clearGeneration }) return
+        runCatchingStorage("write") { storage.write(page, upserts, deletes, maxParentsPerPage) }
+    }
+
+    /** Must run under [ioMutex]. Moves the schema v12 per-page JSON snapshots into rows, once. */
+    private suspend fun importLegacyIfNeededLocked() {
+        if (legacyImported) return
+        legacyImported = true
+        val legacy = runCatchingStorage("legacy_read") { storage.takeLegacyPages() }.orEmpty()
+        var imported = 0
+        legacy.forEach { (pageKey, value) ->
+            val page = legacyPageIdentity(pageKey) ?: return@forEach
+            val stored =
+                runCatching { StorageJson.decodeFromString(RaftLegacyThreadReplyWindowPage.serializer(), value) }
+                    .getOrNull()
+                    ?: return@forEach
+            val rows =
+                stored.parents
+                    .filter { it.parentMessageId.isNotBlank() && it.threadChannelId.isNotBlank() && it.model.replies.isNotEmpty() }
+                    .map { RaftCachedThreadReplyWindow(it.threadChannelId, it.model).encode(it.parentMessageId) }
+            if (rows.isEmpty()) return@forEach
+            runCatchingStorage("legacy_import") {
+                storage.write(page, rows, emptyList(), maxParentsPerPage, replaceExisting = false)
+            }
+            imported += rows.size
+        }
+        if (legacy.isNotEmpty()) {
+            diagnosticsLogger("thread_reply_window_cache operation=legacy_import pages=${legacy.size} rows=$imported")
+        }
+    }
+
+    private fun PageMemory.put(parentMessageId: String, window: RaftCachedThreadReplyWindow?) {
+        // Re-insert so the most recently written parents are the last to be trimmed from memory.
+        windows.remove(parentMessageId)
+        windows[parentMessageId] = window
+        dirty += parentMessageId
+    }
+
+    /** A row read from disk; never replaces what memory already holds (memory is newer). */
+    private fun PageMemory.adoptDiskRow(parentMessageId: String, window: RaftCachedThreadReplyWindow?) {
+        if (parentMessageId in windows) return
+        windows[parentMessageId] = window
+    }
+
+    /** Keeps memory bounded: drops the least recently written parents that have nothing left to write. */
+    private fun PageMemory.trim(limit: Int) {
+        if (windows.size <= limit) return
+        val iterator = windows.keys.iterator()
+        var excess = windows.size - limit
+        while (excess > 0 && iterator.hasNext()) {
+            val parentMessageId = iterator.next()
+            if (parentMessageId in dirty || parentMessageId in pending) continue
+            iterator.remove()
+            excess -= 1
+        }
+        recentLoaded = false
+    }
+
+    private fun RaftCachedThreadReplyWindow.encode(parentMessageId: String): RaftStoredThreadReplyWindowRow =
+        RaftStoredThreadReplyWindowRow(
+            parentMessageId = parentMessageId,
+            threadChannelId = threadChannelId,
+            replyCount = model.replyCount,
+            windowJson = StorageJson.encodeToString(ThreadRepliesReadModel.serializer(), model),
+        )
+
+    private fun RaftStoredThreadReplyWindowRow.decode(): RaftCachedThreadReplyWindow? {
+        if (parentMessageId.isBlank() || threadChannelId.isBlank()) return null
+        val model =
+            runCatching { StorageJson.decodeFromString(ThreadRepliesReadModel.serializer(), windowJson) }.getOrNull()
+                ?: return null
+        if (model.replies.isEmpty()) return null
+        return RaftCachedThreadReplyWindow(threadChannelId, model)
     }
 
     private suspend fun <T> runCatchingStorage(operation: String, block: suspend () -> T): T? =
@@ -333,10 +504,26 @@ private data class RaftStoredThreadReplyWindow(
         }
 
     @RaftCoreInternalApi companion object {
-        const val DefaultMaxParentsPerPage = 64
+        /**
+         * Rows kept per conversation: as many as the durable message store keeps facts per scope
+         * (`CanonicalMessageV2RetentionPolicy.maxFactsPerScope`), so every stored parent can keep its summary.
+         */
+        const val DefaultMaxParentsPerPage = 500
+
+        /** Rows read by recency when a page first loads (the v12 snapshot's cap); see [recentReadLimit]. */
+        const val DefaultRecentReadLimit = 64
 
         /** [ThreadRepliesPageIdentity.key]'s separator. */
         const val PageKeySeparator = "\u001f"
+
+        /** Parent ids per `IN (...)` read, well below SQLite's bound-parameter limit. */
+        private const val ReadChunkSize = 200
         private val StorageJson = Json { ignoreUnknownKeys = true }
+
+        private fun legacyPageIdentity(pageKey: String): ThreadRepliesPageIdentity? {
+            val parts = pageKey.split(PageKeySeparator)
+            if (parts.size != 4) return null
+            return ThreadRepliesPageIdentity(parts[0], parts[1], parts[2], parts[3]).takeIf { it.isValid() }
+        }
     }
 }

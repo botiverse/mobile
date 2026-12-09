@@ -270,6 +270,28 @@ CREATE TABLE messagePreviewEntity (
 CREATE INDEX messagePreviewEntity_partitionScopeWrittenAt
 ON messagePreviewEntity(environmentId, serverId, principalId, consumerId, scopeKind, scopeId, writtenAtMs DESC, id);
 
+-- Schema v13 (dm:@artin:#209): the reply summary of a thread parent message (the replies block under
+-- it: reply count + the latest reply previews with their senders and avatars), one row per parent, kept
+-- beside the stored messages so a page read from disk renders the same complete rows as a network page.
+-- Keyed by the replies page (server + principal + parent conversation) and the parent message id.
+-- `windowJson` is the accepted ThreadRepliesReadModel; `updatedAtMs` orders the per-conversation retention.
+-- `replyCount` is written for inspection only and never read: the count shown comes from `windowJson`.
+CREATE TABLE threadReplySummaryEntity (
+  serverId TEXT NOT NULL,
+  principalId TEXT NOT NULL,
+  parentScopeKind TEXT NOT NULL,
+  parentScopeId TEXT NOT NULL,
+  parentMessageId TEXT NOT NULL,
+  threadChannelId TEXT NOT NULL,
+  replyCount INTEGER NOT NULL,
+  windowJson TEXT NOT NULL,
+  updatedAtMs INTEGER NOT NULL,
+  PRIMARY KEY (serverId, principalId, parentScopeKind, parentScopeId, parentMessageId)
+);
+
+CREATE INDEX threadReplySummaryEntity_pageUpdatedAt
+ON threadReplySummaryEntity(serverId, principalId, parentScopeKind, parentScopeId, updatedAtMs DESC, parentMessageId);
+
 -- Schema v10 (message storage design 2026-10-27): one row = one proven-complete seq range [lowSeq, highSeq]
 -- of a V2 scope — every message of the scope with a seq in the range is stored. A scope's segments never
 -- overlap or touch (they are merged in the writing transaction); gaps are derived at read time. A
@@ -1716,3 +1738,80 @@ WHERE scope = ?;
 deleteSnapshotScope:
 DELETE FROM localSnapshotEntity
 WHERE scope = ?;
+
+upsertThreadReplySummary:
+INSERT OR REPLACE INTO threadReplySummaryEntity(
+  serverId,
+  principalId,
+  parentScopeKind,
+  parentScopeId,
+  parentMessageId,
+  threadChannelId,
+  replyCount,
+  windowJson,
+  updatedAtMs
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+-- A legacy (v1 snapshot) window never replaces a row the v13 table already holds.
+insertThreadReplySummaryIfAbsent:
+INSERT OR IGNORE INTO threadReplySummaryEntity(
+  serverId,
+  principalId,
+  parentScopeKind,
+  parentScopeId,
+  parentMessageId,
+  threadChannelId,
+  replyCount,
+  windowJson,
+  updatedAtMs
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+selectThreadReplySummariesForParents:
+SELECT parentMessageId, threadChannelId, windowJson
+FROM threadReplySummaryEntity
+WHERE serverId = :serverId
+  AND principalId = :principalId
+  AND parentScopeKind = :parentScopeKind
+  AND parentScopeId = :parentScopeId
+  AND parentMessageId IN :parentMessageIds;
+
+selectRecentThreadReplySummaries:
+SELECT parentMessageId, threadChannelId, windowJson
+FROM threadReplySummaryEntity
+WHERE serverId = :serverId
+  AND principalId = :principalId
+  AND parentScopeKind = :parentScopeKind
+  AND parentScopeId = :parentScopeId
+ORDER BY updatedAtMs DESC, parentMessageId DESC
+LIMIT :limit;
+
+deleteThreadReplySummary:
+DELETE FROM threadReplySummaryEntity
+WHERE serverId = ?
+  AND principalId = ?
+  AND parentScopeKind = ?
+  AND parentScopeId = ?
+  AND parentMessageId = ?;
+
+-- Per-conversation retention: the parents beyond the newest [offset] written summaries.
+selectThreadReplySummaryParentsBeyondLimit:
+SELECT parentMessageId
+FROM threadReplySummaryEntity
+WHERE serverId = ?
+  AND principalId = ?
+  AND parentScopeKind = ?
+  AND parentScopeId = ?
+ORDER BY updatedAtMs DESC, parentMessageId DESC
+LIMIT -1 OFFSET ?;
+
+deleteThreadReplySummariesForServer:
+DELETE FROM threadReplySummaryEntity
+WHERE serverId = ?;
+
+deleteThreadReplySummariesForServerPrincipal:
+DELETE FROM threadReplySummaryEntity
+WHERE serverId = ?
+  AND principalId = ?;
+
+deleteAllThreadReplySummaries:
+DELETE FROM threadReplySummaryEntity;

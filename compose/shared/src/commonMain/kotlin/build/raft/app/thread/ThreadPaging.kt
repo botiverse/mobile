@@ -61,6 +61,15 @@ internal class ThreadPaging(
         staleToken: MviStaleToken,
         fetchReason: InboxFetchReason
     ) -> Unit,
+    /**
+     * dm:@artin:#209: the [messages] of a page read from disk with their inline replies filled from
+     * the stored reply summaries (no request), for [routePayload]'s conversation. Newer pages read
+     * from disk ([ThreadRealtimeGapRecovery]) take it from here too.
+     */
+    val fillStoredReplySummaries: suspend (
+        routePayload: RaftThreadScreenPayload,
+        messages: List<RaftThreadMessageItem>,
+    ) -> List<RaftThreadMessageItem> = { _, messages -> messages },
 ) {
     private val storeReducePayloadPatch = reducePayloadPatch
     private val storeStaleTokenStillCurrent = staleTokenStillCurrent
@@ -111,6 +120,13 @@ internal class ThreadPaging(
         staleToken: MviStaleToken,
         fetchReason: InboxFetchReason
     ) = storeLaunchSecondaryTimelineRefresh(routePayload, staleToken, fetchReason)
+
+    private suspend fun SharedThreadDurableOlderPage.withStoredReplySummaries(
+        routePayload: RaftThreadScreenPayload,
+    ): SharedThreadDurableOlderPage {
+        val filled = fillStoredReplySummaries(routePayload, messages)
+        return if (filled == messages) this else copy(messages = filled)
+    }
 
     suspend fun loadOlder() {
         val existing = currentState().payload
@@ -340,7 +356,7 @@ internal class ThreadPaging(
                 expectedOwnerScopeId = expectedOwnerScopeId,
                 replyParent = existing.durableReplyParentOrNull(),
                 allowLegacyStandIn = true,
-            )
+            )?.withStoredReplySummaries(existing)
         if (page == null) {
             if (context.provenance.threadPayloadOwnerScopeId != expectedOwnerScopeId) {
                 return LocalOlderPageResult.Dropped
@@ -457,7 +473,7 @@ internal class ThreadPaging(
                 beforeSeq = beforeSeq,
                 expectedOwnerScopeId = visiblePayloadOwnerScopeId,
                 replyParent = existing.durableReplyParentOrNull(),
-            ) ?: return LocalOlderPageResult.NotServed
+            )?.withStoredReplySummaries(existing) ?: return LocalOlderPageResult.NotServed
         if (!page.insideProvenSegment) return LocalOlderPageResult.NotServed
         if (page.messages.isEmpty() && dataSource.isUnifiedMessageStoreEnabledFor(context.provenance.serverId)) {
             val plan =
@@ -524,8 +540,8 @@ internal class ThreadPaging(
             committedForCache?.let { committed ->
                 dataSource.cacheCanonicalPayload(committed, visiblePayloadOwnerScopeId)
             }
-            // Proven-segment local paging is intentionally zero-network-RTT: secondary reply/task/saved
-            // refreshes run on conversation refresh or when paging hits a network boundary.
+            // Proven-segment local paging is zero-network-RTT: the page's reply parents took their inline
+            // replies from the stored reply summaries (dm:@artin:#209), so the rows are already complete.
             return LocalOlderPageResult.Applied
         } else {
             diagnosticsLogger?.invoke(

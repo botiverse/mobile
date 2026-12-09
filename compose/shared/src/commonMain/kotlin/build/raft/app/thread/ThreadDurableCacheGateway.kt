@@ -457,10 +457,28 @@ internal class ThreadDurableCacheGateway(
     internal suspend fun cachedReplyWindowsIfCurrent(
         page: ThreadRepliesPageIdentity,
         context: ReplyCacheProducerContext,
+        parentMessageIds: Collection<String> = emptyList(),
     ): Map<String, RaftCachedThreadReplyWindow> {
         val cache = durableLastKnownReader?.replyWindowCache ?: return emptyMap()
         if (!isCurrentReplyCacheProvenance(context.provenance)) return emptyMap()
-        val windows = RaftStoreThreading.runOffStoreDispatcher { cache.load(page) }
+        val windows = RaftStoreThreading.runOffStoreDispatcher { cache.load(page, parentMessageIds) }
+        if (!isCurrentReplyCacheProvenance(context.provenance)) return emptyMap()
+        return windows
+    }
+
+    /**
+     * The stored reply summaries of [parentMessageIds] (dm:@artin:#209): a page read from disk takes
+     * its parents' inline replies from here, with no request. Same identity rule as the durable pages.
+     */
+    internal suspend fun storedReplyWindowsForParentsIfCurrent(
+        page: ThreadRepliesPageIdentity,
+        context: ReplyCacheProducerContext,
+        parentMessageIds: Collection<String>,
+    ): Map<String, RaftCachedThreadReplyWindow> {
+        if (parentMessageIds.isEmpty()) return emptyMap()
+        val cache = durableLastKnownReader?.replyWindowCache ?: return emptyMap()
+        if (!isCurrentReplyCacheProvenance(context.provenance)) return emptyMap()
+        val windows = RaftStoreThreading.runOffStoreDispatcher { cache.loadParents(page, parentMessageIds) }
         if (!isCurrentReplyCacheProvenance(context.provenance)) return emptyMap()
         return windows
     }

@@ -4446,6 +4446,16 @@ private fun RaftAppShellReadyContent(
                                 )
                             }
                         }
+                        if (event is build.raft.app.model.ThreadReplyUpdated) {
+                            sharedStores.captureThreadReplyCacheIdentity(storeScope)?.let { identity ->
+                                build.raft.app.thread.foldProcessWideThreadReplyUpdatedIntoReplyCache(
+                                    event = event,
+                                    serverId = identity.serverId,
+                                    principalId = identity.principalId,
+                                    replyWindowCache = sharedStores.threadDurableLastKnownReader.replyWindowCache,
+                                )
+                            }
+                        }
                         if (event is RealtimeRefreshRequired && event.scope == RealtimeRefreshScope.Announcements) {
                             // task #226: announcement:new — refetch the latest active
                             // announcement so the modal pops live.

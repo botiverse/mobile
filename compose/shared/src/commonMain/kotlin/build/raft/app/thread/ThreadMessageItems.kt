@@ -271,6 +271,23 @@ internal fun threadSentAttachmentLocalImageSources(
         .toList()
 }
 
+/**
+ * Send admission, before the pending row exists (dm:@artin:#210): the send claims the draft's
+ * temporary files it carries, so the draft clear that follows does not retire them, then seeds the
+ * local copy of each image from them under its server attachment id. The pending row and the sent
+ * message both render that local copy, and the send retires the files once it has succeeded.
+ */
+internal fun threadComposerSendTakeOverLocalImages(
+    ownedTemporaryFileRefs: Collection<String>,
+    localImageSources: List<build.raft.app.image.RaftSentAttachmentLocalSource>,
+    fileClaims: ThreadPendingSendFileClaimRegistry = ThreadPendingSendFileClaims.registry,
+    sentImages: build.raft.app.image.RaftSentAttachmentLocalImageRegistry =
+        build.raft.app.image.RaftSentAttachmentLocalImages.registry,
+) {
+    fileClaims.claim(ownedTemporaryFileRefs)
+    sentImages.register(localImageSources)
+}
+
 internal fun threadComposerMessageBodyForSend(draftText: String, attachmentCount: Int): String {
     val cleanDraft = draftText.trim()
     if (cleanDraft.isNotBlank() || attachmentCount <= 0) return cleanDraft

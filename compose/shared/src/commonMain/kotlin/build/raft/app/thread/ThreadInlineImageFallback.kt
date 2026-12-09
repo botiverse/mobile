@@ -516,7 +516,10 @@ internal fun threadInlineImageSourcePlan(
     val fallback = fallbackUrl?.takeIf { it.isNotBlank() }
     val local = localModel?.takeIf { it.isNotBlank() }
     if (local != null) {
-        if (mayAnimate && thumbnail != null) {
+        // Only the server thumbnail (a bounded animated WebP) plays. A pending row's thumbnail is
+        // the picked file itself: that row shows the local copy, as its sent message does, so the
+        // pending -> sent handoff keeps one source (dm:@artin:#210).
+        if (mayAnimate && thumbnail != null && !thumbnail.isThreadInlineImagePickedDeviceFile()) {
             return ThreadInlineImageSourcePlan(
                 source = thumbnail,
                 fallbackSource = local,
@@ -537,6 +540,12 @@ internal fun threadInlineImageSourcePlan(
         sourceIsThumbnail = previewSource != null,
         sourceIsRasterPreview = previewIsRaster,
     )
+}
+
+/** A file on this device (a pending row's picked / edited image), not a server thumbnail. */
+private fun String.isThreadInlineImagePickedDeviceFile(): Boolean {
+    val clean = trim().lowercase()
+    return clean.startsWith("file:") || clean.startsWith("content:") || clean.startsWith("/") || clean.startsWith("ph:")
 }
 
 /**

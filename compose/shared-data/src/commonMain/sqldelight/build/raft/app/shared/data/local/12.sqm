@@ -1,0 +1,18 @@
+-- Schema v13 (dm:@artin:#209): reply summaries stored per parent message beside the stored messages.
+-- The v12 per-conversation JSON snapshots (localSnapshotEntity scope raft_thread_reply_windows_v1) are
+-- imported into this table by the app on first use, then deleted.
+CREATE TABLE threadReplySummaryEntity (
+  serverId TEXT NOT NULL,
+  principalId TEXT NOT NULL,
+  parentScopeKind TEXT NOT NULL,
+  parentScopeId TEXT NOT NULL,
+  parentMessageId TEXT NOT NULL,
+  threadChannelId TEXT NOT NULL,
+  replyCount INTEGER NOT NULL,
+  windowJson TEXT NOT NULL,
+  updatedAtMs INTEGER NOT NULL,
+  PRIMARY KEY (serverId, principalId, parentScopeKind, parentScopeId, parentMessageId)
+);
+
+CREATE INDEX threadReplySummaryEntity_pageUpdatedAt
+ON threadReplySummaryEntity(serverId, principalId, parentScopeKind, parentScopeId, updatedAtMs DESC, parentMessageId);

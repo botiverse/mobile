@@ -43,7 +43,7 @@ class DurablePartitionJdbcMigrationTest {
             val before = JdbcSqliteDriver(url(migratedPath))
             val expectedOutbox = seedExactBaselineRows(before)
             val nonCoreBefore = before.masterDefinitions().filterNot { it.isCoreDefinition() }
-            migrateInOneTransaction(before, RaftDatabase.Schema, oldVersion = 1L, newVersion = 12L)
+            migrateInOneTransaction(before, RaftDatabase.Schema, oldVersion = 1L, newVersion = 13L)
 
             assertEquals(expectedOutbox, before.outboxRow())
             assertEquals(nonCoreBefore, before.masterDefinitions().filterNot { it.isCoreDefinition() })
@@ -77,7 +77,7 @@ class DurablePartitionJdbcMigrationTest {
             val migrated = JdbcSqliteDriver(url(migratedPath))
             val expectedOutbox = seedExactV2Rows(migrated)
             val nonCoreBefore = migrated.masterDefinitions().filterNot { it.isCoreDefinition() }
-            migrateInOneTransaction(migrated, RaftDatabase.Schema, oldVersion = 2L, newVersion = 12L)
+            migrateInOneTransaction(migrated, RaftDatabase.Schema, oldVersion = 2L, newVersion = 13L)
 
             assertV12Core(migrated)
             assertEquals(0L, migrated.scalarLong("SELECT COUNT(*) FROM messageEntity"))
@@ -108,7 +108,7 @@ class DurablePartitionJdbcMigrationTest {
         val path = copyDatabaseResource("3.db")
         try {
             val driver = JdbcSqliteDriver(url(path))
-            migrateInOneTransaction(driver, RaftDatabase.Schema, oldVersion = 3L, newVersion = 12L)
+            migrateInOneTransaction(driver, RaftDatabase.Schema, oldVersion = 3L, newVersion = 13L)
             assertV12Core(driver)
             assertEquals(0L, driver.scalarLong("SELECT COUNT(*) FROM syncReadStateFactEntity"))
             driver.close()
@@ -128,7 +128,7 @@ class DurablePartitionJdbcMigrationTest {
             migrateInOneTransaction(driver, RaftDatabase.Schema, oldVersion = 1L, newVersion = 7L)
             assertFalse(driver.hasMasterObject("table", "threadPendingSendEntity"))
 
-            migrateInOneTransaction(driver, RaftDatabase.Schema, oldVersion = 7L, newVersion = 12L)
+            migrateInOneTransaction(driver, RaftDatabase.Schema, oldVersion = 7L, newVersion = 13L)
 
             assertV12Core(driver)
             assertEquals(0L, driver.scalarLong("SELECT COUNT(*) FROM threadPendingSendEntity"))
@@ -248,7 +248,7 @@ class DurablePartitionJdbcMigrationTest {
         try {
             val driver = JdbcSqliteDriver(url(path))
             seedV9Cursors(driver)
-            migrateInOneTransaction(driver, RaftDatabase.Schema, oldVersion = 9L, newVersion = 12L)
+            migrateInOneTransaction(driver, RaftDatabase.Schema, oldVersion = 9L, newVersion = 13L)
             assertV12Core(driver)
             assertEquals(
                 listOf(
@@ -322,12 +322,92 @@ class DurablePartitionJdbcMigrationTest {
                 0L,
                 driver.scalarLong("SELECT COUNT(*) FROM syncCursorEntity WHERE knownReplyCount IS NOT NULL"),
             )
+            migrateInOneTransaction(driver, RaftDatabase.Schema, oldVersion = 12L, newVersion = 13L)
             val fresh = JdbcSqliteDriver(url(freshPath))
             try {
                 RaftDatabase.Schema.create(fresh).value
                 assertEquals(
                     fresh.masterDefinitions().map { it.canonicalSchema() },
                     driver.masterDefinitions().map { it.canonicalSchema() },
+                )
+            } finally {
+                fresh.close()
+            }
+            driver.close()
+        } finally {
+            path.deleteIfExists()
+            freshPath.deleteIfExists()
+        }
+    }
+
+    /**
+     * dm:@artin:#209: v13 adds the per-parent reply summary table beside the stored messages. Existing
+     * installs keep every row they had, including the v12 per-conversation reply-window snapshots, which
+     * the app imports into the new table on first use; the table itself starts empty.
+     */
+    @Test
+    fun v12ToV13AddsTheReplySummaryTableKeepingLegacySnapshotsWithRollbackAtEveryDdl() {
+        val path = copyDatabaseResource("9.db")
+        val freshPath = Files.createTempFile("slock-fresh-v13-step-", ".db").also { it.deleteIfExists() }
+        try {
+            val driver = JdbcSqliteDriver(url(path))
+            seedV9Cursors(driver)
+            migrateInOneTransaction(driver, RaftDatabase.Schema, oldVersion = 9L, newVersion = 12L)
+            assertV12Core(driver)
+            driver.execute(
+                null,
+                "INSERT INTO localSnapshotEntity(scope,id,value,updatedAtMs) " +
+                    "VALUES ('raft_thread_reply_windows_v1','page-a','{\"parents\":[]}',7)",
+                0,
+            )
+            assertFalse(driver.hasMasterObject("table", "threadReplySummaryEntity"))
+
+            val v12Master = driver.masterDefinitions()
+            for (failAt in 1..2) {
+                val failure = assertFailsWith<InjectedMigrationFailure>("v12->v13 fail-at-$failAt must abort") {
+                    migrateInOneTransaction(
+                        driver,
+                        FailAtMigrationStatementSchema(RaftDatabase.Schema, failAt),
+                        oldVersion = 12L,
+                        newVersion = 13L,
+                    )
+                }
+                assertEquals(failAt, failure.statementNumber)
+                assertEquals(v12Master, driver.masterDefinitions(), "v12->v13 fail-at-$failAt must roll back")
+            }
+
+            migrateInOneTransaction(driver, RaftDatabase.Schema, oldVersion = 12L, newVersion = 13L)
+            assertV12Core(driver)
+            assertTrue(driver.hasMasterObject("table", "threadReplySummaryEntity"))
+            assertTrue(driver.hasMasterObject("index", "threadReplySummaryEntity_pageUpdatedAt"))
+            assertEquals(
+                listOf(
+                    "serverId",
+                    "principalId",
+                    "parentScopeKind",
+                    "parentScopeId",
+                    "parentMessageId",
+                    "threadChannelId",
+                    "replyCount",
+                    "windowJson",
+                    "updatedAtMs",
+                ),
+                driver.tableColumns("threadReplySummaryEntity"),
+            )
+            assertEquals(0L, driver.scalarLong("SELECT COUNT(*) FROM threadReplySummaryEntity"))
+            assertEquals(
+                1L,
+                driver.scalarLong("SELECT COUNT(*) FROM localSnapshotEntity WHERE scope='raft_thread_reply_windows_v1'"),
+                "the v12 reply-window snapshots stay for the app to import",
+            )
+            assertEquals(1L, driver.scalarLong("SELECT COUNT(*) FROM messageEntity WHERE id='fact-a' AND seq=5"))
+            val fresh = JdbcSqliteDriver(url(freshPath))
+            try {
+                RaftDatabase.Schema.create(fresh).value
+                assertEquals(
+                    fresh.masterDefinitions().map { it.canonicalSchema() },
+                    driver.masterDefinitions().map { it.canonicalSchema() },
+                    "migrated v13 schema must equal fresh generated v13",
                 )
             } finally {
                 fresh.close()
@@ -678,6 +758,8 @@ class DurablePartitionJdbcMigrationTest {
         "syncCursorEntity",
         "messagePreviewEntity",
         "messagePreviewEntity_partitionScopeWrittenAt",
+        "threadReplySummaryEntity",
+        "threadReplySummaryEntity_pageUpdatedAt",
         "messageSegmentEntity",
         "messageLocalRevEntity",
         "messageViewerOverlayEntity",

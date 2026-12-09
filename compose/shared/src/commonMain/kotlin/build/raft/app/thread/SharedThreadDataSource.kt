@@ -946,7 +946,16 @@ internal class SharedThreadDataSource(
     internal suspend fun cachedReplyWindowsIfCurrent(
         page: ThreadRepliesPageIdentity,
         context: ReplyCacheProducerContext,
-    ): Map<String, RaftCachedThreadReplyWindow> = durableCacheGateway.cachedReplyWindowsIfCurrent(page, context)
+        parentMessageIds: Collection<String> = emptyList(),
+    ): Map<String, RaftCachedThreadReplyWindow> =
+        durableCacheGateway.cachedReplyWindowsIfCurrent(page, context, parentMessageIds)
+
+    internal suspend fun storedReplyWindowsForParentsIfCurrent(
+        page: ThreadRepliesPageIdentity,
+        context: ReplyCacheProducerContext,
+        parentMessageIds: Collection<String>,
+    ): Map<String, RaftCachedThreadReplyWindow> =
+        durableCacheGateway.storedReplyWindowsForParentsIfCurrent(page, context, parentMessageIds)
 
     internal fun recordReplyWindows(projections: Collection<ThreadRepliesAcceptedProjection>) =
         durableCacheGateway.recordReplyWindows(projections)

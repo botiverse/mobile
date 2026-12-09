@@ -33,6 +33,7 @@ import build.raft.app.data.RaftSharedStoreRegistry
 import build.raft.app.data.RaftShellStoreScope
 import build.raft.app.data.SharedPreferenceStore
 import build.raft.app.data.defaultNowMillis
+import build.raft.app.data.updateTarget
 import build.raft.app.data.raftSharedPreferenceStore
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -221,7 +222,8 @@ private fun AppUpdateScreen(pageVisibleResumeTick: Int, pageVisible: Boolean) {
         )
         // One load line for the notes: it stays up while the cover gives way to the page.
         RaftWebPageLoadLineHost(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            val versionCode = snapshot?.latestVersionCode?.takeIf { it > 0L }?.toString().orEmpty()
+            // The notes of the build being installed (the transaction's target), else the offer's.
+            val versionCode = snapshot?.updateTarget()?.versionCode?.takeIf { it > 0L }?.toString().orEmpty()
             if (versionCode.isNotBlank()) {
                 ReleaseNotesWebViewBody(
                     versionCode = versionCode,
@@ -383,12 +385,15 @@ internal fun AppUpdateSummary(
     progress: SharedUpdateDownloadProgress? = null,
     transfer: RaftTransferProgress? = null
 ) {
+    // The target the running update recorded (artin 2026-12-09: "1.37.1 → -" while a delta patch
+    // prepared and the check skipped the offer), else the offer.
+    val target = snapshot?.updateTarget()
     val versionLabels =
         appUpdateVersionLabels(
             currentLabel = snapshot?.currentVersionLabel.orEmpty(),
             currentCode = snapshot?.currentVersionCode ?: 0L,
-            latestLabel = snapshot?.latestVersionLabel.orEmpty(),
-            latestCode = snapshot?.latestVersionCode ?: 0L,
+            latestLabel = target?.versionLabel.orEmpty(),
+            latestCode = target?.versionCode ?: 0L,
         )
     val currentVersion = versionLabels.first.ifBlank { "-" }
     val latestVersion = versionLabels.second.ifBlank { "-" }
