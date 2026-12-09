@@ -213,8 +213,9 @@ import kotlinx.serialization.json.JsonPrimitive
  *   nothing, and turning it off drops what waits (checked again before every start).
  *
  * Costs nothing while idle: the pump (and its foreground / device watchers) runs only while targets wait
- * or a prefetch is in flight, and ends when both are done. Re-submitting the same targets is a no-op (the
- * settle is not restarted, so a busy channel whose rows change but whose viewport does not still settles).
+ * or a prefetch is in flight, and ends when both are done. Re-submitting the same target keys is a no-op (the
+ * settle is not restarted, so a busy channel whose rows change but whose viewport does not still settles);
+ * the targets still waiting take the newer details (reply count, unread).
  *
  * A viewport replaces the previous one: a target that left it leaves the waiting queue (one already
  * fetching finishes). Another owner (account, server, auth generation; [clear]) drops everything and
@@ -358,7 +359,14 @@ import kotlinx.serialization.json.JsonPrimitive
                 ownerKey = owner
                 this.surfaceKey = surfaceKey
                 this.fetcher = fetcher
-                if (!unchanged) {
+                if (unchanged) {
+                    // Same keys: the settle keeps running (a busy channel whose rows change but whose viewport
+                    // does not still settles), but what waits takes the latest details (reply count, unread,
+                    // distance), which the fetch and the freshness check read. A target already fetched or in
+                    // flight is not queued again for a new reply count: the open's own read picks that up.
+                    val latest = admitted.associateBy { it.key }
+                    pending = pending.map { waiting -> latest[waiting.target.key]?.let { Pending(it, waiting.enqueuedAtMillis) } ?: waiting }
+                } else {
                     changed = true
                     submittedKeys = keys
                     pending =
@@ -493,7 +501,10 @@ import kotlinx.serialization.json.JsonPrimitive
     private fun abortInFlight(reason: String) {
         val running =
             synchronized(lock) {
-                inFlight.values.filter { !it.cancelled }.onEach { it.cancelled = true }
+                inFlight.values.filter { !it.cancelled }.onEach { it.cancelled = true }.also { aborted ->
+                    // The same viewport re-reported once back in the foreground queues them again.
+                    if (aborted.isNotEmpty()) submittedKeys = null
+                }
             }
         if (running.isEmpty()) return
         diagnostics("sync_core_prefetch_abort reason=$reason inFlight=${running.size}")
@@ -615,10 +626,13 @@ import kotlinx.serialization.json.JsonPrimitive
             synchronized(lock) {
                 val hadPending = pending.any { it.target.serverId in disabled }
                 pending = pending.filter { it.target.serverId !in disabled }
-                if (hadPending) submittedKeys = null
-                inFlight.values
-                    .filter { !it.cancelled && it.target.serverId in disabled }
-                    .onEach { it.cancelled = true }
+                val abortedNow =
+                    inFlight.values
+                        .filter { !it.cancelled && it.target.serverId in disabled }
+                        .onEach { it.cancelled = true }
+                // Whatever was dropped or aborted is queued again by the same viewport once the flag is back on.
+                if (hadPending || abortedNow.isNotEmpty()) submittedKeys = null
+                abortedNow
             }
         aborted.forEach(::abort)
         diagnostics("sync_core_prefetch_drop reason=flag_off servers=${disabled.size} aborted=${aborted.size}")

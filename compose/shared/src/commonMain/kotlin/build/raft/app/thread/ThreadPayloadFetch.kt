@@ -317,7 +317,7 @@ internal class ThreadPayloadFetch(
                         logReuse("own_fetch", "prewarm_failed_${joined.outcome.diagnosticsName}")
                         failedPrewarm = true
                     }
-                    // JoinTimedOut leaves failedPrewarm false on purpose: the timed-out prewarm was detached
+                    // JoinTimedOut / JoinCancelled leave failedPrewarm false on purpose: the prewarm was detached
                     // (it can no longer commit), so there is nothing to take over; the open fetches itself.
                     // A warmed channel / DM page that does not answer this route (see
                     // takeUnlessWarmedConversationMisses) lands here too: it stays a first-frame candidate only.

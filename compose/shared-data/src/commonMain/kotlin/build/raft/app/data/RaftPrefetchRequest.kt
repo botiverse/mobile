@@ -1,6 +1,7 @@
 package build.raft.app.data
 
 import build.raft.app.RaftCoreInternalApi
+import build.raft.app.network.RaftRequestPriority
 
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
@@ -48,7 +49,8 @@ import kotlinx.coroutines.Job
  * (a Background read the scheduler still holds, e.g. behind the reconnect burst cap, or a read joined to a
  * flight that has not answered, a primary-unavailable retry included) and it was not aborted: from then on
  * its requests go out at the open's priority, without the header, so the open never waits behind the
- * background lane. A taken-over prefetch is the open's load: [abort] no longer touches it.
+ * background lane. A taken-over prefetch is the open's load: [abort] no longer touches it, until the open gives
+ * it back ([releaseOpenTakeover], its join timed out): from then on it is a background prefetch again.
  */
 @RaftCoreInternalApi class RaftPrefetchRequestContext(val tier: RaftPrefetchTier) : AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<RaftPrefetchRequestContext>
@@ -106,6 +108,15 @@ import kotlinx.coroutines.Job
             if (active.isEmpty()) return
             active.forEach { it.join() }
         }
+    }
+
+    /**
+     * The open that took this prefetch over stopped waiting for it (its join timed out, it fetches itself):
+     * the detached flight is background work again. Its later reads and retries go out as Background with
+     * the header, and [abort] (owner change, app backgrounded, the kill switch) stops them again.
+     */
+    fun releaseOpenTakeover() {
+        synchronized(lock) { takenOverFlag = false }
     }
 
     /** True once an open took this prefetch over ([tryTakeOverForOpen]). */
@@ -197,6 +208,67 @@ import kotlinx.coroutines.Job
     fun markSent() = owner.ticketSent(this)
 
     fun close() = owner.ticketClosed(this)
+}
+
+/**
+ * One read of a [RaftPrefetchRequestContext] as the in-flight GET sharing ([RaftInFlightGetDedupe],
+ * [RaftChannelDetailGetCoalescer]) sees it. The prefetch header is an observability header, so an identical
+ * open read can join the prefetch's request once its attempt is on the wire. A Foreground or Visible caller
+ * that joins it ([tryJoin]) promotes the shared request: a primary-unavailable retry then goes out at that
+ * caller's priority without the header (never behind the background lane), and an abort of the prefetch no
+ * longer ends the read with the raw answer: it is retried for the joiner like any of its own reads.
+ */
+@RaftCoreInternalApi class RaftPrefetchSharedRead(
+    /** The priority and headers the read was asked with (an open's, once it took the prefetch over). */
+    internal val openPriority: DataRequestPriority,
+    internal val openHeaders: Map<String, String>,
+    /** The headers of the read as the prefetch's own (with [RaftPrefetchHeader]). */
+    internal val prefetchHeaders: Map<String, String>,
+    /** True when the read went out as an open's from its first attempt (the prefetch was taken over). */
+    answeredForOpenAtStart: Boolean,
+) : AbstractCoroutineContextElement(Key) {
+    companion object Key : CoroutineContext.Key<RaftPrefetchSharedRead>
+
+    private val lock = SynchronizedObject()
+    private var joinedPriority: RaftRequestPriority? = null
+    private var closedToJoiners = false
+    private var answeredForOpenFlag = answeredForOpenAtStart
+
+    /**
+     * A caller asking at [priority] would take this read's answer. A Background one always may (nothing to
+     * promote). A Foreground / Visible one promotes the read, unless the aborted prefetch already stopped it
+     * ([closeForAbort]): false, and that caller sends its own request.
+     */
+    fun tryJoin(priority: RaftRequestPriority): Boolean {
+        if (priority == RaftRequestPriority.Background) return true
+        synchronized(lock) {
+            if (closedToJoiners) return false
+            val current = joinedPriority
+            if (current == null || priority.ordinal < current.ordinal) joinedPriority = priority
+            return true
+        }
+    }
+
+    /** The highest priority a Foreground / Visible joiner asked at; null while none joined. */
+    val joinedForegroundPriority: RaftRequestPriority? get() = synchronized(lock) { joinedPriority }
+
+    /**
+     * The prefetch was aborted: true (stop; no Foreground / Visible caller may join from now on) unless one
+     * already joined, then false: the read is that caller's and goes on.
+     */
+    fun closeForAbort(): Boolean =
+        synchronized(lock) {
+            if (joinedPriority != null) return false
+            closedToJoiners = true
+            true
+        }
+
+    internal fun noteAnsweredForOpen() {
+        synchronized(lock) { answeredForOpenFlag = true }
+    }
+
+    /** True once an attempt of this read went out as an open's or a joiner's: its answer is not the prefetch's. */
+    val answeredForOpen: Boolean get() = synchronized(lock) { answeredForOpenFlag }
 }
 
 /** 429 outranks 5xx, which outranks no answer, which outranks everything else. */

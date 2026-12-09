@@ -383,7 +383,7 @@ class ThreadSyncCorePrefetchLoaderTest {
 
         val joined = joinB.await()
         assertEquals(null, joined.result, "B fetches itself")
-        assertEquals(SharedThreadPrewarmJoinOutcome.JoinTimedOut, joined.outcome)
+        assertEquals(SharedThreadPrewarmJoinOutcome.JoinCancelled, joined.outcome, "not reported as a timeout")
         queued.await()
         hold.complete(Unit)
         blocker.await()
@@ -527,5 +527,172 @@ class ThreadSyncCorePrefetchLoaderTest {
                 unread = true,
             )
         return PrefetchRig(payloadStore, readScope, readReceipts, networkApi, repository, dataSource, target)
+    }
+
+    @Test
+    fun aFailedPrewarmTakeoverDoesNotJoinAPrefetchFlightWhoseReadIsUnsent() = runTest {
+        // Review 4 of #6663: takeOverFailedPrewarm joined any in-flight prewarm, a prefetch's included, without taking
+        // it over and without a timeout: the open waited behind the background lane / burst cap.
+        val store = SharedThreadPayloadStore(backgroundScope, prewarmStartIntervalMillis = 0L)
+        val request = RaftPrefetchRequestContext(RaftPrefetchTier.P1)
+        val held = CompletableDeferred<Unit>()
+        val prefetch =
+            async {
+                store.prefetchPrewarm("server-1", "thread-1", "owner-1", request) {
+                    val ticket = request.beginRequest() // queued behind the burst cap: not sent
+                    held.await()
+                    ticket?.close()
+                    DataResult.Content(replyPayload(parentMessageId = "m-prefetch", threadId = "thread-1"))
+                }
+            }
+        runCurrent()
+        var ownFetches = 0
+
+        val open =
+            async {
+                store.takeOverFailedPrewarm("server-1", "thread-1", "owner-1") {
+                    ownFetches += 1
+                    DataResult.Content(replyPayload(parentMessageId = "m-open", threadId = "thread-1"))
+                }
+            }
+        runCurrent()
+
+        assertTrue(open.isCompleted, "the open fetched itself without waiting for the prefetch")
+        assertEquals(1, ownFetches)
+        assertFalse(request.takenOverByOpen)
+        held.complete(Unit)
+        prefetch.await()
+    }
+
+    @Test
+    fun aFailedPrewarmTakeoverTakesOverAPrefetchFlightWithNothingUnsent() = runTest {
+        val store = SharedThreadPayloadStore(backgroundScope, prewarmStartIntervalMillis = 0L)
+        val request = RaftPrefetchRequestContext(RaftPrefetchTier.P1)
+        val held = CompletableDeferred<Unit>()
+        val prefetch =
+            async {
+                store.prefetchPrewarm("server-1", "thread-1", "owner-1", request) {
+                    request.beginRequest()?.markSent()
+                    held.await()
+                    DataResult.Content(replyPayload(parentMessageId = "m-prefetch", threadId = "thread-1"))
+                }
+            }
+        runCurrent()
+        var ownFetches = 0
+
+        val open =
+            async {
+                store.takeOverFailedPrewarm("server-1", "thread-1", "owner-1") {
+                    ownFetches += 1
+                    DataResult.Content(replyPayload(parentMessageId = "m-open", threadId = "thread-1"))
+                }
+            }
+        runCurrent()
+        assertTrue(request.takenOverByOpen, "joined and taken over: its later reads go out as the open's")
+        held.complete(Unit)
+
+        assertIs<DataResult.Content<RaftThreadScreenPayload>>(open.await())
+        assertEquals(0, ownFetches)
+        prefetch.await()
+    }
+
+    @Test
+    fun aFailedPrewarmTakeoverWhoseJoinedFlightIsCancelledFetchesItself() = runTest {
+        // Review 4 of #6663: another open's promote cancelled the flight the takeover awaited, and the
+        // CancellationException escaped the still-active open, which silently got no data.
+        val store = SharedThreadPayloadStore(backgroundScope, maxConcurrentPrewarms = 1, prewarmStartIntervalMillis = 0L)
+        val hold = CompletableDeferred<Unit>()
+        val blocker =
+            async {
+                store.prewarm("server-1", "thread-0", "owner-1") {
+                    hold.await()
+                    DataResult.Content(replyPayload(parentMessageId = "m0", threadId = "thread-0"))
+                }
+            }
+        runCurrent()
+        val queued =
+            async {
+                runCatching {
+                    store.prewarm("server-1", "thread-1", "owner-1") {
+                        DataResult.Content(replyPayload(parentMessageId = "m-queued", threadId = "thread-1"))
+                    }
+                }
+            }
+        runCurrent()
+        var ownFetches = 0
+        val open =
+            async {
+                store.takeOverFailedPrewarm("server-1", "thread-1", "owner-1") {
+                    ownFetches += 1
+                    DataResult.Content(replyPayload(parentMessageId = "m-open", threadId = "thread-1"))
+                }
+            }
+        runCurrent()
+        assertFalse(open.isCompleted, "it waits on the queued prewarm")
+
+        assertTrue(store.promoteQueuedPrewarm("server-1", "thread-1", "owner-1"), "another open cancels it")
+        runCurrent()
+
+        assertIs<DataResult.Content<RaftThreadScreenPayload>>(open.await())
+        assertEquals(1, ownFetches)
+        queued.await()
+        hold.complete(Unit)
+        blocker.await()
+    }
+
+    @Test
+    fun aJoinIsRefusedWhenThePrefetchWasAborted() = runTest {
+        val store = SharedThreadPayloadStore(backgroundScope, prewarmStartIntervalMillis = 0L)
+        val request = RaftPrefetchRequestContext(RaftPrefetchTier.P1)
+        val held = CompletableDeferred<Unit>()
+        val prefetch =
+            async {
+                store.prefetchPrewarm("server-1", "thread-1", "owner-1", request) {
+                    request.beginRequest()?.markSent() // on the wire: nothing unsent
+                    held.await()
+                    DataResult.Content(replyPayload(parentMessageId = "m1", threadId = "thread-1"))
+                }
+            }
+        runCurrent()
+        request.abort() // the app went to the background, the flag turned off
+
+        val join = store.joinOrConsumePrewarmWithOutcome("server-1", "thread-1", "owner-1")
+
+        assertEquals(SharedThreadPrewarmJoinOutcome.PrefetchHeld, join.outcome, "its next read would fail: the open fetches itself")
+        assertEquals(null, join.result)
+        assertFalse(request.takenOverByOpen)
+        held.complete(Unit)
+        prefetch.await()
+    }
+
+    @Test
+    fun aJoinThatTookThePrefetchOverAndTimedOutGivesItBackToTheQueue() = runTest {
+        // Review 4 of #6663: after the timeout the detached flight kept sending at the open's priority, and neither an
+        // abort nor the kill switch could stop it.
+        val store = SharedThreadPayloadStore(backgroundScope, prewarmStartIntervalMillis = 0L, prewarmJoinTimeoutMillis = 1_000L)
+        val request = RaftPrefetchRequestContext(RaftPrefetchTier.P1)
+        val held = CompletableDeferred<Unit>()
+        val prefetch =
+            async {
+                store.prefetchPrewarm("server-1", "thread-1", "owner-1", request) {
+                    request.beginRequest()?.markSent()
+                    held.await()
+                    DataResult.Content(replyPayload(parentMessageId = "m1", threadId = "thread-1"))
+                }
+            }
+        runCurrent()
+        val join = async { store.joinOrConsumePrewarmWithOutcome("server-1", "thread-1", "owner-1") }
+        runCurrent()
+        assertTrue(request.takenOverByOpen)
+
+        advanceTimeBy(1_001)
+        runCurrent()
+
+        assertEquals(SharedThreadPrewarmJoinOutcome.JoinTimedOut, join.await().outcome)
+        assertFalse(request.takenOverByOpen, "background work again")
+        request.abort()
+        assertTrue(request.aborted, "an abort or the kill switch stops its later reads")
+        held.complete(Unit)
+        prefetch.await()
     }
 }

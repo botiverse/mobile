@@ -35,7 +35,10 @@ import build.raft.app.network.RaftRequestQueueListener
  * - Priority (#proj-mobile:#604, same rule as [RaftInFlightGetDedupe]): a Background GET the scheduler
  *   has not let out yet (held by the reconnect burst cap) is joined only by another Background ask. A
  *   Foreground or Visible ask sends its own, so an open never waits behind a queued background prefetch
- *   of the same channel; the queued one still answers its own waiters.
+ *   of the same channel; the queued one still answers its own waiters. The same holds while a
+ *   primary-unavailable retry of a Background GET waits for its slot again. A Foreground or Visible ask that
+ *   joins a background prefetch's GET once it is on the wire promotes it ([RaftPrefetchSharedRead.tryJoin]):
+ *   its retry goes out at that ask's priority, and an abort of the prefetch does not end it with the raw answer.
  */
 @RaftCoreInternalApi class RaftChannelDetailGetCoalescer(
     private val ttlMillis: Long = DEFAULT_TTL_MILLIS,
@@ -79,12 +82,16 @@ import build.raft.app.network.RaftRequestQueueListener
     private class Flight(
         val generation: Generation,
         val priority: RaftRequestPriority,
+        /** The sender's read when it is a background prefetch's (#proj-mobile:#604). */
+        val prefetchRead: RaftPrefetchSharedRead?,
     ) {
         val answer = CompletableDeferred<HomeNetworkResponse>()
         var sentNoted: Boolean = false
+        /** A primary-unavailable retry of it waits in the scheduler's Background queue again. */
+        var retryQueued: Boolean = false
 
-        /** A Background GET the scheduler has not let out yet (queued, or not yet admitted). */
-        val unsentBackground: Boolean get() = priority == RaftRequestPriority.Background && !sentNoted
+        /** A Background GET the scheduler has not let out yet (queued, or not yet admitted, or its retry queued). */
+        val unsentBackground: Boolean get() = priority == RaftRequestPriority.Background && (!sentNoted || retryQueued)
     }
 
     private data class CachedEntry(
@@ -193,6 +200,7 @@ import build.raft.app.network.RaftRequestQueueListener
         priority: RaftRequestPriority = RaftRequestPriority.Visible,
         send: suspend () -> HomeNetworkResponse,
     ): HomeNetworkResponse {
+        val prefetchRead = currentCoroutineContext()[RaftPrefetchSharedRead]
         while (true) {
             val now = nowMillis()
             var mine: Flight? = null
@@ -212,13 +220,13 @@ import build.raft.app.network.RaftRequestQueueListener
                                 null
                             } else {
                                 cache.remove(key)
-                                resolveFlightLocked(key, generation, priority).also { (started, _) -> mine = started }.second
+                                resolveFlightLocked(key, generation, priority, prefetchRead).also { (started, _) -> mine = started }.second
                             }
                         } else {
-                            resolveFlightLocked(key, generation, priority).also { (started, _) -> mine = started }.second
+                            resolveFlightLocked(key, generation, priority, prefetchRead).also { (started, _) -> mine = started }.second
                         }
                     } else {
-                        resolveFlightLocked(key, generation, priority).also { (started, _) -> mine = started }.second
+                        resolveFlightLocked(key, generation, priority, prefetchRead).also { (started, _) -> mine = started }.second
                     }
                 }
             if (cachedHit != null) return cachedHit!!
@@ -264,23 +272,35 @@ import build.raft.app.network.RaftRequestQueueListener
 
     private fun queueListener(flight: Flight): RaftRequestQueueListener =
         RaftRequestQueueListener(
-            onQueued = {},
-            onSent = { synchronized(lock) { flight.sentNoted = true } },
+            onQueued = { synchronized(lock) { if (flight.sentNoted) flight.retryQueued = true } },
+            onSent = {
+                synchronized(lock) {
+                    flight.sentNoted = true
+                    flight.retryQueued = false
+                }
+            },
         )
 
-    private fun resolveFlightLocked(key: Key, generation: Generation, priority: RaftRequestPriority): Pair<Flight?, Flight?> {
+    private fun resolveFlightLocked(
+        key: Key,
+        generation: Generation,
+        priority: RaftRequestPriority,
+        prefetchRead: RaftPrefetchSharedRead?,
+    ): Pair<Flight?, Flight?> {
         val existing = flights[key]
         return if (
             existing != null &&
             !existing.answer.isCompleted &&
             existing.generation == generation &&
-            (priority == RaftRequestPriority.Background || !existing.unsentBackground)
+            (priority == RaftRequestPriority.Background || !existing.unsentBackground) &&
+            // Last: a Foreground / Visible joiner promotes a prefetch's read (its retry is theirs).
+            existing.prefetchRead?.tryJoin(priority) != false
         ) {
             joined += 1
             null to existing
         } else {
             // May replace an unsent Background [existing]; it still answers its own waiters.
-            val created = Flight(generation, priority)
+            val created = Flight(generation, priority, prefetchRead)
             flights[key] = created
             sent += 1
             created to null

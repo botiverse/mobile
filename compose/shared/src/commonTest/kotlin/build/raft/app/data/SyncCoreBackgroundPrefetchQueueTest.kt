@@ -856,4 +856,72 @@ class SyncCoreBackgroundPrefetchQueueTest {
         assertEquals(0, h.queue.inFlightCount, "what ran was aborted")
         lease.release()
     }
+
+    @Test
+    fun theFlagOffThenOnPrefetchesTheSameViewportAgainWhenOnlyInFlightWorkWasAborted() = runTest {
+        // Review 4 of #6663: the kill switch cleared the submitted keys only when something was waiting, so the same
+        // viewport re-reported after the flag came back was "unchanged" and never prefetched again.
+        val h = Harness(this, backgroundScope)
+        var calls = 0
+        h.fetcher.answer = { _, request ->
+            calls += 1
+            if (calls == 1) awaitCancellation()
+            request?.sendAnswer(200, null)
+            SyncCorePrefetchFetchOutcome(SyncCorePrefetchResult.Fetched)
+        }
+        h.submit(reply("a"))
+        advanceTimeBy(300)
+        runCurrent()
+        assertEquals(1, h.queue.inFlightCount)
+        assertEquals(emptyList(), h.queue.pendingTargets, "only in-flight work")
+
+        h.enabled = false
+        h.flagRevision.value += 1
+        runCurrent()
+        assertEquals(0, h.queue.inFlightCount, "aborted")
+
+        h.enabled = true
+        h.submit(reply("a"))
+        advanceTimeBy(300)
+        runCurrent()
+        assertEquals(listOf("a", "a"), h.fetchedIds())
+    }
+
+    @Test
+    fun goingToTheBackgroundAndBackPrefetchesTheSameViewportAgain() = runTest {
+        val h = Harness(this, backgroundScope)
+        var calls = 0
+        h.fetcher.answer = { _, request ->
+            calls += 1
+            if (calls == 1) awaitCancellation()
+            request?.sendAnswer(200, null)
+            SyncCorePrefetchFetchOutcome(SyncCorePrefetchResult.Fetched)
+        }
+        h.submit(reply("a"))
+        advanceTimeBy(300)
+        runCurrent()
+        assertEquals(1, h.queue.inFlightCount)
+
+        h.foreground.value = false
+        runCurrent()
+        assertEquals(0, h.queue.inFlightCount)
+        h.foreground.value = true
+        h.submit(reply("a"))
+        advanceTimeBy(300)
+        runCurrent()
+        assertEquals(listOf("a", "a"), h.fetchedIds())
+    }
+
+    @Test
+    fun theSameKeysAgainKeepTheSettleButTakeTheLatestTargetDetails() = runTest {
+        val h = Harness(this, backgroundScope)
+        h.submit(reply("a"))
+        advanceTimeBy(200)
+        h.submit(reply("a").copy(replyCount = 7, unread = true))
+        assertEquals(7, h.queue.pendingTargets.single().replyCount, "the waiting target takes the new reply count")
+        assertTrue(h.queue.pendingTargets.single().unread)
+        advanceTimeBy(100)
+        runCurrent()
+        assertEquals(listOf("a"), h.fetchedIds(), "the settle was not restarted")
+    }
 }
