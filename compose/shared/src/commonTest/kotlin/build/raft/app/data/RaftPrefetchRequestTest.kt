@@ -9,11 +9,15 @@ import build.raft.app.network.RaftRequestScheduler
 import build.raft.app.network.RaftWireTransferProgress
 import build.raft.app.thread.RaftThreadScreenPayload
 import build.raft.app.thread.SharedThreadPayloadStore
-import build.raft.app.thread.SharedThreadPrefetchSource
 import build.raft.app.thread.SharedThreadPrewarmJoinOutcome
+import build.raft.app.network.RaftRequestQueueListener
+import build.raft.app.thread.SharedThreadPrefetchAbortedCode
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
@@ -285,7 +289,10 @@ class RaftPrefetchRequestTest {
         assertFalse(store.promoteQueuedPrewarm("server-1", "thread-1", "owner-1"), "joined, not detached")
         val join = async { store.joinOrConsumePrewarmWithOutcome("server-1", "thread-1", "owner-1") }
         runCurrent()
+        // The queue's abort as it runs (SyncCoreBackgroundPrefetchQueue.abort): the request, then the job.
         request.abort()
+        prefetch.cancel()
+        runCurrent()
         releaseFirst.complete(Unit)
         val joined = join.await()
 
@@ -294,8 +301,321 @@ class RaftPrefetchRequestTest {
         assertEquals(2, executor.calls.size, "one page read and one replies read, no second fetch")
         assertEquals(RaftRequestPriority.Foreground, executor.calls.last().priority)
         assertNull(executor.calls.last().headers[RaftPrefetchHeader])
-        assertEquals(SharedThreadPrefetchSource.Fetched, prefetch.await().source)
+        assertTrue(prefetch.isCancelled, "the queue's job ended; the flight (on the store's scope) served the open")
         assertEquals(1, request.sent)
+    }
+
+    /**
+     * The payload store's prefetch flight on the real client (two reads; the first held on the wire until
+     * [releaseFirst]); opens join with a [joinTimeoutMillis] bound.
+     */
+    private class HeldPrefetchFlight(scope: TestScope, joinTimeoutMillis: Long = 1_000L) {
+        val firstOnTheWire = CompletableDeferred<Unit>()
+        val releaseFirst = CompletableDeferred<Unit>()
+        val executor: RecordingExecutor =
+            RecordingExecutor(
+                onCall = {
+                    if (firstOnTheWire.complete(Unit)) releaseFirst.await()
+                },
+            )
+        val request = RaftPrefetchRequestContext(RaftPrefetchTier.P1)
+        val store = SharedThreadPayloadStore(scope.backgroundScope, prewarmStartIntervalMillis = 0L, prewarmJoinTimeoutMillis = joinTimeoutMillis)
+        var ownFetches = 0
+        lateinit var prefetch: Deferred<*>
+
+        fun start(client: SharedRaftNetworkClient, scope: TestScope) {
+            prefetch =
+                scope.async {
+                    store.prefetchPrewarm("server-1", "thread-1", "owner-1", request) {
+                        withContext(request) {
+                            val page = client.request(DataRequestPriority.Foreground, "messages/channel/thread-1")
+                            val replies = client.request(DataRequestPriority.Foreground, "messages/channel/thread-1/replies")
+                            if (page.code == 200 && replies.code == 200) {
+                                DataResult.Content(replyPayload(parentMessageId = "m1", threadId = "thread-1"))
+                            } else {
+                                DataResult.Error(ScreenError(code = replies.errorBodyText ?: "failed", retryable = true))
+                            }
+                        }
+                    }
+                }
+        }
+
+        /** An open that took a failed prewarm over (no join timeout); its own fetch is counted in [ownFetches]. */
+        fun takeOverOpen(scope: TestScope): Deferred<DataResult<RaftThreadScreenPayload>> =
+            scope.async {
+                store.takeOverFailedPrewarm("server-1", "thread-1", "owner-1") {
+                    ownFetches += 1
+                    DataResult.Content(replyPayload(parentMessageId = "m1", threadId = "thread-1"))
+                }
+            }
+
+        fun joinOpen(scope: TestScope) = scope.async { store.joinOrConsumePrewarmWithOutcome("server-1", "thread-1", "owner-1") }
+    }
+
+    @Test
+    fun twoOpensOnOneFlightTheOneThatTimesOutDoesNotDemoteItForTheOther() = runTest {
+        // Review 5 of #6663: open A's join timed out and gave the prefetch back while open B (a failed-prewarm
+        // takeover, no timeout) still waited on the flight: its second read went out Background with the header.
+        val flight = HeldPrefetchFlight(this)
+        flight.start(client(flight.executor), this)
+        runCurrent()
+        flight.firstOnTheWire.await()
+        val openB = flight.takeOverOpen(this)
+        runCurrent()
+        val openA = flight.joinOpen(this)
+        runCurrent()
+        assertEquals(2, flight.request.openTakeoverHolds, "each open holds the prefetch")
+
+        advanceTimeBy(1_001L)
+        runCurrent()
+        assertEquals(SharedThreadPrewarmJoinOutcome.JoinTimedOut, openA.await().outcome)
+        assertEquals(1, flight.request.openTakeoverHolds)
+        assertTrue(flight.request.takenOverByOpen, "B still waits on it")
+        flight.releaseFirst.complete(Unit)
+
+        assertIs<DataResult.Content<RaftThreadScreenPayload>>(openB.await())
+        assertEquals(0, flight.ownFetches, "B was served by the flight")
+        assertEquals(2, flight.executor.calls.size)
+        assertEquals(RaftRequestPriority.Foreground, flight.executor.calls.last().priority, "still at open priority")
+        assertNull(flight.executor.calls.last().headers[RaftPrefetchHeader])
+    }
+
+    @Test
+    fun anAbortAfterOneOpenGaveThePrefetchBackStillGivesTheRemainingOpenItsData() = runTest {
+        // Review 5 of #6663: after A gave the prefetch back, the queue's abort (request.abort() then job.cancel())
+        // refused the flight's next read; the flight answered prefetch_aborted and B got an error.
+        val flight = HeldPrefetchFlight(this)
+        flight.start(client(flight.executor), this)
+        runCurrent()
+        flight.firstOnTheWire.await()
+        val openB = flight.takeOverOpen(this)
+        runCurrent()
+        val openA = flight.joinOpen(this)
+        runCurrent()
+        advanceTimeBy(1_001L)
+        runCurrent()
+        assertEquals(SharedThreadPrewarmJoinOutcome.JoinTimedOut, openA.await().outcome)
+
+        // The queue's own abort: SyncCoreBackgroundPrefetchQueue.abort(entry) aborts the request, then cancels its job.
+        flight.request.abort()
+        flight.prefetch.cancel()
+        runCurrent()
+        assertFalse(flight.request.aborted, "B still holds it: the abort waits")
+        flight.releaseFirst.complete(Unit)
+
+        assertIs<DataResult.Content<RaftThreadScreenPayload>>(openB.await())
+        assertEquals(0, flight.ownFetches, "no own fetch: the flight answered B")
+        assertEquals(2, flight.executor.calls.size)
+        assertEquals(RaftRequestPriority.Foreground, flight.executor.calls.last().priority)
+        assertTrue(flight.prefetch.isCancelled)
+    }
+
+    @Test
+    fun aJoinedFlightThatEndsAsAnAbortedPrefetchIsTreatedLikeACancelledOne() = runTest {
+        // Review 5 of #6663: a flight answering prefetch_aborted was taken as the open's answer (an error).
+        val store = SharedThreadPayloadStore(backgroundScope, prewarmStartIntervalMillis = 0L, prewarmJoinTimeoutMillis = 60_000L)
+        val request = RaftPrefetchRequestContext(RaftPrefetchTier.P1)
+        val gate = CompletableDeferred<Unit>()
+        val prefetch =
+            async {
+                store.prefetchPrewarm("server-1", "thread-1", "owner-1", request) {
+                    request.beginRequest()?.markSent()
+                    gate.await()
+                    DataResult.Error(ScreenError(code = SharedThreadPrefetchAbortedCode, retryable = true))
+                }
+            }
+        runCurrent()
+        var ownFetches = 0
+        val takeover =
+            async {
+                store.takeOverFailedPrewarm("server-1", "thread-1", "owner-1") {
+                    ownFetches += 1
+                    DataResult.Content(replyPayload(parentMessageId = "m1", threadId = "thread-1"))
+                }
+            }
+        val join = async { store.joinOrConsumePrewarmWithOutcome("server-1", "thread-1", "owner-1") }
+        runCurrent()
+        assertEquals(2, request.openTakeoverHolds)
+        gate.complete(Unit)
+
+        assertIs<DataResult.Content<RaftThreadScreenPayload>>(takeover.await(), "it looked again and fetched itself")
+        assertEquals(1, ownFetches)
+        val joined = join.await()
+        assertEquals(SharedThreadPrewarmJoinOutcome.JoinCancelled, joined.outcome)
+        assertNull(joined.result, "the open fetches itself")
+        assertEquals(0, request.openTakeoverHolds, "both gave their hold back")
+        prefetch.await()
+    }
+
+    @Test
+    fun anOpenCancelledWhileItWaitsOnThePrefetchGivesBackItsHold() = runTest {
+        // Review 5 of #6663 (nit): an open's own cancellation left the prefetch at open priority, unstoppable.
+        val flight = HeldPrefetchFlight(this, joinTimeoutMillis = 60_000L)
+        flight.start(client(flight.executor), this)
+        runCurrent()
+        flight.firstOnTheWire.await()
+        val openB = flight.takeOverOpen(this)
+        val openA = flight.joinOpen(this)
+        runCurrent()
+        assertEquals(2, flight.request.openTakeoverHolds)
+
+        openA.cancel()
+        openB.cancel()
+        runCurrent()
+        assertEquals(0, flight.request.openTakeoverHolds)
+        assertFalse(flight.request.takenOverByOpen)
+        flight.releaseFirst.complete(Unit)
+        flight.prefetch.await()
+
+        assertEquals(RaftRequestPriority.Background, flight.executor.calls.last().priority, "background again")
+        assertEquals("p1", flight.executor.calls.last().headers[RaftPrefetchHeader])
+    }
+
+    @Test
+    fun anAbortAskedWhileOpensHoldThePrefetchAppliesWhenTheLastGivesItBack() {
+        // Review 5 of #6663 (nit): an abort asked during a takeover was forgotten.
+        val request = RaftPrefetchRequestContext(RaftPrefetchTier.P1)
+        assertTrue(request.tryTakeOverForOpen())
+        assertTrue(request.tryTakeOverForOpen())
+        request.abort()
+        assertFalse(request.aborted)
+        request.releaseOpenTakeover()
+        assertFalse(request.aborted, "one open still holds it")
+        request.releaseOpenTakeover()
+        assertTrue(request.aborted, "the remembered abort applies")
+        assertFalse(request.tryTakeOverForOpen())
+        request.releaseOpenTakeover() // an extra release is a no-op
+        assertEquals(0, request.openTakeoverHolds)
+    }
+
+    @Test
+    fun aForegroundAskBetweenABackgroundRetryDecisionAndItsQueueingSendsItsOwn() = runTest {
+        // Review 5 of #6663: the retry decision read "no joiner" and only later did the scheduler flag the retry
+        // queued; an open joining in between waited behind the Background retry.
+        val dedupe = RaftInFlightGetDedupe(nowMillis = { testScheduler.currentTime })
+        val key =
+            RaftInFlightGetDedupe.Key(
+                baseUrl = "https://api.raft.build/api",
+                path = "messages/channel/thread-1",
+                query = emptyList(),
+                serverIdOverride = null,
+                headers = emptyList(),
+                authority = null,
+                sessionUserId = "user-1",
+                sessionServerId = "server-1",
+            )
+        assertForegroundAskSendsItsOwnAfterABackgroundRetryDecision(
+            share = { priority, send -> dedupe.run(key, priority, send) },
+        )
+    }
+
+    @Test
+    fun aForegroundAskBetweenABackgroundRetryDecisionAndItsQueueingSendsItsOwnChannelDetail() = runTest {
+        val coalescer = RaftChannelDetailGetCoalescer(nowMillis = { testScheduler.currentTime })
+        val key = RaftChannelDetailGetCoalescer.Key("https://api.raft.build/api", "user-1", "identity", "server-1", "channel-1")
+        assertForegroundAskSendsItsOwnAfterABackgroundRetryDecision(
+            share = { priority, send -> coalescer.run(key, priority, send) },
+        )
+    }
+
+    private suspend fun TestScope.assertForegroundAskSendsItsOwnAfterABackgroundRetryDecision(
+        share: suspend (RaftRequestPriority, suspend () -> HomeNetworkResponse) -> HomeNetworkResponse,
+    ) {
+        val request = RaftPrefetchRequestContext(RaftPrefetchTier.P1)
+        val read = RaftPrefetchSharedRead(DataRequestPriority.Foreground, emptyMap(), request.headers(), answeredForOpenAtStart = false)
+        val decided = CompletableDeferred<Unit>()
+        val queueIt = CompletableDeferred<Unit>()
+        val prefetchRead =
+            async {
+                withContext(request + read) {
+                    share(RaftRequestPriority.Background) {
+                        val listener = currentCoroutineContext()[RaftRequestQueueListener]!!
+                        listener.onSent() // the first attempt left; it was answered primary-unavailable
+                        assertIs<RaftPrefetchRetryRoute.Background>(read.decideRetry { request.beginRetry() })
+                        decided.complete(Unit)
+                        queueIt.await() // the retry has not reached the scheduler's queue yet
+                        listener.onQueued()
+                        HomeNetworkResponse(code = 200, bodyText = "{}")
+                    }
+                }
+            }
+        runCurrent()
+        decided.await()
+        var ownSent = 0
+        val open = async { share(RaftRequestPriority.Foreground) { ownSent += 1; HomeNetworkResponse(code = 200, bodyText = "{}") } }
+        runCurrent()
+        assertTrue(open.isCompleted, "it did not wait on the Background retry")
+        assertEquals(1, ownSent, "it sent its own")
+        queueIt.complete(Unit)
+        prefetchRead.await()
+    }
+
+    @Test
+    fun aForegroundAskDuringAQueuedBackgroundRetrySendsItsOwn() = runTest {
+        val scheduler = RaftRequestScheduler(nowMillis = { testScheduler.currentTime })
+        val sleeping = CompletableDeferred<Unit>()
+        val wake = CompletableDeferred<Unit>()
+        val holdOther = CompletableDeferred<Unit>()
+        val executor =
+            PathExecutor(
+                answer = { path, index -> if (path.contains("thread-1") && index == 0) primaryUnavailable else null },
+                onCall = { path -> if (path.contains("channels/other")) holdOther.await() },
+            )
+        val client = client(executor, primaryRetrySleep = { sleeping.complete(Unit); wake.await() }, scheduler = scheduler)
+        val request = RaftPrefetchRequestContext(RaftPrefetchTier.P1)
+        val prefetch = async { withContext(request) { client.request(DataRequestPriority.Foreground, "messages/channel/thread-1") } }
+        runCurrent()
+        sleeping.await()
+        // A reconnect burst: one Background slot, taken by another read.
+        scheduler.limitBackgroundFor(durationMillis = 15_000L, maxInFlight = 1)
+        val other = async { client.request(DataRequestPriority.Background, "channels/other") }
+        runCurrent()
+        wake.complete(Unit)
+        runCurrent()
+        assertEquals(1, executor.calls.count { it.url.contains("thread-1") }, "the retry waits for a Background slot")
+
+        val open = async { client.request(DataRequestPriority.Foreground, "messages/channel/thread-1") }
+        runCurrent()
+        assertTrue(open.isCompleted, "the open did not wait behind the queued retry")
+        assertEquals(200, open.await().code)
+        val own = executor.calls.last { it.url.contains("thread-1") }
+        assertEquals(RaftRequestPriority.Foreground, own.priority)
+        assertNull(own.headers[RaftPrefetchHeader])
+
+        holdOther.complete(Unit)
+        other.await()
+        assertEquals(200, prefetch.await().code)
+        assertEquals(RaftRequestPriority.Background, executor.calls.last { it.url.contains("thread-1") }.priority, "the prefetch's own retry")
+    }
+
+    private class PathExecutor(
+        private val answer: (String, Int) -> RaftHttpExecutorResponse?,
+        private val onCall: suspend (String) -> Unit,
+    ) : RaftHttpExecutor {
+        val calls = mutableListOf<Call>()
+
+        override suspend fun execute(
+            priority: RaftRequestPriority,
+            url: String,
+            method: String,
+            headers: Map<String, String>,
+            bodyText: String?,
+            jsonBody: Boolean
+        ): RaftHttpExecutorResponse {
+            val index = calls.count { it.url == url }
+            calls += Call(priority, url, method.uppercase(), headers)
+            onCall(url)
+            return answer(url, index) ?: RaftHttpExecutorResponse(code = 200, bodyText = "{}", errorBodyText = null)
+        }
+
+        override suspend fun executeMultipart(
+            priority: RaftRequestPriority,
+            url: String,
+            fields: Map<String, String>,
+            files: List<MultipartFile>,
+            headers: Map<String, String>,
+            onUploadProgress: ((RaftWireTransferProgress) -> Unit)?
+        ): RaftHttpExecutorResponse = error("unused")
     }
 
     /** The prefetch's first read is on the wire and held until [release]; a later index answers 200. */
@@ -482,6 +802,7 @@ class RaftPrefetchRequestTest {
         primaryRetrySleep: suspend (Long) -> Unit = {},
         inFlightGets: RaftInFlightGetDedupe = RaftInFlightGetDedupe(nowMillis = { testScheduler.currentTime }),
         channelDetailCoalescer: RaftChannelDetailGetCoalescer = RaftChannelDetailGetCoalescer(nowMillis = { testScheduler.currentTime }),
+        scheduler: RaftRequestScheduler = RaftRequestScheduler(nowMillis = { testScheduler.currentTime }),
     ): SharedRaftNetworkClient =
         SharedRaftNetworkClient(
             sessionStore =
@@ -495,7 +816,7 @@ class RaftPrefetchRequestTest {
                     )
                 ),
             baseUrlProvider = { "https://api.raft.build/api" },
-            requestScheduler = RaftRequestScheduler(nowMillis = { testScheduler.currentTime }),
+            requestScheduler = scheduler,
             executor = executor,
             inFlightGets = inFlightGets,
             channelDetailCoalescer = channelDetailCoalescer,

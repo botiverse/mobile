@@ -49,8 +49,11 @@ import kotlinx.coroutines.Job
  * (a Background read the scheduler still holds, e.g. behind the reconnect burst cap, or a read joined to a
  * flight that has not answered, a primary-unavailable retry included) and it was not aborted: from then on
  * its requests go out at the open's priority, without the header, so the open never waits behind the
- * background lane. A taken-over prefetch is the open's load: [abort] no longer touches it, until the open gives
- * it back ([releaseOpenTakeover], its join timed out): from then on it is a background prefetch again.
+ * background lane. A taken-over prefetch is the open's load: [abort] no longer touches it (it is remembered),
+ * until every open that took it over gives it back ([releaseOpenTakeover]: its join timed out, its flight was
+ * cancelled, the open itself went away): from then on it is a background prefetch again, and a remembered
+ * abort applies. Several opens can hold one prefetch at once (each [tryTakeOverForOpen] that returned true
+ * is one hold); only the last release demotes it.
  */
 @RaftCoreInternalApi class RaftPrefetchRequestContext(val tier: RaftPrefetchTier) : AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<RaftPrefetchRequestContext>
@@ -63,7 +66,10 @@ import kotlinx.coroutines.Job
     private var abortedFlag = false
     private var trackedJobs: List<Job> = emptyList()
     private var unsentCount = 0
-    private var takenOverFlag = false
+    /** Opens holding this prefetch ([tryTakeOverForOpen] true, not yet [releaseOpenTakeover]d). */
+    private var openHolds = 0
+    /** [abort] was asked while an open held the prefetch: it applies once the last hold is released. */
+    private var abortRequestedFlag = false
 
     /**
      * Requests this prefetch put on the wire itself (a read joined to another flight or answered from cache is
@@ -87,12 +93,13 @@ import kotlinx.coroutines.Job
     val aborted: Boolean get() = synchronized(lock) { abortedFlag }
 
     /**
-     * Stops this prefetch: later requests inside it are refused before they are sent. A no-op once an open
-     * took it over ([tryTakeOverForOpen]): its flight is that open's load now, and an app backgrounded for a
-     * moment, a flag flip or another queue decision must not fail the open's reads.
+     * Stops this prefetch: later requests inside it are refused before they are sent. Deferred while an open
+     * holds it ([tryTakeOverForOpen]): its flight is that open's load now, and an app backgrounded for a
+     * moment, a flag flip or another queue decision must not fail the open's reads. The abort is remembered
+     * and applies when the last open gives the prefetch back ([releaseOpenTakeover]).
      */
     fun abort() {
-        synchronized(lock) { if (!takenOverFlag) abortedFlag = true }
+        synchronized(lock) { if (openHolds > 0) abortRequestedFlag = true else abortedFlag = true }
     }
 
     /** [job] does part of this prefetch outside the queue's own coroutine; see [awaitTracked]. */
@@ -111,16 +118,28 @@ import kotlinx.coroutines.Job
     }
 
     /**
-     * The open that took this prefetch over stopped waiting for it (its join timed out, it fetches itself):
-     * the detached flight is background work again. Its later reads and retries go out as Background with
-     * the header, and [abort] (owner change, app backgrounded, the kill switch) stops them again.
+     * One open that took this prefetch over stopped waiting for it (its join timed out, the flight was cancelled
+     * or aborted under it, the open itself was cancelled): it gives back its hold. When that was the last hold,
+     * the detached flight is background work again: its later reads and retries go out as Background with the
+     * header, an [abort] asked meanwhile applies now, and a later [abort] (owner change, app backgrounded, the
+     * kill switch) stops them again. Each true [tryTakeOverForOpen] is released at most once by its caller.
      */
     fun releaseOpenTakeover() {
-        synchronized(lock) { takenOverFlag = false }
+        synchronized(lock) {
+            if (openHolds == 0) return
+            openHolds -= 1
+            if (openHolds == 0 && abortRequestedFlag) {
+                abortRequestedFlag = false
+                abortedFlag = true
+            }
+        }
     }
 
-    /** True once an open took this prefetch over ([tryTakeOverForOpen]). */
-    val takenOverByOpen: Boolean get() = synchronized(lock) { takenOverFlag }
+    /** True while at least one open holds this prefetch ([tryTakeOverForOpen]). */
+    val takenOverByOpen: Boolean get() = synchronized(lock) { openHolds > 0 }
+
+    /** Opens holding this prefetch now. */
+    val openTakeoverHolds: Int get() = synchronized(lock) { openHolds }
 
     /** Requests of this prefetch started but not yet let out by the scheduler (or not yet answered, when joined). */
     val unsentRequests: Int get() = synchronized(lock) { unsentCount }
@@ -140,22 +159,31 @@ import kotlinx.coroutines.Job
 
     private fun begin(countsAsSent: Boolean): RaftPrefetchSendTicket? =
         synchronized(lock) {
-            if (takenOverFlag) return null
+            if (openHolds > 0) return null
             unsentCount += 1
             RaftPrefetchSendTicket(this, countsAsSent)
         }
 
     /**
      * An open wants this prefetch's answer. True (and every later request goes out at the open's priority)
-     * only when no request of it waits unsent and it was not aborted; false: the open must fetch for itself.
+     * when another open already holds it, or when no request of it waits unsent and it was not aborted; false:
+     * the open must fetch for itself. A true answer is one hold: the caller gives it back with
+     * [releaseOpenTakeover] when it stops waiting for the prefetch without its answer.
      */
     fun tryTakeOverForOpen(): Boolean =
         synchronized(lock) {
-            if (takenOverFlag) return true
+            if (openHolds > 0) {
+                openHolds += 1
+                return true
+            }
             if (abortedFlag || unsentCount > 0) return false
-            takenOverFlag = true
+            openHolds = 1
             true
         }
+
+    /** What [tryTakeOverForOpen] would answer now, without taking a hold. */
+    fun canTakeOverForOpen(): Boolean =
+        synchronized(lock) { openHolds > 0 || (!abortedFlag && unsentCount == 0) }
 
     internal fun ticketSent(ticket: RaftPrefetchSendTicket) {
         synchronized(lock) {
@@ -233,16 +261,18 @@ import kotlinx.coroutines.Job
     private var joinedPriority: RaftRequestPriority? = null
     private var closedToJoiners = false
     private var answeredForOpenFlag = answeredForOpenAtStart
+    private var backgroundRetryPendingFlag = false
 
     /**
      * A caller asking at [priority] would take this read's answer. A Background one always may (nothing to
      * promote). A Foreground / Visible one promotes the read, unless the aborted prefetch already stopped it
-     * ([closeForAbort]): false, and that caller sends its own request.
+     * ([closeForAbort]) or a Background retry of it was already decided and has not left yet
+     * ([backgroundRetryPending]): false, and that caller sends its own request.
      */
     fun tryJoin(priority: RaftRequestPriority): Boolean {
         if (priority == RaftRequestPriority.Background) return true
         synchronized(lock) {
-            if (closedToJoiners) return false
+            if (closedToJoiners || backgroundRetryPendingFlag) return false
             val current = joinedPriority
             if (current == null || priority.ordinal < current.ordinal) joinedPriority = priority
             return true
@@ -263,12 +293,51 @@ import kotlinx.coroutines.Job
             true
         }
 
+    /**
+     * A primary-unavailable retry of this read is decided, atomically with [tryJoin]: a Foreground / Visible
+     * joiner already there makes it [RaftPrefetchRetryRoute.Joined] (at that joiner's priority). Otherwise
+     * [beginBackground] (the prefetch's [RaftPrefetchRequestContext.beginRetry]) is asked: a ticket makes it a
+     * Background retry and, until it leaves ([noteSent]), no Foreground / Visible caller may join (each sends
+     * its own instead of waiting behind the background lane); no ticket (an open holds the prefetch) makes it
+     * the open's read.
+     */
+    fun decideRetry(beginBackground: () -> RaftPrefetchSendTicket?): RaftPrefetchRetryRoute =
+        synchronized(lock) {
+            val joined = joinedPriority
+            if (joined != null) return RaftPrefetchRetryRoute.Joined(joined)
+            val ticket = beginBackground() ?: return RaftPrefetchRetryRoute.Open
+            backgroundRetryPendingFlag = true
+            RaftPrefetchRetryRoute.Background(ticket)
+        }
+
+    /** An attempt of this read left for the wire: a decided Background retry no longer waits. */
+    fun noteSent() {
+        synchronized(lock) { backgroundRetryPendingFlag = false }
+    }
+
+    /**
+     * True from a Background retry's decision ([decideRetry]) until it leaves: an in-flight sharing's view of
+     * whether the retry it sees queued waits in the background lane (false: it was promoted, and a
+     * Foreground / Visible ask may join it).
+     */
+    val backgroundRetryPending: Boolean get() = synchronized(lock) { backgroundRetryPendingFlag }
+
     internal fun noteAnsweredForOpen() {
         synchronized(lock) { answeredForOpenFlag = true }
     }
 
     /** True once an attempt of this read went out as an open's or a joiner's: its answer is not the prefetch's. */
     val answeredForOpen: Boolean get() = synchronized(lock) { answeredForOpenFlag }
+}
+
+/** How [RaftPrefetchSharedRead.decideRetry] sends a primary-unavailable retry. */
+@RaftCoreInternalApi sealed interface RaftPrefetchRetryRoute {
+    /** At the priority of the Foreground / Visible caller that joined the read. */
+    class Joined(val priority: RaftRequestPriority) : RaftPrefetchRetryRoute
+    /** As the prefetch's own Background read, waiting for the scheduler under [ticket]. */
+    class Background(val ticket: RaftPrefetchSendTicket) : RaftPrefetchRetryRoute
+    /** As the read of the open that holds the prefetch. */
+    object Open : RaftPrefetchRetryRoute
 }
 
 /** 429 outranks 5xx, which outranks no answer, which outranks everything else. */

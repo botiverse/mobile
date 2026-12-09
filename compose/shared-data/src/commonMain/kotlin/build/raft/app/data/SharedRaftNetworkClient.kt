@@ -575,6 +575,9 @@ import kotlin.time.TimeSource
      *   without the header).
      * - Otherwise it is the prefetch's: Background with the header, waiting for the scheduler again under a new
      *   ticket (an open cannot take the prefetch over while it waits).
+     * The joiner check and the Background decision are one step ([RaftPrefetchSharedRead.decideRetry]): a
+     * Foreground / Visible ask arriving after a Background retry was decided, until it leaves, is refused and
+     * sends its own request rather than waiting behind the background lane.
      */
     private fun prefetchRetryAttempt(
         previous: PrefetchReadAttempt,
@@ -583,19 +586,20 @@ import kotlin.time.TimeSource
     ): PrefetchReadAttempt {
         prefetchRead ?: return previous
         prefetch ?: return previous
-        val joined = prefetchRead.joinedForegroundPriority?.toDataPriority()
-        if (joined != null) {
-            prefetchRead.noteAnsweredForOpen()
-            val open = prefetchRead.openPriority.takeIf { prefetch.takenOverByOpen }
-            val retryPriority = if (open != null && open.ordinal < joined.ordinal) open else joined
-            return PrefetchReadAttempt(retryPriority, prefetchRead.openHeaders, ticket = null)
-        }
-        val ticket = prefetch.beginRetry()
-        return if (ticket != null) {
-            PrefetchReadAttempt(DataRequestPriority.Background, prefetchRead.prefetchHeaders, ticket)
-        } else {
-            prefetchRead.noteAnsweredForOpen()
-            PrefetchReadAttempt(prefetchRead.openPriority, prefetchRead.openHeaders, ticket = null)
+        return when (val route = prefetchRead.decideRetry { prefetch.beginRetry() }) {
+            is RaftPrefetchRetryRoute.Joined -> {
+                prefetchRead.noteAnsweredForOpen()
+                val joined = route.priority.toDataPriority()
+                val open = prefetchRead.openPriority.takeIf { prefetch.takenOverByOpen }
+                val retryPriority = if (open != null && open.ordinal < joined.ordinal) open else joined
+                PrefetchReadAttempt(retryPriority, prefetchRead.openHeaders, ticket = null)
+            }
+            is RaftPrefetchRetryRoute.Background ->
+                PrefetchReadAttempt(DataRequestPriority.Background, prefetchRead.prefetchHeaders, route.ticket)
+            RaftPrefetchRetryRoute.Open -> {
+                prefetchRead.noteAnsweredForOpen()
+                PrefetchReadAttempt(prefetchRead.openPriority, prefetchRead.openHeaders, ticket = null)
+            }
         }
     }
 
@@ -649,6 +653,8 @@ import kotlin.time.TimeSource
                 }
                 // #proj-mobile:#604: a prefetch read this coroutine itself puts on the wire (not one it joined).
                 currentCoroutineContext()[RaftPrefetchSendTicket]?.markSent()
+                // A decided Background retry is on the wire now: Foreground / Visible asks may join it again.
+                currentCoroutineContext()[RaftPrefetchSharedRead]?.noteSent()
                 val transportResponse =
                     authMiddleware(requestBaseUrl).request(
                         serverIdOverride = serverIdOverride,

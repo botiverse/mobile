@@ -90,8 +90,15 @@ import build.raft.app.network.RaftRequestQueueListener
         /** A primary-unavailable retry of it waits in the scheduler's Background queue again. */
         var retryQueued: Boolean = false
 
-        /** A Background GET the scheduler has not let out yet (queued, or not yet admitted, or its retry queued). */
-        val unsentBackground: Boolean get() = priority == RaftRequestPriority.Background && (!sentNoted || retryQueued)
+        /**
+         * A Background GET the scheduler has not let out yet (queued, or not yet admitted, or its retry queued in
+         * the Background lane). A prefetch read's retry promoted for a joiner or an open (#proj-mobile:#604) is
+         * queued at that priority, not Background: a later Foreground / Visible ask joins it.
+         */
+        val unsentBackground: Boolean
+            get() =
+                priority == RaftRequestPriority.Background &&
+                    (!sentNoted || (retryQueued && prefetchRead?.backgroundRetryPending != false))
     }
 
     private data class CachedEntry(

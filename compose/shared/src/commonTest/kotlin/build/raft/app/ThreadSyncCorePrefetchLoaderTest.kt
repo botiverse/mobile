@@ -291,8 +291,12 @@ class ThreadSyncCorePrefetchLoaderTest {
         runCurrent()
 
         assertFalse(store.promoteQueuedPrewarm("server-1", "thread-1", "owner-1"), "joined, not detached")
-        assertTrue(request.takenOverByOpen, "its later reads go out as the open's")
+        // Review 5 of #6663: the promote only looks; the join takes the one hold of this open (and gives it back).
+        assertFalse(request.takenOverByOpen, "the promote takes no hold")
         val join = async { store.joinOrConsumePrewarmWithOutcome("server-1", "thread-1", "owner-1") }
+        runCurrent()
+        assertTrue(request.takenOverByOpen, "its later reads go out as the open's")
+        assertEquals(1, request.openTakeoverHolds, "one hold per open")
         held.complete(Unit)
         assertIs<DataResult.Content<RaftThreadScreenPayload>>(join.await().result)
         assertEquals(SharedThreadPrefetchSource.Fetched, prefetch.await().source)
