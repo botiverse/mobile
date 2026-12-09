@@ -257,14 +257,14 @@ import kotlin.random.Random
                 "refresh_attempt_ambiguous action=preserve_session reason=replay_window_elapsed " +
                     "requestReason=$safeReason caller=$safeCaller elapsedMs=$elapsedMillis"
             )
-            return ambiguousRefreshFailure("refresh_replay_window_elapsed")
+            return ambiguousRefreshFailure("refresh_replay_window_elapsed", first as? AuthApiResult.Failure)
         }
         criticalLogger(
             "refresh_attempt_ambiguous action=retry_same_token " +
                 "reason=$safeReason caller=$safeCaller elapsedMs=$elapsedMillis"
         )
         val retry = refreshAttempt(refreshToken, attempt)
-            ?: return ambiguousRefreshFailure("refresh_retry_timeout")
+            ?: return ambiguousRefreshFailure("refresh_retry_timeout", first as? AuthApiResult.Failure)
         return retry
     }
 
@@ -287,11 +287,17 @@ import kotlin.random.Random
     private fun AuthApiResult<AuthRefreshResponse>.isAmbiguousTransportFailure(): Boolean =
         this is AuthApiResult.Failure && code == 0
 
-    private fun ambiguousRefreshFailure(contractCode: String): AuthApiResult.Failure =
+    /**
+     * [firstAttempt]: the status-less failure of the first attempt, if it had one. Its transport
+     * diagnostics stay on the answer (#proj-mobile:#602): why the refresh got no reply (gate-blocked,
+     * cancelled, reset), not just that the coordinator gave up on it.
+     */
+    private fun ambiguousRefreshFailure(contractCode: String, firstAttempt: AuthApiResult.Failure? = null): AuthApiResult.Failure =
         AuthApiResult.Failure(
             code = 0,
             errorBodyText = """{"error":"network_timeout","message":"refresh result is ambiguous"}""",
             contractCode = contractCode,
+            transportDiagnostics = firstAttempt?.transportDiagnostics,
         )
 
     private suspend fun cleanupFlight(

@@ -451,7 +451,14 @@ private fun AuthApiResult.Failure.refreshFailureKind(): String {
             "detail=caller_cancelled" in diag ||
             body.startsWith("network_request_lifecycle_retired") ||
             body.startsWith("network_cancelled") -> "cancelled"
-        else -> classifyMobileHttpFailure(0, errorBodyText, transportDiagnostics)?.errorCode?.wireValue ?: "other"
+        // The transport's own facts first: an ambiguous refresh carries the coordinator's
+        // `network_timeout` body over the first attempt's diagnostics (a reset stays a reset).
+        else ->
+            transportDiagnostics?.let { classifyMobileHttpFailure(0, null, it)?.errorCode }
+                ?.takeIf { it != MobileHttpErrorCode.Other }
+                ?.wireValue
+                ?: classifyMobileHttpFailure(0, errorBodyText, transportDiagnostics)?.errorCode?.wireValue
+                ?: "other"
     }
 }
 

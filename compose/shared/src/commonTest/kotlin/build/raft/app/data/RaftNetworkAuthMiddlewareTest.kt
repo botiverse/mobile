@@ -817,6 +817,39 @@ class RaftNetworkAuthMiddlewareTest {
     }
 
     @Test
+    fun aFailedRefreshsOwnTransportFactsNameItsFailureOverTheCoordinatorsTimeoutBody() = runBlocking {
+        val nowMs = 1_800_000_000_000L
+        val expiredJwt = testJwt(iatSec = (nowMs / 1_000L) - 1_200L, expSec = (nowMs / 1_000L) - 300L)
+        val clock = RaftAccessTokenClock()
+        clock.learnFromFreshToken(expiredJwt, nowMs - 1_200_000L)
+        val store = InMemoryRaftAuthSessionStore(sampleSession(accessToken = expiredJwt, refreshToken = "refresh-reset"))
+        val middleware =
+            RaftNetworkAuthMiddleware(
+                sessionStore = store,
+                authApi =
+                    FakeAuthApi(
+                        refreshTokenAssertion = "refresh-reset",
+                        refreshResult =
+                            AuthApiResult.Failure(
+                                code = 0,
+                                errorBodyText = """{"error":"network_timeout","message":"refresh result is ambiguous"}""",
+                                contractCode = "refresh_replay_window_elapsed",
+                                transportDiagnostics = "engine=ktor_darwin status=none kind=UNKNOWN rawCode=none detail=reason=DarwinHttpRequestException_detail=Error_Domain=NSURLErrorDomain_Code=-1005 reusedConnection=true",
+                            ),
+                    ),
+                accessTokenClock = clock,
+                nowMillis = { nowMs },
+            )
+
+        val response = middleware.request(serverIdOverride = ServerId("server-1")) { error("never sent") }
+
+        val diagnostics = assertNotNull(response.transportDiagnostics)
+        assertTrue(diagnostics.contains("$AUTH_REFRESH_FAILURE_KEY=reset"), diagnostics)
+        assertTrue(diagnostics.contains("reusedConnection=true"), diagnostics)
+        assertTrue(diagnostics.endsWith("refreshContract=refresh_replay_window_elapsed"), diagnostics)
+    }
+
+    @Test
     fun proactiveRefreshFailureOnUncalibratedClockFallsThroughOnceWithoutLooping() = runBlocking {
         val nowMs = 1_800_000_000_000L
         val skewedJwt = testJwt(iatSec = (nowMs / 1_000L) - 1_200L, expSec = (nowMs / 1_000L) - 300L)

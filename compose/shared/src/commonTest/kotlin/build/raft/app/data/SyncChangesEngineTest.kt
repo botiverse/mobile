@@ -153,6 +153,9 @@ class SyncChangesEngineTest {
                 )
             assertEquals(code, result.code)
             assertFalse(result.needsFullRefetchFallback, code)
+            assertFalse(result.cursorKept, code)
+            assertNull(cursors.read(syncTestScope), code)
+            assertEquals(0, cursors.failures(syncTestScope), code)
         }
     }
 
