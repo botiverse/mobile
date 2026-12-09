@@ -2,7 +2,7 @@
 type: added
 area: navigation
 platforms: [android, ios, desktop]
-pull_request: TBD
+pull_request: 6664
 rollout: full
 ---
 
