@@ -3,6 +3,7 @@ type: fixed
 area: messages
 platforms: [android, ios, desktop]
 rollout: full
+pull_request: 6669
 ---
 
 ## zh-CN
