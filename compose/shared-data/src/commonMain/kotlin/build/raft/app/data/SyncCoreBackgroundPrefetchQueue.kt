@@ -565,9 +565,12 @@ import kotlinx.serialization.json.JsonPrimitive
         data object Idle : Decision
     }
 
+    /**
+     * Gives back a key the pump reserved but did not start. No [poke]: only the pump reserves, and a poke
+     * from inside [step] would wake its own wait at once (a busy loop while it waits for a token).
+     */
     private fun release(key: String, entry: InFlight) {
         synchronized(lock) { if (inFlight[key] === entry) inFlight.remove(key) }
-        poke()
     }
 
     private suspend fun skipReason(
@@ -640,11 +643,7 @@ import kotlinx.serialization.json.JsonPrimitive
                 }
                 job
             }
-        if (job == null) {
-            poke()
-            return
-        }
-        job.start()
+        job?.start()
     }
 
     private suspend fun runPrefetch(

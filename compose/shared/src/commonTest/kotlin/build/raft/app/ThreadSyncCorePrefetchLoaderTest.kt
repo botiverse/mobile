@@ -152,6 +152,7 @@ class ThreadSyncCorePrefetchLoaderTest {
         val target: SyncCorePrefetchTarget,
     )
 
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     private fun TestScope.prefetchRig(readyClock: TestTimeSource = TestTimeSource()): PrefetchRig {
         val readScope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
         val readReceipts = RecordingReadReceiptRepository(DataResult.Content(ReadReceiptResult()))
