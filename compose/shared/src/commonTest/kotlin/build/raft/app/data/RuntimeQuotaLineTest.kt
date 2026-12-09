@@ -2,6 +2,7 @@ package build.raft.app.data
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 
 /**
@@ -158,5 +159,77 @@ class RuntimeQuotaLineTest {
         assertEquals(RuntimeAccountUsageViewer("u1", canEditMachines = true), runtimeAccountUsageViewerFor(session("owner")))
         assertEquals(RuntimeAccountUsageViewer("u1", canEditMachines = false), runtimeAccountUsageViewerFor(session("member")))
         assertNull(runtimeAccountUsageViewerFor(null))
+    }
+
+    private fun windowsLine(provider: RuntimeAccountUsageProvider, vararg windows: RuntimeAccountUsageWindow, plan: String? = "max", health: RuntimeAccountUsageHealth = RuntimeAccountUsageHealth.Ok): String? =
+        summarizeRuntimeQuotaWindows(provider, RuntimeAccountUsageAccount("acct", plan, null, health, windows.toList()))
+            ?.let { formatRuntimeQuotaLine(it, zh) { "3 小时后" } }
+
+    @Test
+    fun serverPickedWindowsShowEveryWindowInTheGivenOrder() {
+        // slock #18719 / #wg-agent-migration:#46: Antigravity names windows by model group; none is dropped.
+        assertEquals(
+            "Antigravity Pro · Gemini Models · Weekly 已用 40% · Gemini Models · 5h 已用 12%",
+            windowsLine(
+                RuntimeAccountUsageProvider.Antigravity,
+                window("Gemini Models · Weekly", 0.4),
+                window("Gemini Models · 5h", 0.12),
+                plan = "pro",
+            ),
+        )
+        // Recognised names translate; per-model and unknown windows keep their own label; order kept.
+        assertEquals(
+            "Claude Max · 本周 已用 60% · Current week (Opus) 已用 90% · 5 小时 已用 28%",
+            windowsLine(
+                RuntimeAccountUsageProvider.Claude,
+                window("Current week (all models)", 0.6),
+                window("Current week (Opus)", 0.9),
+                window("Current session", 0.28),
+            ),
+        )
+        assertEquals(
+            "Codex Pro · 5 小时 已用 10% · 本周 已用 50% · GPT-5.3-Codex-Spark · 5 hours 已用 70%",
+            windowsLine(
+                RuntimeAccountUsageProvider.Codex,
+                window("Codex · 5 hours", 0.1),
+                window("Codex · 1 week", 0.5),
+                window("GPT-5.3-Codex-Spark · 5 hours", 0.7),
+                plan = "pro",
+            ),
+        )
+    }
+
+    @Test
+    fun serverPickedWindowsKeepTheLineStates() {
+        assertEquals(
+            "Antigravity · Claude and GPT models · 5h 已用完，3 小时后恢复 · Claude and GPT models · Weekly 已用 30%",
+            windowsLine(
+                RuntimeAccountUsageProvider.Antigravity,
+                window("Claude and GPT models · 5h", 1.0, RuntimeAccountUsageWindowStatus.LimitReached, "2026-10-23T05:00:00Z"),
+                window("Claude and GPT models · Weekly", 0.3),
+                plan = null,
+                health = RuntimeAccountUsageHealth.RateLimited,
+            ),
+        )
+        val parts =
+            runtimeQuotaLineParts(
+                assertNotNull(
+                    summarizeRuntimeQuotaWindows(
+                        RuntimeAccountUsageProvider.Antigravity,
+                        RuntimeAccountUsageAccount("acct", null, null, RuntimeAccountUsageHealth.RateLimited, listOf(window("Gemini Models · 5h", 1.0, RuntimeAccountUsageWindowStatus.LimitReached))),
+                    )
+                ),
+                zh,
+            ) { null }
+        assertEquals(listOf(false, true), parts.map { it.usedUp })
+        // An unreadable window is left out, not shown as 0%.
+        assertEquals(
+            "Claude Max · 5 小时 已用 28%",
+            windowsLine(RuntimeAccountUsageProvider.Claude, window("Current week (all models)", null, RuntimeAccountUsageWindowStatus.Unavailable), window("Current session", 0.28)),
+        )
+        // Needs attention; a healthy account with nothing readable has no line.
+        assertEquals("Claude Max · 需要处理", windowsLine(RuntimeAccountUsageProvider.Claude, window("Current session", 0.28), health = RuntimeAccountUsageHealth.ReauthRequired))
+        assertNull(windowsLine(RuntimeAccountUsageProvider.Claude))
+        assertEquals("Claude Max · 需要处理", windowsLine(RuntimeAccountUsageProvider.Claude, health = RuntimeAccountUsageHealth.RateLimited))
     }
 }

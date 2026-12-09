@@ -64,6 +64,9 @@ import build.raft.app.data.AgentMigrationTargetEligibility
 import build.raft.app.data.AgentMigrationTargetSort
 import build.raft.app.data.ComputerSizeStatus
 import build.raft.app.data.RuntimeAccountUsageLoad
+import build.raft.app.data.RuntimeAccountUsageProvider
+import build.raft.app.data.RuntimeQuotaSummary
+import build.raft.app.data.summarizeRuntimeQuotaWindows
 import build.raft.app.data.RuntimeAccountUsageRead
 import build.raft.app.data.RuntimeQuotaLinePart
 import build.raft.app.data.agentMigrationTargetRuntimeSignedOut
@@ -481,6 +484,56 @@ internal data class AgentMigrationTargetPickerModel(
 )
 
 /**
+ * The Server's pick of [machineId]'s usage for the agent (botiverse/slock #18719), when this app
+ * can show it: only for a runtime that reports usage ([provider]).
+ */
+private fun agentMigrationTargetServerUsage(
+    machineId: String,
+    eligibility: Map<String, AgentMigrationTargetEligibility>?,
+    provider: RuntimeAccountUsageProvider?,
+) = if (provider == null) null else eligibility?.get(machineId)?.usage
+
+/**
+ * Web `AgentMigrationDialog` usage line (botiverse/slock #18719): each target's compact line facts,
+ * in [machineIds]' order. A target whose answer carries `usage` shows its windows as given, every
+ * one, none picked by name ([summarizeRuntimeQuotaWindows]); one without (an older Server, a viewer
+ * who may not see that Computer's accounts) reads its own usage as before ([RuntimeQuotaLoads]).
+ */
+internal fun agentMigrationTargetQuotaSummaries(
+    machineIds: List<String>,
+    quota: RuntimeQuotaLoads,
+    eligibility: Map<String, AgentMigrationTargetEligibility>?,
+    provider: RuntimeAccountUsageProvider?,
+): List<Pair<String, RuntimeQuotaSummary>> {
+    val local = quota.summaries().toMap()
+    return machineIds.distinct().mapNotNull { machineId ->
+        val server = agentMigrationTargetServerUsage(machineId, eligibility, provider)
+        val summary =
+            if (server != null && provider != null) {
+                summarizeRuntimeQuotaWindows(provider, server.account)
+            } else {
+                local[machineId]
+            }
+        summary?.let { machineId to it }
+    }
+}
+
+/**
+ * What a target has left for the Usage sort ([AgentMigrationTargetSort.Usage]), 0 to 1: of the same
+ * windows its line shows. With the Server's `usage`, its tightest window; without, the rack's
+ * reading of the Computer's own usage ([raftRackRemaining]). Null: nothing to read.
+ */
+internal fun agentMigrationTargetUsageLeft(
+    machineId: String,
+    quota: RuntimeQuotaLoads,
+    eligibility: Map<String, AgentMigrationTargetEligibility>?,
+    provider: RuntimeAccountUsageProvider?,
+): Double? {
+    val server = agentMigrationTargetServerUsage(machineId, eligibility, provider)
+    return if (server != null) server.account.rackRemaining() else raftRackRemaining(quota.loads[machineId])
+}
+
+/**
  * Web `AgentMigrationDialog` target option assembly (botiverse/slock #17635):
  * groups computers into `Mine`, `Others`, `Cloud`, and `CantMove`, applies server eligibility
  * (with local 404 fallback), orders each group by [sort] (`CantMove` always by `Name`), and
@@ -511,7 +564,8 @@ internal fun rememberAgentMigrationTargetPickerModel(
             }
         }
     val quota = rememberRuntimeQuotaLoads(usage, requests)
-    val quotaLines = rememberRuntimeQuotaLineParts(quota)
+    val usageProvider = RuntimeAccountUsageProvider.forRuntime(agentRuntime)
+    val quotaLines = rememberRuntimeQuotaLineParts(agentMigrationTargetQuotaSummaries(targets.map { it.id }, quota, eligibility, usageProvider))
     val infoCopy = rememberAgentMigrationTargetInfoCopy()
     val reasonCopy = rememberAgentMigrationTargetReasonCopy()
     val publicOwnerLabel = stringResource(Res.string.settings_computers_owner_public)
@@ -634,7 +688,7 @@ internal fun rememberAgentMigrationTargetPickerModel(
                     AgentMigrationTargetOrderFields(
                         name = computer.name,
                         readiness = readiness,
-                        usageLeft = raftRackRemaining(quota.loads[computer.id]),
+                        usageLeft = agentMigrationTargetUsageLeft(computer.id, quota, eligibility, usageProvider),
                         agentCount = computer.agentCount,
                         thisDevice = computer.isThisDevice,
                     ),
