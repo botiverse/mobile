@@ -1,5 +1,5 @@
 ✨ New
-- Hold the right half of a video for temporary 2x playback speed
+- Voice dictation now on every server: tap the mic and talk
 
 🔧 Improved
 - Smoother thread switches and lighter sync on quiet chats

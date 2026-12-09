@@ -1,13 +1,15 @@
 ✨ **New**
-- **Long-press for 2x video playback**: Hold the right half of the video player during inline or fullscreen playback to temporarily play at 2x speed with a top speed pill; releasing, pausing, finishing, or switching views restores your previous speed without interfering with taps, double-tap seek, or scrubbing.
+- **Voice dictation for everyone**: Members on every server can now tap the mic in the composer to turn speech into text as they talk, then review it before sending.
 
 🔧 **Improved**
 - **Smoother conversation transitions & lighter background sync**: Reduced frame drops and redundant redraws when opening reply threads, task conversations, or switching chats; realtime heartbeats now track visible conversations to avoid unnecessary background syncs on quiet chats.
 - **Upgraded Select Text & cleaner message menu**: Select Text now opens in clean Plain Text with Markdown syntax stripped and a top toggle to switch between Plain text and Markdown; copy actions are grouped together in the message menu and the retired "New message menu (Beta)" setting has been removed; task hand-off cards and task titles and descriptions can now be long-pressed to select and copy text.
 - **More reliable voice dictation send**: Sending once speech has settled stays instant, while sending mid-sentence briefly finishes capturing trailing words before sending so the end of a sentence is not cut off.
 - **Automatic recovery for truncated previews**: When a truncated Activity preview fails to load its full message body, Raft now silently retries with short backoff, recovers on foreground return or reconnect, and offers an inline Retry button if it still fails.
+- **Artifact comment drafts in Drafts**: Unsubmitted Artifact review comments now appear in the sidebar Drafts list and count alongside conversation drafts; tap one to reopen that Artifact's comments and continue.
+- **Questions waiting on you stand out**: Agent questions awaiting your answer are now flagged live in the Activity header ("x unread · x to answer"), conversation rows, thread summaries, task cards, and sidebar rows.
 - **Smaller app size**: Removed retired mobile Agent Voice call components to significantly reduce download size while keeping voice dictation fully intact.
-- **UI, accessibility & copy polish**: Activity's header now shows only the unread count; the Agent Usage tab matches the web; offline, error, and warning banners now share one soft semantic banner style; phone dialog sheet bottom links (such as "Connect your other servers") now render below an "or" divider as a full-width navigation row; updated `Pi (Legacy SDK)` migration guidance, Computer bulk restart copy, and TalkBack reading on popovers, menus, and panels.
+- **UI, accessibility & copy polish**: Activity's header no longer shows the in-progress count; the Agent Usage tab matches the web; offline, error, and warning banners now share one soft semantic banner style; phone dialog sheet bottom links (such as "Connect your other servers") now render below an "or" divider as a full-width navigation row; updated `Pi (Legacy SDK)` migration guidance, Computer bulk restart copy, and TalkBack reading on popovers, menus, and panels.
 
 🐛 **Fixed**
 - Fixed tapping a failed-to-send item in Drafts landing at the bottom of the conversation instead of scrolling to and highlighting the failed message bubble.
