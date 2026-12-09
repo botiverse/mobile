@@ -212,4 +212,97 @@ class SyncChangesContractTest {
         assertEquals(RaftSyncChangesFetch.Failed("http_500"), syncChangesFetchOf(HomeNetworkResponse(500, null)))
         assertEquals(RaftSyncChangesFetch.Failed("contract_mismatch"), syncChangesFetchOf(HomeNetworkResponse(200, "{}")))
     }
+
+    // #proj-mobile:#602: a request that never got the network's answer is not `http_0`.
+    @Test
+    fun `a request retired at a visibility edge maps to cancelled`() {
+        val fetch =
+            syncChangesFetchOf(
+                HomeNetworkResponse(
+                    code = 0,
+                    bodyText = null,
+                    errorBodyText = "network_request_lifecycle_retired",
+                    transportDiagnostics =
+                        "engine=ktor_darwin status=none kind=CANCELLED rawCode=CANCELED detail=lifecycle_retired " +
+                            "requestGeneration=3 lifecycleGeneration=4 methodClass=read outcome=cancelled replay=false",
+                )
+            )
+        assertEquals(RaftSyncChangesFetch.Failed(SYNC_CHANGES_FAILURE_CANCELLED), fetch)
+    }
+
+    @Test
+    fun `a platform cancelled task maps to cancelled`() {
+        val fetch =
+            syncChangesFetchOf(
+                HomeNetworkResponse(
+                    code = 0,
+                    bodyText = null,
+                    errorBodyText = "network_cancelled: Exception in http request: Error Domain=NSURLErrorDomain Code=-999 \"cancelled\"",
+                    transportDiagnostics = "engine=ktor_darwin status=none kind=CANCELLED rawCode=none detail=reason=DarwinHttpRequestException",
+                )
+            )
+        assertEquals(RaftSyncChangesFetch.Failed(SYNC_CHANGES_FAILURE_CANCELLED), fetch)
+    }
+
+    @Test
+    fun `a reachability gate answer maps to gate_blocked`() {
+        val fetch =
+            syncChangesFetchOf(
+                HomeNetworkResponse(
+                    code = 0,
+                    bodyText = null,
+                    errorBodyText = "network_connect: Could not connect to the server.",
+                    transportDiagnostics = "engine=reachability_gate status=none kind=CONNECT gate=open retryInMs=800 epoch=0",
+                )
+            )
+        assertEquals(RaftSyncChangesFetch.Failed(SYNC_CHANGES_FAILURE_GATE_BLOCKED), fetch)
+    }
+
+    @Test
+    fun `a connection lost on a reused connection stays http_0 and carries its transport facts`() {
+        val fetch =
+            assertIs<RaftSyncChangesFetch.Failed>(
+                syncChangesFetchOf(
+                    HomeNetworkResponse(
+                        code = 0,
+                        bodyText = null,
+                        errorBodyText =
+                            "network_error: Exception in http request: Error Domain=NSURLErrorDomain Code=-1005 " +
+                                "\"The network connection was lost.\"",
+                        transportDiagnostics =
+                            "engine=ktor_darwin status=none kind=UNKNOWN rawCode=none " +
+                                "detail=reason=DarwinHttpRequestException_detail=Error_Domain=NSURLErrorDomain_Code=-1005 " +
+                                "protocol=none bodyBytes=0 totalMs=12 reusedConnection=true",
+                    )
+                )
+            )
+        assertEquals("http_0", fetch.code)
+        assertEquals(RaftSyncFetchTransport(kind = "reset", reusedConnection = true), fetch.transport)
+    }
+
+    @Test
+    fun `a transport timeout stays timeout and carries its transport facts`() {
+        val fetch =
+            assertIs<RaftSyncChangesFetch.Failed>(
+                syncChangesFetchOf(
+                    HomeNetworkResponse(
+                        code = 0,
+                        bodyText = null,
+                        errorBodyText = "network_timeout: Request timeout has expired",
+                        transportDiagnostics = "engine=ktor_okhttp status=none kind=TIMEOUT rawCode=none detail=timeout reusedConnection=false",
+                    )
+                )
+            )
+        assertEquals("timeout", fetch.code)
+        assertEquals(RaftSyncFetchTransport(kind = "timeout", reusedConnection = false), fetch.transport)
+    }
+
+    @Test
+    fun `client side failure codes are exactly cancelled and gate_blocked`() {
+        assertTrue(isClientSideSyncChangesFailure(SYNC_CHANGES_FAILURE_CANCELLED))
+        assertTrue(isClientSideSyncChangesFailure(SYNC_CHANGES_FAILURE_GATE_BLOCKED))
+        listOf("http_0", "timeout", "http_503", "preempted", "scope_retired").forEach { code ->
+            kotlin.test.assertFalse(isClientSideSyncChangesFailure(code), code)
+        }
+    }
 }

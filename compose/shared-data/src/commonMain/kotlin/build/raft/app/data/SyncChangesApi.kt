@@ -16,9 +16,44 @@ import kotlinx.serialization.json.Json
     /** 400 `invalid_cursor`: the stored cursor is not one this server issued; start over. */
     data object InvalidCursor : RaftSyncChangesFetch
 
-    /** Anything else (network, 5xx, auth, a body that does not match the contract). */
-    data class Failed(val code: String) : RaftSyncChangesFetch
+    /**
+     * Anything else (network, 5xx, auth, a body that does not match the contract). [transport]: what
+     * the transport said about a request that got no answer (diagnostics only, not part of equality).
+     */
+    data class Failed(val code: String) : RaftSyncChangesFetch {
+        var transport: RaftSyncFetchTransport? = null
+            private set
+
+        constructor(code: String, transport: RaftSyncFetchTransport?) : this(code) {
+            this.transport = transport
+        }
+    }
 }
+
+/**
+ * Transport facts of a `sync/changes` request that got no HTTP answer (#proj-mobile:#602), for
+ * `activity:foreground_sync_updated`: [kind] is the `mobile.http.client` `error_code` of the same
+ * failure (`reset`, `offline`, `dns`, `connect`, `timeout`, `tls`, `other`), [reusedConnection]
+ * whether the request went out on a pooled connection (null when the platform did not say).
+ */
+@RaftCoreInternalApi data class RaftSyncFetchTransport(
+    val kind: String?,
+    val reusedConnection: Boolean?,
+)
+
+// `sync/changes` failure codes for a request that never got an answer from the network, as opposed
+// to `http_0` (the network failed it) and `timeout` (#proj-mobile:#602). Neither says anything about
+// the server or the cursor, so neither counts against it (SYNC_CHANGES_CURSOR_FAILURES_BEFORE_FORGET).
+
+/** The request was cancelled on the client: the app left the foreground (lifecycle retirement) or the platform cancelled the task. */
+@RaftCoreInternalApi const val SYNC_CHANGES_FAILURE_CANCELLED: String = "cancelled"
+
+/** The host reachability gate ([RaftHostReachabilityGate]) answered without sending the request. */
+@RaftCoreInternalApi const val SYNC_CHANGES_FAILURE_GATE_BLOCKED: String = "gate_blocked"
+
+/** A failure code of a request the client abandoned or never sent ([SYNC_CHANGES_FAILURE_CANCELLED], [SYNC_CHANGES_FAILURE_GATE_BLOCKED]). */
+@RaftCoreInternalApi fun isClientSideSyncChangesFailure(code: String): Boolean =
+    code == SYNC_CHANGES_FAILURE_CANCELLED || code == SYNC_CHANGES_FAILURE_GATE_BLOCKED
 
 @RaftCoreInternalApi fun interface RaftSyncChangesApi {
     /** [since] null asks for the current cursor only. */
@@ -65,8 +100,13 @@ private val syncChangesErrorJson = Json { ignoreUnknownKeys = true }
 
 @RaftCoreInternalApi fun syncChangesFetchOf(response: HomeNetworkResponse): RaftSyncChangesFetch {
     if (!response.isSuccessful) {
-        if (response.code == 0 && response.isSyncChangesTimeout()) {
-            return RaftSyncChangesFetch.Failed("timeout")
+        if (response.code == 0) {
+            // Before the timeout check: neither left the client, so neither is the network's answer.
+            if (response.isReachabilityGateBlocked()) return RaftSyncChangesFetch.Failed(SYNC_CHANGES_FAILURE_GATE_BLOCKED)
+            if (response.isClientCancelled()) return RaftSyncChangesFetch.Failed(SYNC_CHANGES_FAILURE_CANCELLED)
+            val transport = response.syncFetchTransport()
+            if (response.isSyncChangesTimeout()) return RaftSyncChangesFetch.Failed("timeout", transport)
+            return RaftSyncChangesFetch.Failed("http_0", transport)
         }
         if (response.code == 400) {
             val code =
@@ -82,6 +122,31 @@ private val syncChangesErrorJson = Json { ignoreUnknownKeys = true }
     val page = parseSyncChangesPage(body) ?: return RaftSyncChangesFetch.Failed("contract_mismatch")
     return RaftSyncChangesFetch.Page(page)
 }
+
+/** [RaftHostReachabilityGate]'s short-circuit answer (`engine=reachability_gate`): the request was never sent. */
+private fun HomeNetworkResponse.isReachabilityGateBlocked(): Boolean =
+    transportDiagnostics?.lowercase()?.contains("engine=reachability_gate") == true
+
+/**
+ * A request the client cancelled: retired at a process visibility edge (`network_request_lifecycle_retired`),
+ * or cancelled by the platform (`kind=CANCELLED`, e.g. iOS `NSURLErrorCancelled`). `mobile.http.client`
+ * drops the same set ([classifyMobileHttpFailure]).
+ */
+private fun HomeNetworkResponse.isClientCancelled(): Boolean {
+    val diag = transportDiagnostics?.lowercase().orEmpty()
+    val err = errorBodyText?.lowercase().orEmpty()
+    return "kind=cancelled" in diag ||
+        "detail=lifecycle_retired" in diag ||
+        "detail=caller_cancelled" in diag ||
+        err.startsWith("network_request_lifecycle_retired") ||
+        err.startsWith("network_cancelled")
+}
+
+private fun HomeNetworkResponse.syncFetchTransport(): RaftSyncFetchTransport =
+    RaftSyncFetchTransport(
+        kind = classifyMobileHttpFailure(code, errorBodyText, transportDiagnostics)?.errorCode?.wireValue,
+        reusedConnection = parseTransportFactBoolean(transportDiagnostics, "reusedConnection"),
+    )
 
 private fun HomeNetworkResponse.isSyncChangesTimeout(): Boolean {
     val diag = transportDiagnostics?.lowercase().orEmpty()

@@ -342,10 +342,12 @@ import kotlin.time.TimeSource
          * other failure) or there was none. Not on a first failure that kept the cursor
          * ([cursorKept]): a full reload then would put the same load on a server that is
          * deploying as dropping the cursor did (#proj-mobile:#112). Not when the scope itself is
-         * gone (signed out, server switched).
+         * gone (signed out, server switched). Not when the request never got the network's answer
+         * (`cancelled`, `gate_blocked`, #proj-mobile:#602): nothing was learned about the server, and the
+         * next trigger pulls again.
          */
         val needsFullRefetchFallback: Boolean
-            get() = code != SCOPE_RETIRED && code != PREEMPTED && !cursorKept
+            get() = code != SCOPE_RETIRED && code != PREEMPTED && !isClientSideSyncChangesFailure(code) && !cursorKept
 
         companion object {
             const val SCOPE_RETIRED: String = "scope_retired"
@@ -377,6 +379,8 @@ import kotlin.time.TimeSource
     val timing: RaftSyncPullTiming = RaftSyncPullTiming(),
     /** Whether the pull ran or attempted a first-sync bootstrap (`null` when unavailable). */
     val firstSync: Boolean? = (result as? RaftSyncPullResult.Synced)?.firstSync,
+    /** Transport facts of the page request that failed the pull with no answer (`http_0`, `timeout`), else null. */
+    val failureTransport: RaftSyncFetchTransport? = null,
 )
 
 /**
@@ -765,6 +769,7 @@ import kotlin.time.TimeSource
         var snapshotJitterMillis = 0L
         var startedAt: TimeMark? = null
         var trackedFirstSync: Boolean? = null
+        var failureTransport: RaftSyncFetchTransport? = null
         val result: RaftSyncPullResult =
             try {
                 coroutineScope {
@@ -826,6 +831,7 @@ import kotlin.time.TimeSource
                                     jitterSnapshots = jitterSnapshots,
                                     awaitSnapshotJitter = awaitSnapshotJitterUnlocked,
                                     onFirstSyncChanged = { trackedFirstSync = it },
+                                    onFetchFailed = { failureTransport = it.transport },
                                     beginCommit = beginCommit,
                                 )
                             } catch (cancellation: CancellationException) {
@@ -891,7 +897,12 @@ import kotlin.time.TimeSource
                 (if (snapshotJitterMillis > 0L) " snapshotJitterMs=$snapshotJitterMillis" else "") +
                 " durationMs=$pullDurationMillis"
         )
-        return RaftSyncPullOutcome(result = result, timing = timing, firstSync = effectiveFirstSync)
+        return RaftSyncPullOutcome(
+            result = result,
+            timing = timing,
+            firstSync = effectiveFirstSync,
+            failureTransport = if (result is RaftSyncPullResult.Failed) failureTransport else null,
+        )
     }
 
     private suspend fun fetch(serverId: ServerId, since: String?): RaftSyncChangesFetch =
@@ -906,6 +917,9 @@ import kotlin.time.TimeSource
      * otherwise. A pull that succeeds rewrites the cursor, which sets the count back to 0.
      */
     private fun failedOnCursor(scope: RaftSyncScope, stored: String, code: String): RaftSyncPullResult.Failed {
+        // Cancelled on the client or never sent (#proj-mobile:#602): no answer from the server, so the
+        // cursor stays and its failure count is not touched.
+        if (isClientSideSyncChangesFailure(code)) return RaftSyncPullResult.Failed(code, cursorKept = true)
         if (!isTransientSyncChangesFailure(code)) return RaftSyncPullResult.Failed(code)
         val failures = cursors.recordFailure(scope, stored)
         val kept = failures < SYNC_CHANGES_CURSOR_FAILURES_BEFORE_FORGET
@@ -918,6 +932,7 @@ import kotlin.time.TimeSource
         jitterSnapshots: Boolean,
         awaitSnapshotJitter: suspend () -> Unit,
         onFirstSyncChanged: (Boolean) -> Unit,
+        onFetchFailed: (RaftSyncChangesFetch.Failed) -> Unit = {},
         beginCommit: () -> Unit,
     ): RaftSyncPullResult {
         val serverId = ServerId(scope.serverId)
@@ -981,7 +996,10 @@ import kotlin.time.TimeSource
                         is RaftSyncChangesFetch.Page -> fetch.page
                         RaftSyncChangesFetch.InvalidCursor -> return RaftSyncPullResult.Failed("invalid_cursor")
                         // No cursor to keep: the caller's full refetch stands in.
-                        is RaftSyncChangesFetch.Failed -> return RaftSyncPullResult.Failed(fetch.code)
+                        is RaftSyncChangesFetch.Failed -> {
+                            onFetchFailed(fetch)
+                            return RaftSyncPullResult.Failed(fetch.code)
+                        }
                     }
                 // Snapshots after the cursor was read: whatever changes during them comes again.
                 // A RE-connect, an invalid_cursor restart or a re-bootstrap after a failure: full lists
@@ -1024,8 +1042,10 @@ import kotlin.time.TimeSource
                         cursor = null
                         continue
                     }
-                    is RaftSyncChangesFetch.Failed ->
+                    is RaftSyncChangesFetch.Failed -> {
+                        onFetchFailed(fetch)
                         return stored?.let { failedOnCursor(scope, it, fetch.code) } ?: RaftSyncPullResult.Failed(fetch.code)
+                    }
                 }
             pages += 1
             if (!isCurrent(scope)) return RaftSyncPullResult.Failed("scope_retired")

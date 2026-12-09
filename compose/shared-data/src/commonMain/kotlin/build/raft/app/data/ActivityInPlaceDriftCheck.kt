@@ -214,7 +214,11 @@ enum class ActivityAuditNotJudgedCause(val wireValue: String) {
     val inboxRowsApplied: Int,
     val syncedOk: Boolean,
     val timestampMillis: Long,
-    /** Failure code from [RaftSyncPullResult.Failed.code] (e.g. `timeout`, `http_0`, `snapshot_failed`), null on success. */
+    /**
+     * Failure code from [RaftSyncPullResult.Failed.code] (e.g. `timeout`, `http_0`, `snapshot_failed`), null on success.
+     * `cancelled` / `gate_blocked` (#proj-mobile:#602): the request never got the network's answer (it
+     * was cancelled on the client, or the reachability gate answered for it); these were `http_0` before.
+     */
     val failureCode: String? = null,
     /** Whether a failed pull kept the stored cursor for a transient retry, null on success. */
     val cursorKept: Boolean? = null,
@@ -238,6 +242,12 @@ enum class ActivityAuditNotJudgedCause(val wireValue: String) {
     val inboxResetReason: String? = null,
     /** Whether a synced pull stopped at the page cap, null when failed or unavailable. */
     val truncated: Boolean? = null,
+    /** `mobile.http.client` `error_code` of a failed page request with no answer (`reset`, `offline`, `timeout`, ...), else null. */
+    val transportKind: String? = null,
+    /** Whether that failed request went out on a pooled connection, null when unknown or not applicable. */
+    val reusedConnection: Boolean? = null,
+    /** Whether the app left the foreground between the return and this outcome, null when unknown. */
+    val backgroundedDuring: Boolean? = null,
 )
 
 private const val MAX_FOREGROUND_SYNC_TOKEN_LENGTH = 64
@@ -267,6 +277,7 @@ private fun sanitizeForegroundSyncToken(raw: String?): String? {
     durationMillis: Long,
     outcome: RaftSyncPullOutcome,
     timestampMillis: Long,
+    backgroundedDuring: Boolean? = null,
 ): ActivityForegroundSyncUpdated {
     val synced = outcome.result as? RaftSyncPullResult.Synced
     val failed = outcome.result as? RaftSyncPullResult.Failed
@@ -289,6 +300,9 @@ private fun sanitizeForegroundSyncToken(raw: String?): String? {
         resetReason = synced?.resetReason,
         inboxResetReason = synced?.inboxResetReason,
         truncated = synced?.truncated,
+        transportKind = if (failed != null) outcome.failureTransport?.kind else null,
+        reusedConnection = if (failed != null) outcome.failureTransport?.reusedConnection else null,
+        backgroundedDuring = backgroundedDuring,
     )
 }
 
@@ -299,6 +313,7 @@ private fun sanitizeForegroundSyncToken(raw: String?): String? {
     val effectiveMutexHolderBg = if (waitedOnMutex) mutexHolderBackgrounded else null
     val cleanResetReason = sanitizeForegroundSyncToken(resetReason)
     val cleanInboxResetReason = sanitizeForegroundSyncToken(inboxResetReason)
+    val cleanTransportKind = sanitizeForegroundSyncToken(transportKind)
     val detail =
         buildString {
             append("duration_ms=")
@@ -319,6 +334,9 @@ private fun sanitizeForegroundSyncToken(raw: String?): String? {
             cleanResetReason?.let { append(";reset_reason=").append(it) }
             cleanInboxResetReason?.let { append(";inbox_reset_reason=").append(it) }
             truncated?.let { append(";truncated=").append(if (it) 1 else 0) }
+            cleanTransportKind?.let { append(";transport_kind=").append(it) }
+            reusedConnection?.let { append(";reused_connection=").append(if (it) 1 else 0) }
+            backgroundedDuring?.let { append(";backgrounded_during=").append(if (it) 1 else 0) }
         }
     return buildJsonObject {
         putJsonObject("key") {
@@ -347,6 +365,9 @@ private fun sanitizeForegroundSyncToken(raw: String?): String? {
         cleanResetReason?.let { put("reset_reason", it) }
         cleanInboxResetReason?.let { put("inbox_reset_reason", it) }
         truncated?.let { put("truncated", if (it) "true" else "false") }
+        cleanTransportKind?.let { put("transport_kind", it) }
+        reusedConnection?.let { put("reused_connection", if (it) "true" else "false") }
+        backgroundedDuring?.let { put("backgrounded_during", if (it) "true" else "false") }
     }
 }
 

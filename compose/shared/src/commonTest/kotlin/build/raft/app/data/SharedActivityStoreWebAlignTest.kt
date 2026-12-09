@@ -585,6 +585,62 @@ class SharedActivityStoreWebAlignTest {
     }
 
     @Test
+    fun foregroundSyncUpdatedCarriesTransportFactsAndWhetherTheAppLeftDuringThePull() {
+        // #proj-mobile:#602
+        val failed =
+            activityForegroundSyncUpdatedOf(
+                serverId = "server-1",
+                durationMillis = 40L,
+                outcome =
+                    RaftSyncPullOutcome(
+                        result = RaftSyncPullResult.Failed(code = "http_0", cursorKept = true),
+                        timing = RaftSyncPullTiming(pullDurationMillis = 30L),
+                        failureTransport = RaftSyncFetchTransport(kind = "reset", reusedConnection = true),
+                    ),
+                timestampMillis = 1_700_000L,
+                backgroundedDuring = false,
+            ).stateTransitionTraceAttrs()
+        assertEquals("http_0", failed.getValue("failure_code").jsonPrimitive.content)
+        assertEquals("reset", failed.getValue("transport_kind").jsonPrimitive.content)
+        assertEquals("true", failed.getValue("reused_connection").jsonPrimitive.content)
+        assertEquals("false", failed.getValue("backgrounded_during").jsonPrimitive.content)
+        assertEquals(
+            "duration_ms=40;inbox_rows_applied=0;synced_ok=0;failure_code=http_0;cursor_kept=1;mutex_wait_ms=0;snapshot_jitter_ms=0;" +
+                "pull_duration_ms=30;transport_kind=reset;reused_connection=1;backgrounded_during=0",
+            failed.getValue("meta").jsonObject.getValue("outcomeDetail").jsonPrimitive.content,
+        )
+
+        val cancelled =
+            activityForegroundSyncUpdatedOf(
+                serverId = "server-1",
+                durationMillis = 900L,
+                outcome = RaftSyncPullOutcome(result = RaftSyncPullResult.Failed(code = SYNC_CHANGES_FAILURE_CANCELLED, cursorKept = true)),
+                timestampMillis = 1_700_001L,
+                backgroundedDuring = true,
+            ).stateTransitionTraceAttrs()
+        assertEquals("cancelled", cancelled.getValue("failure_code").jsonPrimitive.content)
+        assertNull(cancelled["transport_kind"])
+        assertNull(cancelled["reused_connection"])
+        assertEquals("true", cancelled.getValue("backgrounded_during").jsonPrimitive.content)
+
+        // A synced pull never reports transport facts, even if the outcome had some.
+        val synced =
+            activityForegroundSyncUpdatedOf(
+                serverId = "server-1",
+                durationMillis = 900L,
+                outcome =
+                    RaftSyncPullOutcome(
+                        result = RaftSyncPullResult.Synced(pages = 1, changes = 0, firstSync = false, resetReason = null, truncated = false),
+                        failureTransport = RaftSyncFetchTransport(kind = "reset", reusedConnection = true),
+                    ),
+                timestampMillis = 1_700_002L,
+            ).stateTransitionTraceAttrs()
+        assertNull(synced["transport_kind"])
+        assertNull(synced["reused_connection"])
+        assertNull(synced["backgrounded_during"])
+    }
+
+    @Test
     fun foregroundSyncUpdatedIncludesFailureCodeAndTimingBreakdownWhenProvided() {
         val syncedOutcome =
             RaftSyncPullOutcome(

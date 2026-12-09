@@ -110,6 +110,65 @@ class SyncChangesEngineTest {
     }
 
     @Test
+    fun `a cancelled or gate blocked page keeps the cursor without counting a failure against it`() = runTest {
+        // #proj-mobile:#602: the app left the foreground mid-pull (or the reachability gate answered for
+        // the request): the server said nothing, so two of them in a row must not forget the cursor.
+        listOf(SYNC_CHANGES_FAILURE_CANCELLED, SYNC_CHANGES_FAILURE_GATE_BLOCKED).forEach { code ->
+            cursors.write(syncTestScope, "c1.1.1")
+            val engine = engine(ScriptedSyncChangesApi(RaftSyncChangesFetch.Failed(code), RaftSyncChangesFetch.Failed(code)), RecordingSyncChangesSink())
+
+            repeat(2) {
+                val result = assertIs<RaftSyncPullResult.Failed>(engine.pull(syncTestScope, trigger = "foreground"))
+                assertEquals(RaftSyncPullResult.Failed(code, cursorKept = true), result, code)
+                assertFalse(result.needsFullRefetchFallback, code)
+            }
+            assertEquals("c1.1.1", cursors.read(syncTestScope), code)
+            assertEquals(0, cursors.failures(syncTestScope), code)
+        }
+    }
+
+    @Test
+    fun `a real transport failure after a cancelled one is still the first failure on the cursor`() = runTest {
+        cursors.write(syncTestScope, "c1.1.1")
+        val engine =
+            engine(
+                ScriptedSyncChangesApi(RaftSyncChangesFetch.Failed(SYNC_CHANGES_FAILURE_CANCELLED), RaftSyncChangesFetch.Failed("http_0")),
+                RecordingSyncChangesSink(),
+            )
+
+        engine.pull(syncTestScope, trigger = "foreground")
+        val result = assertIs<RaftSyncPullResult.Failed>(engine.pull(syncTestScope, trigger = "foreground"))
+
+        assertTrue(result.cursorKept)
+        assertEquals(1, cursors.failures(syncTestScope))
+    }
+
+    @Test
+    fun `a client side failure with no cursor asks for no fallback`() = runTest {
+        listOf(SYNC_CHANGES_FAILURE_CANCELLED, SYNC_CHANGES_FAILURE_GATE_BLOCKED).forEach { code ->
+            val result =
+                assertIs<RaftSyncPullResult.Failed>(
+                    engine(ScriptedSyncChangesApi(RaftSyncChangesFetch.Failed(code)), RecordingSyncChangesSink())
+                        .pull(syncTestScope, trigger = "server_selected")
+                )
+            assertEquals(code, result.code)
+            assertFalse(result.needsFullRefetchFallback, code)
+        }
+    }
+
+    @Test
+    fun `the outcome carries the transport facts of the page that failed with no answer`() = runTest {
+        cursors.write(syncTestScope, "c1.1.1")
+        val transport = RaftSyncFetchTransport(kind = "reset", reusedConnection = true)
+        val outcome =
+            engine(ScriptedSyncChangesApi(RaftSyncChangesFetch.Failed("http_0", transport)), RecordingSyncChangesSink())
+                .pullWithOutcome(syncTestScope, trigger = "foreground")
+
+        assertEquals("http_0", assertIs<RaftSyncPullResult.Failed>(outcome.result).code)
+        assertEquals(transport, outcome.failureTransport)
+    }
+
+    @Test
     fun `a multi page pull stores its cursor only once the whole pull is done`() = runTest {
         cursors.write(syncTestScope, "c1.1.1")
         val stored = mutableListOf<String?>()
