@@ -77,8 +77,6 @@ internal fun ThreadMessagesListBottomAnchorEffects(
     focusedAnchorState: ThreadFocusedAnchorState,
     /** #proj-mobile:#601: holds the initial positioning of a stale durable stand-in (ThreadOpenGapHold.kt). */
     gapHold: ThreadOpenGapHold? = null,
-    /** After a timed-out hold positioned the stand-in: anchor it on its newest row instead of following. */
-    onGapHoldTimedOutPositioned: () -> Unit = {},
 ) {
     var allowBottomAutoAnchor by allowBottomAutoAnchorState
     var initialBottomAnchorReady by initialBottomAnchorReadyState
@@ -239,11 +237,6 @@ internal fun ThreadMessagesListBottomAnchorEffects(
                             listState.threadViewportGeometryDiagnostics(initialBottomAnchorTargetItemIndex)
                     )
                     initialBottomAnchorReady = true
-                    if (gapHold != null && gapHold.timedOut && !gapHold.anchoredAfterTimeout) {
-                        gapHold.anchoredAfterTimeout = true
-                        allowBottomAutoAnchor = false
-                        onGapHoldTimedOutPositioned()
-                    }
                     return@LaunchedEffect
                 }
                 diagnosticsLogger(

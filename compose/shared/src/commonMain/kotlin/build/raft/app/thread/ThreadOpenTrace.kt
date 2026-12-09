@@ -80,9 +80,6 @@ internal object ThreadViewportOwnerTag {
 
     /** Initial focus re-placed after timeline viewport height changed before user scroll (ThreadTimelinePlacement). */
     const val FocusedResize = "focused_resize"
-
-    /** A timed-out open gap hold anchored the stale stand-in on its newest row (ThreadOpenGapHold.kt). */
-    const val GapHoldAnchor = "gap_hold_anchor"
 }
 
 /** A shift's cause when no viewport owner scrolled in its frame. */

@@ -8,7 +8,7 @@ internal object ThreadOpenGapHoldEnd {
     /** The network page replaced the stale stand-in within the bound. */
     const val Network = "network"
 
-    /** The bound passed first: the stand-in is shown, anchored on its newest row, not followed. */
+    /** The bound passed first: the stand-in is positioned as today (following the latest). */
     const val Timeout = "timeout"
 }
 
@@ -22,9 +22,9 @@ internal object ThreadOpenGapHoldEnd {
  * initial bottom anchor, which declares the list positioned and following the latest, waits:
  * - until the network page replaces the stand-in, then it positions on the real latest;
  * - or until [ThreadOpenGapHoldBoundMs] after the open (the page's push slide, so a page that lands
- *   during the slide adds no latency). Then the stand-in is positioned on its end and anchored on its
- *   newest row instead of following the latest: the network page lands below it without moving it,
- *   and the jump pill offers the new messages.
+ *   during the slide adds no latency). Then the stand-in is positioned as today, following the
+ *   latest: a "latest" open must land on the latest, so a page that lands later still pushes the
+ *   stand-in (Lagoon, #proj-mobile:#601). `gap_hold_end=timeout` counts those opens.
  *
  * One per list instance. Read and written from composition / the list's effects (main thread) only.
  */
@@ -46,9 +46,6 @@ internal class ThreadOpenGapHold(
     /** The stand-in was known to miss newer messages in some frame (whether or not the flag holds). */
     var sawTailGap: Boolean = false
         private set
-
-    /** After a timeout, the anchor on the stand-in's newest row was set once. */
-    var anchoredAfterTimeout: Boolean = false
 
     val timedOut: Boolean
         get() = end == ThreadOpenGapHoldEnd.Timeout
