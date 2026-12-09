@@ -10,7 +10,7 @@
       "packages/shared/src/inboxRowsPull.ts (reduceInboxRowsPull)"
     ],
     "server": [
-      "not sent yet (inbox_row.v2, #raft-architecture:#68)"
+      "packages/server/src/routes/sync.ts (historyCutoff: the viewer's plan window, getHistoryCutoff; rows carry lastMessageAt / lastActivityAt); pinned by packages/server/src/routes/syncChanges.inboxRowsV2.api.test.ts"
     ]
   },
   "knownGaps": [

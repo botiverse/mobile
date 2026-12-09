@@ -10,7 +10,7 @@
       "packages/shared/src/inboxRowsPull.ts (reduceInboxRowsPull)"
     ],
     "server": [
-      "not sent yet (inbox_row.v2 syncCursor, #raft-architecture:#67 §1)"
+      "packages/server/src/routes/channels.ts (GET /api/channels/inbox first window: syncCursor from the read-model heartbeat read in the statement of the rows, services/readModelHeartbeat.ts, #raft-architecture:#70); pinned by packages/server/src/routes/channels.inbox.syncCursor.api.test.ts"
     ]
   },
   "knownGaps": [

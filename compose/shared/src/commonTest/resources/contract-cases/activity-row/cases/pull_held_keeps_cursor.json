@@ -10,7 +10,8 @@
       "packages/shared/src/inboxRowsPull.ts (reduceInboxRowsPull)"
     ],
     "server": [
-      "packages/server/src/services/syncInboxRows.ts (#triage:#801, slock#18683: held on a failed rows read)"
+      "packages/server/src/services/syncInboxRows.ts (#triage:#801, slock#18683: held on a failed rows read)",
+      "packages/server/src/routes/sync.ts (inboxRows state held); pinned by packages/server/src/routes/syncChanges.inboxRowsV2.api.test.ts"
     ]
   },
   "knownGaps": [

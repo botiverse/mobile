@@ -39,7 +39,11 @@ schema.
   `not_listed`, `historyCutoff`, `excludes`, `syncCursor`, `state: off`.
   Shared: `reduceInboxRowsPull` (`inboxRowsPull.ts`). Web and the app each
   consume v2 in their own store and pass these cases (Tenny c9436c2e: one
-  contract, no shared core). See [The pull rule](#the-pull-rule-sync_inbox_pull).
+  contract, no shared core). What the server sends for them (`inboxRows`
+  off / held / ok with `excludes`, `historyCutoff`, `not_listed` and when) is
+  pinned by `packages/server/src/routes/syncChanges.inboxRowsV2.api.test.ts`,
+  which checks each answer against the pull step of the case it feeds. See
+  [The pull rule](#the-pull-rule-sync_inbox_pull).
 
 Shared implementation: [`reduceActivityRow`](../../src/activityRowPosition.ts)
 and [`activityLiveUnread`](../../src/activityUnreadPredicate.ts) in
