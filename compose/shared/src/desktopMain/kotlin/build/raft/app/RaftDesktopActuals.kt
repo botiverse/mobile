@@ -138,3 +138,7 @@ internal actual fun rememberRaftArtifactWebViewInsetMode(): WebContainerAndroidI
     WebContainerAndroidInsetMode.HostHandled
 
 internal actual val raftWebViewDesktopModeViaViewportMeta: Boolean = false
+
+/** A desktop window has no screen orientation to lock (#proj-workspace:#512). */
+@Composable
+internal actual fun rememberRaftLandscapeLockApplier(): RaftLandscapeLockApplier = remember { RaftLandscapeLockApplier { } }

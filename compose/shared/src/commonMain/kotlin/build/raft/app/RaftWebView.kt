@@ -255,6 +255,10 @@ internal fun RaftSandboxWebView(
     ephemeral: Boolean = true,
     injectedJavaScript: String = "",
     hostEventsEnabled: Boolean = false,
+    /** [RaftWebViewConfig.hostCapabilities]. */
+    hostCapabilities: List<String> = RAFT_HOST_DEFAULT_CAPABILITIES,
+    /** [RaftWebViewEvents.acceptedHostKinds]. */
+    hostAcceptedKinds: Set<String>? = null,
     onLoadCommit: () -> Unit = {},
     onLoadSuccess: () -> Unit = {},
     onLoadFailure: (String) -> Unit = {},
@@ -391,6 +395,7 @@ internal fun RaftSandboxWebView(
             mutableStateOf(WebPageSafeAreaColors.Unspecified)
         }
     events.onHostMessage = onHostMessage
+    events.acceptedHostKinds = hostAcceptedKinds
     events.onContentProbe = { hasContent -> loadWatchdog?.onContentProbe(hasContent) }
     events.onPageSafeAreaColorsChanged = { colors ->
         sampledSafeAreaColorsState.value = colors
@@ -422,6 +427,7 @@ internal fun RaftSandboxWebView(
             injectedJavaScript,
             allowedNavigationSchemesValue,
             hostEventsEnabled,
+            hostCapabilities,
             mainFrameOrigin,
             frameHosts,
             keepAliveKey,
@@ -452,6 +458,7 @@ internal fun RaftSandboxWebView(
                 allowedNavigationSchemes =
                     allowedNavigationSchemesValue.split(',').filter { it.isNotEmpty() }.toSet(),
                 hostEventsEnabled = hostEventsEnabled,
+                hostCapabilities = hostCapabilities,
                 mainFrameOrigin = mainFrameOrigin,
                 frameHosts = frameHosts,
                 keepAliveKey = keepAliveKey,

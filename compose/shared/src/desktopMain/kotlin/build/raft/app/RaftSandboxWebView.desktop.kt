@@ -82,6 +82,7 @@ internal actual fun RaftSandboxWebViewHost(
             config.hostEventsEnabled,
             config.injectedJavaScript,
             config.frameHosts,
+            config.hostCapabilities,
         ) {
             RaftDesktopWebViewPolicy(
                 url = config.url,
@@ -91,6 +92,7 @@ internal actual fun RaftSandboxWebViewHost(
                 hostEventsEnabled = config.hostEventsEnabled,
                 injectedJavaScript = config.injectedJavaScript,
                 frameHosts = config.frameHosts,
+                hostCapabilities = config.hostCapabilities,
             )
         }
     val effectiveEphemeral = config.effectiveStoragePartition != RaftWebViewStoragePartition.Default

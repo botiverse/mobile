@@ -834,6 +834,57 @@ enum RaftIosDesktopShortcutHost {
     }
 }
 
+/// The landscape lock the Artifact viewer asks for (#proj-workspace:#512, shared
+/// RaftScreenOrientation.kt): a real rotation of every scene, so the safe areas, the status bar
+/// and the edge-back gesture follow as for any rotation. Unlock asks for portrait and gives the
+/// sensor back the Info.plist set.
+enum RaftIosOrientationLock {
+    private final class Applier: NSObject, RaftIosOrientationApplier {
+        func applyLandscapeLock(landscape: Bool) {
+            if Thread.isMainThread {
+                RaftIosOrientationLock.apply(landscape)
+            } else {
+                DispatchQueue.main.async { RaftIosOrientationLock.apply(landscape) }
+            }
+        }
+    }
+
+    /// At launch (RaftIosAppDelegate).
+    static func install() {
+        RaftIosOrientationHost.shared.applier = Applier()
+    }
+
+    /// The app's own set when unlocked: Info.plist (iPhone: all but upside down; iPad: all).
+    static var supportedOrientations: UIInterfaceOrientationMask {
+        if RaftIosOrientationHost.shared.landscapeLocked { return .landscape }
+        return UIDevice.current.userInterfaceIdiom == .pad ? .all : .allButUpsideDown
+    }
+
+    fileprivate static func apply(_ landscape: Bool) {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        if #available(iOS 16.0, *) {
+            for scene in scenes {
+                for window in scene.windows {
+                    window.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+                }
+                let mask: UIInterfaceOrientationMask = landscape ? .landscape : .portrait
+                scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { error in
+                    RaftIosDiagnosticsRecord(
+                        "warn",
+                        "RaftIosOrientationLock",
+                        "geometry_update_failed landscape=\(landscape) error=\(error.localizedDescription)"
+                    )
+                }
+            }
+        } else {
+            let target: UIInterfaceOrientation = landscape ? .landscapeRight : .portrait
+            UIDevice.current.setValue(target.rawValue, forKey: "orientation")
+            UIViewController.attemptRotationToDeviceOrientation()
+        }
+        RaftIosDiagnosticsRecord("info", "RaftIosOrientationLock", "applied landscape=\(landscape)")
+    }
+}
+
 final class RaftIosAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     private let networkRequestLifetimeAdapter = RaftIosNetworkRequestLifetimeAdapter(
         notificationCenter: .default,
@@ -860,6 +911,7 @@ final class RaftIosAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificat
         RaftIosNetworkPathMonitor.shared.start()
         RaftIosImagePaste.install()
         RaftIosStoreReview.install()
+        RaftIosOrientationLock.install()
         UNUserNotificationCenter.current().delegate = self
         RaftIosPushHost.registerNotificationCategories()
         // osPermission rides the push registration; a change in Settings re-registers on return.
@@ -903,6 +955,15 @@ final class RaftIosAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificat
             }
         }
         return true
+    }
+
+    /// #proj-workspace:#512: landscape only while the Artifact viewer's page holds the lock
+    /// (RaftIosOrientationLock); otherwise the Info.plist set, as before this method existed.
+    func application(
+        _ application: UIApplication,
+        supportedInterfaceOrientationsFor window: UIWindow?
+    ) -> UIInterfaceOrientationMask {
+        RaftIosOrientationLock.supportedOrientations
     }
 
     // task #471: the scene manifest declares RaftIosSceneDelegate; URL opens
