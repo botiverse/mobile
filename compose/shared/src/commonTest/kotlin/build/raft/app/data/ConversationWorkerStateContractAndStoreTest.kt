@@ -315,10 +315,17 @@ class ConversationWorkerStateContractAndStoreTest {
         assertEquals(1_500L, afterToolChange.stateSeenAtMs)
         assertEquals(4_000L, afterToolChange.doingSeenAtMs)
 
-        // Ref-counting: second acquire + first release keeps state; last release forgets it.
+        // Ref-counting: second acquire + first release keeps state; the last release keeps it only
+        // while its read is fresh (a quick reopen reads nothing), and forgets it after that.
         store.acquire(server, target)
         store.release(server, target)
         assertTrue(store.state.value.heldStatesFor(server, target).isNotEmpty())
+        store.release(server, target)
+        assertTrue(store.state.value.heldStatesFor(server, target).isNotEmpty())
+        store.acquire(server, target)
+        runCurrent()
+        assertEquals(1, fetchCalls)
+        advanceTimeBy(CONVERSATION_WORKER_STATE_FRESH_READ_TTL_MS)
         store.release(server, target)
         assertTrue(store.state.value.heldStatesFor(server, target).isEmpty())
 
@@ -327,6 +334,50 @@ class ConversationWorkerStateContractAndStoreTest {
         assertTrue(store.state.value.heldStatesFor(server, target).isNotEmpty())
         store.bindServer("srv-2")
         assertTrue(store.state.value.heldStatesFor(server, target).isEmpty())
+    }
+
+    @Test
+    fun storeDedupesConcurrentAcquiresAndCoalescesReconnectsDuringAnInFlightRead() = runTest {
+        val target = WorkerConversationTarget(channelId = "ch-1", parentMessageId = "msg-root")
+        val pending = mutableListOf<CompletableDeferred<List<ConversationWorkerStateUpdated>>>()
+        val store =
+            SharedConversationWorkerStateStore(
+                scope = backgroundScope,
+                fetchStates = { _, _ ->
+                    val read = CompletableDeferred<List<ConversationWorkerStateUpdated>>()
+                    pending += read
+                    read.await()
+                },
+                isEnabledForServer = { true },
+                now = { testScheduler.currentTime },
+            )
+        val handling =
+            ConversationWorkerStateUpdated(
+                channelId = ChannelId("ch-1"),
+                parentMessageId = MessageId("msg-root"),
+                agentId = MemberId("agent-a"),
+                worker = "w1",
+                state = ConversationWorkerStateKind.Handling,
+                sinceAt = "2026-11-26T10:00:00.000Z",
+            )
+
+        advanceTimeBy(1_000L)
+        repeat(3) { store.acquire(server, target) }
+        runCurrent()
+        assertEquals(1, pending.size)
+
+        // Reconnects while that read is in flight keep it and add exactly one follow-up.
+        repeat(2) { store.refresh(server, target) }
+        runCurrent()
+        assertEquals(1, pending.size)
+        pending[0].complete(listOf(handling))
+        runCurrent()
+        assertEquals(listOf("agent-a"), store.state.value.heldStatesFor(server, target).map { it.state.agentId.value })
+        assertEquals(2, pending.size)
+        pending[1].complete(emptyList())
+        runCurrent()
+        assertTrue(store.state.value.heldStatesFor(server, target).isEmpty())
+        assertEquals(2, pending.size)
     }
 
     @Test

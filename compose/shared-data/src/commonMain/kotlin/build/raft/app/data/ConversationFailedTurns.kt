@@ -17,6 +17,7 @@ import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -408,13 +409,20 @@ private fun isNewerFailedTurnNotice(
     return true
 }
 
+/** How long a finished failed-turns read counts as fresh: a remount within it does not re-read. */
+const val CONVERSATION_FAILED_TURNS_FRESH_READ_TTL_MS: Long = 5_000L
+
 /**
  * Shell-scoped conversation failed-turn store (port of web `useConversationFailedTurnStore`).
  *
- * Ref-counts mounted lines per conversation so closing the last line forgets its cached notices
- * (preventing stale flash on reopen). Live socket pushes arriving while an initial or reconnect
- * REST read is in flight win over the older read response via per-(conversation, agent)
- * `pushedAtMs` timestamps.
+ * Ref-counts mounted lines per conversation. Only the first mount of a conversation reads, and
+ * only when no read finished for it within [freshReadTtlMs]; a conversation whose last line closes
+ * keeps its notices (still updated by live pushes) for that window, so a quick close/reopen or a
+ * transient remount does not re-read, and is forgotten after it (preventing stale flash on reopen).
+ * At most one read per conversation is in flight: a forced [refresh] (reconnect, quota reset,
+ * reset session, 409/403) that arrives meanwhile runs once after it lands instead of cancelling a
+ * request already sent. Live socket pushes arriving while a read is in flight win over the older
+ * read response via per-(conversation, agent) `pushedAtMs` timestamps.
  */
 class SharedConversationFailedTurnStore @RaftCoreInternalApi constructor(
     private val scope: CoroutineScope,
@@ -424,14 +432,22 @@ class SharedConversationFailedTurnStore @RaftCoreInternalApi constructor(
     private val isEnabledForServer: (String) -> Boolean = { true },
     private val isAutoResumeEnabledForServer: (String) -> Boolean = { false },
     private val now: () -> Long = ::defaultNowMillis,
+    private val freshReadTtlMs: Long = CONVERSATION_FAILED_TURNS_FRESH_READ_TTL_MS,
 ) {
+    /** One in-flight REST read; [followUp] asks for one more read after it lands. */
+    private class InFlightFailedTurnRead {
+        var job: Job? = null
+        var followUp = false
+    }
+
     private val mutableState = MutableStateFlow(ConversationFailedTurnStoreState())
     val state: StateFlow<ConversationFailedTurnStoreState> = mutableState.asStateFlow()
 
     private val lock = SynchronizedObject()
     private val pushedAtMs = mutableMapOf<String, MutableMap<String, Long>>()
     private val mountedCounts = mutableMapOf<String, Int>()
-    private val inFlightReads = mutableMapOf<String, Job>()
+    private val inFlightReads = mutableMapOf<String, InFlightFailedTurnRead>()
+    private val lastReadAtMs = mutableMapOf<String, Long>()
     private val inFlightDetails = mutableMapOf<String, Job>()
 
     /** Routes one accepted realtime event for [serverId]. Ignored when flag is OFF or unmounted. */
@@ -442,19 +458,13 @@ class SharedConversationFailedTurnStore @RaftCoreInternalApi constructor(
             is AgentTurnFailedUpdated -> {
                 if (event.notice.serverId.value != cleanServer) return
                 val key = event.notice.conversationKey()
-                val mounted =
-                    synchronized(lock) {
-                        mutableState.value.serverId == cleanServer && (mountedCounts[key] ?: 0) > 0
-                    }
+                val mounted = synchronized(lock) { isLiveLocked(cleanServer, key) }
                 if (!mounted) return
                 applyNotice(cleanServer, event.notice, now())
             }
             is AgentTurnFailedCleared -> {
                 val key = event.conversationKey()
-                val mounted =
-                    synchronized(lock) {
-                        mutableState.value.serverId == cleanServer && (mountedCounts[key] ?: 0) > 0
-                    }
+                val mounted = synchronized(lock) { isLiveLocked(cleanServer, key) }
                 if (!mounted) return
                 applyCleared(cleanServer, event, now())
             }
@@ -475,19 +485,35 @@ class SharedConversationFailedTurnStore @RaftCoreInternalApi constructor(
             true
         }
 
-    /** Registers a mounted conversation line and starts an initial REST read if the flag is ON. */
+    /**
+     * Registers a mounted conversation line. The first mount starts a REST read unless one is
+     * already in flight or one finished within [freshReadTtlMs]; further mounts never read.
+     */
     fun acquire(serverId: String, target: FailedTurnConversationTarget) {
         val cleanServer = serverId.trim().takeIf { it.isNotEmpty() } ?: return
         if (!isEnabledForServer(cleanServer)) return
         val key = target.conversationKey()
-        synchronized(lock) {
-            ensureServerLocked(cleanServer)
-            mountedCounts[key] = (mountedCounts[key] ?: 0) + 1
-        }
-        refresh(cleanServer, target)
+        val read =
+            synchronized(lock) {
+                ensureServerLocked(cleanServer)
+                val previous = mountedCounts[key] ?: 0
+                mountedCounts[key] = previous + 1
+                forgetStaleUnmountedLocked()
+                when {
+                    previous > 0 || key in inFlightReads || isFreshLocked(key) -> null
+                    else -> {
+                        forgetLocked(key)
+                        startReadLocked(cleanServer, key, target)
+                    }
+                }
+            }
+        read?.start()
     }
 
-    /** Unregisters a mounted conversation line; forgets its state when the last mount leaves. */
+    /**
+     * Unregisters a mounted conversation line. When the last mount leaves, its notices stay (and
+     * keep taking live pushes) while a read is in flight or fresh, then are forgotten.
+     */
     fun release(serverId: String, target: FailedTurnConversationTarget) {
         val cleanServer = serverId.trim().takeIf { it.isNotEmpty() } ?: return
         val key = target.conversationKey()
@@ -498,43 +524,91 @@ class SharedConversationFailedTurnStore @RaftCoreInternalApi constructor(
                 mountedCounts[key] = remaining
             } else {
                 mountedCounts.remove(key)
-                inFlightReads.remove(key)?.cancel()
-                forgetLocked(key)
+                if (key !in inFlightReads && !isFreshLocked(key)) forgetLocked(key)
+                forgetStaleUnmountedLocked()
             }
         }
     }
 
-    /** Triggers a fresh REST read (initial open, reconnect, quota reset, or 409/403 conflict). */
+    /**
+     * Forces a REST read (reconnect, quota reset, reset session, or 409/403 conflict). If a read for
+     * the conversation is already in flight it is kept, and one more read runs after it lands.
+     */
     fun refresh(serverId: String, target: FailedTurnConversationTarget) {
         val cleanServer = serverId.trim().takeIf { it.isNotEmpty() } ?: return
         if (!isEnabledForServer(cleanServer)) return
         val key = target.conversationKey()
+        val read =
+            synchronized(lock) {
+                if (mutableState.value.serverId != cleanServer || (mountedCounts[key] ?: 0) <= 0) {
+                    return@synchronized null
+                }
+                val inFlight = inFlightReads[key]
+                if (inFlight != null) {
+                    inFlight.followUp = true
+                    null
+                } else {
+                    startReadLocked(cleanServer, key, target)
+                }
+            }
+        read?.start()
+    }
+
+    /** Registers a lazily started read for [key]; the caller starts the returned job outside the lock. */
+    private fun startReadLocked(cleanServer: String, key: String, target: FailedTurnConversationTarget): Job {
+        val read = InFlightFailedTurnRead()
         val requestStartMs = now()
         val job =
-            scope.launch {
+            scope.launch(start = CoroutineStart.LAZY) {
+                var succeeded = true
                 val fetched =
                     try {
                         fetchNotices(ServerId(cleanServer), target)
                     } catch (cancellation: CancellationException) {
                         throw cancellation
                     } catch (_: Exception) {
+                        succeeded = false
                         emptyList()
                     }
-                synchronized(lock) {
-                    if (mutableState.value.serverId != cleanServer || (mountedCounts[key] ?: 0) <= 0) {
-                        return@synchronized
+                val next =
+                    synchronized(lock) {
+                        if (inFlightReads[key] !== read) return@synchronized null
+                        inFlightReads.remove(key)
+                        if (mutableState.value.serverId != cleanServer) return@synchronized null
+                        replaceLocked(key, fetched, now(), requestStartMs, isAutoResumeEnabledForServer(cleanServer))
+                        if (succeeded) lastReadAtMs[key] = now() else lastReadAtMs.remove(key)
+                        when {
+                            (mountedCounts[key] ?: 0) <= 0 -> {
+                                if (!succeeded) forgetLocked(key)
+                                null
+                            }
+                            read.followUp -> startReadLocked(cleanServer, key, target)
+                            else -> null
+                        }
                     }
-                    replaceLocked(key, fetched, now(), requestStartMs, isAutoResumeEnabledForServer(cleanServer))
-                }
+                next?.start()
             }
-        synchronized(lock) {
-            if (mutableState.value.serverId != cleanServer || (mountedCounts[key] ?: 0) <= 0) {
-                job.cancel()
-                return@synchronized
+        read.job = job
+        inFlightReads[key] = read
+        return job
+    }
+
+    private fun isFreshLocked(key: String): Boolean {
+        val readAt = lastReadAtMs[key] ?: return false
+        return now() - readAt < freshReadTtlMs
+    }
+
+    /** A conversation takes live pushes while mounted, or while kept after its last mount left. */
+    private fun isLiveLocked(cleanServer: String, key: String): Boolean =
+        mutableState.value.serverId == cleanServer &&
+            ((mountedCounts[key] ?: 0) > 0 || key in inFlightReads || isFreshLocked(key))
+
+    private fun forgetStaleUnmountedLocked() {
+        val stale =
+            lastReadAtMs.keys.filter { key ->
+                (mountedCounts[key] ?: 0) <= 0 && key !in inFlightReads && !isFreshLocked(key)
             }
-            inFlightReads.remove(key)?.cancel()
-            inFlightReads[key] = job
-        }
+        stale.forEach(::forgetLocked)
     }
 
     /** Applies one live `agent:turn_failed` push and records its timestamp. */
@@ -756,7 +830,7 @@ class SharedConversationFailedTurnStore @RaftCoreInternalApi constructor(
     fun forget(serverId: String, key: String) {
         synchronized(lock) {
             if (mutableState.value.serverId != serverId) return@synchronized
-            inFlightReads.remove(key)?.cancel()
+            inFlightReads.remove(key)?.job?.cancel()
             forgetLocked(key)
         }
     }
@@ -810,6 +884,7 @@ class SharedConversationFailedTurnStore @RaftCoreInternalApi constructor(
 
     private fun forgetLocked(key: String) {
         pushedAtMs.remove(key)
+        lastReadAtMs.remove(key)
         val current = mutableState.value
         if (key in current.byConversation) {
             mutableState.value = current.copy(byConversation = current.byConversation - key)
@@ -817,8 +892,9 @@ class SharedConversationFailedTurnStore @RaftCoreInternalApi constructor(
     }
 
     private fun cancelAllJobsLocked() {
-        inFlightReads.values.forEach { it.cancel() }
+        inFlightReads.values.forEach { it.job?.cancel() }
         inFlightReads.clear()
+        lastReadAtMs.clear()
         inFlightDetails.values.forEach { it.cancel() }
         inFlightDetails.clear()
     }

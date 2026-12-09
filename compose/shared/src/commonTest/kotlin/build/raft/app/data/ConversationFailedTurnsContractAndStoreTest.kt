@@ -13,7 +13,10 @@ import build.raft.app.model.MemberId
 import build.raft.app.model.MessageId
 import build.raft.app.model.ServerId
 import build.raft.app.model.parseRaftTimestampEpochMillisOrNull
+import build.raft.app.thread.RaftThreadScreenPayload
+import build.raft.app.thread.failedTurnConversationTarget
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
@@ -526,5 +529,159 @@ class ConversationFailedTurnsContractAndStoreTest {
         clock = atWeeklyResetMs
         assertEquals(1, store.pruneExpiredQuotaNotices(server, target, atWeeklyResetMs))
         assertTrue(store.state.value.heldNoticesFor(server, target).isEmpty())
+    }
+
+    /** A store whose reads each wait on their own deferred, so a test controls when each lands. */
+    private class GatedFailedTurnReads {
+        val pending = mutableListOf<CompletableDeferred<List<AgentFailedTurnNotice>>>()
+        val calls: Int get() = pending.size
+
+        suspend fun fetch(): List<AgentFailedTurnNotice> {
+            val read = CompletableDeferred<List<AgentFailedTurnNotice>>()
+            pending += read
+            return read.await()
+        }
+    }
+
+    private fun TestScope.gatedStore(
+        reads: GatedFailedTurnReads,
+        clock: () -> Long,
+    ) = SharedConversationFailedTurnStore(
+        scope = backgroundScope,
+        fetchNotices = { _, _ -> reads.fetch() },
+        fetchDetail = { _, _, _ -> null },
+        dispatchRetry = { _, _ -> AgentFailedTurnRetryResult.Success },
+        now = clock,
+    )
+
+    @Test
+    fun concurrentAcquiresOfOneConversationSendOneRead() = runTest {
+        val reads = GatedFailedTurnReads()
+        val store = gatedStore(reads) { 1_000L }
+        val target = FailedTurnConversationTarget(channelId = "ch-1")
+
+        repeat(4) { store.acquire(server, target) }
+        runCurrent()
+        assertEquals(1, reads.calls)
+
+        // A mount arriving while that read is in flight joins it.
+        store.acquire(server, target)
+        runCurrent()
+        assertEquals(1, reads.calls)
+
+        reads.pending[0].complete(listOf(noticeFixture()))
+        runCurrent()
+        assertEquals(1, store.state.value.heldNoticesFor(server, target).size)
+        assertEquals(1, reads.calls)
+    }
+
+    @Test
+    fun forcedRefreshesDuringAnInFlightReadKeepItAndRunExactlyOneFollowUp() = runTest {
+        var clock = 1_000L
+        val reads = GatedFailedTurnReads()
+        val store = gatedStore(reads) { clock }
+        val target = FailedTurnConversationTarget(channelId = "ch-1")
+        store.acquire(server, target)
+        runCurrent()
+        assertEquals(1, reads.calls)
+
+        // Reconnect, quota tick and reset session all land while the first read is in flight.
+        clock = 1_100L
+        repeat(3) { store.refresh(server, target) }
+        runCurrent()
+        assertEquals(1, reads.calls)
+
+        // The first read is not cancelled: its result lands, then exactly one follow-up starts.
+        clock = 1_200L
+        reads.pending[0].complete(listOf(noticeFixture(turnId = "turn-first")))
+        runCurrent()
+        assertEquals(listOf("turn-first"), store.state.value.heldNoticesFor(server, target).map { it.notice.turnId })
+        assertEquals(2, reads.calls)
+
+        clock = 1_300L
+        reads.pending[1].complete(listOf(noticeFixture(turnId = "turn-follow-up")))
+        runCurrent()
+        assertEquals(listOf("turn-follow-up"), store.state.value.heldNoticesFor(server, target).map { it.notice.turnId })
+        assertEquals(2, reads.calls)
+
+        // With nothing in flight a forced refresh reads at once, even while the last read is fresh.
+        store.refresh(server, target)
+        runCurrent()
+        assertEquals(3, reads.calls)
+    }
+
+    @Test
+    fun remountWithinTheFreshWindowDoesNotReReadAndKeepsTakingPushes() = runTest {
+        var clock = 1_000L
+        val reads = GatedFailedTurnReads()
+        val store = gatedStore(reads) { clock }
+        val target = FailedTurnConversationTarget(channelId = "ch-1")
+        store.acquire(server, target)
+        runCurrent()
+        reads.pending[0].complete(emptyList())
+        runCurrent()
+
+        // A transient unmount/remount (page flag flip, quick close and reopen) does not re-read.
+        clock = 2_000L
+        store.release(server, target)
+        store.consume(server, AgentTurnFailedUpdated(noticeFixture(turnId = "turn-while-closed")))
+        store.acquire(server, target)
+        runCurrent()
+        assertEquals(1, reads.calls)
+        assertEquals(
+            listOf("turn-while-closed"),
+            store.state.value.heldNoticesFor(server, target).map { it.notice.turnId },
+        )
+
+        // Past the window, the last release forgets the notices and the next open reads again.
+        clock = 2_000L + CONVERSATION_FAILED_TURNS_FRESH_READ_TTL_MS
+        store.release(server, target)
+        assertTrue(store.state.value.heldNoticesFor(server, target).isEmpty())
+        store.consume(server, AgentTurnFailedUpdated(noticeFixture(turnId = "turn-ignored")))
+        assertTrue(store.state.value.heldNoticesFor(server, target).isEmpty())
+        store.acquire(server, target)
+        runCurrent()
+        assertEquals(2, reads.calls)
+    }
+
+    @Test
+    fun aFailedReadIsNotFreshSoTheNextOpenReadsAgain() = runTest {
+        var calls = 0
+        val store =
+            SharedConversationFailedTurnStore(
+                scope = backgroundScope,
+                fetchNotices = { _, _ ->
+                    calls++
+                    error("offline")
+                },
+                fetchDetail = { _, _, _ -> null },
+                dispatchRetry = { _, _ -> AgentFailedTurnRetryResult.Success },
+                now = { 1_000L },
+            )
+        val target = FailedTurnConversationTarget(channelId = "ch-1")
+        store.acquire(server, target)
+        runCurrent()
+        store.release(server, target)
+        store.acquire(server, target)
+        runCurrent()
+        assertEquals(2, calls)
+    }
+
+    @Test
+    fun bindingTargetFollowsConversationIdsNotWhetherTheLineCanShow() {
+        val shown =
+            RaftThreadScreenPayload(
+                instanceId = "shared-shell-thread-ch-1",
+                sourceThreadId = "ch-1",
+                showComposer = true,
+                joined = true,
+                channelArchived = false,
+            )
+        val target = shown.failedTurnConversationTarget()
+        assertEquals(FailedTurnConversationTarget(channelId = "ch-1"), target)
+        // Composer / joined / archived flips while the page loads must not change the binding.
+        assertEquals(target, shown.copy(showComposer = false).failedTurnConversationTarget())
+        assertEquals(target, shown.copy(joined = false).failedTurnConversationTarget())
+        assertEquals(target, shown.copy(channelArchived = true).failedTurnConversationTarget())
     }
 }
