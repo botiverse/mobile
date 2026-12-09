@@ -6,6 +6,9 @@ import build.raft.app.RaftCoreInternalApi
 
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import platform.Foundation.NSProcessInfo
 import platform.Network.nw_path_get_status
 import platform.Network.nw_path_is_constrained
@@ -21,14 +24,23 @@ import platform.darwin.dispatch_queue_create
  * #proj-mobile:#604: the prefetch policy's view of the device. The network comes from one process-wide
  * `NWPathMonitor` (started on first use): satisfied and not expensive = unmetered, expensive = metered,
  * `isConstrained` = Low Data Mode; Low Power Mode from `NSProcessInfo`. Before the first path update the
- * device reads as offline: the queue stays paused (fail closed).
+ * device reads as [SyncCorePrefetchDeviceState.Undetermined]: paused (fail closed), but the queue looks
+ * again after a second instead of the 30 s conditions poll, and every path update wakes it at once
+ * ([SyncCorePrefetchDeviceConditions.changes]).
  */
 @RaftCoreInternalApi actual fun platformSyncCorePrefetchDeviceConditions(): SyncCorePrefetchDeviceConditions =
-    SyncCorePrefetchDeviceConditions {
-        val network = IosSyncCorePrefetchNetworkPath.current() ?: return@SyncCorePrefetchDeviceConditions SyncCorePrefetchDeviceState.Unknown
+    IosSyncCorePrefetchDeviceConditions
+
+private object IosSyncCorePrefetchDeviceConditions : SyncCorePrefetchDeviceConditions {
+    override fun current(): SyncCorePrefetchDeviceState {
+        val network = IosSyncCorePrefetchNetworkPath.current() ?: return SyncCorePrefetchDeviceState.Undetermined
         val lowPower = runCatching { NSProcessInfo.processInfo.lowPowerModeEnabled }.getOrDefault(true)
-        network.copy(lowPowerMode = lowPower)
+        return network.copy(lowPowerMode = lowPower)
     }
+
+    override val changes: Flow<Any?>
+        get() = IosSyncCorePrefetchNetworkPath.updates
+}
 
 private object IosSyncCorePrefetchNetworkPath {
     private val lock = SynchronizedObject()
@@ -36,6 +48,14 @@ private object IosSyncCorePrefetchNetworkPath {
     private var started = false
     /** Kept so the monitor lives as long as the process. */
     private var monitor: Any? = null
+    private val updateCount = MutableStateFlow(0L)
+
+    /** Ticks on every path update (the monitor starts on first use). */
+    val updates: Flow<Long>
+        get() {
+            startIfNeeded()
+            return updateCount
+        }
 
     fun current(): SyncCorePrefetchDeviceState? {
         startIfNeeded()
@@ -71,6 +91,7 @@ private object IosSyncCorePrefetchNetworkPath {
                     )
                 }
             synchronized(lock) { latest = state }
+            updateCount.update { it + 1 }
         }
         nw_path_monitor_set_queue(created, dispatch_queue_create("build.raft.sync-core-prefetch-path", null))
         nw_path_monitor_start(created)

@@ -8,6 +8,7 @@ import build.raft.app.model.TaskStatus
 import build.raft.app.model.TaskSummary
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 
 /** #proj-mobile:#604: which rows of an open channel's viewport become P1 prefetch targets. */
 class ThreadSyncCorePrefetchViewportTest {
@@ -121,5 +122,35 @@ class ThreadSyncCorePrefetchViewportTest {
         )
         assertEquals(listOf("a", "b"), decodeThreadSyncCorePrefetchViewport(encodeThreadSyncCorePrefetchViewport(listOf("a", "b"))))
         assertEquals(emptyList(), decodeThreadSyncCorePrefetchViewport(""))
+    }
+
+    @Test
+    fun theFlagOffBuildsAndDispatchesNothing() {
+        // Review of #6663: with the flag off every list change still built targets on main, woke the store and
+        // resolved the owner. Now the report stops at a flag read.
+        val messages = listOf(row("m1", threadChannelId = "thread-1", replyCount = 2))
+        val empty = ThreadLinkedTasksProjection(authoritative = true, lookup = emptyMap())
+        val asked = mutableListOf<String?>()
+        val off =
+            threadSyncCorePrefetchViewportIntent(
+                serverId = "server-1",
+                enabled = { server -> asked += server; false },
+                thread = channel,
+                visibleMessageIds = listOf("m1"),
+                messages = messages,
+                linkedTasks = empty,
+            )
+        assertNull(off)
+        assertEquals(listOf<String?>("server-1"), asked)
+        val on =
+            threadSyncCorePrefetchViewportIntent(
+                serverId = "server-1",
+                enabled = { true },
+                thread = channel,
+                visibleMessageIds = listOf("m1"),
+                messages = messages,
+                linkedTasks = empty,
+            )
+        assertEquals(listOf("thread-1"), on?.targets?.map { it.channelId })
     }
 }

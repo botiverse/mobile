@@ -37,6 +37,24 @@ internal fun threadVisibleMessageIds(
     }
 
 /**
+ * The intent a viewport report becomes, or null when the flag is off for [serverId] (checked first: with
+ * the flag off nothing is built and the store is not woken).
+ */
+internal fun threadSyncCorePrefetchViewportIntent(
+    serverId: String?,
+    enabled: (String?) -> Boolean,
+    thread: RaftThreadScreenPayload,
+    visibleMessageIds: List<String>,
+    messages: List<RaftThreadMessageItem>,
+    linkedTasks: ThreadLinkedTasksProjection,
+): SharedThreadIntent.SubmitSyncCorePrefetchViewport? {
+    if (!enabled(serverId)) return null
+    return SharedThreadIntent.SubmitSyncCorePrefetchViewport(
+        threadSyncCorePrefetchTargets(serverId, thread, visibleMessageIds, messages, linkedTasks),
+    )
+}
+
+/**
  * P1 targets for the visible rows of an open channel or DM: the child reply threads that have
  * replies, and the task v2 conversations linked to those rows (open tasks only). A reply thread or
  * a task conversation surface itself yields nothing (threads do not nest), which also tells the
@@ -53,7 +71,13 @@ internal fun threadSyncCorePrefetchTargets(
     if (!RaftThreadSurfaceKind.allowsReplyInThread(thread.surfaceKind, thread.channelKind)) return emptyList()
     if (visibleMessageIds.isEmpty()) return emptyList()
     val openChannelId = (thread.streamChannelId ?: thread.sourceThreadId)?.takeIf { it.isNotBlank() }
-    val byId = messages.associateBy { it.id }
+    // Only the visible rows are indexed (the timeline can hold thousands).
+    val wanted = visibleMessageIds.toHashSet()
+    val byId = HashMap<String, RaftThreadMessageItem>(wanted.size * 2)
+    for (message in messages) {
+        if (message.id in wanted) byId[message.id] = message
+        if (byId.size == wanted.size) break
+    }
     val visible = visibleMessageIds.mapNotNull(byId::get)
     if (visible.isEmpty()) return emptyList()
     val center = (visible.size - 1) / 2.0

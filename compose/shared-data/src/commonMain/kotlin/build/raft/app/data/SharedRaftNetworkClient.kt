@@ -282,6 +282,15 @@ import kotlin.time.TimeSource
                     perAttemptTimeoutMillis = perAttemptTimeoutMillis,
                     includeServerId = includeServerId,
                 )
+        if (prefetch.aborted) {
+            // The queue dropped this prefetch (owner change, app backgrounded): work it started on another
+            // scope ends here instead of sending the rest of its reads.
+            return HomeNetworkResponse(
+                code = RaftPrefetchWriteRefusedCode,
+                bodyText = null,
+                errorBodyText = RaftPrefetchAbortedBody,
+            )
+        }
         if (!raftPrefetchMaySend(method, bodyText)) {
             prefetch.noteRefusedWrite()
             warningLogger(
@@ -396,7 +405,7 @@ import kotlin.time.TimeSource
                         serverId = effectiveServerId,
                         channelId = plainChannelId,
                     )
-                val response = channelDetailCoalescer.run(channelKey, send)
+                val response = channelDetailCoalescer.run(channelKey, priority.toNetworkPriority(), send)
                 if (expectedAuthority != null) {
                     val postBaseUrl = currentBaseUrl()
                     val postSession = sessionStore.readSession()

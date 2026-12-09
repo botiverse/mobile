@@ -6,7 +6,9 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -15,6 +17,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /** #proj-mobile:#604: the P1 background prefetch queue's pacing, pauses and telemetry, on a virtual clock. */
@@ -33,9 +36,13 @@ class SyncCoreBackgroundPrefetchQueueTest {
         var fresh: Set<String> = emptySet()
         var clock: () -> Long = { 0L }
 
-        override suspend fun isFresh(target: SyncCorePrefetchTarget): Boolean = target.channelId in fresh
+        val owners = mutableListOf<String>()
+        var freshCheck: suspend (SyncCorePrefetchTarget) -> Boolean = { target -> target.channelId in fresh }
 
-        override suspend fun fetch(target: SyncCorePrefetchTarget): SyncCorePrefetchFetchOutcome {
+        override suspend fun isFresh(target: SyncCorePrefetchTarget): Boolean = freshCheck(target)
+
+        override suspend fun fetch(target: SyncCorePrefetchTarget, submittedOwner: String): SyncCorePrefetchFetchOutcome {
+            owners += submittedOwner
             val request = currentCoroutineContext()[RaftPrefetchRequestContext]
             tiers += request?.tier
             fetched += target.channelId to clock()
@@ -46,8 +53,9 @@ class SyncCoreBackgroundPrefetchQueueTest {
     private class Harness(
         testScope: TestScope,
         scope: CoroutineScope,
-        enabled: Boolean = true,
+        var enabled: Boolean = true,
         var device: SyncCorePrefetchDeviceState = SyncCorePrefetchDeviceState(SyncCorePrefetchNetwork.Unmetered),
+        deviceChanges: Flow<Any?>? = null,
     ) {
         val clock: () -> Long = { testScope.testScheduler.currentTime }
         val gate = SharedForegroundLoadGate(nowMillis = clock)
@@ -58,8 +66,13 @@ class SyncCoreBackgroundPrefetchQueueTest {
             SyncCoreBackgroundPrefetchQueue(
                 scope = scope,
                 foregroundLoadGate = gate,
-                enabled = { enabled },
-                deviceConditions = { device },
+                enabled = { this@Harness.enabled },
+                deviceConditions =
+                    object : SyncCorePrefetchDeviceConditions {
+                        override fun current(): SyncCorePrefetchDeviceState = this@Harness.device
+
+                        override val changes: Flow<Any?>? = deviceChanges
+                    },
                 appForeground = foreground,
                 telemetry = { serverId, name, attrs -> emitted += Emitted(serverId, name, attrs) },
             )
@@ -350,35 +363,287 @@ class SyncCoreBackgroundPrefetchQueueTest {
     }
 
     @Test
-    fun outcomeCountsAnOpenWithinTheWindowAsAHitAndTheRestAsWasted() = runTest {
+    fun anOpenIsAHitOnlyWhenItWasServedFromThePrefetch() = runTest {
+        // Review of #6663: any open within the 600 s window counted as hit = true, though the open takes a
+        // prefetch as its answer only within the 120 s ready window. Now the open's reuse decides.
         val h = Harness(this, backgroundScope)
-        h.submit(reply("a", unread = true), task("t"))
+        h.submit(reply("a", unread = true), task("t"), task("u"))
         advanceTimeBy(300)
         runCurrent()
-        assertEquals(setOf("a", "t"), h.fetchedIds().toSet())
+        assertEquals(setOf("a", "t", "u"), h.fetchedIds().toSet())
         advanceTimeBy(5_000)
+        // The open of "a" starts (it names its parent pair): opening alone is not being served.
         h.gate.acquire(SharedForegroundThreadKey(serverId = "server-1", threadId = null, parentChannelId = "channel-1", parentMessageId = "parent-a"))
             .release()
-        val hit = h.events(SyncCorePrefetchOutcomeTraceName).single()
+        assertEquals(emptyList(), h.events(SyncCorePrefetchOutcomeTraceName), "an open that has not taken the prefetch is no hit")
+        // It fetched for itself after all.
+        h.queue.onOpenReuse("server-1", "a", servedFromPrefetch = false, reuse = "join_timeout")
+        val miss = h.events(SyncCorePrefetchOutcomeTraceName).single()
+        assertEquals(JsonPrimitive(false), miss["hit"])
+        assertEquals(JsonPrimitive(false), miss["served_from_prefetch"])
+        assertEquals(JsonPrimitive(true), miss["opened"])
+        assertEquals(JsonPrimitive("join_timeout"), miss["reuse"])
+        assertEquals(JsonPrimitive("reply_thread"), miss["kind"])
+        assertEquals(JsonPrimitive(true), miss["unread"])
+        assertEquals(JsonPrimitive(5_000L), miss["age_ms"])
+        assertEquals(JsonPrimitive("p1"), miss["tier"])
+        // "t" is opened and takes the ready prefetch without a request: the one hit.
+        h.queue.onOpenReuse("server-1", "t", servedFromPrefetch = true, reuse = "consumed_ready")
+        val hit = h.events(SyncCorePrefetchOutcomeTraceName)[1]
         assertEquals(JsonPrimitive(true), hit["hit"])
-        assertEquals(JsonPrimitive("reply_thread"), hit["kind"])
-        assertEquals(JsonPrimitive(true), hit["unread"])
-        assertEquals(JsonPrimitive(5_000L), hit["age_ms"])
-        assertEquals(JsonPrimitive("p1"), hit["tier"])
+        assertEquals(JsonPrimitive(true), hit["served_from_prefetch"])
+        assertEquals(JsonPrimitive("task_conversation"), hit["kind"])
+        h.queue.onOpenReuse("server-1", "t", servedFromPrefetch = true, reuse = "consumed_ready")
+        assertEquals(2, h.events(SyncCorePrefetchOutcomeTraceName).size, "one outcome per prefetch")
+        // "u" is opened but its open never reports a reuse: when the window closes it is wasted, opened.
+        h.gate.acquire(SharedForegroundThreadKey(serverId = "server-1", threadId = "u")).release()
         advanceTimeBy(600_000)
         runCurrent()
         val outcomes = h.events(SyncCorePrefetchOutcomeTraceName)
-        assertEquals(2, outcomes.size)
-        assertEquals(JsonPrimitive(false), outcomes[1]["hit"])
-        assertEquals(JsonPrimitive("task_conversation"), outcomes[1]["kind"])
-        assertEquals(JsonPrimitive(600_000L), outcomes[1]["window_ms"])
+        assertEquals(3, outcomes.size)
+        assertEquals(JsonPrimitive(false), outcomes[2]["hit"])
+        assertEquals(JsonPrimitive(true), outcomes[2]["opened"])
+        assertEquals(JsonPrimitive(600_000L), outcomes[2]["window_ms"])
         val completed = h.events(SyncCorePrefetchCompletedTraceName)
-        assertEquals(2, completed.size)
+        assertEquals(3, completed.size)
         completed.forEach { attrs ->
             assertEquals(JsonPrimitive("fetched"), attrs["result"])
             assertEquals(JsonPrimitive(1), attrs["requests"])
             assertEquals(JsonPrimitive(0), attrs["refused_writes"])
             assertEquals(JsonPrimitive(200), attrs["http_status"])
         }
+    }
+
+    @Test
+    fun aTargetNobodyOpenedIsWastedWhenTheWindowCloses() = runTest {
+        val h = Harness(this, backgroundScope)
+        h.submit(task("t"))
+        advanceTimeBy(300)
+        runCurrent()
+        advanceTimeBy(600_000)
+        runCurrent()
+        val outcome = h.events(SyncCorePrefetchOutcomeTraceName).single()
+        assertEquals(JsonPrimitive(false), outcome["hit"])
+        assertEquals(JsonPrimitive(false), outcome["opened"])
+    }
+
+    @Test
+    fun theSameTargetsAgainDoNotRestartTheSettle() = runTest {
+        // Review of #6663: every timeline update re-reported the viewport and pushed the 300 ms settle, so a
+        // busy channel never settled.
+        val h = Harness(this, backgroundScope)
+        h.submit(reply("a"))
+        advanceTimeBy(200)
+        runCurrent()
+        h.submit(reply("a"))
+        advanceTimeBy(100)
+        runCurrent()
+        assertEquals(listOf("a"), h.fetchedIds())
+    }
+
+    @Test
+    fun thePumpRunsOnlyWithAdmittedWorkAndEndsWhenIdle() = runTest {
+        // Review of #6663: the first submit started the pump and its foreground collector for good, flag off too.
+        val off = Harness(this, backgroundScope, enabled = false)
+        off.submit(reply("a"))
+        runCurrent()
+        assertFalse(off.queue.pumpActive, "flag off: no pump")
+
+        val on = Harness(this, backgroundScope)
+        on.submit(reply("a"))
+        runCurrent()
+        assertTrue(on.queue.pumpActive)
+        advanceTimeBy(300)
+        runCurrent()
+        assertEquals(listOf("a"), on.fetchedIds())
+        assertFalse(on.queue.pumpActive, "nothing waits and nothing is in flight")
+        on.submit(reply("b"))
+        advanceTimeBy(300)
+        runCurrent()
+        assertEquals(listOf("a", "b"), on.fetchedIds(), "the next viewport starts it again")
+    }
+
+    @Test
+    fun turningTheFlagOffDropsWhatWaits() = runTest {
+        // Review of #6663: the kill switch was read only at submit; a queued viewport still ran.
+        val h = Harness(this, backgroundScope)
+        h.submit(reply("a"), reply("b", distance = 1))
+        h.enabled = false
+        advanceTimeBy(1_000)
+        runCurrent()
+        assertEquals(emptyList(), h.fetchedIds())
+        assertEquals(emptyList(), h.queue.pendingTargets)
+        h.enabled = true
+        advanceTimeBy(1_000)
+        runCurrent()
+        assertEquals(emptyList(), h.fetchedIds(), "dropped, not paused")
+    }
+
+    @Test
+    fun clearAbortsWhatIsInFlightButCountsItUntilItsWorkHasEnded() = runTest {
+        // Review of #6663: the fetch runs on the payload store's own scope, so cancelling the queue's job did not
+        // stop it, yet clear() forgot it: the next owner's prefetch ran beside it and its 429 was lost.
+        val h = Harness(this, backgroundScope, device = SyncCorePrefetchDeviceState(SyncCorePrefetchNetwork.Metered))
+        val gate = CompletableDeferred<Unit>()
+        var firstRequest: RaftPrefetchRequestContext? = null
+        h.fetcher.answer = { target, request ->
+            if (target.channelId == "a") {
+                firstRequest = request
+                // The prewarm slot: another scope, not cancelled with the queue's job.
+                val work =
+                    backgroundScope.launch {
+                        request?.noteAnswer(429, 60_000L)
+                        gate.await()
+                    }
+                request?.track(work)
+                work.join()
+                SyncCorePrefetchFetchOutcome(SyncCorePrefetchResult.Fetched)
+            } else {
+                request?.noteAnswer(200, null)
+                SyncCorePrefetchFetchOutcome(SyncCorePrefetchResult.Fetched)
+            }
+        }
+        h.submit(reply("a"))
+        advanceTimeBy(300)
+        runCurrent()
+        assertEquals(listOf("a"), h.fetchedIds())
+
+        h.queue.clear()
+        runCurrent()
+        assertTrue(firstRequest?.aborted == true, "its later requests are refused")
+        assertEquals(1, h.queue.inFlightCount, "its work still runs, so it still counts")
+        h.submit(reply("b"), owner = "owner-b")
+        advanceTimeBy(1_000)
+        runCurrent()
+        assertEquals(listOf("a"), h.fetchedIds(), "metered: one at a time, the aborted one included")
+
+        gate.complete(Unit)
+        runCurrent()
+        assertEquals(0, h.queue.inFlightCount)
+        assertEquals(JsonPrimitive("cancelled"), h.events(SyncCorePrefetchCompletedTraceName).single()["result"])
+        advanceTimeBy(58_000)
+        runCurrent()
+        assertEquals(listOf("a"), h.fetchedIds(), "the 429 it was answered still backs the queue off")
+        advanceTimeBy(2_000)
+        runCurrent()
+        assertEquals(listOf("a", "b"), h.fetchedIds())
+        assertEquals(listOf("owner-a", "owner-b"), h.fetcher.owners, "each fetch names the owner it was queued under")
+    }
+
+    @Test
+    fun a429OnASecondaryRequestIsHonouredEvenWhenThePageCameBack() = runTest {
+        // Review of #6663: a Retry-After on a channel detail or reply-count read of a fetched prefetch was ignored.
+        val h = Harness(this, backgroundScope, device = SyncCorePrefetchDeviceState(SyncCorePrefetchNetwork.Metered))
+        h.fetcher.answer = { target, request ->
+            request?.noteAnswer(200, null)
+            if (target.channelId == "a") request?.noteAnswer(429, 20_000L)
+            SyncCorePrefetchFetchOutcome(SyncCorePrefetchResult.Fetched)
+        }
+        h.submit(reply("a"), reply("b", distance = 1))
+        advanceTimeBy(300)
+        runCurrent()
+        assertEquals(listOf("a"), h.fetchedIds())
+        advanceTimeBy(19_999)
+        runCurrent()
+        assertEquals(listOf("a"), h.fetchedIds())
+        advanceTimeBy(1)
+        runCurrent()
+        assertEquals(listOf("a", "b"), h.fetchedIds())
+        val completed = h.events(SyncCorePrefetchCompletedTraceName).first()
+        assertEquals(JsonPrimitive("fetched"), completed["result"])
+        assertEquals(JsonPrimitive(429), completed["http_status"])
+        assertEquals(JsonPrimitive(2), completed["requests"])
+    }
+
+    @Test
+    fun aReSubmitWhileATargetIsBeingCheckedNeverStartsItTwice() = runTest {
+        // Review of #6663: between taking a target and launching it the pump suspends in isFresh; a re-submit
+        // then queued the same key again and it was fetched twice at once.
+        val h = Harness(this, backgroundScope)
+        val freshAnswer = CompletableDeferred<Boolean>()
+        val release = CompletableDeferred<Unit>()
+        var checks = 0
+        h.fetcher.freshCheck = { target -> if (target.channelId == "a" && checks++ == 0) freshAnswer.await() else false }
+        h.fetcher.answer = { target, request ->
+            if (target.channelId == "a") release.await()
+            request?.noteAnswer(200, null)
+            SyncCorePrefetchFetchOutcome(SyncCorePrefetchResult.Fetched)
+        }
+        h.submit(reply("a"))
+        advanceTimeBy(300)
+        runCurrent()
+        // The pump took "a" and is asking whether it is fresh; the viewport changes meanwhile.
+        h.submit(reply("a"), reply("b", distance = 1))
+        freshAnswer.complete(false)
+        advanceTimeBy(300)
+        runCurrent()
+        assertEquals(listOf("a", "b"), h.fetchedIds())
+        release.complete(Unit)
+        runCurrent()
+        advanceTimeBy(1_000)
+        runCurrent()
+        assertEquals(listOf("a", "b"), h.fetchedIds(), "\"a\" once")
+    }
+
+    @Test
+    fun anUndeterminedDeviceIsLookedAtAgainWithinASecond() = runTest {
+        // Review of #6663: iOS reads Unknown until its first path update, and the queue then waited 30 s.
+        val h = Harness(this, backgroundScope, device = SyncCorePrefetchDeviceState.Undetermined)
+        h.submit(reply("a"))
+        advanceTimeBy(300)
+        runCurrent()
+        assertEquals(emptyList(), h.fetchedIds())
+        h.device = SyncCorePrefetchDeviceState(SyncCorePrefetchNetwork.Unmetered)
+        advanceTimeBy(1_000)
+        runCurrent()
+        assertEquals(listOf("a"), h.fetchedIds())
+    }
+
+    @Test
+    fun aDeviceChangeWakesTheQueueAtOnce() = runTest {
+        val changes = MutableStateFlow(0)
+        val h = Harness(this, backgroundScope, device = SyncCorePrefetchDeviceState.Unknown, deviceChanges = changes)
+        h.submit(reply("a"))
+        advanceTimeBy(300)
+        runCurrent()
+        assertEquals(emptyList(), h.fetchedIds())
+        h.device = SyncCorePrefetchDeviceState(SyncCorePrefetchNetwork.Unmetered)
+        changes.value = 1
+        runCurrent()
+        assertEquals(listOf("a"), h.fetchedIds(), "no 30 s poll in between")
+    }
+
+    @Test
+    fun aPageLifetimeIsWatchedOnceHoweverOftenItSubmits() = runTest {
+        // Review of #6663: two pages submitting in turn added a completion handler on every switch.
+        val h = Harness(this, backgroundScope)
+        val pageA = Job()
+        val pageB = Job()
+        repeat(5) { i ->
+            h.queue.submitViewport("page-a", "owner-a", listOf(reply("x$i")), h.fetcher, pageA)
+            h.queue.submitViewport("page-b", "owner-a", listOf(reply("y$i")), h.fetcher, pageB)
+        }
+        assertEquals(2, h.queue.watchedOwnerJobCount)
+        pageA.cancel()
+        runCurrent()
+        assertEquals(1, h.queue.watchedOwnerJobCount)
+        pageB.cancel()
+        runCurrent()
+        assertEquals(0, h.queue.watchedOwnerJobCount)
+        assertEquals(emptyList(), h.queue.pendingTargets)
+    }
+
+    @Test
+    fun goingToTheBackgroundStopsWhatIsInFlight() = runTest {
+        val h = Harness(this, backgroundScope)
+        h.fetcher.answer = { _, _ -> awaitCancellation() }
+        h.submit(reply("a"))
+        advanceTimeBy(300)
+        runCurrent()
+        assertEquals(1, h.queue.inFlightCount)
+        h.foreground.value = false
+        runCurrent()
+        assertEquals(0, h.queue.inFlightCount)
+        assertEquals(JsonPrimitive("cancelled"), h.events(SyncCorePrefetchCompletedTraceName).single()["result"])
     }
 }

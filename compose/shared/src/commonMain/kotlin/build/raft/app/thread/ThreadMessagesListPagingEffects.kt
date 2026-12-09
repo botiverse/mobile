@@ -8,6 +8,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import build.raft.app.messages
@@ -96,16 +97,21 @@ internal fun ThreadMessagesListPagingEffects(
     }
     // #proj-mobile:#604: report the visible message ids so the route can queue Sync Core P1
     // prefetch targets (reply threads, task conversations). The queue settles and budgets itself.
-    LaunchedEffect(threadInstanceKey, renderPayload.messages, renderPayload.firstMessageListItemIndex()) {
+    // Keyed on the page only: a timeline update re-reads the ids, but only a changed visible-id list
+    // is reported (a busy channel whose viewport stays put reports nothing).
+    val currentSyncCorePrefetchPayload = rememberUpdatedState(renderPayload)
+    LaunchedEffect(threadInstanceKey) {
         snapshotFlow {
+            val payload = currentSyncCorePrefetchPayload.value
             threadVisibleMessageIds(
                 visibleListItemIndexes = listState.layoutInfo.visibleItemsInfo.map { item -> item.index },
-                firstMessageListItemIndex = renderPayload.firstMessageListItemIndex(),
-                messages = renderPayload.messages,
+                firstMessageListItemIndex = payload.firstMessageListItemIndex(),
+                messages = payload.messages,
             )
         }
             .distinctUntilChanged()
             .collect { ids ->
+                // The page's handler is stable and reads the latest route state.
                 onThreadEvent(ThreadSyncCorePrefetchViewportAction, encodeThreadSyncCorePrefetchViewport(ids))
             }
     }

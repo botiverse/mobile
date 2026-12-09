@@ -14,6 +14,7 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
@@ -112,10 +113,53 @@ class ReconnectBurstDedupeTest {
         assertEquals(2, executor.calls("channels/c2/messages"), "the queued catch-up still answers its own caller")
     }
 
+    @Test
+    fun anOpenNeverJoinsAQueuedBackgroundPrefetchOfTheSameChannelDetail() = runTest {
+        // Review of #6663: `X-Raft-Prefetch` is an observability header, so a prefetch's plain
+        // `GET channels/<uuid>` goes through the channel detail coalescer. A foreground open of the same
+        // channel joined the prefetch still waiting for a Background slot.
+        val channel = "550e8400-e29b-41d4-a716-446655440009"
+        val executor = HeldExecutor()
+        val scheduler = RaftRequestScheduler(nowMillis = { testScheduler.currentTime })
+        val coalescer = RaftChannelDetailGetCoalescer(nowMillis = { testScheduler.currentTime })
+        val client = client(executor, scheduler, channelDetailCoalescer = coalescer)
+        scheduler.limitBackgroundFor(durationMillis = 15_000L, maxInFlight = 1)
+
+        val holder = async { client.request(DataRequestPriority.Background, "channels/c1/threads") }
+        runCurrent()
+        val prefetch =
+            async {
+                withContext(RaftPrefetchRequestContext(RaftPrefetchTier.P1)) {
+                    client.request(DataRequestPriority.Foreground, "channels/$channel")
+                }
+            }
+        runCurrent()
+        assertEquals(0, executor.calls("channels/$channel"), "the prefetch read is queued behind the cap")
+
+        val open = async { client.request(DataRequestPriority.Foreground, "channels/$channel") }
+        runCurrent()
+        assertEquals(1, executor.calls("channels/$channel"), "the open's own read went out at once")
+        assertEquals(RaftRequestPriority.Foreground, executor.priorityOf("channels/$channel"))
+
+        val secondPrefetch =
+            async {
+                withContext(RaftPrefetchRequestContext(RaftPrefetchTier.P1)) {
+                    client.request(DataRequestPriority.Foreground, "channels/$channel")
+                }
+            }
+        runCurrent()
+        assertEquals(1L, coalescer.joined, "a later Background ask takes the read already on the wire")
+
+        executor.release.complete(Unit)
+        listOf(holder, prefetch, open, secondPrefetch).awaitAll()
+        assertEquals(2, executor.calls("channels/$channel"), "the queued prefetch still answers its own caller")
+    }
+
     private fun TestScope.client(
         executor: RaftHttpExecutor,
         scheduler: RaftRequestScheduler,
         dedupe: RaftInFlightGetDedupe = RaftInFlightGetDedupe(nowMillis = { testScheduler.currentTime }),
+        channelDetailCoalescer: RaftChannelDetailGetCoalescer = RaftChannelDetailGetCoalescer(nowMillis = { testScheduler.currentTime }),
     ): SharedRaftNetworkClient =
         SharedRaftNetworkClient(
             sessionStore =
@@ -132,6 +176,7 @@ class ReconnectBurstDedupeTest {
             requestScheduler = scheduler,
             executor = executor,
             inFlightGets = dedupe,
+            channelDetailCoalescer = channelDetailCoalescer,
         )
 
     private class HeldExecutor : RaftHttpExecutor {

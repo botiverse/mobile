@@ -282,10 +282,18 @@ internal class ThreadPayloadFetch(
         var failedPrewarm = false
         if (reusePrewarm && threadId != null) {
             val serverId = session.currentServerId.orEmpty()
-            fun logReuse(outcome: String, reason: String) =
+            fun logReuse(outcome: String, reason: String) {
                 diagnosticsLogger(
                     "thread_refresh_reuse_prewarm threadId=$threadId outcome=$outcome reason=$reason"
                 )
+                // #proj-mobile:#604: a prefetched target counts as a hit only when this open took it as its answer.
+                payloadCache.notePrewarmReuse(
+                    serverId = serverId,
+                    threadId = threadId,
+                    servedFromPrefetch = outcome != "own_fetch",
+                    reuse = if (outcome != "own_fetch") outcome else reason,
+                )
+            }
             if (payloadCache.promoteQueuedPrewarm(serverId, threadId, payloadOwnerScopeId)) {
                 diagnosticsLogger?.invoke(
                     "thread_prewarm_promote threadId=$threadId from=background_queue to=foreground"

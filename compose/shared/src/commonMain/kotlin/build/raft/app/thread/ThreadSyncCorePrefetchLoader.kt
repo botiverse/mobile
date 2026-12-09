@@ -17,7 +17,9 @@ import build.raft.app.network.sync.ThreadDurableEnteredPage
 import build.raft.app.settings.buildStandaloneConversationThreadLaunchPayload
 import build.raft.app.taskConversationLaunchIdentity
 import build.raft.app.threadPayloadOwnerScopeId
+import build.raft.app.data.ScreenError
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.withContext
@@ -49,22 +51,30 @@ internal class ThreadSyncCorePrefetchLoader(
     private val diagnosticsLogger: (String) -> Unit,
 ) : SyncCorePrefetchFetcher {
     /** The owner a viewport is submitted under: a change (account, server, binding) clears the queue. */
-    suspend fun ownerKey(): String? =
-        dataSource.captureReplyCacheProducerContext()?.provenance?.let { provenance ->
-            provenance.namespaceId?.let { namespace -> "$namespace\u001f${provenance.bindingGeneration}" }
-        }
+    suspend fun ownerKey(): String? = dataSource.captureReplyCacheProducerContext()?.provenance?.syncCorePrefetchOwnerKey()
 
+    private fun ReplyCacheProvenance.syncCorePrefetchOwnerKey(): String? =
+        namespaceId?.let { namespace -> "$namespace\u001f$bindingGeneration" }
+
+    /**
+     * True only while an open would take the cached payload as its answer without a request: a ready
+     * prewarm of the current generation younger than the payload store's ready window. A cache entry
+     * older than that window is only a first frame (the open fetches anyway), so it is prefetched again.
+     */
     override suspend fun isFresh(target: SyncCorePrefetchTarget): Boolean {
         val provenance = dataSource.captureReplyCacheProducerContext()?.provenance ?: return false
         if (provenance.serverId != target.serverId) return false
-        return dataSource.cachedPayloadIfCurrent(target.channelId, provenance) != null
+        val ownerScopeId = provenance.threadPayloadOwnerScopeId ?: return false
+        return payloadCache.hasFreshReadyPrewarm(target.serverId, target.channelId, ownerScopeId)
     }
 
-    override suspend fun fetch(target: SyncCorePrefetchTarget): SyncCorePrefetchFetchOutcome {
+    override suspend fun fetch(target: SyncCorePrefetchTarget, submittedOwner: String): SyncCorePrefetchFetchOutcome {
         val context =
             dataSource.captureReplyCacheProducerContext()
                 ?: return failed("prefetch_auth_missing")
         val provenance = context.provenance
+        // Queued under another owner (sign-out, account / server / auth generation change since): dropped.
+        if (provenance.syncCorePrefetchOwnerKey() != submittedOwner) return failed("prefetch_owner_changed")
         if (provenance.serverId != target.serverId || selectedServerStore?.isSelected(target.serverId) == false) {
             return failed("prefetch_server_changed")
         }
@@ -85,7 +95,8 @@ internal class ThreadSyncCorePrefetchLoader(
         var enteredPage: ThreadDurableEnteredPage? = null
         // The prewarm slot runs its fetch on the payload store's own scope: carry the prefetch's request
         // context (header, Background, no writes) into it.
-        val prefetchRequest = currentCoroutineContext()[RaftPrefetchRequestContext] ?: EmptyCoroutineContext
+        val prefetchRequestElement = currentCoroutineContext()[RaftPrefetchRequestContext]
+        val prefetchRequest = prefetchRequestElement ?: EmptyCoroutineContext
         val result =
             try {
                 payloadCache.prewarm(
@@ -93,6 +104,12 @@ internal class ThreadSyncCorePrefetchLoader(
                     threadId = target.channelId,
                     ownerScopeId = ownerScopeId,
                 ) {
+                    // This runs on the payload store's scope: the queue counts it as in flight until it ends,
+                    // and an aborted prefetch (owner change, app backgrounded) does not start it.
+                    prefetchRequestElement?.track(currentCoroutineContext()[Job])
+                    if (prefetchRequestElement?.aborted == true) {
+                        return@prewarm DataResult.Error(ScreenError(code = "prefetch_aborted", retryable = true))
+                    }
                     withContext(prefetchRequest) {
                         dataSource.fetchThreadPayloadForContext(
                             basePayload = basePayload,

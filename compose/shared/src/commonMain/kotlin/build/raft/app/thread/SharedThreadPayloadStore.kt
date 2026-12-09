@@ -773,6 +773,37 @@ internal class SharedThreadPayloadStore(
     }
 
     /**
+     * #proj-mobile:#604: true while an open of [threadId] would take a ready prewarm as its final answer
+     * ([joinOrConsumePrewarmWithOutcome]'s [SharedThreadPrewarmJoinOutcome.ConsumedReady]): ready under the
+     * current generation and not older than the ready window. A cache entry past that window is a first
+     * frame only, so the background prefetch does not count it as fresh.
+     */
+    suspend fun hasFreshReadyPrewarm(
+        serverId: String,
+        threadId: String,
+        ownerScopeId: String
+    ): Boolean {
+        val key = sharedThreadOwnedPayloadCacheKey(ownerScopeId, serverId, threadId)
+        return prewarmMutex.withLock {
+            val generation = freshnessLedger.capture(serverId, threadId, ownerScopeId)
+            val readyAt = prewarmReadyAt[key]
+            prewarmReadyGenerations[key] === generation &&
+                payloads.value[key]?.generation === generation &&
+                (readyAt == null || readyAt.elapsedNow().inWholeMilliseconds <= prewarmReadyMaxAgeMillis)
+        }
+    }
+
+    /**
+     * #proj-mobile:#604: an open of [threadId] decided whether a prewarm answered it ([servedFromPrefetch]:
+     * no request of its own). Tells the background prefetch queue, which reports the outcome of a target it
+     * fetched (`mobile.prefetch.outcome`).
+     */
+    internal fun notePrewarmReuse(serverId: String, threadId: String, servedFromPrefetch: Boolean, reuse: String) {
+        val queue = syncCorePrefetchQueue ?: return
+        runCatching { queue.onOpenReuse(serverId, threadId, servedFromPrefetch, reuse) }
+    }
+
+    /**
      * A visible Thread must not inherit the queue delay of a background prewarm that has not
      * reached its network fetch yet. Detach and cancel only that queued generation; an already
      * started request remains single-flight and is joined by [joinOrConsumePrewarm].

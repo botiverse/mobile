@@ -1577,10 +1577,14 @@ internal class SharedThreadDataSource(
     internal val syncCorePrefetchFetcher: build.raft.app.data.SyncCorePrefetchFetcher
         get() = syncCorePrefetchLoader
 
+    /** The owner key a viewport of this data source is submitted under now (tests). */
+    internal suspend fun syncCorePrefetchOwnerKey(): String? = syncCorePrefetchLoader.ownerKey()
+
     /**
      * #proj-mobile:#604: the open channel page [surfaceKey] shows [targets] in its viewport (empty: none, or
      * not a channel page). Hands them to the app's background prefetch queue, bound to this data source;
-     * nothing happens without a queue (the flag is checked there) or a signed-in owner.
+     * nothing happens without a queue (the flag is checked there) or a signed-in owner. The owner is resolved
+     * only when the viewport would change something (targets, or a queued viewport an empty one clears).
      */
     internal suspend fun submitSyncCorePrefetchViewport(
         surfaceKey: String,
@@ -1588,6 +1592,7 @@ internal class SharedThreadDataSource(
         ownerJob: kotlinx.coroutines.Job?,
     ) {
         val queue = payloadCache.syncCorePrefetchQueue ?: return
+        if (!queue.wantsViewport(surfaceKey, hasTargets = targets.isNotEmpty())) return
         val owner = syncCorePrefetchLoader.ownerKey() ?: return
         queue.submitViewport(
             surfaceKey = surfaceKey,

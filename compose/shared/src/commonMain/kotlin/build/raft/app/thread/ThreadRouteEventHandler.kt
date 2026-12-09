@@ -324,17 +324,15 @@ internal class ThreadRouteEventHandler(
         eventThreadChannelId: String?,
     ): Unit = run ThreadPageContent@{
                 if (action == ThreadSyncCorePrefetchViewportAction) {
-                    threadViewModel.dispatch(
-                        SharedThreadIntent.SubmitSyncCorePrefetchViewport(
-                            threadSyncCorePrefetchTargets(
-                                serverId = currentServerId,
-                                thread = renderedThread,
-                                visibleMessageIds = decodeThreadSyncCorePrefetchViewport(itemId),
-                                messages = renderedTimelineSlice.messages,
-                                linkedTasks = linkedTasksProjection,
-                            ),
-                        ),
-                    )
+                    // Flag off: nothing is built, dispatched or resolved (a cheap flag read per report).
+                    threadSyncCorePrefetchViewportIntent(
+                        serverId = currentServerId,
+                        enabled = { server -> sharedStores.syncCorePrefetchQueue.isEnabled(server) },
+                        thread = renderedThread,
+                        visibleMessageIds = decodeThreadSyncCorePrefetchViewport(itemId),
+                        messages = renderedTimelineSlice.messages,
+                        linkedTasks = linkedTasksProjection,
+                    )?.let { intent -> threadViewModel.dispatch(intent) }
                     return@ThreadPageContent
                 }
                 if (action == ThreadCancelPendingMarkdownRefAction) {

@@ -3636,6 +3636,24 @@ internal class RaftSharedStoreProvider private constructor(
                     seenInitial = true
                 }
         }
+        // #proj-mobile:#604: the background prefetch queue is dropped (in flight cancelled) on sign-out,
+        // account or environment switch, auth generation change and server switch, at once rather than
+        // on the next viewport submit.
+        threadSendScope.launch {
+            var seenInitial = false
+            combine(
+                replyCacheAuthContext.map { context ->
+                    context?.let { Triple(it.environmentId, it.accountId, it.authorityGeneration) }
+                },
+                raftStoredSessionFlow(authStore.authSessionEvents) { authStore.readSession() }
+                    .map { it?.currentServerId },
+            ) { binding, serverId -> binding to serverId }
+                .distinctUntilChanged()
+                .collect { (binding, _) ->
+                    if (seenInitial || binding == null) syncCorePrefetchQueue.clear()
+                    seenInitial = true
+                }
+        }
         // Versioned badge SSOT (`#proj-notification:#9` Step 1, PR 2): reconcile `GET /api/me/badge`
         // on sign-in / cold launch, warm foreground return, reconnect, and `T = 30 s` hold expiry.
         versionedBadgeSync.followSession(

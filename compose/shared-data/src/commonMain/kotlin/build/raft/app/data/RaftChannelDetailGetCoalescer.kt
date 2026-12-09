@@ -9,6 +9,9 @@ import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import build.raft.app.network.RaftRequestPriority
+import build.raft.app.network.RaftRequestQueueListener
 
 /**
  * Single-flight + short TTL response coalescer for plain `GET channels/<uuid>` detail calls
@@ -29,6 +32,10 @@ import kotlinx.coroutines.ensureActive
  * - Cancellation isolation: if the sender cancels while waiters are awaiting the shared flight,
  *   waiters do not inherit the cancellation and transparently retry; if a waiter cancels, the
  *   sender and other waiters are unaffected.
+ * - Priority (#proj-mobile:#604, same rule as [RaftInFlightGetDedupe]): a Background GET the scheduler
+ *   has not let out yet (held by the reconnect burst cap) is joined only by another Background ask. A
+ *   Foreground or Visible ask sends its own, so an open never waits behind a queued background prefetch
+ *   of the same channel; the queued one still answers its own waiters.
  */
 @RaftCoreInternalApi class RaftChannelDetailGetCoalescer(
     private val ttlMillis: Long = DEFAULT_TTL_MILLIS,
@@ -71,8 +78,13 @@ import kotlinx.coroutines.ensureActive
 
     private class Flight(
         val generation: Generation,
+        val priority: RaftRequestPriority,
     ) {
         val answer = CompletableDeferred<HomeNetworkResponse>()
+        var sentNoted: Boolean = false
+
+        /** A Background GET the scheduler has not let out yet (queued, or not yet admitted). */
+        val unsentBackground: Boolean get() = priority == RaftRequestPriority.Background && !sentNoted
     }
 
     private data class CachedEntry(
@@ -175,8 +187,10 @@ import kotlinx.coroutines.ensureActive
         }
     }
 
+    /** Runs [send] for [key], asked at [priority] (the caller's). */
     suspend fun run(
         key: Key,
+        priority: RaftRequestPriority = RaftRequestPriority.Visible,
         send: suspend () -> HomeNetworkResponse,
     ): HomeNetworkResponse {
         while (true) {
@@ -198,13 +212,13 @@ import kotlinx.coroutines.ensureActive
                                 null
                             } else {
                                 cache.remove(key)
-                                resolveFlightLocked(key, generation).also { (started, _) -> mine = started }.second
+                                resolveFlightLocked(key, generation, priority).also { (started, _) -> mine = started }.second
                             }
                         } else {
-                            resolveFlightLocked(key, generation).also { (started, _) -> mine = started }.second
+                            resolveFlightLocked(key, generation, priority).also { (started, _) -> mine = started }.second
                         }
                     } else {
-                        resolveFlightLocked(key, generation).also { (started, _) -> mine = started }.second
+                        resolveFlightLocked(key, generation, priority).also { (started, _) -> mine = started }.second
                     }
                 }
             if (cachedHit != null) return cachedHit!!
@@ -218,7 +232,7 @@ import kotlinx.coroutines.ensureActive
             }
             val flight = mine ?: continue
             try {
-                val response = send()
+                val response = withContext(queueListener(flight)) { send() }
                 val completedAt = nowMillis()
                 synchronized(lock) {
                     if (flights[key] === flight) flights.remove(key)
@@ -248,13 +262,25 @@ import kotlinx.coroutines.ensureActive
         }
     }
 
-    private fun resolveFlightLocked(key: Key, generation: Generation): Pair<Flight?, Flight?> {
+    private fun queueListener(flight: Flight): RaftRequestQueueListener =
+        RaftRequestQueueListener(
+            onQueued = {},
+            onSent = { synchronized(lock) { flight.sentNoted = true } },
+        )
+
+    private fun resolveFlightLocked(key: Key, generation: Generation, priority: RaftRequestPriority): Pair<Flight?, Flight?> {
         val existing = flights[key]
-        return if (existing != null && !existing.answer.isCompleted && existing.generation == generation) {
+        return if (
+            existing != null &&
+            !existing.answer.isCompleted &&
+            existing.generation == generation &&
+            (priority == RaftRequestPriority.Background || !existing.unsentBackground)
+        ) {
             joined += 1
             null to existing
         } else {
-            val created = Flight(generation)
+            // May replace an unsent Background [existing]; it still answers its own waiters.
+            val created = Flight(generation, priority)
             flights[key] = created
             sent += 1
             created to null

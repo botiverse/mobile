@@ -52,7 +52,8 @@ class SyncCorePrefetchDurableRoundTripTest {
             val rig = Rig(database, threadResult = DataResult.Content(prefetchSnapshot()))
             val request = RaftPrefetchRequestContext(RaftPrefetchTier.P1)
 
-            val outcome = withContext(request) { rig.dataSource.syncCorePrefetchFetcher.fetch(target) }
+            val owner = assertNotNull(rig.dataSource.syncCorePrefetchOwnerKey())
+            val outcome = withContext(request) { rig.dataSource.syncCorePrefetchFetcher.fetch(target, owner) }
 
             assertEquals(SyncCorePrefetchResult.Fetched, outcome.result, "outcome=$outcome logs=${rig.logs}")
             assertTrue(rig.repository.replyRequests.isEmpty(), "no reply-by-parent request")
@@ -81,7 +82,9 @@ class SyncCorePrefetchDurableRoundTripTest {
         runBlocking {
             val rig = Rig(database, threadResult = DataResult.Error(build.raft.app.data.ScreenError(code = "thread_network", retryable = true)))
 
-            val outcome = withContext(RaftPrefetchRequestContext(RaftPrefetchTier.P1)) { rig.dataSource.syncCorePrefetchFetcher.fetch(target) }
+            val owner = assertNotNull(rig.dataSource.syncCorePrefetchOwnerKey())
+            val outcome =
+                withContext(RaftPrefetchRequestContext(RaftPrefetchTier.P1)) { rig.dataSource.syncCorePrefetchFetcher.fetch(target, owner) }
 
             assertEquals(SyncCorePrefetchResult.Error, outcome.result)
             val context = assertNotNull(rig.dataSource.captureReplyCacheProducerContext())
