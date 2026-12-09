@@ -342,6 +342,11 @@ class KtorRaftHttpExecutorTest {
         private val gen0Failure: (() -> Throwable)?,
         /** Generation 0 refuses every call before it reaches the engine (nothing is sent), after the lane was replaced. */
         private val gen0RefusalBeforeSend: (() -> Throwable)? = null,
+        /**
+         * Generation 0 fails every call after the engine has sent it. Thrown in the caller's coroutine (not inside
+         * MockEngine, where a bare CancellationException cancels the engine job and the call never completes).
+         */
+        private val gen0FailureAfterSend: (() -> Throwable)? = null,
     ) : RaftKtorClientProvider {
         var generation = 0L
         val sent = mutableListOf<Long>()
@@ -366,6 +371,13 @@ class KtorRaftHttpExecutorTest {
                         client.sendPipeline.intercept(HttpSendPipeline.Before) {
                             refreshConnections("test")
                             throw refusal()
+                        }
+                    }
+                    val afterSend = gen0FailureAfterSend
+                    if (gen == 0L && afterSend != null) {
+                        client.sendPipeline.intercept(HttpSendPipeline.Before) {
+                            proceed()
+                            throw afterSend()
                         }
                     }
                 }
@@ -472,7 +484,7 @@ class KtorRaftHttpExecutorTest {
         // Review of #6658: a POST on the wire when the lane is replaced fails with a CancellationException
         // ("Darwin session is closed"); nothing proves it was not sent, so it must not be posted twice.
         for (failure in listOf<() -> Throwable>({ CancellationException("Darwin session is closed") }, { IllegalStateException("closed") })) {
-            val lane = LostConnectionLane(failure)
+            val lane = LostConnectionLane(gen0Failure = null, gen0FailureAfterSend = failure)
             lane.onSend = { gen -> if (gen == 0L) lane.refreshConnections("foreground_after_background") }
             val logs = mutableListOf<String>()
 
