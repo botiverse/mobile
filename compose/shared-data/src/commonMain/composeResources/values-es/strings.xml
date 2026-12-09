@@ -3461,6 +3461,10 @@
     <string name="settings_computers_code_migrate_approved">“%1$s” ya puede trasladar su conexión anterior con %2$s. Aparecerá aquí cuando se conecte.</string>
     <string name="settings_computers_code_migrate_approved_unnamed">La computadora ya puede trasladar su conexión anterior con %1$s. Aparecerá aquí cuando se conecte.</string>
     <string name="settings_computers_code_denied">Rechazado. No se agregó nada a %1$s.</string>
+    <string name="settings_computers_pairing_conflict">Este comando se usó más de una vez, así que no se puede aprobar aquí. Copia el nuevo comando de abajo.</string>
+    <string name="settings_computers_already_attached_title">Ya está conectada</string>
+    <string name="settings_computers_already_attached_body">La computadora donde ejecutaste el comando ya está conectada a este servidor: %1$s</string>
+    <string name="settings_computers_already_attached_body_unnamed">La computadora donde ejecutaste el comando ya está conectada a este servidor.</string>
     <string name="settings_computers_code_invalid">Ese código no es válido. Revisa el código que aparece donde iniciaste este inicio de sesión e inténtalo de nuevo.</string>
     <string name="settings_computers_code_expired">Ese código ha caducado. Vuelve a empezar el inicio de sesión.</string>
     <string name="settings_computers_code_already_used">Esa solicitud de inicio de sesión ya se aprobó o se rechazó. Si es necesario, vuelve a empezar el inicio de sesión.</string>

@@ -105,6 +105,9 @@ object GeneratedRealtimeContract {
         const val ComputerUpgradeDone = "computer:upgrade:done"
         const val MachineUpgradeRequest = "machine:upgrade-request"
         const val ComputerRestartDone = "computer:restart:done"
+        const val ComputerPairingRequested = "computer_pairing:requested"
+        const val ComputerPairingVoided = "computer_pairing:voided"
+        const val ComputerPairingAlreadyAttached = "computer_pairing:already_attached"
         const val MachineRuntimeAuthUpdated = "machine:runtime_auth:updated"
         const val RuntimeAuthLoginEvent = "runtime_auth:login:event"
         const val RuntimeAuthLoginResult = "runtime_auth:login:result"
@@ -182,6 +185,9 @@ object GeneratedRealtimeContract {
             ComputerUpgradeDone,
             MachineUpgradeRequest,
             ComputerRestartDone,
+            ComputerPairingRequested,
+            ComputerPairingVoided,
+            ComputerPairingAlreadyAttached,
             MachineRuntimeAuthUpdated,
             RuntimeAuthLoginEvent,
             RuntimeAuthLoginResult,

@@ -64,9 +64,11 @@ sealed interface AddComputerCodeStep {
 
     /**
      * The confirm screen in the command's place. [target]: the sheet's server, to approve for;
-     * null: not approved here, the device login page is offered.
+     * null: not approved here, the device login page is offered. [pairingRef]: the request came
+     * through the sheet's pairing (AddComputerPairing.kt), no code typed: approved through the
+     * pairing, and there is no different code to enter.
      */
-    data class Confirm(val request: DeviceLoginRequest, val target: DeviceLoginServer?) : AddComputerCodeStep
+    data class Confirm(val request: DeviceLoginRequest, val target: DeviceLoginServer?, val pairingRef: String? = null) : AddComputerCodeStep
 
     /** Approved; the sheet keeps waiting for the computer to connect. */
     data class Approved(val outcome: AddComputerCodeOutcome) : AddComputerCodeStep

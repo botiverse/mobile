@@ -2108,6 +2108,22 @@ data class ComputerRestartDone(
     val error: String? = null
 ) : RealtimeEvent
 
+/** Which `computer_pairing:*` event arrived (slock docs/contracts/computer-pairing.md "Realtime"). */
+@Serializable
+enum class ComputerPairingChangeKind { Requested, Voided, AlreadyAttached }
+
+/**
+ * `computer_pairing:requested | voided | already_attached`, sent to the pairing owner's own sockets
+ * (`user:<id>`) only, with the pairing's row id ([pairingRef], never the raw id); [reason]
+ * (`conflict`) on a voided one. Add Computer reads its pairing's status on it (AddComputerPairing.kt).
+ */
+@Serializable
+data class ComputerPairingChanged(
+    val kind: ComputerPairingChangeKind,
+    val pairingRef: String,
+    val reason: String? = null
+) : RealtimeEvent
+
 @Serializable
 data class ServerPlanUpdated(
     val serverId: ServerId,

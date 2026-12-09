@@ -363,6 +363,8 @@ class SharedHomeDataSource(
         is build.raft.app.model.ConversationWorkerStateUpdated -> false
         // A web restart's result only concerns the open computer detail page (settings store).
         is build.raft.app.model.ComputerRestartDone -> false
+        // Add Computer's pairing: only the open Add Computer sheet (settings store) reads it.
+        is build.raft.app.model.ComputerPairingChanged -> false
         // A Computer's runtime sign-in: only the Computer page's runtime cards read it.
         is build.raft.app.model.RuntimeAuthUpdated,
         is build.raft.app.model.RuntimeAuthLoginEventPushed,

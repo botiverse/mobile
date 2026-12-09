@@ -41,7 +41,12 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import build.raft.app.data.AddComputerAlreadyAttached
 import build.raft.app.data.AddComputerDialogState
+import build.raft.app.data.COMPUTER_PAIRING_POLL_MS
+import build.raft.app.data.alreadyAttached
+import build.raft.app.data.commandPairingId
+import build.raft.app.data.showsPairingConflict
 import build.raft.app.data.AddComputerStep
 import build.raft.app.data.AddComputerType
 import build.raft.app.data.BundledRuntimeCatalog
@@ -80,7 +85,9 @@ import build.raft.designsystem.tokens.RaftStroke
  * the end; on a tablet the centred dialog. Opens straight on the `raft-computer` connect command
  * when under the plan limit and allowed to add; stays on the single-column choice step when at
  * limit or without permission, then names the computer that connected. While waiting, a code the
- * terminal shows can be approved from the sheet (AddComputerCodeEntry.kt; botiverse/slock #15612).
+ * terminal shows can be approved from the sheet (AddComputerCodeEntry.kt; botiverse/slock #15612),
+ * and the Computer the copied command started shows up on the same confirm screen through the
+ * sheet's pairing (data/AddComputerPairing.kt; botiverse/slock #15622, "already attached" #17472).
  */
 
 /** Web `WAITING_HINT_DELAY_MS`: after this long, point the user at the terminal. */
@@ -103,6 +110,15 @@ private fun addComputerSheetHead(state: AddComputerDialogState): AddComputerShee
     if (review != null) {
         val head = addComputerCodeReviewHead(state.code, review)
         return AddComputerSheetHead(head.title, head.commitLabel, commitEnabled = state.code.submitting == null, canFinish = false)
+    }
+    // The command ran on a Computer already attached here: finished, Done closes (web `closeAlreadyAttached`).
+    if (state.alreadyAttached != null) {
+        return AddComputerSheetHead(
+            title = stringResource(Res.string.settings_computers_dialog_title_connected),
+            commitLabel = stringResource(Res.string.common_done),
+            commitEnabled = true,
+            canFinish = false,
+        )
     }
     return AddComputerSheetHead(
         title =
@@ -134,7 +150,11 @@ private fun addComputerCommit(state: AddComputerDialogState, onIntent: (SharedSe
         // Web `handleSelectType` (botiverse/slock #12602): Next only shows the command; nothing is
         // written to the server until a computer connects.
         AddComputerStep.Type -> onIntent(SharedSettingsIntent.SetAddComputerStep(AddComputerStep.Waiting))
-        AddComputerStep.Waiting -> if (state.code.review?.target != null) onIntent(SharedSettingsIntent.ApproveAddComputerCode)
+        AddComputerStep.Waiting ->
+            when {
+                state.code.review?.target != null -> onIntent(SharedSettingsIntent.ApproveAddComputerCode)
+                state.alreadyAttached != null -> onIntent(SharedSettingsIntent.FinishAddComputerAlreadyAttached)
+            }
         AddComputerStep.Connected -> onIntent(SharedSettingsIntent.CompleteAddComputerDialog)
     }
 }
@@ -208,7 +228,9 @@ private fun ColumnScope.AddComputerSheetBody(
     ) {
         when (state.step) {
             AddComputerStep.Type -> AddComputerTypeStep(state, onIntent)
-            AddComputerStep.Waiting -> AddComputerWaitingStep(state, onIntent, showAccessNotice = openedOnCommand)
+            AddComputerStep.Waiting ->
+                state.alreadyAttached?.let { AddComputerAlreadyAttachedStep(it) }
+                    ?: AddComputerWaitingStep(state, onIntent, showAccessNotice = openedOnCommand)
             AddComputerStep.Connected -> AddComputerConnectedStep(state, onIntent, runtimeCatalog)
         }
     }
@@ -281,6 +303,18 @@ private fun AddComputerWaitingStep(
             }
         }
     }
+    // The sheet's pairing: its status read while the sheet is on screen, besides the realtime
+    // `computer_pairing:*` events (web `createVisiblePoll`, 10 s).
+    val pairingRef = state.pairing.current?.pairingRef
+    LaunchedEffect(pairingRef, lifecycleOwner) {
+        if (pairingRef == null) return@LaunchedEffect
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                kotlinx.coroutines.delay(COMPUTER_PAIRING_POLL_MS)
+                onIntent(SharedSettingsIntent.PollAddComputerPairing)
+            }
+        }
+    }
     var stalled by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         kotlinx.coroutines.delay(AddComputerWaitingHintDelayMs)
@@ -302,6 +336,15 @@ private fun AddComputerWaitingStep(
             style = RaftTheme.typography.callout,
             color = RaftTheme.colors.foreground,
         )
+        if (state.showsPairingConflict) {
+            // The command ran on more than one machine (or twice on one): neither request is
+            // approvable here, and the command below is a new one.
+            RaftBanner(
+                description = AnnotatedString(stringResource(Res.string.settings_computers_pairing_conflict)),
+                status = RaftBannerStatus.Warning,
+                modifier = Modifier.padding(bottom = 8.dp).testTag(AddComputerPairingConflictTag),
+            )
+        }
         AddComputerCommandGuide(state, onCopy = { onIntent(SharedSettingsIntent.CopyComputerCommand(it)) })
     }
     // Web: "The terminal shows a code? Enter it here." under the command.
@@ -329,6 +372,32 @@ private fun AddComputerWaitingStep(
 }
 
 internal const val AddComputerStillWaitingHintTag = "add-computer-still-waiting"
+internal const val AddComputerPairingConflictTag = "add-machine-pairing-conflict"
+internal const val AddComputerAlreadyAttachedTag = "add-machine-already-attached"
+
+/**
+ * The command ran on a Computer already attached to this server (#171, web AddMachineDialog
+ * "already attached"): its own key told the server; nothing to approve or wait for. Done (the
+ * sheet's commit) closes and opens that computer.
+ */
+@Composable
+private fun AddComputerAlreadyAttachedStep(alreadyAttached: AddComputerAlreadyAttached) {
+    val name = alreadyAttached.machine?.name
+    RaftBanner(
+        description =
+            AnnotatedString(
+                if (name != null) {
+                    stringResource(Res.string.settings_computers_already_attached_body, name)
+                } else {
+                    stringResource(Res.string.settings_computers_already_attached_body_unnamed)
+                }
+            ),
+        title = stringResource(Res.string.settings_computers_already_attached_title),
+        status = RaftBannerStatus.Success,
+        live = false,
+        modifier = Modifier.testTag(AddComputerAlreadyAttachedTag),
+    )
+}
 
 /**
  * What connecting a computer lets agents do there, said before a computer is connected (web
@@ -353,7 +422,8 @@ internal const val AddComputerOwnComputerHintTag = "add-machine-own-computer-hin
 private fun AddComputerCommandGuide(state: AddComputerDialogState, onCopy: (String) -> Unit) {
     var platform by remember { mutableStateOf(RaftComputerCommandPlatform.MacLinux) }
     var showConnectOnly by remember { mutableStateOf(false) }
-    val macLinux = raftComputerCommands(state.commandContext, RaftComputerCommandPlatform.MacLinux)
+    // Only the one-paste mac/Linux form carries the sheet's pairing (`--pair=<id>`).
+    val macLinux = raftComputerCommands(state.commandContext, RaftComputerCommandPlatform.MacLinux, pairingId = state.commandPairingId)
     val windows = raftComputerCommands(state.commandContext, RaftComputerCommandPlatform.Windows)
     val commands = if (platform == RaftComputerCommandPlatform.Windows) windows else macLinux
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {

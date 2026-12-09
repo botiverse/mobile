@@ -212,6 +212,7 @@ import build.raft.designsystem.components.RaftListRowValue
 import build.raft.designsystem.components.RaftListRowMeta
 import build.raft.app.data.ComputersRackView
 import build.raft.app.data.ComputersRackSortKey
+import build.raft.app.model.ComputerPairingChanged
 import build.raft.app.model.ComputerRestartDone
 import build.raft.app.model.RaftRelativeTimeLabel
 import build.raft.app.model.RaftRelativeTimeUnit
@@ -356,7 +357,8 @@ private fun rememberRaftComputersSession(
 
 /**
  * Routes `computer:restart:done` for [serverId] into the page's settings store while the page is
- * visible so the local restart progress indicator completes immediately. Machine list/detail
+ * visible so the local restart progress indicator completes immediately, and `computer_pairing:*`
+ * for the Add Computer sheet's pairing. Machine list/detail
  * status updates flow from `SharedComputersStore` through the provider-level realtime and sync
  * owners (#wg-mobile-feedback:#273).
  */
@@ -379,6 +381,8 @@ private fun RaftComputerRestartDoneEffect(
                 if (eventServerId == subscribedServerId && event is ComputerRestartDone && event.machineId.isNotBlank()) {
                     latestDispatch(SharedSettingsIntent.ApplyRealtimeEvent(subscribedServerId, event))
                 }
+                // Add Computer's pairing: the person's own sockets, matched by the pairing's row id in the store.
+                if (event is ComputerPairingChanged) latestDispatch(SharedSettingsIntent.ApplyRealtimeEvent(subscribedServerId, event))
             }
         owner.registerGuardedActiveThreadSink(sink)
         onDispose { owner.unregisterGuardedActiveThreadSink(sink) }

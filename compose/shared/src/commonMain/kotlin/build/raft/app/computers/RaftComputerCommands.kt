@@ -114,13 +114,17 @@ internal fun raftComputerCommandContext(
 /**
  * Web `getComputerCommands(serverSlug, deploymentEnv, serverUrl, { machineId, platform, version })`;
  * null without a server slug. [machineId] is only passed for rows still run by the retired daemon
- * (`setup --machine <id>` adopts that row).
+ * (`setup --machine <id>` adopts that row). [pairingId]: Add Computer's pairing (web `pairingId`,
+ * botiverse/slock #15622), as one `--pair=<id>` token (a base64url id may start with `-`) in the
+ * one-paste install-and-setup form only, which installs the current raft-computer before its setup
+ * sees it; an older installed raft-computer would refuse it in the plain `setup` command.
  */
 internal fun raftComputerCommands(
     context: SettingsComputerCommandContext?,
     platform: RaftComputerCommandPlatform = RaftComputerCommandPlatform.MacLinux,
     machineId: String? = null,
     version: String? = null,
+    pairingId: String? = null,
 ): RaftComputerCommandSet? {
     val slug = context?.serverSlug?.trim()?.trimStart('/')?.takeIf { it.isNotBlank() } ?: return null
     val deploymentEnv = context.deploymentEnv
@@ -172,7 +176,12 @@ internal fun raftComputerCommands(
         install = if (windows) raftComputerWindowsInstallCommand(deploymentEnv, version) else raftComputerInstallCommand(deploymentEnv, version),
         setup = "raft-computer setup /$slug$setupArgs",
         installAndSetup =
-            if (windows) null else "${raftComputerInstallCommand(deploymentEnv, version)} -s -- --setup /$slug$setupArgs",
+            if (windows) {
+                null
+            } else {
+                val pairArg = pairingId?.takeIf { it.isNotBlank() }?.let { " --pair=$it" }.orEmpty()
+                "${raftComputerInstallCommand(deploymentEnv, version)} -s -- --setup /$slug$setupArgs$pairArg"
+            },
         status = "raft-computer status",
         doctor = "raft-computer doctor",
         restartService = "raft-computer restart",

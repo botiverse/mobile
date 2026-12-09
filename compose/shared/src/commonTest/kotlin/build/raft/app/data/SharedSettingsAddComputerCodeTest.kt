@@ -294,8 +294,9 @@ class SharedSettingsAddComputerCodeTest {
     private val SharedSettingsStore.code: AddComputerCodeState
         get() = assertNotNull(state.value.addComputerDialog, "Add Computer is open").code
 
+    /** The code's calls; the sheet's pairing (SharedSettingsAddComputerPairingTest) is left out. */
     private fun ScriptedAgentControlsNetworkClient.posts(path: String? = null): List<AgentControlsRecordedRequest> =
-        requests.filter { it.method == "POST" && (path == null || it.path == path) }
+        requests.filter { it.method == "POST" && (path == null || it.path == path) && !it.path.contains("computer-pairings") }
 
     private fun AgentControlsRecordedRequest.json(): JsonObject = Json.parseToJsonElement(assertNotNull(bodyText)).jsonObject
 
