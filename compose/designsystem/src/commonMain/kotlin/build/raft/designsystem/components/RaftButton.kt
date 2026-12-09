@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -41,6 +42,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.toggleableState
@@ -650,9 +652,10 @@ val LocalRaftButtonsStacked = staticCompositionLocalOf { false }
  *   stays focusable (keyboard focus doesn't jump away when it turns busy) and ignores taps;
  *   semantics mark it disabled. Write the label as what is happening ("Creating…").
  *
- * The label stays on one line. When the button is given less width than it needs (a long
- * label in a narrow card), the label ends in an ellipsis; its semantics keep the full text, and
- * a caller showing runtime labels puts the full label in a [RaftTooltip] round the button.
+ * The label stays on one line unless [wrapLabel] is set. When the button is given less width than
+ * it needs (a long label in a narrow card), the label ends in an ellipsis; its semantics keep the
+ * full text, and a caller showing runtime labels puts the full label in a [RaftTooltip] round the
+ * button. With [wrapLabel] the label wraps instead and the button grows taller.
  * [trailingText] is a word after the label in the label's ink at regular weight (an external
  * link's domain), kept whole while the label gives way.
  *
@@ -681,7 +684,14 @@ fun RaftButton(
      * also widens a desktop-sized one.
      */
     widenTouchTarget: Boolean = false,
+    /**
+     * The label wraps and shows in full (taller than [RaftButtonSize]'s height when it needs the
+     * lines; a question card's option, at most 40 characters) instead of ending in an ellipsis.
+     * Icons stay on the first line, centred on it. Not supported together with [trailingText].
+     */
+    wrapLabel: Boolean = false,
 ) {
+    require(!(wrapLabel && trailingText != null)) { "wrapLabel does not support trailingText" }
     // raft-ui 0.23 (#727): stacked full width (a dialog footer that didn't fit, a sheet's
     // actions), a ghost text button takes the ink frame of `default`, so it reads as a button.
     val look =
@@ -696,6 +706,11 @@ fun RaftButton(
     val controls = RaftTheme.controls
     val metrics = raftButtonMetrics(size, variant, controls)
     val textStyle = raftButtonTextStyle(size, variant, RaftTheme.typography)
+    // A wrapping label keeps the one-line look: the same distance above and below as a
+    // `metrics.height` button centres its one line, and its icons centred on the first line.
+    val lineHeight = raftLineHeightDp(textStyle.lineHeight, textStyle.fontSize, LocalDensity.current)
+    val wrapVerticalPadding = ((metrics.height - lineHeight) / 2 - RaftStroke.Control).coerceAtLeast(0.dp)
+    val wrapIconTop = ((lineHeight - metrics.iconSize) / 2).coerceAtLeast(0.dp)
     // CSS padding sits inside the 1.5dp border.
     val start = (if (leadingIcon != null) metrics.iconSidePaddingX else metrics.paddingX) + RaftStroke.Control
     val end = (if (trailingIcon != null) metrics.iconSidePaddingX else metrics.paddingX) + RaftStroke.Control
@@ -705,7 +720,7 @@ fun RaftButton(
         modifier =
             modifier
                 .raftSlot("button")
-                .height(metrics.height)
+                .then(if (wrapLabel) Modifier.heightIn(min = metrics.height) else Modifier.height(metrics.height))
                 // raft-ui 0.116.0 `--label-inset` (ghost `xs`/`sm`/`md`): its label's distance from the
                 // edge, inside the 1.5dp border, 12dp (10 with a leading icon). A stacked
                 // RaftPanelNotice pulls it out by that much so the label starts with the text.
@@ -733,12 +748,12 @@ fun RaftButton(
             },
     ) {
         Row(
-            modifier = Modifier.padding(start = start, end = end),
+            modifier = Modifier.padding(start = start, end = end).then(if (wrapLabel) Modifier.padding(vertical = wrapVerticalPadding) else Modifier),
             horizontalArrangement = Arrangement.spacedBy(metrics.gap, Alignment.CenterHorizontally),
-            verticalAlignment = Alignment.CenterVertically,
+            verticalAlignment = if (wrapLabel) Alignment.Top else Alignment.CenterVertically,
         ) {
             if (leadingIcon != null) {
-                Box(Modifier.size(metrics.iconSize), contentAlignment = Alignment.Center) { leadingIcon() }
+                Box(Modifier.padding(top = if (wrapLabel) wrapIconTop else 0.dp).size(metrics.iconSize), contentAlignment = Alignment.Center) { leadingIcon() }
             }
             if (trailingText != null) {
                 // Label, trailing text and icon share one layout, so the icon is always drawn.
@@ -750,9 +765,9 @@ fun RaftButton(
                     trailingIcon = trailingIcon?.let { icon -> { Box(Modifier.size(metrics.iconSize), contentAlignment = Alignment.Center) { icon() } } },
                 )
             } else {
-                RaftButtonLabel(text = text, trailingText = null, style = textStyle, ink = look.ink)
+                RaftButtonLabel(text = text, trailingText = null, style = textStyle, ink = look.ink, wrap = wrapLabel)
                 if (trailingIcon != null) {
-                    Box(Modifier.size(metrics.iconSize), contentAlignment = Alignment.Center) { trailingIcon() }
+                    Box(Modifier.padding(top = if (wrapLabel) wrapIconTop else 0.dp).size(metrics.iconSize), contentAlignment = Alignment.Center) { trailingIcon() }
                 }
             }
         }
@@ -763,7 +778,7 @@ fun RaftButton(
 private val RaftButtonLabelMinWidth = 64.dp
 
 /**
- * A button's label on one line, ending in an ellipsis when it doesn't fit, then [trailingText]
+ * A button's label on one line (all its lines with [wrap], no trailing text then), ending in an ellipsis when it doesn't fit, then [trailingText]
  * 6dp after it at regular weight, then [trailingIcon] 8dp after that (web link card buttons:
  * label `truncate`, domain, ↗). The icon is always drawn; the trailing text is kept whole while
  * the label gives way; once the label is down to [RaftButtonLabelMinWidth] (or its own width, if
@@ -776,9 +791,14 @@ private fun RaftButtonLabel(
     style: TextStyle,
     ink: Color,
     trailingIcon: (@Composable () -> Unit)? = null,
+    wrap: Boolean = false,
 ) {
     if (trailingText == null) {
-        RaftText(text = text, style = style, color = ink, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+        if (wrap) {
+            RaftText(text = text, style = style, color = ink)
+        } else {
+            RaftText(text = text, style = style, color = ink, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+        }
         return
     }
     Layout(

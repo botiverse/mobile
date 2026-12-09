@@ -115,6 +115,8 @@ class RaftChoiceListItem<T>(
      */
     val trailingAction: (@Composable () -> Unit)? = null,
     val metaGroups: List<RaftChoiceListMetaGroup> = emptyList(),
+    /** The label wraps and shows in full (a question card's option, at most 40 characters) rather than ending in an ellipsis. */
+    val wrapLabel: Boolean = false,
 )
 
 /** A heading over the rows of one kind (Agents, People) in a [RaftMultiChoiceList]. */
@@ -588,8 +590,8 @@ private fun <T> ChoiceListRow(
                         modifier = Modifier.weight(1f, fill = false),
                         style = labelStyle,
                         color = if (enabled) colors.foreground else colors.foregroundDisabled,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                        maxLines = if (item.wrapLabel) Int.MAX_VALUE else 1,
+                        overflow = if (item.wrapLabel) TextOverflow.Clip else TextOverflow.Ellipsis,
                     )
                     item.labelTrailing?.invoke()
                 }

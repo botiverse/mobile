@@ -994,6 +994,7 @@ internal fun ActionCardChoiceField(
                             value = option.value,
                             label = option.label.render(locale),
                             descriptions = if (optionDesc != null) listOf(AnnotatedString(optionDesc)) else emptyList(),
+                            wrapLabel = true,
                         ),
                     )
                 }
@@ -1004,6 +1005,7 @@ internal fun ActionCardChoiceField(
                             value = ACTION_CARD_CHOICE_RESERVED_VALUE,
                             label = otherLabel.orEmpty(),
                             descriptions = if (otherDesc != null) listOf(AnnotatedString(otherDesc)) else emptyList(),
+                            wrapLabel = true,
                         ),
                     )
                 }
@@ -1164,6 +1166,7 @@ internal fun ActionCardConfirmButton(
         variant = RaftButtonVariant.Default,
         enabled = enabled,
         loading = loading,
+        wrapLabel = true,
         leadingIcon = if (chosen) ({ RaftGlyphIcon(RaftGlyph.Check, size = 16.dp, color = RaftTheme.colors.foreground) }) else null,
     )
 }
