@@ -348,7 +348,7 @@ private data class RaftLegacyThreadReplyWindow(
                 if (pages[page.key]?.recentLoaded == true) return
                 clearGeneration
             }
-        val rows = runCatchingStorage("read_recent") { storage.readRecent(page, recentReadLimit.coerceAtMost(maxParentsPerPage)) } ?: return
+        val rows = runCatchingStorage("read_recent") { storage.readRecent(page, recentReadLimit.coerceIn(0, maxParentsPerPage)) } ?: return
         synchronized(lock) {
             if (generation != clearGeneration) return
             val memory = pages.getOrPut(page.key) { PageMemory(page) }
