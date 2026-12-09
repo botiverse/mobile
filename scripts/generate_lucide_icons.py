@@ -243,6 +243,7 @@ LUCIDE_ICONS = [
     "list",
     "list-checks",
     "list-ordered",
+    "list-plus",
     "list-tree",
     "list-todo",
     "locate-fixed",

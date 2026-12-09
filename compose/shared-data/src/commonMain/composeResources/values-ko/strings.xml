@@ -2906,6 +2906,7 @@
     <string name="channel_create_label_description">설명</string>
     <string name="channel_create_placeholder_description">이 채널은 어떤 용도인가요?</string>
     <string name="channel_create_label_visibility">공개 범위</string>
+    <string name="channel_create_label_sidebar_section">사이드바 위치</string>
     <string name="channel_create_visibility_public">공개</string>
     <string name="channel_create_visibility_private">비공개</string>
     <string name="channel_create_label_members">멤버</string>
@@ -3046,6 +3047,16 @@
     <string name="home_section_hide_empty">빈 섹션 숨기기</string>
     <string name="home_section_joined_channels_only">참여한 채널만</string>
     <string name="home_section_create_channel">채널 만들기</string>
+    <string name="home_section_add_conversations_menu">대화 추가</string>
+    <string name="home_section_add_to_section_aria">‘%1$s’에 추가</string>
+    <string name="home_section_add_moves">다른 섹션에 있는 대화는 여기로 옮겨져요.</string>
+    <string name="home_section_add_where">‘%1$s’에 있음</string>
+    <string name="home_section_add_title">‘%1$s’ 섹션에 대화 추가</string>
+    <string name="home_section_add_filter">이름으로 필터</string>
+    <string name="home_section_add_empty">일치하는 대화가 없어요</string>
+    <string name="home_section_add_submit_zero">추가</string>
+    <string name="home_section_add_submit_one">대화 1개 추가</string>
+    <string name="home_section_add_submit_other">대화 %1$d개 추가</string>
     <string name="home_section_empty">대화가 없어요</string>
     <string name="home_channels_empty">아직 채널이 없어요</string>
     <string name="home_channels_empty_joined_only">참여한 채널이 없어요</string>

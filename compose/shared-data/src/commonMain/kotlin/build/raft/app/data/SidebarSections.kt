@@ -496,3 +496,96 @@ fun sidebarBulkMoveUndoUpdate(
 
     return SidebarBulkMoveState(sectionPlacements = placements, pinned = pinned)
 }
+
+/**
+ * The sidebar-order placement/pinned write that puts a newly created channel where Create
+ * channel's "Place in sidebar" chose (web `newChannelSidebarPlacementUpdate`, slock#18661),
+ * or null when it stays home or the chosen custom section was deleted meanwhile.
+ */
+fun newChannelSidebarPlacementUpdate(
+    state: SidebarBulkMoveState,
+    customSections: List<SettingsServerSidebarCustomSection>,
+    channelId: String,
+    target: SidebarBulkMoveTarget,
+): SidebarBulkMoveState? {
+    if (channelId.isBlank()) return null
+    val ref = SettingsServerSidebarPinnedItem(kind = SIDEBAR_SECTION_ITEM_KIND_CHANNEL, id = channelId)
+    return when (target) {
+        SidebarBulkMoveTarget.Home -> null
+        SidebarBulkMoveTarget.Pinned ->
+            SidebarBulkMoveState(
+                sectionPlacements = removeSidebarItemPlacement(state.sectionPlacements, SIDEBAR_SECTION_ITEM_KIND_CHANNEL, channelId),
+                pinned = upsertSidebarPinnedRef(state.pinned, ref),
+            )
+        is SidebarBulkMoveTarget.Custom -> {
+            if (customSections.none { it.id == target.sectionId }) return null
+            SidebarBulkMoveState(
+                sectionPlacements =
+                    moveSidebarItemToCustomSection(
+                        placements = state.sectionPlacements,
+                        kind = SIDEBAR_SECTION_ITEM_KIND_CHANNEL,
+                        id = channelId,
+                        sectionId = target.sectionId,
+                    ),
+                pinned = removeSidebarPinnedRef(state.pinned, ref),
+            )
+        }
+    }
+}
+
+data class SidebarSectionAddCandidatePlace(
+    val key: String,
+    val label: String,
+)
+
+/**
+ * Filters [candidates] to those shown outside [sectionId], annotating each with its current
+ * section label (`where`) via [withWhere]. Mirrors web `sectionAddCandidatesFor` (slock#18661).
+ */
+fun <T> sectionAddCandidatesFor(
+    candidates: List<T>,
+    sectionId: String,
+    placeOf: (T) -> SidebarSectionAddCandidatePlace?,
+    withWhere: (T, String) -> T,
+): List<T> =
+    buildList(candidates.size) {
+        for (candidate in candidates) {
+            val place = placeOf(candidate)
+            if (place?.key == sectionId) continue
+            add(if (place != null) withWhere(candidate, place.label) else candidate)
+        }
+    }
+
+/**
+ * The section a conversation is shown in, as a `sectionOrder` key (`system:pinned`, a custom
+ * section id, or its [homeKey] such as `system:channels`, `system:joint`, `system:dms`),
+ * matching web `sidebarConversationSectionKey` (slock#18661 / #triage:#589):
+ * - Pinned by its own [pinnedRef] wins (for a DM, its peer ref, never a legacy channel-id pin).
+ * - Otherwise the live custom section it is placed in (counting an agent DM placed under either
+ *   `agent:<agentPeerId>` or `channel:<channelId>`, with placements in a deleted section falling
+ *   back to [homeKey]).
+ * - Otherwise [homeKey].
+ */
+fun sidebarConversationSectionKey(
+    channelId: String,
+    homeKey: String,
+    pinnedRef: SettingsServerSidebarPinnedItem?,
+    agentPeerId: String?,
+    pinnedRefs: List<SettingsServerSidebarPinnedItem>,
+    sectionPlacements: List<SettingsServerSidebarSectionPlacement>,
+    customSections: List<SettingsServerSidebarCustomSection>,
+): String {
+    if (pinnedRef != null && hasSidebarPinnedRef(pinnedRefs, pinnedRef)) {
+        return "system:pinned"
+    }
+    val validSectionIds = customSections.mapTo(HashSet(customSections.size)) { it.id }
+    val placedSectionId =
+        resolveSidebarPlacementSectionId(
+            placements = sectionPlacements,
+            peerType = if (!agentPeerId.isNullOrBlank()) SIDEBAR_SECTION_ITEM_KIND_AGENT else null,
+            presenceMemberId = agentPeerId,
+            conversationId = channelId,
+            validSectionIds = validSectionIds,
+        )?.takeIf { it in validSectionIds }
+    return placedSectionId ?: homeKey
+}

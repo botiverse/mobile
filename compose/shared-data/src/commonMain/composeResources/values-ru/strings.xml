@@ -2906,6 +2906,7 @@
     <string name="channel_create_label_description">Описание</string>
     <string name="channel_create_placeholder_description">О чём этот канал?</string>
     <string name="channel_create_label_visibility">Видимость</string>
+    <string name="channel_create_label_sidebar_section">Место в боковой панели</string>
     <string name="channel_create_visibility_public">Публичный</string>
     <string name="channel_create_visibility_private">Закрытый</string>
     <string name="channel_create_label_members">Участники</string>
@@ -3046,6 +3047,16 @@
     <string name="home_section_hide_empty">Скрывать пустые разделы</string>
     <string name="home_section_joined_channels_only">Только мои каналы</string>
     <string name="home_section_create_channel">Создать канал</string>
+    <string name="home_section_add_conversations_menu">Добавить чаты</string>
+    <string name="home_section_add_to_section_aria">Добавить в «%1$s»</string>
+    <string name="home_section_add_moves">Чаты из другого раздела переместятся сюда.</string>
+    <string name="home_section_add_where">В «%1$s»</string>
+    <string name="home_section_add_title">Добавить чаты в раздел «%1$s»</string>
+    <string name="home_section_add_filter">Фильтр по названию</string>
+    <string name="home_section_add_empty">Нет подходящих чатов</string>
+    <string name="home_section_add_submit_zero">Добавить</string>
+    <string name="home_section_add_submit_one">Добавить 1 чат</string>
+    <string name="home_section_add_submit_other">Добавить %1$d чата</string>
     <string name="home_section_empty">Нет чатов</string>
     <string name="home_channels_empty">Пока нет каналов</string>
     <string name="home_channels_empty_joined_only">Нет каналов, к которым вы присоединились</string>

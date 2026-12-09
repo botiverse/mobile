@@ -2906,6 +2906,7 @@
     <string name="channel_create_label_description">Descrição</string>
     <string name="channel_create_placeholder_description">Sobre o que é este canal?</string>
     <string name="channel_create_label_visibility">Visibilidade</string>
+    <string name="channel_create_label_sidebar_section">Colocar na barra lateral</string>
     <string name="channel_create_visibility_public">Público</string>
     <string name="channel_create_visibility_private">Privado</string>
     <string name="channel_create_label_members">Membros</string>
@@ -3046,6 +3047,16 @@
     <string name="home_section_hide_empty">Ocultar seções vazias</string>
     <string name="home_section_joined_channels_only">Só canais em que entrou</string>
     <string name="home_section_create_channel">Criar canal</string>
+    <string name="home_section_add_conversations_menu">Adicionar conversas</string>
+    <string name="home_section_add_to_section_aria">Adicionar a “%1$s”</string>
+    <string name="home_section_add_moves">Conversas de outra seção são movidas para cá.</string>
+    <string name="home_section_add_where">Em “%1$s”</string>
+    <string name="home_section_add_title">Adicionar conversas a “%1$s”</string>
+    <string name="home_section_add_filter">Filtrar por nome</string>
+    <string name="home_section_add_empty">Nenhuma conversa correspondente</string>
+    <string name="home_section_add_submit_zero">Adicionar</string>
+    <string name="home_section_add_submit_one">Adicionar 1 conversa</string>
+    <string name="home_section_add_submit_other">Adicionar %1$d conversas</string>
     <string name="home_section_empty">Nenhuma conversa</string>
     <string name="home_channels_empty">Nenhum canal ainda</string>
     <string name="home_channels_empty_joined_only">Nenhum canal em que você entrou</string>

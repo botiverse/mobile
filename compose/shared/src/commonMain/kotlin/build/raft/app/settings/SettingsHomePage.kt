@@ -1579,6 +1579,9 @@ private fun RaftAppShellReadyContent(
     var createChannelDialogOpen by remember { mutableStateOf(false) }
     // Web SidebarDialogs: the External section's "+" opens Create Channel with External chosen.
     var createChannelExternalChosen by remember { mutableStateOf(false) }
+    // Web SidebarDialogs (slock#18661): "Place in sidebar" choice for the open Create Channel dialog.
+    var createChannelSidebarSection by remember { mutableStateOf<build.raft.app.ChannelSectionValue>(build.raft.app.ChannelSectionValue.Home) }
+    var placedExternalChannelId by remember { mutableStateOf<String?>(null) }
     // Each opening of Create Channel: its External store lives for that whole opening.
     var createChannelSession by remember { mutableStateOf(0) }
     var createChannelSubmitting by remember { mutableStateOf(false) }
@@ -3816,9 +3819,14 @@ private fun RaftAppShellReadyContent(
         }
     }
 
-    fun openCreateChannelDialog(external: Boolean = false) {
+    fun openCreateChannelDialog(
+        external: Boolean = false,
+        sidebarSection: build.raft.app.ChannelSectionValue = build.raft.app.ChannelSectionValue.Home,
+    ) {
         if (!latestPageVisible) return
         createChannelExternalChosen = external
+        createChannelSidebarSection = sidebarSection
+        placedExternalChannelId = null
         createChannelSession += 1
         createChannelDialogOpen = true
         createChannelError = null
@@ -3948,6 +3956,31 @@ private fun RaftAppShellReadyContent(
         }
     }
 
+    fun placeNewChannelInSidebar(
+        channelId: String,
+        expectedServerId: String?,
+        choice: build.raft.app.ChannelSectionValue,
+    ) {
+        if (channelId.isBlank()) return
+        val liveServerId = latestHomeExternalSnapshot?.server?.id?.value
+        if (expectedServerId != null && liveServerId != expectedServerId) return
+        val target =
+            when (choice) {
+                build.raft.app.ChannelSectionValue.Home -> return
+                build.raft.app.ChannelSectionValue.Pinned -> build.raft.app.data.SidebarBulkMoveTarget.Pinned
+                is build.raft.app.ChannelSectionValue.Custom ->
+                    build.raft.app.data.SidebarBulkMoveTarget.Custom(choice.sectionId)
+            }
+        homeShellStore.dispatch(
+            SharedHomeShellIntent.Home(
+                SharedHomeIntent.PlaceNewChannelInSidebar(
+                    channelId = channelId,
+                    target = target,
+                )
+            )
+        )
+    }
+
     fun submitCreateChannel(
         name: String,
         description: String?,
@@ -3959,6 +3992,8 @@ private fun RaftAppShellReadyContent(
         if (!trimmedName.isSubmittableChannelName() || createChannelSubmitting) {
             return
         }
+        val selectedSidebarSection = createChannelSidebarSection
+        val targetServerId = latestHomeExternalSnapshot?.server?.id?.value
         createChannelSubmitting = true
         createChannelError = null
         createChannelErrorTraceId = null
@@ -3977,7 +4012,14 @@ private fun RaftAppShellReadyContent(
                             )
                         )
                 ) {
-                    is DataResult.Content -> landInCreatedChannel(result.data.channel)
+                    is DataResult.Content -> {
+                        placeNewChannelInSidebar(
+                            channelId = result.data.channel.channelId.value,
+                            expectedServerId = targetServerId,
+                            choice = selectedSidebarSection,
+                        )
+                        landInCreatedChannel(result.data.channel)
+                    }
                     else -> showCreateChannelRefusal(result)
                 }
             } catch (cancellation: CancellationException) {
@@ -7743,6 +7785,11 @@ private fun RaftAppShellReadyContent(
                                 },
                                 onInviteHuman = { serverId -> serverSwitcherInviteServerId = serverId },
                                 onCreateChannel = { openCreateChannelDialog() },
+                                onCreateChannelInSection = { sectionId ->
+                                    openCreateChannelDialog(
+                                        sidebarSection = build.raft.app.ChannelSectionValue.Custom(sectionId),
+                                    )
+                                },
                                 // Web SidebarDialogs: Create Channel with External chosen (the Free limit gate inside it).
                                 onCreateJointChannel = { openExternalCreateChannelGated() },
                                 onOpenConversation = { conversationIdentity ->
@@ -8447,6 +8494,15 @@ private fun RaftAppShellReadyContent(
                         SideEffect { createServerLast = createServerNow }
                     }
                     val createServer = createServerNow ?: createServerLast
+                    val createCustomSectionsNow =
+                        (homeState.content as? SharedHomeContentState.Content)?.snapshot?.sidebarOrder?.customSections
+                    var createCustomSectionsLast by remember(createChannelSession) {
+                        mutableStateOf(createCustomSectionsNow.orEmpty())
+                    }
+                    if (createCustomSectionsNow != null && createCustomSectionsNow != createCustomSectionsLast) {
+                        SideEffect { createCustomSectionsLast = createCustomSectionsNow }
+                    }
+                    val createCustomSections = createCustomSectionsNow ?: createCustomSectionsLast
                     // One store for the whole opening (its emails, servers and created channel),
                     // rebuilt only for another opening or another server.
                     val createExternalStoreForOpening =
@@ -8471,6 +8527,17 @@ private fun RaftAppShellReadyContent(
                         externalChannelCreateAccess(createServer?.role) || createExternalStoreState.created != null
                     val createExternalStore = createExternalStoreForOpening.takeIf { createExternalAccess }
                     val createExternalState = createExternalStore?.let { createExternalStoreState }
+                    val createdExternalChannelId = createExternalState?.created?.channel?.channelId?.value
+                    LaunchedEffect(createdExternalChannelId) {
+                        val channelId = createdExternalChannelId ?: return@LaunchedEffect
+                        if (placedExternalChannelId == channelId) return@LaunchedEffect
+                        placedExternalChannelId = channelId
+                        placeNewChannelInSidebar(
+                            channelId = channelId,
+                            expectedServerId = createServer?.id?.value,
+                            choice = createChannelSidebarSection,
+                        )
+                    }
                     val createServerName = createServer?.name.orEmpty()
                     val createChannelNameForToasts = createExternalState?.created?.channel?.name?.removePrefix("#").orEmpty()
                     LaunchedEffect(createExternalState?.effects) {
@@ -8500,6 +8567,9 @@ private fun RaftAppShellReadyContent(
                         serverName = createServerName,
                         initialVisibility =
                             if (createChannelExternalChosen) SharedCreateChannelVisibility.External else SharedCreateChannelVisibility.Public,
+                        sidebarSection = createChannelSidebarSection,
+                        customSections = createCustomSections,
+                        onSidebarSectionChange = { createChannelSidebarSection = it },
                         onExternalUpgrade = {
                             createChannelDialogOpen = false
                             // Web openUpgradeDialog("external_channel_free_limit", { surface: "create_channel" }).

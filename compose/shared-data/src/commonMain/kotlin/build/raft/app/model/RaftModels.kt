@@ -59,12 +59,21 @@ data class ServerPermissions(
 @RaftCoreInternalApi fun serverPermissionsForRole(role: String?): ServerPermissions {
     val canAdministerServer = role == "owner" || role == "admin"
     return ServerPermissions(
+        canCreateChannel = serverRoleCanCreateChannel(role),
         // Web `serverPermissions.ts`: `inviteMembers` is owner/admin only.
         canInviteMember = canAdministerServer,
         canManageSettings = canAdministerServer,
         canManageMachines = canAdministerServer
     )
 }
+
+/**
+ * Web `canCreateAnyChannel(getServerCapabilities(role))` (`serverPermissions.ts`): owners,
+ * admins, and members hold `createPublicChannels` / `createPrivateChannels`; guests and unknown
+ * roles hold neither.
+ */
+@RaftCoreInternalApi fun serverRoleCanCreateChannel(role: String?): Boolean =
+    role == "owner" || role == "admin" || role == "member"
 
 /**
  * Web `canOpenSettingsTab("billing", capabilities)` (settingsNavigation.ts): the `viewBilling`

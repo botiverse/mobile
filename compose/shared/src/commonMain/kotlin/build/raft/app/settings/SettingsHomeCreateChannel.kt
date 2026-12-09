@@ -7,6 +7,7 @@ import build.raft.app.thread.ArchivedNameCollisionBanner
 import build.raft.app.thread.dispatch
 import build.raft.designsystem.components.RaftTextFieldDefaults
 import build.raft.designsystem.components.RaftField
+import build.raft.designsystem.components.RaftSelect
 import build.raft.designsystem.components.RaftTextField
 import build.raft.designsystem.components.RaftTextarea
 import androidx.compose.foundation.text.KeyboardActions
@@ -17,12 +18,14 @@ import build.raft.designsystem.components.RaftButton
 import build.raft.designsystem.components.RaftButtonVariant
 import build.raft.designsystem.components.RaftButtonSize
 import androidx.compose.ui.input.key.key
+import build.raft.app.components.RaftSlotIcon
 import build.raft.app.components.rememberRaftDesignSystemEditor
 import build.raft.app.components.rememberRaftTextareaEditorModifier
 import build.raft.app.components.SegmentedControl
 import build.raft.app.components.SegmentedControlOption
 import build.raft.app.data.isSubmittableChannelName
 import build.raft.app.data.SettingsDiagnosticsFeedbackDraft
+import build.raft.app.data.SettingsServerSidebarCustomSection
 import build.raft.app.model.MemberKind
 import build.raft.app.model.MemberProfile
 import build.raft.app.members.raftMemberPickerToggle
@@ -67,6 +70,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
+import build.raft.app.ChannelSectionValue
 import build.raft.app.CreateExternalChannelDraft
 import build.raft.app.CreateExternalChannelIntent
 import build.raft.app.CreateExternalChannelStore
@@ -96,10 +100,12 @@ import build.raft.app.SharedCreateExternalChannelReview
 import build.raft.app.compat.ui.KeyboardParams
 import kotlinx.coroutines.flow.map
 import build.raft.app.data.map
+import build.raft.app.channelSectionOptionIcon
 import build.raft.app.fill
 import build.raft.app.iconName
 import build.raft.app.isAddableToNewChannel
 import build.raft.app.localized
+import build.raft.app.sidebarSectionHeaderLabel
 import build.raft.app.members.memberPickerKey
 import kotlinx.coroutines.launch
 
@@ -135,6 +141,13 @@ internal fun SharedCreateChannelDialog(
     serverName: String = "",
     /** At the Free plan's one external channel: Upgrade for more. */
     onExternalUpgrade: () -> Unit = {},
+    /**
+     * Sidebar entries (slock#18661 / #triage:#589): show "Place in sidebar" pre-filled with this
+     * section, placing the created channel there. Left null elsewhere (e.g. action cards).
+     */
+    sidebarSection: ChannelSectionValue? = null,
+    customSections: List<SettingsServerSidebarCustomSection> = emptyList(),
+    onSidebarSectionChange: (ChannelSectionValue) -> Unit = {},
     onDismiss: () -> Unit,
     onSubmit: (String, String?, String, List<String>, List<String>) -> Unit
 ) {
@@ -481,6 +494,17 @@ internal fun SharedCreateChannelDialog(
                     onUpgrade = onExternalUpgrade,
                 )
             }
+            if (sidebarSection != null) {
+                item(key = "sidebar-section") {
+                    SharedCreateChannelSidebarSectionField(
+                        value = sidebarSection,
+                        onValueChange = onSidebarSectionChange,
+                        customSections = customSections,
+                        external = external,
+                        enabled = !submitting && externalState?.created == null,
+                    )
+                }
+            }
             }
             if (!onDetails && external) {
                 val invite = externalState?.invite ?: ExternalInviteDialogState()
@@ -659,6 +683,58 @@ internal fun SharedCreateChannelVisibilityControl(
 }
 
 internal const val CreateChannelExternalFreeLimitTag = "create-channel-external-free-limit"
+internal const val CreateChannelSidebarSectionTag = "create-channel-sidebar-section"
+
+/**
+ * Create channel's "Place in sidebar" field (web `CreateChannelSidebarSectionField`, slock#18661 /
+ * #triage:#589): the channel's home section (Channels, or External while External is chosen),
+ * Pinned, and the person's custom sections. Disabled once the channel already exists.
+ */
+@Composable
+internal fun SharedCreateChannelSidebarSectionField(
+    value: ChannelSectionValue,
+    onValueChange: (ChannelSectionValue) -> Unit,
+    customSections: List<SettingsServerSidebarCustomSection>,
+    external: Boolean,
+    enabled: Boolean,
+) {
+    val label = stringResource(Res.string.channel_create_label_sidebar_section)
+    val homeLabel =
+        stringResource(if (external) Res.string.home_section_external else Res.string.home_section_channels)
+    val pinnedLabel = stringResource(Res.string.home_section_pinned)
+    val options =
+        remember(customSections) {
+            buildList {
+                add(ChannelSectionValue.Home)
+                add(ChannelSectionValue.Pinned)
+                customSections.forEach { add(ChannelSectionValue.Custom(it.id)) }
+            }
+        }
+    // A custom section deleted while the dialog is open falls back to Home.
+    val shown = if (value in options) value else ChannelSectionValue.Home
+    RaftField(
+        label = label,
+        modifier = Modifier.fillMaxWidth().testTag(CreateChannelSidebarSectionTag),
+        enabled = enabled,
+    ) {
+        RaftSelect(
+            value = shown,
+            options = options,
+            onValueChange = onValueChange,
+            optionLabel = { option ->
+                when (option) {
+                    ChannelSectionValue.Home -> homeLabel
+                    ChannelSectionValue.Pinned -> pinnedLabel
+                    is ChannelSectionValue.Custom ->
+                        customSections.firstOrNull { it.id == option.sectionId }?.sidebarSectionHeaderLabel().orEmpty()
+                }
+            },
+            enabled = enabled,
+            label = label,
+            optionLeadingIcon = { option -> { RaftSlotIcon(channelSectionOptionIcon(option)) } },
+        )
+    }
+}
 
 /** Create channel's Members field: its label over the shared [RaftMemberPicker]. */
 @Composable

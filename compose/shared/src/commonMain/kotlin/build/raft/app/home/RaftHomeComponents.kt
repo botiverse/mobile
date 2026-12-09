@@ -94,6 +94,9 @@ import build.raft.designsystem.components.LocalRaftListSkeletonDelayMillis
 import build.raft.designsystem.components.RaftButtonVariant
 import build.raft.designsystem.components.RaftButtonSize
 import build.raft.designsystem.components.RaftDialogSheet
+import build.raft.designsystem.components.raftDialogSheetCentered
+import build.raft.designsystem.theme.RaftScale
+import androidx.compose.ui.platform.LocalWindowInfo
 import build.raft.app.components.RaftSlotIcon
 import build.raft.designsystem.gesture.raftKeepsBackSwipe
 import build.raft.designsystem.components.RaftMutedCount
@@ -814,6 +817,7 @@ data class RaftHomeShellLabels(
     val hideEmptySections: String = "Hide empty sections",
     val showJoinedChannelsOnly: String = "Joined channels only",
     val createChannel: String = "Create channel",
+    val addConversationsMenu: String = "Add conversations",
     val sectionEmpty: String = "No conversations",
     val noChannelsYet: String = "No channels yet",
     val noJoinedChannels: String = "No joined channels",
@@ -874,6 +878,7 @@ data class RaftHomeShellLabels(
             hideEmptySections = stringResource(Res.string.home_section_hide_empty),
             showJoinedChannelsOnly = stringResource(Res.string.home_section_joined_channels_only),
             createChannel = stringResource(Res.string.home_section_create_channel),
+            addConversationsMenu = stringResource(Res.string.home_section_add_conversations_menu),
             sectionEmpty = stringResource(Res.string.home_section_empty),
             noChannelsYet = stringResource(Res.string.home_channels_empty),
             noJoinedChannels = stringResource(Res.string.home_channels_empty_joined_only),
@@ -929,6 +934,8 @@ internal data class RaftHomePayload(
     val pinnedSortMode: String = "manual",
     val hiddenDmIds: List<String> = emptyList(),
     val canArchiveChannels: Boolean = false,
+    /** Web `canCreateAnyChannel(capabilities)` (`serverPermissions.ts`). */
+    val canCreateChannel: Boolean = true,
     val bottomContentPaddingDp: Float = 24f,
     val labels: RaftHomeShellLabels = RaftHomeShellLabels()
 )
@@ -1083,6 +1090,7 @@ private fun RaftHomePageContent(routeVisibleTick: Int = 0) {
         pinnedSortMode = payload.pinnedSortMode,
         hiddenDmIds = payload.hiddenDmIds,
         canArchiveChannels = payload.canArchiveChannels,
+        canCreateChannel = payload.canCreateChannel,
         showBottomBar = false,
         bottomContentPadding = payload.bottomContentPaddingDp.dp,
         outerPadding = 0.dp,
@@ -1855,6 +1863,8 @@ internal data class RaftStructuralHomeShellData(
     /** Web "Display > Joined channels only" (a per-server, local-only preference). */
     val joinedChannelsOnly: Boolean = RaftSidebarJoinedChannelsOnlyDefault,
     val canArchiveChannels: Boolean = false,
+    /** Web `canCreateAnyChannel(capabilities)` (`serverPermissions.ts`). */
+    val canCreateChannel: Boolean = true,
     val showLoadingSkeletons: Boolean = false,
     val selectedTabKey: String = "home",
     val showBottomBar: Boolean = true,
@@ -1887,6 +1897,8 @@ internal class RaftStructuralHomeShellCallbacks(
     /** Server switcher "Invite Human"; null hides it (web gates on `inviteMembers`). */
     val onInviteHumanClick: (() -> Unit)? = null,
     val onCreateChannelClick: () -> Unit = {},
+    /** Custom section `+` / context menu "Create channel" pre-filled with that section (slock#18661). */
+    val onCreateChannelInSection: ((sectionId: String) -> Unit)? = null,
     /**
      * External section "+" (web Sidebar `canCreateJointChannel`); null hides it. Only drawn with the
      * section, which an empty External is not ([homeSidebarSectionOrder]).
@@ -2009,6 +2021,7 @@ internal fun RaftStructuralHomeShell(
     hideEmptySections: Boolean = RaftSidebarHideEmptySectionsDefault,
     joinedChannelsOnly: Boolean = RaftSidebarJoinedChannelsOnlyDefault,
     canArchiveChannels: Boolean = false,
+    canCreateChannel: Boolean = true,
     // #372 React parity: while home content is loading (session known,
     // channels / directMessages still empty) render static skeleton rows
     // under the CHANNELS and DIRECT MESSAGES headers instead of a bare shell.
@@ -2032,6 +2045,7 @@ internal fun RaftStructuralHomeShell(
     onCreateServerClick: () -> Unit = {},
     onInviteHumanClick: (() -> Unit)? = null,
     onCreateChannelClick: () -> Unit = {},
+    onCreateChannelInSection: ((sectionId: String) -> Unit)? = null,
     onCreateJointChannelClick: (() -> Unit)? = null,
     onTabSelected: (String) -> Unit = {},
     onInboxClick: () -> Unit = {},
@@ -2148,6 +2162,7 @@ internal fun RaftStructuralHomeShell(
                 hideEmptySections = hideEmptySections,
                 joinedChannelsOnly = joinedChannelsOnly,
                 canArchiveChannels = canArchiveChannels,
+                canCreateChannel = canCreateChannel,
                 showLoadingSkeletons = showLoadingSkeletons,
                 selectedTabKey = selectedTabKey,
                 showBottomBar = showBottomBar,
@@ -2170,6 +2185,7 @@ internal fun RaftStructuralHomeShell(
                 onCreateServerClick = onCreateServerClick,
                 onInviteHumanClick = onInviteHumanClick,
                 onCreateChannelClick = onCreateChannelClick,
+                onCreateChannelInSection = onCreateChannelInSection,
                 onCreateJointChannelClick = onCreateJointChannelClick,
                 onTabSelected = onTabSelected,
                 onInboxClick = onInboxClick,
@@ -2282,6 +2298,7 @@ private fun RaftStructuralHomeShellContent(
     val hideEmptySections = data.hideEmptySections
     val joinedChannelsOnly = data.joinedChannelsOnly
     val canArchiveChannels = data.canArchiveChannels
+    val canCreateChannel = data.canCreateChannel
     val showLoadingSkeletons = data.showLoadingSkeletons
     // raft-ui 0.22.1 (#720): list skeleton rows show only after 1s of loading, so a fast load
     // doesn't flash them. The empty hints still wait on [showLoadingSkeletons].
@@ -2303,6 +2320,7 @@ private fun RaftStructuralHomeShellContent(
     val onCreateServerClick = callbacks.onCreateServerClick
     val onInviteHumanClick = callbacks.onInviteHumanClick
     val onCreateChannelClick = callbacks.onCreateChannelClick
+    val onCreateChannelInSection = callbacks.onCreateChannelInSection
     val onCreateJointChannelClick = callbacks.onCreateJointChannelClick
     val onTabSelected = callbacks.onTabSelected
     val onInboxClick = callbacks.onInboxClick
@@ -2431,6 +2449,10 @@ private fun RaftStructuralHomeShellContent(
     var collapsedCustomSectionIds by remember(currentServerId) { mutableStateOf(setOf<String>()) }
     var activeSectionMenuId by remember(currentServerId) { mutableStateOf<String?>(null) }
     var sectionMenuAnchor by remember(currentServerId) { mutableStateOf<RaftPopoverAnchor?>(null) }
+    var activeCustomSectionAddMenuId by remember(currentServerId) { mutableStateOf<String?>(null) }
+    var customSectionAddMenuAnchor by remember(currentServerId) { mutableStateOf<RaftPopoverAnchor?>(null) }
+    var activeCustomSectionAddSheetId by remember(currentServerId) { mutableStateOf<String?>(null) }
+    var sectionAddDialogSectionId by remember(currentServerId) { mutableStateOf<String?>(null) }
     var sectionDialogTarget by remember(currentServerId) { mutableStateOf<RaftHomeSectionDialogTarget?>(null) }
     var sectionDeleteConfirmId by remember(currentServerId) { mutableStateOf<String?>(null) }
     var moveToSectionConversationId by remember(currentServerId) { mutableStateOf<String?>(null) }
@@ -3613,14 +3635,19 @@ private fun RaftStructuralHomeShellContent(
                                                         sortMenuAnchor = anchor
                                                     }
                                                 },
-                                                addLabel = labels.addChannel,
-                                                onAddClick = {
-                                                    RaftProductEvents.sidebarActionSelected(
-                                                        RaftSidebarAction.CreateChannel,
-                                                        RaftSidebarActionSurface.SectionHeader,
-                                                    )
-                                                    onCreateChannelClick()
-                                                },
+                                                addLabel = if (canCreateChannel) labels.addChannel else null,
+                                                onAddClick =
+                                                    if (canCreateChannel) {
+                                                        {
+                                                            RaftProductEvents.sidebarActionSelected(
+                                                                RaftSidebarAction.CreateChannel,
+                                                                RaftSidebarActionSurface.SectionHeader,
+                                                            )
+                                                            onCreateChannelClick()
+                                                        }
+                                                    } else {
+                                                        null
+                                                    },
                                                 addEnabled = sidebarInteractionsEnabled,
                                                 onLongPress =
                                                     if (sidebarInteractionsEnabled) {
@@ -3868,15 +3895,27 @@ private fun RaftStructuralHomeShellContent(
                                         if (directMessagesExpanded && !(directMessageSectionRows.isEmpty() && showLoadingSkeletons && !loadingSkeletonRowsShown)) item(key = "dms-list-bottom:$currentServerId") { HomeSidebarListEdge(HomeSidebarListEdgeInset) }
                                     }
 
-                                    // task #512: custom sections (web channel-sections port), each
-                                    // with an emoji + name header; long-press opens the section menu
-                                    // (web: right-click / long-press, no trailing control).
+                                    // task #512 + slock#18661: custom sections with emoji + name
+                                    // header, trailing `+` menu (phone bottom sheet / desktop
+                                    // popover; direct Add conversations when user cannot create
+                                    // channels), context menu, and clickable empty Add conversations
+                                    // line.
                                     is RaftHomeSidebarSection.Custom -> {
                                         val sectionRows = sidebarSection.rows
                                         val customSection = sectionRows.section
                                         val customSectionExpanded = customSection.id !in collapsedCustomSectionIds
                                         val customSectionKeys = sectionRows.items.map { it.id }
+                                        val customSectionCanCreate = canCreateChannel && onCreateChannelInSection != null
                                         item(key = "custom-section-header:$currentServerId:${customSection.id}") {
+                                            val windowWidthPx = LocalWindowInfo.current.containerSize.width
+                                            val wideAddMenu =
+                                                if (windowWidthPx > 0) {
+                                                    raftDialogSheetCentered(with(LocalDensity.current) { windowWidthPx.toDp() })
+                                                } else {
+                                                    RaftTheme.scale == RaftScale.Wide
+                                                }
+                                            val customSectionAddLabel =
+                                                stringResource(Res.string.home_section_add_to_section_aria, customSection.name)
                                             HomeSidebarSectionHeader(
                                                 title = customSection.name,
                                                 emoji = customSection.emoji?.takeIf { it.isNotBlank() },
@@ -3898,7 +3937,47 @@ private fun RaftStructuralHomeShellContent(
                                                 },
                                                 longPressIdentity = "$currentServerId:${customSection.id}",
                                                 menuOpen = activeSectionMenuId == customSection.id,
+                                                addMenuOpen =
+                                                    activeCustomSectionAddMenuId == customSection.id ||
+                                                        activeCustomSectionAddSheetId == customSection.id,
                                                 attention = sectionRows.items.any { it.homeConversationBadgeProjection().hasUnread },
+                                                addLabel = customSectionAddLabel,
+                                                addAnchorIdentity = "custom-add:$currentServerId:${customSection.id}",
+                                                onAddClick =
+                                                    when {
+                                                        !customSectionCanCreate -> {
+                                                            {
+                                                                if (sidebarInteractionsEnabled) {
+                                                                    activeCustomSectionAddMenuId = null
+                                                                    activeCustomSectionAddSheetId = null
+                                                                    sectionAddDialogSectionId = customSection.id
+                                                                }
+                                                            }
+                                                        }
+                                                        !wideAddMenu -> {
+                                                            {
+                                                                if (sidebarInteractionsEnabled) {
+                                                                    activeCustomSectionAddMenuId = null
+                                                                    activeCustomSectionAddSheetId = customSection.id
+                                                                }
+                                                            }
+                                                        }
+                                                        else -> null
+                                                    },
+                                                onAddAnchorClick =
+                                                    if (customSectionCanCreate && wideAddMenu) {
+                                                        { anchor ->
+                                                            if (sidebarInteractionsEnabled) {
+                                                                activeCustomSectionAddSheetId = null
+                                                                val opening = activeCustomSectionAddMenuId != customSection.id
+                                                                activeCustomSectionAddMenuId = if (opening) customSection.id else null
+                                                                customSectionAddMenuAnchor = anchor
+                                                            }
+                                                        }
+                                                    } else {
+                                                        null
+                                                    },
+                                                addEnabled = sidebarInteractionsEnabled,
                                                 onLongPress =
                                                     if (sidebarInteractionsEnabled) {
                                                         { anchor ->
@@ -3931,7 +4010,12 @@ private fun RaftStructuralHomeShellContent(
                                         if (customSectionExpanded) item(key = "custom-section-list-top:$currentServerId:${customSection.id}") { HomeSidebarListEdge(HomeSidebarListEdgeInset) }
                                         if (customSectionExpanded && sectionRows.items.isEmpty()) {
                                             item(key = "custom-section-empty:$currentServerId:${customSection.id}") {
-                                                HomeSidebarSectionEmptyHint(labels.sectionEmpty, Modifier.padding(horizontal = HomeListRowHorizontalPadding))
+                                                HomeSidebarCustomSectionEmptyLine(
+                                                    label = labels.addConversationsMenu,
+                                                    enabled = sidebarInteractionsEnabled && !selectionMode,
+                                                    onClick = { sectionAddDialogSectionId = customSection.id },
+                                                    modifier = Modifier.padding(horizontal = HomeListRowHorizontalPadding),
+                                                )
                                             }
                                         }
                                         if (customSectionExpanded) {
@@ -4198,7 +4282,7 @@ private fun RaftStructuralHomeShellContent(
                             sortMode = systemSectionSortMode(section),
                             hideEmptySections = hideEmptySections,
                             custom = false,
-                            canCreateChannel = section == RaftHomeSortSection.Channels,
+                            canCreateChannel = section == RaftHomeSortSection.Channels && canCreateChannel,
                             canCreateExternalChannel = section == RaftHomeSortSection.JointChannels && onCreateJointChannelClick != null,
                             showJoinedChannelsOnlyOption = section == RaftHomeSortSection.Channels,
                             joinedChannelsOnly = joinedChannelsOnly,
@@ -4420,6 +4504,8 @@ private fun RaftStructuralHomeShellContent(
                                 labels = labels,
                                 sortMode = RaftSidebarSortMode.fromWireValue(activeSectionMenuSection.sortMode),
                                 hideEmptySections = hideEmptySections,
+                                custom = true,
+                                canCreateChannel = canCreateChannel && onCreateChannelInSection != null,
                                 showSelectConversations = customSectionHasRows,
                             ),
                         selectedId = "",
@@ -4430,6 +4516,10 @@ private fun RaftStructuralHomeShellContent(
                             }
                             val sectionId = activeSectionMenuSection.id
                             when {
+                                actionId == "add-conversations" ->
+                                    sectionAddDialogSectionId = sectionId
+                                actionId == "create-channel" ->
+                                    onCreateChannelInSection?.invoke(sectionId)
                                 actionId.startsWith("sort:") ->
                                     onSidebarSectionSortModeChange(
                                         sectionId,
@@ -4644,6 +4734,96 @@ private fun RaftStructuralHomeShellContent(
                         )
                     }
                 }
+            }
+            val activeCustomSectionAddMenuSection =
+                activeCustomSectionAddMenuId?.let { id -> customSections.firstOrNull { it.id == id } }
+            if (activeCustomSectionAddMenuSection != null) {
+                val resolvedAddAnchor = customSectionAddMenuAnchor
+                if (resolvedAddAnchor != null) {
+                    RaftBaseMenuOverlay(
+                        anchor = resolvedAddAnchor,
+                        items =
+                            raftHomeCustomSectionAddMenuItems(
+                                labels = labels,
+                                canCreateChannel = canCreateChannel && onCreateChannelInSection != null,
+                            ),
+                        selectedId = "",
+                        horizontalOffset = 0.dp,
+                        verticalOffset = 4.dp,
+                        onDismiss = { activeCustomSectionAddMenuId = null },
+                        onSelect = { actionId ->
+                            val sectionId = activeCustomSectionAddMenuSection.id
+                            activeCustomSectionAddMenuId = null
+                            when (actionId) {
+                                "add-conversations" -> sectionAddDialogSectionId = sectionId
+                                "create-channel" -> {
+                                    RaftProductEvents.sidebarActionSelected(
+                                        RaftSidebarAction.CreateChannel,
+                                        RaftSidebarActionSurface.SectionHeader,
+                                    )
+                                    onCreateChannelInSection?.invoke(sectionId)
+                                }
+                            }
+                        },
+                    )
+                }
+            }
+            val activeCustomSectionAddSheetSection =
+                activeCustomSectionAddSheetId?.let { id -> customSections.firstOrNull { it.id == id } }
+            if (activeCustomSectionAddSheetSection != null && canCreateChannel && onCreateChannelInSection != null) {
+                HomeSidebarCustomSectionAddSheet(
+                    sectionName = activeCustomSectionAddSheetSection.name,
+                    addConversationsLabel = labels.addConversationsMenu,
+                    createChannelLabel = labels.createChannel,
+                    onDismiss = { activeCustomSectionAddSheetId = null },
+                    onAddConversations = { sectionAddDialogSectionId = activeCustomSectionAddSheetSection.id },
+                    onCreateChannel = {
+                        RaftProductEvents.sidebarActionSelected(
+                            RaftSidebarAction.CreateChannel,
+                            RaftSidebarActionSurface.SectionHeader,
+                        )
+                        onCreateChannelInSection.invoke(activeCustomSectionAddSheetSection.id)
+                    },
+                )
+            }
+            val activeSectionAddSection =
+                sectionAddDialogSectionId?.let { id -> customSections.firstOrNull { it.id == id } }
+            if (activeSectionAddSection != null) {
+                val sectionAddCandidates =
+                    remember(
+                        activeSectionAddSection.id,
+                        channels,
+                        directMessages,
+                        hiddenDmIdSet,
+                        canonicalPinnedItems,
+                        sectionPlacements,
+                        customSections,
+                        joinedChannelsOnly,
+                        currentHomeHeaderServer.publicPageLive,
+                        labels,
+                    ) {
+                        buildHomeSectionAddCandidates(
+                            targetSectionId = activeSectionAddSection.id,
+                            channels = channels,
+                            directMessages = directMessages,
+                            hiddenDmIds = hiddenDmIdSet,
+                            pinnedItems = canonicalPinnedItems,
+                            sectionPlacements = sectionPlacements,
+                            customSections = customSections,
+                            joinedChannelsOnly = joinedChannelsOnly,
+                            serverPublicPageLive = currentHomeHeaderServer.publicPageLive,
+                            labels = labels,
+                        )
+                    }
+                RaftHomeSectionAddDialog(
+                    sectionName = activeSectionAddSection.name,
+                    candidates = sectionAddCandidates,
+                    onDismiss = { sectionAddDialogSectionId = null },
+                    onSubmit = { entries ->
+                        onBulkMoveSidebarItems(entries, SidebarBulkMoveTarget.Custom(activeSectionAddSection.id))
+                        sectionAddDialogSectionId = null
+                    },
+                )
             }
             sortOverlaySection?.let { section ->
                 val sortItems =
@@ -5345,6 +5525,24 @@ internal fun raftHomeSectionMenuItems(
     showSelectConversations: Boolean = false,
 ): List<RaftBaseMenuItem> =
     buildList {
+        if (custom) {
+            add(
+                RaftBaseMenuItem(
+                    id = "add-conversations",
+                    label = labels.addConversationsMenu,
+                    icon = RaftLucideIconName.ListPlus,
+                )
+            )
+            if (canCreateChannel) {
+                add(
+                    RaftBaseMenuItem(
+                        id = "create-channel",
+                        label = labels.createChannel,
+                        icon = RaftLucideIconName.Hash,
+                    )
+                )
+            }
+        }
         RaftSidebarSortMode.entries.forEachIndexed { index, mode ->
             add(
                 RaftBaseMenuItem(
@@ -5356,6 +5554,7 @@ internal fun raftHomeSectionMenuItems(
                             RaftSidebarSortMode.Az -> labels.sortAz
                         },
                     checked = mode == sortMode,
+                    dividerBefore = custom && index == 0,
                     groupLabel = if (index == 0) labels.sortMenuTitle else null
                 )
             )
@@ -5380,7 +5579,7 @@ internal fun raftHomeSectionMenuItems(
                 groupLabel = if (showJoinedChannelsOnlyOption) null else labels.displaySection
             )
         )
-        if (canCreateChannel) {
+        if (!custom && canCreateChannel) {
             add(
                 RaftBaseMenuItem(
                     id = "create-channel",
@@ -9117,10 +9316,13 @@ private fun HomeSidebarSectionHeader(
     sortLabel: String? = null,
     onSortClick: ((RaftPopoverAnchor) -> Unit)? = null,
     addLabel: String? = null,
+    addAnchorIdentity: String? = null,
     onAddClick: (() -> Unit)? = null,
+    onAddAnchorClick: ((RaftPopoverAnchor) -> Unit)? = null,
     addEnabled: Boolean = true,
     menuOpen: Boolean = false,
     sortMenuOpen: Boolean = false,
+    addMenuOpen: Boolean = false,
     onLongPress: ((RaftPopoverAnchor) -> Unit)? = null,
     selectionMode: Boolean = false,
     sectionSelection: HomeSidebarSectionSelection? = null,
@@ -9130,7 +9332,7 @@ private fun HomeSidebarSectionHeader(
 ) {
     val showSelectionCheckbox = selectionMode && sectionSelection != null && onToggleSectionSelection != null
     val hasSort = !selectionMode && sortLabel != null && onSortClick != null
-    val hasAdd = !selectionMode && addLabel != null && onAddClick != null
+    val hasAdd = !selectionMode && addLabel != null && (onAddClick != null || onAddAnchorClick != null)
     val longClick = rememberHomeSidebarLongClick("section-header:$longPressIdentity", if (selectionMode) null else onLongPress)
     val displayTitle =
         if (selectionMode && !expanded && selectedCountInSection > 0) {
@@ -9185,8 +9387,19 @@ private fun HomeSidebarSectionHeader(
             if (hasSort || hasAdd) {
                 {
                     if (sortLabel != null && onSortClick != null) HomeSidebarSortAction(sortLabel, onSortClick, menuOpen = sortMenuOpen)
-                    if (addLabel != null && onAddClick != null) {
-                        RaftSidebarSectionAction(RaftGlyph.Plus, addLabel, onAddClick, enabled = addEnabled)
+                    if (addLabel != null) {
+                        when {
+                            onAddAnchorClick != null ->
+                                HomeSidebarAddAction(
+                                    identity = addAnchorIdentity ?: addLabel,
+                                    label = addLabel,
+                                    onClick = onAddAnchorClick,
+                                    enabled = addEnabled,
+                                    menuOpen = addMenuOpen,
+                                )
+                            onAddClick != null ->
+                                RaftSidebarSectionAction(RaftGlyph.Plus, addLabel, onAddClick, enabled = addEnabled, menuOpen = addMenuOpen)
+                        }
                     }
                 }
             } else {
@@ -9218,6 +9431,26 @@ private fun HomeSidebarSortAction(label: String, onClick: (RaftPopoverAnchor) ->
         onClick = { anchorRef.resolve(RaftPopoverLocalPoint.BottomStart)?.let(onClick) },
         modifier = Modifier.raftCaptureLiveRootAnchor(anchorRef),
         menuOpen = menuOpen
+    )
+}
+
+/** A custom section's `+` control when its action menu pops over under it on wide viewports. */
+@Composable
+private fun HomeSidebarAddAction(
+    identity: String,
+    label: String,
+    onClick: (RaftPopoverAnchor) -> Unit,
+    enabled: Boolean = true,
+    menuOpen: Boolean = false,
+) {
+    val anchorRef = remember(identity) { RaftLiveRootAnchorRef(identity = identity) }
+    RaftSidebarSectionAction(
+        glyph = RaftGlyph.Plus,
+        tooltip = label,
+        onClick = { anchorRef.resolve(RaftPopoverLocalPoint.BottomStart)?.let(onClick) },
+        modifier = Modifier.raftCaptureLiveRootAnchor(anchorRef),
+        enabled = enabled,
+        menuOpen = menuOpen,
     )
 }
 
