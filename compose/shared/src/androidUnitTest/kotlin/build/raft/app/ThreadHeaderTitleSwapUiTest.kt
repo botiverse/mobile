@@ -178,8 +178,8 @@ class ThreadHeaderTitleSwapUiTest {
             waitForIdle()
             runOnIdle { assertTrue(state.swapped) }
             // The sender and the first line only; no Agent tag; named with "Thread:" before them.
-            // The separator is ":" and a no-break space (thread_title_original_separator).
-            onNodeWithText("Juno:\u00A0Can we ship the release today?").assertExists()
+            // The separator is a half-width ":" and a space in every locale (ThreadHeaderOriginalTitleSeparator).
+            onNodeWithText("Juno: Can we ship the release today?").assertExists()
             title.assertContentDescriptionEquals("Thread: Juno: Can we ship the release today?")
             // The second line is unchanged.
             onNodeWithText("#general").assertExists()

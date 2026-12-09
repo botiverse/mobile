@@ -471,9 +471,7 @@ internal fun ThreadPageHeader(
         } else {
             null
         }
-    val originalSeparator = stringResource(Res.string.thread_title_original_separator)
-    val nativeHeaderTitle =
-        shownOriginal?.let { threadHeaderOriginalTitleText(it, originalSeparator) } ?: localizedHeaderTitle
+    val nativeHeaderTitle = shownOriginal?.let { threadHeaderOriginalTitleText(it) } ?: localizedHeaderTitle
     val nativeHeaderSubtitle = appendThreadTaskSummarySubtitle(headerSubtitle, activeTaskSummaryParts)
     val focusManager = LocalFocusManager.current
     val toggleOriginalPull: (() -> Unit)? =

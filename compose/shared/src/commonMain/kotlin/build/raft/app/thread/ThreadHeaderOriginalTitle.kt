@@ -48,6 +48,7 @@ import build.raft.designsystem.components.RaftTooltip
 import build.raft.designsystem.components.raftClickable
 import build.raft.designsystem.tokens.RaftRadius
 import build.raft.app.RaftThreadSurfaceKind
+import build.raft.app.RaftType
 import build.raft.app.base.BridgeModule
 import build.raft.app.data.AdaptiveParentFocusRequest
 import build.raft.app.data.MessageContextHiddenTarget
@@ -85,12 +86,14 @@ import kotlinx.coroutines.flow.distinctUntilChanged
  * and its "#channel · N replies" line); the two faces cross-fade. Its accessible name is the words
  * shown with "Thread:" before them; the head is not a live region, so the change is not announced.
  *
- * Phone deviation from web (#proj-mobile:#610): the swapped face draws the sender's small avatar and
- * name, then the first line, with no separator between them (web writes "Juno: Can we…" with the
- * localized `titleOriginalSeparator`, which in zh / ja is the full-width "：" and read as a wide gap
- * in a phone top bar). The avatar is the one the pull-down under the title draws for the same
- * message ([RaftMemberAvatar]); no Agent tag, as a reply's author name. The separator string stays
- * for the textual forms only (the semantics text and the iOS native bar's plain title).
+ * Phone deviations from web (#proj-mobile:#610): the swapped face draws the sender's small avatar and
+ * name, a half-width ":" tight against the name, a space, then the first line, in every locale (web's
+ * localized `titleOriginalSeparator` is the full-width "：" in zh / ja, which read as a wide gap in a
+ * phone top bar); the textual forms (the semantics text and the iOS native bar's plain title) use
+ * the same ": ". The swapped face is one step smaller than the "Thread" face: `text-subhead` at the
+ * title's weight (15/20 700) instead of `text-headline` (17/22), so more of the first line fits.
+ * The avatar is the one the pull-down under the title draws for the same message
+ * ([RaftMemberAvatar]); no Agent tag, as a reply's author name.
  */
 
 /** What the title can say about the thread's original message (web `ThreadHeaderOriginal`). */
@@ -441,9 +444,12 @@ internal const val ThreadHeaderTitleTestTag = "thread-header-title"
 /** web TITLE_FACE_FADE: 140 ms, no movement. */
 private const val ThreadHeaderTitleFadeMillis = 140
 
-/** The words the swapped title shows: "<sender><separator><first line>". */
-internal fun threadHeaderOriginalTitleText(original: ThreadHeaderOriginal.Shown, separator: String): String =
-    original.sender + separator + original.text
+/** The half-width colon and space between the sender and the first line, in every locale. */
+internal const val ThreadHeaderOriginalTitleSeparator = ": "
+
+/** The words the swapped title shows: "<sender>: <first line>". */
+internal fun threadHeaderOriginalTitleText(original: ThreadHeaderOriginal.Shown): String =
+    original.sender + ThreadHeaderOriginalTitleSeparator + original.text
 
 /**
  * The thread head's title text: [normalTitle], or, when [state] says the original has scrolled away,
@@ -474,8 +480,7 @@ internal fun ThreadHeaderTitleText(
             shown != null -> stringResource(Res.string.thread_title_original_a11y, shown.sender, shown.text)
             else -> normalTitle
         }
-    val separator = stringResource(Res.string.thread_title_original_separator)
-    val visibleText = shown?.let { threadHeaderOriginalTitleText(it, separator) } ?: normalTitle
+    val visibleText = shown?.let { threadHeaderOriginalTitleText(it) } ?: normalTitle
     if (state == null) {
         // Channels and DMs never crossfade; drawing Text directly preserves FirstBaseline so wide
         // headers align the subtitle on the title's exact typographic baseline.
@@ -570,7 +575,10 @@ internal fun ThreadHeaderTitleText(
 private fun threadHeaderTitleFaceKey(face: ThreadHeaderOriginal.Shown?): Any? =
     face?.let { Triple(it.messageId, it.sender, it.text) }
 
-/** One face of the title: [normalTitle] (null [face]) or the original's avatar, sender and first line. */
+/**
+ * One face of the title: [normalTitle] (null [face]) in [style], or the original's avatar, sender, ":"
+ * and first line in [style]'s one-step-smaller [threadHeaderOriginalFaceStyle].
+ */
 @Composable
 private fun ThreadHeaderTitleFace(
     face: ThreadHeaderOriginal.Shown?,
@@ -584,7 +592,8 @@ private fun ThreadHeaderTitleFace(
         Text(text = normalTitle, style = style, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
         return
     }
-    val textStyle = remember(style) { style.withRaftFontWeight(FontWeight.Medium) }
+    val nameStyle = threadHeaderOriginalFaceStyle(style)
+    val textStyle = remember(nameStyle) { nameStyle.withRaftFontWeight(FontWeight.Medium) }
     Layout(
         content = {
             RaftMemberAvatar(
@@ -596,7 +605,9 @@ private fun ThreadHeaderTitleFace(
             )
             // The sender keeps the title's weight; web: the message's words are medium (the Space Grotesk
             // Medium face: a bare fontWeight on the bold family still drew bold).
-            Text(text = face.sender, style = style, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(text = face.sender, style = nameStyle, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            // Its own node so a long name ellipsizes before it and the ":" stays tight after the "…".
+            Text(text = ThreadHeaderOriginalTitleSeparator.trimEnd(), style = nameStyle, color = color, maxLines = 1)
             Text(
                 text = face.text,
                 style = textStyle,
@@ -606,11 +617,14 @@ private fun ThreadHeaderTitleFace(
             )
         },
     ) { measurables, constraints ->
-        val (avatarMeasurable, nameMeasurable, textMeasurable) = measurables
+        val (avatarMeasurable, nameMeasurable, colonMeasurable) = measurables
+        val textMeasurable = measurables[3]
         val loose = constraints.copy(minWidth = 0, minHeight = 0)
         val avatar = avatarMeasurable.measure(loose)
         val avatarGap = ThreadHeaderTitleAvatarGap.roundToPx()
-        val textGap = ThreadHeaderTitleTextGap.roundToPx()
+        val colon = colonMeasurable.measure(loose)
+        // The ":" sits tight against the name; a space of the face's text follows it.
+        val textGap = colon.width + ThreadHeaderTitleTextGap.roundToPx()
         val maxWidth = if (constraints.hasBoundedWidth) constraints.maxWidth else Constraints.Infinity
         val words = (maxWidth - avatar.width - avatarGap).coerceAtLeast(0)
         val name =
@@ -634,7 +648,7 @@ private fun ThreadHeaderTitleFace(
         val width =
             (avatar.width + avatarGap + name.width + (if (text.width > 0) textGap + text.width else 0))
                 .coerceIn(constraints.minWidth, maxWidth)
-        val height = maxOf(avatar.height, name.height, text.height).coerceIn(constraints.minHeight, constraints.maxHeight)
+        val height = maxOf(avatar.height, name.height, colon.height, text.height).coerceIn(constraints.minHeight, constraints.maxHeight)
         val nameY = (height - name.height) / 2
         val nameBaseline = name[FirstBaseline]
         val alignment: Map<AlignmentLine, Int> =
@@ -643,6 +657,7 @@ private fun ThreadHeaderTitleFace(
             avatar.placeRelative(0, (height - avatar.height) / 2)
             val nameX = avatar.width + avatarGap
             name.placeRelative(nameX, nameY)
+            colon.placeRelative(nameX + name.width, (height - colon.height) / 2)
             text.placeRelative(nameX + name.width + textGap, (height - text.height) / 2)
         }
     }
@@ -658,12 +673,25 @@ internal fun threadHeaderTitleNameMaxWidth(wordsWidth: Int, textNaturalWidth: In
     return (wordsWidth - reserved).coerceAtLeast(0)
 }
 
-/** 19dp, raft-ui `xs`: the size of a face beside one line of headline text. */
+/** 19dp, raft-ui `xs`: the size of a face beside one line of the face's 15/20 text. */
 private val ThreadHeaderTitleAvatarSize = RaftAvatarSize.Xs
 private val ThreadHeaderTitleAvatarGap = 6.dp
 
-/** About a space of the headline: the gap between the sender and the first line, in place of ":". */
-private val ThreadHeaderTitleTextGap = 5.dp
+/** About a space of the face's 15sp text: the gap after the ":" before the first line. */
+private val ThreadHeaderTitleTextGap = 4.dp
+
+/**
+ * The swapped face's text: the design scale's next step below the title's `text-headline` (17/22) that
+ * still fits its line, `text-subhead` (15/20; `text-body` 16/24 would make the head taller), at the
+ * title's weight. Color and other settings stay the title's.
+ */
+@Composable
+private fun threadHeaderOriginalFaceStyle(style: TextStyle): TextStyle {
+    val subhead = RaftType.Subhead
+    return remember(style, subhead) {
+        style.copy(fontSize = subhead.fontSize, lineHeight = subhead.lineHeight, letterSpacing = subhead.letterSpacing)
+    }
+}
 
 /** The share of the words' room a long first line keeps against a long sender name. */
 private const val ThreadHeaderTitleTextShare = 0.4f

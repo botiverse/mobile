@@ -38,9 +38,9 @@ import org.robolectric.annotation.GraphicsMode
 
 /**
  * The reply thread head once the original has scrolled away (#proj-mobile:#610): the sender's
- * avatar and name, then the first line, no ":" between them (zh's full-width "：" read as a wide
- * gap), in English and Chinese, light and dark; and a long name, which ellipsizes before the first
- * line is squeezed out. Verify / record as [RaftRobolectricScreenshot].
+ * avatar and name, a half-width ":" tight against it and a space, then the first line, in the
+ * one-step-smaller 15/20 text (never zh's full-width "：", which read as a wide gap), in English and
+ * Chinese, light and dark; and a long name, which ellipsizes before the ":" and the first line. Verify / record as [RaftRobolectricScreenshot].
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)

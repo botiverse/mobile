@@ -763,7 +763,6 @@
     <string name="thread_reply_title">消息列</string>
     <string name="thread_reply_title_preview_image">图片</string>
     <string name="thread_reply_title_preview_file">文件</string>
-    <string name="thread_title_original_separator">：</string>
     <string name="thread_title_original_a11y">消息列：%1$s：%2$s</string>
     <string name="thread_title_original_deleted_a11y">消息列：原消息已删除</string>
     <string name="thread_title_original_unavailable_a11y">消息列：无法查看原消息</string>

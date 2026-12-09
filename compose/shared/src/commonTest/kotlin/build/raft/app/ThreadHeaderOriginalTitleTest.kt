@@ -54,7 +54,7 @@ class ThreadHeaderOriginalTitleTest {
     ) = resolveThreadHeaderOriginal(originStatus, originErrorCode, origin, "Image", "File", externalFallbackName)
 
     private fun title(origin: RaftThreadMessageItem?, originStatus: String = "loaded"): String? =
-        (resolve(origin, originStatus) as? ThreadHeaderOriginal.Shown)?.let { threadHeaderOriginalTitleText(it, ": ") }
+        (resolve(origin, originStatus) as? ThreadHeaderOriginal.Shown)?.let { threadHeaderOriginalTitleText(it) }
 
     private val image = RaftThreadAttachmentItem(id = "a1", name = "p.png", mimeType = "image/png")
     private val pdf = RaftThreadAttachmentItem(id = "a3", name = "r.pdf", mimeType = "application/pdf")
