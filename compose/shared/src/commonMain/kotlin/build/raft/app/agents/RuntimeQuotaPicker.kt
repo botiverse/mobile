@@ -130,9 +130,17 @@ internal data class RuntimeQuotaLoads(
  * ([runtimeQuotaLineParts]); reset times read relative to now.
  */
 @Composable
-internal fun rememberRuntimeQuotaLineParts(quota: RuntimeQuotaLoads): Map<String, List<RuntimeQuotaLinePart>> {
+internal fun rememberRuntimeQuotaLineParts(quota: RuntimeQuotaLoads): Map<String, List<RuntimeQuotaLinePart>> =
+    rememberRuntimeQuotaLineParts(quota.summaries())
+
+/** The compact line facts of each option of [this] that has one, by option id, in [keys]' order. */
+internal fun RuntimeQuotaLoads.summaries(): List<Pair<String, RuntimeQuotaSummary>> =
+    keys.mapNotNull { (optionId, key) -> loads[optionId].quotaSummary(key)?.let { optionId to it } }
+
+/** The compact quota line of each of [summaries], by option id, in pieces ([runtimeQuotaLineParts]). */
+@Composable
+internal fun rememberRuntimeQuotaLineParts(summaries: List<Pair<String, RuntimeQuotaSummary>>): Map<String, List<RuntimeQuotaLinePart>> {
     val copy = rememberRuntimeQuotaLineCopy()
-    val summaries = quota.keys.mapNotNull { (optionId, key) -> quota.loads[optionId].quotaSummary(key)?.let { optionId to it } }
     val timeContext = currentRaftTimeContextProvider?.current
     // Reset words for every used-up window, resolved in composition, as the usage card and the
     // rack count them (web `usageResetText`, slock #14717): "in 5 days"; a reset already past "3 hours ago".

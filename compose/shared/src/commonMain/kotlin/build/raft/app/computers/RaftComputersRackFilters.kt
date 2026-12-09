@@ -7,6 +7,7 @@ import build.raft.app.data.ComputersRackSortDirection
 import build.raft.app.data.ComputersRackSortKey
 import build.raft.app.data.ComputersRackView
 import build.raft.app.data.KeyValueComputersRackPreferenceRepository
+import build.raft.app.data.RuntimeAccountUsageAccount
 import build.raft.app.data.RuntimeAccountUsageHealth
 import build.raft.app.data.RuntimeAccountUsageLoad
 import build.raft.app.data.RuntimeAccountUsageProvider
@@ -320,27 +321,32 @@ internal fun raftRackRemaining(load: RuntimeAccountUsageLoad?): Double? {
     var tightest: Double? = null
     read.snapshot.accounts.forEach { reported ->
         // The cell's basis: all models, never the OAuth apps' window (web `allModelsUsageAccount`, #14717).
-        val account = reported.allModels().account
-        val remaining =
-            when (account.health) {
-                RuntimeAccountUsageHealth.RateLimited -> 0.0
-                RuntimeAccountUsageHealth.Ok ->
-                    account.windows
-                        .mapNotNull { window ->
-                            when (window.status) {
-                                RuntimeAccountUsageWindowStatus.Ok -> window.usedRatio
-                                RuntimeAccountUsageWindowStatus.LimitReached -> window.usedRatio ?: 1.0
-                                RuntimeAccountUsageWindowStatus.Unavailable -> null
-                            }
-                        }
-                        .maxOrNull()
-                        ?.let { maxOf(0.0, 1.0 - it) }
-                else -> null
-            }
+        val remaining = reported.allModels().account.rackRemaining()
         if (remaining != null && (tightest == null || remaining < tightest!!)) tightest = remaining
     }
     return tightest
 }
+
+/**
+ * What one [RuntimeAccountUsageAccount] has left, 0 to 1, by [raftRackRemaining]'s rule over the
+ * windows it holds as given (its tightest `ok` / `limit_reached` window); null: nothing to read.
+ */
+internal fun RuntimeAccountUsageAccount.rackRemaining(): Double? =
+    when (health) {
+        RuntimeAccountUsageHealth.RateLimited -> 0.0
+        RuntimeAccountUsageHealth.Ok ->
+            windows
+                .mapNotNull { window ->
+                    when (window.status) {
+                        RuntimeAccountUsageWindowStatus.Ok -> window.usedRatio
+                        RuntimeAccountUsageWindowStatus.LimitReached -> window.usedRatio ?: 1.0
+                        RuntimeAccountUsageWindowStatus.Unavailable -> null
+                    }
+                }
+                .maxOrNull()
+                ?.let { maxOf(0.0, 1.0 - it) }
+        else -> null
+    }
 
 /** Web `usedRatio(liveDiskStatus(machine))`: only an online computer's report counts. */
 private fun SettingsComputerSizeStatusSnapshot?.rackUsedRatio(online: Boolean): Double? {

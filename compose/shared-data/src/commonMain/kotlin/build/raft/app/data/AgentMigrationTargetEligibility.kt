@@ -3,6 +3,7 @@ package build.raft.app.data
 import build.raft.app.RaftCoreInternalApi
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -11,7 +12,8 @@ import kotlinx.serialization.json.booleanOrNull
  * Per-target migration eligibility wire contract and lenient parser
  * (`GET /api/agents/:agentId/migration-targets`, botiverse/slock #17630, #17633, #17635;
  * `packages/shared/src/agentMigrationTargets.ts` and
- * `packages/web/src/components/agentMigration/targetEligibility.ts`).
+ * `packages/web/src/components/agentMigration/targetEligibility.ts`), and each target's optional
+ * `usage` (botiverse/slock #18719, `agentMigrationTargetUsageSchema`).
  */
 
 private val migrationTargetsJson = Json { ignoreUnknownKeys = true }
@@ -106,7 +108,39 @@ private val migrationTargetsJson = Json { ignoreUnknownKeys = true }
 @RaftCoreInternalApi data class AgentMigrationTargetEligibility(
     val ok: Boolean,
     val reasons: List<AgentMigrationTargetReason>,
+    /**
+     * What is left of the agent's runtime account on this target, as the Server picked it
+     * (botiverse/slock #18719); null: an older Server, a viewer who may not see the Computer's
+     * accounts, no single default account, no report, or a `usage` this app cannot read.
+     */
+    val usage: AgentMigrationTargetUsage? = null,
 )
+
+/**
+ * Shared `agentMigrationTargetUsageSchema` (botiverse/slock #18719, #wg-agent-migration:#46): the
+ * target's account with only the windows this agent counts against (`agentRuntimeUsageAccount`),
+ * in the Computer's order and names. Clients show the windows as given and pick none by name.
+ * [stale]: the report is past its `staleAfter`.
+ */
+@RaftCoreInternalApi data class AgentMigrationTargetUsage(
+    val collectedAt: String,
+    val stale: Boolean,
+    val account: RuntimeAccountUsageAccount,
+)
+
+/**
+ * Web `parseMigrationTargetUsage` (slock #18719): a target's `usage`, or null when absent or
+ * unreadable in any part (an unknown enum value, a wrong shape). The answer is not trimmed to this
+ * client's capabilities, so an unreadable `usage` counts as absent; it never drops the target.
+ */
+@RaftCoreInternalApi fun parseAgentMigrationTargetUsage(element: JsonElement?): AgentMigrationTargetUsage? =
+    runCatching {
+        val obj = element as? JsonObject ?: return@runCatching null
+        val collectedAt = obj.stringOrNull("collectedAt")?.takeIf { it.isNotBlank() } ?: return@runCatching null
+        val stale = obj.booleanFieldOrNull("stale") ?: return@runCatching null
+        val account = (obj["account"] as? JsonObject)?.toStrictRuntimeAccountUsageAccountOrNull() ?: return@runCatching null
+        AgentMigrationTargetUsage(collectedAt = collectedAt, stale = stale, account = account)
+    }.getOrNull()
 
 @RaftCoreInternalApi data class AgentMigrationTargetVerdict(
     val blocked: Boolean,
@@ -170,7 +204,8 @@ private fun parseTargetReason(obj: JsonObject?): AgentMigrationTargetReason? {
 /**
  * Web `parseMigrationTargets` (`targetEligibility.ts`, slock #17635): parses
  * `GET /api/agents/:agentId/migration-targets` leniently. Unknown/malformed individual reasons
- * are dropped without dropping the target or changing `ok`. An unreadable body or missing
+ * are dropped without dropping the target or changing `ok`; so is an unreadable `usage`
+ * ([parseAgentMigrationTargetUsage]). An unreadable body or missing
  * `targets` array returns null so the picker falls back to local judgment.
  */
 @RaftCoreInternalApi fun parseSharedAgentMigrationTargets(bodyText: String): Map<String, AgentMigrationTargetEligibility>? {
@@ -184,7 +219,12 @@ private fun parseTargetReason(obj: JsonObject?): AgentMigrationTargetReason? {
         val ok = eligibility.booleanFieldOrNull("ok") ?: continue
         val reasonsArray = eligibility["reasons"] as? JsonArray ?: continue
         val reasons = reasonsArray.mapNotNull { item -> parseTargetReason(item as? JsonObject) }
-        result[machineId] = AgentMigrationTargetEligibility(ok = ok, reasons = reasons)
+        result[machineId] =
+            AgentMigrationTargetEligibility(
+                ok = ok,
+                reasons = reasons,
+                usage = parseAgentMigrationTargetUsage(entry["usage"]),
+            )
     }
     return result
 }

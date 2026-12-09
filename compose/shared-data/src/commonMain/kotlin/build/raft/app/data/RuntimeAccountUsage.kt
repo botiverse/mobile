@@ -772,3 +772,57 @@ private fun JsonObject.stringOrNull(key: String): String? {
     if (!primitive.isString) return null
     return primitive.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
 }
+
+/**
+ * One account read strictly (slock `runtimeAccountUsageAccountSchema` as a client that may not
+ * read anything it does not know): null when any field this app knows has a value it does not
+ * know or a wrong shape: an unknown `health`, window `status`, scope `kind` or `unsupportedReason`,
+ * a usable window without a ratio in 0..1, a missing `windows` array. Fields it does not know are
+ * left out. For answers not trimmed to this client's capabilities, where reading an unknown value
+ * leniently could show something the Server did not mean (the migration targets' `usage`,
+ * botiverse/slock #18719): the caller treats null as no account.
+ */
+@RaftCoreInternalApi fun JsonObject.toStrictRuntimeAccountUsageAccountOrNull(): RuntimeAccountUsageAccount? {
+    if (!strictRuntimeAccountUsageAccountReadable()) return null
+    return toRuntimeAccountUsageAccount()
+}
+
+private val StrictRuntimeAccountUsageHealths = setOf("ok", "rate_limited", "reauth_required", "unsupported", "error")
+
+private fun JsonObject.strictRuntimeAccountUsageAccountReadable(): Boolean {
+    if (stringOrNull("accountKey") == null) return false
+    val health = strictStringField("health") ?: return false
+    if (health !in StrictRuntimeAccountUsageHealths) return false
+    if (!optionalStringField("planLabel") || !optionalStringField("maskedLabel") || !optionalStringField("displayName")) return false
+    if (containsKey("unsupportedReason")) {
+        if (health != "unsupported") return false
+        RuntimeAccountUsageUnsupportedReason.fromWire(strictStringField("unsupportedReason") ?: return false) ?: return false
+    }
+    if (containsKey("limitResetsAvailable") && limitResetsAvailableOrNull() == null) return false
+    if (containsKey("credits") && (this["credits"] as? JsonObject)?.toRuntimeAccountUsageCredits() == null) return false
+    if (containsKey("agentIds") && this["agentIds"] !is JsonArray) return false
+    val windows = this["windows"] as? JsonArray ?: return false
+    if (health == "unsupported" && windows.isNotEmpty()) return false
+    return windows.all { (it as? JsonObject)?.strictRuntimeAccountUsageWindowReadable() == true }
+}
+
+private fun JsonObject.strictRuntimeAccountUsageWindowReadable(): Boolean {
+    if (stringOrNull("id") == null || stringOrNull("label") == null) return false
+    val status = RuntimeAccountUsageWindowStatus.fromWire(strictStringField("status") ?: return false) ?: return false
+    if (!optionalStringField("resetsAt")) return false
+    if (status != RuntimeAccountUsageWindowStatus.Unavailable) {
+        val ratio = (this["usedRatio"] as? JsonPrimitive)?.takeUnless { it.isString }?.doubleOrNull ?: return false
+        if (!ratio.isFinite() || ratio !in 0.0..1.0) return false
+    }
+    if (containsKey("scope")) {
+        (this["scope"] as? JsonObject)?.toRuntimeAccountUsageWindowScope() ?: return false
+    }
+    return true
+}
+
+/** The raw string value of [key] (no trimming), or null when absent or not a string. */
+private fun JsonObject.strictStringField(key: String): String? =
+    (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
+
+/** True when [key] is absent or a string. */
+private fun JsonObject.optionalStringField(key: String): Boolean = !containsKey(key) || strictStringField(key) != null

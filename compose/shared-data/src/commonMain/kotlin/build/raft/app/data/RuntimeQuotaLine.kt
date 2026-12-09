@@ -18,6 +18,9 @@ import kotlin.math.floor
  * the label: slock `packages/daemon/src/runtimeAccountUsage/oarAdapter.ts` `windowId`), so the
  * windows are recognised by their label per provider ([runtimeQuotaWindowClass]); a provider
  * whose windows match neither falls back to its tightest other window under its raw label.
+ *
+ * Where the Server already picked the agent's windows (the migration targets' `usage`,
+ * botiverse/slock #18719) the line shows them all instead ([summarizeRuntimeQuotaWindows]).
  */
 @RaftCoreInternalApi enum class RuntimeQuotaWindowKind {
     FiveHour,
@@ -141,6 +144,33 @@ private fun genericRuntimeQuotaWindowClass(clean: String): RuntimeQuotaWindowCla
     if (segments.isEmpty()) {
         return if (healthy) null else RuntimeQuotaSummary(provider, plan, emptyList(), attention = true)
     }
+    return RuntimeQuotaSummary(provider, plan, segments, attention = false)
+}
+
+/**
+ * The compact line's facts for an [account] whose windows are already the ones to show (web
+ * `runtimeUsageWindowsLine`, botiverse/slock #18719: the migration targets' `usage`, picked by the
+ * Server for the agent): every readable window, as given and in its order, none picked or dropped
+ * by name (#wg-agent-migration:#46: Antigravity's "Gemini Models · Weekly"). A window
+ * [runtimeQuotaWindowClass] recognises reads "5h" / "Week"; any other under the Computer's own
+ * label. An account that needs attention (not `ok`, not rate limited, which its windows already
+ * say) reads "needs attention"; a healthy one with no readable window has no line (null).
+ */
+@RaftCoreInternalApi fun summarizeRuntimeQuotaWindows(
+    provider: RuntimeAccountUsageProvider,
+    account: RuntimeAccountUsageAccount,
+): RuntimeQuotaSummary? {
+    val plan = account.planLabel?.trim()?.takeIf { it.isNotEmpty() }
+    val attention = RuntimeQuotaSummary(provider, plan, emptyList(), attention = true)
+    if (account.health != RuntimeAccountUsageHealth.Ok && account.health != RuntimeAccountUsageHealth.RateLimited) return attention
+    val segments =
+        account.windows
+            .filter { it.status != RuntimeAccountUsageWindowStatus.Unavailable && it.usedRatio != null }
+            .map { window ->
+                val kind = (runtimeQuotaWindowClass(provider, window.label) as? RuntimeQuotaWindowClass.Known)?.kind
+                window.toSegment(kind, account)
+            }
+    if (segments.isEmpty()) return if (account.health == RuntimeAccountUsageHealth.Ok) null else attention
     return RuntimeQuotaSummary(provider, plan, segments, attention = false)
 }
 
