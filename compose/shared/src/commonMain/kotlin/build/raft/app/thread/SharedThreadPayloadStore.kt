@@ -50,6 +50,25 @@ private const val SharedThreadPrewarmMaxConcurrency = 2
 private const val SharedThreadPrewarmStartIntervalMillis = 100L
 private const val SharedThreadPrewarmGenerationSupersededCode = "thread_prewarm_generation_superseded"
 private const val SharedThreadStaleConversationLimit = 256
+
+/** Conversations whose newest delivered message is remembered (#proj-mobile:#601). */
+private const val SharedThreadDeliveredMessageLimit = 1024
+
+/** The newest message realtime or a resume delivered for one conversation (#proj-mobile:#601). */
+internal data class ThreadDeliveredMessage(val messageId: String, val seq: Long)
+
+/**
+ * Whether this payload is known to miss newer messages: it does not hold [delivered] and holds no
+ * message with a seq at or above it (a deleted or hidden message is held by seq, not by id). A copy
+ * with no server seq at all (only pending sends or seq-less stubs) proves nothing either way, so it
+ * is not behind just for that.
+ */
+internal fun RaftThreadScreenPayload.isBehindDeliveredMessage(delivered: ThreadDeliveredMessage?): Boolean {
+    if (delivered == null) return false
+    if (messages.any { it.id == delivered.messageId }) return false
+    val newest = newestServerSeqOrNull() ?: return false
+    return newest < delivered.seq
+}
 private const val SharedThreadPrewarmJoinTimeoutMillis = 5_000L
 
 /**
@@ -255,6 +274,52 @@ internal class SharedThreadPayloadStore(
     }
 
     /**
+     * #proj-mobile:#601: the newest message realtime (`message:new`) or a resume delivered for each
+     * conversation in this process, whatever its local copies hold. A copy that lacks it (and holds
+     * nothing newer) is known to miss newer messages: a retained memory frame is not shown, and a durable
+     * frame is marked [RaftThreadScreenPayload.durableTailGapKnown]. A network page of the conversation
+     * that lands clears it ([clearDeliveredMessageUpTo]): a delivered message the list never shows (a
+     * type it does not render) would otherwise mark every later copy as behind. Bounded (least recently
+     * written dropped).
+     */
+    private val latestDeliveredMessages = LinkedHashMap<SharedThreadOwnedPayloadCacheKey, ThreadDeliveredMessage>()
+
+    fun recordDeliveredMessage(serverId: String, threadId: String, ownerScopeId: String, messageId: String, seq: Long) {
+        if (serverId.isBlank() || threadId.isBlank() || ownerScopeId.isBlank() || messageId.isBlank()) return
+        val key = sharedThreadOwnedPayloadCacheKey(ownerScopeId, serverId, threadId)
+        synchronized(recencyLock) {
+            val previous = latestDeliveredMessages[key]
+            if (previous != null && previous.seq >= seq) return
+            latestDeliveredMessages.remove(key)
+            latestDeliveredMessages[key] = ThreadDeliveredMessage(messageId, seq)
+            while (latestDeliveredMessages.size > SharedThreadDeliveredMessageLimit) {
+                latestDeliveredMessages.remove(latestDeliveredMessages.keys.first())
+            }
+        }
+    }
+
+    /**
+     * #proj-mobile:#601: a network page of the conversation landed, so the local copies are as current as
+     * the server was when it was requested: the delivered record is dropped unless a newer message was
+     * delivered after [upToSeq] (the record's seq when the request started, null when there was none).
+     */
+    fun clearDeliveredMessageUpTo(serverId: String, threadId: String, ownerScopeId: String, upToSeq: Long?) {
+        if (upToSeq == null) return
+        if (serverId.isBlank() || threadId.isBlank() || ownerScopeId.isBlank()) return
+        val key = sharedThreadOwnedPayloadCacheKey(ownerScopeId, serverId, threadId)
+        synchronized(recencyLock) {
+            val current = latestDeliveredMessages[key] ?: return
+            if (current.seq <= upToSeq) latestDeliveredMessages.remove(key)
+        }
+    }
+
+    fun latestDeliveredMessage(serverId: String, threadId: String, ownerScopeId: String): ThreadDeliveredMessage? {
+        if (serverId.isBlank() || threadId.isBlank() || ownerScopeId.isBlank()) return null
+        val key = sharedThreadOwnedPayloadCacheKey(ownerScopeId, serverId, threadId)
+        return synchronized(recencyLock) { latestDeliveredMessages[key] }
+    }
+
+    /**
      * Hands 4cf4c781: conversations whose canonical access this process resolved (owner + server +
      * thread). A reopen showing the memory frame keeps that resolution instead of hiding the
      * composer until the refresh lands; the refresh still applies its access result. Dropped with
@@ -328,6 +393,7 @@ internal class SharedThreadPayloadStore(
             payloads.update { current -> current.filterKeys { key -> key.payloadKey.serverId != serverId } }
             recency.removeAll { key -> key.payloadKey.serverId == serverId }
             resolvedAccessKeys.removeAll { key -> key.payloadKey.serverId == serverId }
+            latestDeliveredMessages.keys.removeAll { key -> key.payloadKey.serverId == serverId }
         }
     }
 
@@ -359,6 +425,7 @@ internal class SharedThreadPayloadStore(
             recency.clear()
             resolvedAccessKeys.clear()
             staleConversationCauses.clear()
+            latestDeliveredMessages.clear()
         }
         referenceResolver.clear()
     }

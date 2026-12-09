@@ -99,6 +99,13 @@ internal data class RaftThreadScreenPayload(
     @Transient
     val durableHasNewerStored: Boolean = false,
     /**
+     * #proj-mobile:#601: the durable stand-in is known to miss newer messages below its newest row (a
+     * message realtime or a resume delivered that it does not hold, or a reply preview past its stored
+     * tail), so its tail is not the conversation's latest. Meaningful only with [durableLastKnown].
+     */
+    @Transient
+    val durableTailGapKnown: Boolean = false,
+    /**
      * True while the last main timeline load (not a page of older/newer messages) failed transiently —
      * a network error or an unusable answer. Set and cleared only by the refresh result, so recovery
      * never mistakes a paging failure or a permission answer for it (LiBai #2782).

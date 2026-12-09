@@ -1331,6 +1331,10 @@ internal class RaftSharedStoreProvider private constructor(
         return serverFeatureFlags.isUnifiedMessageStoreEnabledForAccount(preferred)
     }
 
+    /** #proj-mobile:#601: per-server `mobile_thread_open_gap_hold_v0` (default OFF). */
+    internal fun isThreadOpenGapHoldEnabled(serverId: String? = null): Boolean =
+        serverFeatureFlags.isThreadOpenGapHoldEnabled(serverId?.trim()?.takeIf { it.isNotEmpty() }?.let(::ServerId))
+
     /**
      * RFC v9 §6.3 Guardrail 3: returns true while `(environmentId, serverId, principalId)` is
      * awaiting post-re-login authoritative channel-list reconciliation before showing cached rows.
@@ -3635,7 +3639,10 @@ internal class RaftSharedStoreProvider private constructor(
         )
         // Phase 3b: only the process owner saves the realtime applied seq, so only it stores resume replays.
         realtimeDomainEventOwner.installCanonicalMessageV2ResumeGateway(
-            RealtimeResumeCanonicalMessageV2Gateway(canonicalMessageV2ResumeIngest),
+            RealtimeResumeCanonicalMessageV2Gateway(
+                canonicalMessageV2ResumeIngest,
+                onMessageDelivered = ::recordThreadDeliveredMessage,
+            ),
         )
         realtimeAuthorityProvider.start(threadSendScope)
         ProcessRealtimeIngressCoordinator(
@@ -3879,7 +3886,31 @@ internal class RaftSharedStoreProvider private constructor(
      * storage Phase 3a: every frame is stored (the canary only decides the head-segment claim).
      */
     private fun buildCanonicalMessageV2OwnerGateway(): CanonicalMessageV2OwnerGateway =
-        RealtimeIngestCanonicalMessageV2OwnerGateway(ingest = canonicalMessageV2RealtimeIngest, canary = canonicalMessageV2Canary)
+        RealtimeIngestCanonicalMessageV2OwnerGateway(
+            ingest = canonicalMessageV2RealtimeIngest,
+            canary = canonicalMessageV2Canary,
+            onMessageDelivered = ::recordThreadDeliveredMessage,
+        )
+
+    /**
+     * #proj-mobile:#601: a message realtime or a resume delivered for a conversation. The thread store
+     * remembers the newest per conversation, so a retained memory frame or a durable frame that misses
+     * it is known to be behind (SharedThreadPayloadStore.latestDeliveredMessage).
+     */
+    private fun recordThreadDeliveredMessage(
+        partition: DurablePartitionKey,
+        conversationId: String,
+        messageId: String,
+        seq: Long,
+    ) {
+        threadPayloadStore.recordDeliveredMessage(
+            serverId = partition.serverId,
+            threadId = conversationId,
+            ownerScopeId = sharedThreadTimelineOwnerScopeId(partition.environmentId, partition.principalId, partition.serverId),
+            messageId = messageId,
+            seq = seq,
+        )
+    }
 
 
     /**

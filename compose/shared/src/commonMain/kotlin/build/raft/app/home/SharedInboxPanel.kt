@@ -389,6 +389,7 @@ internal fun SharedHomeActivityScreen(
                 },
                 diagnosticsLogger = { message -> bridge.log("shared_activity_thread_prewarm $message") },
                 isUnifiedMessageStoreEnabled = sharedStores::isUnifiedMessageStoreEnabled,
+                isThreadOpenGapHoldEnabled = sharedStores::isThreadOpenGapHoldEnabled,
                 isDurableReadBlockedByReLoginReconcile = sharedStores::isDurableReadBlockedByReLoginReconcile,
                 onIngestChannelSummaries = sharedStores::ingestChannelSummaryPreviewsAsync,
                 onReplyThreadMaterialized = sharedStores::clearStaleThreadPreviewsOnMaterializedIdAsync,

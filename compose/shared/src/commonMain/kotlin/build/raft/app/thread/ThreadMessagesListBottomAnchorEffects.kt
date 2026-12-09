@@ -75,6 +75,8 @@ internal fun ThreadMessagesListBottomAnchorEffects(
     lastThreadViewportHeightDpState: MutableState<Float>,
     pendingComposerLayoutBottomAnchorState: MutableState<Boolean>,
     focusedAnchorState: ThreadFocusedAnchorState,
+    /** #proj-mobile:#601: holds the initial positioning of a stale durable stand-in (ThreadOpenGapHold.kt). */
+    gapHold: ThreadOpenGapHold? = null,
 ) {
     var allowBottomAutoAnchor by allowBottomAutoAnchorState
     var initialBottomAnchorReady by initialBottomAnchorReadyState
@@ -158,6 +160,42 @@ internal fun ThreadMessagesListBottomAnchorEffects(
             ThreadInitialBottomAnchorStage.AdvanceThenAnchor -> Unit
             ThreadInitialBottomAnchorStage.Anchor,
             ThreadInitialBottomAnchorStage.Settled -> Unit
+        }
+        if (!initialBottomAnchorReady && gapHold != null) {
+            // #proj-mobile:#601: a stale durable stand-in is drawn (a reversed list rests on its end)
+            // but not declared positioned until the network page replaces it or the bound passes. The
+            // effect restarts when the page changes the newest row; the wait also ends when the page
+            // lands with the same newest row. The user-owned check above ran before the wait, so a drag,
+            // fling or explicit navigation during it is checked again: the list stays where the user took it.
+            val issuedScrollsAtHoldStart = listState.issuedScrolls
+            val userNavigationCountAtHoldStart = listState.userNavigationCount
+            val userTookOver =
+                gapHold.holdInitialPositioning(
+                    slice = { currentPayloadState.value },
+                    signals =
+                        snapshotFlow {
+                            ThreadOpenGapHoldSignal(
+                                standInStale = currentPayloadState.value.isStaleStandIn(),
+                                userScrolling =
+                                    listState.isScrollInProgress && listState.issuedScrolls == issuedScrollsAtHoldStart,
+                                userNavigationCount = listState.userNavigationCount,
+                            )
+                        },
+                    userNavigationCountAtStart = userNavigationCountAtHoldStart,
+                    log = diagnosticsLogger,
+                )
+            if (
+                userTookOver ||
+                    listState.userNavigationCount != userNavigationCountAtHoldStart ||
+                    threadInitialBottomAnchorStage(
+                        initialBottomAnchorReady = initialBottomAnchorReady,
+                        userScrollInProgress = listState.isScrollInProgress,
+                        latestItemVisible = listState.isThreadItemVisible(initialBottomAnchorTargetItemIndex),
+                    ) == ThreadInitialBottomAnchorStage.UserOwned
+            ) {
+                initialBottomAnchorReady = true
+                return@LaunchedEffect
+            }
         }
         if (!initialBottomAnchorReady) {
             var initialBottomAnchorRetries = 0

@@ -198,6 +198,15 @@ internal class ThreadOpenFrameInputs {
 
     /** Loaded rows whose list key is held across a change of their fields (ThreadMessageListKeys.heldKeyRows). */
     var heldKeyRows: Int = 0
+
+    /** The durable stand-in is known to miss newer messages (ThreadOpenGapHold.sawTailGap). */
+    var tailGapKnown: Boolean = false
+
+    /** How long the open gap hold delayed the initial positioning (0 = no hold). */
+    var revealHeldMs: Long = 0L
+
+    /** How the open gap hold ended ([ThreadOpenGapHoldEnd]), null while none ended. */
+    var gapHoldEnd: String? = null
 }
 
 /** One process-wide monotonic clock for every session, so reopen gaps compare. */
@@ -326,6 +335,13 @@ internal class ThreadOpenTraceSession(
      */
     var tailGapRows: Int? = null
         private set
+    /** #proj-mobile:#601: the stand-in was known to miss newer messages in some frame. */
+    var tailGapKnown = false
+        private set
+    var revealHeldMs = 0L
+        private set
+    var gapHoldEnd: String? = null
+        private set
 
     // The first [ThreadOpenMaxShiftRecords] shifts.
     private val shiftT = IntArray(ThreadOpenMaxShiftRecords)
@@ -388,6 +404,9 @@ internal class ThreadOpenTraceSession(
             tailGapRows = positionedNewestId?.let(inputs.messagesNewerThan)
         }
         if (inputs.heldKeyRows > maxHeldKeyRows) maxHeldKeyRows = inputs.heldKeyRows
+        if (inputs.tailGapKnown) tailGapKnown = true
+        if (inputs.revealHeldMs > revealHeldMs) revealHeldMs = inputs.revealHeldMs
+        if (gapHoldEnd == null) gapHoldEnd = inputs.gapHoldEnd
         observeRows(rows, inputs, t)
         val positionedAt = milestones[ThreadOpenMilestone.TargetPositioned.ordinal]
         val networkAt = milestones[ThreadOpenMilestone.NetworkApplied.ordinal]
@@ -696,6 +715,9 @@ internal class ThreadOpenTraceSession(
             put("rekeyed_rows", rekeyedRows)
             put("held_key_rows", maxHeldKeyRows)
             tailGapRows?.let { put("tail_gap_rows", it) }
+            put("tail_gap_known", tailGapKnown)
+            if (revealHeldMs > 0L) put("reveal_held_ms", revealHeldMs)
+            gapHoldEnd?.let { put("gap_hold_end", it) }
             put("first_frame_loading_placeholder_count", firstFrameLoadingPlaceholderCount)
             put("preview_refetch_body_diff_changed", build.raft.app.network.sync.MessageSyncEngineMetrics.previewRefetchBodyDiffChangedCount)
             put("preview_refetch_body_diff_unchanged", build.raft.app.network.sync.MessageSyncEngineMetrics.previewRefetchBodyDiffUnchangedCount)

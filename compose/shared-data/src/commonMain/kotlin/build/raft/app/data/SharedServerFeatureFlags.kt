@@ -546,6 +546,15 @@ const val PRIVATE_MENTION_ADD_FEATURE_FLAG_KEY: String = "private_mention_add_v0
  */
 const val MOBILE_UNIFIED_MESSAGE_STORE_V0_FEATURE_FLAG_KEY: String = "mobile_unified_message_store_v0"
 
+/**
+ * Thread open gap hold (#proj-mobile:#601): when the conversation's local copy is known to miss newer
+ * messages (a realtime / resume message it does not hold, or a reply preview past its stored tail), the
+ * list's initial bottom positioning waits for the network page, at most 400 ms from the open, so the
+ * stale tail is not positioned and then pushed away. Per server, default OFF (unresolved or missing
+ * evaluates false); enabled for internal servers by an FFA rule, remotely killable without a release.
+ */
+const val MOBILE_THREAD_OPEN_GAP_HOLD_V0_FEATURE_FLAG_KEY: String = "mobile_thread_open_gap_hold_v0"
+
 /** Effective Early access policy across a signed-in account's joined servers. */
 data class RaftEarlyAccessFlagPolicy(
     val visible: Boolean = false,
@@ -665,6 +674,8 @@ val REGISTERED_SERVER_FEATURE_FLAG_KEYS: List<String> = listOf(
     AGENT_RUNTIME_OAR_MUSE_FEATURE_FLAG_KEY,
     // Unified Message Sync Engine (#proj-mobile:#538, RFC v2, default OFF).
     MOBILE_UNIFIED_MESSAGE_STORE_V0_FEATURE_FLAG_KEY,
+    // Thread open gap hold (#proj-mobile:#601, default OFF; FFA rule for internal servers).
+    MOBILE_THREAD_OPEN_GAP_HOLD_V0_FEATURE_FLAG_KEY,
     // Minimum supported build (RaftMinBuildGate): the threshold is the flag's variant.
     MOBILE_MIN_BUILD_ANDROID_V1_FEATURE_FLAG_KEY,
     MOBILE_MIN_BUILD_IOS_V1_FEATURE_FLAG_KEY,
@@ -1317,6 +1328,10 @@ class SharedServerFeatureFlags(
      */
     @RaftCoreInternalApi fun isWorkerV1Enabled(serverId: ServerId?): Boolean =
         isEnabled(serverId, WORKER_V1_FEATURE_FLAG_KEY)
+
+    /** Thread open gap hold ([MOBILE_THREAD_OPEN_GAP_HOLD_V0_FEATURE_FLAG_KEY]): per server, default OFF. */
+    @RaftCoreInternalApi fun isThreadOpenGapHoldEnabled(serverId: ServerId?): Boolean =
+        isEnabled(serverId, MOBILE_THREAD_OPEN_GAP_HOLD_V0_FEATURE_FLAG_KEY)
 
     /**
      * Agent failed-turn notice & Retry gate (`#wg-mobile-sync:#420`, botiverse/slock

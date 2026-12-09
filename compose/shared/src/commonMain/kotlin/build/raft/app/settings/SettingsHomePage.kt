@@ -9597,6 +9597,7 @@ private fun rememberHomeActivityReplyThreadPrewarmDataSource(
             },
             diagnosticsLogger = raftLogger("SlockHomeActivity", "shared_home_activity_thread_prewarm"),
             isUnifiedMessageStoreEnabled = sharedStores::isUnifiedMessageStoreEnabled,
+            isThreadOpenGapHoldEnabled = sharedStores::isThreadOpenGapHoldEnabled,
             isDurableReadBlockedByReLoginReconcile = sharedStores::isDurableReadBlockedByReLoginReconcile,
             onIngestChannelSummaries = sharedStores::ingestChannelSummaryPreviewsAsync,
             onReplyThreadMaterialized = sharedStores::clearStaleThreadPreviewsOnMaterializedIdAsync,

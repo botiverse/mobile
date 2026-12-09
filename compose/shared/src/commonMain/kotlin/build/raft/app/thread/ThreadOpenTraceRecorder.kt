@@ -105,6 +105,8 @@ internal fun ThreadMessagesListOpenTrace(
     slice: ThreadTimelineSlice,
     /** The list's message-row keys for [slice] (ThreadMessageListKeys.kt). */
     messageListKeys: ThreadMessageListKeys,
+    /** The list's open gap hold (ThreadOpenGapHold.kt), null when the list has none. */
+    gapHold: ThreadOpenGapHold? = null,
     backgroundRefreshing: Boolean,
     visibleLoadingPlaceholderCount: Int = 0,
     listState: ThreadListViewport,
@@ -178,6 +180,9 @@ internal fun ThreadMessagesListOpenTrace(
         inputs.newestMessageId = slice.messages.lastOrNull()?.id
         inputs.messagesNewerThan = messagesNewerThan
         inputs.heldKeyRows = messageListKeys.heldKeyRows
+        inputs.tailGapKnown = slice.isStaleStandIn() || gapHold?.sawTailGap == true
+        inputs.revealHeldMs = gapHold?.heldMs ?: 0L
+        inputs.gapHoldEnd = gapHold?.end
     }
 }
 

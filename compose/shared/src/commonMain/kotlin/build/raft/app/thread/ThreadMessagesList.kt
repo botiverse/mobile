@@ -1350,6 +1350,20 @@ private fun ThreadMessagesListContent(
                 }
             }
         }
+    // #proj-mobile:#601: the open gap hold (ThreadOpenGapHold.kt). Created with the list instance, which
+    // is composed when the page is pushed, so its bound runs from the open and overlaps the push slide.
+    val gapHoldServerId =
+        (LocalThreadViewerServerId.current ?: adaptiveStoreScope.initialServerId)?.trim()?.takeIf { it.isNotEmpty() }
+    val gapHold =
+        remember(threadInstanceKey) {
+            ThreadOpenGapHold(
+                enabled =
+                    adaptiveSharedStores.serverFeatureFlags.isThreadOpenGapHoldEnabled(
+                        gapHoldServerId?.let { build.raft.app.model.ServerId(it) }
+                    ),
+                openedAtMs = ThreadOpenClock.nowMs(),
+            )
+        }
     val latestOnThreadEventState = rememberUpdatedState(onThreadEvent)
     // Row actions that change the tapped row in place keep that row as the reading anchor.
     val onThreadEventKeepingAnchor =
@@ -1526,6 +1540,7 @@ private fun ThreadMessagesListContent(
         openKey = threadInstanceKey,
         slice = renderPayload,
         messageListKeys = messageListKeys,
+        gapHold = gapHold,
         backgroundRefreshing = renderConfig.backgroundRefreshing,
         visibleLoadingPlaceholderCount = unifiedLoadingDecision.visibleLoadingPlaceholderCount,
         listState = listState,
@@ -2423,6 +2438,7 @@ private fun ThreadMessagesListContent(
         lastComposerKeyboardInsetDpState = lastComposerKeyboardInsetDpState,
         lastThreadViewportHeightDpState = lastThreadViewportHeightDpState,
         pendingComposerLayoutBottomAnchorState = pendingComposerLayoutBottomAnchorState,
+        gapHold = gapHold,
         focusedAnchorState = focusedAnchorState,
     )
     ThreadReactionAtlasProvider {

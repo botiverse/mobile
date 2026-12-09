@@ -366,6 +366,9 @@ import kotlinx.coroutines.withContext
  */
 @RaftCoreInternalApi class RealtimeResumeCanonicalMessageV2Gateway(
     private val ingest: CanonicalMessageV2ResumeIngest,
+    /** #proj-mobile:#601: each resumed message, as [RealtimeIngestCanonicalMessageV2OwnerGateway]'s `onMessageDelivered`. */
+    private val onMessageDelivered: (partition: DurablePartitionKey, conversationId: String, messageId: String, seq: Long) -> Unit =
+        { _, _, _, _ -> },
 ) {
     suspend fun captureUnderGrant(grant: RealtimeGrantRecord, resume: SyncResumeResponse): (suspend () -> Unit)? {
         // Nothing stored and no hole to report: no work at all.
@@ -375,6 +378,15 @@ import kotlinx.coroutines.withContext
         val partition = grant.durablePartition(SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID)
         val expectedGeneration = ingest.partitionGeneration(partition)
         return {
+            resume.decodedCanonical.forEach { carry ->
+                try {
+                    onMessageDelivered(partition, carry.row.channelId, carry.row.id, carry.row.seq)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Throwable) {
+                    // Best effort, as for a live frame.
+                }
+            }
             // Memory only and first: the holes are on record before any disk work (which may queue behind an earlier
             // resume) and before the owner's timeout can let the applied seq move.
             ingest.noteUnrecorded(partition, resume)
