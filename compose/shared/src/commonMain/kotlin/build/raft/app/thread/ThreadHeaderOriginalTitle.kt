@@ -1,6 +1,8 @@
 package build.raft.app.thread
 
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.ExperimentalAnimationApi
+import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
@@ -448,6 +450,7 @@ internal fun threadHeaderOriginalTitleText(original: ThreadHeaderOriginal.Shown,
  * its sender (the title's weight) and first line (medium), ellipsized on one line. The faces
  * cross-fade (Compose follows the system's "remove animations" on Android). [state] null: [normalTitle].
  */
+@OptIn(ExperimentalAnimationApi::class)
 @Composable
 internal fun ThreadHeaderTitleText(
     normalTitle: String,
@@ -493,10 +496,9 @@ internal fun ThreadHeaderTitleText(
         return
     }
     if (!pullable) {
-        Crossfade(
-            targetState = shown,
+        updateTransition(shown, label = "threadHeaderTitle").Crossfade(
             animationSpec = tween(ThreadHeaderTitleFadeMillis),
-            label = "threadHeaderTitle",
+            contentKey = ::threadHeaderTitleFaceKey,
             modifier =
                 modifier
                     .testTag(ThreadHeaderTitleTestTag)
@@ -548,10 +550,9 @@ internal fun ThreadHeaderTitleText(
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Crossfade(
-                targetState = shown,
+            updateTransition(shown, label = "threadHeaderTitle").Crossfade(
                 animationSpec = tween(ThreadHeaderTitleFadeMillis),
-                label = "threadHeaderTitle",
+                contentKey = ::threadHeaderTitleFaceKey,
                 modifier = Modifier.weight(1f, fill = false).clearAndSetSemantics {},
             ) { face ->
                 ThreadHeaderTitleFace(face, normalTitle, style, color, avatarServerId, memberAvatarResolver)
@@ -560,6 +561,14 @@ internal fun ThreadHeaderTitleText(
         }
     }
 }
+
+/**
+ * What makes a new face of the title: the message and its words. The sender's face data (kind, id,
+ * avatar) is not part of it, so an avatar that arrives later updates in place instead of fading
+ * the whole title again.
+ */
+private fun threadHeaderTitleFaceKey(face: ThreadHeaderOriginal.Shown?): Any? =
+    face?.let { Triple(it.messageId, it.sender, it.text) }
 
 /** One face of the title: [normalTitle] (null [face]) or the original's avatar, sender and first line. */
 @Composable
@@ -575,6 +584,7 @@ private fun ThreadHeaderTitleFace(
         Text(text = normalTitle, style = style, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
         return
     }
+    val textStyle = remember(style) { style.withRaftFontWeight(FontWeight.Medium) }
     Layout(
         content = {
             RaftMemberAvatar(
@@ -589,7 +599,7 @@ private fun ThreadHeaderTitleFace(
             Text(text = face.sender, style = style, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
                 text = face.text,
-                style = style.withRaftFontWeight(FontWeight.Medium),
+                style = textStyle,
                 color = color,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
