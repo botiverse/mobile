@@ -4,6 +4,7 @@ import build.raft.app.data.AdaptiveParentFocusRequest
 import build.raft.app.data.MessageContextHiddenTarget
 import build.raft.app.data.ScreenError
 import build.raft.app.model.ExternalMessageAuthor
+import build.raft.app.model.MemberKind
 import build.raft.app.thread.RaftThreadAttachmentItem
 import build.raft.app.thread.RaftThreadMessageItem
 import build.raft.app.thread.RaftThreadScreenPayload
@@ -14,6 +15,7 @@ import build.raft.app.thread.ThreadHeaderOriginalState
 import build.raft.app.thread.resolveThreadHeaderOriginal
 import build.raft.app.thread.threadHeaderHiddenOriginal
 import build.raft.app.thread.threadHeaderOriginalTitleText
+import build.raft.app.thread.threadHeaderTitleNameMaxWidth
 import build.raft.app.thread.threadParentHiddenTargetOrNull
 import build.raft.app.thread.toThreadFocusIntent
 import build.raft.app.thread.toThreadTimelineSlice
@@ -36,6 +38,8 @@ class ThreadHeaderOriginalTitleTest {
         authorId = "user-1",
         authorName = authorName,
         authorHandle = authorHandle,
+        authorKind = "human",
+        avatarWireValue = "https://cdn.example/juno.png",
         externalAuthor = externalAuthor,
         deletedAt = deletedAt,
         body = body,
@@ -58,7 +62,14 @@ class ThreadHeaderOriginalTitleTest {
     @Test
     fun shownOriginalIsSenderAndFirstNonEmptyPlainLine() {
         assertEquals(
-            ThreadHeaderOriginal.Shown(messageId = "msg-1", sender = "Juno", text = "Can we ship today?"),
+            ThreadHeaderOriginal.Shown(
+                messageId = "msg-1",
+                sender = "Juno",
+                text = "Can we ship today?",
+                senderKind = MemberKind.Human,
+                senderId = "user-1",
+                senderAvatarWireValue = "https://cdn.example/juno.png",
+            ),
             resolve(origin(body = "\n  Can we ship today?  \nsecond line"))
         )
         // Markdown syntax is not read as words; no "@" before the sender and no Agent tag in the text.
@@ -73,9 +84,35 @@ class ThreadHeaderOriginalTitleTest {
         val quoteReply = "> Status page banner goes live at 9:00 PT\n> msg=c54e1234\n\nCan we move it to **8:30** so it's up before the flags flip?"
         assertEquals("Juno: Can we move it to 8:30 so it's up before the flags flip?", title(origin(body = quoteReply)))
         assertEquals(
-            ThreadHeaderOriginal.Shown("msg-1", "Juno", "Can we move it to 8:30 so it's up before the flags flip?", behindHistory = true),
+            ThreadHeaderOriginal.Shown(
+                "msg-1",
+                "Juno",
+                "Can we move it to 8:30 so it's up before the flags flip?",
+                behindHistory = true,
+                senderKind = MemberKind.Human,
+                senderId = "user-1",
+            ),
             threadHeaderHiddenOriginal(hidden.copy(preview = quoteReply), unknownSenderLabel = ""),
         )
+    }
+
+    @Test
+    fun aLongSenderNameEllipsizesBeforeTheFirstLineIsSqueezedOut() {
+        // A short first line keeps its whole width; the name takes the rest.
+        assertEquals(300 - (40 + 5), threadHeaderTitleNameMaxWidth(wordsWidth = 300, textNaturalWidth = 40, textGap = 5))
+        // A long first line keeps 40% of the room; a long name ellipsizes in the other 60%.
+        assertEquals(180, threadHeaderTitleNameMaxWidth(wordsWidth = 300, textNaturalWidth = 900, textGap = 5))
+        assertEquals(0, threadHeaderTitleNameMaxWidth(wordsWidth = 0, textNaturalWidth = 900, textGap = 5))
+    }
+
+    @Test
+    fun anAgentSendersFaceKindAndAHiddenParentsSenderType() {
+        val agent = (resolve(origin(body = "hi").copy(authorId = "agent-1", authorKind = "agent")) as ThreadHeaderOriginal.Shown)
+        assertEquals(MemberKind.Agent, agent.senderKind)
+        assertEquals("agent-1", agent.senderId)
+        val hiddenAgent = threadHeaderHiddenOriginal(hidden.copy(senderType = "agent", senderId = "agent-2", senderAvatarUrl = "pixel:robot"), "")
+        assertEquals(MemberKind.Agent, hiddenAgent?.senderKind)
+        assertEquals("pixel:robot", hiddenAgent?.senderAvatarWireValue)
     }
 
     @Test
