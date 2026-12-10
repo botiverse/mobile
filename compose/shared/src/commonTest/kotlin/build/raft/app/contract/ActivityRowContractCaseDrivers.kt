@@ -387,6 +387,7 @@ private fun TestScope.runPositionCase(case: ActivityRowContractCase): List<Strin
         }
     }
 
+    val readOwner = ReadReceiptOwner("production", ViewerId, ServerIdValue)
     case.steps.forEachIndexed { index, step ->
         when (step) {
             is ActivityRowStep.LiveMessage -> {
