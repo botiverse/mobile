@@ -114,7 +114,7 @@ import build.raft.app.RaftCoreInternalApi
     /** Non-admin viewer has not joined the carrier channel. */
     data class NotMember(val channelName: String?) : ThreadActionCardBlockedReason
 
-    /** `agent:create` requires owner/admin Create Agents capability. */
+    /** `agent:create` and `agent:create_external` require owner/admin Create Agents capability. */
     data object NeedCreateAgents : ThreadActionCardBlockedReason
 
     /** `agent:migrate` requires agent creator, assistant owner, or Migrate Agents capability. */
@@ -204,8 +204,9 @@ import build.raft.app.RaftCoreInternalApi
     }
     val isOwner = normalizedRole == "owner"
     val isOwnerOrAdmin = isOwner || normalizedRole == "admin"
-    // 5. `agent:create` requires owner/admin (Create Agents capability).
-    if (normalizedType == "agent:create" && normalizedRole != null && !isOwnerOrAdmin) {
+    // 5. `agent:create` and `agent:create_external` (slock #18640: authority createAgents, as
+    // Connect external agent) require owner/admin (Create Agents capability).
+    if ((normalizedType == "agent:create" || normalizedType == AgentCreateExternalActionCardType) && normalizedRole != null && !isOwnerOrAdmin) {
         return ThreadActionCardBlockedReason.NeedCreateAgents
     }
     // 6. `agent:migrate` requires creator / assistant owner / Migrate Agents capability (never judged across servers).

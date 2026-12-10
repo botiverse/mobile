@@ -1941,6 +1941,10 @@ private fun ThreadMessageCardContent(
                                                 ThreadActionCardSpecPress.OpenMigrateAgentBatch ->
                                                     specHost.onOpenMigrateAgentBatch(message.id, shownActionCard)
                                                 ThreadActionCardSpecPress.OpenMcpAccountConnect -> Unit
+                                                ThreadActionCardSpecPress.OpenCreateExternalAgent ->
+                                                    specHost.onOpenCreateExternalAgent(message.id, shownActionCard)
+                                                ThreadActionCardSpecPress.CancelExternalAgentLogin ->
+                                                    specHost.onCancelExternalAgentLogin(message.id, shownActionCard)
                                                 is ThreadActionCardSpecPress.OpenUrl -> onOpenMarkdownUrl(press.url)
                                                 is ThreadActionCardSpecPress.Navigate ->
                                                     openActionCardSpecTarget(

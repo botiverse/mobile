@@ -177,6 +177,14 @@ class ActionCardGatesAndDialogsTest {
         )
         assertNull(eval(card = ThreadActionCard(type = "agent:create"), viewerServerRole = "admin"))
         assertNull(eval(card = ThreadActionCard(type = "agent:create"), viewerServerRole = "owner"))
+        // 5. agent:create_external (slock #18640): the same Create Agents authority; members get the
+        // needCreateAgents line instead of Create agent.
+        assertEquals(
+            ThreadActionCardBlockedReason.NeedCreateAgents,
+            eval(card = ThreadActionCard(type = "agent:create_external"), viewerServerRole = "member"),
+        )
+        assertNull(eval(card = ThreadActionCard(type = "agent:create_external"), viewerServerRole = "admin"))
+        assertNull(eval(card = ThreadActionCard(type = "agent:create_external"), viewerServerRole = "owner"))
 
         // 8. seats:add requires owner (admin is blocked!)
         assertEquals(

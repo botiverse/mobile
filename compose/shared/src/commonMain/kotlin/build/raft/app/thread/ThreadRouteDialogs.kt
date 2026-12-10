@@ -586,6 +586,17 @@ internal fun ThreadRouteDialogs(
             onDismiss = { states.channelActionDialogStates.migrateAgentBatch.value = null },
         )
     }
+    ThreadExternalAgentCardDialogs(
+        dialogStates = states.channelActionDialogStates,
+        data = data,
+        names = actionCardNames,
+        serverMembersEntry = threadServerMembersEntry,
+        stepUp = actionCardStepUp,
+        stepUpWebTarget = payload.actionCardStepUpWebTarget(),
+        applyCard = { messageId, card -> threadViewModel.dispatch(SharedThreadIntent.ApplyActionCard(messageId, card)) },
+        onNoPermission = { result -> routeAuthRequired(result) },
+        onResult = { success -> actionCardHaptics.result(success) },
+    )
     ThreadChannelActionDialogsHost(
         dialogStates = states.channelActionDialogStates,
         data = data,

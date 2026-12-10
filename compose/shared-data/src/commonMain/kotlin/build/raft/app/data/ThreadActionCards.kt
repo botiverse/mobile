@@ -240,6 +240,21 @@ private val threadActionCardJson = Json {
      * shown on its own line under who executed it.
      */
     val seatOutcome: ThreadActionCardSeatOutcome? = null,
+    /**
+     * `agent:create_external` (botiverse/slock #18640, #raft-architecture:#64): who the card asks
+     * to run the new agent (wire `action.runBy`, `proposer` (default) or `human`). Null when absent.
+     */
+    val externalAgentRunBy: String? = null,
+    /** `agent:create_external`: the channels the new agent joins (wire `action.channels`, UUIDs, at most 10). */
+    val externalAgentChannels: List<String> = emptyList(),
+    /** `external-agent` result: who runs the agent as confirmed (`proposer` or `human`). */
+    val resultRunBy: String? = null,
+    /** `external-agent` result: the channels the agent joined. */
+    val resultChannelIds: List<String> = emptyList(),
+    /** `external-agent` result: where the login handoff stands (`waiting`, `claimed`, `cancelled`, `expired`). */
+    val resultLogin: String? = null,
+    /** `external-agent` result: until when the proposer may claim the login (ISO UTC). */
+    val resultLoginClaimExpiresAt: String? = null,
 ) {
     /**
      * The card described as data ([parseActionCardSpec]), or null: no `presentation.card`, or one
@@ -857,8 +872,9 @@ private fun sanitizeWireActionCardResult(obj: JsonObject): JsonObject =
                     "kind", "id", "name", "channelId", "channelName", "clientId", "clientKey", "clientName",
                     "ownerAgentId", "ownerAgentName", "agentId", "mcpServerId", "targetMachineId",
                     "ticketId", "source", "setupUrl", "batchId", "state", "outcome",
+                    "runBy", "login", "loginClaimExpiresAt",
                     -> if (value is JsonPrimitive && value.isString) put(key, value)
-                    "addedHumanIds", "addedAgentIds" -> value.wireStringListOrNull()?.let { put(key, it) }
+                    "addedHumanIds", "addedAgentIds", "channelIds" -> value.wireStringListOrNull()?.let { put(key, it) }
                     "addresses" -> value.wireSafeIntOrNull()?.let { put(key, JsonPrimitive(it)) }
                 }
             }
@@ -964,6 +980,11 @@ private fun sanitizeWireActionCardPresentation(obj: JsonObject): JsonObject =
     val state: String? = null,
     /** `prepared-request` (RFC 085 §4.4): `"approved"` or `"declined"`. */
     val outcome: String? = null,
+    /** `external-agent` (botiverse/slock #18640): who runs it, the channels it joined, where its login stands and until when. */
+    val runBy: String? = null,
+    val channelIds: List<String> = emptyList(),
+    val login: String? = null,
+    val loginClaimExpiresAt: String? = null,
 )
 
 @RaftCoreInternalApi fun WireActionCardMetadata?.toThreadActionCard(): ThreadActionCard? {
@@ -1079,6 +1100,14 @@ private fun sanitizeWireActionCardPresentation(obj: JsonObject): JsonObject =
         resultAddresses = meta.result?.addresses?.takeIf { it >= 0 },
         resultSetupUrl = meta.result?.setupUrl?.trim()?.takeIf { it.isNotBlank() },
         seatOutcome = meta.seatOutcome.parseActionCardSeatOutcome(),
+        externalAgentRunBy = actionObject.actionCardStringOrNull("runBy")?.trim()?.takeIf { type.equals(AgentCreateExternalActionCardType, ignoreCase = true) },
+        externalAgentChannels =
+            if (type.equals(AgentCreateExternalActionCardType, ignoreCase = true)) actionObject.actionCardStringList("channels") else emptyList(),
+        resultRunBy = meta.result?.runBy?.trim()?.takeIf { meta.result.kind == "external-agent" && it.isNotEmpty() },
+        resultChannelIds = meta.result?.takeIf { it.kind == "external-agent" }?.channelIds.orEmpty(),
+        resultLogin = meta.result?.login?.trim()?.takeIf { meta.result.kind == "external-agent" && it.isNotEmpty() },
+        resultLoginClaimExpiresAt =
+            meta.result?.loginClaimExpiresAt?.trim()?.takeIf { meta.result.kind == "external-agent" && it.isNotEmpty() },
     )
 }
 
@@ -1314,6 +1343,12 @@ private val actionCardSpecCache = atomic(emptyMap<String, ActionCardSpecCard?>()
         seatOutcome?.let {
             put("${ActionCardMetadataPrefix}seatOutcome", threadActionCardJson.encodeToString(ThreadActionCardSeatOutcome.serializer(), it))
         }
+        putString("externalAgentRunBy", externalAgentRunBy)
+        putList("externalAgentChannels", externalAgentChannels)
+        putString("resultRunBy", resultRunBy)
+        putList("resultChannelIds", resultChannelIds)
+        putString("resultLogin", resultLogin)
+        putString("resultLoginClaimExpiresAt", resultLoginClaimExpiresAt)
     }
 
 /** True when the projected message metadata carries an action card (any type). */
@@ -1438,6 +1473,12 @@ private val actionCardSpecCache = atomic(emptyMap<String, ActionCardSpecCard?>()
             metadata["${ActionCardMetadataPrefix}seatOutcome"]?.let { raw ->
                 runCatching { threadActionCardJson.decodeFromString(ThreadActionCardSeatOutcome.serializer(), raw) }.getOrNull()
             },
+        externalAgentRunBy = metadata["${ActionCardMetadataPrefix}externalAgentRunBy"]?.takeIf { it.isNotBlank() },
+        externalAgentChannels = metadata.decodeList("externalAgentChannels"),
+        resultRunBy = metadata["${ActionCardMetadataPrefix}resultRunBy"]?.takeIf { it.isNotBlank() },
+        resultChannelIds = metadata.decodeList("resultChannelIds"),
+        resultLogin = metadata["${ActionCardMetadataPrefix}resultLogin"]?.takeIf { it.isNotBlank() },
+        resultLoginClaimExpiresAt = metadata["${ActionCardMetadataPrefix}resultLoginClaimExpiresAt"]?.takeIf { it.isNotBlank() },
     )
 }
 
@@ -1530,6 +1571,17 @@ private val actionCardSpecCache = atomic(emptyMap<String, ActionCardSpecCard?>()
 
 @RaftCoreInternalApi fun ThreadActionCard.isInviteExternalAction(): Boolean =
     type.equals(ChannelInviteExternalActionCardType, ignoreCase = true)
+
+/**
+ * `agent:create_external` (botiverse/slock #18640 / #18647, #raft-architecture:#64): an agent
+ * proposes a new external agent. Confirmed only through the native external agent dialog
+ * (`POST /api/actions/:messageId/create-external-agent`), never by a generic execute or
+ * `mark-executed`.
+ */
+@RaftCoreInternalApi const val AgentCreateExternalActionCardType = "agent:create_external"
+
+@RaftCoreInternalApi fun ThreadActionCard.isAgentCreateExternalAction(): Boolean =
+    type.equals(AgentCreateExternalActionCardType, ignoreCase = true)
 
 @RaftCoreInternalApi const val AgentMigrateActionCardType = "agent:migrate"
 

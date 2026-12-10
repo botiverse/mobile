@@ -21,8 +21,10 @@ import kotlinx.serialization.json.put
  * schemaVersion 10 #17520: the open intent migrate_agent_batch,
  * schemaVersion 11 #18191: button action kind close (close.v1), open intent invite_external,
  * result intent migrate_agent_batch_progress,
- * schemaVersion 12 #18288: open intent mcp_account_connect)
- * `packages/shared/src/actionCardSpec.ts`, pinned by
+ * schemaVersion 12 #18288: open intent mcp_account_connect,
+ * schemaVersion 13 #18640: open intent create_external_agent,
+ * schemaVersion 14 #18647: result intent cancel_external_agent_login)
+ * `packages/shared/src/actionCardSpec.ts` (vector re-pinned at 9f6c2ea9), pinned by
  * the vendored `actionCard.v1.vector.json` (scripts/check_action_card_v1_vector.sh). An action
  * card keeps its durable row, `confirmationVersion`, state machine and `/api/actions` endpoints;
  * `presentation.card` only describes how it is shown, in a closed, inert catalog: no expressions,
@@ -57,7 +59,7 @@ val ACTION_CARD_SPEC_CAPABILITIES: List<String> =
         "intent.create_channel", "intent.add_members", "intent.create_agent", "intent.feedback_form", "intent.upgrade_dialog",
         "intent.feedback_ticket", "intent.add_seats", "intent.migrate_agent", "intent.migrate_agent_batch",
         "close.v1", "intent.invite_external", "intent.migrate_agent_batch_progress",
-        "intent.mcp_account_connect",
+        "intent.mcp_account_connect", "intent.create_external_agent", "intent.cancel_external_agent_login",
     )
 
 /**
@@ -96,6 +98,10 @@ val ACTION_CARD_SPEC_CAPABILITIES: List<String> =
 // schemaVersion 12 (slock #18288 / #18291, #wg-apps-ux:#63): intent.mcp_account_connect opens
 // the native personal MCP Connect / Agent Choice dialog on an addressed `integration:connect_mcp`
 // card when `mcp_account_model` is on (hidden when off on this server or once the card ends).
+// schemaVersion 13 / 14 (slock #18640 / #18647, #raft-architecture:#64): intent.create_external_agent
+// opens the native external agent dialog on an `agent:create_external` card (confirmed through
+// `POST /actions/:id/create-external-agent`), and the done card's result intent
+// intent.cancel_external_agent_login asks, then `POST /actions/:id/external-agent-login/cancel`.
 val RAFT_APP_ACTION_CARD_CAPABILITIES: List<String> =
     listOf(
         "card.v1", "confirm.v1", "form.v1",
@@ -104,7 +110,7 @@ val RAFT_APP_ACTION_CARD_CAPABILITIES: List<String> =
         "intent.create_channel", "intent.add_members", "intent.create_agent", "intent.feedback_form", "intent.upgrade_dialog",
         "intent.feedback_ticket", "intent.add_seats", "intent.migrate_agent", "intent.migrate_agent_batch",
         "close.v1", "intent.invite_external", "intent.migrate_agent_batch_progress",
-        "intent.mcp_account_connect",
+        "intent.mcp_account_connect", "intent.create_external_agent", "intent.cancel_external_agent_login",
     )
 
 /**
@@ -216,6 +222,20 @@ enum class ActionCardSpecIntent(val wire: String) {
      * `action.agentId` ticked. Card body only (not a result intent).
      */
     McpAccountConnect("mcp_account_connect"),
+
+    /**
+     * An agent:create_external card's Create agent (schemaVersion 13, botiverse/slock #18640,
+     * #raft-architecture:#64): opens the native external agent dialog prefilled from the card,
+     * which confirms through `POST /actions/:id/create-external-agent`. Card body only.
+     */
+    CreateExternalAgent("create_external_agent"),
+
+    /**
+     * A done agent:create_external card's Cancel login in its result (schemaVersion 14,
+     * botiverse/slock #18647): asks, then `POST /actions/:id/external-agent-login/cancel`. The
+     * server draws it only while the login waits; who may is the server's to say.
+     */
+    CancelExternalAgentLogin("cancel_external_agent_login"),
     ;
 
     /** `intent.<wire>`. */
@@ -225,7 +245,7 @@ enum class ActionCardSpecIntent(val wire: String) {
      * One of `ACTION_CARD_SPEC_RESULT_INTENTS`: it views what a done card's `metadata.result`
      * names, so it is the only `open` a result tree may hold, and the card body refuses it.
      */
-    val resultOnly: Boolean get() = this == FeedbackTicket || this == MigrateAgentBatchProgress
+    val resultOnly: Boolean get() = this == FeedbackTicket || this == MigrateAgentBatchProgress || this == CancelExternalAgentLogin
 }
 
 // ---------------------------------------------------------------------------
