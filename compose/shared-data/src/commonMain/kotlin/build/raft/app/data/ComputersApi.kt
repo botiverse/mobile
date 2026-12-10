@@ -1319,7 +1319,14 @@ sealed interface ComputerProcJobStopResult {
      * `agent:voice-worker:v1` — allowing voice calls to agents on any runtime on this Computer.
      * Defaults to false when absent on older servers or when offline/flag off. Live machine state.
      */
-    val voiceWorker: Boolean = false
+    val voiceWorker: Boolean = false,
+    /**
+     * Codex Realtime voice calls on this Computer (slock `packages/shared/src/agentCodexRealtime.ts`
+     * `MachineCodexRealtimeVoiceFields`): true only while `codex_realtime_voice_v0` is on for the viewer,
+     * the Computer is online, and its daemon advertises `agent:codex-realtime-voice:v1`. Defaults to
+     * false when absent. Live machine state, like [voiceWorker].
+     */
+    val codexRealtimeVoice: Boolean = false
 )
 
 /**
@@ -1709,7 +1716,11 @@ private data class ComputerDto(
     // Voice Worker capability (slock #18055, packages/shared/src/agentVoiceWorker.ts `MachineVoiceWorkerFields`):
     // true while `agent_voice_worker_v1` is on, machine is online, and daemon advertises `agent:voice-worker:v1`.
     // Absent/null on older servers -> defaults to false.
-    val voiceWorker: Boolean? = null
+    val voiceWorker: Boolean? = null,
+    // Codex Realtime voice calls (slock packages/shared/src/agentCodexRealtime.ts `MachineCodexRealtimeVoiceFields`,
+    // routes/servers.ts buildMachineList): true while `codex_realtime_voice_v0` is on, the machine is online and its
+    // daemon advertises `agent:codex-realtime-voice:v1`. Absent/null on older servers -> false.
+    val codexRealtimeVoice: Boolean? = null
 )
 
 /** Outcome of `POST /servers/:id/machines/:machineId/runtimes/rescan` (slock #16477). */
@@ -2093,7 +2104,8 @@ private fun ComputerDto.toSummary(): ComputerSummary? {
         canChangeWorkerRuntimes = canChangeWorkerRuntimes,
         workerRuntimesChangeBy =
             workerRuntimesChangeBy?.trim()?.takeIf { it == "owner_or_admin" || it == "any_member" },
-        voiceWorker = voiceWorker == true
+        voiceWorker = voiceWorker == true,
+        codexRealtimeVoice = codexRealtimeVoice == true
     )
 }
 

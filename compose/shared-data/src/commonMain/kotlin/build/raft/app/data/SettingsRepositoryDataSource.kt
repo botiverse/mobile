@@ -3439,7 +3439,8 @@ private fun List<SettingsComputerAgentSnapshot>.enrichWithMembers(
         workerRuntimesTurnedOn = workerRuntimesTurnedOn,
         canChangeWorkerRuntimes = canChangeWorkerRuntimes,
         workerRuntimesChangeBy = workerRuntimesChangeBy,
-        voiceWorker = voiceWorker
+        voiceWorker = voiceWorker,
+        codexRealtimeVoice = codexRealtimeVoice
     )
 
 private fun ComputerWorkspaceSummary.toSettingsWorkspaceSnapshot(): SettingsComputerWorkspaceSnapshot =

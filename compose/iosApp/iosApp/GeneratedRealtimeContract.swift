@@ -74,6 +74,7 @@ enum GeneratedRealtimeContract {
         static let agentTyping = "agent:typing"
         static let agentTurnFailed = "agent:turn_failed"
         static let agentTurnFailedCleared = "agent:turn_failed_cleared"
+        static let agentCodexRealtimeEvent = "agent:codex_realtime:event"
         static let conversationWorkerState = "conversation:worker:state"
         static let agentSession = "agent:session"
         static let agentCreated = "agent:created"
@@ -155,6 +156,7 @@ enum GeneratedRealtimeContract {
             SocketEvent.agentTyping,
             SocketEvent.agentTurnFailed,
             SocketEvent.agentTurnFailedCleared,
+            SocketEvent.agentCodexRealtimeEvent,
             SocketEvent.conversationWorkerState,
             SocketEvent.agentSession,
             SocketEvent.agentCreated,

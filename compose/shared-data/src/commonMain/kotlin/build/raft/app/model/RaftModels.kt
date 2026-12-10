@@ -1607,6 +1607,38 @@ data class AgentTypingUpdated(
     val taskId: String? = null,
 ) : RealtimeEvent
 
+/**
+ * `agent:codex_realtime:event` (`codex_realtime_voice_v0`, botiverse/slock `packages/shared/src/agentCodexRealtime.ts`
+ * `AgentCodexRealtimeSocketEvent`), emitted to `user:<callerId>` only: a live caption, an error, or the close of a
+ * Codex Realtime voice call this person started. Heartbeats never reach the caller.
+ */
+@Serializable
+data class AgentCodexRealtimeEventReceived(
+    val agentId: String,
+    val callId: String,
+    val event: AgentCodexRealtimeSideband,
+) : RealtimeEvent
+
+/** slock `AgentCodexRealtimeSocketPayload`, by `kind`. */
+@Serializable
+sealed interface AgentCodexRealtimeSideband {
+    /** `transcript_delta`: more text of the open line of [role] (`"user"` is the caller; anything else the agent). */
+    @Serializable
+    data class TranscriptDelta(val role: String, val delta: String) : AgentCodexRealtimeSideband
+
+    /** `transcript_done`: the finished line of [role]; empty [text] withdraws it. */
+    @Serializable
+    data class TranscriptDone(val role: String, val text: String) : AgentCodexRealtimeSideband
+
+    /** `error`: a redacted diagnostic; the call goes on (the web ignores it too). */
+    @Serializable
+    data class Error(val message: String) : AgentCodexRealtimeSideband
+
+    /** `closed`: the server or the agent's Computer ended the call ([reason] e.g. `max_duration`, `caller_disconnected`). */
+    @Serializable
+    data class Closed(val reason: String?) : AgentCodexRealtimeSideband
+}
+
 /** `conversation:worker:state` `state` closed union (slock `CONVERSATION_WORKER_STATES`). */
 @Serializable
 enum class ConversationWorkerStateKind { Handling, Stalled, Waiting, HandedBack, None }

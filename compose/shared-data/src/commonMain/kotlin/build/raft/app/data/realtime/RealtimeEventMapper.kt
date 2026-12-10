@@ -151,7 +151,9 @@ import build.raft.app.network.sync.ReplyPreview
 import build.raft.app.canonical.message.CanonicalMessageCarry
 import build.raft.app.data.AgentTypingWire
 import build.raft.app.data.ScopeReadUpdatedWire
+import build.raft.app.data.AgentCodexRealtimeEventWire
 import build.raft.app.data.parseAgentTurnFailedClearedJson
+import build.raft.app.data.toAgentCodexRealtimeEventReceived
 import build.raft.app.data.parseAgentTurnFailedEventJson
 import build.raft.app.data.parseConversationWorkerStateJson
 import build.raft.app.data.toAgentTypingUpdated
@@ -405,6 +407,9 @@ class RealtimeEventMapper(
                 parseAgentTurnFailedEventJson(element)
             RealtimeSocketEvents.AgentTurnFailedCleared ->
                 parseAgentTurnFailedClearedJson(element)
+            // Codex Realtime voice call sideband (codex_realtime_voice_v0, slock packages/shared/src/agentCodexRealtime.ts).
+            RealtimeSocketEvents.AgentCodexRealtimeEvent ->
+                decodeOrNull(AgentCodexRealtimeEventWire.serializer(), element)?.toAgentCodexRealtimeEventReceived()
             // Conversation Worker status line (worker_v1, slock packages/shared/src/workerEvents.ts).
             RealtimeSocketEvents.ConversationWorkerState ->
                 parseConversationWorkerStateJson(element)
