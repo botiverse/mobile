@@ -1,5 +1,5 @@
 "share_extension.preparing" = "正在準備分享至 Raft…";
-"share_extension.saved_open_raft" = "已為 Raft 準備好分享內容，請開啟 Raft 選擇對話並傳送。";
+"share_extension.saved_open_raft" = "已為 Raft 準備好分享內容，請開啟 Raft 選擇頻道或私訊並傳送。";
 "share_extension.done" = "完成";
 "share_extension.cancel" = "取消";
 "share_extension.failed" = "無法準備此次分享，請開啟 Raft 重試。";
