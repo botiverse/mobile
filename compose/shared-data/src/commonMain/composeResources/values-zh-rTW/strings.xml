@@ -1362,7 +1362,6 @@
     <string name="thread_image_preview_photos_unsupported">此附件不是支援的圖片格式。</string>
     <string name="thread_image_preview_photos_save_failed">無法將此圖片儲存到照片，請再試一次。</string>
     <string name="thread_image_preview_unavailable">圖片無法顯示</string>
-    <string name="thread_image_tap_to_load">點一下載入</string>
     <string name="image_lightbox_counter">第 %1$d 則，共 %2$d 則</string>
     <string name="image_lightbox_previous">上一張圖片</string>
     <string name="image_lightbox_next">下一張圖片</string>

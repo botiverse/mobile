@@ -24,7 +24,6 @@ import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import androidx.compose.ui.graphics.toArgb
-import build.raft.app.AndroidExternalShareInbox
 import build.raft.app.RaftApplication
 import build.raft.app.data.LocalVoiceDictationPlatformPorts
 import build.raft.app.data.RAFT_EARLY_ACCESS_GUIDE_GOOGLE_PLAY_BETA
@@ -265,10 +264,6 @@ import org.json.JSONObject
 internal const val THREAD_CAMERA_CAPTURE_CACHE_DIR_NAME = "slock-camera-captures"
 internal const val THREAD_ATTACHMENT_IMAGE_MAX_EDGE_PX = 2048
 internal const val THREAD_ATTACHMENT_IMAGE_JPEG_QUALITY = 82
-// slock#18750: the server no longer decodes HEIC/HEIF, so shared code converts every HEIC upload
-// (share-in, File picks, original-image picks) to JPEG first (`keepDimensions`).  That conversion
-// keeps the photo's own size up to this edge instead of the 2048 px compressed-image cap.
-internal const val THREAD_ATTACHMENT_HEIC_CONVERSION_MAX_EDGE_PX = 4096
 internal const val THREAD_ATTACHMENT_IMAGE_COMPRESSION_ERROR = "attachment_image_compression_failed"
 private val THREAD_ATTACHMENT_IMAGE_EXTENSIONS =
         setOf("avif", "bmp", "gif", "heic", "heif", "jpeg", "jpg", "png", "webp")
@@ -378,8 +373,7 @@ private fun isThreadImageCompressionInput(
 private fun compressThreadImageFile(
         sourceFile: File,
         outputFile: File,
-        isCancelled: () -> Boolean,
-        maxEdgePx: Int = THREAD_ATTACHMENT_IMAGE_MAX_EDGE_PX,
+        isCancelled: () -> Boolean
 ) {
     fun checkCancelled() {
         if (isCancelled()) throw ThreadImageCompressionCancelledException()
@@ -407,7 +401,7 @@ private fun compressThreadImageFile(
         // that race from ever exposing a partially encoded JPEG at the final file name.
         runCatching { partFile.delete() }
         val sampleSize =
-                imageCompressionSampleSizeForThreadImage(bounds.outWidth, bounds.outHeight, maxEdgePx)
+                imageCompressionSampleSizeForThreadImage(bounds.outWidth, bounds.outHeight)
         decoded =
                 BitmapFactory.decodeFile(
                         sourceFile.absolutePath,
@@ -431,7 +425,7 @@ private fun compressThreadImageFile(
         checkCancelled()
         val orientedBitmap = requireNotNull(oriented)
         val longestEdge = max(orientedBitmap.width, orientedBitmap.height)
-        val scale = maxEdgePx.toFloat() /
+        val scale = THREAD_ATTACHMENT_IMAGE_MAX_EDGE_PX.toFloat() /
                 longestEdge.coerceAtLeast(1).toFloat()
         resized =
                 if (scale < 1f) {
@@ -494,16 +488,12 @@ private fun compressThreadImageFile(
     }
 }
 
-private fun imageCompressionSampleSizeForThreadImage(
-        sourceWidth: Int,
-        sourceHeight: Int,
-        maxEdgePx: Int = THREAD_ATTACHMENT_IMAGE_MAX_EDGE_PX,
-): Int {
+private fun imageCompressionSampleSizeForThreadImage(sourceWidth: Int, sourceHeight: Int): Int {
     var sampleSize = 1
     val sampledEdge = max(sourceWidth, sourceHeight).toLong()
     while (
             sampleSize <= Int.MAX_VALUE / 2 &&
-                    sampledEdge / (sampleSize.toLong() * 2L) >= maxEdgePx
+                    sampledEdge / (sampleSize.toLong() * 2L) >= THREAD_ATTACHMENT_IMAGE_MAX_EDGE_PX
     ) {
         sampleSize *= 2
     }
@@ -4634,12 +4624,6 @@ internal class RaftBridgeModule(
         val fileName = request?.optString("fileName")?.trim().orEmpty()
         val mimeType = normalizedThreadImageMimeType(request?.optString("mimeType").orEmpty())
         val fileRef = request?.optString("fileRef")?.trim().orEmpty()
-        val maxEdgePx =
-                if (request?.optBoolean("keepDimensions", false) == true) {
-                    THREAD_ATTACHMENT_HEIC_CONVERSION_MAX_EDGE_PX
-                } else {
-                    THREAD_ATTACHMENT_IMAGE_MAX_EDGE_PX
-                }
         // Keep the bridge dispatch path free of filesystem probes.  In particular, canonicalPath,
         // isFile and length can block on a provider-backed cache; perform all source admission on
         // the worker after the request has been reserved in the operation map.
@@ -4669,13 +4653,7 @@ internal class RaftBridgeModule(
             var successful = false
             try {
                 if (operation.isCancelled()) throw ThreadImageCompressionCancelledException()
-                // The share-to-Raft inbox too: a shared HEIC is converted from its inbox copy.
-                val sourceRoots =
-                        listOfNotNull(
-                                appContext.cacheDir,
-                                appContext.externalCacheDir,
-                                File(appContext.noBackupFilesDir, AndroidExternalShareInbox.InboxDirectory),
-                        )
+                val sourceRoots = listOfNotNull(appContext.cacheDir, appContext.externalCacheDir)
                 val sourceFile = parseThreadImageCompressionSource(fileRef, sourceRoots)
                 if (sourceFile == null || !isThreadImageCompressionInput(fileName, mimeType, sourceFile)) {
                     throw ThreadAttachmentImageCompressionException("Unable to decode image attachment")
@@ -4687,7 +4665,7 @@ internal class RaftBridgeModule(
                 if (!canonicalRoot.isDirectory || !threadImageCompressionPathInside(canonicalRoot, outputFile)) {
                     throw ThreadAttachmentImageCompressionException("Attachment cache unavailable")
                 }
-                compressThreadImageFile(sourceFile, outputFile, operation::isCancelled, maxEdgePx)
+                compressThreadImageFile(sourceFile, outputFile, operation::isCancelled)
                 if (operation.isCancelled()) throw ThreadImageCompressionCancelledException()
                 val outputRef = Uri.fromFile(outputFile).toString()
                 val file =

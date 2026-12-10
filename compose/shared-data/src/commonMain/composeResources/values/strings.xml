@@ -1362,7 +1362,6 @@
     <string name="thread_image_preview_photos_unsupported">This attachment is not a supported image.</string>
     <string name="thread_image_preview_photos_save_failed">Couldn’t save this image to Photos. Try again.</string>
     <string name="thread_image_preview_unavailable">Image unavailable</string>
-    <string name="thread_image_tap_to_load">Tap to load</string>
     <string name="image_lightbox_counter">%1$d of %2$d</string>
     <string name="image_lightbox_previous">Previous image</string>
     <string name="image_lightbox_next">Next image</string>

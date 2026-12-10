@@ -1362,7 +1362,6 @@
     <string name="thread_image_preview_photos_unsupported">この添付ファイルはサポートされている画像形式ではありません。</string>
     <string name="thread_image_preview_photos_save_failed">この画像を写真に保存できませんでした。もう一度お試しください。</string>
     <string name="thread_image_preview_unavailable">画像を利用できません</string>
-    <string name="thread_image_tap_to_load">タップして読み込む</string>
     <string name="image_lightbox_counter">%1$d / %2$d 枚</string>
     <string name="image_lightbox_previous">前の画像</string>
     <string name="image_lightbox_next">次の画像</string>
