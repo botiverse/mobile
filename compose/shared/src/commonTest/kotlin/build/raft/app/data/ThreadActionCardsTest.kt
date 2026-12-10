@@ -281,6 +281,30 @@ class ThreadActionCardsTest {
     }
 
     @Test
+    fun agentCreateCardReadsSuggestedModelAndEffortLenientlyAndRoundTrips() {
+        fun card(extra: String) =
+            assertNotNull(
+                json.decodeFromString<WireActionCardMetadata>(
+                    """{"kind":"action-card","state":"prepared","action":{"type":"agent:create","name":"scout"$extra}}"""
+                ).toThreadActionCard()
+            )
+        val full = card(""","suggestedModel":" gpt-7-preview ","suggestedEffort":"max"""")
+        assertEquals("gpt-7-preview", full.suggestedModel)
+        assertEquals("max", full.suggestedEffort)
+        val projected = assertNotNull(actionCardFromMessageMetadata(full.toMessageMetadata()))
+        assertEquals("gpt-7-preview", projected.suggestedModel)
+        assertEquals("max", projected.suggestedEffort)
+
+        val invalid = card(""","suggestedModel":"${"x".repeat(201)}","suggestedEffort":"galactic"""")
+        assertEquals(null, invalid.suggestedModel)
+        assertEquals(null, invalid.suggestedEffort)
+        val wrongType = card(""","suggestedModel":7,"suggestedEffort":{}""")
+        assertEquals(null, wrongType.suggestedModel)
+        assertEquals(null, wrongType.suggestedEffort)
+        assertEquals(null, card("").suggestedModel)
+    }
+
+    @Test
     fun seatOutcomeParsesAllKnownVariantsRoundTripsAndIgnoresUnknown() {
         val cases =
             listOf(

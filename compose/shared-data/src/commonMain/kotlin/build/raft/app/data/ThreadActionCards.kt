@@ -51,6 +51,17 @@ private val threadActionCardJson = Json {
      */
     val suggestedRuntime: String? = null,
     /**
+     * `agent:create`: the model the Create Agent dialog starts on (wire `action.suggestedModel`, optional,
+     * slock #18872). Read leniently: a trimmed string of 1-200 characters, else none. Applied only where
+     * the chosen computer + runtime list it ([applyCreateAgentSuggestedModel]).
+     */
+    val suggestedModel: String? = null,
+    /**
+     * `agent:create`: the reasoning effort the dialog starts on (wire `action.suggestedEffort`, optional).
+     * One of [CreateAgentSuggestedEfforts]; an id this app does not know reads as none, never an error.
+     */
+    val suggestedEffort: String? = null,
+    /**
      * `agent:create`: non-secret environment variables proposed by the preparing agent
      * (wire `action.suggestedEnvVars`, botiverse/slock #16341). Shown open and editable in the
      * Create agent dialog; config directories start unticked with a warning.
@@ -1007,6 +1018,8 @@ private fun sanitizeWireActionCardPresentation(obj: JsonObject): JsonObject =
         suggestedComputer = actionObject.actionCardStringOrNull("suggestedComputer"),
         requiredComputer = actionObject.actionCardStringOrNull("requiredComputer"),
         suggestedRuntime = actionObject.actionCardStringOrNull("suggestedRuntime")?.trim(),
+        suggestedModel = createAgentSuggestedModelOrNull(actionObject.actionCardStringOrNull("suggestedModel")),
+        suggestedEffort = createAgentSuggestedEffortOrNull(actionObject.actionCardStringOrNull("suggestedEffort")),
         suggestedEnvVars = actionObject.actionCardStringMap("suggestedEnvVars"),
         hosting =
             actionObject.actionCardStringOrNull("hosting")
@@ -1266,6 +1279,8 @@ private val actionCardSpecCache = atomic(emptyMap<String, ActionCardSpecCard?>()
         putString("suggestedComputer", suggestedComputer)
         putString("requiredComputer", requiredComputer)
         putString("suggestedRuntime", suggestedRuntime)
+        putString("suggestedModel", suggestedModel)
+        putString("suggestedEffort", suggestedEffort)
         putStringMap("suggestedEnvVars", suggestedEnvVars)
         putString("hosting", hosting)
         putString("model", model)
@@ -1383,6 +1398,8 @@ private val actionCardSpecCache = atomic(emptyMap<String, ActionCardSpecCard?>()
         suggestedComputer = metadata["${ActionCardMetadataPrefix}suggestedComputer"]?.takeIf { it.isNotBlank() },
         requiredComputer = metadata["${ActionCardMetadataPrefix}requiredComputer"]?.takeIf { it.isNotBlank() },
         suggestedRuntime = metadata["${ActionCardMetadataPrefix}suggestedRuntime"]?.trim()?.takeIf { it.isNotEmpty() },
+        suggestedModel = createAgentSuggestedModelOrNull(metadata["${ActionCardMetadataPrefix}suggestedModel"]),
+        suggestedEffort = createAgentSuggestedEffortOrNull(metadata["${ActionCardMetadataPrefix}suggestedEffort"]),
         suggestedEnvVars = metadata.decodeStringMap("suggestedEnvVars"),
         hosting =
             metadata["${ActionCardMetadataPrefix}hosting"]
