@@ -225,6 +225,13 @@ import kotlin.time.TimeSource
     val clickedAtMillis: Long,
 )
 
+/** What a local read hold on a row covers ([ActivityLocalMutationOverlay.heldRead]). */
+@RaftCoreInternalApi sealed interface ActivityHeldRead {
+    data object None : ActivityHeldRead
+    data object All : ActivityHeldRead
+    data class Through(val seq: String) : ActivityHeldRead
+}
+
 /** Outcome of evaluating a Done overlay entry against a freshly served row. */
 @RaftCoreInternalApi sealed interface ActivityDoneHoldOutcome {
     data object NotHeld : ActivityDoneHoldOutcome
@@ -251,6 +258,8 @@ import kotlin.time.TimeSource
         val generation: Long,
         val expiresAtMillis: Long,
         val localDoneMeta: ActivityLocalDoneMeta? = null,
+        /** A read hold: the highest seq the read covers, beyond [marker]'s seq (the row's applied live seqs when read). */
+        val readThroughSeq: String? = null,
     )
 
     private val lock = SynchronizedObject()
@@ -266,6 +275,8 @@ import kotlin.time.TimeSource
         owner: ActivityOverlayOwner,
         item: InboxItem,
         localDoneMeta: ActivityLocalDoneMeta? = null,
+        /** A read hold only: the highest live seq the row had applied when it was read (null: none). */
+        readThroughSeq: String? = null,
     ): Long? =
         synchronized(lock) {
             val now = nowMillis()
@@ -283,6 +294,7 @@ import kotlin.time.TimeSource
                     generation = generation,
                     expiresAtMillis = now + pendingBackstopMillis,
                     localDoneMeta = localDoneMeta,
+                    readThroughSeq = readThroughSeq?.takeIf(::isCanonicalActivitySeq),
                 )
             generation
         }
@@ -315,6 +327,23 @@ import kotlin.time.TimeSource
 
     fun contains(owner: ActivityOverlayOwner, key: String): Boolean =
         synchronized(lock) { entries[owner]?.containsKey(key) == true }
+
+    /**
+     * #raft-architecture:#67 (class A), a read hold: how far the local read reaches, as web's read hold covers only
+     * through its `maxReadSeq` (`activityReadHoldCovers`, `releaseActivityReadHoldForMessage`).
+     * - [ActivityHeldRead.None]: no entry for the row;
+     * - [ActivityHeldRead.Through]: the higher of the row's activity marker seq when read and the live seqs it had
+     *   applied then. A live message above it arrived after the read and is not covered;
+     * - [ActivityHeldRead.All]: an entry with no seq to bound it (an anchor-only marker): every applied seq, as before.
+     */
+    fun heldRead(owner: ActivityOverlayOwner, key: String): ActivityHeldRead =
+        synchronized(lock) {
+            val entry = entries[owner]?.get(key) ?: return@synchronized ActivityHeldRead.None
+            val markerSeq = entry.marker.seq?.takeIf(::isCanonicalActivitySeq)
+            val through =
+                listOfNotNull(markerSeq, entry.readThroughSeq).maxWithOrNull { a, b -> compareActivitySeq(a, b) }
+            if (through == null) ActivityHeldRead.All else ActivityHeldRead.Through(through)
+        }
 
     /**
      * Whether [item], as served now, is still covered by a local mutation.
