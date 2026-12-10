@@ -1362,7 +1362,6 @@
     <string name="thread_image_preview_photos_unsupported">이 첨부 파일은 지원되는 이미지가 아니에요.</string>
     <string name="thread_image_preview_photos_save_failed">이 이미지를 사진에 저장하지 못했어요. 다시 시도해 주세요.</string>
     <string name="thread_image_preview_unavailable">이미지를 볼 수 없음</string>
-    <string name="thread_image_tap_to_load">탭하여 불러오기</string>
     <string name="image_lightbox_counter">%2$d개 중 %1$d번째</string>
     <string name="image_lightbox_previous">이전 이미지</string>
     <string name="image_lightbox_next">다음 이미지</string>
