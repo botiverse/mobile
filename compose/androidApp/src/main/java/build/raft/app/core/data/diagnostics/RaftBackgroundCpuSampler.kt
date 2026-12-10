@@ -253,16 +253,18 @@ internal fun backgroundCpuMessageLine(summary: BackgroundCpuSummary?): String? =
  * never wakes the device, takes no wakelock, and does not run while the process is frozen), reads
  * at most [MaxThreads] small proc files per sample, stops as soon as an activity starts, after
  * [MaxEpisodeMillis] in the background or after [MaxCachedSamples] samples taken while cached.
- * A line is logged only while cached, every [QuietLogEvery]th sample otherwise, or when the window
- * used at least [LoudWindowPercent] percent CPU.
+ * A line is logged for the first [VerboseCachedSamples] samples while cached, every [QuietLogEvery]th
+ * sample otherwise, and whenever the window used at least [LoudWindowPercent] percent CPU (the
+ * system's cached limit).
  */
 internal object RaftBackgroundCpuSampler {
     private const val Tag = "RaftBackgroundCpu"
     private const val PreferencesName = "raft-background-cpu"
     private const val RingKey = "summary-ring"
     internal const val IntervalMillis = 60_000L
-    internal const val MaxEpisodeMillis = 90 * 60_000L
-    internal const val MaxCachedSamples = 25
+    internal const val MaxEpisodeMillis = 120 * 60_000L
+    internal const val MaxCachedSamples = 90
+    internal const val VerboseCachedSamples = 25
     internal const val MaxThreads = 512
     internal const val TopThreads = 5
     internal const val QuietLogEvery = 5
@@ -404,7 +406,7 @@ internal object RaftBackgroundCpuSampler {
             current.summary = summary
             persist(summary)
             val loud = windowUptimeMs > 0L && windowCpuMs * 100L >= windowUptimeMs * LoudWindowPercent
-            if (cached || loud || current.samples % QuietLogEvery == 1) {
+            if (loud || current.samples % QuietLogEvery == 1 || (cached && current.cachedSamples <= VerboseCachedSamples)) {
                 log(
                     "info",
                     "bg_cpu_sample n=${current.samples} importance=$importance threads=${threads.size} " +
