@@ -80,6 +80,17 @@ internal val AppActivityRowKnownGaps: Map<String, String> =
             "store harness: its read act is a newer read state, not a stale read ack (reducer and ledger tests cover it)",
     )
 
+/**
+ * Cases whose `knownGaps` entry for the app in slock staging is stale: the gap closed in botiverse/mobile#6705
+ * (joint rows by message id and createdAt), but the vendored JSON stays byte-identical to slock, which still lists it
+ * until slock#18861 merges. The loader runs them anyway; drop the ids once the vendored case drops the entry.
+ */
+internal val AppActivityRowClosedSlockGaps: Set<String> =
+    setOf(
+        "joint_row_keeps_live_unread_until_answer_carries_message_id",
+        "joint_thread_takes_answer_with_more_replies",
+    )
+
 /** One way the app can run a case: [decline] says why it cannot (null = it can). */
 internal class ActivityRowCaseDriver(
     val name: String,
@@ -114,7 +125,7 @@ internal fun planActivityRowCase(case: ActivityRowContractCase): ActivityRowCase
             if (reason != null) misses += "${candidate.name}: $reason"
             reason == null
         }
-    case.knownGaps.firstOrNull { it.client == "app" }?.let { gap ->
+    case.knownGaps.firstOrNull { it.client == "app" && case.id !in AppActivityRowClosedSlockGaps }?.let { gap ->
         return ActivityRowCasePlan.Skip("app gap: ${gap.reason}", driver)
     }
     AppActivityRowKnownGaps[case.id]?.let { reason -> return ActivityRowCasePlan.Skip("app gap: $reason", driver) }
