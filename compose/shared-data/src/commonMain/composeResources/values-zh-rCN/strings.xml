@@ -4216,7 +4216,7 @@
     <string name="settings_server_profile_subtitle">工作空间名称、slug 和角色</string>
     <string name="settings_server_administration_title">管理</string>
     <string name="settings_server_administration_subtitle">管理员、邀请、加入链接和协议</string>
-    <string name="settings_im_bridges_title">IM Bridges</string>
+    <string name="settings_im_bridges_title">IM 桥接</string>
     <string name="settings_im_bridges_subtitle">管理 Raft 与外部即时通讯服务之间的连接</string>
     <string name="settings_app_authorizations_title">应用授权</string>
     <string name="settings_app_authorizations_subtitle">你在这个服务器上连给应用的账号和链接预览</string>
@@ -8183,8 +8183,8 @@
     <string name="agent_readiness_computer_feature_too_old_advisory_antigravity">%2$s 上的 %1$s 现在用的是默认模型，不是你选的那个：选模型需要 Raft Computer v%3$s 或更高。</string>
     <string name="agent_readiness_computer_feature_too_old_advisory_session_keeps_going">这次会话可以继续；结束后，%1$s 升级之前 Agent 启动不了。</string>
     <string name="agent_readiness_computer_feature_too_old_ending_desktop">在 %1$s 上更新 Raft Desktop。</string>
-    <string name="agent_readiness_computer_feature_too_old_ending_no_control">请 %2$s 的主人 %1$s 升级它。</string>
-    <string name="agent_readiness_computer_feature_too_old_ending_no_control_unknown_owner">请 %1$s 的主人升级它。</string>
+    <string name="agent_readiness_computer_feature_too_old_ending_no_control">请 %2$s 的所有者 %1$s 升级它。</string>
+    <string name="agent_readiness_computer_feature_too_old_ending_no_control_unknown_owner">请 %1$s 的所有者升级它。</string>
     <string name="agent_readiness_computer_feature_too_old_ending_target_below_min">目前还没有支持它的 Raft Computer 版本。</string>
     <string name="agent_readiness_computer_feature_too_old_ending_open_computer">去 %1$s看怎么升级。</string>
     <string name="agent_readiness_computer_feature_too_old_computer_page_link">%1$s 的页面</string>
@@ -8229,9 +8229,9 @@
     <string name="im_bridges_reason_feishu_group_disbanded_named">飞书群「%1$s」已解散</string>
     <string name="im_bridges_reason_feishu_group_disbanded_unnamed">飞书群已解散</string>
     <string name="im_bridges_reason_slack_channel_deleted">Slack 的 %1$s 已删除</string>
-    <string name="im_bridges_reason_slack_channel_archived">%1$s 已归档。取消归档后，同步会自动恢复。</string>
+    <string name="im_bridges_reason_slack_channel_archived">Slack 的 %1$s 已归档。取消归档后，同步会自动恢复。</string>
     <string name="im_bridges_reason_stuck">有一条消息发不到%1$s，后面的消息在排队。</string>
-    <string name="im_bridges_reason_manager_can_fix">管理员可以处理</string>
+    <string name="im_bridges_reason_manager_can_fix">所有者或管理员可以处理</string>
     <string name="im_bridges_reason_with_suffix">%1$s · %2$s</string>
     <string name="im_bridges_action_enable">启用</string>
     <string name="im_bridges_action_retry">重试</string>
@@ -8239,10 +8239,10 @@
     <string name="im_bridges_action_change">更换</string>
     <string name="im_bridges_action_disconnect">断开</string>
     <string name="im_bridges_action_resume">恢复</string>
-    <string name="im_bridges_notice_link_changed">这个频道的链接刚被别人改了。看一下现在的链接，再决定要不要更换。</string>
-    <string name="im_bridges_notice_feishu_connection_changed">飞书连接刚更新过，要先重新确认它的权限，才能更换。</string>
+    <string name="im_bridges_notice_link_changed">这个频道的关联刚被别人改了。看一下现在的关联，再决定要不要更换。</string>
+    <string name="im_bridges_notice_feishu_connection_changed">飞书连接刚更新过，要先重新确认它的权限，才能更换关联。</string>
     <string name="im_bridges_notice_confirm_access">去确认</string>
-    <string name="im_bridges_notice_link_changed_unread">这个频道的链接刚被别人改了，但没能读到现在的链接。</string>
+    <string name="im_bridges_notice_link_changed_unread">这个频道的关联刚被别人改了，但没能读到现在的关联。</string>
     <string name="im_bridges_notice_conversation_taken">「%1$s」已经连到别的频道了，换一个吧。</string>
     <string name="im_bridges_notice_conversation_unavailable_channel">这个频道连不上，换一个吧。</string>
     <string name="im_bridges_notice_conversation_unavailable_group">这个群连不上，换一个吧。</string>
@@ -8284,7 +8284,7 @@
     <string name="im_bridges_dialog_list_failed_other">没能读到%1$s的对话。</string>
     <string name="im_bridges_dialog_load_failed">没能读到这个频道的 IM 桥接。</string>
     <string name="im_bridges_dialog_saved_slack">%1$s 已连接到 %2$s。</string>
-    <string name="im_bridges_dialog_saved_feishu">%1$s 已连接到「%2$s」。</string>
+    <string name="im_bridges_dialog_saved_feishu">%1$s 已连接到 %2$s。</string>
     <string name="im_bridges_dialog_saved_slack_needs_connection">%1$s 已连接到 %2$s，处理好 Slack 的连接后才会开始同步。</string>
     <string name="im_bridges_dialog_saved_feishu_needs_connection">%1$s 已连接到「%2$s」，处理好飞书的连接后才会开始同步。</string>
     <string name="im_bridges_dialog_saved_with">%1$s%2$s</string>
