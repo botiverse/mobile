@@ -6776,6 +6776,10 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 keptThreadKeys += canonical.key
                 canonical.withRealtimeActivityProjection(current).let { held ->
                     if (localVersion.inPlaceUnread) held.withUnreadOf(current) else held
+                }.let { held ->
+                    // #raft-architecture:#67: a kept joint thread shows the live reply's position, as a kept joint
+                    // channel row does (web jointThreadKept keeps the shown row); the served seq is another sequence.
+                    if (canonical.isJointActivityRow()) held.copy(latestActivitySeq = current.latestActivitySeq) else held
                 }
             }
         val missingCurrent =
