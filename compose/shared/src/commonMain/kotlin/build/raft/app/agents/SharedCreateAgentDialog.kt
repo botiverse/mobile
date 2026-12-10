@@ -62,6 +62,9 @@ import build.raft.app.data.CREATE_AGENT_HOSTED_PROVIDER
 import build.raft.app.data.HostedRuntimeModels
 import build.raft.app.data.BundledRuntimeCatalog
 import build.raft.app.data.createAgentRuntimeForOptions
+import build.raft.app.data.applyCreateAgentSuggestedModel
+import build.raft.app.data.createAgentSuggestedModelOf
+import build.raft.app.data.createAgentValuesWithoutSuggestedModel
 import build.raft.app.data.createAgentSuggestedRuntimeNoticeCause
 import build.raft.app.data.createAgentSuggestedRuntimeUnavailable
 import build.raft.app.data.CreateAgentSeatState
@@ -466,6 +469,14 @@ internal fun SharedCreateAgentDialog(
      */
     suggestedRuntime: String? = null,
     /**
+     * A Create Agent card's suggested model and reasoning effort (web `prefilledModel` /
+     * `prefilledReasoningEffort`, slock #18872): applied over the form's starting values only where the
+     * chosen computer + runtime list them, and dropped for good once the person picks another computer
+     * or runtime. Never blocks Create.
+     */
+    suggestedModel: String? = null,
+    suggestedEffort: String? = null,
+    /**
      * A Create Agent card's proposed non-secret env vars (web `prefilledEnvVars`, slock #16341):
      * shown open and editable; config directories start unticked with a warning.
      */
@@ -682,8 +693,23 @@ internal fun SharedCreateAgentDialog(
     }
     val runtimeSection = createAgentRuntimeSection(runtime, v2Availability, v2Load)
     val v2Loaded = (runtimeSection as? CreateAgentRuntimeSection.Ready)?.loaded
+    // The card's model / effort suggestion holds from the dialog's opening until the person picks another
+    // computer or runtime (the dialog's own first pick and automatic re-picks are not changes).
+    var modelSuggestionLive by remember(suggestedModel, suggestedEffort) { mutableStateOf(true) }
+    val modelSuggestion = if (modelSuggestionLive) createAgentSuggestedModelOf(suggestedModel, suggestedEffort) else null
     var v2Values by remember(v2Loaded) {
-        mutableStateOf(v2Loaded?.let { initialRuntimeFormV2Values(it.form, it.sources) }.orEmpty())
+        mutableStateOf(
+            v2Loaded?.let {
+                applyCreateAgentSuggestedModel(it.form, it.sources, initialRuntimeFormV2Values(it.form, it.sources), modelSuggestion)
+            }.orEmpty()
+        )
+    }
+    val dropModelSuggestion = {
+        if (modelSuggestionLive) {
+            modelSuggestionLive = false
+            // What the suggestion set goes back to the form's default; the person's own edits stay.
+            v2Loaded?.let { v2Values = createAgentValuesWithoutSuggestedModel(it.form, it.sources, v2Values, modelSuggestion) }
+        }
     }
     var v2Touched by remember(v2Loaded) { mutableStateOf(emptySet<String>()) }
     // Re-probed option sources sit on top of the loaded form; render, validate and submit against them.
@@ -923,11 +949,15 @@ internal fun SharedCreateAgentDialog(
                             hostedSelected = hostedMode,
                             onSelectHosted = {
                                 focusManager.clearFocus(force = true)
+                                if (!hostedMode && selectedMachineId != null) dropModelSuggestion()
                                 hostedSelected = true
                             },
                             onSelect = { id ->
                                 if (requiredComputer.isNullOrBlank() || id == requiredComputer) {
                                     focusManager.clearFocus(force = true)
+                                    if ((hostedMode || selectedMachineId != null) && (hostedMode || id != selectedMachineId)) {
+                                        dropModelSuggestion()
+                                    }
                                     hostedSelected = false
                                     if (id != selectedMachineId) {
                                         selectedMachineId = id
@@ -1064,7 +1094,10 @@ internal fun SharedCreateAgentDialog(
                             catalog = serverRuntimeCatalog,
                             options = runtimeOptionRows,
                             quotaMachine = selectedQuotaMachine,
-                            onRuntimeChange = { newRuntime -> runtime = newRuntime },
+                            onRuntimeChange = { newRuntime ->
+                                if (runtime.isNotBlank() && newRuntime != runtime) dropModelSuggestion()
+                                runtime = newRuntime
+                            },
                             machineRuntimeIds = selectedMachineRuntimeIds,
                             runtimeAvailabilityError = runtimeAvailabilityError,
                             enabled = !submitting

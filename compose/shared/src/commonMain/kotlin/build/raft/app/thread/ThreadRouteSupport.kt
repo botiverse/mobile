@@ -200,6 +200,8 @@ internal fun ThreadCreateAgentActionDialogHost(
         suggestedComputer = dialogState.card.suggestedComputer,
         requiredComputer = dialogState.card.requiredComputer,
         suggestedRuntime = dialogState.card.suggestedRuntime,
+        suggestedModel = dialogState.card.suggestedModel,
+        suggestedEffort = dialogState.card.suggestedEffort,
         suggestedEnvVars = dialogState.card.suggestedEnvVars,
         suggestedEnvVarsProposer = suggestedEnvVarsProposer,
         machines = computerPickerSlice.machines,
