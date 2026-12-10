@@ -167,7 +167,11 @@ data class ActivityInPlaceCheck(
  * trigger `position_audit`.
  */
 enum class ActivityAuditNotJudgedCause(val wireValue: String) {
-    /** The row moved again before the answer (a newer live message, an answer). */
+    /**
+     * The row moved again before the answer (a newer live message, an answer), on the audit's read
+     * and again on its follow-up (`;followup=moved`); or on the audit's read while a follow-up of the
+     * row already waited (`;followup_dropped=1`).
+     */
     Moved("moved"),
     /** A re-read of the row was asked for while the audit waited; it takes the audit's place. */
     SupersededByReread("superseded_by_reread"),
@@ -378,8 +382,25 @@ private fun sanitizeForegroundSyncToken(raw: String?): String? {
     }
 }
 
-/** An audited row as the patch left it, and whether the audit is the follow-up read (web `audit` / `audit.followup`). */
-@RaftCoreInternalApi data class ActivityRowAudit(val moved: Boolean, val followup: Boolean)
+/**
+ * Why an audit's row is read once more (web `AuditFollowupOrigin`, inboxAuditFollowup.ts): its answer
+ * was behind the row (`behind`, #triage:#244), or the row moved before its answer (`moved`,
+ * #raft-architecture:#67). A follow-up's checks carry `;followup=<origin>`.
+ */
+enum class ActivityAuditFollowupOrigin(val wireValue: String) {
+    Behind("behind"),
+    Moved("moved"),
+}
+
+/** A follow-up an audit's answer asks for (web `AuditFollowup`): its origin and the answer's detail. */
+@RaftCoreInternalApi data class ActivityAuditFollowupAsk(val origin: ActivityAuditFollowupOrigin, val detail: String)
+
+/** Web `followupDetail`: a follow-up's checks say `;followup=behind` / `;followup=moved`. */
+@RaftCoreInternalApi fun activityAuditFollowupDetail(origin: ActivityAuditFollowupOrigin?): String =
+    origin?.let { ";followup=${it.wireValue}" } ?: ""
+
+/** An audited row as the patch left it, and which follow-up read the audit is, if one (web `audit` / `audit.followup`). */
+@RaftCoreInternalApi data class ActivityRowAudit(val moved: Boolean, val followup: ActivityAuditFollowupOrigin?)
 
 /**
  * The attributes web `emitStateTransitionTrace` sends (shared `buildStateTransitionTraceAttrs`
@@ -1230,12 +1251,18 @@ private fun InboxItem.isConversationRow(): Boolean =
      * position (no order). Every conflict, one agreement in [ActivityInPlaceNoopSample] (the counter
      * the list check uses), trigger = why the row was read, scope `row`.
      *
-     * An audit ([audit] set, trigger `position_audit`) is always sent. One whose row moved before
-     * its answer is `not_judged` / `moved`. An audit answer behind the row judges [merged] (the row
-     * once the answer is taken) instead: `match_up_to_answer` or the drift with `_up_to_answer`, and
-     * `;answer_behind=1`; the second value is then true (the caller reads the row once more,
-     * [ActivityAuditFollowupDelayMillis] later). A follow-up whose answer is still behind is
-     * `not_judged` / `answer_behind`. Returns the check to send (null: a sampled-out agreement).
+     * An audit ([audit] set, trigger `position_audit`) always ends in one check. One whose row moved
+     * before its answer (a newer live message, an answer) sends nothing yet and asks for a `moved`
+     * follow-up (#raft-architecture:#67): the caller reads the row once more,
+     * [ActivityAuditFollowupDelayMillis] later, and that answer judges it; a follow-up whose row moved
+     * again too is `not_judged` / `moved` with `;followup=moved`. The caller that cannot schedule the
+     * follow-up records the audit `not_judged` / `moved` itself, with the returned detail.
+     *
+     * An audit answer behind the row judges [merged] (the row once the answer is taken) instead:
+     * `match_up_to_answer` or the drift with `_up_to_answer`, and `;answer_behind=1`; it then asks for
+     * a `behind` follow-up, judged in full. A follow-up whose answer is still behind is
+     * `not_judged` / `answer_behind`. Returns the check to send (null: none, or a sampled-out
+     * agreement) and the follow-up asked for, if any.
      */
     fun checkRow(
         local: InboxItem,
@@ -1245,17 +1272,20 @@ private fun InboxItem.isConversationRow(): Boolean =
         audit: ActivityRowAudit?,
         merged: InboxItem?,
         mergeNote: String
-    ): Pair<ActivityInPlaceCheck?, Boolean> {
+    ): Pair<ActivityInPlaceCheck?, ActivityAuditFollowupAsk?> {
         val localSeq = local.latestActivitySeq
         val servedSeq = served.latestActivitySeq
-        val followup = if (audit?.followup == true) ";followup=1" else ""
+        val followup = activityAuditFollowupDetail(audit?.followup)
         val detail =
             ";unread=${local.unreadCount}/${served.unreadCount}" +
                 ";mention=${if (local.hasMention) 1 else 0}/${if (served.hasMention) 1 else 0}" +
                 ";position=${localSeq ?: "-"}/${servedSeq ?: "-"}$followup"
-        if (audit?.moved == true) return notJudged(local, ActivityAuditNotJudgedCause.Moved, backend, detail) to false
+        if (audit?.moved == true) {
+            if (audit.followup == null) return null to ActivityAuditFollowupAsk(ActivityAuditFollowupOrigin.Moved, detail)
+            return notJudged(local, ActivityAuditNotJudgedCause.Moved, backend, detail) to null
+        }
         val behind = audit != null && localSeq != null && servedSeq != null && compareActivitySeq(servedSeq, localSeq) < 0
-        if (behind && audit!!.followup) return notJudged(local, ActivityAuditNotJudgedCause.AnswerBehind, backend, detail) to false
+        if (behind && audit!!.followup != null) return notJudged(local, ActivityAuditNotJudgedCause.AnswerBehind, backend, detail) to null
         val judged = if (behind && merged != null) merged else served
         val judgedSeq = judged.latestActivitySeq
         val now = nowMillis()
@@ -1296,11 +1326,11 @@ private fun InboxItem.isConversationRow(): Boolean =
                 now = now,
                 field = field,
                 checkId = checkId,
-            ) to false
+            ) to null
         }
         val agrees = drift.isEmpty()
         val sampled = agrees && audit == null
-        if (sampled && noopChecks++ % ActivityInPlaceNoopSample != 0L) return null to false
+        if (sampled && noopChecks++ % ActivityInPlaceNoopSample != 0L) return null to null
         val upToAnswer = behind && merged != null
         val result = (if (agrees) "match" else drift.joinToString("+")) + if (upToAnswer) "_up_to_answer" else ""
         val conflictField = if (agrees) null else classifyInPlaceDriftField(drift)
@@ -1319,7 +1349,7 @@ private fun InboxItem.isConversationRow(): Boolean =
             notJudgedCause = null,
             now = now,
             field = conflictField,
-        ) to upToAnswer
+        ) to if (upToAnswer) ActivityAuditFollowupAsk(ActivityAuditFollowupOrigin.Behind, detail) else null
     }
 
     /**
@@ -1407,9 +1437,12 @@ private fun String.outcomeDetailField(key: String): String? {
     return null
 }
 
-/** True when this check is already an audit follow-up (`;followup=1`) or a selected-read follow-up (`;selected_followup=1`). */
+/**
+ * True when this check is already an audit follow-up (`;followup=behind` / `;followup=moved`, or the
+ * older `;followup=1`) or a selected-read follow-up (`;selected_followup=1`).
+ */
 @RaftCoreInternalApi fun ActivityInPlaceCheck.isFollowupCheck(): Boolean =
-    outcomeDetail.outcomeDetailField("followup") == "1" ||
+    outcomeDetail.outcomeDetailField("followup") != null ||
         outcomeDetail.outcomeDetailField("selected_followup") == "1"
 
 /**

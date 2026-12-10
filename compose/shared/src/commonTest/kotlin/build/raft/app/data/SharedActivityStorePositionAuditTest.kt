@@ -20,6 +20,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
@@ -189,22 +190,98 @@ class SharedActivityStorePositionAuditTest {
         assertEquals(19, f.row(channelRow.key).unreadCount, "the answer is taken")
     }
 
-    @Test
-    fun anAuditedRowThatMovesBeforeItsAnswerIsNotJudged() = runTest {
+    /** The row after a 21st live message (seq 31), as the server would serve it. */
+    private val servedAt31 = channelRow.copy(unreadCount = 21, latestActivitySeq = "31", readStateLatestActivitySeq = "31")
+
+    /** An audit (the 20th live message) whose row moves (seq 31) before its answer (at 30). */
+    private fun TestScope.movedAudit(): Fixture {
         val f = loadedStore(listOf(snapshot(listOf(channelRow))))
         applyLive(f, 20)
         untilRowRead()
         applyLive(f, 1, from = 31L)
         f.inbox.rowAnswer!!.complete(DataResult.Content(snapshot(listOf(servedAt30))))
         runCurrent()
+        return f
+    }
+
+    @Test
+    fun anAuditedRowThatMovesBeforeItsAnswerIsReadOnceMoreAndJudgedOnThat() = runTest {
+        // #raft-architecture:#67 (web slock #18836): no check yet, a follow-up read instead.
+        val f = movedAudit()
+        assertEquals(emptyList(), f.audits)
+        untilRowRead()
+        assertEquals(1, f.inbox.rowReads.size, "the follow-up waits ActivityAuditFollowupDelayMillis")
+
+        advanceTimeBy(ActivityAuditFollowupDelayMillis + 1L)
+        untilRowRead()
+        assertEquals(listOf(InboxFetchReason.PositionAudit, InboxFetchReason.PositionAudit), f.inbox.rowReads.map { it.reason })
+        f.inbox.rowAnswer!!.complete(DataResult.Content(snapshot(listOf(servedAt31))))
+        runCurrent()
+
+        val check = f.audits.single()
+        assertEquals("match", check.result)
+        assertEquals(1, check.sampleRate)
+        assertEquals(
+            "trigger=position_audit;existed=1;result=match;unread=21/21;mention=0/0;position=31/31;followup=moved" +
+                ";reread=position;age_ms=0;read_state=0",
+            check.outcomeDetail
+        )
+        assertTrue(check.isFollowupCheck())
+    }
+
+    @Test
+    fun aMovedAuditsFollowupThatMovesAgainIsNotJudgedMoved() = runTest {
+        val f = movedAudit()
+        advanceTimeBy(ActivityAuditFollowupDelayMillis + 1L)
+        untilRowRead()
+        applyLive(f, 1, from = 32L)
+        f.inbox.rowAnswer!!.complete(DataResult.Content(snapshot(listOf(servedAt31))))
+        runCurrent()
 
         val check = f.audits.single()
         assertEquals("not_judged" to ActivityAuditNotJudgedCause.Moved, check.result to check.notJudgedCause)
         assertEquals(
-            "trigger=position_audit;existed=1;result=not_judged;cause=moved;unread=21/20;mention=0/0;position=31/30" +
+            "trigger=position_audit;existed=1;result=not_judged;cause=moved;unread=22/21;mention=0/0;position=32/31;followup=moved" +
                 ";reread=position;age_ms=0;read_state=0",
             check.outcomeDetail
         )
+        // One follow-up only: nothing more is read.
+        advanceTimeBy(ActivityAuditFollowupDelayMillis + 1L)
+        untilRowRead()
+        assertEquals(2, f.inbox.rowReads.size)
+        assertEquals(1, f.audits.size)
+    }
+
+    @Test
+    fun aMovedAuditWhileTheRowsFollowupWaitsEndsNotJudgedAtOnce() = runTest {
+        val f = loadedStore(listOf(snapshot(listOf(channelRow))))
+        applyLive(f, 20)
+        untilRowRead()
+        // Behind: judged up to the answer, and a `behind` follow-up waits for the row.
+        f.inbox.rowAnswer!!.complete(
+            DataResult.Content(snapshot(listOf(servedAt30.copy(unreadCount = 19, latestActivitySeq = "29", readStateLatestActivitySeq = "29"))))
+        )
+        runCurrent()
+        assertEquals("match_up_to_answer", f.audits.single().result)
+
+        // The 40th live message audits again; the row moves (51) before that answer (50).
+        applyLive(f, 20, from = 31L)
+        untilRowRead()
+        applyLive(f, 1, from = 51L)
+        f.inbox.rowAnswer!!.complete(
+            DataResult.Content(snapshot(listOf(channelRow.copy(unreadCount = 40, latestActivitySeq = "50", readStateLatestActivitySeq = "50"))))
+        )
+        runCurrent()
+
+        val dropped = f.audits.last()
+        assertEquals(2, f.audits.size, "every audit scheduled is still one check")
+        assertEquals("not_judged" to ActivityAuditNotJudgedCause.Moved, dropped.result to dropped.notJudgedCause)
+        assertEquals(
+            "trigger=position_audit;existed=1;result=not_judged;cause=moved;unread=41/40;mention=0/0;position=51/50" +
+                ";followup_dropped=1;reread=position;age_ms=0;read_state=0",
+            dropped.outcomeDetail
+        )
+        assertFalse(dropped.isFollowupCheck())
     }
 
     @Test
@@ -281,7 +358,7 @@ class SharedActivityStorePositionAuditTest {
         runCurrent()
         val followup = f.audits.last()
         assertEquals("match", followup.result)
-        assertTrue(followup.outcomeDetail.contains(";position=30/30;followup=1;"), followup.outcomeDetail)
+        assertTrue(followup.outcomeDetail.contains(";position=30/30;followup=behind;"), followup.outcomeDetail)
     }
 
     @Test
@@ -474,12 +551,12 @@ class SharedActivityStorePositionAuditTest {
                 channelRow,
                 ActivityAuditNotJudgedCause.RowUnlisted,
                 backend = "postgres",
-                detail = ";followup=1"
+                detail = activityAuditFollowupDetail(ActivityAuditFollowupOrigin.Behind)
             )
         assertEquals(
             Json.parseToJsonElement(
                 """{"key":{"domain":"inbox","event":"activity:inplace_check","outcome":"noop","entityId":"channel:channel-1"},""" +
-                    """"meta":{"outcomeDetail":"trigger=position_audit;existed=1;result=not_judged;cause=row_unlisted;followup=1;reread=position;age_ms=0;read_state=0",""" +
+                    """"meta":{"outcomeDetail":"trigger=position_audit;existed=1;result=not_judged;cause=row_unlisted;followup=behind;reread=position;age_ms=0;read_state=0",""" +
                     """"touched":1,"timestamp":1000},""" +
                     """"inbox.inplace.trigger":"position_audit","inbox.inplace.row_existed":"true","inbox.inplace.result":"not_judged",""" +
                     """"inbox.inplace.sample_rate":"1","inbox.inplace.scope":"row","inbox.inplace.reread":"position",""" +

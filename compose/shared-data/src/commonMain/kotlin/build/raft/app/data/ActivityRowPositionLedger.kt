@@ -514,13 +514,13 @@ import kotlinx.atomicfu.locks.synchronized
 
 /**
  * A row waiting for its re-read (web `PendingRow`): the first trigger it was asked for with and how
- * many asks it stands for; for an audit, the row as the patch left it ([audit]) and whether it is the
- * follow-up read. [serverId]: the server it was asked on (where a not-judged audit is reported).
+ * many asks it stands for; for an audit, the row as the patch left it ([audit]) and which follow-up
+ * read it is, if one ([followup]). [serverId]: the server it was asked on (where a not-judged audit is reported).
  */
 @RaftCoreInternalApi data class ActivityRowRereadPending(
     val trigger: InboxRefreshTriggerCount,
     val audit: InboxItem? = null,
-    val followup: Boolean = false,
+    val followup: ActivityAuditFollowupOrigin? = null,
     val serverId: String? = null,
     /** Non-null for an insert ask (web `requestRowInsert`): answers that left the row out so far. */
     val insertRetries: Int? = null,
@@ -529,4 +529,9 @@ import kotlinx.atomicfu.locks.synchronized
 )
 
 /** A follow-up audit waiting for its delay (web `followupTimers`). */
-@RaftCoreInternalApi class ActivityAuditFollowup(val job: kotlinx.coroutines.Job, val row: InboxItem, val serverId: String?)
+@RaftCoreInternalApi class ActivityAuditFollowup(
+    val job: kotlinx.coroutines.Job,
+    val row: InboxItem,
+    val serverId: String?,
+    val origin: ActivityAuditFollowupOrigin,
+)
