@@ -241,7 +241,7 @@ class ThreadApiTest {
             ),
             page.comments.map { it.anchor }
         )
-        assertEquals(listOf("1:23", "1:02:05", null, "L3–7", null), page.comments.map { it.anchorLabel })
+        assertEquals(listOf("1:23.456", "1:02:05.000", null, "L3–7", null), page.comments.map { it.anchorLabel })
     }
 
     @Test
