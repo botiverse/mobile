@@ -507,15 +507,7 @@ internal fun MembersListContent(
         ) {
         val lazyMaxWidth = maxWidth
         if (showUsage && agentUsage != null) {
-            // A pull reads the period again; the answer stays on screen while it does.
-            RaftPullToRefresh(
-                isRefreshing = usageState.refreshing,
-                onRefresh = usageState::pullToRefresh,
-                modifier = Modifier.fillMaxSize(),
-                // Not while the first answer loads (its skeleton shows).
-                enabled = usageLoad !is AgentUsageLoadState.Loading,
-                contentAlignment = Alignment.TopCenter,
-            ) {
+            MembersAgentUsagePullToRefresh(state = usageState, loadState = usageLoad) {
             RaftDesignSystemTheme {
                 MembersAgentUsageBody(
                     state = usageState,

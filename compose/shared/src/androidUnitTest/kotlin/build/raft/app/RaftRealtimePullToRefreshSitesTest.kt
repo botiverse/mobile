@@ -9,8 +9,8 @@ import kotlin.test.assertTrue
  * #proj-mobile:#501, #512: which pull-to-refresh call sites follow `mobile_realtime_pull_refresh_off_v0`.
  * The 11 pages realtime keeps current ask [build.raft.app.components.rememberRaftRealtimePagePullToRefreshMode]
  * at every pull box they draw (keeping rubber-band bounce without spinner and running a 10 s
- * debounced silent sync on release when the flag is on); the 4 pages without realtime (Saved,
- * Feedback list and ticket, a channel's Files) never ask, so they keep standard pull-to-refresh
+ * debounced silent sync on release when the flag is on); the 5 pages without realtime (Saved,
+ * Feedback list and ticket, a channel's Files, Members › Agents › Usage) never ask, so they keep standard pull-to-refresh
  * with the flag on. A new pull box must be added to one of the two lists (and, if the page has
  * realtime, ask the resolver).
  */
@@ -68,6 +68,7 @@ class RaftRealtimePullToRefreshSitesTest {
                 "settings/SettingsHomeSaved.kt" to 1, // Saved
                 "settings/SettingsFeedbackTicketsPage.kt" to 2, // Feedback list and ticket
                 "thread/ThreadFilesContent.kt" to 1, // a channel's Files
+                "members/MembersAgentUsageList.kt" to 1, // Members › Agents › Usage (one read per period)
             )
     }
 }

@@ -87,6 +87,7 @@ import build.raft.designsystem.components.RaftMenuLabel
 import build.raft.designsystem.components.RaftMenuSeparator
 import build.raft.designsystem.components.RaftPickerTriggerButton
 import build.raft.designsystem.components.RaftPickerTriggerSize
+import build.raft.designsystem.components.RaftPullToRefresh
 import build.raft.designsystem.components.RaftSectionEyebrow
 import build.raft.designsystem.components.RaftSegment
 import build.raft.designsystem.components.RaftSegmentedControl
@@ -290,6 +291,28 @@ internal fun rememberMembersAgentUsageLoad(
         cached != null -> AgentUsageLoadState.Ready(cached)
         latest != null -> AgentUsageLoadState.Ready(latest)
         else -> AgentUsageLoadState.Loading
+    }
+}
+
+/**
+ * The usage view's pull to refresh: the period read again, its answer on screen meanwhile. Not
+ * while the first answer loads (its skeleton shows). The usage has no realtime, so the pull is
+ * the standard one whatever `mobile_realtime_pull_refresh_off_v0` says.
+ */
+@Composable
+internal fun MembersAgentUsagePullToRefresh(
+    state: MembersAgentUsageListState,
+    loadState: AgentUsageLoadState,
+    content: @Composable () -> Unit,
+) {
+    RaftPullToRefresh(
+        isRefreshing = state.refreshing,
+        onRefresh = state::pullToRefresh,
+        modifier = Modifier.fillMaxSize(),
+        enabled = loadState !is AgentUsageLoadState.Loading,
+        contentAlignment = Alignment.TopCenter,
+    ) {
+        content()
     }
 }
 
