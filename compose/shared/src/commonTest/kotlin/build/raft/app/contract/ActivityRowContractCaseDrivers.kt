@@ -80,6 +80,18 @@ internal val AppActivityRowKnownGaps: Map<String, String> =
             "store harness: its read act is a newer read state, not a stale read ack (reducer and ledger tests cover it)",
     )
 
+/**
+ * Cases whose vendored `knownGaps` entry for the app is stale: the gap closed in botiverse/mobile#6705 (joint
+ * rows by message id and createdAt) and #6703 (the read hold bounded to the read's seq), but the vendored JSON
+ * stays byte-identical to slock, which still lists it. The loader runs them anyway; drop an id once slock's
+ * case drops the entry.
+ */
+internal val AppActivityRowClosedSlockGaps: Set<String> =
+    setOf(
+        "joint_row_keeps_live_unread_until_answer_carries_message_id",
+        "joint_thread_takes_answer_with_more_replies",
+    )
+
 /** One way the app can run a case: [decline] says why it cannot (null = it can). */
 internal class ActivityRowCaseDriver(
     val name: String,
@@ -114,7 +126,7 @@ internal fun planActivityRowCase(case: ActivityRowContractCase): ActivityRowCase
             if (reason != null) misses += "${candidate.name}: $reason"
             reason == null
         }
-    case.knownGaps.firstOrNull { it.client == "app" }?.let { gap ->
+    case.knownGaps.firstOrNull { it.client == "app" && case.id !in AppActivityRowClosedSlockGaps }?.let { gap ->
         return ActivityRowCasePlan.Skip("app gap: ${gap.reason}", driver)
     }
     AppActivityRowKnownGaps[case.id]?.let { reason -> return ActivityRowCasePlan.Skip("app gap: $reason", driver) }
@@ -455,12 +467,29 @@ private fun TestScope.runPositionCase(case: ActivityRowContractCase): List<Strin
                     )
                 )
             }
+            is ActivityRowStep.LocalRead -> {
+                // A read made here, not yet persisted: the prediction, then its confirmed write (the store's
+                // readOverlay hold starts there, ActivityHeldRead.Through the applied seqs). #raft-architecture:#67.
+                val revision = index + 1L
+                h.store.dispatch(
+                    SharedActivityIntent.ApplyReadReceiptPrediction(
+                        ReadReceiptPrediction(readOwner, ChannelId(PositionChannel), revision, ReadReceiptTarget.All)
+                    )
+                )
+                runCurrent()
+                h.store.dispatch(
+                    SharedActivityIntent.ApplyReadReceiptResult(
+                        request = ReadReceiptRequest.All(ChannelId(PositionChannel), readOwner, revision = revision),
+                        succeeded = true,
+                    )
+                )
+                runCurrent()
+            }
             // Listed in AppActivityRowKnownGaps: a read after it would be a newer read state here, not the
             // case's stale ack, so the harness does not drive it.
             ActivityRowStep.MarkUnread -> return listOf("step ${index + 1}: markUnread is not driven by the store harness")
             is ActivityRowStep.ReadState,
             ActivityRowStep.ReadStateGone -> return listOf("step ${index + 1}: read_state_fold act in non-fold case")
-            is ActivityRowStep.LocalRead,
             is ActivityRowStep.Wait -> return listOf("step ${index + 1}: ${step::class.simpleName} is a joint_live act here")
         }
         settle()
