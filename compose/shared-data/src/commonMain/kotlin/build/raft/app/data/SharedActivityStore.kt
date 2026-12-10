@@ -6753,10 +6753,11 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 // kept a 03:44 reply with a fresh time while newer replies, the reader's own
                 // included, were served).
                 // #raft-architecture:#67 (Tenny 52bcc443): a joint row's served seq and the socket's are two
-                // sequences, never compared. While the patch put unread there, the answer has caught up only when
-                // it carries the live message (by id) or more replies; else the stale-list bound decides.
+                // sequences, never compared. The answer has caught up only when it carries the live message (by
+                // id) or more replies; else the stale-list bound decides (web jointThreadKept). The kept count is
+                // the live one only where the patch put unread there (inPlaceUnread), as below.
                 val caughtUp =
-                    if (canonical.isJointActivityRow() && localVersion.inPlaceUnread) {
+                    if (canonical.isJointActivityRow()) {
                         canonical.replyCount > localVersion.replyCount || canonical.latestActivityMessageId == localVersion.marker
                     } else {
                         canonical.replyCount > localVersion.replyCount ||
@@ -6868,10 +6869,10 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             ).let { held -> if (localVersion.inPlaceUnread) held.withUnreadOf(current) else held }
         }
         val localSeq = localVersion.seq
-        // #raft-architecture:#67 (Tenny 52bcc443): a joint row's served seq is not the socket's sequence. While the
-        // patch put unread there, the answer has caught up only when it carries the live message (by id).
+        // #raft-architecture:#67 (Tenny 52bcc443): a joint row's served seq is not the socket's sequence. The answer
+        // has caught up only when it carries the live message (by id; web jointAnswerCaughtUp).
         val caughtUp =
-            if (canonical.isJointActivityRow() && localVersion.inPlaceUnread) {
+            if (canonical.isJointActivityRow()) {
                 canonical.lastMessageId == localVersion.marker || canonical.latestActivityMessageId == localVersion.marker
             } else {
                 canonical.latestActivitySeq == null || compareActivitySeq(canonical.latestActivitySeq, localSeq) >= 0
@@ -9306,7 +9307,14 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         for (item in this) {
             // An already-read row keeps its entry: a later stale copy may still
             // carry the pre-read unread state for the same activity marker.
-            if (item.unreadCount <= 0 || !readOverlay.holds(owner, item)) {
+            if (item.unreadCount <= 0) {
+                // #raft-architecture:#67: a joint row served read at the message read here has the read: its hold
+                // ends (jointReadHoldEnds; web applyJointOpenReadHolds). Other rows keep theirs, as below.
+                if (!item.hasMention && item.isJointActivityRow()) readOverlay.holds(owner, item)
+                reconciled += item
+                continue
+            }
+            if (!readOverlay.holds(owner, item)) {
                 reconciled += item
                 continue
             }

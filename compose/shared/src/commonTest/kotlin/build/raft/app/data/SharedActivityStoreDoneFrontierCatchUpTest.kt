@@ -215,6 +215,10 @@ class SharedActivityStoreDoneFrontierCatchUpTest {
                 doneFrontierSeq = "10",
                 channelKind = ConversationKind.Joint,
                 channelType = "joint",
+            ).copy(
+                // #raft-architecture:#67 (Tenny 9959d843): a joint row takes a live message created after its
+                // latest message as served (message()'s default time is 2026-07-13T03:00:00Z).
+                lastMessageAt = "2026-07-13T02:00:00Z",
             )
         val inbox = RecordingDoneInbox(snapshot(listOf(jointRow)))
         val traces = mutableListOf<Pair<String, ActivityDoneTraceEvent>>()

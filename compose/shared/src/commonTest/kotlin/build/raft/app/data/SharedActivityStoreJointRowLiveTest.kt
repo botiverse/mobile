@@ -5,6 +5,7 @@ import build.raft.app.model.ConversationKind
 import build.raft.app.model.MessageId
 import build.raft.app.model.MessageNew
 import build.raft.app.model.ServerId
+import build.raft.app.model.parseRaftTimestampEpochMillisOrNull
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
@@ -17,8 +18,9 @@ import kotlin.test.assertEquals
 /**
  * #raft-architecture:#67 (Tenny 52bcc443): a joint row's served `latestActivitySeq` (storage) and a socket message's
  * seq are two sequences and are never compared. A live message's +1 on a joint row stays until a served row carries
- * that message by id (the 90 s stale-list bound stays the fallback), and a read of the patched row holds against a
- * served copy that is behind or carries that same message, so a background answer does not undo it.
+ * that message by id (the 90 s stale-list bound stays the fallback), and a read here holds against an answer at that
+ * message or an older one, ending only when an answer shows it read or has a newer message by the server's createdAt
+ * (slock #18851, shared rule `joint_live`).
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class SharedActivityStoreJointRowLiveTest {
@@ -120,29 +122,89 @@ class SharedActivityStoreJointRowLiveTest {
         assertEquals("51" to 1, store.row(jointThread.key).let { it.latestActivitySeq to it.unreadCount })
     }
 
-    @Test
-    fun aReadOfAPatchedJointRowIsNotUndoneByABackgroundAnswer() = runTest {
-        // AndyLok (#67 ac9589e7): in_place_patch 0→1, local_read 1→0, then an answer 0→1 within a second.
-        val (store, inbox) = gatedStore(jointChannel)
-        store.dispatch(liveChannel())
-        runCurrent()
+    private fun TestScope.readHere(store: SharedActivityStore) {
         store.dispatch(
             SharedActivityIntent.ApplyReadReceiptPrediction(
                 ReadReceiptPrediction(ReadReceiptOwner("production", "user-1", "server-1"), ChannelId("joint-1"), 1L, ReadReceiptTarget.All)
             )
         )
         runCurrent()
+    }
+
+    @Test
+    fun aReadOfAPatchedJointRowIsHeldByMessageIdAndTimeNeverBySeq() = runTest {
+        // AndyLok (#67 ac9589e7): in_place_patch 0→1, local_read 1→0, then an answer 0→1 within a second.
+        // Shared joint_live rule 3 (slock #18851, web applyJointOpenReadHolds).
+        val (store, inbox) = gatedStore(jointChannel)
+        store.dispatch(liveChannel())
+        runCurrent()
+        readHere(store)
         assertEquals(0, store.row(jointChannel.key).unreadCount)
 
-        // Still behind (storage 10, before m-11) and counting from before the read.
+        // An older message's answer (m-10 is the served latest before the live m-11), counting from before the read.
         answer(store, inbox, jointChannel.copy(unreadCount = 1))
-        assertEquals(0, store.row(jointChannel.key).unreadCount, "behind")
-        // Carries m-11 at a storage seq numerically past the socket's, the read not in it yet.
-        answer(store, inbox, jointChannel.copy(latestActivitySeq = "50", readStateLatestActivitySeq = "50", lastMessageId = MessageId("m-11"), unreadCount = 1))
-        assertEquals(0, store.row(jointChannel.key).unreadCount, "carries the message read")
-        // A message after the read (another id, past the served seq held) counts.
-        answer(store, inbox, jointChannel.copy(latestActivitySeq = "52", readStateLatestActivitySeq = "52", lastMessageId = MessageId("m-13"), unreadCount = 1))
-        assertEquals(1, store.row(jointChannel.key).unreadCount, "newer activity")
+        assertEquals(0, store.row(jointChannel.key).unreadCount, "older message")
+        // At the message read (by id), the read not in it yet, at a storage seq numerically past the socket's.
+        val atRead = jointChannel.copy(latestActivitySeq = "50", readStateLatestActivitySeq = "50", lastMessageId = MessageId("m-11"), lastMessageAt = LIVE_AT)
+        answer(store, inbox, atRead.copy(unreadCount = 1))
+        assertEquals(0, store.row(jointChannel.key).unreadCount, "at the message read")
+        // Another message whose time is unknown, at a higher seq: not newer, held.
+        answer(store, inbox, atRead.copy(latestActivitySeq = "52", lastMessageId = MessageId("m-12"), lastMessageAt = null, unreadCount = 1))
+        assertEquals(0, store.row(jointChannel.key).unreadCount, "time unknown")
+        // Served read at the message read: the server has the read, the hold ends.
+        answer(store, inbox, atRead.copy(unreadCount = 0))
+        answer(store, inbox, atRead.copy(unreadCount = 1))
+        assertEquals(1, store.row(jointChannel.key).unreadCount, "hold ended on the served read")
+    }
+
+    @Test
+    fun aJointReadHoldEndsOnANewerMessageByTimeNotBySeq() = runTest {
+        // A served unread row read here (no live patch, so no live keep in play).
+        val (store, inbox) = gatedStore(jointChannel.copy(unreadCount = 1))
+        readHere(store)
+        assertEquals(0, store.row(jointChannel.key).unreadCount)
+        // Another message at a storage seq far past the one read, created before it: not newer, held.
+        answer(
+            store,
+            inbox,
+            jointChannel.copy(latestActivitySeq = "90", readStateLatestActivitySeq = "90", lastMessageId = MessageId("m-9"), lastMessageAt = "2026-07-13T01:00:00Z", unreadCount = 2)
+        )
+        assertEquals(0, store.row(jointChannel.key).unreadCount, "older by time, higher seq")
+        // At a lower storage seq, created after the message read: newer, the answer is taken.
+        answer(
+            store,
+            inbox,
+            jointChannel.copy(latestActivitySeq = "9", readStateLatestActivitySeq = "9", lastMessageId = MessageId("m-13"), lastMessageAt = "2026-07-13T04:00:00Z", unreadCount = 1)
+        )
+        assertEquals(1 to MessageId("m-13"), store.row(jointChannel.key).let { it.unreadCount to it.lastMessageId }, "newer by time")
+    }
+
+    @Test
+    fun aJointRowsLiveMessageIsKeptByIdWhenItDidNotCount() = runTest {
+        // In-place counting off: the patch moves the message, not the count. Kept by id all the same (web
+        // preserveNewerChannelActivity / jointAnswerCaughtUp), never by the served seq against the socket's.
+        val inbox = GatedInbox(snapshot(listOf(jointChannel)))
+        val store =
+            activityStore(
+                scope = backgroundScope,
+                inboxRepository = inbox,
+                realtimeBackgroundRefreshIntervalMillis = ActivityRealtimeBackgroundRefreshIntervalMillis,
+                nowMillis = { testScheduler.currentTime },
+                inboxInPlaceEnabled = { false },
+                inboxRowPositionEnabled = { true },
+            )
+        store.dispatch(SharedActivityIntent.LoadInitial)
+        runCurrent()
+        store.dispatch(SharedActivityIntent.Refresh)
+        runCurrent()
+        store.dispatch(liveChannel())
+        runCurrent()
+        assertEquals(MessageId("m-11"), store.row(jointChannel.key).lastMessageId)
+        inbox.listAnswer!!.complete(DataResult.Content(snapshot(listOf(jointChannel.copy(latestActivitySeq = "50", readStateLatestActivitySeq = "50", unreadCount = 1)))))
+        runCurrent()
+        assertEquals(MessageId("m-11") to 1, store.row(jointChannel.key).let { it.lastMessageId to it.unreadCount }, "kept, the answer's count")
+        answer(store, inbox, jointChannel.copy(latestActivitySeq = "51", readStateLatestActivitySeq = "51", lastMessageId = MessageId("m-11"), lastMessageAt = LIVE_AT, unreadCount = 1))
+        assertEquals("51", store.row(jointChannel.key).latestActivitySeq, "caught up by id")
     }
 
     @Test
@@ -183,6 +245,21 @@ class SharedActivityStoreJointRowLiveTest {
         assertEquals(false, jointChannel.copy(latestActivitySeq = "9", readStateLatestActivitySeq = "9").activityOverlayMarker().isNewerThan(held))
         assertEquals(false, patched.copy(readStateLatestActivitySeq = "50").activityOverlayMarker().isNewerThan(held))
         assertEquals(true, jointChannel.copy(readStateLatestActivitySeq = "52", lastMessageId = MessageId("m-13")).activityOverlayMarker().isNewerThan(held))
+    }
+
+    @Test
+    fun aJointReadHoldEndsByIdAndTimeOnly() {
+        val read = jointChannel.copy(lastMessageId = MessageId("m-11"), lastMessageAt = LIVE_AT, unreadCount = 1).activityOverlayMarker()
+        assertEquals(parseRaftTimestampEpochMillisOrNull(LIVE_AT), read.at)
+        fun ends(served: InboxItem) = jointReadHoldEnds(served, read)
+        val atRead = jointChannel.copy(lastMessageId = MessageId("m-11"), lastMessageAt = LIVE_AT, readStateLatestActivitySeq = "50")
+        assertEquals(false, ends(atRead.copy(unreadCount = 1)), "at the message read, still unread")
+        assertEquals(false, ends(atRead.copy(unreadCount = 0, hasMention = true)), "at the message read, an @ still on")
+        assertEquals(true, ends(atRead.copy(unreadCount = 0)), "served read at the message read")
+        assertEquals(false, ends(jointChannel.copy(unreadCount = 1, readStateLatestActivitySeq = "99")), "older message, higher seq")
+        assertEquals(false, ends(atRead.copy(lastMessageId = MessageId("m-12"), lastMessageAt = LIVE_AT, unreadCount = 1)), "same time")
+        assertEquals(false, ends(atRead.copy(lastMessageId = MessageId("m-12"), lastMessageAt = null, unreadCount = 1)), "time unknown")
+        assertEquals(true, ends(atRead.copy(lastMessageId = MessageId("m-12"), lastMessageAt = "2026-07-13T04:00:00Z", readStateLatestActivitySeq = "1")), "newer by time")
     }
 
     private companion object {

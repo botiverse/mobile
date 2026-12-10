@@ -5,6 +5,7 @@ import build.raft.app.isJointActivityRow
 
 import build.raft.app.model.InboxItemKind
 import build.raft.app.model.MessageId
+import build.raft.app.model.parseRaftTimestampEpochMillisOrNull
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlin.time.TimeSource
@@ -125,6 +126,12 @@ import kotlin.time.TimeSource
      * only when it is past [seq] and is another message (see [isNewerThan]).
      */
     val joint: Boolean = false,
+    /**
+     * #raft-architecture:#67 (Tenny 9959d843), a joint row only: the server-stored createdAt (epoch ms) of [anchor],
+     * the row's latest message (a channel or DM row's `lastMessageAt`, a thread row's `latestActivityAt`); null when
+     * unknown. A joint read hold ends on a newer message by this time, never by seq ([jointReadHoldEnds]).
+     */
+    val at: Long? = null,
 ) {
     /** No frontier and no anchor: nothing to compare against, so no hold (web parity). */
     val hasFrontier: Boolean get() = seq != null || anchor != null
@@ -149,7 +156,26 @@ import kotlin.time.TimeSource
         isThread = kind == InboxItemKind.Thread,
         storageFrontier = doneFrontierSeqPresent || kind == InboxItemKind.Object,
         joint = isJointActivityRow(),
+        at = if (isJointActivityRow()) parseRaftTimestampEpochMillisOrNull(jointLatestMessageAt()) else null,
     )
+
+/** A joint row's latest message's server-stored createdAt: a thread row's `latestActivityAt`, else `lastMessageAt`. */
+@RaftCoreInternalApi fun InboxItem.jointLatestMessageAt(): String? =
+    if (kind == InboxItemKind.Thread) latestActivityAt else lastMessageAt
+
+/**
+ * #raft-architecture:#67 (AndyLok ac9589e7, Tenny 9959d843; web `applyJointOpenReadHolds`, shared rule 3 of
+ * `joint_live`): whether an answer ([served]) ends a read made here on a joint row ([held]). It ends when the answer
+ * shows the row read at the message read (by id: the server has the read), or has a newer message by the server's
+ * createdAt. An answer at the message read that is still unread, or at an older message, or whose time (or the held
+ * one) is unknown keeps the hold: never by seq, the live and served seqs being two sequences.
+ */
+@RaftCoreInternalApi fun jointReadHoldEnds(served: InboxItem, held: ActivityOverlayMarker): Boolean {
+    val marker = served.activityOverlayMarker()
+    val atRead = marker.anchor == held.anchor
+    if (atRead) return served.unreadCount <= 0 && !served.hasMention
+    return held.at != null && marker.at != null && marker.at > held.at
+}
 
 /**
  * True only for activity strictly newer than the held marker. A lagging list can
@@ -373,7 +399,13 @@ import kotlin.time.TimeSource
             val scoped = entries[owner] ?: return@synchronized false
             val entry = scoped[item.key] ?: return@synchronized false
             val expired = nowMillis() > entry.expiresAtMillis
-            if (expired || item.activityOverlayMarker().isNewerThan(entry.marker)) {
+            val released =
+                if (entry.marker.joint && entry.marker.anchor != null) {
+                    jointReadHoldEnds(item, entry.marker)
+                } else {
+                    item.activityOverlayMarker().isNewerThan(entry.marker)
+                }
+            if (expired || released) {
                 removeLocked(owner, item.key)
                 false
             } else {
