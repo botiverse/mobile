@@ -3141,6 +3141,9 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
      */
     private fun InboxItem.advancedActivityFrontier(realtimeSeq: Long?): String? {
         val existing = readStateLatestActivitySeq ?: return null
+        // #raft-architecture:#67: a joint row's frontier is the served (storage) sequence; a socket seq is another
+        // one. The marker stays served, and its read/Done hold knows the live message by id (activityOverlayMarker).
+        if (isJointActivityRow()) return existing
         // A storage-frontier Done (`doneFrontierSeq` present) covers only the
         // served frontier, so the marker stays on the served row (web never
         // moves it on a socket patch); legacy Done covers latest-at-request.
@@ -6728,15 +6731,22 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 // count/marker rule alone never let the served row back in (fb-c04c1199: the row
                 // kept a 03:44 reply with a fresh time while newer replies, the reader's own
                 // included, were served).
-                if (
-                    canonical.replyCount > localVersion.replyCount ||
-                    (
-                        canonical.replyCount == localVersion.replyCount &&
-                            canonical.latestActivityMessageId == localVersion.marker
-                        ) ||
-                    canonical.servesNewerActivityThan(current) ||
-                    canonical.reachesRealtimeSeq(localVersion)
-                ) {
+                // #raft-architecture:#67 (Tenny 52bcc443): a joint row's served seq and the socket's are two
+                // sequences, never compared. While the patch put unread there, the answer has caught up only when
+                // it carries the live message (by id) or more replies; else the stale-list bound decides.
+                val caughtUp =
+                    if (canonical.isJointActivityRow() && localVersion.inPlaceUnread) {
+                        canonical.replyCount > localVersion.replyCount || canonical.latestActivityMessageId == localVersion.marker
+                    } else {
+                        canonical.replyCount > localVersion.replyCount ||
+                            (
+                                canonical.replyCount == localVersion.replyCount &&
+                                    canonical.latestActivityMessageId == localVersion.marker
+                                ) ||
+                            canonical.servesNewerActivityThan(current) ||
+                            canonical.reachesRealtimeSeq(localVersion)
+                    }
+                if (caughtUp) {
                     realtimeHighWater.remove(canonical.key)
                     return@map canonical
                 }
@@ -6837,14 +6847,21 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             ).let { held -> if (localVersion.inPlaceUnread) held.withUnreadOf(current) else held }
         }
         val localSeq = localVersion.seq
+        // #raft-architecture:#67 (Tenny 52bcc443): a joint row's served seq is not the socket's sequence. While the
+        // patch put unread there, the answer has caught up only when it carries the live message (by id).
+        val caughtUp =
+            if (canonical.isJointActivityRow() && localVersion.inPlaceUnread) {
+                canonical.lastMessageId == localVersion.marker || canonical.latestActivityMessageId == localVersion.marker
+            } else {
+                canonical.latestActivitySeq == null || compareActivitySeq(canonical.latestActivitySeq, localSeq) >= 0
+            }
         if (
             current == null ||
             localSeq == null ||
             current.latestActivitySeq != localSeq ||
             holdLapsed ||
             canonical.latestHiddenForMe ||
-            canonical.latestActivitySeq == null ||
-            compareActivitySeq(canonical.latestActivitySeq, localSeq) >= 0
+            caughtUp
         ) {
             realtimeHighWater.remove(canonical.key)
             return canonical

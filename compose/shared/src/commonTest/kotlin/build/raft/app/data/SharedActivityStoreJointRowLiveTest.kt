@@ -1,0 +1,149 @@
+package build.raft.app.data
+
+import build.raft.app.model.ChannelId
+import build.raft.app.model.ConversationKind
+import build.raft.app.model.MessageId
+import build.raft.app.model.MessageNew
+import build.raft.app.model.ServerId
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+
+/**
+ * #raft-architecture:#67 (Tenny 52bcc443): a joint row's served `latestActivitySeq` (storage) and a socket message's
+ * seq are two sequences and are never compared. A live message's +1 on a joint row stays until a served row carries
+ * that message by id (the 90 s stale-list bound stays the fallback), and a read of the patched row holds against a
+ * served copy that is behind or carries that same message, so a background answer does not undo it.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+class SharedActivityStoreJointRowLiveTest {
+    /** The first list read answers at once; each later one waits for [listAnswer] (a read in flight). */
+    private class GatedInbox(private val initial: InboxSnapshot) : InboxRepository by FakeInboxRepository(listOf(initial)) {
+        private var listReads = 0
+        var listAnswer: CompletableDeferred<DataResult<InboxSnapshot>>? = null
+
+        override suspend fun loadInitial(serverId: ServerId, filter: InboxFilter, limit: Int): DataResult<InboxSnapshot> {
+            if (listReads++ == 0) return DataResult.Content(initial)
+            val answer = CompletableDeferred<DataResult<InboxSnapshot>>()
+            listAnswer = answer
+            return answer.await()
+        }
+    }
+
+    private fun TestScope.gatedStore(initial: InboxItem): Pair<SharedActivityStore, GatedInbox> {
+        val inbox = GatedInbox(snapshot(listOf(initial)))
+        val store =
+            activityStore(
+                scope = backgroundScope,
+                inboxRepository = inbox,
+                realtimeBackgroundRefreshIntervalMillis = ActivityRealtimeBackgroundRefreshIntervalMillis,
+                nowMillis = { testScheduler.currentTime },
+                inboxInPlaceEnabled = { true },
+                inboxRowPositionEnabled = { true },
+            )
+        store.dispatch(SharedActivityIntent.LoadInitial)
+        runCurrent()
+        return store to inbox
+    }
+
+    /** Served at storage seq 10; the socket's seqs for its messages are another sequence (11 here). */
+    private val jointChannel =
+        activityItem("joint-1").copy(
+            channelKind = ConversationKind.Joint,
+            channelType = "joint",
+            latestActivitySeq = "10",
+            readStateLatestActivitySeq = "10",
+        )
+    private val jointThread =
+        threadItem("thread-1").copy(parentChannelType = "joint", replyCount = 2, latestActivitySeq = "20", readStateLatestActivitySeq = "20")
+
+    private fun liveChannel() = SharedActivityIntent.ApplyRealtimeEvent(MessageNew(message("m-11", channelId = "joint-1", seq = 11L)))
+
+    private fun liveReply() = SharedActivityIntent.ApplyRealtimeEvent(MessageNew(message("r-21", channelId = "thread-1", seq = 21L)))
+
+    private fun SharedActivityStore.row(key: String): InboxItem = state.value.items.first { it.key == key }
+
+    private fun TestScope.answer(store: SharedActivityStore, inbox: GatedInbox, row: InboxItem) {
+        store.dispatch(SharedActivityIntent.Refresh)
+        runCurrent()
+        inbox.listAnswer!!.complete(DataResult.Content(snapshot(listOf(row))))
+        runCurrent()
+    }
+
+    @Test
+    fun aJointChannelAnswerWithAHigherSeqButNotTheLiveMessageKeepsTheUnread() = runTest {
+        val (store, inbox) = gatedStore(jointChannel)
+        store.dispatch(SharedActivityIntent.Refresh)
+        runCurrent()
+        store.dispatch(liveChannel())
+        runCurrent()
+        assertEquals(1, store.row(jointChannel.key).unreadCount)
+        // In flight before the patch: storage seq 50 (numerically past the socket's 11), without m-11.
+        inbox.listAnswer!!.complete(DataResult.Content(snapshot(listOf(jointChannel.copy(latestActivitySeq = "50", readStateLatestActivitySeq = "50")))))
+        runCurrent()
+        assertEquals(1 to MessageId("m-11"), store.row(jointChannel.key).let { it.unreadCount to it.lastMessageId })
+
+        // An answer that carries m-11 has caught up: it is taken as served.
+        answer(store, inbox, jointChannel.copy(latestActivitySeq = "51", readStateLatestActivitySeq = "51", lastMessageId = MessageId("m-11"), unreadCount = 1))
+        assertEquals("51" to 1, store.row(jointChannel.key).let { it.latestActivitySeq to it.unreadCount })
+    }
+
+    @Test
+    fun aJointThreadAnswerWithAHigherSeqButNotTheLiveReplyKeepsTheUnread() = runTest {
+        val (store, inbox) = gatedStore(jointThread)
+        store.dispatch(SharedActivityIntent.Refresh)
+        runCurrent()
+        store.dispatch(liveReply())
+        runCurrent()
+        assertEquals(1, store.row(jointThread.key).unreadCount)
+        inbox.listAnswer!!.complete(DataResult.Content(snapshot(listOf(jointThread.copy(latestActivitySeq = "50", readStateLatestActivitySeq = "50")))))
+        runCurrent()
+        assertEquals(1 to MessageId("r-21"), store.row(jointThread.key).let { it.unreadCount to it.latestActivityMessageId })
+
+        answer(
+            store,
+            inbox,
+            jointThread.copy(latestActivitySeq = "51", readStateLatestActivitySeq = "51", latestActivityMessageId = MessageId("r-21"), replyCount = 3, unreadCount = 1)
+        )
+        assertEquals("51" to 1, store.row(jointThread.key).let { it.latestActivitySeq to it.unreadCount })
+    }
+
+    @Test
+    fun aReadOfAPatchedJointRowIsNotUndoneByABackgroundAnswer() = runTest {
+        // AndyLok (#67 ac9589e7): in_place_patch 0→1, local_read 1→0, then an answer 0→1 within a second.
+        val (store, inbox) = gatedStore(jointChannel)
+        store.dispatch(liveChannel())
+        runCurrent()
+        store.dispatch(
+            SharedActivityIntent.ApplyReadReceiptPrediction(
+                ReadReceiptPrediction(ReadReceiptOwner("production", "user-1", "server-1"), ChannelId("joint-1"), 1L, ReadReceiptTarget.All)
+            )
+        )
+        runCurrent()
+        assertEquals(0, store.row(jointChannel.key).unreadCount)
+
+        // Still behind (storage 10, before m-11) and counting from before the read.
+        answer(store, inbox, jointChannel.copy(unreadCount = 1))
+        assertEquals(0, store.row(jointChannel.key).unreadCount, "behind")
+        // Carries m-11 at a storage seq numerically past the socket's, the read not in it yet.
+        answer(store, inbox, jointChannel.copy(latestActivitySeq = "50", readStateLatestActivitySeq = "50", lastMessageId = MessageId("m-11"), unreadCount = 1))
+        assertEquals(0, store.row(jointChannel.key).unreadCount, "carries the message read")
+        // A message after the read (another id, past the served seq held) counts.
+        answer(store, inbox, jointChannel.copy(latestActivitySeq = "52", readStateLatestActivitySeq = "52", lastMessageId = MessageId("m-13"), unreadCount = 1))
+        assertEquals(1, store.row(jointChannel.key).unreadCount, "newer activity")
+    }
+
+    @Test
+    fun aJointRowsReadMarkerStaysOnTheServedSequenceAndKnowsTheLiveMessageById() {
+        val patched = jointChannel.copy(lastMessageId = MessageId("m-11"), unreadCount = 1)
+        val held = patched.activityOverlayMarker()
+        assertEquals(Triple("10", MessageId("m-11"), true), Triple(held.seq, held.anchor, held.joint))
+        assertEquals(false, jointChannel.copy(latestActivitySeq = "9", readStateLatestActivitySeq = "9").activityOverlayMarker().isNewerThan(held))
+        assertEquals(false, patched.copy(readStateLatestActivitySeq = "50").activityOverlayMarker().isNewerThan(held))
+        assertEquals(true, jointChannel.copy(readStateLatestActivitySeq = "52", lastMessageId = MessageId("m-13")).activityOverlayMarker().isNewerThan(held))
+    }
+}

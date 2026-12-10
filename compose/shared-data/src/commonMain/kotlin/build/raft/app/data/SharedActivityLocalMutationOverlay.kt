@@ -1,6 +1,7 @@
 package build.raft.app.data
 
 import build.raft.app.RaftCoreInternalApi
+import build.raft.app.isJointActivityRow
 
 import build.raft.app.model.InboxItemKind
 import build.raft.app.model.MessageId
@@ -117,7 +118,13 @@ import kotlin.time.TimeSource
      * (web `inboxMarkerIsNewer` is seq-only); the reply-count guard below is
      * for rows whose seq a patch may have left behind its reply count.
      */
-    val storageFrontier: Boolean = false
+    val storageFrontier: Boolean = false,
+    /**
+     * #raft-architecture:#67 (Tenny 52bcc443): a joint row. Its [seq] is the served (storage) sequence, which a socket
+     * patch never moves, and [anchor] is the message the row showed, a live one included: served activity is newer
+     * only when it is past [seq] and is another message (see [isNewerThan]).
+     */
+    val joint: Boolean = false,
 ) {
     /** No frontier and no anchor: nothing to compare against, so no hold (web parity). */
     val hasFrontier: Boolean get() = seq != null || anchor != null
@@ -131,10 +138,17 @@ import kotlin.time.TimeSource
             } else {
                 readStateLatestActivitySeq?.takeIf(::isCanonicalActivitySeq)
             },
-        anchor = latestActivityMessageId ?: lastMessageId ?: parentMessageId,
+        anchor =
+            if (isJointActivityRow() && kind != InboxItemKind.Thread) {
+                // A live patch moves a channel row's last message, not its latest-activity id.
+                lastMessageId ?: latestActivityMessageId ?: parentMessageId
+            } else {
+                latestActivityMessageId ?: lastMessageId ?: parentMessageId
+            },
         replyCount = replyCount,
         isThread = kind == InboxItemKind.Thread,
-        storageFrontier = doneFrontierSeqPresent || kind == InboxItemKind.Object
+        storageFrontier = doneFrontierSeqPresent || kind == InboxItemKind.Object,
+        joint = isJointActivityRow(),
     )
 
 /**
@@ -149,6 +163,11 @@ import kotlin.time.TimeSource
  */
 @RaftCoreInternalApi fun ActivityOverlayMarker.isNewerThan(held: ActivityOverlayMarker): Boolean {
     val threadAdvanced = !held.isThread || replyCount > held.replyCount
+    // #raft-architecture:#67: a joint row read (or Done) after a live patch holds against a served copy that is still
+    // behind (its seq not past the served one held) or that carries the very message shown (the live one, by id).
+    if (held.joint && held.seq != null && seq != null && held.anchor != null) {
+        return compareActivitySeq(seq, held.seq) > 0 && anchor != held.anchor && (threadAdvanced || held.storageFrontier)
+    }
     if (held.seq != null && seq != null) {
         return compareActivitySeq(seq, held.seq) > 0 && (threadAdvanced || held.storageFrontier)
     }
