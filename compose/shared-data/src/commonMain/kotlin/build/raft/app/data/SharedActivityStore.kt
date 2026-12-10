@@ -2485,10 +2485,11 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         // supplies the row otherwise. Unread is never touched locally (flag off):
         // the server owns it and the scheduled reconcile brings it.
         val incomingSeq = message.seq?.takeIf { it >= 0L }?.toString()
-        if (existing.latestActivitySeq != null && compareActivitySeq(incomingSeq, existing.latestActivitySeq) <= 0) {
-            // #raft-architecture:#67: a joint row's served seq is another sequence than the socket's, so "not newer"
-            // says nothing of another message (the same one returned above): the answer decides, not a count here.
-            return if (incomingSeq == null || existing.isJointActivityRow()) RealtimeRowPatch.NeedsRead else RealtimeRowPatch.Unchanged
+        if (existing.isJointActivityRow()) {
+            // #raft-architecture:#67 (Tenny 9959d843): a joint row's served seq is another sequence than the socket's.
+            if (incomingSeq == null || !message.isNewerThanServedLatest(existing.latestActivityAt)) return RealtimeRowPatch.NeedsRead
+        } else if (existing.latestActivitySeq != null && compareActivitySeq(incomingSeq, existing.latestActivitySeq) <= 0) {
+            return if (incomingSeq == null) RealtimeRowPatch.NeedsRead else RealtimeRowPatch.Unchanged
         }
         // In place: a thread row or reply without a seq is left to the re-read (web
         // liveUnreadFields: its recency guard is by message id only, so a late older reply would
@@ -2559,11 +2560,13 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         if (existing.lastMessageId == message.id) return RealtimeRowPatch.Unchanged
         // Fail closed when either side has no seq: the re-read supplies the row.
         val incomingSeq = message.seq?.takeIf { it >= 0L }?.toString() ?: return RealtimeRowPatch.NeedsRead
-        if (existing.latestActivitySeq == null) return RealtimeRowPatch.NeedsRead
-        if (compareActivitySeq(incomingSeq, existing.latestActivitySeq) <= 0) {
-            // #raft-architecture:#67: on a joint row the two seqs are different sequences; another message than the
-            // one shown (the same one returned above) is re-read, not counted blindly (a late replay) nor dropped.
-            return if (existing.isJointActivityRow() && existing.latestActivityMessageId != message.id) RealtimeRowPatch.NeedsRead else RealtimeRowPatch.Unchanged
+        if (existing.isJointActivityRow()) {
+            // #raft-architecture:#67 (Tenny 9959d843): a joint row's served seq is another sequence than the socket's.
+            if (existing.latestActivityMessageId == message.id) return RealtimeRowPatch.Unchanged
+            if (!message.isNewerThanServedLatest(existing.lastMessageAt)) return RealtimeRowPatch.NeedsRead
+        } else {
+            if (existing.latestActivitySeq == null) return RealtimeRowPatch.NeedsRead
+            if (compareActivitySeq(incomingSeq, existing.latestActivitySeq) <= 0) return RealtimeRowPatch.Unchanged
         }
         val unread = inPlace?.unreadFor(existing, message, snapshot, (intent.event as? MessageNew)?.systemProvenance)
         val patched =
@@ -3145,6 +3148,18 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
      * server) keeps its anchor/reply-count overlay comparison, and a socket seq
      * must not turn it into a half-seq marker the next served copy cannot match.
      */
+    /**
+     * #raft-architecture:#67 (Tenny 9959d843), a joint row's gate: the message (another one than the row's latest, by
+     * id) was created strictly after the row's latest message as served ([servedLatestAt]: a channel row's
+     * `lastMessageAt`, a thread row's `latestActivityAt`). Both are the server's stored `created_at`; either missing
+     * is not newer. Never the client clock or the time it was received.
+     */
+    private fun Message.isNewerThanServedLatest(servedLatestAt: String?): Boolean {
+        val created = parseRaftTimestampEpochMillisOrNull(timestampLabel) ?: return false
+        val served = parseRaftTimestampEpochMillisOrNull(servedLatestAt) ?: return false
+        return created > served
+    }
+
     private fun InboxItem.advancedActivityFrontier(realtimeSeq: Long?): String? {
         val existing = readStateLatestActivitySeq ?: return null
         // #raft-architecture:#67: a joint row's frontier is the served (storage) sequence; a socket seq is another

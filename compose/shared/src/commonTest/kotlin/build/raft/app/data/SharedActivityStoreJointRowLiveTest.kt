@@ -58,9 +58,16 @@ class SharedActivityStoreJointRowLiveTest {
             channelType = "joint",
             latestActivitySeq = "10",
             readStateLatestActivitySeq = "10",
+            lastMessageAt = SERVED_AT,
         )
     private val jointThread =
-        threadItem("thread-1").copy(parentChannelType = "joint", replyCount = 2, latestActivitySeq = "20", readStateLatestActivitySeq = "20")
+        threadItem("thread-1").copy(
+            parentChannelType = "joint",
+            replyCount = 2,
+            latestActivitySeq = "20",
+            readStateLatestActivitySeq = "20",
+            latestActivityAt = SERVED_AT,
+        )
 
     private fun liveChannel() = SharedActivityIntent.ApplyRealtimeEvent(MessageNew(message("m-11", channelId = "joint-1", seq = 11L)))
 
@@ -139,30 +146,34 @@ class SharedActivityStoreJointRowLiveTest {
     }
 
     @Test
-    fun aJointRowLiveMessageTheServedSeqNumericallyPassesIsReReadNotDropped() = runTest {
-        // The legacy patch gate dropped a live message whose socket seq was not above the served (storage) seq, with
-        // no re-read. On a joint row another message than the one shown now asks for the list read; the same message
-        // (a duplicate) is dropped; an ordinary row keeps today's gate.
-        for ((label, row, live) in listOf(
-            Triple("joint channel", jointChannel.copy(latestActivitySeq = "100", readStateLatestActivitySeq = "100"), liveChannel()),
-            Triple("joint thread", jointThread.copy(latestActivitySeq = "100", readStateLatestActivitySeq = "100"), liveReply()),
-        )) {
+    fun aJointRowsGateJudgesALiveMessageByIdAndCreatedTimeNeverBySeq() = runTest {
+        // Tenny 9959d843 ("B with guard"). The served seq (100) is numerically past the socket's (11 / 21): ignored.
+        fun TestScope.after(row: InboxItem, live: SharedActivityIntent): Triple<Int, String?, Int> {
             val (store, inbox) = gatedStore(row)
             store.dispatch(live)
             advanceTimeBy(ActivityRealtimeBackgroundRefreshIntervalMillis + 1L)
             runCurrent()
-            assertEquals(0 to "100", store.row(row.key).let { it.unreadCount to it.latestActivitySeq }, label)
-            assertEquals(2, inbox.listReads, "$label: the answer decides")
+            return store.row(row.key).let { Triple(it.unreadCount, it.latestActivitySeq, inbox.listReads) }
         }
-
-        val duplicate = jointChannel.copy(latestActivitySeq = "100", lastMessageId = MessageId("m-11"))
-        val (dupStore, dupInbox) = gatedStore(duplicate)
-        dupStore.dispatch(liveChannel())
-        advanceTimeBy(ActivityRealtimeBackgroundRefreshIntervalMillis + 1L)
-        runCurrent()
-        assertEquals(1, dupInbox.listReads, "the same message: nothing to read")
+        val channel = jointChannel.copy(latestActivitySeq = "100", readStateLatestActivitySeq = "100")
+        val thread = jointThread.copy(latestActivitySeq = "100", readStateLatestActivitySeq = "100")
+        // Another message created after the row's latest as served: +1 (the list is re-read as for any joint patch).
+        assertEquals(1 to "11", after(channel, liveChannel()).let { it.first to it.second }, "channel, newer")
+        assertEquals(1 to "21", after(thread, liveReply()).let { it.first to it.second }, "thread, newer")
+        // Created at the same time as the served latest, or before it, or no served time: no +1, the answer decides.
+        for ((label, row, live) in listOf(
+            Triple("channel, same time", channel.copy(lastMessageAt = LIVE_AT), liveChannel()),
+            Triple("channel, older", channel.copy(lastMessageAt = "2026-07-13T04:00:00Z"), liveChannel()),
+            Triple("channel, no served time", channel.copy(lastMessageAt = null), liveChannel()),
+            Triple("thread, same time", thread.copy(latestActivityAt = LIVE_AT), liveReply()),
+            Triple("thread, no served time", thread.copy(latestActivityAt = null), liveReply()),
+        )) {
+            assertEquals(Triple(0, "100", 2), after(row, live), label)
+        }
+        // The row's own latest message again: a duplicate, nothing read.
+        assertEquals(Triple(0, "100", 1), after(channel.copy(lastMessageId = MessageId("m-11")), liveChannel()), "channel duplicate")
+        assertEquals(Triple(0, "100", 1), after(thread.copy(latestActivityMessageId = MessageId("r-21")), liveReply()), "thread duplicate")
     }
-
 
     @Test
     fun aJointRowsReadMarkerStaysOnTheServedSequenceAndKnowsTheLiveMessageById() {
@@ -172,5 +183,11 @@ class SharedActivityStoreJointRowLiveTest {
         assertEquals(false, jointChannel.copy(latestActivitySeq = "9", readStateLatestActivitySeq = "9").activityOverlayMarker().isNewerThan(held))
         assertEquals(false, patched.copy(readStateLatestActivitySeq = "50").activityOverlayMarker().isNewerThan(held))
         assertEquals(true, jointChannel.copy(readStateLatestActivitySeq = "52", lastMessageId = MessageId("m-13")).activityOverlayMarker().isNewerThan(held))
+    }
+
+    private companion object {
+        /** The served time of the row's latest message; live messages here are created at [LIVE_AT] (message()'s default). */
+        const val SERVED_AT = "2026-07-13T02:00:00Z"
+        const val LIVE_AT = "2026-07-13T03:00:00Z"
     }
 }
