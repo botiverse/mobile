@@ -25,9 +25,6 @@ import build.raft.app.data.SharedCreateAgentFormStore
 import build.raft.app.data.ExistingAgentRuntimeOptions
 import build.raft.app.data.raftRuntimeModelSupportsFastMode
 import build.raft.app.data.runtimeDeprecatedForAgent
-import build.raft.app.components.RaftUiBanner
-import build.raft.app.components.RaftUiBannerSize
-import build.raft.app.components.RaftUiBannerStatus
 import build.raft.app.data.CREATE_AGENT_BUILTIN_RUNTIME_ID
 import build.raft.app.data.CodexNonFastServiceTiers
 import build.raft.app.data.normalizeAgentServiceTier
@@ -58,7 +55,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import build.raft.designsystem.components.RaftAvatarSize
+import build.raft.designsystem.components.RaftDialog
+import build.raft.designsystem.components.RaftDialogSize
+import build.raft.designsystem.components.RaftIconButton
+import build.raft.designsystem.components.RaftIconButtonSize
+import build.raft.designsystem.components.RaftTooltip
 import build.raft.designsystem.components.RaftSectionEyebrow
 import build.raft.designsystem.components.RaftPresence
 import build.raft.designsystem.text.RaftText
@@ -73,6 +77,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -101,6 +106,7 @@ import build.raft.app.RaftLucideIcon
 import build.raft.app.RaftLucideIconName
 import build.raft.app.RaftType
 import build.raft.app.RaftUnifiedDialog
+import build.raft.app.raftArgbHex
 import build.raft.app.SharedCreateAgentMachineOption
 import build.raft.app.SharedCreateAgentRuntimeModelCatalog
 import build.raft.app.data.AgentConfigApply
@@ -667,9 +673,60 @@ internal fun MembersAgentRuntimeConfigSection(
     }
 }
 
-internal const val MEMBERS_RUNTIME_DEPRECATED_BANNER_TAG = "members-runtime-deprecated-banner"
+internal const val MEMBERS_PROFILE_RUNTIME_DEPRECATED_INFO_TAG = "agent-profile-runtime-deprecated-info"
+internal const val MEMBERS_RUNTIME_CONFIG_DEPRECATED_INFO_TAG = "agent-runtime-config-deprecated-info"
+internal const val MEMBERS_RUNTIME_DEPRECATED_INFO_DIALOG_TAG = "agent-runtime-deprecated-info-dialog"
 internal const val MEMBERS_RUNTIME_FAST_MODE_FALLBACK_HINT_TAG = "members-runtime-fast-mode-fallback-hint"
 internal const val MEMBERS_RUNTIME_REASONING_FALLBACK_HINT_TAG = "members-runtime-reasoning-fallback-hint"
+
+/**
+ * Web `DeprecatedRuntimeInfo.tsx` (`botiverse/slock#18833`): the ⓘ beside a deprecated (not
+ * retired) runtime chip on the agent profile hero and Runtime config row. Keeps the migration
+ * explanation out of an always-visible warning banner and opens it in a compact dialog on tap
+ * (readable on touch devices without auto-dismissing mid-sentence) while exposing the full text
+ * as accessible state description on the button itself.
+ */
+@Composable
+internal fun MembersDeprecatedRuntimeInfo(
+    runtimeId: String,
+    testTag: String,
+    modifier: Modifier = Modifier,
+) {
+    val label = stringResource(Res.string.member_runtime_deprecated_info)
+    val explanation = stringResource(deprecatedRuntimeWarningResource(runtimeId))
+    var dialogOpen by remember(runtimeId) { mutableStateOf(false) }
+    // Keep tooltip outside RaftIconButton (passing tooltip = null) so testTag and stateDescription
+    // land on the clickable button semantics node rather than an outer non-merging RaftTooltip Box
+    // (which RaftDescriptionList's mergeDescendants would otherwise swallow into the whole row).
+    RaftTooltip(text = label, modifier = modifier) {
+        RaftIconButton(
+            onClick = { dialogOpen = true },
+            tooltip = null,
+            contentDescription = label,
+            variant = RaftButtonVariant.Ghost,
+            size = RaftIconButtonSize.Xs,
+            modifier =
+                Modifier
+                    .testTag(testTag)
+                    .semantics { stateDescription = explanation },
+        ) {
+            RaftLucideIcon(
+                RaftLucideIconName.Info,
+                modifier = Modifier.size(14.dp),
+                color = raftArgbHex(RaftTheme.colors.foregroundMuted),
+            )
+        }
+    }
+    if (dialogOpen) {
+        RaftDialog(
+            onDismissRequest = { dialogOpen = false },
+            title = label,
+            description = explanation,
+            size = RaftDialogSize.Sm,
+            modifier = Modifier.testTag(MEMBERS_RUNTIME_DEPRECATED_INFO_DIALOG_TAG),
+        )
+    }
+}
 
 @Composable
 @OptIn(ExperimentalLayoutApi::class)
@@ -725,11 +782,27 @@ internal fun MembersAgentRuntimeConfigRows(
     // Web: the same DescriptionList as Info.
     RaftDescriptionList(Modifier.fillMaxWidth(), RaftDescriptionListDirection.Horizontal) {
         MembersAgentInfoField(stringResource(Res.string.member_label_runtime)) {
-            MembersAgentRuntimeUsageChip(
-                label = runtimeLabelWithStatus(runtimeId, serverId, deprecated = deprecated),
-                runtimeId = runtimeId,
-                machineId = machineId
-            )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.weight(1f, fill = false)) {
+                    MembersAgentRuntimeUsageChip(
+                        label = runtimeLabelWithStatus(runtimeId, serverId, deprecated = deprecated),
+                        runtimeId = runtimeId,
+                        machineId = machineId
+                    )
+                }
+                // Web AgentProfileInfo (`botiverse/slock#18833`): why it's deprecated and how to
+                // move off it sits behind ⓘ beside the chip. A retired runtime cannot keep running
+                // and shows AgentRuntimeRetiredNotice under the status chip instead.
+                if (deprecated && !build.raft.app.model.isRuntimeRetired(runtimeConfig.runtime)) {
+                    MembersDeprecatedRuntimeInfo(
+                        runtimeId = runtimeConfig.runtime,
+                        testTag = MEMBERS_RUNTIME_CONFIG_DEPRECATED_INFO_TAG,
+                    )
+                }
+            }
         }
         if (modelLabel != null) {
             MembersAgentInfoField(stringResource(Res.string.member_label_model), copyText = modelLabel) {
@@ -872,16 +945,6 @@ internal fun MembersAgentRuntimeConfigRows(
                 )
             }
         }
-    }
-    // Web AgentProfileInfo, while the agent's runtime is deprecated (not retired: a retired one
-    // cannot keep running and shows AgentRuntimeRetiredNotice under the status chip instead).
-    if (deprecated && !build.raft.app.model.isRuntimeRetired(runtimeConfig.runtime)) {
-        RaftUiBanner(
-            status = RaftUiBannerStatus.Warning,
-            description = stringResource(deprecatedRuntimeWarningResource(runtimeConfig.runtime)),
-            size = RaftUiBannerSize.Small,
-            modifier = Modifier.testTag(MEMBERS_RUNTIME_DEPRECATED_BANNER_TAG)
-        )
     }
 }
 

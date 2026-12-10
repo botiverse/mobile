@@ -4396,6 +4396,7 @@
     <string name="runtime_suffix_deprecated">&#160;(устарело)</string>
     <string name="member_runtime_deprecated_warning">Этот агент использует устаревшую среду выполнения. Он может продолжать работу, но для новых агентов её выбрать нельзя.</string>
     <string name="member_runtime_pi_sdk_warning">Этот агент использует старую среду Pi (Legacy SDK). Он работает как прежде. Чтобы перейти с неё, выберите Built-in Pi (API-ключ задаётся в Raft) или установите pi CLI v1.4.0 или новее на этот компьютер и выберите Pi. Память и файлы сохранятся, а текущий разговор — нет.</string>
+    <string name="member_runtime_deprecated_info">Об этой устаревшей среде выполнения</string>
     <string name="runtime_picker_recommended">Рекомендуемые</string>
     <string name="runtime_picker_limited">С ограничениями</string>
     <string name="runtime_capability_hint_no_subagents">На сложных задачах работает медленнее.</string>
