@@ -72,6 +72,9 @@ interface CodexRealtimeTransportListener {
 
     /** A phone call or another app took the audio session / focus: the call ends. */
     fun onInterrupted()
+
+    /** The person hung up outside the call card (the ongoing-call notification's Hang up). */
+    fun onHangUpRequested()
 }
 
 /** One call's media. */

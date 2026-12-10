@@ -549,6 +549,10 @@ class SharedAgentVoiceCallStore(
                     },
                 )
             }
+
+            override fun onHangUpRequested() {
+                if (synchronized(lock) { session === current }) hangUp()
+            }
         }
 
     private suspend fun postOffer(current: Session, sdp: String) {

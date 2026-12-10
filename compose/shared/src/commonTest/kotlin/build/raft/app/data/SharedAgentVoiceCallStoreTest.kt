@@ -259,6 +259,16 @@ class SharedAgentVoiceCallStoreTest {
         assertEquals(listOf(callId), h.api.stops)
     }
 
+    @Test fun theNotificationsHangUpEndsTheCallLikeTheCard() = runTest {
+        val h = Harness(this)
+        h.live()
+        h.listener.onHangUpRequested()
+        runCurrent()
+        assertEquals(AgentVoiceCallPhase.Ended, h.state.phase)
+        assertEquals(AgentVoiceCallEndReason.Left, h.state.endReason)
+        assertEquals(listOf(callId), h.api.stops)
+    }
+
     @Test fun aPhoneCallEndsTheCall() = runTest {
         val h = Harness(this)
         h.live()
