@@ -108,9 +108,10 @@ internal fun resolveMobileWebContainerV1EnabledPure(
     val normalizedServerId = serverId.trim()
     val serverEffective =
         if (serverFeatureFlags != null && normalizedServerId.isNotEmpty()) {
-            serverFeatureFlags.isEnabled(ServerId(normalizedServerId), MOBILE_WEB_CONTAINER_V1_FEATURE_FLAG_KEY)
+            true // TEST BUILD ONLY (#wg-mobile-sync:#500): forced on, never merge
+
         } else {
-            false
+            true
         }
     val snapshot = registry.snapshot(MOBILE_WEB_CONTAINER_V1_FEATURE_FLAG_KEY)
     if (!snapshot.entitled) return serverEffective
