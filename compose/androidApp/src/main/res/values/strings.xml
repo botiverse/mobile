@@ -158,4 +158,9 @@
     <string name="raft_download_notification_failed">Couldn\u2019t download %1$s</string>
     <string name="raft_download_notification_tap_open">Tap to open</string>
     <string name="raft_download_notification_tap_retry">Open Raft to try again</string>
+    <string name="raft_agent_voice_call_channel_name">Voice calls</string>
+    <string name="raft_agent_voice_call_channel_description">The ongoing call with an agent, with Hang up.</string>
+    <string name="raft_agent_voice_call_notification_title">Call with an agent</string>
+    <string name="raft_agent_voice_call_notification_text">Tap to return to the call</string>
+    <string name="raft_agent_voice_call_notification_hang_up">Hang up</string>
 </resources>

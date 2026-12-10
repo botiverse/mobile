@@ -79,6 +79,8 @@ class RaftApplication : Application() {
         RaftAndroidHostHooks.install(this)
         // RECORD_AUDIO runtime permission bridge for composer voice dictation and own-origin WebView audio capture.
         AndroidRecordAudioPermissionBridge.install(this)
+        // Agent voice call (Codex Realtime over WebRTC): the platform transport; WebRTC loads on the first call.
+        installAndroidCodexRealtimeTransport(this)
         // Native PCM16 microphone recorder + MediaCodec Opus encoder for composer streaming voice dictation (#wg-mobile-sync:#334).
         voiceDictationPlatformPorts = AndroidVoiceDictationAudioRecorder.createPlatformPorts(this)
         // Own-origin Android WebView audio-capture permission hook (#proj-workspace:#463).

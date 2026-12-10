@@ -149,4 +149,9 @@
     <string name="raft_download_notification_failed">%1$s 下載失敗</string>
     <string name="raft_download_notification_tap_open">點按即可開啟</string>
     <string name="raft_download_notification_tap_retry">開啟 Raft 重試</string>
+    <string name="raft_agent_voice_call_channel_name">語音通話</string>
+    <string name="raft_agent_voice_call_channel_description">與 Agent 進行中的通話，可掛斷。</string>
+    <string name="raft_agent_voice_call_notification_title">正在與 Agent 通話</string>
+    <string name="raft_agent_voice_call_notification_text">輕觸返回通話</string>
+    <string name="raft_agent_voice_call_notification_hang_up">掛斷</string>
 </resources>

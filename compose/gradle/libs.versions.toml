@@ -40,6 +40,8 @@ okhttpTransport = "5.5.1"
 # 1.11.0, the app's version: Ktor 2.3.7 called coroutines internals 1.11 removed (Hands ae47bba1).
 ktor = "3.6.2"
 gson = "2.15.0"
+# WebRTC for the agent voice call (Codex Realtime, #wg-mobile-sync:#480): prebuilt libwebrtc M150, BSD-3, 16 KB aligned.
+webrtcSdk = "150.7871.10"
 # org.json for androidApp JVM unit tests (android.jar has stubs only); the version socket.io-client brought.
 orgJson = "20090211"
 sqldelight = "2.4.1"
@@ -132,6 +134,7 @@ androidx-compose-material-icons-extended = { group = "androidx.compose.material"
 androidx-compose-material3 = { group = "androidx.compose.material3", name = "material3" }
 androidx-compose-material3-adaptive-navigation-suite = { group = "androidx.compose.material3", name = "material3-adaptive-navigation-suite" }
 androidx-recyclerview = { group = "androidx.recyclerview", name = "recyclerview", version.ref = "recyclerview" }
+webrtc-sdk-android = { group = "io.github.webrtc-sdk", name = "android", version.ref = "webrtcSdk" }
 okhttp-transport = { group = "com.squareup.okhttp3", name = "okhttp", version.ref = "okhttpTransport" }
 okhttp-mockwebserver3 = { group = "com.squareup.okhttp3", name = "mockwebserver3", version.ref = "okhttpTransport" }
 ktor-client-core = { group = "io.ktor", name = "ktor-client-core", version.ref = "ktor" }

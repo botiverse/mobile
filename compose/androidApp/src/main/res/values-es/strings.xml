@@ -149,4 +149,9 @@
     <string name="raft_download_notification_failed">No se pudo descargar %1$s</string>
     <string name="raft_download_notification_tap_open">Toca para abrir</string>
     <string name="raft_download_notification_tap_retry">Abre Raft para intentarlo de nuevo</string>
+    <string name="raft_agent_voice_call_channel_name">Llamadas de voz</string>
+    <string name="raft_agent_voice_call_channel_description">La llamada en curso con un agente, con Colgar.</string>
+    <string name="raft_agent_voice_call_notification_title">Llamada con un agente</string>
+    <string name="raft_agent_voice_call_notification_text">Toca para volver a la llamada</string>
+    <string name="raft_agent_voice_call_notification_hang_up">Colgar</string>
 </resources>

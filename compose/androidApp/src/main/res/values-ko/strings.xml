@@ -149,4 +149,9 @@
     <string name="raft_download_notification_failed">%1$s을(를) 다운로드하지 못했어요</string>
     <string name="raft_download_notification_tap_open">탭하여 열기</string>
     <string name="raft_download_notification_tap_retry">다시 시도하려면 Raft를 여세요</string>
+    <string name="raft_agent_voice_call_channel_name">음성 통화</string>
+    <string name="raft_agent_voice_call_channel_description">에이전트와 진행 중인 통화와 통화 종료 버튼.</string>
+    <string name="raft_agent_voice_call_notification_title">에이전트와 통화 중</string>
+    <string name="raft_agent_voice_call_notification_text">탭하여 통화로 돌아가기</string>
+    <string name="raft_agent_voice_call_notification_hang_up">통화 종료</string>
 </resources>

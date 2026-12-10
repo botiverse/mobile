@@ -1001,6 +1001,7 @@ dependencies {
     implementation(libs.androidx.compose.material3.adaptive.navigation.suite)
     implementation(libs.androidx.recyclerview)
     implementation(libs.okhttp.transport)
+    implementation(libs.webrtc.sdk.android)
     implementation(libs.gson)
     implementation(handsAndroidSdkCoordinate)
     add(handsNativeSymbols.name, "$handsAndroidSdkCoordinate:native-symbols@zip")

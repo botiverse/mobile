@@ -42,3 +42,8 @@
 # Keep RMonitor SDK entry points intact (legacy; harmless if absent).
 -keep class com.tencent.rmonitor.** { *; }
 -keep class com.tencent.feedback.** { *; }
+
+# WebRTC (io.github.webrtc-sdk:android, agent voice call): libjingle_peerconnection_so calls back into
+# org.webrtc classes by name (@CalledByNative / JNI_OnLoad lookups), and the AAR ships no consumer rules.
+-keep class org.webrtc.** { *; }
+-dontwarn org.chromium.build.**
