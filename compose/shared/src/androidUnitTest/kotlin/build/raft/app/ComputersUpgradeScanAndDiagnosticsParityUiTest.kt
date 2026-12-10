@@ -461,7 +461,7 @@ class ComputersUpgradeScanAndDiagnosticsParityUiTest {
                 "es" to "Esta computadora se quedó sin espacio en disco: la actualización necesita unos 812.0 MB libres y quedan 300.0 MB. Libera espacio y vuelve a tocar Actualizar. No se cambió nada.",
                 "ja" to "このコンピューターのディスク空き容量が足りません。アップグレードには約 812.0 MB の空きが必要ですが、残りは 300.0 MB です。空き容量を増やしてから、もう一度「アップグレード」をタップしてください。何も変更されていません。",
                 "ko" to "이 컴퓨터의 디스크 공간이 부족해요. 업그레이드에는 약 812.0 MB의 여유 공간이 필요한데 300.0 MB만 남아 있어요. 공간을 확보한 다음 업그레이드를 다시 탭하세요. 변경된 것은 없어요.",
-                "pt-BR" to "Esta máquina está sem espaço em disco: a atualização precisa de cerca de 812.0 MB livres e restam 300.0 MB. Libere espaço e toque em Atualizar de novo. Nada foi alterado.",
+                "pt-BR" to "Este computador está sem espaço em disco: a atualização precisa de cerca de 812.0 MB livres e restam 300.0 MB. Libere espaço e toque em Atualizar de novo. Nada foi alterado.",
                 "ru" to "На этом компьютере закончилось место на диске: для обновления нужно около 812.0 MB свободного места, осталось 300.0 MB. Освободите место и снова нажмите «Обновить». Ничего не изменилось.",
                 "zh-CN" to "这台电脑磁盘空间不足，升级大约需要 812.0 MB，现在只剩 300.0 MB。清理一些空间后再点「升级」。什么都没有改动。",
                 "zh-TW" to "這台電腦磁碟空間不足，升級大約需要 812.0 MB，現在只剩 300.0 MB。清出一些空間後再按「升級」。什麼都沒有變動。",
