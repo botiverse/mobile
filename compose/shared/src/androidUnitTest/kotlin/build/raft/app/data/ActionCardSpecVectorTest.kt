@@ -12,7 +12,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 /**
- * Runs every case of the vendored shared action-card.v1 vector (botiverse/slock 4396db4d, schemaVersion 12 (mcp_account_connect)
+ * Runs every case of the vendored shared action-card.v1 vector (botiverse/slock 9f6c2ea9, schemaVersion 14 (create_external_agent / cancel_external_agent_login)
  * `packages/shared/src/actionCard.v1.vector.json`, pinned by scripts/check_action_card_v1_vector.sh)
  * through the Kotlin read parse, strip, Msg rendering and client form checks. Compared as JSON
  * values: key order is irrelevant, an absent key differs from a null one. Emit-mode verdicts are
@@ -44,6 +44,12 @@ class ActionCardSpecVectorTest {
         assertEquals(mcpCase.getValue("strip").jsonObject.getValue("all"), mcpStrippedForApp)
         val resultMcpCase = vector.getValue("cards").jsonArray.map { it.jsonObject }.single { it.string("name") == "result_open_mcp_account_connect" }
         assertEquals(null, parseActionCardSpec(resultMcpCase.getValue("card")))
+        // schemaVersion 13 / 14 (`slock#18640`, `#18809`): an `agent:create_external` card's Create
+        // agent opens the native dialog; its done result's Cancel login is a result intent.
+        assertTrue(ActionCardSpecIntent.CreateExternalAgent.capability in RAFT_APP_ACTION_CARD_CAPABILITIES)
+        assertTrue(ActionCardSpecIntent.CancelExternalAgentLogin.capability in RAFT_APP_ACTION_CARD_CAPABILITIES)
+        assertTrue(ActionCardSpecIntent.CancelExternalAgentLogin.resultOnly)
+        assertTrue(!ActionCardSpecIntent.CreateExternalAgent.resultOnly)
     }
 
     @Test
@@ -75,7 +81,7 @@ class ActionCardSpecVectorTest {
             }
         }
         assertEquals(emptyList(), failures)
-        assertEquals(listOf(108, 160), listOf(accepted, rejected))
+        assertEquals(listOf(110, 162), listOf(accepted, rejected))
         assertEquals(vector.getValue("cards").jsonArray.sumOf { it.jsonObject["strip"]?.jsonObject?.size ?: 0 }, strips)
     }
 

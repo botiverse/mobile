@@ -143,6 +143,8 @@ internal class ThreadChannelActionDialogStates(
     val createChannel: MutableStateFlow<ThreadCreateChannelActionDialogState?> = MutableStateFlow(null),
     val addMembers: MutableStateFlow<ThreadAddMembersActionDialogState?> = MutableStateFlow(null),
     val migrateAgentBatch: MutableStateFlow<ThreadMigrateAgentBatchActionDialogState?> = MutableStateFlow(null),
+    val createExternalAgent: MutableStateFlow<ThreadCreateExternalAgentDialogState?> = MutableStateFlow(null),
+    val cancelExternalAgentLogin: MutableStateFlow<ThreadCancelExternalAgentLoginDialogState?> = MutableStateFlow(null),
 )
 
 internal data class ThreadAddMemberCandidate(

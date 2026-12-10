@@ -528,6 +528,12 @@ internal fun rememberThreadRouteActionCards(
                             card = card,
                         )
                 },
+                onOpenCreateExternalAgent = { messageId, card ->
+                    channelActionDialogStates.createExternalAgent.value = ThreadCreateExternalAgentDialogState(messageId, card)
+                },
+                onCancelExternalAgentLogin = { messageId, card ->
+                    channelActionDialogStates.cancelExternalAgentLogin.value = ThreadCancelExternalAgentLoginDialogState(messageId, card)
+                },
                 resolveHandledByOpen = { cardMessageId, handledBy ->
                     val thread = latestActionCardThread
                     val knownThreadChannelId =

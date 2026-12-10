@@ -71,6 +71,7 @@ import build.raft.app.data.QuestionAskActionCardType
 import build.raft.app.data.SeatsAddActionCardType
 import build.raft.app.data.SeatsAddPurpose
 import build.raft.app.data.ThreadActionCard
+import build.raft.app.data.isAgentCreateExternalAction
 import build.raft.app.data.ThreadActionCardHandledBy
 import build.raft.app.data.ThreadActionCardSeatOutcome
 import build.raft.app.data.UpgradeCardPastFreeLine
@@ -167,6 +168,10 @@ internal data class ThreadActionCardSpecHost(
     val serverAgentsProvider: () -> List<build.raft.app.model.MemberProfile> = { emptyList() },
     /** Opens the native confirm / live-progress dialog for a running `agent:migrate_batch` card (`#wg-mobile-sync:#398`). */
     val onOpenMigrateAgentBatch: (messageId: String, card: ThreadActionCard) -> Unit = { _, _ -> },
+    /** Opens the native external agent dialog for an `agent:create_external` card (schemaVersion 13, slock #18640). */
+    val onOpenCreateExternalAgent: (messageId: String, card: ThreadActionCard) -> Unit = { _, _ -> },
+    /** Asks, then cancels a done `agent:create_external` card's waiting login (schemaVersion 14, slock #18647). */
+    val onCancelExternalAgentLogin: (messageId: String, card: ThreadActionCard) -> Unit = { _, _ -> },
     /**
      * Resolves the click action for a withdrawn question card's `handledBy` link (slock #17265):
      * opens the handling message in the card's own thread (`handledBy.inCardThread == true`) or in
@@ -599,6 +604,11 @@ internal fun ThreadActionCardSpecView(
     val stripCloseButtons = !canOperate || slice.closeRefused
     val stripInviteExternalButtons = !canOperate
     val stripBatchProgressButtons = !canOperateBatch
+    // Cancel login (schemaVersion 14) is the confirmer's or an owner/admin's: hidden from a viewer
+    // known to be neither (the server refuses them anyway); drawn whenever the App can't tell.
+    val stripCancelExternalAgentLogin =
+        effectiveCard.isAgentCreateExternalAction() &&
+            !mayCancelExternalAgentLogin(effectiveCard, host.viewerUserId, host.viewerServerRole)
     val showMcpConnectFooter =
         effectiveCard.isConnectMcpAction() &&
             canOperate &&
@@ -619,6 +629,7 @@ internal fun ThreadActionCardSpecView(
             stripCloseButtons,
             stripInviteExternalButtons,
             stripBatchProgressButtons,
+            stripCancelExternalAgentLogin,
             hideZeroExternalInviteResult,
             pastFree != null,
             stripMcpConnectLines,
@@ -630,7 +641,8 @@ internal fun ThreadActionCardSpecView(
             val withoutAddressed = if (stripAddressedButtons) layoutBody.withoutAddressedCardActionButtons() else layoutBody
             val withoutBillingActions = if (stripUpgradeAndSeatsButtons) withoutAddressed.withoutUpgradeAndSeatsButtons() else withoutAddressed
             val withoutClose = if (stripCloseButtons) withoutBillingActions.withoutSpecCloseButtons() else withoutBillingActions
-            val withoutInvite = if (stripInviteExternalButtons) withoutClose.withoutInviteExternalButtons() else withoutClose
+            val withoutInvite =
+                if (stripInviteExternalButtons) withoutClose.withoutInviteExternalButtons().withoutCreateExternalAgentButtons() else withoutClose
             val withMcpAccountConnect =
                 when {
                     accountConnect.hidden -> withoutInvite.withoutMcpAccountConnectButtons()
@@ -639,7 +651,8 @@ internal fun ThreadActionCardSpecView(
                 }
             val finalSpec = if (stripMcpConnectLines) withMcpAccountConnect.withoutMcpConnectCardLines() else withMcpAccountConnect
             val baseResult = if (hideZeroExternalInviteResult || pastFree != null) null else rendered.result
-            val finalResult = if (baseResult != null && stripBatchProgressButtons) baseResult.withoutBatchProgressButtons() else baseResult
+            val batchResult = if (baseResult != null && stripBatchProgressButtons) baseResult.withoutBatchProgressButtons() else baseResult
+            val finalResult = if (batchResult != null && stripCancelExternalAgentLogin) batchResult.withoutCancelExternalAgentLoginButtons() else batchResult
             rendered.copy(
                 spec = finalSpec,
                 result = finalResult,
@@ -1082,6 +1095,36 @@ internal fun ActionCardSpecTree.withoutInviteExternalButtons(): ActionCardSpecTr
         val openAction = (node as? ActionCardSpecButton)?.action as? ActionCardSpecAction.Open
         openAction?.intent == ActionCardSpecIntent.InviteExternal
     }
+
+/**
+ * Drops `open create_external_agent` buttons when the viewer cannot operate the card (web
+ * `ActionCardSpecCard` `withoutButtons`: no Create agent without Create Agents, only the blocked line).
+ */
+internal fun ActionCardSpecTree.withoutCreateExternalAgentButtons(): ActionCardSpecTree =
+    withoutElements { _, node ->
+        val openAction = (node as? ActionCardSpecButton)?.action as? ActionCardSpecAction.Open
+        openAction?.intent == ActionCardSpecIntent.CreateExternalAgent
+    }
+
+/** Drops `open cancel_external_agent_login` result buttons from a viewer who may not cancel the login. */
+internal fun ActionCardSpecTree.withoutCancelExternalAgentLoginButtons(): ActionCardSpecTree =
+    withoutElements { _, node ->
+        val openAction = (node as? ActionCardSpecButton)?.action as? ActionCardSpecAction.Open
+        openAction?.intent == ActionCardSpecIntent.CancelExternalAgentLogin
+    }
+
+/**
+ * Whether [viewerUserId] may cancel a done `agent:create_external` card's login: the person who
+ * confirmed it, or a server owner/admin. True when the App can't tell (no viewer, no confirmer or
+ * no role): the server decides then.
+ */
+internal fun mayCancelExternalAgentLogin(card: ThreadActionCard, viewerUserId: String?, viewerServerRole: String?): Boolean {
+    val role = viewerServerRole?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: return true
+    if (role == "owner" || role == "admin") return true
+    val viewer = viewerUserId?.trim()?.takeIf { it.isNotEmpty() } ?: return true
+    val confirmer = card.executedByUserId?.trim()?.takeIf { it.isNotEmpty() } ?: return true
+    return viewer == confirmer
+}
 
 /** Drops `open migrate_agent_batch_progress` result buttons when the viewer cannot operate the batch card. */
 internal fun ActionCardSpecTree.withoutBatchProgressButtons(): ActionCardSpecTree =

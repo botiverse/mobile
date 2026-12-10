@@ -13,6 +13,7 @@ import build.raft.app.traceId
 import build.raft.app.data.ActionCardCloseOutcome
 import build.raft.app.data.AgentMigrateActionCardType
 import build.raft.app.data.AgentMigrateBatchActionCardType
+import build.raft.app.data.AgentCreateExternalActionCardType
 import build.raft.app.data.ChannelInviteExternalActionCardType
 import build.raft.app.data.ConnectMcpActionCardType
 import build.raft.app.data.ExternalInviteAddressesOutcome
@@ -193,6 +194,9 @@ internal fun ActionCardSpecIntent.typedActionType(): String? =
         // schemaVersion 12 (slock #18291, #wg-apps-ux:#63): Connect my account opens the native
         // personal MCP Connect / Agent Choice dialog on addressed `integration:connect_mcp` cards.
         ActionCardSpecIntent.McpAccountConnect -> ConnectMcpActionCardType
+        // schemaVersion 13 / 14 (slock #18640 / #18647): the external agent dialog and the done card's Cancel login.
+        ActionCardSpecIntent.CreateExternalAgent -> AgentCreateExternalActionCardType
+        ActionCardSpecIntent.CancelExternalAgentLogin -> AgentCreateExternalActionCardType
     }
 
 /** The store's refusal for a card that ended ([threadActionCardCommitBlockedByEnd]); nothing ran. */
@@ -268,6 +272,18 @@ internal sealed interface ThreadActionCardSpecPress {
      * the card; works on prepared, frozen, and reconfirm-required cards for any viewer.
      */
     data object OpenMcpAccountConnect : ThreadActionCardSpecPress
+
+    /**
+     * `open create_external_agent` (schemaVersion 13, slock #18640) on a live `agent:create_external`
+     * card: opens the native external agent dialog prefilled from the card.
+     */
+    data object OpenCreateExternalAgent : ThreadActionCardSpecPress
+
+    /**
+     * `open cancel_external_agent_login` (schemaVersion 14, slock #18647) in a done
+     * `agent:create_external` card's result: asks, then cancels the waiting login.
+     */
+    data object CancelExternalAgentLogin : ThreadActionCardSpecPress
 }
 
 private val FEEDBACK_TICKET_UUID = Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
@@ -302,6 +318,8 @@ internal fun threadActionCardSpecPress(
                     ThreadActionCardSpecPress.OpenFeedbackTicket(feedbackTicketIdOrNull(card.resultTicketId))
                 ActionCardSpecIntent.MigrateAgentBatchProgress ->
                     ThreadActionCardSpecPress.OpenMigrateAgentBatch
+                ActionCardSpecIntent.CancelExternalAgentLogin ->
+                    ThreadActionCardSpecPress.CancelExternalAgentLogin
                 else -> ThreadActionCardSpecPress.OpenInWeb
             }
         } else {
@@ -355,6 +373,13 @@ internal fun threadActionCardSpecPress(
                 action is ActionCardSpecAction.Open && action.intent == ActionCardSpecIntent.AddSeats ->
                     if (card.type.equals(SeatsAddActionCardType, ignoreCase = true)) {
                         ThreadActionCardSpecPress.Store
+                    } else {
+                        ThreadActionCardSpecPress.OpenInWeb
+                    }
+                // schemaVersion 13 (slock #18640): the native external agent dialog, on its own card type only.
+                action is ActionCardSpecAction.Open && action.intent == ActionCardSpecIntent.CreateExternalAgent ->
+                    if (card.type.equals(AgentCreateExternalActionCardType, ignoreCase = true)) {
+                        ThreadActionCardSpecPress.OpenCreateExternalAgent
                     } else {
                         ThreadActionCardSpecPress.OpenInWeb
                     }
