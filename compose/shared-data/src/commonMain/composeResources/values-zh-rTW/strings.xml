@@ -763,7 +763,6 @@
     <string name="thread_reply_title">討論串</string>
     <string name="thread_reply_title_preview_image">圖片</string>
     <string name="thread_reply_title_preview_file">檔案</string>
-    <string name="thread_title_original_separator">：</string>
     <string name="thread_title_original_a11y">討論串：%1$s：%2$s</string>
     <string name="thread_title_original_deleted_a11y">討論串：原訊息已刪除</string>
     <string name="thread_title_original_unavailable_a11y">討論串：無法查看原訊息</string>

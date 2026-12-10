@@ -763,7 +763,6 @@
     <string name="thread_reply_title">スレッド</string>
     <string name="thread_reply_title_preview_image">画像</string>
     <string name="thread_reply_title_preview_file">ファイル</string>
-    <string name="thread_title_original_separator">：</string>
     <string name="thread_title_original_a11y">スレッド：%1$s：%2$s</string>
     <string name="thread_title_original_deleted_a11y">スレッド：元のメッセージは削除されました</string>
     <string name="thread_title_original_unavailable_a11y">スレッド：元のメッセージを表示できません</string>

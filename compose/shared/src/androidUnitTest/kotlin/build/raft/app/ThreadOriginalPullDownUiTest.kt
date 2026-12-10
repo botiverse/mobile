@@ -607,7 +607,7 @@ class ThreadOriginalPullDownUiTest {
             onNodeWithTag(ListTag).performScrollToIndex(10)
             waitForIdle()
             runOnIdle {
-                assertEquals("Juno:\u00A0Can we ship the release today?", latestTitle)
+                assertEquals("Juno: Can we ship the release today?", latestTitle)
                 assertEquals("#ops · 48 replies · 2 tasks · 1 waiting on you", latestSubtitle)
                 assertEquals("down", latestChevron)
                 assertFalse(latestNested)

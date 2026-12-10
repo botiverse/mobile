@@ -197,7 +197,7 @@ class WideHeaderSingleLineUiTest {
                     )
                 }
             }
-            val titleBounds = onNodeWithText("Arnold:\u00A0$longOriginalBody").getUnclippedBoundsInRoot()
+            val titleBounds = onNodeWithText("Arnold: $longOriginalBody").getUnclippedBoundsInRoot()
             val channelBounds = onNodeWithText("#engineering").getUnclippedBoundsInRoot()
             val countBounds = onNodeWithText(" · 8 replies").getUnclippedBoundsInRoot()
             assertTrue(

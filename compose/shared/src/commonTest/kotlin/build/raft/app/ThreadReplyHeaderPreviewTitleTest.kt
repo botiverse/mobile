@@ -36,7 +36,7 @@ class ThreadReplyHeaderPreviewTitleTest {
 
     private fun title(origin: RaftThreadMessageItem?): String? =
         (resolveThreadHeaderOriginal("loaded", null, origin, imageLabel = "图片", fileLabel = "文件") as? ThreadHeaderOriginal.Shown)
-            ?.let { threadHeaderOriginalTitleText(it, "：") }
+            ?.let { threadHeaderOriginalTitleText(it) }
 
     @Test
     fun externalAuthorShownNameFollowsTheFlagNotTheText() {
