@@ -79,7 +79,8 @@ class SharedSettingsComputerStepUpTest {
         assertNull(waiting.screenError)
         assertEquals(
             listOf("POST $machinesPath", "POST auth/second-factor/step-up", "POST $machinesPath"),
-            network.requests.filter { it.method == "POST" }.map { "${it.method} ${it.path}" }
+            // The command step's own pairing (SharedSettingsAddComputerPairingTest) is left out.
+            network.requests.filter { it.method == "POST" && !it.path.contains("computer-pairings") }.map { "${it.method} ${it.path}" }
         )
     }
 

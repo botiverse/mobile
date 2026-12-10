@@ -337,6 +337,7 @@ class RealSettingsRepository(
     private val computersApiClient = RaftComputersApiClient(RaftComputersNetworkApi(networkClient))
     private val secondFactorStepUpRepository = SecondFactorStepUpRepository(networkClient)
     private val deviceLoginApprovalRepository = DeviceLoginApprovalRepository(networkClient)
+    private val computerPairingRepository = ComputerPairingRepository(networkClient)
 
     override suspend fun describeDeviceLogin(userCode: String): DataResult<DeviceLoginRequest> =
         deviceLoginApprovalRepository.describe(userCode)
@@ -346,6 +347,18 @@ class RealSettingsRepository(
 
     override suspend fun denyDeviceLogin(request: DeviceLoginRequest): DataResult<Unit> =
         deviceLoginApprovalRepository.deny(request)
+
+    override suspend fun createComputerPairing(serverId: String, channel: String): DataResult<ComputerPairing> =
+        computerPairingRepository.create(serverId, channel)
+
+    override suspend fun renewComputerPairing(pairingId: String): DataResult<Unit> = computerPairingRepository.renew(pairingId)
+
+    override suspend fun cancelComputerPairing(pairingId: String): DataResult<Unit> = computerPairingRepository.cancel(pairingId)
+
+    override suspend fun computerPairingStatus(pairingId: String): DataResult<ComputerPairingStatus> = computerPairingRepository.status(pairingId)
+
+    override suspend fun resolveComputerPairing(pairingId: String, approve: Boolean, approvalTicket: String?): DataResult<Unit> =
+        computerPairingRepository.resolve(pairingId, approve, approvalTicket)
 
     override suspend fun stepUpSecondFactor(answer: SecondFactorStepUpAnswer): SecondFactorStepUpResult =
         secondFactorStepUpRepository.stepUp(answer)

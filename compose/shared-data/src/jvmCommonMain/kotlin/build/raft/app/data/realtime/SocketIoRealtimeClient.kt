@@ -1076,6 +1076,7 @@ private fun RealtimeEvent.realtimeDiagnosticName(): String = when (this) {
     is build.raft.app.model.AgentWorkersChanged -> "agent_workers_changed"
     is build.raft.app.model.MessageDisplayPrefsChanged -> "message_display_prefs_updated"
     is ComputerRestartDone -> "computer_restart_done"
+    is build.raft.app.model.ComputerPairingChanged -> "computer_pairing_changed"
     is build.raft.app.model.RuntimeAuthUpdated -> "runtime_auth_updated"
     is build.raft.app.model.RuntimeAuthLoginEventPushed -> "runtime_auth_login_event"
     is build.raft.app.model.RuntimeAuthLoginResultPushed -> "runtime_auth_login_result"

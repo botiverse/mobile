@@ -104,6 +104,8 @@ import build.raft.app.model.RealtimeAgentActivityEntry
 import build.raft.app.model.RealtimeEvent
 import build.raft.app.model.RealtimeRefreshRequired
 import build.raft.app.model.RealtimeRefreshScope
+import build.raft.app.model.ComputerPairingChangeKind
+import build.raft.app.model.ComputerPairingChanged
 import build.raft.app.model.ComputerRestartDone
 import build.raft.app.model.RuntimeAuthLoginEventPushed
 import build.raft.app.model.RuntimeAuthLoginResultPushed
@@ -428,6 +430,19 @@ class RealtimeEventMapper(
                 decodeSubjectRefresh(element, RealtimeRefreshScope.Machines, eventName)
             RealtimeSocketEvents.ComputerRestartDone ->
                 decodeOrNull(ComputerRestartDoneDto.serializer(), element)?.toDomain()
+            // Add Computer's pairing (slock docs/contracts/computer-pairing.md): `{pairingRef, reason?}`.
+            RealtimeSocketEvents.ComputerPairingRequested,
+            RealtimeSocketEvents.ComputerPairingVoided,
+            RealtimeSocketEvents.ComputerPairingAlreadyAttached ->
+                stringField(element, "pairingRef")?.trim()?.takeIf { it.isNotEmpty() }?.let { ref ->
+                    val kind =
+                        when (eventName) {
+                            RealtimeSocketEvents.ComputerPairingRequested -> ComputerPairingChangeKind.Requested
+                            RealtimeSocketEvents.ComputerPairingVoided -> ComputerPairingChangeKind.Voided
+                            else -> ComputerPairingChangeKind.AlreadyAttached
+                        }
+                    ComputerPairingChanged(kind, ref, stringField(element, "reason")?.takeIf { it.isNotBlank() })
+                }
             // Runtime sign-in from the app (slock docs/contracts/runtime-auth.md, RuntimeAuth.kt).
             RealtimeSocketEvents.MachineRuntimeAuthUpdated ->
                 stringField(element, "machineId")?.trim()?.takeIf { it.isNotEmpty() }?.let(::RuntimeAuthUpdated)

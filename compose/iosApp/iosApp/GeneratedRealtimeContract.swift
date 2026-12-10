@@ -87,6 +87,9 @@ enum GeneratedRealtimeContract {
         static let computerUpgradeDone = "computer:upgrade:done"
         static let machineUpgradeRequest = "machine:upgrade-request"
         static let computerRestartDone = "computer:restart:done"
+        static let computerPairingRequested = "computer_pairing:requested"
+        static let computerPairingVoided = "computer_pairing:voided"
+        static let computerPairingAlreadyAttached = "computer_pairing:already_attached"
         static let machineRuntimeAuthUpdated = "machine:runtime_auth:updated"
         static let runtimeAuthLoginEvent = "runtime_auth:login:event"
         static let runtimeAuthLoginResult = "runtime_auth:login:result"
@@ -165,6 +168,9 @@ enum GeneratedRealtimeContract {
             SocketEvent.computerUpgradeDone,
             SocketEvent.machineUpgradeRequest,
             SocketEvent.computerRestartDone,
+            SocketEvent.computerPairingRequested,
+            SocketEvent.computerPairingVoided,
+            SocketEvent.computerPairingAlreadyAttached,
             SocketEvent.machineRuntimeAuthUpdated,
             SocketEvent.runtimeAuthLoginEvent,
             SocketEvent.runtimeAuthLoginResult,

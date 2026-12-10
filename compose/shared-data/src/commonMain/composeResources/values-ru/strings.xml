@@ -3464,6 +3464,10 @@
     <string name="settings_computers_code_migrate_approved">Компьютер «%1$s» теперь может перенести сюда своё прежнее подключение к серверу %2$s. Он появится здесь, когда подключится.</string>
     <string name="settings_computers_code_migrate_approved_unnamed">Компьютер теперь может перенести сюда своё прежнее подключение к серверу %1$s. Он появится здесь, когда подключится.</string>
     <string name="settings_computers_code_denied">Отклонено. На сервер %1$s ничего не добавлено.</string>
+    <string name="settings_computers_pairing_conflict">Эта команда использована больше одного раза, поэтому подтвердить её здесь нельзя. Скопируйте новую команду ниже.</string>
+    <string name="settings_computers_already_attached_title">Уже подключён</string>
+    <string name="settings_computers_already_attached_body">Компьютер, на котором вы запустили команду, уже подключён к этому серверу: %1$s</string>
+    <string name="settings_computers_already_attached_body_unnamed">Компьютер, на котором вы запустили команду, уже подключён к этому серверу.</string>
     <string name="settings_computers_code_invalid">Неверный код. Проверьте код там, где вы начали вход, и попробуйте ещё раз.</string>
     <string name="settings_computers_code_expired">Срок действия кода истёк. Начните вход заново.</string>
     <string name="settings_computers_code_already_used">Этот запрос на вход уже подтверждён или отклонён. При необходимости начните вход заново.</string>

@@ -3464,6 +3464,10 @@
     <string name="settings_computers_code_migrate_approved">“%1$s” já pode transferir sua conexão antiga com %2$s. Ele aparece aqui assim que se conectar.</string>
     <string name="settings_computers_code_migrate_approved_unnamed">O computador já pode transferir sua conexão antiga com %1$s. Ele aparece aqui assim que se conectar.</string>
     <string name="settings_computers_code_denied">Recusado. Nada foi adicionado a %1$s.</string>
+    <string name="settings_computers_pairing_conflict">Este comando foi usado mais de uma vez, então não pode ser aprovado aqui. Copie o novo comando abaixo.</string>
+    <string name="settings_computers_already_attached_title">Já conectado</string>
+    <string name="settings_computers_already_attached_body">O computador em que você executou o comando já está conectado a este servidor: %1$s</string>
+    <string name="settings_computers_already_attached_body_unnamed">O computador em que você executou o comando já está conectado a este servidor.</string>
     <string name="settings_computers_code_invalid">Esse código é inválido. Confira o código exibido onde você iniciou este login e tente novamente.</string>
     <string name="settings_computers_code_expired">Esse código expirou. Inicie o login novamente.</string>
     <string name="settings_computers_code_already_used">Essa solicitação de login já foi aprovada ou recusada. Se necessário, inicie o login novamente.</string>

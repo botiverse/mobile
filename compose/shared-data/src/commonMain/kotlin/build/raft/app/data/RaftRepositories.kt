@@ -80,6 +80,21 @@ interface SettingsRepository {
     /** `POST /api/auth/device/approve` with `approve: false`. */
     suspend fun denyDeviceLogin(request: DeviceLoginRequest): DataResult<Unit> =
         DataResult.Empty(EmptyReason.NoSettingsAvailable)
+    /** `POST /api/servers/:id/computer-pairings` (ComputerPairingApi.kt): Add Computer's pairing for its command. */
+    suspend fun createComputerPairing(serverId: String, channel: String): DataResult<ComputerPairing> =
+        DataResult.Empty(EmptyReason.NoSettingsAvailable)
+    /** `POST /api/computer-pairings/renew`. */
+    suspend fun renewComputerPairing(pairingId: String): DataResult<Unit> =
+        DataResult.Empty(EmptyReason.NoSettingsAvailable)
+    /** `POST /api/computer-pairings/cancel`. */
+    suspend fun cancelComputerPairing(pairingId: String): DataResult<Unit> =
+        DataResult.Empty(EmptyReason.NoSettingsAvailable)
+    /** `POST /api/computer-pairings/status`. */
+    suspend fun computerPairingStatus(pairingId: String): DataResult<ComputerPairingStatus> =
+        DataResult.Empty(EmptyReason.NoSettingsAvailable)
+    /** `POST /api/computer-pairings/approve`: approve (with the request's ticket) or deny the linked request. */
+    suspend fun resolveComputerPairing(pairingId: String, approve: Boolean, approvalTicket: String?): DataResult<Unit> =
+        DataResult.Empty(EmptyReason.NoSettingsAvailable)
     suspend fun renameComputer(request: SettingsComputerRenameRequest): DataResult<SettingsComputerSnapshot>
     suspend fun updateComputerDescription(request: SettingsComputerDescriptionUpdateRequest): DataResult<SettingsComputerSnapshot>
     suspend fun deleteComputer(machineId: String): DataResult<SettingsComputerActionResult>

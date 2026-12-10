@@ -3467,6 +3467,10 @@
     <string name="settings_computers_code_migrate_approved">「%1$s」は、%2$s への以前の接続を移行できるようになりました。接続されると、ここに表示されます。</string>
     <string name="settings_computers_code_migrate_approved_unnamed">コンピューターは、%1$s への以前の接続を移行できるようになりました。接続されると、ここに表示されます。</string>
     <string name="settings_computers_code_denied">拒否しました。%1$s には何も追加されていません。</string>
+    <string name="settings_computers_pairing_conflict">このコマンドは複数回使用されたため、ここでは承認できません。下の新しいコマンドをコピーしてください。</string>
+    <string name="settings_computers_already_attached_title">接続済み</string>
+    <string name="settings_computers_already_attached_body">コマンドを実行したコンピューターはすでにこのサーバーに接続されています：%1$s</string>
+    <string name="settings_computers_already_attached_body_unnamed">コマンドを実行したコンピューターはすでにこのサーバーに接続されています。</string>
     <string name="settings_computers_code_invalid">コードが無効です。ログインを開始した場所に表示されているコードを確認して、もう一度お試しください。</string>
     <string name="settings_computers_code_expired">コードの有効期限が切れています。もう一度ログインを開始してください。</string>
     <string name="settings_computers_code_already_used">このログインリクエストはすでに承認または拒否されています。必要に応じて、もう一度ログインを開始してください。</string>

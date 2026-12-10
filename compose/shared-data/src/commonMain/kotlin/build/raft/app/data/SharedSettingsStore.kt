@@ -6,6 +6,8 @@ import build.raft.app.KmmResourceLocaleRuntime
 import build.raft.app.isConversationAccessLost
 import build.raft.app.model.MemberId
 import build.raft.app.model.MemberKind
+import build.raft.app.model.ComputerPairingChangeKind
+import build.raft.app.model.ComputerPairingChanged
 import build.raft.app.model.ComputerRestartDone
 import build.raft.app.model.RealtimeEvent
 import build.raft.app.model.ServerNotificationPreferencesChanged
@@ -21,6 +23,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -148,7 +151,9 @@ data class AddComputerDialogState(
     val maxComputers: Int = -1,
     val planDisplayName: String = "Free",
     /** "The terminal shows a code? Enter it here." under the command (AddComputerCode.kt). */
-    val code: AddComputerCodeState = AddComputerCodeState()
+    val code: AddComputerCodeState = AddComputerCodeState(),
+    /** The pairing the one-paste command carries, and what came of it (AddComputerPairing.kt). */
+    val pairing: AddComputerPairingState = AddComputerPairingState(),
 )
 
 @RaftCoreInternalApi fun AddComputerDialogState.errorPresentationOrNull(): ErrorPresentation? =
@@ -695,6 +700,10 @@ sealed interface SharedSettingsIntent {
     data object ResetAddComputerCode : SharedSettingsIntent
     /** A code the sheet doesn't approve: the device login page instead, never with the code in it. */
     data object OpenAddComputerDeviceLoginPage : SharedSettingsIntent
+    /** Read the sheet's pairing now (its 10 s read while on screen; web `createVisiblePoll`). */
+    data object PollAddComputerPairing : SharedSettingsIntent
+    /** Done on "Already connected": the sheet closes and the attached computer opens (web `closeAlreadyAttached`). */
+    data object FinishAddComputerAlreadyAttached : SharedSettingsIntent
     /**
      * #79: realtime event bridge for the Settings surface. Only used for
      * `RealtimeRefreshScope.Machines` events today. Listens to the same
@@ -1427,6 +1436,31 @@ class SharedSettingsDataSource(
         settingsRepository?.denyDeviceLogin(request) ?: DataResult.Empty(EmptyReason.NoSettingsAvailable)
 
     /** The device login page on the selected API environment's web URL (AGENTS.md Environment Web Link URL Rule). */
+    /**
+     * The server Add Computer's pairing is for, as the confirm screen names it (web
+     * `pairingServer`): none without its id and slug.
+     */
+    suspend fun addComputerPairingServer(): DeviceLoginServer? {
+        val server = sessionStore.readSession().settingsCurrentServer() ?: return null
+        val slug = server.slug?.trim()?.takeIf { it.isNotBlank() } ?: return null
+        return DeviceLoginServer(server.id, slug, server.name)
+    }
+
+    suspend fun createComputerPairing(serverId: String, channel: String): DataResult<ComputerPairing> =
+        settingsRepository?.createComputerPairing(serverId, channel) ?: DataResult.Empty(EmptyReason.NoSettingsAvailable)
+
+    suspend fun renewComputerPairing(pairingId: String): DataResult<Unit> =
+        settingsRepository?.renewComputerPairing(pairingId) ?: DataResult.Empty(EmptyReason.NoSettingsAvailable)
+
+    suspend fun cancelComputerPairing(pairingId: String): DataResult<Unit> =
+        settingsRepository?.cancelComputerPairing(pairingId) ?: DataResult.Empty(EmptyReason.NoSettingsAvailable)
+
+    suspend fun computerPairingStatus(pairingId: String): DataResult<ComputerPairingStatus> =
+        settingsRepository?.computerPairingStatus(pairingId) ?: DataResult.Empty(EmptyReason.NoSettingsAvailable)
+
+    suspend fun resolveComputerPairing(pairingId: String, approve: Boolean, approvalTicket: String?): DataResult<Unit> =
+        settingsRepository?.resolveComputerPairing(pairingId, approve, approvalTicket) ?: DataResult.Empty(EmptyReason.NoSettingsAvailable)
+
     fun deviceLoginPageUrl(): String = deviceLoginWebUrl((apiEnvironmentStore?.current() ?: SharedApiEnvironmentStore.Production).webUrl)
 
     suspend fun loadServer(): DataResult<SettingsServerSnapshot> =
@@ -2552,8 +2586,31 @@ class SharedSettingsStore(
         RaftAppUpdates.coordinator.state.value.snapshot
     },
 ) {
-    private val _state = MutableStateFlow(initialState)
-    val state: StateFlow<SharedSettingsState> = _state.asStateFlow()
+    // Add Computer's pairing (AddComputerPairing.kt): declared before the state, whose every write reads them.
+    /** Holds the sheet's pairing: create, then renew until cancelled (closed, left the command, replaced). */
+    private var addComputerPairingJob: Job? = null
+    /** A pairing was asked for this showing of the command (a refused create is not asked again until it leaves). */
+    private var addComputerPairingHeld = false
+    private var addComputerPairingStatusJob: Job? = null
+    private var addComputerPairingStatusPending = false
+
+    /**
+     * The store's state. Every write goes through [SettingsStateCell.value], so the Add Computer
+     * pairing's hold follows the sheet wherever it changes: an intent, a server switch clearing the
+     * page, a computers load advancing it to Connected.
+     */
+    private inner class SettingsStateCell(initial: SharedSettingsState) {
+        val flow = MutableStateFlow(initial)
+        var value: SharedSettingsState
+            get() = flow.value
+            set(next) {
+                flow.value = next
+                syncAddComputerPairing()
+            }
+    }
+
+    private val _state = SettingsStateCell(initialState)
+    val state: StateFlow<SharedSettingsState> = _state.flow.asStateFlow()
 
     private val secondFactorStepUp =
         SecondFactorStepUpCoordinator(
@@ -2693,6 +2750,8 @@ class SharedSettingsStore(
         serverScopeObservationJob?.cancel()
         serverScopeObservationJob = null
         retireServerNotificationModeMutation()
+        // The screen went with the sheet open: its pairing is let go (the cancel survives the scope).
+        stopAddComputerPairing()
     }
 
     private suspend fun drainPendingCatchUpComputers() {
@@ -3293,6 +3352,13 @@ class SharedSettingsStore(
                 if (_state.value.addComputerDialog == null) return
                 dismissAddComputerDialog(cleanupPendingMachine = true)
                 _state.value = _state.value.copy(effect = SharedSettingsEffect.OpenDeviceLoginPage(dataSource.deviceLoginPageUrl()))
+            }
+            SharedSettingsIntent.PollAddComputerPairing -> readAddComputerPairingStatus()
+            SharedSettingsIntent.FinishAddComputerAlreadyAttached -> {
+                val dialog = _state.value.addComputerDialog ?: return
+                val machineId = dialog.alreadyAttached?.machine?.id
+                dismissAddComputerDialog(cleanupPendingMachine = true)
+                if (machineId != null) _state.value = _state.value.copy(effect = SharedSettingsEffect.OpenComputer(machineId))
             }
             is SharedSettingsIntent.ApplyRealtimeEvent -> applyRealtimeEvent(intent.serverId, intent.event)
             is SharedSettingsIntent.UpdateServerAgreement -> {
@@ -3929,6 +3995,10 @@ class SharedSettingsStore(
      * - Any other route: ignored (no excessive refresh).
      */
     private suspend fun applyRealtimeEvent(serverId: String, event: RealtimeEvent) {
+        if (event is ComputerPairingChanged) {
+            applyComputerPairingEvent(event)
+            return
+        }
         if (event is ServerNotificationPreferencesChanged) {
             if (event.serverId.value != serverId) return
             if (_state.value.route.destination != SharedSettingsDestination.Notifications) return
@@ -4040,17 +4110,158 @@ class SharedSettingsStore(
         val review = code.review ?: return
         val target = review.target ?: return
         if (code.submitting != null) return
+        // A request the sheet's pairing showed is approved through that pairing (web `resolve`).
+        val pairingRef = review.pairingRef
+        val pairing =
+            if (pairingRef != null) {
+                // Its pairing ended meanwhile (replaced by a new command): the stale screen goes, not a silent tap.
+                _state.value.addComputerDialog?.pairing?.current?.takeIf { it.pairingRef == pairingRef } ?: run {
+                    val dialog = _state.value.addComputerDialog ?: return
+                    _state.value = _state.value.copy(addComputerDialog = dialog.withoutStalePairingReview(pairingRef))
+                    return
+                }
+            } else {
+                null
+            }
         val token = ++addComputerCodeRequests
         updateAddComputerCode { it.resolving(token, approve) }
         val result =
-            if (approve) {
-                withSecondFactorStepUp(COMPUTER_ACTION_APPROVE_DEVICE_CODE) { dataSource.approveDeviceLogin(review.request, target.id) }
-                    ?: return applyAddComputerCode(token) { it.stepUpClosed() }
-            } else {
-                dataSource.denyDeviceLogin(review.request)
+            when {
+                approve && pairing != null ->
+                    withSecondFactorStepUp(COMPUTER_ACTION_APPROVE_DEVICE_CODE) {
+                        dataSource.resolveComputerPairing(pairing.pairingId, approve = true, approvalTicket = review.request.approvalTicket)
+                    } ?: return applyAddComputerCode(token) { it.stepUpClosed() }
+                approve ->
+                    withSecondFactorStepUp(COMPUTER_ACTION_APPROVE_DEVICE_CODE) { dataSource.approveDeviceLogin(review.request, target.id) }
+                        ?: return applyAddComputerCode(token) { it.stepUpClosed() }
+                pairing != null -> dataSource.resolveComputerPairing(pairing.pairingId, approve = false, approvalTicket = null)
+                else -> dataSource.denyDeviceLogin(review.request)
             }
-        applyAddComputerCode(token) { it.resolved(result, approve, review.request, target) }
+        applyAddComputerCode(token) { it.resolved(result, approve, review.request, target, paired = pairing != null) }
+        val refusal = (result as? DataResult.Error)?.error?.serverCode
+        if (pairingRef != null && refusal != null && _state.value.addComputerDialog?.code?.token == token) {
+            applyAddComputerPairingUpdate { it.computerPairingApprovalRefused(pairingRef, refusal) }
+        }
     }
+
+    // region Add Computer pairing (AddComputerPairing.kt, ComputerPairingApi.kt)
+
+    /**
+     * After every state write: a pairing while the sheet shows the command, none otherwise (web:
+     * created on open, cancelled on close or leaving the command; a server change closes the sheet).
+     */
+    private fun syncAddComputerPairing() {
+        val live = _state.value.addComputerDialog?.pairingLive == true
+        if (live && !addComputerPairingHeld) startAddComputerPairing()
+        if (!live && addComputerPairingHeld) stopAddComputerPairing()
+    }
+
+    private fun stopAddComputerPairing() {
+        // Cleared before cancelling: a cancel that runs the job's `finally` at once writes the state,
+        // and the sync that write runs may start the next pairing, which must stay.
+        val job = addComputerPairingJob
+        val statusJob = addComputerPairingStatusJob
+        addComputerPairingHeld = false
+        addComputerPairingJob = null
+        addComputerPairingStatusJob = null
+        addComputerPairingStatusPending = false
+        job?.cancel()
+        statusJob?.cancel()
+    }
+
+    /** A new command: the current pairing cancelled, a new one made (web `replace`). */
+    private fun replaceAddComputerPairing() {
+        stopAddComputerPairing()
+        syncAddComputerPairing()
+    }
+
+    private fun startAddComputerPairing() {
+        val dialog = _state.value.addComputerDialog ?: return
+        if (addComputerPairingHeld) return
+        addComputerPairingHeld = true
+        addComputerPairingJob =
+            scope.launch {
+                val server = dataSource.addComputerPairingServer() ?: return@launch
+                // The channel the one-paste command installs from: the server pairs only when its Computer takes --pair.
+                val channel = computerPairingInstallChannel((dialog.commandContext ?: dataSource.addComputerCommandContext())?.deploymentEnv)
+                // The answer is read even when the sheet closed meanwhile, so that pairing is cancelled too.
+                val created = withContext(NonCancellable) { dataSource.createComputerPairing(server.id, channel) }
+                // Not allowed here, too many sheets, a server without pairing, or a channel whose Computer
+                // doesn't take --pair yet: today's command, and the code field still works.
+                val pairing = (created as? DataResult.Content)?.data ?: return@launch
+                val sheet = _state.value.addComputerDialog
+                if (!isActive || sheet == null || !sheet.pairingLive) {
+                    withContext(NonCancellable) { dataSource.cancelComputerPairing(pairing.pairingId) }
+                    return@launch
+                }
+                // The server it was made for is the one its confirm screen names and approves for.
+                _state.value = _state.value.copy(addComputerDialog = sheet.withComputerPairing(pairing, server))
+                diagnosticsLogger("settings_add_computer_pairing_created ref=${pairing.pairingRef}")
+                try {
+                    while (true) {
+                        delay(COMPUTER_PAIRING_RENEW_MS)
+                        val renewed = dataSource.renewComputerPairing(pairing.pairingId)
+                        val code = (renewed as? DataResult.Error)?.error?.serverCode ?: continue
+                        applyAddComputerPairingUpdate { it.computerPairingRefused(pairing, code) }
+                    }
+                } finally {
+                    _state.value.addComputerDialog?.let { open ->
+                        val next = open.withoutComputerPairing(pairing)
+                        if (next != open) _state.value = _state.value.copy(addComputerDialog = next)
+                    }
+                    // Also when the store's scope itself ended (the screen went with the sheet open).
+                    withContext(NonCancellable) { dataSource.cancelComputerPairing(pairing.pairingId) }
+                }
+            }
+    }
+
+    /** [transform] on the open sheet; a pairing it ends is replaced by a new one. */
+    private fun applyAddComputerPairingUpdate(transform: (AddComputerDialogState) -> AddComputerPairingUpdate) {
+        val dialog = _state.value.addComputerDialog ?: return
+        val update = transform(dialog)
+        if (update.dialog != dialog) _state.value = _state.value.copy(addComputerDialog = update.dialog)
+        if (update.replace) replaceAddComputerPairing() else syncAddComputerPairing()
+    }
+
+    /** Read the pairing's status; one read at a time, a request meanwhile reads once more after it. */
+    private fun readAddComputerPairingStatus() {
+        if (_state.value.addComputerDialog?.pairing?.current == null) return
+        if (addComputerPairingStatusJob?.isActive == true) {
+            addComputerPairingStatusPending = true
+            return
+        }
+        addComputerPairingStatusJob =
+            scope.launch {
+                do {
+                    addComputerPairingStatusPending = false
+                    val sheetPairing = _state.value.addComputerDialog?.pairing ?: break
+                    val read = sheetPairing.current ?: break
+                    // The server the pairing was made for, not the one selected now.
+                    val server = sheetPairing.server ?: break
+                    when (val result = dataSource.computerPairingStatus(read.pairingId)) {
+                        is DataResult.Content -> applyAddComputerPairingUpdate { it.computerPairingStatusApplied(read, result.data, server) }
+                        is DataResult.Error -> applyAddComputerPairingUpdate { it.computerPairingRefused(read, result.error.serverCode) }
+                        else -> Unit
+                    }
+                } while (addComputerPairingStatusPending)
+            }
+    }
+
+    /**
+     * `computer_pairing:*` on the person's own sockets, matched by the pairing's row id: a request
+     * linked or an attached Computer reported is read at once; a second request voids it as a conflict.
+     */
+    private fun applyComputerPairingEvent(event: ComputerPairingChanged) {
+        val pairing = _state.value.addComputerDialog?.pairing?.current ?: return
+        if (event.pairingRef != pairing.pairingRef) return
+        if (event.kind == ComputerPairingChangeKind.Voided && event.reason == "conflict") {
+            applyAddComputerPairingUpdate { it.computerPairingVoidedByConflict(pairing.pairingRef) }
+        } else {
+            readAddComputerPairingStatus()
+        }
+    }
+
+    // endregion
 
     private fun dismissAddComputerDialog(cleanupPendingMachine: Boolean) {
         val dialog = _state.value.addComputerDialog ?: return
@@ -5572,6 +5783,8 @@ private val SharedSettingsIntent.loadsSettingsContent: Boolean
             SharedSettingsIntent.DenyAddComputerCode,
             SharedSettingsIntent.ResetAddComputerCode,
             SharedSettingsIntent.OpenAddComputerDeviceLoginPage,
+            SharedSettingsIntent.PollAddComputerPairing,
+            SharedSettingsIntent.FinishAddComputerAlreadyAttached,
             is SharedSettingsIntent.DeleteComputer,
             is SharedSettingsIntent.RotateComputerKey,
             is SharedSettingsIntent.ApplyRealtimeEvent,

@@ -3468,6 +3468,10 @@
     <string name="settings_computers_code_migrate_approved">“%1$s” can now move its old connection to %2$s over. It shows up here once it connects.</string>
     <string name="settings_computers_code_migrate_approved_unnamed">The computer can now move its old connection to %1$s over. It shows up here once it connects.</string>
     <string name="settings_computers_code_denied">Denied. Nothing was added to %1$s.</string>
+    <string name="settings_computers_pairing_conflict">This command was used more than once, so it can’t be approved here. Copy the new command below.</string>
+    <string name="settings_computers_already_attached_title">Already connected</string>
+    <string name="settings_computers_already_attached_body">The Computer you ran the command on is already connected to this server: %1$s</string>
+    <string name="settings_computers_already_attached_body_unnamed">The Computer you ran the command on is already connected to this server.</string>
     <string name="settings_computers_code_invalid">That code is invalid. Check the code shown where you started this login and try again.</string>
     <string name="settings_computers_code_expired">That code has expired. Start the login again.</string>
     <string name="settings_computers_code_already_used">That login request was already approved or denied. Start the login again if needed.</string>

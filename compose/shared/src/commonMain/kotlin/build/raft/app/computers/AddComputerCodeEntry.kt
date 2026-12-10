@@ -101,7 +101,12 @@ private fun AddComputerCodeField(code: AddComputerCodeState, onIntent: (SharedSe
             modifier = Modifier.testTag(AddComputerCodeToggleTag),
             style = RaftTheme.typography.footnote,
         )
-        if (!code.open) return@Column
+        if (!code.open) {
+            // A request the sheet's pairing showed, refused on approve: why, with the field closed.
+            // A typed code's error stays with its field (shown when it opens again).
+            code.error?.takeIf { it.paired }?.let { AddComputerCodeErrorBanner(it, onIntent) }
+            return@Column
+        }
         // A section that submits on its own: its button under its field, at the start (DS › Forms).
         Column(Modifier.fillMaxWidth().testTag(AddComputerCodeEntryTag), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             // Caller-local editor, seeded once per mount (the field mounts empty after Enter a
@@ -231,18 +236,22 @@ internal fun AddComputerCodeReview(code: AddComputerCodeState, review: AddComput
         code.error?.let { AddComputerCodeErrorBanner(it, onIntent) }
     }
     // The web's footer, in its order: Enter a different code, then Deny (only for the sheet's server).
+    // A request the sheet's pairing showed (the command was run, no code typed) has no different code.
+    val paired = review.pairingRef != null
     FlowRow(
         Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        RaftButton(
-            text = stringResource(Res.string.settings_computers_code_different_code),
-            onClick = { onIntent(SharedSettingsIntent.ResetAddComputerCode) },
-            variant = RaftButtonVariant.Ghost,
-            size = RaftButtonSize.Lg,
-            enabled = !busy,
-        )
+        if (!paired) {
+            RaftButton(
+                text = stringResource(Res.string.settings_computers_code_different_code),
+                onClick = { onIntent(SharedSettingsIntent.ResetAddComputerCode) },
+                variant = RaftButtonVariant.Ghost,
+                size = RaftButtonSize.Lg,
+                enabled = !busy,
+            )
+        }
         if (target != null) {
             RaftButton(
                 text =

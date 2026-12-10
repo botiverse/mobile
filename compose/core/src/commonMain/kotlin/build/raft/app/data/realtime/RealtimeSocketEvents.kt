@@ -113,6 +113,9 @@ object RealtimeSocketEvents {
     const val ComputerUpgradeDone = GeneratedRealtimeContract.SocketEvent.ComputerUpgradeDone
     const val MachineUpgradeRequest = GeneratedRealtimeContract.SocketEvent.MachineUpgradeRequest
     const val ComputerRestartDone = GeneratedRealtimeContract.SocketEvent.ComputerRestartDone
+    const val ComputerPairingRequested = GeneratedRealtimeContract.SocketEvent.ComputerPairingRequested
+    const val ComputerPairingVoided = GeneratedRealtimeContract.SocketEvent.ComputerPairingVoided
+    const val ComputerPairingAlreadyAttached = GeneratedRealtimeContract.SocketEvent.ComputerPairingAlreadyAttached
     const val MachineRuntimeAuthUpdated = GeneratedRealtimeContract.SocketEvent.MachineRuntimeAuthUpdated
     const val RuntimeAuthLoginEvent = GeneratedRealtimeContract.SocketEvent.RuntimeAuthLoginEvent
     const val RuntimeAuthLoginResult = GeneratedRealtimeContract.SocketEvent.RuntimeAuthLoginResult

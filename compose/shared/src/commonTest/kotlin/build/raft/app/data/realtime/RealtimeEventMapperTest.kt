@@ -8,6 +8,8 @@ import build.raft.app.model.ChannelAuthorityUpdated
 import build.raft.app.model.ProductFeedbackUnreadUpdated
 import build.raft.app.model.TaskStatus
 import build.raft.app.model.AgentStatus
+import build.raft.app.model.ComputerPairingChangeKind
+import build.raft.app.model.ComputerPairingChanged
 import build.raft.app.model.ComputerRestartDone
 import build.raft.app.model.ConversationKind
 import build.raft.app.model.DirectMessageCreated
@@ -1154,6 +1156,33 @@ class RealtimeEventMapperTest {
         assertEquals(ComputerRestartDone("machine-1", "op-dispatch-2", ok = true, error = null), ok)
         assertNull(mapper.map(RealtimeSocketEvents.ComputerRestartDone, """{"requestId":"op-dispatch-3","ok":true}"""))
         assertTrue(RealtimeSocketEvents.ComputerRestartDone in RealtimeSocketEvents.ServerWireEvents)
+    }
+
+    @Test
+    fun computerPairingEventsCarryThePairingsRowIdOnly() {
+        // slock services/computerPairingService.ts, to `user:<id>` only: `{pairingRef}`, and
+        // `{pairingRef, reason: "conflict"}` on a voided one.
+        val mapper = RealtimeEventMapper()
+
+        assertEquals(
+            ComputerPairingChanged(ComputerPairingChangeKind.Requested, "row-1"),
+            mapper.map(RealtimeSocketEvents.ComputerPairingRequested, """{"pairingRef":"row-1"}"""),
+        )
+        assertEquals(
+            ComputerPairingChanged(ComputerPairingChangeKind.Voided, "row-1", reason = "conflict"),
+            mapper.map(RealtimeSocketEvents.ComputerPairingVoided, """{"pairingRef":"row-1","reason":"conflict"}"""),
+        )
+        assertEquals(
+            ComputerPairingChanged(ComputerPairingChangeKind.AlreadyAttached, "row-1"),
+            mapper.map(RealtimeSocketEvents.ComputerPairingAlreadyAttached, """{"pairingRef":"row-1"}"""),
+        )
+        assertNull(mapper.map(RealtimeSocketEvents.ComputerPairingRequested, """{}"""))
+        assertEquals("computer_pairing:requested", RealtimeSocketEvents.ComputerPairingRequested)
+        listOf(
+            RealtimeSocketEvents.ComputerPairingRequested,
+            RealtimeSocketEvents.ComputerPairingVoided,
+            RealtimeSocketEvents.ComputerPairingAlreadyAttached,
+        ).forEach { assertTrue(it in RealtimeSocketEvents.ServerWireEvents, it) }
     }
 
     // task #425: message:new conversationContext (server task #86)

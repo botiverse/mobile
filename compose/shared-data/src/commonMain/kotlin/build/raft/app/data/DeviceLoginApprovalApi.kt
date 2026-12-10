@@ -209,18 +209,30 @@ class DeviceLoginApprovalRepository(private val networkClient: RaftNetworkClient
     suspend fun deny(request: DeviceLoginRequest): DataResult<Unit> =
         send(DEVICE_LOGIN_APPROVE_PATH, buildDeviceLoginApproveBody(request, serverId = null)) { DataResult.Content(Unit) }
 
-    private suspend fun <T> send(path: String, body: String, onSuccess: (HomeNetworkResponse) -> DataResult<T>): DataResult<T> {
-        val response =
-            try {
-                networkClient.request(priority = DataRequestPriority.Foreground, path = path, method = "POST", bodyText = body)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Throwable) {
-                // No answer, so no trace id (AGENTS.md "Errors carry the trace ID").
-                return DataResult.Error(ScreenError("network", retryable = true, traceId = null))
-            }
-        if (response.isSuccessful) return onSuccess(response)
-        response.secondFactorStepUpErrorOrNull<T>()?.let { return it }
-        return DataResult.Error(response.deviceLoginRefusal())
-    }
+    private suspend fun <T> send(path: String, body: String, onSuccess: (HomeNetworkResponse) -> DataResult<T>): DataResult<T> =
+        networkClient.sendDeviceLoginCall(path, body, onSuccess)
+}
+
+/**
+ * One device login call (describe, approve, or a computer pairing's): POST [body] to [path] with
+ * Foreground priority; a 403 step-up refusal comes back as [secondFactorStepUpErrorOrNull]'s, any
+ * other refusal with the server's code, words and trace id.
+ */
+internal suspend fun <T> RaftNetworkClient.sendDeviceLoginCall(
+    path: String,
+    body: String,
+    onSuccess: (HomeNetworkResponse) -> DataResult<T>,
+): DataResult<T> {
+    val response =
+        try {
+            request(priority = DataRequestPriority.Foreground, path = path, method = "POST", bodyText = body)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
+            // No answer, so no trace id (AGENTS.md "Errors carry the trace ID").
+            return DataResult.Error(ScreenError("network", retryable = true, traceId = null))
+        }
+    if (response.isSuccessful) return onSuccess(response)
+    response.secondFactorStepUpErrorOrNull<T>()?.let { return it }
+    return DataResult.Error(response.deviceLoginRefusal())
 }
