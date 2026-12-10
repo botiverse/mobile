@@ -380,8 +380,8 @@ class ThreadOriginalPullDownUiTest {
 
             assertTrue(opened.isEmpty())
             assertTrue(pullState.isOpen)
-            onNodeWithText("Ship build").assertExists()
-            onNodeWithText("Verify rollout").assertExists()
+            onNodeWithText("Ship build", useUnmergedTree = true).assertExists()
+            onNodeWithText("Verify rollout", useUnmergedTree = true).assertExists()
         }
 
     @Test
