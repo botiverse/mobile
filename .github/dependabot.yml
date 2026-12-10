@@ -35,7 +35,7 @@ updates:
       - dependency-name: com.android.tools:r8
       # Pinned while the repo ships patched builds of these versions. Remove the ignore once the
       # patch is rebuilt for the new version.
-      # - Compose BOM: Android resolves patched compose foundation 1.12.1-raft.1, checked by
+      # - Compose BOM: Android resolves patched compose foundation 1.12.1-raft.2, checked by
       #   :verifyComposeFoundationPatch (third_party/compose-foundation-1.12.1/README.md).
       - dependency-name: androidx.compose:compose-bom
       # - latex-renderer: patched 1.7.2 iOS klibs, checked in compose/build.gradle.kts

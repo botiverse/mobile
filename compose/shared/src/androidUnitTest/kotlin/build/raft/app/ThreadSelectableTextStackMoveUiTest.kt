@@ -55,7 +55,7 @@ import org.robolectric.annotation.Config
  * frame of the move its modifier update reaches a detached LayoutNode and is applied on re-attach,
  * where SelectableTextAnnotatedStringNode.update reads a CompositionLocal unconditionally.
  * Robolectric runs the Android foundation artifact, and the app pins the patched
- * androidx.compose.foundation:foundation-android 1.12.1-raft.1 (third_party/compose-foundation-1.12.1:
+ * androidx.compose.foundation:foundation-android 1.12.1-raft.2 (third_party/compose-foundation-1.12.1:
  * the node returns early while it is detached, and onAttach sets its pinnable container again), so
  * these tests exercise the patched classes: [ThreadInPlaceSelectableBody] keeps a body in its
  * selection container on every page, and every move below must complete without the crash.
