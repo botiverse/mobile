@@ -3719,6 +3719,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         val scopeId = existing.activityRowScopeId() ?: return null
         val own = message.author.kind == MemberKind.Human && message.author.id.value == inPlace.principalId
         if (own && message.mentions.isNotEmpty()) return null
+        val readOnArrival = isActiveActivityConversation(streamChannelId.value, inPlace.activeConversationId, snapshot)
         val verdict =
             activityRowLiveVerdict(
                 row = existing,
@@ -3726,7 +3727,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 provenance = provenance,
                 principalId = inPlace.principalId,
                 activityMuted = intent.activityMuted,
-                readOnArrival = isActiveActivityConversation(streamChannelId.value, inPlace.activeConversationId, snapshot),
+                readOnArrival = readOnArrival,
                 peopleActivityRows = peopleActivityRowsOn(current.ownerServerId),
             )
         val seq = message.seq?.takeIf { it >= 0L }?.toString()
@@ -3774,7 +3775,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         } else {
             replaceActivityItemInPlace(patched, index, current, snapshot, intent)
         }
-        inPlaceDriftCheck.notePatched(patched, trigger, ActivityInPlaceRereadPosition, existing.inPlaceCauseDetail(message, own))
+        inPlaceDriftCheck.notePatched(patched, trigger, ActivityInPlaceRereadPosition, existing.inPlaceCauseDetail(message, own, readOnArrival))
         if (!rereadAsked) auditLiveAppliedLocked(scopeId, patched)
         return RealtimeRowPatch.Patched
     }
@@ -3806,12 +3807,15 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
 
     /**
      * Web `causeDetail`: the event, for classifying a drift: `own`, `sender_type`, `message_type`, and on
-     * a thread row `following` (1 / 0).
+     * a thread row `following` (1 / 0). `read_on_arrival=1` (#raft-architecture:#67, class B) when the
+     * conversation was read as the message arrived: the check's `sel` is worked out when it is emitted, so a
+     * conversation closed by then would otherwise read as an unselected row the server counts.
      */
-    private fun InboxItem.inPlaceCauseDetail(message: Message, own: Boolean): String {
+    private fun InboxItem.inPlaceCauseDetail(message: Message, own: Boolean, readOnArrival: Boolean): String {
         val following = if (kind != InboxItemKind.Thread) "" else ";following=${if (isUnfollowedActivityThread) 0 else 1}"
         val messageType = if (message.messageType == MessageType.System) "system" else "chat"
-        return ";own=${if (own) 1 else 0};sender_type=${message.author.kind.activitySenderType()};message_type=$messageType$following"
+        val arrival = if (readOnArrival) ";read_on_arrival=1" else ""
+        return ";own=${if (own) 1 else 0};sender_type=${message.author.kind.activitySenderType()};message_type=$messageType$following$arrival"
     }
 
     /** The row at a newer message: its preview, sender and seq, not its unread (web `advancedRow` + `movedFrontiers`). */
@@ -4006,7 +4010,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         inPlaceDriftCheck.noteInserted(
             row = built.row,
             trigger = InboxRefreshTrigger.ThreadReply,
-            cause = if (reply != null) built.row.inPlaceCauseDetail(reply, own) else "",
+            cause = if (reply != null) built.row.inPlaceCauseDetail(reply, own, readOnArrival) else "",
         )
         auditLiveAppliedLocked(scopeId, built.row)
         diagnosticsLogger(
@@ -4394,6 +4398,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             }
         }
         val servedByKey = heldConversations.filter { it.isActivityPositionRow() }.associateBy(InboxItem::key)
+        val ledgerOf = acceptedReadStateLookupLocked(current)
         val judged = mutableSetOf<String>()
         val followups = mutableListOf<Pair<String, InboxItem>>()
         var delta = 0
@@ -4417,17 +4422,19 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                     if (next.newer) newerCount += 1
                     if (next.reread) rereadCount += 1
                     val audit = entry.audit?.let { audited -> ActivityRowAudit(moved = item.auditMovedFrom(audited), followup = entry.followup) }
+                    // #raft-architecture:#67 (class B1), web: the served row as the ledger adjudicates it.
+                    val judgedRow = ledgerAdjudicated(listOf(row), ledgerOf).single()
                     inPlaceDriftCheck.settleServedAheadFollowupForRow(
                         scopeId = scopeId,
                         localRow = item,
-                        servedRow = row,
+                        servedRow = judgedRow,
                         readBehind = false,
                         scope = ActivityInPlaceScopeRow,
                         backend = backend,
                         read = null,
                     )?.let { emitInPlaceCheckLocked(serverId, it) }
                     val (check, followup) =
-                        inPlaceDriftCheck.checkRow(item, row, entry.trigger.trigger, backend, audit, next.row, next.note)
+                        inPlaceDriftCheck.checkRow(item, judgedRow, entry.trigger.trigger, backend, audit, next.row, next.note)
                     check?.let { emitInPlaceCheckLocked(serverId, it) }
                     if (followup) followups += scopeId to next.row
                     delta += next.row.unreadCount - item.unreadCount
@@ -6388,7 +6395,13 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                     }
                     // A remembered (`X-Raft-Stale`) answer can be minutes old: it judges nothing.
                     if (!append && result.data.staleReason == null) {
-                        checkInPlaceDriftLocked(current, pageItems.items, result.data.items, result.data.inboxBackend)
+                        // Web (inboxStore.ts:1850-1909): the check judges the answer after the ledger, as the store keeps it.
+                        checkInPlaceDriftLocked(
+                            current,
+                            ledgerAdjudicated(pageItems.items, acceptedReadStateLookupLocked(current)),
+                            result.data.items,
+                            result.data.inboxBackend
+                        )
                     }
                     if (result.data.staleReason == null) forgetAbsentReadStatesLocked(current, result.data.items, listReadMark)
                     beforeRealtimeHighWaterFold()
@@ -8459,17 +8472,20 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                                 val localRow = if (index >= 0) items[index] else null
                                 val readBehind = change.id in servedReadBehindScopes(listOf(parsed), readStateLookup)
                                 val syncRead = ActivityInPlaceRead(fetchReason = "sync_inbox_rows", resumed = false)
+                                // #raft-architecture:#67 (class B1), web: the served row as the ledger adjudicates it
+                                // (a newer read that covers its activity), as the merge keeps it.
+                                val judged = ledgerAdjudicated(listOf(served), readStateLookup).single()
                                 inPlaceDriftCheck.settleServedAheadFollowupForRow(
                                     scopeId = change.id,
                                     localRow = localRow,
-                                    servedRow = served,
+                                    servedRow = judged,
                                     readBehind = readBehind,
                                     scope = ActivityInPlaceScopeSyncRow,
                                     read = syncRead,
                                 )?.let { check ->
                                     emitInPlaceCheckLocked(serverId, check)
                                 }
-                                inPlaceDriftCheck.checkSyncRow(change.id, localRow, served, readBehind)?.let { check ->
+                                inPlaceDriftCheck.checkSyncRow(change.id, localRow, judged, readBehind)?.let { check ->
                                     emitInPlaceCheckLocked(serverId, check)
                                 }
                             }
