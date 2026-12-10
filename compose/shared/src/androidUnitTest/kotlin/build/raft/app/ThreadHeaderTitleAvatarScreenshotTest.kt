@@ -169,6 +169,8 @@ class ThreadHeaderTitleAvatarScreenshotTest {
                 parentMessageId = "msg-1",
                 sourceThreadId = "thread-1",
                 originStatus = "loaded",
+                // A reply thread has no channel mode tabs, so no channel tile (SettingsHomeLaunchNavigation).
+                showModeTabs = false,
             )
     }
 }
