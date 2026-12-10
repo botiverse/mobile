@@ -272,8 +272,8 @@ fun AgentCodexRealtimeEventWire.toAgentCodexRealtimeEventReceived(): AgentCodexR
 // the web sends), Cache-Control no-store. Credentials live 70 minutes.
 // 200 `{ iceServers: [{ urls: string[], username?, credential? }], expiresAt: ISO | null }`; an empty list means
 // direct. 409 `agent_offline` / `unsupported_runtime` and 429 `voice_rate_limited` (its own bucket) refuse the
-// call exactly as /calls would, and /calls is not asked. Only 404 or no answer (network, timeout) falls back to
-// direct. Asked after the microphone is on, right before the peer connection is built (as the web does).
+// call exactly as /calls would, and /calls is not asked. 404, 5xx or no answer (network, timeout) fall back to
+// direct, as the web does on any exception. Asked after the microphone is on, right before the peer connection is built (as the web does).
 
 /** How long the ICE server request may take before the call goes on direct (the server's TURN fetch has 4 s). */
 @RaftCoreInternalApi const val CODEX_REALTIME_ICE_SERVERS_REQUEST_TIMEOUT_MS: Long = 8_000L
@@ -409,9 +409,12 @@ class RaftCodexRealtimeIceServerNetworkProvider(
             }
             return CodexRealtimeIceServersOutcome.Servers(parsed)
         }
-        // No HTTP status: the request never got an answer.
-        if (response.code == 404 || response.code !in 100..599) {
-            log("agent_voice_call_ice_servers source=direct reason=${if (response.code == 404) "http_404" else "no_answer"}")
+        // 404 (an older server), 5xx (the server's TURN lookup broke), or no HTTP status (no answer): direct.
+        if (response.code == 404 || response.code >= 500 || response.code !in 100..599) {
+            log(
+                "agent_voice_call_ice_servers source=direct reason=" +
+                    if (response.code in 100..599) "http_${response.code}" else "no_answer"
+            )
             return direct
         }
         val code = refusalCodeOf(response.errorBodyText ?: response.bodyText)

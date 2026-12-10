@@ -281,6 +281,12 @@ class SharedAgentVoiceCallStore(
         var watchdog: Job? = null
         var done: Boolean = false
         var stopSent: Boolean = false
+
+        /**
+         * This agent's frames that came before the 201 told the callId (a `closed` can beat the answer): replayed
+         * once the callId is known, those of other calls dropped then.
+         */
+        val early = ArrayList<AgentCodexRealtimeEventReceived>()
     }
 
     /** How one call ends: the cause, and either a problem (Failed), an end reason (Ended), or dismiss (card goes). */
@@ -615,6 +621,9 @@ class SharedAgentVoiceCallStore(
                     .onFailure {
                         finish(current, Ending(cause = AgentVoiceCallEndCause.IceFailed, problem = AgentVoiceCallProblem.ConnectFailed))
                     }
+                // Frames that beat the 201 (a `closed` ends the call now, not at the watchdog).
+                val early = synchronized(lock) { current.early.toList().also { current.early.clear() } }
+                early.forEach { consume(current, it) }
             }
         }
     }
@@ -640,13 +649,23 @@ class SharedAgentVoiceCallStore(
         if (cancel) job.cancel()
     }
 
+    private companion object {
+        /** Early frames kept per call before its callId is known (captions of the first words, a `closed`). */
+        const val EARLY_FRAMES_MAX = 64
+    }
+
     private fun consume(current: Session, event: RealtimeEvent) {
         if (event !is AgentCodexRealtimeEventReceived) return
         val closed =
             synchronized(lock) {
                 if (current.done || session !== current) return
-                val callId = current.callId ?: return
-                if (event.agentId != current.agent.id || event.callId != callId) return
+                if (event.agentId != current.agent.id) return
+                val callId = current.callId
+                if (callId == null) {
+                    if (current.early.size < EARLY_FRAMES_MAX) current.early += event
+                    return
+                }
+                if (event.callId != callId) return
                 when (val sideband = event.event) {
                     is AgentCodexRealtimeSideband.Closed -> sideband
                     is AgentCodexRealtimeSideband.Error -> {

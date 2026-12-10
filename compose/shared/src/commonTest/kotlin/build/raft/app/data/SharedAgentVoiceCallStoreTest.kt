@@ -225,6 +225,28 @@ class SharedAgentVoiceCallStoreTest {
         assertEquals(AgentVoiceCallEndCause.ServerClosed, h.ended.single().cause)
     }
 
+    @Test fun aCloseThatBeatsTheStartAnswerEndsTheCallAtOnce() = runTest {
+        val h = Harness(this)
+        h.start()
+        h.listener.onOfferReady("offer-sdp")
+        runCurrent()
+        // Before the 201: another call's frames and this call's close arrive.
+        h.events.send("cr_ffffffffffffffffffffffffffffffff", AgentCodexRealtimeSideband.Closed(reason = "other"))
+        h.events.send(callId, AgentCodexRealtimeSideband.Closed(reason = "agent_offline"))
+        h.events.send(callId, AgentCodexRealtimeSideband.Closed(reason = "late"), agentId = "agent-2")
+        runCurrent()
+        assertEquals(AgentVoiceCallPhase.Starting, h.state.phase)
+
+        h.api.answer.complete(AgentCodexRealtimeStartOutcome.Started(AgentCodexRealtimeCallStarted(callId, "answer-sdp", null)))
+        runCurrent()
+        assertEquals(AgentVoiceCallPhase.Failed, h.state.phase, "ended now, not at the 15 s watchdog")
+        assertEquals(AgentVoiceCallProblem.Failed, h.state.problem)
+        assertEquals(AgentVoiceCallEndCause.ServerClosed, h.ended.single().cause)
+        assertEquals("agent_offline", h.ended.single().closedReason)
+        assertEquals(emptyList(), h.api.stops, "the server closed it: no stop")
+        assertTrue(h.transport.media.closed)
+    }
+
     @Test fun mediaThatNeverConnectsFailsAsANetworkProblemWithItsOwnCause() = runTest {
         val timedOut = Harness(this)
         timedOut.start()
