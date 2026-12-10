@@ -1,7 +1,7 @@
 [versions]
 agp = "9.5.3"
 kotlin = "2.5.0"
-ksp = "2.3.12"
+ksp = "2.3.15"
 composePlugin = "1.12.2"
 # Compose Multiplatform 1.12.x ships Material3 on its own line (1.9.0 = Jetpack Material3 1.4.0).
 cmpMaterial3 = "1.9.0"
@@ -9,8 +9,8 @@ cmpLifecycle = "2.11.0"
 # JetBrains Navigation 3 (:shared page stack, hosted by desktop for now; built against CMP 1.10+, we ship 1.12.2).
 cmpNavigation3 = "1.2.0"
 # Android only: JetBrains navigation3-ui 1.2.0 resolves Google's androidx.navigation3 1.2.0 on Android; :shared
-# constrains the androidx artifacts up to the newest stable patch (1.2.1 = same classes, compileSdk floor 37 -> 36).
-androidxNavigation3 = "1.2.1"
+# constrains the androidx artifacts up to the newest stable patch (1.2.2; since 1.2.1 the compileSdk floor is 36, not 37).
+androidxNavigation3 = "1.2.2"
 androidxComposeRuntime = "1.12.1"
 kotlinxCoroutines = "1.11.0"
 kotlinxSerialization = "1.13.0"
@@ -26,7 +26,7 @@ junit = "4.13.2"
 robolectric = "4.18.1"
 junitVersion = "1.3.0"
 espressoCore = "3.7.0"
-lifecycleRuntimeKtx = "2.11.0"
+lifecycleRuntimeKtx = "2.11.1"
 window = "1.5.1"
 metricsPerformance = "1.0.0"
 activityCompose = "1.13.0"
@@ -85,7 +85,7 @@ qrose = "1.3.1"
 store5 = "5.1.0-beta01"
 androidsvg = "1.4"
 mmkv = "2.4.3"
-firebaseBom = "35.2.0"
+firebaseBom = "35.3.0"
 googleServices = "4.6.0"
 # Google Play In-App Review (the store rating prompt; `play` build type only, RaftAndroidStoreReview).
 playReview = "2.0.2"
@@ -97,9 +97,9 @@ profileinstaller = "1.4.1"
 uiautomator = "2.4.1"
 # Roborazzi: record / verify / compare tasks and diff reports for the design system's desktop
 # screenshot tests (compose/designsystem) and :shared's Robolectric ones (roborazzi-android).
-# Its Compose Desktop module (checked at 1.77.0) is built against CMP 1.10.3, aligned
+# Its Compose Desktop module (checked at 1.81.0) is built against CMP 1.10.3, aligned
 # to composePlugin by cmp-ui-test-junit4 below.
-roborazzi = "1.79.0"
+roborazzi = "1.81.0"
 
 [libraries]
 androidx-media3-exoplayer = { group = "androidx.media3", name = "media3-exoplayer", version.ref = "media3" }
