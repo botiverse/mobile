@@ -749,6 +749,8 @@ class AgentsApiTest {
         private val externalStatusBody: String = """{"setupState":"waiting_for_login","credentialLastUsedAt":null,"lastActivityAt":null}""",
         private val externalStatusCode: Int = 200,
         private val externalStatusErrorBody: String? = null,
+        private val cancelLoginCode: Int = 200,
+        private val cancelLoginBody: String = """{"login":"cancelled","alreadyCancelled":false}""",
         private val skillsBody: String = """{"global":[{"name":"openai-docs"}],"workspace":[{"name":"android-regression"}]}""",
         private val skillsCode: Int = 200,
         private val skillsErrorBody: String? = null,
@@ -866,6 +868,11 @@ class AgentsApiTest {
             }
         }
 
+        override suspend fun cancelExternalAgentLogin(agentId: MemberId): HomeNetworkResponse {
+            calls += "POST agents/${agentId.value}/external-agent-login/cancel"
+            return if (cancelLoginCode in 200..299) ok(cancelLoginBody) else HomeNetworkResponse(code = cancelLoginCode, bodyText = null, errorBodyText = cancelLoginBody)
+        }
+
         override suspend fun agentScopes(agentId: MemberId): HomeNetworkResponse {
             calls += "GET agents/${agentId.value}/scopes"
             return ok(scopesBody)
@@ -927,6 +934,51 @@ class AgentsApiTest {
 
         val result = client.agentExternalStatus(MemberId("agent-1"))
         assertTrue(result is DataResult.NoPermission, "403 must map to NoPermission, got $result")
+    }
+
+    @Test
+    fun agentDetailCarriesTheCardOriginAndTheListLeavesItOut() = runPortableCoroutineTest {
+        val origin =
+            """{"proposedByAgentId":"agent-p","runByAgentId":"agent-p","confirmedByUserId":"user-c","cardMessageId":"msg-1","loginState":"waiting","loginClaimExpiresAt":"2026-12-11T08:00:00.000Z","canCancelLogin":true}"""
+        val detail =
+            RaftAgentsApiClient(RecordingAgentsApi(agentBody = """{"id":"agent-1","name":"deploy-bot","status":"active","external":true,"cardOrigin":$origin}"""))
+        val summary = assertIs<DataResult.Content<AgentSummary>>(detail.agent(MemberId("agent-1"))).data.toAgentDetailSummary()
+        assertEquals(
+            AgentCardOrigin(
+                proposedByAgentId = "agent-p",
+                runByAgentId = "agent-p",
+                confirmedByUserId = "user-c",
+                loginState = AgentCardOriginLoginState.Waiting,
+                loginClaimExpiresAt = "2026-12-11T08:00:00.000Z",
+                canCancelLogin = true,
+            ),
+            summary.cardOrigin,
+        )
+        val bare = RaftAgentsApiClient(RecordingAgentsApi(agentBody = """{"id":"agent-1","name":"deploy-bot","status":"active","external":true}"""))
+        assertNull(assertIs<DataResult.Content<AgentSummary>>(bare.agent(MemberId("agent-1"))).data.cardOrigin)
+        // A person-signed agent: ids null, no login state; an unknown state reads as none; cancel is never assumed.
+        val person =
+            RaftAgentsApiClient(
+                RecordingAgentsApi(
+                    agentBody = """{"id":"agent-1","name":"deploy-bot","status":"active","cardOrigin":{"proposedByAgentId":null,"runByAgentId":null,"confirmedByUserId":"user-c","loginState":"someday"}}"""
+                )
+            )
+        val personOrigin = assertIs<DataResult.Content<AgentSummary>>(person.agent(MemberId("agent-1"))).data.cardOrigin
+        assertEquals(AgentCardOrigin(confirmedByUserId = "user-c"), personOrigin)
+    }
+
+    @Test
+    fun cancelExternalAgentLoginPostsByAgentAndMapsTheAnswer() = runPortableCoroutineTest {
+        val ok = RecordingAgentsApi(cancelLoginBody = """{"login":"cancelled","alreadyCancelled":true}""")
+        assertEquals(ExternalAgentLoginCancelOutcome.Cancelled(alreadyCancelled = true), RaftAgentsApiClient(ok).cancelExternalAgentLogin(MemberId("agent-1")))
+        assertEquals(listOf("POST agents/agent-1/external-agent-login/cancel"), ok.calls)
+        val claimed = RecordingAgentsApi(cancelLoginCode = 409, cancelLoginBody = """{"code":"handoff_claimed","error":"claimed"}""")
+        val refused = assertIs<ExternalAgentLoginCancelOutcome.Refused>(RaftAgentsApiClient(claimed).cancelExternalAgentLogin(MemberId("agent-1")))
+        assertEquals(ExternalAgentLoginCancelRefusal.Claimed, refused.refusal)
+        val notFound = RecordingAgentsApi(cancelLoginCode = 404, cancelLoginBody = """{"code":"handoff_not_found"}""")
+        assertEquals(ExternalAgentLoginCancelRefusal.NotFound, assertIs<ExternalAgentLoginCancelOutcome.Refused>(RaftAgentsApiClient(notFound).cancelExternalAgentLogin(MemberId("agent-1"))).refusal)
+        val other = RecordingAgentsApi(cancelLoginCode = 500, cancelLoginBody = """{"error":"boom"}""")
+        assertEquals(ExternalAgentLoginCancelRefusal.Failed, assertIs<ExternalAgentLoginCancelOutcome.Refused>(RaftAgentsApiClient(other).cancelExternalAgentLogin(MemberId("agent-1"))).refusal)
     }
 
     @Test

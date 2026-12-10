@@ -1314,6 +1314,39 @@ data class ExternalAgentStatusSnapshot(
     val externalSetupMethod: String? = null
 )
 
+/** Where the login handed to the agent that runs an external agent made from a card stands (shared `ExternalAgentLoginHandoffState`). */
+enum class AgentCardOriginLoginState {
+    Waiting,
+    Claimed,
+    Cancelled,
+    Expired;
+
+    companion object {
+        fun fromWire(value: String?): AgentCardOriginLoginState? =
+            when (value?.trim()) {
+                "waiting" -> Waiting
+                "claimed" -> Claimed
+                "cancelled" -> Cancelled
+                "expired" -> Expired
+                else -> null
+            }
+    }
+}
+
+/**
+ * `cardOrigin` of `GET /agents/:id` (web `AgentCardOrigin`): who confirmed, proposed and runs an external agent
+ * made from an `agent:create_external` card, where its login stands, and whether this viewer may cancel it now
+ * ([canCancelLogin]: it waits, and they confirmed the card or are an owner/admin; the server decides).
+ */
+data class AgentCardOrigin(
+    val proposedByAgentId: String? = null,
+    val runByAgentId: String? = null,
+    val confirmedByUserId: String? = null,
+    val loginState: AgentCardOriginLoginState? = null,
+    val loginClaimExpiresAt: String? = null,
+    val canCancelLogin: Boolean = false,
+)
+
 data class AgentDetailSummary(
     val id: String,
     val name: String,
@@ -1371,6 +1404,8 @@ data class AgentDetailSummary(
     val profileProjection: String? = null,
     /** External agents only: `lastSeenAt` — credential last-use; realtime `agent:seen` advances it (task #410). */
     val lastSeenAt: String? = null,
+    /** Where an agent made from an `agent:create_external` card came from (`GET /agents/:id` only); null for any other agent. */
+    val cardOrigin: AgentCardOrigin? = null,
     /** The typed kind behind [activityDetail] (`activityDetailKind`); null from older servers. */
     val activityDetailKind: String? = null,
     /** Why automatic wakes are paused, with [activityDetailKind] `wake_crash_loop_blocked`. */

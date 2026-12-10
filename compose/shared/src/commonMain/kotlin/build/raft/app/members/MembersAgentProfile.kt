@@ -1863,7 +1863,8 @@ private fun MembersAgentInfoSection(
     onOpenComputer: (() -> Unit)?,
     onOpenManagedApp: (() -> Unit)? = null,
     timeContext: RaftTimeContext,
-    memberAvatarResolver: RaftMemberAvatarResolver
+    memberAvatarResolver: RaftMemberAvatarResolver,
+    cardOrigin: MembersAgentCardOriginInputs = MembersAgentCardOriginInputs()
 ) {
     val canEdit = edit.canEdit
     val agentProfileEditAuthority = edit.agentProfileEditAuthority
@@ -2051,6 +2052,17 @@ private fun MembersAgentInfoSection(
                 timeContext = timeContext,
                 memberAvatarResolver = memberAvatarResolver
             )
+            // Made from an agent's card: who confirmed, proposed and runs it, and Cancel login.
+            if (!isAppBot) {
+                MembersAgentCardOriginRow(
+                    agentId = member.id,
+                    agentName = summary?.name ?: member.handle.removePrefix("@"),
+                    origin = summary?.cardOrigin,
+                    memberById = cardOrigin.memberById,
+                    cancelLogin = cardOrigin.cancelLogin,
+                    timeContext = timeContext
+                )
+            }
         }
         if (!isAppBot && roleHelpOpen) {
             MembersAgentRoleHelpDialog(onDismiss = { roleHelpOpen = false })
@@ -2107,6 +2119,7 @@ internal fun MembersAgentProfileTab(
     agentsApiClient: build.raft.app.data.RaftAgentsApiClient? = null,
     archiveInputs: MembersAgentArchiveInputs = MembersAgentArchiveInputs(),
     externalSetupServerUrl: String? = null,
+    cardOrigin: MembersAgentCardOriginInputs = MembersAgentCardOriginInputs(),
     onUnavailableAction: (String) -> Unit,
     lifecycle: MembersAgentLifecycleInputs = MembersAgentLifecycleInputs(),
     machineStatusRow: (machineId: String?) -> MembersMachineStatusRow,
@@ -2195,7 +2208,8 @@ internal fun MembersAgentProfileTab(
                 onOpenComputer = onOpenComputer,
                 onOpenManagedApp = lifecycle.onOpenManagedApp,
                 timeContext = timeContext,
-                memberAvatarResolver = memberAvatarResolver
+                memberAvatarResolver = memberAvatarResolver,
+                cardOrigin = cardOrigin
             )
             MembersAgentRuntimeConfigSection(
                 member = member,
