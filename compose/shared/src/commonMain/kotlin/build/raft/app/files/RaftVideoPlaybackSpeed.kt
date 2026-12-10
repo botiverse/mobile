@@ -112,3 +112,43 @@ internal fun raftVideoSpeedBadgeText(
     texts: Map<Float, String>,
     rate: Float,
 ): String = texts.entries.firstOrNull { raftVideoSameRate(it.key, rate) }?.value ?: raftVideoSpeedLabel(rate)
+
+/**
+ * The temporary long-press speed of one iOS AVPlayer session (inline or full screen): what to play at
+ * when the hold starts, what to restore when it ends, and a speed picked while holding, which ends
+ * the hold at once (its pill goes away) so the pick is what keeps playing after the finger lifts.
+ */
+internal class RaftVideoHoldSpeed {
+    var holding: Boolean = false
+        private set
+
+    /** The speed the hold returns to: the session speed when it began, or a speed picked during it. */
+    var baseRate: Float = 1f
+        private set
+
+    /** Starts a hold from [sessionRate]: the rate to play at, or null when a hold is already on. */
+    fun begin(sessionRate: Float): Float? {
+        if (holding) return null
+        baseRate = raftVideoNormalizedRate(sessionRate)
+        holding = true
+        return raftVideoLongPressTargetRate(baseRate)
+    }
+
+    /** The finger lifted (or the hold was interrupted): the rate to restore, or null when not holding. */
+    fun end(): Float? {
+        if (!holding) return null
+        holding = false
+        return baseRate
+    }
+
+    /**
+     * The user picked [rate] (the speed menu, or the host): it becomes the base speed, and a hold in
+     * progress ends. True when that ended a hold: hide its pill and play at [rate] now.
+     */
+    fun pick(rate: Float): Boolean {
+        baseRate = raftVideoNormalizedRate(rate)
+        val endedHold = holding
+        holding = false
+        return endedHold
+    }
+}
