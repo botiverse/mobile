@@ -56,6 +56,7 @@ import build.raft.app.shell.RaftNativeTabBarAvatar
 import build.raft.app.thread.LocalTaskWaitingOnYouEnabled
 import build.raft.app.thread.LocalThreadHeaderMenuEventBus
 import build.raft.app.thread.LocalThreadHeaderOriginalState
+import build.raft.app.thread.openThreadWaitingTasks
 import build.raft.app.thread.RaftThreadMessageItem
 import build.raft.app.thread.RaftThreadScreenPayload
 import build.raft.app.thread.ThreadHeaderDisplayModel
