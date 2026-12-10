@@ -41,12 +41,9 @@ enum class CodexRealtimeAudioRoute {
     Bluetooth,
 }
 
-/** What the transport needs before it creates the peer connection. */
+/** How the microphone and the audio start. */
 @RaftCoreInternalApi
 data class CodexRealtimeTransportConfig(
-    /** Empty: no `iceServers` at all (direct), as the web does today. */
-    val iceServers: List<CodexRealtimeIceServer>,
-    val iceGatherTimeoutMs: Long = CODEX_REALTIME_ICE_GATHER_TIMEOUT_MS,
     val muted: Boolean = false,
     val speakerOn: Boolean = true,
 )
@@ -57,10 +54,13 @@ data class CodexRealtimeTransportConfig(
  */
 @RaftCoreInternalApi
 interface CodexRealtimeTransportListener {
-    /** The microphone is on and the whole offer (ICE gathered, or [CodexRealtimeTransportConfig.iceGatherTimeoutMs]) is ready. */
+    /** The microphone is granted and the audio session is the call's: ask for ICE servers, then [CodexRealtimeTransportSession.createOffer]. */
+    fun onMicReady()
+
+    /** The whole offer (ICE gathered, or the gather timeout passed) is ready. */
     fun onOfferReady(sdp: String)
 
-    /** No offer: nothing was sent anywhere. */
+    /** No microphone, or no offer: nothing was sent anywhere. */
     fun onOfferFailed(failure: CodexRealtimeOfferFailure)
 
     fun onConnectionState(state: CodexRealtimeConnectionState)
@@ -80,6 +80,13 @@ interface CodexRealtimeTransportListener {
 /** One call's media. */
 @RaftCoreInternalApi
 interface CodexRealtimeTransportSession {
+    /**
+     * After [CodexRealtimeTransportListener.onMicReady]: builds the peer connection with [iceServers] (empty: no
+     * `iceServers` at all, direct), the microphone track and the `oai-events` DataChannel (Codex Realtime requires
+     * it in the offer), waits for gathering (at most [iceGatherTimeoutMs]) and reports the offer.
+     */
+    fun createOffer(iceServers: List<CodexRealtimeIceServer>, iceGatherTimeoutMs: Long)
+
     /** Applies the OpenAI answer; a failure is reported as [CodexRealtimeConnectionState.Failed]. */
     fun applyAnswer(sdp: String)
 
@@ -98,9 +105,9 @@ interface CodexRealtimeTransport {
     val isSupported: Boolean
 
     /**
-     * Asks for the microphone, creates the peer connection with [config]'s ICE servers, the microphone track and
-     * the `oai-events` DataChannel (Codex Realtime requires it in the offer), and reports the offer through
-     * [listener]. Returns at once.
+     * Asks for the microphone and takes the audio session, then reports [CodexRealtimeTransportListener.onMicReady]
+     * (or [CodexRealtimeTransportListener.onOfferFailed]). Returns at once. The web does the same: getUserMedia,
+     * then the ICE servers, then the peer connection.
      */
     fun open(config: CodexRealtimeTransportConfig, listener: CodexRealtimeTransportListener): CodexRealtimeTransportSession
 }

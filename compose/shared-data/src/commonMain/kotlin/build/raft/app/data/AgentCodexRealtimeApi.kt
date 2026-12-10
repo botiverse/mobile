@@ -9,6 +9,9 @@ import kotlin.time.Instant
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonPrimitive
 
 // Codex Realtime voice calls (`codex_realtime_voice_v0`, #wg-mobile-sync:#480): the app talks to OpenAI over
 // WebRTC directly; Raft relays only the SDP offer/answer and the call's lifecycle.
@@ -264,10 +267,15 @@ fun AgentCodexRealtimeEventWire.toAgentCodexRealtimeEventReceived(): AgentCodexR
 // ---------------------------------------------------------------------------------------------
 // ICE servers (TURN), handed out by the server right before the offer (#proj-mobile:#611)
 // ---------------------------------------------------------------------------------------------
-// Contract as announced (Kate, #proj-mobile:#611, slock change not merged yet — re-verify against slock before
-// release): POST /api/agents/:id/codex-realtime/ice-servers, same auth and X-Server-Id as /calls, Cache-Control
-// no-store. 200 `{ iceServers: [{ urls: string[], username?, credential? }], expiresAt: ISO | null }`; an empty list
-// means direct. 404 or no answer: direct (a refusal still comes from /calls). 429 `voice_rate_limited`: rate limited.
+// slock#18792 (`issueAgentCodexRealtimeIceServers`, not merged yet — re-verify before release): POST
+// /api/agents/:id/codex-realtime/ice-servers, same auth and X-Server-Id as /calls, no body, Cache-Control no-store.
+// 200 `{ iceServers: [{ urls: string[], username?, credential? }], expiresAt: ISO | null }`; an empty list means
+// direct. 409 `agent_offline` / `unsupported_runtime` and 429 `voice_rate_limited` (its own bucket) refuse the
+// call exactly as /calls would, and /calls is not asked. Only 404 or no answer (network, timeout) falls back to
+// direct. Asked after the microphone is on, right before the peer connection is built (as the web does).
+
+/** How long the ICE server request may take before the call goes on direct (the server's TURN fetch has 4 s). */
+@RaftCoreInternalApi const val CODEX_REALTIME_ICE_SERVERS_REQUEST_TIMEOUT_MS: Long = 8_000L
 
 /** web `ICE_GATHER_TIMEOUT_MS` with relay candidates to gather: TURN allocation takes longer (#proj-mobile:#611). */
 @RaftCoreInternalApi const val CODEX_REALTIME_ICE_GATHER_TIMEOUT_WITH_TURN_MS: Long = 3_000L
@@ -301,8 +309,13 @@ data class CodexRealtimeIceServers(
 sealed interface CodexRealtimeIceServersOutcome {
     data class Servers(val servers: CodexRealtimeIceServers) : CodexRealtimeIceServersOutcome
 
-    /** 429 `voice_rate_limited`: the call does not start. */
-    data class RateLimited(val retryAfterSeconds: Long? = null, val traceId: String? = null) : CodexRealtimeIceServersOutcome
+    /** 409 / 429 (or another refusal): the call does not start, with the same problem /calls would give. */
+    data class Refused(
+        val problem: AgentVoiceCallProblem,
+        val code: String,
+        val retryAfterSeconds: Long? = null,
+        val traceId: String? = null,
+    ) : CodexRealtimeIceServersOutcome
 }
 
 /** Where a call's ICE servers come from, asked fresh right before the peer connection is built (no caching). */
@@ -318,10 +331,17 @@ val DirectCodexRealtimeIceServerProvider: CodexRealtimeIceServerProvider =
 
 @Serializable
 private data class CodexRealtimeIceServerDto(
-    val urls: List<String>? = null,
+    val urls: JsonElement? = null,
     val username: String? = null,
     val credential: String? = null,
 )
+
+private fun JsonElement?.iceUrls(): List<String> =
+    when (this) {
+        is JsonArray -> mapNotNull { (it as? JsonPrimitive)?.takeIf { url -> url.isString }?.content }
+        is JsonPrimitive -> if (isString) listOf(content) else emptyList()
+        else -> emptyList()
+    }
 
 @Serializable
 private data class CodexRealtimeIceServersDto(
@@ -329,7 +349,10 @@ private data class CodexRealtimeIceServersDto(
     val expiresAt: String? = null,
 )
 
-/** A 200 body, or null when unreadable. Entries without a url are left out; `expiresAt` that does not parse is no expiry. */
+/**
+ * A 200 body, or null when unreadable. Entries without a url are left out (a single-string `urls`, which the
+ * contract does not send, is read as one url, as the web does); `expiresAt` that does not parse is no expiry.
+ */
 @RaftCoreInternalApi
 fun parseCodexRealtimeIceServers(bodyText: String?): CodexRealtimeIceServers? {
     val text = bodyText?.takeIf { it.isNotBlank() } ?: return null
@@ -338,7 +361,7 @@ fun parseCodexRealtimeIceServers(bodyText: String?): CodexRealtimeIceServers? {
             .getOrNull() ?: return null
     val servers =
         dto.iceServers.orEmpty().mapNotNull { server ->
-            val urls = server.urls.orEmpty().map { it.trim() }.filter { it.isNotEmpty() }
+            val urls = server.urls.iceUrls().map { it.trim() }.filter { it.isNotEmpty() }
             if (urls.isEmpty()) {
                 null
             } else {
@@ -360,11 +383,13 @@ class RaftCodexRealtimeIceServerNetworkProvider(
     private val log: (String) -> Unit = {},
 ) : CodexRealtimeIceServerProvider {
     override suspend fun iceServers(serverId: String, agentId: String): CodexRealtimeIceServersOutcome {
+        val direct = CodexRealtimeIceServersOutcome.Servers(CodexRealtimeIceServers.Direct)
         val response =
             try {
-                networkClient.request(
+                networkClient.requestWithPerAttemptTimeout(
                     priority = DataRequestPriority.Foreground,
                     path = "agents/${agentId.percentEncode()}/codex-realtime/ice-servers",
+                    perAttemptTimeoutMillis = CODEX_REALTIME_ICE_SERVERS_REQUEST_TIMEOUT_MS,
                     method = "POST",
                     serverIdOverride = ServerId(serverId),
                     bodyText = "{}",
@@ -373,25 +398,36 @@ class RaftCodexRealtimeIceServerNetworkProvider(
                 throw cancellation
             } catch (_: Exception) {
                 log("agent_voice_call_ice_servers source=direct reason=no_answer")
-                return CodexRealtimeIceServersOutcome.Servers(CodexRealtimeIceServers.Direct)
+                return direct
             }
-        if (response.code == 429) {
-            val retryAfter =
+        if (response.isSuccessful) {
+            val parsed = parseCodexRealtimeIceServers(response.bodyText)
+            if (parsed == null) {
+                log("agent_voice_call_ice_servers source=direct reason=unreadable")
+                return direct
+            }
+            return CodexRealtimeIceServersOutcome.Servers(parsed)
+        }
+        // No HTTP status: the request never got an answer.
+        if (response.code == 404 || response.code !in 100..599) {
+            log("agent_voice_call_ice_servers source=direct reason=${if (response.code == 404) "http_404" else "no_answer"}")
+            return direct
+        }
+        val code = refusalCodeOf(response.errorBodyText ?: response.bodyText)
+        val retryAfter =
+            if (response.code == 429) {
                 response.responseHeaders.entries
                     .firstOrNull { it.key.equals("Retry-After", ignoreCase = true) }
                     ?.value?.firstOrNull()?.trim()?.toLongOrNull()
-            return CodexRealtimeIceServersOutcome.RateLimited(retryAfterSeconds = retryAfter, traceId = response.traceId)
-        }
-        if (!response.isSuccessful) {
-            log("agent_voice_call_ice_servers source=direct reason=http_${response.code}")
-            return CodexRealtimeIceServersOutcome.Servers(CodexRealtimeIceServers.Direct)
-        }
-        val parsed = parseCodexRealtimeIceServers(response.bodyText)
-        if (parsed == null) {
-            log("agent_voice_call_ice_servers source=direct reason=unreadable")
-            return CodexRealtimeIceServersOutcome.Servers(CodexRealtimeIceServers.Direct)
-        }
-        return CodexRealtimeIceServersOutcome.Servers(parsed)
+            } else {
+                null
+            }
+        return CodexRealtimeIceServersOutcome.Refused(
+            problem = agentCodexRealtimeProblemOf(response.code, code),
+            code = code ?: "http_${response.code}",
+            retryAfterSeconds = retryAfter,
+            traceId = response.traceId,
+        )
     }
 }
 
@@ -400,7 +436,7 @@ class RaftCodexRealtimeIceServerNetworkProvider(
 
 /**
  * The ICE servers to use now: asked for, asked once more when they come (nearly) expired, and direct when the
- * provider fails or only gives expired credentials. A rate limit is passed on: the call does not start.
+ * provider fails or only gives expired credentials. A refusal is passed on: the call does not start.
  */
 @RaftCoreInternalApi
 suspend fun resolveCodexRealtimeIceServers(
@@ -429,7 +465,7 @@ suspend fun resolveCodexRealtimeIceServers(
                 log("agent_voice_call_ice_servers source=direct reason=provider_failed")
                 return direct
             }
-            is CodexRealtimeIceServersOutcome.RateLimited -> return outcome
+            is CodexRealtimeIceServersOutcome.Refused -> return outcome
             is CodexRealtimeIceServersOutcome.Servers -> if (outcome.servers.usable()) return outcome
         }
     }

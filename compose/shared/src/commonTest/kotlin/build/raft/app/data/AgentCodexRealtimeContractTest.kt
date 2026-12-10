@@ -116,7 +116,7 @@ class AgentCodexRealtimeContractTest {
     }
 
     /**
-     * `POST /agents/:id/codex-realtime/ice-servers` as announced for #proj-mobile:#611 (slock change not merged:
+     * `POST /agents/:id/codex-realtime/ice-servers` per slock#18792 (`issueAgentCodexRealtimeIceServers`; not merged:
      * pending contract verification against slock before release).
      */
     @Test fun iceServersPendingContractVerificationReadTurnAndFallBackToDirect() = runTest {
@@ -176,7 +176,40 @@ class AgentCodexRealtimeContractTest {
                     ),
                 ),
             ).iceServers("srv-1", "agent-1")
-        assertEquals(120L, assertIs<CodexRealtimeIceServersOutcome.RateLimited>(limited).retryAfterSeconds)
+        val rateLimited = assertIs<CodexRealtimeIceServersOutcome.Refused>(limited)
+        assertEquals(AgentVoiceCallProblem.RateLimited, rateLimited.problem)
+        assertEquals("voice_rate_limited", rateLimited.code)
+        assertEquals(120L, rateLimited.retryAfterSeconds)
+
+        // A single-string `urls` (not in the contract) reads as one url, as the web does.
+        val single =
+            RaftCodexRealtimeIceServerNetworkProvider(
+                RecordingClient(HomeNetworkResponse(code = 200, bodyText = """{"iceServers":[{"urls":"stun:stun.example:3478"}],"expiresAt":null}""")),
+            ).iceServers("srv-1", "agent-1")
+        assertEquals(
+            listOf(CodexRealtimeIceServer(urls = listOf("stun:stun.example:3478"))),
+            assertIs<CodexRealtimeIceServersOutcome.Servers>(single).servers.servers,
+        )
+    }
+
+    /** 409 from /ice-servers refuses the call exactly as /calls would; only 404 or no answer goes on direct. */
+    @Test fun iceServerRefusalsAreTheSameAsStartRefusals() = runTest {
+        suspend fun refusal(code: Int, body: String?): CodexRealtimeIceServersOutcome =
+            RaftCodexRealtimeIceServerNetworkProvider(
+                RecordingClient(HomeNetworkResponse(code = code, bodyText = null, errorBodyText = body)),
+            ).iceServers("srv-1", "agent-1")
+
+        val offline = assertIs<CodexRealtimeIceServersOutcome.Refused>(refusal(409, """{"code":"agent_offline","error":"x"}"""))
+        assertEquals(AgentVoiceCallProblem.AgentOffline, offline.problem)
+        assertEquals("agent_offline", offline.code)
+        assertNull(offline.retryAfterSeconds)
+        val runtime = assertIs<CodexRealtimeIceServersOutcome.Refused>(refusal(409, """{"code":"unsupported_runtime","error":"x"}"""))
+        assertEquals(AgentVoiceCallProblem.UnsupportedRuntime, runtime.problem)
+        val broken = assertIs<CodexRealtimeIceServersOutcome.Refused>(refusal(500, """{"error":"Failed"}"""))
+        assertEquals(AgentVoiceCallProblem.Failed, broken.problem)
+        assertEquals("http_500", broken.code)
+        // No HTTP status at all: the request got no answer.
+        assertEquals(CodexRealtimeIceServersOutcome.Servers(CodexRealtimeIceServers.Direct), refusal(0, null))
     }
 
     /** Answers every request with [response]; null throws as a request that got no answer. */

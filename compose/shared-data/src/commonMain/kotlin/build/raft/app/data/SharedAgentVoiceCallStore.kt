@@ -7,6 +7,7 @@ import build.raft.app.model.RealtimeEvent
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -22,7 +23,7 @@ import kotlinx.serialization.json.put
 // Port of botiverse/slock packages/web/src/features/agent/agentVoiceCallStore.ts (32f0adc04) over a
 // platform [CodexRealtimeTransport]:
 //
-//   Starting (ICE servers, microphone, offer, POST …/codex-realtime/calls)
+//   Starting (microphone, ICE servers, offer, POST …/codex-realtime/calls)
 //     → Connecting (answer applied, media connecting)
 //     → Live ⇄ Reconnecting
 //     → Ended (how long, and why: Left / Closed / Lost / Interrupted) or Failed (why).
@@ -268,6 +269,9 @@ class SharedAgentVoiceCallStore(
     ) {
         val captions = AgentVoiceCaptionAssembler()
         var media: CodexRealtimeTransportSession? = null
+
+        /** Completed once [CodexRealtimeTransport.open] returned, null if it threw (onMicReady may come before). */
+        val opened = CompletableDeferred<CodexRealtimeTransportSession?>()
         var unsubscribe: (() -> Unit)? = null
         var callId: String? = null
         var iceServerCount: Int = 0
@@ -409,45 +413,12 @@ class SharedAgentVoiceCallStore(
         }
     }
 
-    private suspend fun open(current: Session) {
-        val ice =
-            when (
-                val outcome =
-                    resolveCodexRealtimeIceServers(
-                        provider = iceServerProvider,
-                        serverId = current.serverId,
-                        agentId = current.agent.id,
-                        nowEpochMillis = nowEpochMillis,
-                        log = log,
-                    )
-            ) {
-                is CodexRealtimeIceServersOutcome.Servers -> outcome.servers
-                is CodexRealtimeIceServersOutcome.RateLimited -> {
-                    finish(
-                        current,
-                        Ending(
-                            cause = AgentVoiceCallEndCause.StartRefused,
-                            problem = AgentVoiceCallProblem.RateLimited,
-                            traceId = outcome.traceId,
-                            startCode = "ice_servers_voice_rate_limited",
-                        ),
-                    )
-                    return
-                }
-            }
+    /** Microphone first (the transport says [CodexRealtimeTransportListener.onMicReady]), as the web does. */
+    private fun open(current: Session) {
         val config =
             synchronized(lock) {
                 if (current.done) return
-                current.iceServerCount = ice.servers.size
-                // Subscribed before the start request: no frame of this call can come before its 201, and frames
-                // of other calls are dropped by callId.
-                current.unsubscribe = current.events.subscribe { event -> consume(current, event) }
-                CodexRealtimeTransportConfig(
-                    iceServers = ice.servers,
-                    iceGatherTimeoutMs = ice.gatherTimeoutMs,
-                    muted = current.muted,
-                    speakerOn = current.speakerOn,
-                )
+                CodexRealtimeTransportConfig(muted = current.muted, speakerOn = current.speakerOn)
             }
         val media =
             try {
@@ -455,6 +426,7 @@ class SharedAgentVoiceCallStore(
             } catch (cancellation: CancellationException) {
                 throw cancellation
             } catch (_: Exception) {
+                current.opened.complete(null)
                 finish(current, Ending(cause = AgentVoiceCallEndCause.OfferFailed, problem = AgentVoiceCallProblem.Failed))
                 return
             }
@@ -467,11 +439,64 @@ class SharedAgentVoiceCallStore(
                     false
                 }
             }
+        current.opened.complete(media)
         if (closeNow) runCatching { media.close() }
+    }
+
+    /** The microphone is on: ICE servers fresh from the server (no caching), then the offer. */
+    private suspend fun offerWithIceServers(current: Session) {
+        val ice =
+            when (
+                val outcome =
+                    resolveCodexRealtimeIceServers(
+                        provider = iceServerProvider,
+                        serverId = current.serverId,
+                        agentId = current.agent.id,
+                        nowEpochMillis = nowEpochMillis,
+                        log = log,
+                    )
+            ) {
+                is CodexRealtimeIceServersOutcome.Servers -> outcome.servers
+                is CodexRealtimeIceServersOutcome.Refused -> {
+                    // Refused exactly as /calls would refuse; /calls is not asked.
+                    finish(
+                        current,
+                        Ending(
+                            cause = AgentVoiceCallEndCause.StartRefused,
+                            problem = outcome.problem,
+                            traceId = outcome.traceId,
+                            startCode = "ice_servers_${outcome.code}",
+                        ),
+                    )
+                    return
+                }
+            }
+        current.opened.await()
+        val media =
+            synchronized(lock) {
+                if (current.done) return
+                current.iceServerCount = ice.servers.size
+                // Subscribed before the start request: no frame of this call can come before its 201, and frames
+                // of other calls are dropped by callId.
+                current.unsubscribe = current.events.subscribe { event -> consume(current, event) }
+                current.media
+            } ?: return
+        try {
+            media.createOffer(ice.servers, ice.gatherTimeoutMs)
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (_: Exception) {
+            finish(current, Ending(cause = AgentVoiceCallEndCause.OfferFailed, problem = AgentVoiceCallProblem.Failed))
+        }
     }
 
     private fun listenerFor(current: Session): CodexRealtimeTransportListener =
         object : CodexRealtimeTransportListener {
+            override fun onMicReady() {
+                if (synchronized(lock) { current.done }) return
+                scope.launch { offerWithIceServers(current) }
+            }
+
             override fun onOfferReady(sdp: String) {
                 if (synchronized(lock) { current.done }) return
                 scope.launch { postOffer(current, sdp) }

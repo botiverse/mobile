@@ -46,10 +46,16 @@ class SharedAgentVoiceCallStoreTest {
     }
 
     private class FakeMedia : CodexRealtimeTransportSession {
+        /** Each createOffer: the ICE servers and the gather timeout. */
+        val offerRequests = mutableListOf<Pair<List<CodexRealtimeIceServer>, Long>>()
         val answers = mutableListOf<String>()
         var muted: Boolean? = null
         var speakerOn: Boolean? = null
         var closed = false
+
+        override fun createOffer(iceServers: List<CodexRealtimeIceServer>, iceGatherTimeoutMs: Long) {
+            offerRequests += iceServers to iceGatherTimeoutMs
+        }
 
         override fun applyAnswer(sdp: String) {
             answers += sdp
@@ -114,9 +120,14 @@ class SharedAgentVoiceCallStoreTest {
         val listener: CodexRealtimeTransportListener get() = assertNotNull(transport.listener, "transport never opened")
         val state: AgentVoiceCallState get() = assertNotNull(store.call.value, "no call")
 
-        fun start() {
+        /** Starts the call; with [micReady] the transport then says the microphone is on (ICE servers, offer). */
+        fun start(micReady: Boolean = true) {
             store.startCall(callee, "srv-1", events)
             test.runCurrent()
+            if (micReady) {
+                listener.onMicReady()
+                test.runCurrent()
+            }
         }
 
         /** Started, offered, answered (201), and the media connected. */
@@ -133,7 +144,10 @@ class SharedAgentVoiceCallStoreTest {
         val h = Harness(this)
         h.start()
         assertEquals(AgentVoiceCallPhase.Starting, h.state.phase)
-        assertEquals(emptyList(), h.transport.configs.single().iceServers)
+        assertEquals(
+            listOf(emptyList<CodexRealtimeIceServer>() to CODEX_REALTIME_ICE_GATHER_TIMEOUT_MS),
+            h.transport.media.offerRequests,
+        )
 
         h.listener.onOfferReady("offer-sdp")
         h.api.answer.complete(AgentCodexRealtimeStartOutcome.Started(AgentCodexRealtimeCallStarted(callId, "answer-sdp", null)))
@@ -281,13 +295,19 @@ class SharedAgentVoiceCallStoreTest {
     }
 
     @Test fun aRefusedMicrophoneOrStartFailsTheCallWithWhy() = runTest {
-        val mic = Harness(this)
-        mic.start()
+        var iceAsked = 0
+        val mic = Harness(this, iceServers = CodexRealtimeIceServerProvider { _, _ ->
+            iceAsked++
+            CodexRealtimeIceServersOutcome.Servers(CodexRealtimeIceServers.Direct)
+        })
+        mic.start(micReady = false)
         mic.listener.onOfferFailed(CodexRealtimeOfferFailure.MicPermission)
         runCurrent()
         assertEquals(AgentVoiceCallPhase.Failed, mic.state.phase)
         assertEquals(AgentVoiceCallProblem.MicPermission, mic.state.problem)
         assertEquals(emptyList(), mic.api.offers)
+        assertEquals(0, iceAsked, "ICE servers are asked for after the microphone, as the web does")
+        assertEquals(emptyList(), mic.transport.media.offerRequests)
 
         val refused = Harness(this)
         refused.start()
@@ -335,7 +355,7 @@ class SharedAgentVoiceCallStoreTest {
         assertTrue(h.state.muted)
     }
 
-    @Test fun turnServersReachTheTransportAndARateLimitStopsTheCall() = runTest {
+    @Test fun turnServersReachTheTransportAndAnIceServerRefusalStopsTheCall() = runTest {
         val turn = CodexRealtimeIceServers(listOf(CodexRealtimeIceServer(urls = listOf("turn:turn.example:3478"), username = "u", credential = "c")))
         var asked = 0
         val h =
@@ -348,19 +368,36 @@ class SharedAgentVoiceCallStoreTest {
                     CodexRealtimeIceServersOutcome.Servers(turn)
                 }
             })
-        h.start()
+        h.start(micReady = false)
+        assertEquals(0, asked, "microphone first")
+        h.listener.onMicReady()
+        runCurrent()
         assertEquals(2, asked)
-        assertEquals(turn.servers, h.transport.configs.single().iceServers)
-        assertEquals(CODEX_REALTIME_ICE_GATHER_TIMEOUT_WITH_TURN_MS, h.transport.configs.single().iceGatherTimeoutMs)
+        assertEquals(listOf(turn.servers to CODEX_REALTIME_ICE_GATHER_TIMEOUT_WITH_TURN_MS), h.transport.media.offerRequests)
 
-        val limited = Harness(this, iceServers = CodexRealtimeIceServerProvider { _, _ -> CodexRealtimeIceServersOutcome.RateLimited(retryAfterSeconds = 60) })
+        val limited =
+            Harness(this, iceServers = CodexRealtimeIceServerProvider { _, _ ->
+                CodexRealtimeIceServersOutcome.Refused(AgentVoiceCallProblem.RateLimited, code = "voice_rate_limited", retryAfterSeconds = 60)
+            })
         limited.start()
+        assertEquals(AgentVoiceCallPhase.Failed, limited.state.phase)
         assertEquals(AgentVoiceCallProblem.RateLimited, limited.state.problem)
-        assertTrue(limited.transport.configs.isEmpty())
+        assertTrue(limited.transport.media.offerRequests.isEmpty())
+        assertTrue(limited.transport.media.closed, "the microphone is given back")
+        assertEquals(emptyList(), limited.api.offers, "/calls is not asked")
+        assertEquals(AgentVoiceCallEndCause.StartRefused, limited.ended.single().cause)
+
+        val offline =
+            Harness(this, iceServers = CodexRealtimeIceServerProvider { _, _ ->
+                CodexRealtimeIceServersOutcome.Refused(AgentVoiceCallProblem.AgentOffline, code = "agent_offline")
+            })
+        offline.start()
+        assertEquals(AgentVoiceCallProblem.AgentOffline, offline.state.problem)
+        assertEquals(emptyList(), offline.api.offers)
 
         val broken = Harness(this, iceServers = CodexRealtimeIceServerProvider { _, _ -> error("no answer") })
         broken.start()
-        assertEquals(emptyList(), broken.transport.configs.single().iceServers)
+        assertEquals(emptyList(), broken.transport.media.offerRequests.single().first)
     }
 
     @Test fun signingOutEndsTheCallAndTakesTheCardDown() = runTest {
