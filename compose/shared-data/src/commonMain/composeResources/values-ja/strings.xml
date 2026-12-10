@@ -8349,4 +8349,34 @@
     <string name="member_origin_login_claimed">%1$s がログインを受け取りました</string>
     <string name="member_origin_login_cancelled">ログインの受け渡しは取り消されました。必要ならこのページからログインしてください</string>
     <string name="member_origin_login_expired">%1$s は期限内にログインを受け取りませんでした</string>
+    <!-- Codex Realtime voice calls (#wg-mobile-sync:#480) -->
+    <string name="agent_voice_call_action">通話</string>
+    <string name="agent_voice_call_window">%1$s との通話</string>
+    <string name="agent_voice_call_connecting">接続中…</string>
+    <string name="agent_voice_call_reconnecting">再接続中…</string>
+    <string name="agent_voice_call_ended">通話終了 · %1$s</string>
+    <string name="agent_voice_call_not_connected">通話がつながりませんでした</string>
+    <string name="agent_voice_call_limit">通話は %1$d 分で終了します。</string>
+    <string name="agent_voice_call_you">あなた</string>
+    <string name="agent_voice_call_caption_who">%1$s：</string>
+    <string name="agent_voice_call_mute">ミュート</string>
+    <string name="agent_voice_call_connected">接続しました</string>
+    <string name="agent_voice_call_connection_lost">接続が切れたため、通話が終了しました。</string>
+    <string name="agent_voice_call_mic_live_none">マイクが外れたため、%1$s にあなたの声が届きません。話を続けるには、マイクを接続してください。</string>
+    <string name="agent_voice_call_mic_unavailable">マイクを使用できません</string>
+    <string name="agent_voice_call_hang_up">通話を終了</string>
+    <string name="agent_voice_call_collapse_to_pill">フローティングピルに折りたたむ</string>
+    <string name="agent_voice_call_pill_expand_a11y">%1$s との通話を展開（%2$s）</string>
+    <string name="agent_voice_call_mic_busy">別のアプリがマイクを使用しています。そのアプリを閉じてから、もう一度かけてください。</string>
+    <string name="agent_voice_call_mic_none">マイクが見つかりません。マイクを接続してから、もう一度かけてください。</string>
+    <string name="agent_voice_call_problem_not_allowed">このエージェントには通話できません。</string>
+    <string name="agent_voice_call_problem_agent_offline">%1$s には今つながりません。代わりにメッセージを送ってください。</string>
+    <string name="agent_voice_call_problem_unavailable">現在、通話は利用できません。後でもう一度お試しください。</string>
+    <string name="agent_voice_call_problem_unsupported_runtime">%1$s は通話を受けられません。</string>
+    <string name="agent_voice_call_problem_rate_limited">通話の回数が多すぎます。後でもう一度お試しください。</string>
+    <string name="agent_voice_call_problem_failed">通話をつなげられませんでした。もう一度お試しください。</string>
+    <string name="agent_voice_call_mic_permission">Raft はマイクを使用できません。端末の設定でマイクへのアクセスを許可してから、もう一度発信してください。</string>
+    <string name="agent_voice_call_speaker">スピーカー</string>
+    <string name="agent_voice_call_interrupted">別の通話が音声を使用したため、この通話は終了しました。</string>
+    <string name="agent_voice_call_problem_connect_failed">このネットワークでは通話を接続できませんでした。別のネットワークに切り替えてから、もう一度発信してください。</string>
 </resources>

@@ -1635,6 +1635,15 @@ internal fun MemberDetailPageContent(
                         actions = MembersDetailActions(
                             onBack = { closeDetail() },
                             directMessageOpening = pendingDirectMessageOpens.isOpening(member.kind, member.id),
+                            onStartCall =
+                                rememberMemberDetailAgentVoiceCallAction(
+                                    provider = provider,
+                                    current = current,
+                                    member = member,
+                                    detail = selectedAgentDetail,
+                                    agentMachineId = agentMachineId,
+                                    machines = computerSliceForLink.machines,
+                                ),
                             onOpenLounge =
                                 if (loungeEnabled) {
                                     {
@@ -2136,6 +2145,7 @@ internal fun MemberDetailPageContent(
                 )
             }
         }
+        build.raft.app.agents.StandaloneAgentVoiceCallOverlay()
         }
     }
 }
@@ -2654,6 +2664,56 @@ private fun rememberMemberDetailAssistantOwnerScope(
             onAssistantDeleted = { closeAfterAssistantDeleted() },
         )
     }
+}
+
+@Composable
+private fun rememberMemberDetailAgentVoiceCallAction(
+    provider: MemberDetailRouteProvider,
+    current: MemberDetailRouteState.Agent,
+    member: MemberProfile,
+    detail: AgentDetailSnapshot?,
+    agentMachineId: String?,
+    machines: List<build.raft.app.data.ComputerSummary>,
+): (() -> Unit)? {
+    val bounded =
+        membersAgentIsBoundedPublicProjection(
+            accessMode = current.accessMode,
+            profileProjection =
+                detail?.summary?.profileProjection?.takeIf { it.isNotBlank() } ?: member.profileProjection,
+        )
+    if (bounded) return null
+    val sharedStores = remember(provider.bridge) { build.raft.app.data.RaftSharedStoreRegistry.get(provider.bridge) }
+    return build.raft.app.agents.rememberAgentVoiceCallAction(
+        sharedStores = sharedStores,
+        storeScope = provider.storeScope,
+        serverId = current.server.id.value,
+        serverRole = current.server.role,
+        agentId = member.id.value,
+        agentName = member.displayName,
+        avatarWireValue = build.raft.app.model.avatarWireValueForAvatarSlot(
+            kind = member.kind,
+            id = member.id.value,
+            avatarWireValue = member.avatar?.wireValue,
+        ),
+        deletedAt = detail?.summary?.deletedAt ?: member.agentDeletedAt,
+        managedByAppInstallId = detail?.summary?.managedByAppInstallId ?: member.managedByAppInstallId,
+        agentStatus = detail?.summary?.status ?: member.agentLifecycleStatus,
+        machineId = agentMachineId,
+        computerOffline = build.raft.app.agents.isComputerOfflineForVoiceCall(agentMachineId, machines),
+        computerTakesCalls = build.raft.app.agents.computerTakesCodexRealtimeCalls(agentMachineId, machines),
+        agentRuntime = build.raft.app.agents.resolveAgentRuntimeForVoiceCall(detail = detail, member = member),
+        // web: owner/admin, or the agent's creator.
+        canManageAgent =
+            current.accessMode.allowsPrivateAgentSurfaces &&
+                (
+                    current.server.permissions.canManageSettings ||
+                        build.raft.app.agents.viewerMayCallAgent(
+                            serverRole = null,
+                            viewerUserId = current.currentUserId,
+                            agentCreatorUserId = detail?.summary?.creatorId ?: member.agentCreatorUserId,
+                        )
+                ),
+    )
 }
 
 /**

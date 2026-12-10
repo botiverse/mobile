@@ -98,10 +98,18 @@ final class RaftIosCodexRealtimeTransport: NSObject, CodexRealtimeTransport, @un
         return call
     }
 
+    /// Posted (on the transport's queue) when the active call is released, so the realtime lifecycle policy
+    /// can close a socket it kept up in the background for the call.
+    static let callEndedNotification = Notification.Name("build.raft.codex-realtime.call-ended")
+
     fileprivate func ended(_ call: RaftIosCodexRealtimeCall) {
         lock.lock()
-        if active === call { active = nil }
+        let wasActive = active === call
+        if wasActive { active = nil }
         lock.unlock()
+        if wasActive {
+            NotificationCenter.default.post(name: Self.callEndedNotification, object: self)
+        }
     }
 }
 

@@ -5049,8 +5049,10 @@ private fun SharedThreadRouteContentContent(
                     onSendAttachmentComment = ::sendAttachmentComment,
                     onResolveAttachmentComment = ::resolveAttachmentComment,
                 )
+                build.raft.app.agents.StandaloneAgentVoiceCallOverlay()
             },
             lounge = threadLounge,
+            onStartCall = threadLoungeSelectionQuote.onStartCall,
                 initialComposerKeyboardInsetDp =
                     androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation {
                         adaptivePageKeyboardInsetDp

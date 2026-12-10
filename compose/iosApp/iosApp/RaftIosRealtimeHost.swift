@@ -990,7 +990,8 @@ final class RaftIosRealtimeHost: NSObject {
         let policy = RaftIosRealtimeLifecyclePolicy(
             notificationCenter: .default,
             target: self,
-            keepConnectedInBackground: { RaftIosCodexRealtimeTransport.shared.hasActiveCall }
+            keepConnectedInBackground: { RaftIosCodexRealtimeTransport.shared.hasActiveCall },
+            callEndedNotification: RaftIosCodexRealtimeTransport.callEndedNotification
         )
         policy.install()
         lifecyclePolicy = policy

@@ -369,6 +369,11 @@ internal class MembersDetailActions(
     /** Opens the profile of an agent listed under a human's Created Agents. */
     val onOpenCreatedAgent: ((AgentProfile) -> Unit)? = null,
     /**
+     * Starts a Codex Realtime voice call to this agent (#wg-mobile-sync:#480). Null when the flag is off,
+     * this platform has no transport, or the viewer may not call the agent (agentVoiceCallEntry.ts).
+     */
+    val onStartCall: (() -> Unit)? = null,
+    /**
      * Agent Lounge v0: opens this agent's Lounge. Null when Lounges are off here (flag, Guest); the
      * profile also hides it for a deleted agent, a personal assistant and a remote profile.
      */
@@ -1395,6 +1400,7 @@ internal fun MembersDetailContent(
                     onBack = onBack,
                     onOpenDirectMessage = onOpenDirectMessage,
                     directMessageOpening = actions.directMessageOpening,
+                    onStartCall = actions.onStartCall?.takeIf { !membersAgentProfileIsRemote(accessMode) },
                     onOpenLounge =
                         actions.onOpenLounge?.takeIf {
                             agentOffersLounge(
