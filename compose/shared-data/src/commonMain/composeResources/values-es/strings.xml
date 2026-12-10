@@ -5394,6 +5394,14 @@
     <string name="artifacts_settled_unsettle">Desmarcar como definitivo</string>
     <string name="artifacts_settled_failed">No se pudo marcar ni desmarcar como definitivo. Inténtalo de nuevo.</string>
     <string name="artifacts_settled_forbidden">Solo quienes pueden comentarlo pueden marcarlo o desmarcarlo como definitivo.</string>
+    <string name="artifacts_settled_open_comments_title_choice">Marcar Artifact como definitivo</string>
+    <string name="artifacts_settled_open_comments_title_question">¿Marcar este Artifact como definitivo?</string>
+    <string name="artifacts_settled_open_comments_body_one">Todavía hay 1 comentario sin resolver.</string>
+    <string name="artifacts_settled_open_comments_body_other">Todavía hay %1$d comentarios sin resolver.</string>
+    <string name="artifacts_settled_open_comments_resolve_all">Resolverlos también</string>
+    <string name="artifacts_settled_open_comments_show_comments">Ver comentarios</string>
+    <string name="artifacts_settled_open_comments_resolve_forbidden_one">No tienes permiso para resolver 1 comentario abierto. Puedes marcarlo como definitivo sin resolverlo o ver los comentarios.</string>
+    <string name="artifacts_settled_open_comments_resolve_forbidden_other">No tienes permiso para resolver %1$d comentarios abiertos. Puedes marcarlo como definitivo sin resolverlos o ver los comentarios.</string>
     <string name="artifacts_activity_someone">Alguien</string>
     <string name="artifacts_activity_untitled">Artifact sin título</string>
     <string name="artifacts_viewer_more">Más acciones</string>

@@ -265,6 +265,8 @@ import kotlinx.coroutines.launch
             ArtifactsHomeIntent.ClearFilters,
             -> clearAllFilters()
             is ArtifactsHomeIntent.SetSettled -> setSettled(intent.artifactId, intent.settled)
+            ArtifactsHomeIntent.DismissSettleConfirm -> dismissSettleConfirm()
+            is ArtifactsHomeIntent.ConfirmSettle -> confirmSettle(intent.resolveAll)
             is ArtifactsHomeIntent.SetFollowing -> setFollowing(intent.artifactId, intent.following)
             ArtifactsHomeIntent.Retry -> read(keepRows = mutableState.value.rows != null)
             ArtifactsHomeIntent.LoadMore -> loadMore()
@@ -639,7 +641,16 @@ import kotlinx.coroutines.launch
                         }
                         ArtifactsHomeLoad.Off -> {
                             snapshotCache?.dropServer(serverId)
-                            mutableState.value = latest.copy(status = ArtifactsHomeStatus.Off, error = null)
+                            val pendingSettle = settleJobs.values.toList()
+                            settleJobs.clear()
+                            pendingSettle.forEach { it.cancel() }
+                            mutableState.value =
+                                latest.copy(
+                                    status = ArtifactsHomeStatus.Off,
+                                    error = null,
+                                    settlingIds = emptySet(),
+                                    settleConfirm = null,
+                                )
                             true
                         }
                         is ArtifactsHomeLoad.Missing, is ArtifactsHomeLoad.Failed -> {
@@ -668,33 +679,63 @@ import kotlinx.coroutines.launch
     private fun setSettled(artifactId: String, settled: Boolean) {
         val current = mutableState.value
         val serverId = current.serverId ?: return
+        val readerId = current.readerId
         if (current.status == ArtifactsHomeStatus.Off || artifactId in current.settlingIds) return
         mutableState.value = current.copy(settlingIds = current.settlingIds + artifactId)
+        val openComments = if (settled) ArtifactSettleOpenComments.RequireNone else null
         val job =
             scope.launch {
-                val load = api.setSettled(serverId, artifactId, settled)
+                val outcome = api.setSettled(serverId, artifactId, settled, openComments)
                 val latest = mutableState.value
-                if (latest.serverId != serverId) return@launch
+                if (latest.serverId != serverId || latest.readerId != readerId) return@launch
                 val remaining = latest.settlingIds - artifactId
-                when (load) {
-                    is ArtifactsHomeLoad.Ok -> {
+                if (latest.status == ArtifactsHomeStatus.Off) {
+                    mutableState.value = latest.copy(settlingIds = remaining, settleConfirm = null)
+                    return@launch
+                }
+                when (outcome) {
+                    is ArtifactsHomeSettleOutcome.Ok -> {
                         val updatedRows =
                             latest.rows?.map { row ->
                                 if (row.summary.id == artifactId) {
-                                    row.copy(summary = row.summary.copy(settled = load.value.settled, settledShown = true))
+                                    row.copy(summary = row.summary.copy(settled = outcome.value.settled, settledShown = true))
                                 } else {
                                     row
                                 }
                             }
-                        val nextState = latest.copy(rows = updatedRows, settlingIds = remaining)
+                        val nextConfirm = latest.settleConfirm?.takeUnless { it.artifactId == artifactId }
+                        val nextState = latest.copy(rows = updatedRows, settlingIds = remaining, settleConfirm = nextConfirm)
                         mutableState.value = nextState
                         if (!latest.extended) {
                             persistSnapshotToCache(nextState, nextState.query)
                             read(keepRows = true)
                         }
                     }
+                    is ArtifactsHomeSettleOutcome.OpenComments -> {
+                        if (settled) {
+                            val nextConfirm =
+                                if (latest.settleConfirmBusy) {
+                                    latest.settleConfirm
+                                } else {
+                                    ArtifactsHomeSettleConfirmState(
+                                        artifactId = artifactId,
+                                        openThreadCount = outcome.details.openThreadCount,
+                                        canResolveAll = outcome.details.canResolveAll,
+                                        error = null,
+                                    )
+                                }
+                            mutableState.value =
+                                latest.copy(
+                                    settlingIds = remaining,
+                                    settleConfirm = nextConfirm,
+                                )
+                        } else {
+                            mutableState.value = latest.copy(settlingIds = remaining)
+                            mutableEvents.tryEmit(ArtifactsHomeEvent.SettleFailed(forbidden = false, error = null))
+                        }
+                    }
                     else -> {
-                        val error = load.errorOrNull()
+                        val error = outcome.errorOrNull()
                         mutableState.value = latest.copy(settlingIds = remaining)
                         mutableEvents.tryEmit(
                             ArtifactsHomeEvent.SettleFailed(
@@ -702,6 +743,89 @@ import kotlinx.coroutines.launch
                                 error = error,
                             ),
                         )
+                    }
+                }
+            }
+        settleJobs[artifactId] = job
+        job.invokeOnCompletion {
+            if (settleJobs[artifactId] === job) {
+                settleJobs.remove(artifactId)
+            }
+        }
+    }
+
+    private fun dismissSettleConfirm() {
+        val current = mutableState.value
+        val prompt = current.settleConfirm ?: return
+        if (prompt.artifactId in current.settlingIds) return
+        mutableState.value = current.copy(settleConfirm = null)
+    }
+
+    private fun confirmSettle(resolveAll: Boolean) {
+        val current = mutableState.value
+        val serverId = current.serverId ?: return
+        val readerId = current.readerId
+        val target = current.settleConfirm ?: return
+        val artifactId = target.artifactId
+        if (current.status == ArtifactsHomeStatus.Off || artifactId in current.settlingIds) return
+        val effectiveResolveAll = target.canResolveAll && resolveAll
+        val openComments = if (effectiveResolveAll) ArtifactSettleOpenComments.ResolveAll else ArtifactSettleOpenComments.Ignore
+        mutableState.value =
+            current.copy(
+                settlingIds = current.settlingIds + artifactId,
+                settleConfirm = target.copy(error = null),
+            )
+        val job =
+            scope.launch {
+                val outcome = api.setSettled(serverId, artifactId, settled = true, openComments = openComments)
+                val latest = mutableState.value
+                if (latest.serverId != serverId || latest.readerId != readerId) return@launch
+                val remaining = latest.settlingIds - artifactId
+                if (latest.status == ArtifactsHomeStatus.Off) {
+                    mutableState.value = latest.copy(settlingIds = remaining, settleConfirm = null)
+                    return@launch
+                }
+                when (outcome) {
+                    is ArtifactsHomeSettleOutcome.Ok -> {
+                        val updatedRows =
+                            latest.rows?.map { row ->
+                                if (row.summary.id == artifactId) {
+                                    row.copy(summary = row.summary.copy(settled = outcome.value.settled, settledShown = true))
+                                } else {
+                                    row
+                                }
+                            }
+                        val nextConfirm = latest.settleConfirm?.takeUnless { it.artifactId == artifactId }
+                        val nextState = latest.copy(rows = updatedRows, settlingIds = remaining, settleConfirm = nextConfirm)
+                        mutableState.value = nextState
+                        if (!latest.extended) {
+                            persistSnapshotToCache(nextState, nextState.query)
+                            read(keepRows = true)
+                        }
+                    }
+                    is ArtifactsHomeSettleOutcome.ResolveForbidden -> {
+                        val nextConfirm =
+                            latest.settleConfirm?.takeIf { it.artifactId == artifactId }?.let {
+                                ArtifactsHomeSettleConfirmState(
+                                    artifactId = artifactId,
+                                    openThreadCount = outcome.details.openThreadCount,
+                                    canResolveAll = false,
+                                    error = ArtifactsHomeSettlePromptError.ResolveForbidden(outcome.details.unresolvableCount),
+                                )
+                            } ?: latest.settleConfirm
+                        mutableState.value = latest.copy(settlingIds = remaining, settleConfirm = nextConfirm)
+                    }
+                    else -> {
+                        val error = outcome.errorOrNull()
+                        val nextConfirm =
+                            latest.settleConfirm?.takeIf { it.artifactId == artifactId }?.copy(
+                                error =
+                                    ArtifactsHomeSettlePromptError.Failure(
+                                        forbidden = error?.serverCode == "FORBIDDEN",
+                                        error = error,
+                                    ),
+                            ) ?: latest.settleConfirm
+                        mutableState.value = latest.copy(settlingIds = remaining, settleConfirm = nextConfirm)
                     }
                 }
             }
@@ -1139,6 +1263,23 @@ private fun ArtifactsHomeLoad<*>.errorOrNull(): ScreenError? =
     val answered: Boolean get() = phase == ArtifactsHomeChoicesPhase.Ok && answeredFor == text.trim()
 }
 
+/** Inline refusal shown inside the open-comments settle confirmation dialog (#proj-workspace:#516). */
+@RaftCoreInternalApi sealed interface ArtifactsHomeSettlePromptError {
+    /** 403 `OPEN_COMMENTS_RESOLVE_FORBIDDEN`: permissions did not cover every open thread. */
+    data class ResolveForbidden(val unresolvableCount: Int) : ArtifactsHomeSettlePromptError
+
+    /** Any other refusal while confirming from the open-comments dialog. */
+    data class Failure(val forbidden: Boolean, val error: ScreenError?) : ArtifactsHomeSettlePromptError
+}
+
+/** Open-comments confirmation state when settling an Artifact from Home (slock #18793, #proj-workspace:#516). */
+@RaftCoreInternalApi data class ArtifactsHomeSettleConfirmState(
+    val artifactId: String,
+    val openThreadCount: Int,
+    val canResolveAll: Boolean,
+    val error: ArtifactsHomeSettlePromptError? = null,
+)
+
 @RaftCoreInternalApi data class ArtifactsHomeState(
     val serverId: String? = null,
     val readerId: String? = null,
@@ -1159,6 +1300,8 @@ private fun ArtifactsHomeLoad<*>.errorOrNull(): ScreenError? =
     val settledEnabled: Boolean = false,
     /** Artifact ids whose Settle / Unsettle write is currently in flight. */
     val settlingIds: Set<String> = emptySet(),
+    /** Open-comments confirmation prompt when settling from Home (botiverse/slock #18793, #proj-workspace:#516). */
+    val settleConfirm: ArtifactsHomeSettleConfirmState? = null,
     /** Artifact ids whose Follow / Unfollow write is currently in flight (slock #16357). */
     val followingIds: Set<String> = emptySet(),
     /** Artifacts unfollowed in place on the current view scope until a filter/server reload (slock #16357/#16397). */
@@ -1189,6 +1332,9 @@ private fun ArtifactsHomeLoad<*>.errorOrNull(): ScreenError? =
             val author = query.author?.lowercase() ?: return null
             return knownAuthors[author] ?: authorActor?.takeIf { it.filterValue?.lowercase() == author }
         }
+
+    /** True when the open-comments settle confirmation dialog is currently submitting. */
+    val settleConfirmBusy: Boolean get() = settleConfirm != null && settleConfirm.artifactId in settlingIds
 
     /** True when the Status picker is active and off its default (`Unsettled`). */
     val statusActive: Boolean get() = settledEnabled && statusFilter != ArtifactsHomeStatusFilter.Default
@@ -1254,6 +1400,8 @@ private fun ArtifactsHomeActor.matches(words: String): Boolean =
     data class SetRelevant(val relevant: Boolean) : ArtifactsHomeIntent
     data class SetSort(val sort: ArtifactsHomeSort) : ArtifactsHomeIntent
     data class SetSettled(val artifactId: String, val settled: Boolean) : ArtifactsHomeIntent
+    data object DismissSettleConfirm : ArtifactsHomeIntent
+    data class ConfirmSettle(val resolveAll: Boolean) : ArtifactsHomeIntent
     data class SetFollowing(val artifactId: String, val following: Boolean) : ArtifactsHomeIntent
 
     /** Empty state's clear: resets all 5 persisted filters atomically (web `clearFilters`). */

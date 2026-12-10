@@ -156,6 +156,59 @@ class ArtifactsDashboardApiTest {
     }
 
     @Test
+    fun settleOutcomeSendsOpenCommentsBodyAndParsesOpenCommentsRefusals() = runTest {
+        val settledJson =
+            """{ "settled": { "by": { "type": "user", "id": "u-1", "name": "kirby", "displayName": "Kirby", "avatarUrl": null }, "at": "2026-11-20T09:00:00.000Z", "version": 2 }, "changed": true, "resolvedCount": 3 }"""
+        val network = RecordingNetworkClient(HomeNetworkResponse(200, settledJson))
+        val api = NetworkRaftArtifactsDashboardApi(network)
+
+        val okRes =
+            assertIs<ArtifactsHomeSettleOutcome.Ok>(
+                api.updateArtifactSettledOutcome("s-1", "pt_a", settled = true, openComments = ArtifactSettleOpenComments.ResolveAll),
+            )
+        assertEquals(3, okRes.value.resolvedCount)
+        assertEquals("""{"openComments":"resolve_all"}""", network.requests.last().bodyText)
+
+        network.response =
+            HomeNetworkResponse(
+                409,
+                null,
+                errorBodyText = """{ "code": "OPEN_COMMENTS", "error": "open", "details": { "openThreadCount": 2, "canResolveAll": true } }""",
+            )
+        val openComments =
+            assertIs<ArtifactsHomeSettleOutcome.OpenComments>(
+                api.updateArtifactSettledOutcome("s-1", "pt_a", settled = true, openComments = ArtifactSettleOpenComments.RequireNone),
+            )
+        assertEquals(ArtifactsHomeSettleOpenComments(openThreadCount = 2, canResolveAll = true), openComments.details)
+        assertEquals("""{"openComments":"require_none"}""", network.requests.last().bodyText)
+
+        network.response =
+            HomeNetworkResponse(
+                403,
+                null,
+                errorBodyText = """{ "code": "OPEN_COMMENTS_RESOLVE_FORBIDDEN", "error": "forbidden", "details": { "openThreadCount": 2, "unresolvableCount": 1 } }""",
+            )
+        val resolveForbidden =
+            assertIs<ArtifactsHomeSettleOutcome.ResolveForbidden>(
+                api.updateArtifactSettledOutcome("s-1", "pt_a", settled = true, openComments = ArtifactSettleOpenComments.ResolveAll),
+            )
+        assertEquals(ArtifactsHomeSettleResolveForbidden(openThreadCount = 2, unresolvableCount = 1), resolveForbidden.details)
+
+        // DELETE never sends a body even if openComments is passed.
+        network.response = HomeNetworkResponse(200, """{ "settled": null, "changed": true }""")
+        assertIs<ArtifactsHomeSettleOutcome.Ok>(
+            api.updateArtifactSettledOutcome("s-1", "pt_a", settled = false, openComments = ArtifactSettleOpenComments.Ignore),
+        )
+        assertNull(network.requests.last().bodyText)
+
+        // Malformed OPEN_COMMENTS details fall back to generic Failed.
+        network.response = HomeNetworkResponse(409, null, errorBodyText = """{ "code": "OPEN_COMMENTS", "details": { "openThreadCount": 0 } }""")
+        assertIs<ArtifactsHomeSettleOutcome.Failed>(
+            api.updateArtifactSettledOutcome("s-1", "pt_a", settled = true, openComments = ArtifactSettleOpenComments.RequireNone),
+        )
+    }
+
+    @Test
     fun parsesFollowingAndCrossServerPublicFollowEligibility() {
         val body =
             """
@@ -225,7 +278,14 @@ class ArtifactsDashboardApiTest {
         assertIs<ArtifactsHomeLoad.Failed>(load(HomeNetworkResponse(200, "<html>")))
     }
 
-    private data class Recorded(val method: String, val priority: DataRequestPriority, val path: String, val query: List<Pair<String, String>>, val serverId: ServerId?)
+    private data class Recorded(
+        val method: String,
+        val priority: DataRequestPriority,
+        val path: String,
+        val query: List<Pair<String, String>>,
+        val serverId: ServerId?,
+        val bodyText: String? = null,
+    )
 
     private class RecordingNetworkClient(var response: HomeNetworkResponse) : RaftNetworkClient {
         val requests = mutableListOf<Recorded>()
@@ -238,7 +298,7 @@ class ArtifactsDashboardApiTest {
             serverIdOverride: ServerId?,
             bodyText: String?,
         ): HomeNetworkResponse {
-            requests += Recorded(method, priority, path, query, serverIdOverride)
+            requests += Recorded(method, priority, path, query, serverIdOverride, bodyText)
             return response
         }
     }

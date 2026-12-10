@@ -377,6 +377,7 @@ internal fun rememberRaftArtifactOpener(
     conversationId: String? = LocalRaftArtifactOpenConversation.current,
     storeScope: RaftShellStoreScope? = LocalRaftArtifactOpenStoreScope.current,
     openPageOverride: ((target: ArtifactLinkTarget, storeScope: RaftShellStoreScope?, conversationId: String?) -> Boolean)? = null,
+    openPageWithOpeningOverride: ((target: ArtifactLinkTarget, storeScope: RaftShellStoreScope?, conversationId: String?, opening: RaftArtifactViewerOpening?) -> Boolean)? = null,
     openInColumn: Boolean = LocalRaftArtifactOpenInColumn.current,
     fallback: (ArtifactLinkTarget) -> Unit,
 ): RaftArtifactOpener {
@@ -384,6 +385,7 @@ internal fun rememberRaftArtifactOpener(
     val coroutineScope = rememberCoroutineScope()
     val currentFallback by rememberUpdatedState(fallback)
     val currentOpenPageOverride by rememberUpdatedState(openPageOverride)
+    val currentOpenPageWithOpeningOverride by rememberUpdatedState(openPageWithOpeningOverride)
     val currentStoreScope by rememberUpdatedState(storeScope)
     val conversation = raftArtifactViewerHostConversationOrNull(conversationId)
     // The head height the viewer opened from here sends (the split pane's; none elsewhere), as at the tap.
@@ -394,7 +396,9 @@ internal fun rememberRaftArtifactOpener(
             val cleanOpening = opening.normalizedOrNull()
             RaftArtifactOpenTrace.tap(source, target.id)
             if (host == null) {
-                if (currentOpenPageOverride?.invoke(target, currentStoreScope, conversation) == true) {
+                if (currentOpenPageWithOpeningOverride?.invoke(target, currentStoreScope, conversation, cleanOpening) == true ||
+                    currentOpenPageOverride?.invoke(target, currentStoreScope, conversation) == true
+                ) {
                     return@RaftArtifactOpener
                 }
                 RaftArtifactOpenTrace.mark("browser_fallback", "reason=no_host")
@@ -484,7 +488,8 @@ internal fun rememberRaftArtifactOpener(
                 }
             }
             val opened =
-                currentOpenPageOverride?.invoke(target, host.openStoreScope, conversation)
+                currentOpenPageWithOpeningOverride?.invoke(target, host.openStoreScope, conversation, cleanOpening)
+                    ?: currentOpenPageOverride?.invoke(target, host.openStoreScope, conversation)
                     ?: host.pager.openRaftArtifactViewerPage(target, host.openStoreScope, conversation, cleanOpening)
             if (!opened) {
                 RaftArtifactOpenTrace.mark("browser_fallback", "reason=no_page_scope")

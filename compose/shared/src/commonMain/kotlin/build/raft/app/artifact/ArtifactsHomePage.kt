@@ -351,7 +351,7 @@ internal fun ArtifactsHomeRoute(pageVisibleResumeTick: Int = 0, pageVisible: Boo
             }
         }
     // A flag resolved off (or a 403) is the off state; nothing is read.
-    val shown = if (!flagPending && !flagEnabled) state.copy(status = ArtifactsHomeStatus.Off) else state
+    val shown = if (!flagPending && !flagEnabled) state.copy(status = ArtifactsHomeStatus.Off, settleConfirm = null) else state
     CompositionLocalProvider(
         LocalArtifactScreenshotReader provides screenshots,
         LocalArtifactsLiveAgentNames provides liveAgentNames,
@@ -369,11 +369,11 @@ internal fun ArtifactsHomeRoute(pageVisibleResumeTick: Int = 0, pageVisible: Boo
                 rememberRaftArtifactOpener(
                     conversationId = null,
                     storeScope = storeScope,
-                    openPageOverride =
+                    openPageWithOpeningOverride =
                         if (wide) {
-                            { target, scopeOverride, conv ->
+                            { target, scopeOverride, conv, opening ->
                                 val resolvedScope = sharedStores.currentNavigationStoreScope(scopeOverride ?: storeScope)
-                                val data = raftArtifactViewerPageData(target, conv).withRaftShellStoreScope(resolvedScope).toJsonObject()
+                                val data = raftArtifactViewerPageData(target, conv, opening).withRaftShellStoreScope(resolvedScope).toJsonObject()
                                 splitExpand.restore()
                                 artifactPane = artifactPane.open(RAFT_ARTIFACT_VIEWER_PAGE, data)
                                 true
@@ -398,6 +398,16 @@ internal fun ArtifactsHomeRoute(pageVisibleResumeTick: Int = 0, pageVisible: Boo
                     val target = ArtifactLinkTarget(row.summary.id)
                     if (!wide) viewModel.store.dispatch(ArtifactsHomeIntent.ViewerOpened)
                     opener.open(target, RaftArtifactViewerHeader.of(row.summary, target), "artifacts_home")
+                },
+                onOpenComments = { artifactId, row ->
+                    val target = ArtifactLinkTarget(artifactId)
+                    if (!wide) viewModel.store.dispatch(ArtifactsHomeIntent.ViewerOpened)
+                    opener.open(
+                        target = target,
+                        header = row?.let { RaftArtifactViewerHeader.of(it.summary, target) },
+                        source = "artifacts_home",
+                        opening = RaftArtifactViewerOpening(panel = "comments"),
+                    )
                 },
                 onBack = { pager.acquireModule<RouterModule>(RouterModule.MODULE_NAME).closePage() },
                 onCopyLink = { row ->

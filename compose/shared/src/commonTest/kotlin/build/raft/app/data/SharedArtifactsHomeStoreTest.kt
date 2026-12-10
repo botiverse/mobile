@@ -17,6 +17,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -483,6 +484,97 @@ class SharedArtifactsHomeStoreTest {
     }
 
     @Test
+    fun settleWithOpenCommentsPromptsHandlesResolveForbiddenAndConfirms() = runTest {
+        val api = FakeDashboardApi()
+        val settledObj = ArtifactSettled(actor("u-1"), "2026-11-20T09:00:00.000Z", 1)
+        api.answer = { _, _ -> ok(listOf(row("a", settledShown = true))) }
+        val openCommentsSent = mutableListOf<ArtifactSettleOpenComments?>()
+        api.settleOutcomeAnswer = { _, _, _, openComments ->
+            openCommentsSent += openComments
+            when (openComments) {
+                ArtifactSettleOpenComments.RequireNone ->
+                    ArtifactsHomeSettleOutcome.OpenComments(ArtifactsHomeSettleOpenComments(openThreadCount = 2, canResolveAll = true))
+                ArtifactSettleOpenComments.ResolveAll ->
+                    ArtifactsHomeSettleOutcome.ResolveForbidden(ArtifactsHomeSettleResolveForbidden(openThreadCount = 2, unresolvableCount = 1))
+                ArtifactSettleOpenComments.Ignore ->
+                    ArtifactsHomeSettleOutcome.Ok(ArtifactsHomeSettlement(settledObj, changed = true))
+                null -> ArtifactsHomeSettleOutcome.Ok(ArtifactsHomeSettlement(null))
+            }
+        }
+        val store = store(api)
+        store.dispatch(ArtifactsHomeIntent.Start("s-1", "r-1"))
+        advanceUntilIdle()
+        val events = mutableListOf<ArtifactsHomeEvent>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { store.events.toList(events) }
+
+        // Initial settle sends require_none and opens confirmation dialog without error toast.
+        store.dispatch(ArtifactsHomeIntent.SetSettled("a", true))
+        advanceUntilIdle()
+        assertEquals(listOf<ArtifactSettleOpenComments?>(ArtifactSettleOpenComments.RequireNone), openCommentsSent)
+        assertEquals(
+            ArtifactsHomeSettleConfirmState(artifactId = "a", openThreadCount = 2, canResolveAll = true, error = null),
+            store.state.value.settleConfirm,
+        )
+        assertEquals(emptyList(), events)
+
+        // Confirming with resolveAll=true sends resolve_all; 403 drops canResolveAll and shows inline warning.
+        store.dispatch(ArtifactsHomeIntent.ConfirmSettle(resolveAll = true))
+        advanceUntilIdle()
+        assertEquals(ArtifactSettleOpenComments.ResolveAll, openCommentsSent.last())
+        assertEquals(
+            ArtifactsHomeSettleConfirmState(
+                artifactId = "a",
+                openThreadCount = 2,
+                canResolveAll = false,
+                error = ArtifactsHomeSettlePromptError.ResolveForbidden(unresolvableCount = 1),
+            ),
+            store.state.value.settleConfirm,
+        )
+        assertEquals(emptyList(), events)
+
+        // Even if resolveAll=true is passed after canResolveAll became false, store coerces to ignore.
+        api.answer = { _, _ -> ok(listOf(row("a", settled = settledObj, settledShown = true))) }
+        store.dispatch(ArtifactsHomeIntent.ConfirmSettle(resolveAll = true))
+        advanceUntilIdle()
+        assertEquals(ArtifactSettleOpenComments.Ignore, openCommentsSent.last())
+        assertNull(store.state.value.settleConfirm)
+        assertEquals(settledObj, store.state.value.rows?.single()?.summary?.settled)
+    }
+
+    @Test
+    fun settleConfirmCannotDismissWhileBusyAndClearsOnServerSwitch() = runTest {
+        val api = FakeDashboardApi()
+        api.answer = { _, _ -> ok(listOf(row("a", settledShown = true))) }
+        val gate = CompletableDeferred<ArtifactsHomeSettleOutcome>()
+        api.settleOutcomeAnswer = { _, _, _, openComments ->
+            when (openComments) {
+                ArtifactSettleOpenComments.RequireNone ->
+                    ArtifactsHomeSettleOutcome.OpenComments(ArtifactsHomeSettleOpenComments(openThreadCount = 1, canResolveAll = false))
+                else -> gate.await()
+            }
+        }
+        val store = store(api)
+        store.dispatch(ArtifactsHomeIntent.Start("s-1", "r-1"))
+        advanceUntilIdle()
+
+        store.dispatch(ArtifactsHomeIntent.SetSettled("a", true))
+        advanceUntilIdle()
+        assertNotNull(store.state.value.settleConfirm)
+
+        // Start confirming -> busy; DismissSettleConfirm is ignored while in flight.
+        store.dispatch(ArtifactsHomeIntent.ConfirmSettle(resolveAll = false))
+        runCurrent()
+        assertTrue(store.state.value.settleConfirmBusy)
+        store.dispatch(ArtifactsHomeIntent.DismissSettleConfirm)
+        assertNotNull(store.state.value.settleConfirm)
+
+        // Switching servers clears the prompt cleanly.
+        store.dispatch(ArtifactsHomeIntent.Start("s-2", "r-1"))
+        advanceUntilIdle()
+        assertNull(store.state.value.settleConfirm)
+    }
+
+    @Test
     fun clearAndServerSwitchCancelMultipleInFlightSettleJobsCleanly() = runTest {
         val api = FakeDashboardApi()
         api.answer = { _, _ -> ok(listOf(row("a", settledShown = true), row("b", settledShown = true))) }
@@ -914,6 +1006,7 @@ class SharedArtifactsHomeStoreTest {
         var settleAnswer: suspend (String, String, Boolean) -> ArtifactsHomeLoad<ArtifactsHomeSettlement> = { _, _, _ ->
             ArtifactsHomeLoad.Ok(ArtifactsHomeSettlement(null))
         }
+        var settleOutcomeAnswer: (suspend (String, String, Boolean, ArtifactSettleOpenComments?) -> ArtifactsHomeSettleOutcome)? = null
         var followAnswer: suspend (String, String, Boolean) -> ArtifactsHomeLoad<Boolean> = { _, _, next ->
             ArtifactsHomeLoad.Ok(next)
         }
@@ -929,6 +1022,15 @@ class SharedArtifactsHomeStoreTest {
 
         override suspend fun setSettled(serverId: String, artifactId: String, settled: Boolean): ArtifactsHomeLoad<ArtifactsHomeSettlement> =
             settleAnswer(serverId, artifactId, settled)
+
+        override suspend fun setSettled(
+            serverId: String,
+            artifactId: String,
+            settled: Boolean,
+            openComments: ArtifactSettleOpenComments?,
+        ): ArtifactsHomeSettleOutcome =
+            settleOutcomeAnswer?.invoke(serverId, artifactId, settled, openComments)
+                ?: super.setSettled(serverId, artifactId, settled, openComments)
 
         override suspend fun setFollowing(serverId: String, artifactId: String, following: Boolean): ArtifactsHomeLoad<Boolean> =
             followAnswer(serverId, artifactId, following)

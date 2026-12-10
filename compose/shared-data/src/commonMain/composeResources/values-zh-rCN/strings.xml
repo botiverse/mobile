@@ -5630,6 +5630,14 @@
     <string name="artifacts_settled_unsettle">取消定稿</string>
     <string name="artifacts_settled_failed">没能更改定稿状态，请重试。</string>
     <string name="artifacts_settled_forbidden">只有能评论的人才能标为定稿或取消定稿。</string>
+    <string name="artifacts_settled_open_comments_title_choice">标为定稿</string>
+    <string name="artifacts_settled_open_comments_title_question">把这个 Artifact 标为定稿？</string>
+    <string name="artifacts_settled_open_comments_body_one">还有 1 条评论没解决。</string>
+    <string name="artifacts_settled_open_comments_body_other">还有 %1$d 条评论没解决。</string>
+    <string name="artifacts_settled_open_comments_resolve_all">同时把它们标为已解决</string>
+    <string name="artifacts_settled_open_comments_show_comments">查看评论</string>
+    <string name="artifacts_settled_open_comments_resolve_forbidden_one">其中 1 条你没法解决。可以不解决直接定稿，或查看评论。</string>
+    <string name="artifacts_settled_open_comments_resolve_forbidden_other">其中 %1$d 条你没法解决。可以不解决直接定稿，或查看评论。</string>
     <string name="artifacts_activity_someone">有人</string>
     <string name="artifacts_activity_untitled">未命名的 Artifact</string>
     <string name="artifacts_viewer_more">更多操作</string>

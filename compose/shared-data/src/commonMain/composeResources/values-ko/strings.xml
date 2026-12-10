@@ -5394,6 +5394,14 @@
     <string name="artifacts_settled_unsettle">확정 취소</string>
     <string name="artifacts_settled_failed">확정 상태를 바꾸지 못했어요. 다시 시도해 주세요.</string>
     <string name="artifacts_settled_forbidden">댓글을 남길 수 있는 사람만 확정하거나 확정을 취소할 수 있어요.</string>
+    <string name="artifacts_settled_open_comments_title_choice">Artifact 확정</string>
+    <string name="artifacts_settled_open_comments_title_question">이 Artifact를 확정할까요?</string>
+    <string name="artifacts_settled_open_comments_body_one">해결되지 않은 댓글이 1개 남아 있어요.</string>
+    <string name="artifacts_settled_open_comments_body_other">해결되지 않은 댓글이 %1$d개 남아 있어요.</string>
+    <string name="artifacts_settled_open_comments_resolve_all">함께 해결로 표시</string>
+    <string name="artifacts_settled_open_comments_show_comments">댓글 보기</string>
+    <string name="artifacts_settled_open_comments_resolve_forbidden_one">해결되지 않은 댓글 1개를 해결할 권한이 없어요. 해결하지 않고 확정하거나 댓글을 확인해 보세요.</string>
+    <string name="artifacts_settled_open_comments_resolve_forbidden_other">해결되지 않은 댓글 %1$d개를 해결할 권한이 없어요. 해결하지 않고 확정하거나 댓글을 확인해 보세요.</string>
     <string name="artifacts_activity_someone">요청자</string>
     <string name="artifacts_activity_untitled">제목 없는 Artifact</string>
     <string name="artifacts_viewer_more">더 보기</string>
