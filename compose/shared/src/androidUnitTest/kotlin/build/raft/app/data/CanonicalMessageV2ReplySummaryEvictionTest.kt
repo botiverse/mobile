@@ -60,7 +60,8 @@ class CanonicalMessageV2ReplySummaryEvictionTest {
         val result =
             store.applyCoverage(
                 scope = SyncScopeKey(part, "ch-2", "channel"),
-                envelopes = listOf(envelope("server-1", "ch-2", "m1", 1L)),
+                // Message ids are unique per partition: another conversation's message is another id.
+                envelopes = listOf(envelope("server-1", "ch-2", "m3", 1L)),
                 coverage = CanonicalMessageV2Coverage(1L, 1L, true, true, CanonicalMessageV2SegmentSource.Latest),
                 revAtRequest = 0L,
                 userDriven = true,
