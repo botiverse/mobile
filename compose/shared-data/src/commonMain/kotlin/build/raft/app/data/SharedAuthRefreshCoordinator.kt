@@ -38,6 +38,15 @@ import kotlin.random.Random
     private val attemptIdFactory: () -> String = ::newAuthRefreshAttemptId,
     private val installationIdFactory: () -> String = ::newAuthInstallationId,
     private val beforeFlightRetirement: suspend (resultAlreadyPublished: Boolean) -> Unit = {},
+    /**
+     * The process visibility generation (it advances at every foreground/background edge) and whether
+     * the process is in the foreground now: a refresh attempt that spans an edge was interrupted by it
+     * (#proj-mobile:#602).
+     */
+    private val visibilityGeneration: () -> Long = {
+        build.raft.app.network.RaftProcessNetworkRequestLifetime.coordinator.visibilitySnapshot().generation
+    },
+    private val processForeground: () -> Boolean = { build.raft.app.network.raftProcessIsForeground() },
 ) {
     suspend fun refreshSession(
         failedAccessToken: String? = null,
@@ -70,7 +79,7 @@ import kotlin.random.Random
                         ?.takeIf { it.matches(current, clockMillis()) }
                 val recentTransient =
                     recentTransientFailureByRefreshToken[refreshToken]
-                        ?.takeIf { it.matches(current, clockMillis(), sessionStore) }
+                        ?.takeIf { it.matches(current, clockMillis(), sessionStore, visibilityGeneration()) }
                 if (recentUnauthorized != null) {
                     FlightSelection.Completed(recentUnauthorized.exchange)
                 } else if (recentTransient != null) {
@@ -85,6 +94,7 @@ import kotlin.random.Random
                             InFlightRefresh(
                                 originalSession = current,
                                 result = result,
+                                startedInVisibilityGeneration = visibilityGeneration(),
                             )
                         inFlightByRefreshToken[refreshToken] = flight
                         FlightSelection.Owner(flight)
@@ -249,9 +259,33 @@ import kotlin.random.Random
         safeReason: String,
     ): AuthApiResult<AuthRefreshResponse> {
         val attemptStartedAtMillis = clockMillis()
+        val startedInGeneration = visibilityGeneration()
         val first = refreshAttempt(refreshToken, attempt)
         if (first != null && !first.isAmbiguousTransportFailure()) return first
         val elapsedMillis = (clockMillis() - attemptStartedAtMillis).coerceAtLeast(0L)
+        if (visibilityGeneration() != startedInGeneration) {
+            // #proj-mobile:#602: the app left or returned to the foreground while this attempt ran. The
+            // POST was retired at the edge (or its timer ran across a suspension), so "no answer" says
+            // nothing about the network. In the background, drop it: the flight ends now, uncached, and
+            // the first caller after the return starts a fresh one. In the foreground, re-issue it once
+            // now with the same attempt id (a replay inside the server's receipt TTL returns the same
+            // successor), instead of failing every request of the return as http_0 or waiting out the
+            // replay window. Either way at most AUTH_REFRESH_MAX_ATTEMPTS attempts run.
+            if (!processForeground()) {
+                criticalLogger(
+                    "refresh_attempt_interrupted action=drop reason=$safeReason caller=$safeCaller " +
+                        "elapsedMs=$elapsedMillis"
+                )
+                return interruptedRefreshFailure(first as? AuthApiResult.Failure)
+            }
+            criticalLogger(
+                "refresh_attempt_interrupted action=reissue_on_resume reason=$safeReason caller=$safeCaller " +
+                    "elapsedMs=$elapsedMillis"
+            )
+            val reissue = refreshAttempt(refreshToken, attempt)
+                ?: return ambiguousRefreshFailure("refresh_retry_timeout", first as? AuthApiResult.Failure)
+            return reissue.keepingFirstAttemptDiagnostics(first)
+        }
         if (elapsedMillis > AUTH_REFRESH_REPLAY_RETRY_WINDOW_MILLIS) {
             criticalLogger(
                 "refresh_attempt_ambiguous action=preserve_session reason=replay_window_elapsed " +
@@ -265,7 +299,21 @@ import kotlin.random.Random
         )
         val retry = refreshAttempt(refreshToken, attempt)
             ?: return ambiguousRefreshFailure("refresh_retry_timeout", first as? AuthApiResult.Failure)
-        return retry
+        return retry.keepingFirstAttemptDiagnostics(first)
+    }
+
+    /**
+     * A second attempt that also got no status keeps the first attempt's transport diagnostics
+     * (#proj-mobile:#602): why the refresh got stuck in the first place (a stale connection, the gate, a
+     * retirement), which the telemetry is after; the second attempt's own are kept only when the first
+     * had none. Any other answer is returned as it is.
+     */
+    private fun AuthApiResult<AuthRefreshResponse>.keepingFirstAttemptDiagnostics(
+        first: AuthApiResult<AuthRefreshResponse>?,
+    ): AuthApiResult<AuthRefreshResponse> {
+        if (this !is AuthApiResult.Failure || code != 0) return this
+        val firstDiagnostics = (first as? AuthApiResult.Failure)?.transportDiagnostics ?: return this
+        return copy(transportDiagnostics = firstDiagnostics)
     }
 
     private suspend fun refreshAttempt(
@@ -286,6 +334,15 @@ import kotlin.random.Random
 
     private fun AuthApiResult<AuthRefreshResponse>.isAmbiguousTransportFailure(): Boolean =
         this is AuthApiResult.Failure && code == 0
+
+    /** [firstAttempt]: as for [ambiguousRefreshFailure], its transport diagnostics stay on the answer. */
+    private fun interruptedRefreshFailure(firstAttempt: AuthApiResult.Failure? = null): AuthApiResult.Failure =
+        AuthApiResult.Failure(
+            code = 0,
+            errorBodyText = """{"error":"network_cancelled","message":"refresh interrupted by a visibility change"}""",
+            contractCode = AUTH_REFRESH_INTERRUPTED_CODE,
+            transportDiagnostics = firstAttempt?.transportDiagnostics,
+        )
 
     /**
      * [firstAttempt]: the status-less failure of the first attempt, if it had one. Its transport
@@ -319,13 +376,17 @@ import kotlin.random.Random
                     if (exchange.response.code == 401) {
                         recentUnauthorizedByRefreshToken[exchange.originalSession.refreshToken] =
                             RecentUnauthorizedRefresh(exchange)
-                    } else if (exchange.response.code == 0) {
+                    } else if (exchange.response.code == 0 && exchange.response.contractCode != AUTH_REFRESH_INTERRUPTED_CODE) {
                         // #proj-mobile:#507: a refresh that never reached the server (offline, timeout)
                         // is shared with every caller for a short window. Without it each queued request
                         // starts its own attempt as soon as the previous one fails: 7 refreshes in
                         // 200 ms on 11-30 22:10, and a chain of 8 s timeouts at 23:29.
+                        // #proj-mobile:#602: only within the visibility generation the flight started in; a
+                        // failure of a flight that began before the app left (its same-token retry has no
+                        // interruption check and may time out after the return) is no answer for the
+                        // requests of the return. An attempt dropped because the app left is not cached.
                         recentTransientFailureByRefreshToken[exchange.originalSession.refreshToken] =
-                            RecentTransientRefreshFailure(exchange, sessionStore)
+                            RecentTransientRefreshFailure(exchange, sessionStore, flight.startedInVisibilityGeneration)
                     }
                 }
                 else -> Unit
@@ -653,6 +714,8 @@ private data class RefreshFailureDiagnosis(
 private data class InFlightRefresh(
     val originalSession: StoredAuthSession,
     val result: CompletableDeferred<RefreshExchange>,
+    /** The process visibility generation the flight started in: its transient failure is cached under it. */
+    val startedInVisibilityGeneration: Long,
 )
 
 private sealed interface FlightSelection {
@@ -693,9 +756,11 @@ private class RecentTransientRefreshFailure(
     val exchange: RefreshExchange.Failure,
     /** Only callers reading the same session holder share it (the app's one auth store in production). */
     private val sessionStore: RaftAuthSessionStore,
+    private val visibilityGeneration: Long,
 ) {
-    fun matches(session: StoredAuthSession, nowMillis: Long, store: RaftAuthSessionStore): Boolean =
+    fun matches(session: StoredAuthSession, nowMillis: Long, store: RaftAuthSessionStore, currentVisibilityGeneration: Long): Boolean =
         store === sessionStore &&
+            currentVisibilityGeneration == visibilityGeneration &&
             exchange.originalSession.sameTokensAs(session) &&
             nowMillis - exchange.failedAtMillis in 0..AUTH_REFRESH_TRANSIENT_FAILURE_REUSE_MILLIS
 }
@@ -731,6 +796,12 @@ private const val PRESERVED_UNAUTHORIZED_BACKOFF_MILLIS = 30_000L
  * the implementation to this constant.
  */
 @RaftCoreInternalApi const val AUTH_REFRESH_MAX_ATTEMPTS = 2
+
+/**
+ * #proj-mobile:#602: contract code of a refresh attempt dropped because the app went to the background
+ * while it ran. Not cached as a transient failure: the first caller after the return refreshes again.
+ */
+@RaftCoreInternalApi const val AUTH_REFRESH_INTERRUPTED_CODE = "refresh_interrupted"
 private const val AUTH_REFRESH_REPLAY_RETRY_WINDOW_MILLIS = 8_000L
 
 /**

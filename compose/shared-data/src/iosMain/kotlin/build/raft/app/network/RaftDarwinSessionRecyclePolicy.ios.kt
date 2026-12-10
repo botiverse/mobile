@@ -46,4 +46,31 @@ import build.raft.app.RaftCoreInternalApi
         generation += 1
         return Recycle(reason = "consecutive_timeouts", consecutiveTimeouts = timeouts, generation = generation)
     }
+
+    /**
+     * A call on [callGeneration] lost its connection (NSURLErrorNetworkConnectionLost, #proj-mobile:#602):
+     * the pool it came from is suspect, so replace it, at most once per [minIntervalMillis] (a lane just
+     * replaced is fresh already). Outcomes of an earlier session are ignored, as in [record].
+     */
+    fun recordConnectionLost(callGeneration: Long, nowMillis: Long): Recycle? {
+        if (callGeneration != generation) return null
+        val last = lastRecycleAtMillis
+        if (last != null && nowMillis - last < minIntervalMillis) return null
+        return recycleNow(reason = "connection_lost", nowMillis = nowMillis)
+    }
+
+    /**
+     * Replace the session now whatever the counts say ([reason], e.g. the process returned from a long
+     * background, #proj-mobile:#602). It still starts the [minIntervalMillis] window, so a timeout burst
+     * draining right after does not replace the fresh session again.
+     */
+    fun forceRecycle(reason: String, nowMillis: Long): Recycle = recycleNow(reason, nowMillis)
+
+    private fun recycleNow(reason: String, nowMillis: Long): Recycle {
+        val timeouts = consecutiveTimeouts
+        consecutiveTimeouts = 0
+        lastRecycleAtMillis = nowMillis
+        generation += 1
+        return Recycle(reason = reason, consecutiveTimeouts = timeouts, generation = generation)
+    }
 }

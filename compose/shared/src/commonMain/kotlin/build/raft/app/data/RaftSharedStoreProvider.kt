@@ -2081,6 +2081,10 @@ internal class RaftSharedStoreProvider private constructor(
             threadSendScope.launch(start = CoroutineStart.LAZY) {
                 var succeeded = false
                 var pullOutcome: RaftSyncPullOutcome? = null
+                // #proj-mobile:#602: a pull of this device's own return (any trigger, a reconnect caused
+                // by the return included) gets the short transient retry; see RaftSyncTransientRetry.
+                val startedOnForegroundReturn =
+                    build.raft.app.network.RaftProcessForegroundReturn.returnedWithin(SYNC_CHANGES_FOREGROUND_RETURN_WINDOW_MILLIS)
                 try {
                     val outcome = syncChangesEngine.pullWithOutcome(scope, trigger, jitterSnapshots, jitterPull)
                     val result = outcome.result
@@ -2094,7 +2098,8 @@ internal class RaftSharedStoreProvider private constructor(
                             if (result.needsFollowUp) requestSyncChangesPull(scope.serverId, trigger = "truncated_follow_up")
                     }
                     // A first transient failure kept the cursor and refetched nothing: one retry 30–60 s
-                    // later, with this caller's fallback for when it fails again (#proj-mobile:#112).
+                    // later (2–5 s for a no-answer pull of a foreground return, #proj-mobile:#602), with
+                    // this caller's fallback for when it fails again (#proj-mobile:#112).
                     // inbox_row capability: a held row (`retryAfterMs`) pulls again later; a delayed inboxReset
                     // retakes the Activity list then.
                     syncRetryAfter.onPullFinished(
@@ -2109,7 +2114,12 @@ internal class RaftSharedStoreProvider private constructor(
                             }
                         },
                     )
-                    syncTransientRetry.onPullFinished(scope, result, wasRetry = transientRetry) {
+                    syncTransientRetry.onPullFinished(
+                        scope,
+                        result,
+                        wasRetry = transientRetry,
+                        startedOnForegroundReturn = startedOnForegroundReturn,
+                    ) {
                         if (currentSyncScope(scope.serverId) == scope) {
                             requestSyncChangesPull(scope.serverId, trigger = "transient_retry", onFailed = onFailed, transientRetry = true)
                         }

@@ -7,6 +7,7 @@ import build.raft.app.data.MobileHttpClientErrorTrace
 import build.raft.app.data.MobileHttpRequestLifecycleContext
 import build.raft.app.data.raftRedactSensitivePath
 import io.ktor.client.HttpClient
+import io.ktor.client.engine.ClientEngineClosedException
 import io.ktor.client.plugins.HttpRequestTimeoutException
 import io.ktor.client.plugins.timeout
 import io.ktor.client.request.headers
@@ -27,6 +28,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlin.random.Random
 import kotlin.time.TimeSource
@@ -38,9 +40,10 @@ import kotlin.time.TimeSource
  * The [RaftHttpExecutor] contract (the one the removed NetworkKMM executor had): transport failures map to
  * code 0 with an errorBodyText and a `kind=` diagnostics token, HTTP errors never throw, cancellation
  * is rethrown, and every attempt runs under [RaftNetworkRequestLifetimeCoordinator] so a process
- * visibility edge retires reads exactly as before. The executor itself never retries; the engine
- * may silently re-run a GET/HEAD on a fresh connection when a pooled one turns out dead
- * ([RaftKtorCallKind.Idempotent]), never a POST/PUT/PATCH/DELETE.
+ * visibility edge retires reads exactly as before. The engine may silently re-run a GET/HEAD on a
+ * fresh connection when a pooled one turns out dead ([RaftKtorCallKind.Idempotent]), never a
+ * POST/PUT/PATCH/DELETE; where it does not (NSURLSession), the executor runs such a GET once more
+ * itself ([runCall]), within the call's budget.
  */
 @RaftCoreInternalApi class KtorRaftHttpExecutor(
     private val warningLogger: (String) -> Unit = {},
@@ -475,18 +478,57 @@ import kotlin.time.TimeSource
     }
 
     /**
-     * The call, plus at most one more attempt: an idempotent call that timed out while the platform
-     * replaced its lane's connections (a stuck reused HTTP/2 connection on iOS, Hands 43837e84) runs
-     * once more on the fresh ones, with a shorter idle timeout so the retry fits the call's budget.
+     * The call, plus at most two more attempts.
+     *
+     * First, a call refused because its client was closed by a lane replacement before it started runs
+     * on the current client. It never left the device: for a non-idempotent call only Ktor's
+     * [ClientEngineClosedException] proves that ([isClosedClientFailure]).
+     *
+     * Then, on the result of that, at most one of:
+     * - an idempotent call that timed out while the platform replaced its lane's connections (a stuck
+     *   reused HTTP/2 connection on iOS, Hands 43837e84) runs once more on the fresh ones, with a shorter
+     *   idle timeout so the retry fits the call's budget;
+     * - an idempotent call whose connection was lost under it ([RaftKtorClientProvider.isConnectionLost],
+     *   iOS) runs once more within what is left of its budget (#proj-mobile:#602).
      */
     private suspend fun runCall(
         spec: KtorCallSpec,
         clientRequestId: String,
         startedAt: TimeSource.Monotonic.ValueTimeMark,
     ): RaftHttpExecutorResponse {
-        val generation = clients.generation(spec.priority)
-        val first = runAttempt(spec, clientRequestId, startedAt, socketTimeoutOverrideMillis = null)
-        clients.recordOutcome(spec.priority, generation, timedOut = first.timedOut)
+        var generation = clients.generation(spec.priority)
+        var first = runAttempt(spec, clientRequestId, startedAt, socketTimeoutOverrideMillis = null, attemptGeneration = generation)
+        if (first.supersededClient) {
+            // The lane replaced its client between handing it out and the call starting on it: the call
+            // never left the device. Run it on the current client (#proj-mobile:#602).
+            generation = clients.generation(spec.priority)
+            warningLogger(
+                "${spec.logPrefix}_retry_superseded_session lane=${spec.kind.logValue(spec.priority)} " +
+                    "clientRequestId=$clientRequestId generation=$generation"
+            )
+            first = runAttempt(spec, clientRequestId, startedAt, socketTimeoutOverrideMillis = null, attemptGeneration = null)
+        }
+        if (first.connectionLost && spec.kind == RaftKtorCallKind.Idempotent) {
+            // A pooled connection died under the call (iOS NSURLErrorNetworkConnectionLost): run a GET once
+            // more on a fresh connection, inside the call's own budget, as OkHttp's retryOnConnectionFailure
+            // does on Android (#proj-mobile:#602).
+            val remainingMillis = spec.totalTimeoutMillis - startedAt.elapsedNow().inWholeMilliseconds
+            if (remainingMillis >= RAFT_KTOR_CONNECTION_LOST_RETRY_MIN_BUDGET_MILLIS) {
+                clients.recordConnectionLost(spec.priority, generation)
+                val retryGeneration = clients.generation(spec.priority)
+                warningLogger(
+                    "${spec.logPrefix}_retry_connection_lost lane=${spec.kind.logValue(spec.priority)} " +
+                        "clientRequestId=$clientRequestId generation=$retryGeneration " +
+                        "elapsedMs=${startedAt.elapsedNow().inWholeMilliseconds} remainingMs=$remainingMillis"
+                )
+                val socketTimeout =
+                    minOf(spec.socketTimeoutMillis ?: RAFT_KTOR_FRESH_SESSION_RETRY_SOCKET_TIMEOUT_MILLIS, remainingMillis)
+                val retry = runAttempt(spec, clientRequestId, startedAt, socketTimeoutOverrideMillis = socketTimeout, attemptGeneration = null)
+                clients.recordOutcome(spec.priority, retryGeneration, timedOut = retry.stalled)
+                return retry.response
+            }
+        }
+        clients.recordOutcome(spec.priority, generation, timedOut = first.stalled)
         val freshGeneration = clients.generation(spec.priority)
         if (!first.timedOut || spec.kind != RaftKtorCallKind.Idempotent || freshGeneration == generation) {
             return first.response
@@ -497,12 +539,33 @@ import kotlin.time.TimeSource
                 "elapsedMs=${startedAt.elapsedNow().inWholeMilliseconds}"
         )
         val retry =
-            runAttempt(spec, clientRequestId, startedAt, socketTimeoutOverrideMillis = RAFT_KTOR_FRESH_SESSION_RETRY_SOCKET_TIMEOUT_MILLIS)
-        clients.recordOutcome(spec.priority, freshGeneration, timedOut = retry.timedOut)
+            runAttempt(
+                spec,
+                clientRequestId,
+                startedAt,
+                socketTimeoutOverrideMillis = RAFT_KTOR_FRESH_SESSION_RETRY_SOCKET_TIMEOUT_MILLIS,
+                attemptGeneration = null,
+            )
+        clients.recordOutcome(spec.priority, freshGeneration, timedOut = retry.stalled)
         return retry.response
     }
 
-    private class KtorAttempt(val response: RaftHttpExecutorResponse, val timedOut: Boolean)
+    /**
+     * One attempt's result. [timedOut]: the connection gave nothing before the socket / connect timeout,
+     * and the call's own budget may have time left (the fresh-session retry runs then). [stalled]: what the
+     * lane's recycle policy counts, [timedOut] or a call whose whole budget is its socket timeout running
+     * out (`sync/changes`, 5 s: Ktor's request timer and NSURLSession's idle timer race, and the request
+     * timer usually wins, #proj-mobile:#602). [connectionLost]: [RaftKtorClientProvider.isConnectionLost].
+     * [supersededClient]: the client this attempt got was closed by a lane replacement before the call
+     * started on it.
+     */
+    private class KtorAttempt(
+        val response: RaftHttpExecutorResponse,
+        val timedOut: Boolean,
+        val stalled: Boolean = timedOut,
+        val connectionLost: Boolean = false,
+        val supersededClient: Boolean = false,
+    )
 
     /** One transport attempt. Never throws except for cancellation of its own job. */
     private suspend fun runAttempt(
@@ -510,14 +573,24 @@ import kotlin.time.TimeSource
         clientRequestId: String,
         startedAt: TimeSource.Monotonic.ValueTimeMark,
         socketTimeoutOverrideMillis: Long?,
+        /** The lane generation the call was planned on; null once the call already ran again (no second re-run). */
+        attemptGeneration: Long?,
     ): KtorAttempt {
         val upload = spec.kind == RaftKtorCallKind.MultipartUpload || spec.kind == RaftKtorCallKind.PresignedUpload
         // The file bytes of the body: a multipart POST's framing (which holds the file name) is not counted.
         val requestBodyBytes: Long? = spec.requestBytes.takeIf { it > 0L }
+        // Whether this attempt's whole budget is no longer than its socket (idle) timeout: its request
+        // timeout then also means the connection gave nothing for that long.
+        var budgetIsSocketTimeout = false
         return try {
             val content = spec.content()
             // Ktor 3 reads the whole body inside request(), so the response is consumed within this
             // call's scope (no channel outlives it).
+            val attemptRequestTimeoutMillis =
+                if (socketTimeoutOverrideMillis == null) spec.totalTimeoutMillis
+                else (spec.totalTimeoutMillis - startedAt.elapsedNow().inWholeMilliseconds).coerceAtLeast(1_000L)
+            val attemptSocketTimeoutMillis = socketTimeoutOverrideMillis ?: spec.socketTimeoutMillis
+            budgetIsSocketTimeout = attemptSocketTimeoutMillis != null && attemptSocketTimeoutMillis >= attemptRequestTimeoutMillis
             val response: HttpResponse =
                 clients.client(spec.priority, spec.kind).request(spec.url) {
                     method = HttpMethod.parse(spec.method)
@@ -527,11 +600,9 @@ import kotlin.time.TimeSource
                     }
                     if (content != null) setBody(content)
                     timeout {
-                        requestTimeoutMillis =
-                            if (socketTimeoutOverrideMillis == null) spec.totalTimeoutMillis
-                            else (spec.totalTimeoutMillis - startedAt.elapsedNow().inWholeMilliseconds).coerceAtLeast(1_000L)
+                        requestTimeoutMillis = attemptRequestTimeoutMillis
                         connectTimeoutMillis = spec.connectTimeoutMillis
-                        (socketTimeoutOverrideMillis ?: spec.socketTimeoutMillis)?.let { socketTimeoutMillis = it }
+                        attemptSocketTimeoutMillis?.let { socketTimeoutMillis = it }
                     }
                 }
             val outcome =
@@ -596,9 +667,24 @@ import kotlin.time.TimeSource
             KtorAttempt(result, timedOut = false)
         } catch (error: Throwable) {
             val kind = classifyRaftKtorFailure(error)
+            if (
+                attemptGeneration != null &&
+                kind != RaftTransportFailureKind.TIMEOUT &&
+                spec.kind.mayRunAgainOnSupersededClient() &&
+                currentCoroutineContext().isActive &&
+                clients.generation(spec.priority) != attemptGeneration &&
+                error.isClosedClientFailure(cancellationCounts = spec.kind == RaftKtorCallKind.Idempotent)
+            ) {
+                return KtorAttempt(RaftHttpExecutorResponse(code = 0, bodyText = null, errorBodyText = null), timedOut = false, supersededClient = true)
+            }
             // A Ktor request timeout is a CancellationException subtype on some paths; only a real
-            // cancellation of this attempt's job (caller gone or lifecycle retirement) is rethrown.
-            if (kind == RaftTransportFailureKind.CANCELLED && error is CancellationException) throw error
+            // cancellation of this attempt's job (caller gone or lifecycle retirement) is rethrown. A
+            // CancellationException from the engine while this job is still active (iOS: "Darwin session is
+            // closed" after a lane refresh, on a call that may have been sent) is a transport failure: rethrown,
+            // it would end the job without completing the call and the caller would wait out its whole budget.
+            if (kind == RaftTransportFailureKind.CANCELLED && error is CancellationException && !currentCoroutineContext().isActive) {
+                throw error
+            }
             val facts = transportFacts(clientRequestId)
             val response = RaftHttpExecutorResponse(
                 code = 0,
@@ -631,7 +717,13 @@ import kotlin.time.TimeSource
             )
             // A socket / connect timeout says the connection gave nothing; the call's own total budget
             // running out (HttpRequestTimeoutException) does not, and leaves nothing to retry with.
-            KtorAttempt(response, timedOut = kind == RaftTransportFailureKind.TIMEOUT && error !is HttpRequestTimeoutException)
+            val timedOut = kind == RaftTransportFailureKind.TIMEOUT && error !is HttpRequestTimeoutException
+            KtorAttempt(
+                response,
+                timedOut = timedOut,
+                stalled = timedOut || (error is HttpRequestTimeoutException && budgetIsSocketTimeout),
+                connectionLost = kind != RaftTransportFailureKind.CANCELLED && clients.isConnectionLost(error),
+            )
         }
     }
 
@@ -659,6 +751,39 @@ import kotlin.time.TimeSource
  * the first attempt already spent its 20 s, so the retry must answer well inside the 30 s total.
  */
 @RaftCoreInternalApi const val RAFT_KTOR_FRESH_SESSION_RETRY_SOCKET_TIMEOUT_MILLIS = 8_000L
+
+/**
+ * The least budget a GET must have left to run again after its connection was lost
+ * ([RaftKtorClientProvider.isConnectionLost]); with less, the first failure stands.
+ */
+@RaftCoreInternalApi const val RAFT_KTOR_CONNECTION_LOST_RETRY_MIN_BUDGET_MILLIS = 1_000L
+
+/** Text calls only: an upload's body source may be one-shot, so it is never re-run by the executor. */
+private fun RaftKtorCallKind.mayRunAgainOnSupersededClient(): Boolean =
+    this == RaftKtorCallKind.Idempotent || this == RaftKtorCallKind.NonIdempotent
+
+/**
+ * The call was refused because its client (engine) was closed before it started.
+ *
+ * Proof that the request was never sent is Ktor's [ClientEngineClosedException]: Ktor 3.6.2 throws it in
+ * `HttpClientEngine.executeWithinCallContext` when the engine is closed, before `execute(requestData)`
+ * hands the request to the platform. That is the only case where a non-idempotent call (POST, PUT, PATCH,
+ * DELETE) runs again: re-running one that reached the engine could send a message twice.
+ *
+ * With [cancellationCounts] (idempotent calls only), a CancellationException raised by the closed engine
+ * or Darwin session ("Darwin session is closed", a call context whose parent engine job had completed)
+ * counts too. It does not say whether the request left the device, and running a GET twice is harmless.
+ */
+private fun Throwable.isClosedClientFailure(cancellationCounts: Boolean): Boolean {
+    var current: Throwable? = this
+    var depth = 0
+    while (current != null && depth < 6) {
+        if (current is ClientEngineClosedException) return true
+        current = current.cause.takeIf { it !== current }
+        depth += 1
+    }
+    return cancellationCounts && this is CancellationException
+}
 
 /** Uploads keep their long total budgets; a stalled socket (no byte either way) still fails after 60 s. */
 @RaftCoreInternalApi const val RAFT_KTOR_UPLOAD_SOCKET_TIMEOUT_MILLIS = 60_000L
@@ -714,10 +839,36 @@ private const val KTOR_REQUEST_ID_HEADER = "x-request-id"
      * before its timeout. The platform may replace the lane's connections in response.
      */
     fun recordOutcome(priority: RaftRequestPriority, generation: Long, timedOut: Boolean) = Unit
+
+    /**
+     * Replace every lane's connections now ([reason] for the log), e.g. after the process was in the
+     * background long enough for its pooled connections to have died (#proj-mobile:#602). Calls already
+     * running finish on the connections they have: the old pool is only closed to new calls.
+     */
+    fun refreshConnections(reason: String) = Unit
+
+    /**
+     * Whether [error] says the connection the call went out on was lost under it (iOS
+     * `NSURLErrorNetworkConnectionLost`): a pooled connection that died while it sat idle. OkHttp
+     * re-runs such a GET itself (`retryOnConnectionFailure`), so Android answers false.
+     */
+    fun isConnectionLost(error: Throwable): Boolean = false
+
+    /**
+     * A call that ran on [generation] of [priority]'s lane lost its connection ([isConnectionLost]):
+     * the platform may replace the lane's connections before the call runs again.
+     */
+    fun recordConnectionLost(priority: RaftRequestPriority, generation: Long) = Unit
 }
 
 @RaftCoreInternalApi object RaftKtorProcessClients {
-    val provider: RaftKtorClientProvider by lazy { createPlatformRaftKtorClientProvider() }
+    private val lazyProvider: Lazy<RaftKtorClientProvider> = lazy { createPlatformRaftKtorClientProvider() }
+    val provider: RaftKtorClientProvider by lazyProvider
+
+    /** [RaftKtorClientProvider.refreshConnections] when the process has built its clients; nothing to refresh otherwise. */
+    fun refreshConnectionsIfCreated(reason: String) {
+        if (lazyProvider.isInitialized()) lazyProvider.value.refreshConnections(reason)
+    }
 }
 
 @RaftCoreInternalApi class RaftHttpOutcome(

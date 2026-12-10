@@ -31,7 +31,11 @@ import kotlin.time.TimeSource
  * - No URL cache and no cookies, like curl: every API response is fresh and auth stays in headers.
  * - System proxy / PAC and system trust apply (curl was direct with a pinned CA bundle).
  * - NSURLSession has no HTTP/2 ping or connection health check: a lane whose requests keep timing out
- *   with no answer gets a fresh session ([RaftDarwinSessionRecyclePolicy], Hands 43837e84).
+ *   with no answer gets a fresh session ([RaftDarwinSessionRecyclePolicy], Hands 43837e84), so does
+ *   one whose connection was lost under a call (NSURLErrorNetworkConnectionLost; the executor then
+ *   runs a GET once more), and every lane does when the app returns after 10 s or more in the
+ *   background ([RaftForegroundConnectionRefreshPolicy]): its pooled connections did not survive the
+ *   suspension (#proj-mobile:#602).
  *
  * Each lane builds its own session around [RaftDarwinSessionDelegate], which forwards Ktor's callbacks
  * and adds upload progress from NSURLSession (`didSendBodyData`) and connection facts from its task
@@ -59,6 +63,16 @@ private fun raftDarwinMaxConnectionsPerHost(priority: RaftRequestPriority): Long
         override fun recordOutcome(priority: RaftRequestPriority, generation: Long, timedOut: Boolean) {
             lanes.getValue(priority).recordOutcome(generation, timedOut)
         }
+
+        override fun refreshConnections(reason: String) {
+            lanes.values.forEach { lane -> lane.refresh(reason) }
+        }
+
+        override fun isConnectionLost(error: Throwable): Boolean = isRaftDarwinConnectionLost(error)
+
+        override fun recordConnectionLost(priority: RaftRequestPriority, generation: Long) {
+            lanes.getValue(priority).recordConnectionLost(generation)
+        }
     }
 }
 
@@ -68,24 +82,50 @@ private fun raftDarwinMaxConnectionsPerHost(priority: RaftRequestPriority): Long
  * both), so a reused connection that stopped answering kept every request of the lane waiting for the
  * 20 s idle timeout while the other lanes answered in under a second (Hands 43837e84: ~35 Visible
  * timeouts, no response bytes, reused h2). A new session cannot reuse the old pool, so the next requests
- * open a fresh connection; closing the old client lets its running tasks finish
- * (`finishTasksAndInvalidate`) and makes late callers fail instead of using an invalidated session.
+ * open a fresh connection.
+ *
+ * Replacing never cancels a call already running: closing the old [HttpClient] completes its job once
+ * its calls are done, and the Darwin engine then calls `finishTasksAndInvalidate()` on the session
+ * (Ktor 3.6.2 `DarwinSession.close`), which lets running tasks finish; it never `invalidateAndCancel()`s,
+ * so a replacement produces no `NSURLErrorCancelled` (-999). A caller that took the old client just
+ * before it was closed either still runs on it, or (once its engine has closed) is refused before its
+ * request reaches NSURLSession, and the executor runs it on the current client
+ * (`retry_superseded_session`).
+ *
+ * After [refresh] (the process returned from a long background, #proj-mobile:#602) the new client is
+ * built by the next [client] call, not on the main thread at the visibility edge.
  */
 private class RaftDarwinLane(private val priority: RaftRequestPriority) {
     private val lock = SynchronizedObject()
     private val policy = RaftDarwinSessionRecyclePolicy()
-    private var current: HttpClient = buildRaftDarwinLaneClient(priority)
+    private var current: HttpClient? = buildRaftDarwinLaneClient(priority)
 
-    fun client(): HttpClient = synchronized(lock) { current }
+    fun client(): HttpClient =
+        synchronized(lock) {
+            current ?: buildRaftDarwinLaneClient(priority).also { current = it }
+        }
 
     fun generation(): Long = synchronized(lock) { policy.generation }
 
     fun recordOutcome(generation: Long, timedOut: Boolean) {
+        retire { policy.record(generation, timedOut, nowMillis = raftDarwinMonotonicMillis()) }
+    }
+
+    fun recordConnectionLost(generation: Long) {
+        retire { policy.recordConnectionLost(generation, nowMillis = raftDarwinMonotonicMillis()) }
+    }
+
+    fun refresh(reason: String) {
+        retire { policy.forceRecycle(reason, nowMillis = raftDarwinMonotonicMillis()) }
+    }
+
+    /** Runs [decide] under the lock; on a [RaftDarwinSessionRecyclePolicy.Recycle], drops the current client and closes it. */
+    private inline fun retire(decide: () -> RaftDarwinSessionRecyclePolicy.Recycle?) {
         val retired =
             synchronized(lock) {
-                val decision = policy.record(generation, timedOut, nowMillis = raftDarwinMonotonicMillis()) ?: return
+                val decision = decide() ?: return
                 val old = current
-                current = buildRaftDarwinLaneClient(priority)
+                current = null
                 raftLogWarn(
                     "SlockSharedNetwork",
                     "shared_network session_recycled lane=${priority.name.lowercase()} reason=${decision.reason} " +
@@ -93,7 +133,7 @@ private class RaftDarwinLane(private val priority: RaftRequestPriority) {
                 )
                 old
             }
-        retired.close()
+        retired?.close()
     }
 }
 
@@ -152,6 +192,24 @@ private fun configureRaftSession(configuration: NSURLSessionConfiguration, prior
         else -> null
     }
 }
+
+/**
+ * NSURLErrorNetworkConnectionLost (-1005) anywhere in [error]'s causes: the connection the request went
+ * out on was closed under it, typically a pooled connection that died while the app was suspended.
+ */
+@RaftCoreInternalApi fun isRaftDarwinConnectionLost(error: Throwable): Boolean {
+    var current: Throwable? = error
+    var depth = 0
+    while (current != null && depth < 6) {
+        val origin = (current as? DarwinHttpRequestException)?.origin
+        if (origin != null) return origin.domain == NSURLErrorDomain && origin.code.toInt() == RAFT_NSURL_ERROR_NETWORK_CONNECTION_LOST
+        current = current.cause.takeIf { it !== current }
+        depth += 1
+    }
+    return false
+}
+
+private const val RAFT_NSURL_ERROR_NETWORK_CONNECTION_LOST = -1005
 
 @RaftCoreInternalApi actual fun takeRaftKtorTransportFacts(requestId: String): String? = RaftDarwinTransportFacts.take(requestId)
 

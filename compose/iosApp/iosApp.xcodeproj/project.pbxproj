@@ -46,6 +46,9 @@
 		A12900010000000000000001 /* RaftIosNetworkRequestLifetimeAdapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = A12900020000000000000001 /* RaftIosNetworkRequestLifetimeAdapter.swift */; };
 		A12900010000000000000002 /* RaftIosNetworkRequestLifetimeAdapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = A12900020000000000000001 /* RaftIosNetworkRequestLifetimeAdapter.swift */; };
 		A12900010000000000000003 /* RaftIosNetworkRequestLifetimeAdapterTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A12900020000000000000002 /* RaftIosNetworkRequestLifetimeAdapterTests.swift */; };
+		A60200010000000000000001 /* RaftIosNetworkOnlineEdgeDetector.swift in Sources */ = {isa = PBXBuildFile; fileRef = A60200020000000000000001 /* RaftIosNetworkOnlineEdgeDetector.swift */; };
+		A60200010000000000000002 /* RaftIosNetworkOnlineEdgeDetector.swift in Sources */ = {isa = PBXBuildFile; fileRef = A60200020000000000000001 /* RaftIosNetworkOnlineEdgeDetector.swift */; };
+		A60200010000000000000003 /* RaftIosNetworkOnlineEdgeDetectorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A60200020000000000000002 /* RaftIosNetworkOnlineEdgeDetectorTests.swift */; };
 		A13700010000000000000001 /* RaftIosRealtimeLifecyclePolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = A13700020000000000000001 /* RaftIosRealtimeLifecyclePolicy.swift */; };
 		A13700010000000000000002 /* RaftIosRealtimeLifecyclePolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = A13700020000000000000001 /* RaftIosRealtimeLifecyclePolicy.swift */; };
 		A13700010000000000000003 /* RaftIosRealtimeLifecyclePolicyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A13700020000000000000002 /* RaftIosRealtimeLifecyclePolicyTests.swift */; };
@@ -210,6 +213,8 @@
 		7A2F2C0A7ECD160D0FE049EB /* Foundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Foundation.framework; path = System/Library/Frameworks/Foundation.framework; sourceTree = SDKROOT; };
 		A12900020000000000000001 /* RaftIosNetworkRequestLifetimeAdapter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RaftIosNetworkRequestLifetimeAdapter.swift; sourceTree = "<group>"; };
 		A12900020000000000000002 /* RaftIosNetworkRequestLifetimeAdapterTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RaftIosNetworkRequestLifetimeAdapterTests.swift; sourceTree = "<group>"; };
+		A60200020000000000000001 /* RaftIosNetworkOnlineEdgeDetector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RaftIosNetworkOnlineEdgeDetector.swift; sourceTree = "<group>"; };
+		A60200020000000000000002 /* RaftIosNetworkOnlineEdgeDetectorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RaftIosNetworkOnlineEdgeDetectorTests.swift; sourceTree = "<group>"; };
 		A13700020000000000000001 /* RaftIosRealtimeLifecyclePolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RaftIosRealtimeLifecyclePolicy.swift; sourceTree = "<group>"; };
 		A13700020000000000000002 /* RaftIosRealtimeLifecyclePolicyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RaftIosRealtimeLifecyclePolicyTests.swift; sourceTree = "<group>"; };
 		A61500020000000000000001 /* RaftIosNotificationRetraction.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RaftIosNotificationRetraction.swift; sourceTree = "<group>"; };
@@ -484,6 +489,7 @@
 				D41350032E0F000100C0DE02 /* GeneratedRealtimeContract.swift */,
 				D41350042E0F000100C0DE02 /* RaftIosRealtimeHost.swift */,
 				D41350142E0F000100C0DE12 /* RaftIosNetworkPathMonitor.swift */,
+				A60200020000000000000001 /* RaftIosNetworkOnlineEdgeDetector.swift */,
 				D41350052E140100100C0DE03 /* RaftIosAppScopeMMKV.swift */,
 				D46363022E17000100C0DE09 /* RaftIosMobileOAuthHost.swift */,
 				A42400020000000000000001 /* RaftIosAvatarCacheProvider.swift */,
@@ -543,6 +549,7 @@
 			children = (
 				A42400020000000000000002 /* RaftIosAvatarCacheProviderTests.swift */,
 				A12900020000000000000002 /* RaftIosNetworkRequestLifetimeAdapterTests.swift */,
+				A60200020000000000000002 /* RaftIosNetworkOnlineEdgeDetectorTests.swift */,
 				A13700020000000000000002 /* RaftIosRealtimeLifecyclePolicyTests.swift */,
 				A61500020000000000000002 /* RaftIosNotificationRetractionTests.swift */,
 				A13000020000000000000002 /* RaftIosAdaptivePanePublisherTests.swift */,
@@ -1040,6 +1047,7 @@
 				FF6B714529A2A174009349F1 /* HRBridgeModule.m in Sources */,
 				D41350022E0F000100C0DE02 /* RaftIosRealtimeHost.swift in Sources */,
 				D41350122E0F000100C0DE12 /* RaftIosNetworkPathMonitor.swift in Sources */,
+				A60200010000000000000001 /* RaftIosNetworkOnlineEdgeDetector.swift in Sources */,
 				FF6B714729A2A315009349F1 /* RaftPageView.swift in Sources */,
 				7555FF83242A565900829871 /* ContentView.swift in Sources */,
 				A47100010000000000000001 /* RaftIosSceneDelegate.swift in Sources */,
@@ -1079,6 +1087,8 @@
 				A42400010000000000000003 /* RaftIosAvatarCacheProviderTests.swift in Sources */,
 				A12900010000000000000002 /* RaftIosNetworkRequestLifetimeAdapter.swift in Sources */,
 				A12900010000000000000003 /* RaftIosNetworkRequestLifetimeAdapterTests.swift in Sources */,
+				A60200010000000000000002 /* RaftIosNetworkOnlineEdgeDetector.swift in Sources */,
+				A60200010000000000000003 /* RaftIosNetworkOnlineEdgeDetectorTests.swift in Sources */,
 				A13700010000000000000002 /* RaftIosRealtimeLifecyclePolicy.swift in Sources */,
 				A13700010000000000000003 /* RaftIosRealtimeLifecyclePolicyTests.swift in Sources */,
 				A61500010000000000000002 /* RaftIosNotificationRetraction.swift in Sources */,

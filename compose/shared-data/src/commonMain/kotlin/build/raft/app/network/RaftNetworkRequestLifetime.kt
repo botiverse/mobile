@@ -356,10 +356,12 @@ fun updateRaftProcessNetworkVisibility(foreground: Boolean): Int {
     // Advance HTTP request lifetime generation and retire previous-edge requests BEFORE notifying
     // foreground/background observers so newly started foreground catch-up reads register under
     // the new generation and are never retired by the same visibility transition (#wg-mobile-feedback:#273).
-    val retired =
-        RaftProcessNetworkRequestLifetime.coordinator
-            .onProcessVisibilityChanged(foreground)
-            .retiredRequestCount
+    val transition = RaftProcessNetworkRequestLifetime.coordinator.onProcessVisibilityChanged(foreground)
+    val retired = transition.retiredRequestCount
+    // #proj-mobile:#602: after a long enough background, the catch-up reads below start on fresh
+    // connections, not on a pooled one that died while the process was suspended.
+    RaftProcessForegroundConnectionRefresh.onProcessVisibility(foreground)
+    RaftProcessForegroundReturn.onProcessVisibility(foreground)
     // Task #164: stale unread / Activity reads recover only in the foreground, and at once on return.
     build.raft.app.data.RaftStaleReadRecoverySignals.onProcessVisibility(foreground)
     // #proj-mobile:#172: mobile.realtime.session_health measures foreground time only.
