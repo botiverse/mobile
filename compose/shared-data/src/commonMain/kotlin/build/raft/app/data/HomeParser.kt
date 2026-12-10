@@ -160,7 +160,9 @@ data class HomeChannelBridgeOutboundWireDto(
  */
 private fun HomeChannelBridgeOutboundWireDto.slackWaitingReason(): RaftBridgeSyncReason {
     if (!detail.isNullOrEmpty()) return RaftBridgeSyncReason.SlackWaitingConfirming
-    return when (val wire = reason) {
+    // No reason and no detail is a plain hold, not an unknown wire value: nothing to report.
+    val wire = reason ?: return RaftBridgeSyncReason.SlackWaiting
+    return when (wire) {
         "connection" -> RaftBridgeSyncReason.SlackWaitingConnection
         "credentials" -> RaftBridgeSyncReason.SlackWaitingCredentials
         "configuration" -> RaftBridgeSyncReason.SlackWaitingConfiguration

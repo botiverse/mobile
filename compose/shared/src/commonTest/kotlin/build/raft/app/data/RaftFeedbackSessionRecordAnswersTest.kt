@@ -1,8 +1,10 @@
 package build.raft.app.data
 
 import build.raft.app.model.FeedbackReportSessionRecord
+import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 
 /**
  * The report receipt says what the agent's Computer answered about the session record (web
@@ -10,6 +12,22 @@ import kotlin.test.assertEquals
  * the request state, even when it came before the receipt opened, and it is final.
  */
 class RaftFeedbackSessionRecordAnswersTest {
+    @BeforeTest
+    fun reset() = RaftFeedbackSessionRecordAnswers.resetForTest()
+
+    @Test
+    fun onlyTheNewestReportsAreKeptAndTheOldestIsDropped() {
+        // Relies on insertion order: the map keeps reports in the order they were first published.
+        val total = RaftFeedbackSessionRecordAnswers.MaxReports + 1
+        repeat(total) { RaftFeedbackSessionRecordAnswers.publish(FeedbackReportSessionRecord("r$it", attached = it % 2 == 0)) }
+        val answers = RaftFeedbackSessionRecordAnswers.answers.value
+
+        assertEquals(RaftFeedbackSessionRecordAnswers.MaxReports, answers.size)
+        assertNull(answers["r0"], "oldest dropped")
+        assertEquals(true, answers["r${total - 1}"], "newest kept")
+        assertEquals(false, answers["r1"], "second oldest still kept")
+    }
+
     @Test
     fun theComputersAnswerForThisReportReplacesTheRequestState() {
         val reportId = "answers-test-report-a"

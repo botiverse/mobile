@@ -25,6 +25,12 @@ import kotlinx.coroutines.flow.update
 
     val answers: StateFlow<Map<String, Boolean>> = mutableAnswers.asStateFlow()
 
+    /** Test-only: forget every answer so tests do not see each other's reports. */
+    fun resetForTest() {
+        mutableAnswers.value = emptyMap()
+    }
+
+    /** Keeps the newest [MaxReports] by relying on map insertion order (LinkedHashMap): oldest first. */
     fun publish(event: FeedbackReportSessionRecord) {
         mutableAnswers.update { current ->
             if (current[event.feedbackReportId] != null) {
