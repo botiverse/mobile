@@ -2103,6 +2103,8 @@ internal object AndroidSystemKillReporter {
             SystemKillReporterBuild(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE.toLong(), packageUpdatedMillis, now)
         // Startup progress of earlier processes (RaftStartupPhaseMarker), joined to exits by pid.
         val startupRecords = runCatching { RaftStartupPhaseMarker.readAll(context.filesDir) }.getOrDefault(emptyList())
+        // Background per-thread CPU of earlier processes (RaftBackgroundCpuSampler, #375), joined to exits by pid.
+        val backgroundCpuSummaries = RaftBackgroundCpuSampler.readSummaries(context)
         val fallbackCurrentProcessStartMillis =
             now - (SystemClock.elapsedRealtime() - Process.getStartElapsedRealtime())
         // The SDK's own native-crash records still on disk (read-only; see HandsNativeExitCorrelation.kt).
@@ -2158,7 +2160,18 @@ internal object AndroidSystemKillReporter {
                         currentFirstActivityAfterStartMs = current?.firstActivityAfterStartMs ?: -1L,
                         currentStickyRestart = current?.stickyServiceRestart ?: false,
                     )
-                systemKillMessage(item.exit, item.telemetry, startup, restart) to
+                val backgroundCpu =
+                    BackgroundCpuSummaryRing.match(backgroundCpuSummaries, item.exit.pid, item.exit.timestampMillis)
+                backgroundCpu?.let {
+                    RaftAndroidLocalDiagnostics.recordLog(
+                        "info",
+                        Tag,
+                        "previous_process_background_cpu timestampMillis=${item.exit.timestampMillis} " +
+                            it.formatForExit(item.exit.timestampMillis),
+                    )
+                }
+                val message = systemKillMessage(item.exit, item.telemetry, startup, restart)
+                listOfNotNull(message, backgroundCpuMessageLine(backgroundCpu)).joinToString("\n") to
                     systemKillExtras(
                         item.exit,
                         item.telemetry,
@@ -2166,7 +2179,7 @@ internal object AndroidSystemKillReporter {
                         reporter = reporter,
                         startup = startup,
                         restart = restart,
-                    )
+                    ) + backgroundCpuExtras(backgroundCpu, item.exit.timestampMillis)
             },
             newBatchId = { UUID.randomUUID().toString() },
             submit = submit,
