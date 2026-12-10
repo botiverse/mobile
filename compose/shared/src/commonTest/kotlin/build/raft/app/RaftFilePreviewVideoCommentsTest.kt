@@ -30,7 +30,7 @@ class RaftFilePreviewVideoCommentsTest {
         val anchored = state.withPendingVideoTimestamp(12.345)
 
         assertEquals(ThreadAttachmentCommentAnchor.VideoTimestamp(12.345), anchored.pendingAnchor)
-        assertEquals("0:12", anchored.pendingAnchorLabel)
+        assertEquals("0:12.345", anchored.pendingAnchorLabel)
         assertTrue(anchored.hasVideoTimestampAnchor)
         assertFalse(state.hasVideoTimestampAnchor)
     }

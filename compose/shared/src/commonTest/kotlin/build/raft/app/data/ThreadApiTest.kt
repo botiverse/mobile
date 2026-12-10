@@ -241,7 +241,7 @@ class ThreadApiTest {
             ),
             page.comments.map { it.anchor }
         )
-        assertEquals(listOf("1:23", "1:02:05", null, "L3–7", null), page.comments.map { it.anchorLabel })
+        assertEquals(listOf("1:23.456", "1:02:05.000", null, "L3–7", null), page.comments.map { it.anchorLabel })
     }
 
     @Test
@@ -267,16 +267,16 @@ class ThreadApiTest {
 
     @Test
     fun videoTimestampLabelMatchesWebAndServerFormat() {
-        // web anchorLabel / server attachmentCommentAnchorLabel: M:SS, H:MM:SS from an hour on.
-        assertEquals("0:00", raftVideoTimestampLabel(0.0))
-        assertEquals("0:05", raftVideoTimestampLabel(5.999))
-        assertEquals("0:59", raftVideoTimestampLabel(59.5))
-        assertEquals("1:00", raftVideoTimestampLabel(60.0))
-        assertEquals("12:34", raftVideoTimestampLabel(754.2))
-        assertEquals("59:59", raftVideoTimestampLabel(3599.999))
-        assertEquals("1:00:00", raftVideoTimestampLabel(3600.0))
-        assertEquals("1:02:05", raftVideoTimestampLabel(3725.0))
-        assertEquals("10:00:09", raftVideoTimestampLabel(36009.0))
+        // server renderAnchorLabel: to the millisecond, M:SS.mmm / H:MM:SS.mmm.
+        assertEquals("0:42.000", raftVideoTimestampLabel(42.0))
+        assertEquals("1:22.500", raftVideoTimestampLabel(82.5))
+        assertEquals("0:42.567", raftVideoTimestampLabel(42.567))
+        assertEquals("1:00.000", raftVideoTimestampLabel(59.9996))
+        assertEquals("1:01:01.250", raftVideoTimestampLabel(3661.25))
+        assertEquals("0:00.000", raftVideoTimestampLabel(0.0))
+        assertEquals("0:00.000", raftVideoTimestampLabel(-1.0))
+        assertEquals("59:59.999", raftVideoTimestampLabel(3599.999))
+        assertEquals("10:00:09.000", raftVideoTimestampLabel(36009.0))
     }
 
     @Test

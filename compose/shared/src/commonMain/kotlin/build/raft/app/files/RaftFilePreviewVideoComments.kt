@@ -91,7 +91,7 @@ internal fun RaftFilePreviewVideoSeekRequest?.nextVideoTimestampJump(
 internal val ThreadAttachmentCommentsDialogState.hasVideoTimestampAnchor: Boolean
     get() = pendingAnchor is ThreadAttachmentCommentAnchor.VideoTimestamp
 
-/** Attach [timeSeconds] as the pending anchor; its chip reads `M:SS` above the composer. */
+/** Attach [timeSeconds] as the pending anchor; its chip reads `M:SS.mmm` above the composer. */
 internal fun ThreadAttachmentCommentsDialogState.withPendingVideoTimestamp(
     timeSeconds: Double,
 ): ThreadAttachmentCommentsDialogState {

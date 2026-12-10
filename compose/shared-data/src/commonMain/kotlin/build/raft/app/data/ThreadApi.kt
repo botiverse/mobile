@@ -740,16 +740,19 @@ private data class ThreadReadToSeqRequest(val seq: Long)
 }
 
 /**
- * The anchor chip label of a video timestamp, web `anchorLabel` / server
- * `attachmentCommentAnchorLabel`: `M:SS`, or `H:MM:SS` from an hour on.
+ * The anchor chip label of a video timestamp, server `renderAnchorLabel`: to the millisecond,
+ * `M:SS.mmm`, or `H:MM:SS.mmm` from an hour on (59.9996 rounds to `1:00.000`).
  */
 @RaftCoreInternalApi fun raftVideoTimestampLabel(timeSeconds: Double): String {
-    val total = timeSeconds.coerceAtLeast(0.0)
-    val h = (total / 3600).toLong()
-    val m = ((total % 3600) / 60).toLong()
-    val s = (total % 60).toLong()
+    val totalMs = kotlin.math.round(timeSeconds.coerceAtLeast(0.0) * 1000).toLong()
+    val ms = totalMs % 1000
+    val whole = totalMs / 1000
+    val h = whole / 3600
+    val m = (whole % 3600) / 60
+    val s = whole % 60
     val ss = s.toString().padStart(2, '0')
-    return if (h > 0) "$h:${m.toString().padStart(2, '0')}:$ss" else "$m:$ss"
+    val clock = if (h > 0) "$h:${m.toString().padStart(2, '0')}:$ss" else "$m:$ss"
+    return "$clock.${ms.toString().padStart(3, '0')}"
 }
 
 @RaftCoreInternalApi val ThreadAttachmentCommentAnchor.label: String
