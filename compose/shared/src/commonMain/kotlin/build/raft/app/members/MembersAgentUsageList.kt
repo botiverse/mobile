@@ -28,6 +28,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -49,6 +50,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import build.raft.app.RaftAppSpacing
 import build.raft.app.RaftContentLucideIcon
 import build.raft.app.RaftLucideIcon
@@ -99,6 +103,7 @@ import build.raft.designsystem.theme.RaftTheme
 import build.raft.designsystem.tokens.RaftRadius
 import build.raft.designsystem.tokens.RaftUiPalette
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 
 // Members › Agents › Usage (botiverse/slock `MembersAgentUsage.tsx`, #proj-o11y:#36 step 2;
 // phone layout per #proj-o11y:#63): beside Details, the listed agents with their token usage for
@@ -156,42 +161,105 @@ internal class MembersAgentUsageListState(initialView: MembersAgentsView = Membe
     var view by mutableStateOf(AgentUsageView())
     var withCacheReads by mutableStateOf(false)
     var sort by mutableStateOf(MembersUsageSort.Default)
+    /** Retry after a failure: forget the answers and read again. */
     var attempt by mutableIntStateOf(0)
+    /** A pull to refresh: read again, keeping the answer on screen meanwhile. */
+    var refresh by mutableIntStateOf(0)
+    /** The last [refresh] a read finished for; behind [refresh] while the pull's read runs. */
+    var refreshed by mutableIntStateOf(0)
     var settled by mutableStateOf<Pair<String, AgentUsageLoadState>?>(null)
     val cachedResponses: MutableMap<String, AgentUsageResponse> = mutableMapOf()
+    /**
+     * The latest answer per server and period length: shown while the window moves to a new UTC
+     * day and its read runs, rather than skeleton rows.
+     */
+    val latestByRange: MutableMap<String, AgentUsageResponse> = mutableMapOf()
+
+    /** A pull's read is running: the indicator shows, the answer stays. */
+    val refreshing: Boolean get() = refreshed != refresh
+
+    fun pullToRefresh() {
+        refresh += 1
+    }
+
+    fun retry() {
+        cachedResponses.clear()
+        latestByRange.clear()
+        settled = null
+        attempt += 1
+    }
 }
 
-/** The UTC day the period ends on before an answer says it (web `utcDay(currentTimeMs())`). */
-internal fun MembersAgentUsageInputs.fallbackToday(): String =
-    agentUsageUtcDay(timeContext.nowEpochMillis ?: nowMillisProvider())
+/**
+ * The usage window's UTC day (web `utcDay(currentTimeMs())`, read on each render there): a fixed
+ * [RaftTimeContext.nowEpochMillis] (screenshots, fixtures) holds it; else the clock's, moved at
+ * each UTC midnight and read again whenever the page resumes, so "Today" and the window follow
+ * the date.
+ */
+@Composable
+internal fun rememberAgentUsageUtcToday(
+    timeContext: RaftTimeContext?,
+    nowMillisProvider: () -> Long = ::defaultNowMillis,
+): String {
+    val fixed = timeContext?.nowEpochMillis
+    val currentProvider by rememberUpdatedState(nowMillisProvider)
+    var today by remember { mutableStateOf(agentUsageUtcDay(fixed ?: nowMillisProvider())) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(fixed, lifecycleOwner) {
+        if (fixed != null) {
+            today = agentUsageUtcDay(fixed)
+            return@LaunchedEffect
+        }
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                val now = currentProvider()
+                today = agentUsageUtcDay(now)
+                delay(agentUsageMillisUntilNextUtcDay(now))
+            }
+        }
+    }
+    return if (fixed != null) agentUsageUtcDay(fixed) else today
+}
+
+/** How long from [epochMillis] until the next UTC day starts (at least 1 ms). */
+internal fun agentUsageMillisUntilNextUtcDay(epochMillis: Long): Long {
+    val day = 86_400_000L
+    return day - ((epochMillis % day) + day) % day
+}
 
 /**
  * The one read of the usage view, made while [enabled]: `GET /agent-usage?from=&to=` without
- * `agents=`, for every agent the reader may inspect. A window read before shows at once and
- * refreshes quietly; a failure keeps it.
+ * `agents=`, for every agent the reader may inspect, for the window ending [today]. It reads
+ * each time the view becomes active (web: the effect runs again once `enabled`), on each pull to
+ * refresh and when the window moves; meanwhile the answer read before for the window (or, as the
+ * day turns, the period's latest) stays on screen. A failure keeps it.
  */
 @Composable
 internal fun rememberMembersAgentUsageLoad(
     state: MembersAgentUsageListState,
     inputs: MembersAgentUsageInputs?,
     enabled: Boolean,
+    today: String,
 ): AgentUsageLoadState {
-    val fallbackToday = remember(inputs?.timeContext?.nowEpochMillis, state.attempt) { inputs?.fallbackToday().orEmpty() }
-    val window = remember(state.view.range, fallbackToday) { agentUsageRequestWindow(state.view.range.days, fallbackToday) }
-    val cacheKey = "${inputs?.serverId?.value.orEmpty()}\u0000${window.from}\u0000${window.to}"
+    val window = remember(state.view.range, today) { agentUsageRequestWindow(state.view.range.days, today) }
+    val serverKey = inputs?.serverId?.value.orEmpty()
+    val cacheKey = "$serverKey\u0000${window.from}\u0000${window.to}"
+    val rangeKey = "$serverKey\u0000${state.view.range.days}"
     val requestKey = "$cacheKey\u0000${state.attempt}"
-    LaunchedEffect(requestKey, enabled, inputs?.agentsApiClient) {
+    val refresh = state.refresh
+    LaunchedEffect(requestKey, refresh, enabled, inputs?.agentsApiClient) {
         if (!enabled || inputs == null) return@LaunchedEffect
         val serverId = inputs.serverId?.value?.trim()?.takeIf { it.isNotEmpty() }?.let(::ServerId)
         val client = inputs.agentsApiClient
         if (serverId == null || client == null) {
             state.settled = requestKey to AgentUsageLoadState.Error
+            state.refreshed = refresh
             return@LaunchedEffect
         }
-        val settled = state.settled
-        if (settled?.first == requestKey && settled.second is AgentUsageLoadState.Ready) return@LaunchedEffect
+        // What shows while the read runs: this window's answer, else nothing settled (the
+        // period's latest answer, or the skeleton).
         val cached = state.cachedResponses[cacheKey]
-        state.settled = if (cached != null) requestKey to AgentUsageLoadState.Ready(cached) else null
+        state.settled = cached?.let { requestKey to AgentUsageLoadState.Ready(it) }
         val result =
             try {
                 client.agentUsage(serverId = serverId, from = window.from, to = window.to, agentId = null)
@@ -205,17 +273,22 @@ internal fun rememberMembersAgentUsageLoad(
                 when (result) {
                     is DataResult.Content -> {
                         state.cachedResponses[cacheKey] = result.data
+                        state.latestByRange[rangeKey] = result.data
                         AgentUsageLoadState.Ready(result.data)
                     }
                     is DataResult.Empty,
                     is DataResult.Error,
                     is DataResult.NoPermission -> cached?.let { AgentUsageLoadState.Ready(it) } ?: AgentUsageLoadState.Error
                 }
+        state.refreshed = refresh
     }
     val settled = state.settled
+    val cached = state.cachedResponses[cacheKey]
+    val latest = state.latestByRange[rangeKey]
     return when {
         settled?.first == requestKey -> settled.second
-        state.cachedResponses[cacheKey] != null -> AgentUsageLoadState.Ready(state.cachedResponses.getValue(cacheKey))
+        cached != null -> AgentUsageLoadState.Ready(cached)
+        latest != null -> AgentUsageLoadState.Ready(latest)
         else -> AgentUsageLoadState.Loading
     }
 }
@@ -232,6 +305,7 @@ internal fun MembersAgentsViewBar(
 ) {
     val detailsLabel = stringResource(Res.string.members_view_details)
     val usageLabel = stringResource(Res.string.members_view_usage)
+    val switchLabel = stringResource(Res.string.members_view_label)
     BoxWithConstraints(modifier.fillMaxWidth()) {
     // A phone's period is in the summary card, under its heading (web #18762); a table's is here.
     val showPeriod = maxWidth >= MembersUsageTableMinWidth
@@ -244,7 +318,8 @@ internal fun MembersAgentsViewBar(
         horizontalArrangement = Arrangement.spacedBy(RaftAppSpacing.Sm),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        RaftSegmentedControl(modifier = Modifier.testTag(MembersUsageTestTags.ViewSwitch)) {
+        // Its accessible group name (web `members.page.view.label`), as the web's switch.
+        RaftSegmentedControl(modifier = Modifier.semantics { contentDescription = switchLabel }.testTag(MembersUsageTestTags.ViewSwitch)) {
             RaftSegment(
                 text = detailsLabel,
                 selected = state.agentsView == MembersAgentsView.Details,
@@ -295,10 +370,11 @@ internal fun MembersAgentUsageBody(
 ) {
     val table = width >= MembersUsageTableMinWidth
     val shown =
-        remember(figures, agents, state.sort) {
-            figures?.let { f -> sortMembersUsageAgents(agents.filter { it.id.value in f.rows }, f.rows, state.sort) }.orEmpty()
+        remember(figures, agents, state.sort, table) {
+            figures?.let { f -> sortMembersUsageAgents(agents.filter { it.id.value in f.rows }, f.rows, if (table) state.sort else state.sort.forPhone()) }.orEmpty()
         }
     val skeleton = rememberRaftSkeletonDelayPassed(loading = loadState is AgentUsageLoadState.Loading)
+    val tableLabel = stringResource(Res.string.members_usage_table_label)
     LazyColumn(
         modifier =
             modifier
@@ -306,6 +382,8 @@ internal fun MembersAgentUsageBody(
                 .fillMaxSize()
                 .raftSafeAreaHorizontalPadding()
                 .padding(horizontal = MembersListContainerInset)
+                // The table's name (web `members.usage.tableLabel`).
+                .then(if (table) Modifier.semantics { contentDescription = tableLabel } else Modifier)
                 .testTag(MembersUsageTestTags.View),
     ) {
         when {
@@ -514,6 +592,7 @@ private fun MembersUsageSummary(
 private fun MembersUsageSortKey.label(): String =
     when (this) {
         MembersUsageSortKey.Tokens -> stringResource(Res.string.members_usage_column_tokens)
+        MembersUsageSortKey.Share -> stringResource(Res.string.members_usage_column_share)
         MembersUsageSortKey.PerTurn -> stringResource(Res.string.agent_usage_per_turn)
         MembersUsageSortKey.Change -> stringResource(Res.string.members_usage_sort_change)
         MembersUsageSortKey.Context -> stringResource(Res.string.agent_usage_context)
@@ -536,7 +615,7 @@ private fun MembersUsageListHeading(
         modifier =
             Modifier
                 .fillMaxWidth()
-                .padding(start = MembersListMachineLabelInset, end = RaftAppSpacing.Xs, top = RaftAppSpacing.Sm)
+                .padding(start = MembersListMachineLabelInset, end = RaftAppSpacing.Sm, top = RaftAppSpacing.Sm)
                 .testTag(MembersUsageTestTags.ListHeading),
         horizontalArrangement = Arrangement.spacedBy(RaftAppSpacing.Sm),
         verticalAlignment = Alignment.CenterVertically,
@@ -573,7 +652,8 @@ private fun MembersUsageListHeading(
 @Composable
 private fun MembersUsageSortMenu(state: MembersAgentUsageListState) {
     var expanded by remember { mutableStateOf(false) }
-    val sort = state.sort
+    // A table's Share or Context sort reads as Tokens here (the menu has neither).
+    val sort = state.sort.forPhone()
     val keyLabel = sort.key.label()
     val orderLabel = sort.orderLabel()
     val name = stringResource(Res.string.members_usage_sort_label, keyLabel, orderLabel)
@@ -660,8 +740,6 @@ private fun UsageUnreportedReason.membersUsageNote(): String =
         // An older server's "unknown" reads "No usage yet", as before it told them apart.
         UsageUnreportedReason.NotRun, UsageUnreportedReason.Unknown -> stringResource(Res.string.members_usage_no_usage_yet)
     }
-
-private fun MemberProfile.usageName(): String = displayName.ifBlank { handle }
 
 private val MembersUsageRowShape = RoundedCornerShape(8.dp)
 
@@ -809,7 +887,7 @@ private fun RowScope.TableCell(width: Dp, content: @Composable () -> Unit) {
     Box(Modifier.width(width), contentAlignment = Alignment.CenterEnd) { content() }
 }
 
-/** The table's heading line: every column sorts (web `SortHeading`); Share orders as Tokens. */
+/** The table's heading line: every column sorts (web `SortHeading`), Share too (it orders as Tokens, with its own arrow). */
 @Composable
 private fun MembersUsageTableHead(state: MembersAgentUsageListState, width: Dp) {
     val view = state.view
@@ -822,7 +900,7 @@ private fun MembersUsageTableHead(state: MembersAgentUsageListState, width: Dp) 
                 SortHeading(MembersUsageSortKey.Name, stringResource(Res.string.members_usage_column_agent), state, alignEnd = false, tag = "name")
             }
             TableCell(ColTokens) { SortHeading(MembersUsageSortKey.Tokens, stringResource(Res.string.members_usage_column_tokens), state, tag = "tokens") }
-            TableCell(ColShare) { SortHeading(MembersUsageSortKey.Tokens, stringResource(Res.string.members_usage_column_share), state, tag = "share", showsArrow = false) }
+            TableCell(ColShare) { SortHeading(MembersUsageSortKey.Share, stringResource(Res.string.members_usage_column_share), state, tag = "share") }
             if (width >= TableWithDetailsMinWidth) {
                 TableCell(ColPerTurn) { SortHeading(MembersUsageSortKey.PerTurn, stringResource(Res.string.agent_usage_per_turn), state, tag = "perTurn") }
                 TableCell(ColContext) { SortHeading(MembersUsageSortKey.Context, stringResource(Res.string.agent_usage_context), state, tag = "context") }
@@ -857,10 +935,9 @@ private fun SortHeading(
     state: MembersAgentUsageListState,
     tag: String,
     alignEnd: Boolean = true,
-    showsArrow: Boolean = true,
 ) {
     val colors = RaftTheme.colors
-    val active = state.sort.key == key && showsArrow
+    val active = state.sort.key == key
     Row(
         modifier =
             Modifier
@@ -971,11 +1048,18 @@ private fun MembersUsageTableRow(
                 }
                 TableCell(ColContext) {
                     val context = row.context
+                    val percent = context?.let { formatAgentUsagePercent(it.used.toDouble() / it.window.toDouble(), maxFractionDigits = 0) }
+                    // Web's title on the cell ("96K of 200K"), said after the percent.
+                    val title =
+                        context?.let {
+                            stringResource(Res.string.members_usage_context_title, formatAgentUsageTokens(it.used.toDouble()), formatAgentUsageTokens(it.window.toDouble()))
+                        }
                     RaftText(
-                        text = context?.let { formatAgentUsagePercent(it.used.toDouble() / it.window.toDouble(), maxFractionDigits = 0) } ?: dash,
+                        text = percent ?: dash,
                         style = meta,
                         color = colors.foregroundMuted,
                         maxLines = 1,
+                        modifier = if (title != null) Modifier.semantics { contentDescription = "$percent, $title" } else Modifier,
                     )
                 }
             }

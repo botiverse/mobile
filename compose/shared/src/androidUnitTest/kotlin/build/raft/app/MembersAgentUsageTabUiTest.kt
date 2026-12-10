@@ -203,6 +203,32 @@ class MembersAgentUsageTabUiTest {
         }
 
     @Test
+    fun windowMovesWhenTheUtcDayTurns(): Unit =
+        runRobolectricComposeUiTest {
+            // A live clock (no fixed time): 2026-03-14T23:59:59.500Z, then past midnight.
+            var now = 1_773_532_799_500L
+            val api = FakeAgentUsageApi { from, to -> HomeNetworkResponse(code = 200, bodyText = readyPayload(from, to)) }
+            val client = RaftAgentsApiClient(api)
+            setContent {
+                MembersAgentUsageTab(
+                    agentId = MemberId("agent-1"),
+                    serverId = ServerId("srv-1"),
+                    agentsApiClient = client,
+                    timeContext = timeContext.copy(nowEpochMillis = null),
+                    onOpenComputer = {},
+                    nowMillisProvider = { now },
+                )
+            }
+            waitUntil(timeoutMillis = 5_000) { api.requests.isNotEmpty() }
+            assertEquals("2026-03-01" to "2026-03-14", api.requests.first())
+
+            now = 1_773_532_800_100L // 2026-03-15T00:00:00.100Z
+            mainClock.advanceTimeBy(1_000L)
+            waitUntil(timeoutMillis = 5_000) { api.requests.size >= 2 }
+            assertEquals("2026-03-02" to "2026-03-15", api.requests.last())
+        }
+
+    @Test
     fun unreportedStatesGateOpenComputerButtonStrictly(): Unit =
         runRobolectricComposeUiTest {
             var openedComputer = 0

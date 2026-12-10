@@ -100,6 +100,9 @@ internal object MembersAgentUsageFixture {
         viewerRole: String? = "owner",
         initialAgentsView: MembersAgentsView = MembersAgentsView.Usage,
         onOpenAgentUsage: (MemberProfile) -> Unit = {},
+        serverId: ServerId = ServerId("srv-1"),
+        timeContext: RaftTimeContext = this.timeContext,
+        nowMillisProvider: () -> Long = { 1_773_489_600_000L },
     ) {
         val payload = remember { RaftMembersPayload(instanceId = "members-usage-fixture", members = roster) }
         val client = remember(api) { RaftAgentsApiClient(api) }
@@ -109,7 +112,9 @@ internal object MembersAgentUsageFixture {
                     pageData = PageData(JSONObject().apply { put("slockVisualZeroSafeArea", true) })
                 }
             }
-        CompositionLocalProvider(LocalActivity provides RaftPageActivity(pager)) { PageContent(payload, client, viewerRole, initialAgentsView, onOpenAgentUsage) }
+        CompositionLocalProvider(LocalActivity provides RaftPageActivity(pager)) {
+            PageContent(payload, client, viewerRole, initialAgentsView, onOpenAgentUsage, serverId, timeContext, nowMillisProvider)
+        }
     }
 
     @Composable
@@ -119,6 +124,9 @@ internal object MembersAgentUsageFixture {
         viewerRole: String?,
         initialAgentsView: MembersAgentsView,
         onOpenAgentUsage: (MemberProfile) -> Unit,
+        serverId: ServerId,
+        timeContext: RaftTimeContext,
+        nowMillisProvider: () -> Long,
     ) {
         MembersListContent(
             payload = payload,
@@ -130,10 +138,11 @@ internal object MembersAgentUsageFixture {
             agentUsage =
                 MembersAgentUsageInputs(
                     agentsApiClient = client,
-                    serverId = ServerId("srv-1"),
+                    serverId = serverId,
                     viewerRole = viewerRole,
                     timeContext = timeContext,
                     onOpenAgentUsage = onOpenAgentUsage,
+                    nowMillisProvider = nowMillisProvider,
                 ),
         )
     }
@@ -141,6 +150,8 @@ internal object MembersAgentUsageFixture {
 
 /** `GET /agent-usage` answered by [responder]; every other call is unused. */
 internal class FakeMembersAgentUsageApi(
+    /** Runs before each answer: a test holds a read open with it. */
+    private val gate: suspend () -> Unit = {},
     private val responder: (from: String, to: String) -> HomeNetworkResponse = { from, to ->
         HomeNetworkResponse(code = 200, bodyText = MembersAgentUsageFixture.responseJson(from, to))
     },
@@ -148,8 +159,13 @@ internal class FakeMembersAgentUsageApi(
     /** Each read: from, to, and the `agents=` filter (null for the whole list). */
     val requests = mutableListOf<Triple<String, String, MemberId?>>()
 
+    /** The server of each read, in order. */
+    val servers = mutableListOf<String>()
+
     override suspend fun agentUsage(serverId: ServerId, from: String, to: String, agentId: MemberId?): HomeNetworkResponse {
         requests += Triple(from, to, agentId)
+        servers += serverId.value
+        gate()
         return responder(from, to)
     }
 

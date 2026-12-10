@@ -16,6 +16,13 @@ import build.raft.app.RaftCoreInternalApi
 @RaftCoreInternalApi fun serverRoleCanStopAgents(role: String?): Boolean =
     role == "owner" || role == "admin"
 
+/** `editAgents` (owner/admin): edit any agent, and see every agent's private surfaces (web `canViewAgentPrivateSurfaces`). */
+@RaftCoreInternalApi fun serverRoleCanEditAgents(role: String?): Boolean =
+    when (role?.trim()?.lowercase()) {
+        "owner", "admin" -> true
+        else -> false
+    }
+
 @RaftCoreInternalApi fun serverRoleCanMigrateAgents(role: String?): Boolean =
     role == "owner" || role == "admin"
 

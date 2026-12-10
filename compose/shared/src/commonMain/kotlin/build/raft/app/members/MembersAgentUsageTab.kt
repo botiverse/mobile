@@ -61,7 +61,6 @@ import build.raft.app.data.RaftAgentsApiClient
 import build.raft.app.data.ScreenError
 import build.raft.app.data.UsageUnreportedReason
 import build.raft.app.data.agentUsageRequestWindow
-import build.raft.app.data.agentUsageUtcDay
 import build.raft.app.data.cacheShareOfInput
 import build.raft.app.data.chartAgentUsageTokens
 import build.raft.app.data.defaultNowMillis
@@ -180,9 +179,8 @@ internal fun MembersAgentUsageTab(
     nowMillisProvider: () -> Long = ::defaultNowMillis,
     state: MembersAgentUsageTabState = remember(agentId.value, serverId?.value) { MembersAgentUsageTabState() },
 ) {
-    val fallbackToday = remember(timeContext.nowEpochMillis, state.attempt) {
-        agentUsageUtcDay(timeContext.nowEpochMillis ?: nowMillisProvider())
-    }
+    // The UTC day moves at midnight and is read again on resume, so the window and "Today" follow it.
+    val fallbackToday = rememberAgentUsageUtcToday(timeContext, nowMillisProvider)
     val requestWindow = remember(state.view.range, fallbackToday) {
         agentUsageRequestWindow(state.view.range.days, fallbackToday)
     }

@@ -1,5 +1,6 @@
 package build.raft.app.members
 
+import build.raft.app.raftRackCompareText
 import build.raft.app.data.AgentUsageContextReading
 import build.raft.app.data.AgentUsageFigures
 import build.raft.app.data.AgentUsageResponse
@@ -13,6 +14,8 @@ import build.raft.app.data.tokensPerTurn
 import build.raft.app.data.usageContext
 import build.raft.app.data.usageReported
 import build.raft.app.data.usageSince
+import build.raft.app.data.normalizeAgentCreatorType
+import build.raft.app.data.serverRoleCanEditAgents
 import build.raft.app.data.usageUnreportedReason
 import build.raft.app.model.MemberKind
 import build.raft.app.model.MemberProfile
@@ -119,8 +122,8 @@ internal fun summarizeMembersUsage(
     )
 }
 
-/** What the list sorts by. Share orders as Tokens (it is tokens over one total), so it is no key. */
-internal enum class MembersUsageSortKey { Tokens, PerTurn, Change, Context, Name }
+/** What the list sorts by (web `USAGE_SORT_KEYS`). Share orders as Tokens (it is tokens over one total), with its own arrow. */
+internal enum class MembersUsageSortKey { Tokens, Share, PerTurn, Change, Context, Name }
 
 /** The keys the phone's Sort menu offers, in its order (#proj-o11y:#63, the web's narrow layout). */
 internal val MembersUsageMenuSortKeys: List<MembersUsageSortKey> =
@@ -131,6 +134,18 @@ internal data class MembersUsageSort(
     /** Numbers: highest first. Name: Z to A. */
     val descending: Boolean = true,
 ) {
+    /**
+     * The sort a phone shows: its menu has no Share or Context (a table's columns), so a sort picked
+     * on a wide window by one of them reads as Tokens there: Share keeps its order (it orders as
+     * Tokens), Context starts at Tokens' first order.
+     */
+    fun forPhone(): MembersUsageSort =
+        when {
+            key in MembersUsageMenuSortKeys -> this
+            key == MembersUsageSortKey.Share -> copy(key = MembersUsageSortKey.Tokens)
+            else -> first(MembersUsageSortKey.Tokens)
+        }
+
     companion object {
         val Default = MembersUsageSort()
 
@@ -143,7 +158,7 @@ internal data class MembersUsageSort(
 private fun MembersUsageRow?.sortValue(key: MembersUsageSortKey): Double? {
     if (this == null) return null
     return when (key) {
-        MembersUsageSortKey.Tokens -> tokens?.toDouble()
+        MembersUsageSortKey.Tokens, MembersUsageSortKey.Share -> tokens?.toDouble()
         MembersUsageSortKey.PerTurn -> perTurn
         MembersUsageSortKey.Change -> change
         MembersUsageSortKey.Context -> context?.let { it.used.toDouble() / it.window.toDouble() }
@@ -151,7 +166,14 @@ private fun MembersUsageRow?.sortValue(key: MembersUsageSortKey): Double? {
     }
 }
 
-private fun MemberProfile.usageSortName(): String = displayName.ifBlank { handle }.lowercase()
+/**
+ * Names in the reader's order, as web `a.name.localeCompare(b.name, locale, { sensitivity: "base" })`:
+ * case and the common accents ignored, so "ada", "Ada" and "Àda" tie (and keep the list's order).
+ */
+internal val MembersUsageNameOrder: Comparator<MemberProfile> =
+    Comparator { a, b -> raftRackCompareText(a.usageName(), b.usageName(), numeric = false) }
+
+internal fun MemberProfile.usageName(): String = displayName.ifBlank { handle }
 
 /**
  * The agents in the sort's order (web `sortUsageEntries`). What is not known ("—") goes last
@@ -162,7 +184,7 @@ internal fun sortMembersUsageAgents(
     rows: Map<String, MembersUsageRow>,
     sort: MembersUsageSort,
 ): List<MemberProfile> {
-    val byName = compareBy<MemberProfile> { it.usageSortName() }
+    val byName = MembersUsageNameOrder
     if (sort.key == MembersUsageSortKey.Name) {
         return if (sort.descending) agents.sortedWith(byName.reversed()) else agents.sortedWith(byName)
     }
@@ -181,9 +203,10 @@ internal fun sortMembersUsageAgents(
 }
 
 /**
- * Web `useMembersUsageAccess`: the reader gets the usage view when they may inspect at least one
- * listed agent (`canViewAgentPrivateSurfaces`: `editAgents`, an owner or admin, or the agent's
- * human creator). The server answers for exactly those.
+ * Web `useMembersUsageAccess(agents, userId, capabilities.editAgents)`: the reader gets the usage
+ * view when they may inspect at least one listed agent (`canViewAgentPrivateSurfaces`: the
+ * `editAgents` capability, or the agent's creator when a person created it, never an agent). The
+ * server answers for exactly those.
  */
 internal fun membersUsageAccess(
     agents: List<MemberProfile>,
@@ -192,8 +215,13 @@ internal fun membersUsageAccess(
 ): Boolean {
     val listed = agents.filter { it.kind == MemberKind.Agent }
     if (listed.isEmpty()) return false
-    val role = viewerRole?.trim()?.lowercase()
-    if (role == "owner" || role == "admin") return true
+    if (serverRoleCanEditAgents(viewerRole)) return true
     val userId = currentUserId?.trim()?.takeIf { it.isNotEmpty() } ?: return false
-    return listed.any { it.agentCreatorUserId?.trim() == userId }
+    return listed.any { it.membersUsageCreatedByUser(userId) }
+}
+
+/** Web `creatorType === "user" && creatorId === currentUserId`: an agent another agent created never counts. */
+private fun MemberProfile.membersUsageCreatedByUser(userId: String): Boolean {
+    if (normalizeAgentCreatorType(agentCreatorType) == "agent") return false
+    return agentCreatorUserId?.trim() == userId
 }

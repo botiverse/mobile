@@ -158,4 +158,83 @@ class MembersAgentUsageListModelTest {
         assertFalse(membersUsageAccess(agents, viewerRole = "member", currentUserId = "u-9"))
         assertFalse(membersUsageAccess(emptyList(), viewerRole = "owner", currentUserId = "u-1"))
     }
+
+    @Test
+    fun pickedDayComparesWithTheSameWeekdayAWeekEarlierNotThePriorPeriod() {
+        val total = { view: AgentUsageView ->
+            val figures = summarizeMembersUsage(response, listed, view, withCacheReads = false)
+            build.raft.app.data.relativeChange(figures.total.compared, figures.total.base)
+        }
+        // The 7 days: 1,500 full-day tokens against 400 before them.
+        near(1_500.0 / 400.0 - 1.0, total(week))
+        // 03-12 (1,200) against 03-05 (100), not against the prior period.
+        near(11.0, total(week.copy(day = "2026-03-12")))
+        // 03-13: a2's 300 against its 300 on 03-06.
+        val picked = summarizeMembersUsage(response, listed, week.copy(day = "2026-03-13"), withCacheReads = false)
+        near(0.0, picked.rows.getValue("a2").change)
+        near(0.0, build.raft.app.data.relativeChange(picked.total.compared, picked.total.base))
+    }
+
+    @Test
+    fun namesSortInTheReadersOrderIgnoringCaseAndAccents() {
+        val figures = summarizeMembersUsage(response, listed, week, withCacheReads = false)
+        val agents = listOf(member("a1", "émile"), member("a2", "Zed"), member("a3", "Ada"), member("a4", "beacon"))
+        fun names(sort: MembersUsageSort) = sortMembersUsageAgents(agents, figures.rows, sort).map { it.displayName }
+        // Code point order would put "Ada", "Zed" (capitals) before "beacon", "émile".
+        assertEquals(listOf("Ada", "beacon", "émile", "Zed"), names(MembersUsageSort.first(MembersUsageSortKey.Name)))
+        assertEquals(listOf("Zed", "émile", "beacon", "Ada"), names(MembersUsageSort(MembersUsageSortKey.Name, descending = true)))
+        // Base sensitivity: "ada" and "Àda" tie with "Ada" and keep the list's order.
+        val ties = listOf(member("a1", "ada"), member("a2", "Àda"), member("a3", "Ada"))
+        assertEquals(listOf("a1", "a2", "a3"), sortMembersUsageAgents(ties, emptyMap(), MembersUsageSort.first(MembersUsageSortKey.Name)).map { it.id.value })
+    }
+
+    @Test
+    fun shareSortsAsTokensUnderItsOwnKey() {
+        val figures = summarizeMembersUsage(response, listed, week, withCacheReads = false)
+        val agents = listOf(member("a3", "Cedar"), member("a2", "Birch"), member("a1", "Aspen"))
+        fun ids(sort: MembersUsageSort) = sortMembersUsageAgents(agents, figures.rows, sort).map { it.id.value }
+        val share = MembersUsageSort.first(MembersUsageSortKey.Share)
+        assertEquals(MembersUsageSort(MembersUsageSortKey.Share, descending = true), share)
+        assertEquals(listOf("a1", "a2", "a3"), ids(share))
+        assertEquals(listOf("a2", "a1", "a3"), ids(share.copy(descending = false)))
+    }
+
+    @Test
+    fun phoneSortFallsBackToTokensForATableOnlyKey() {
+        // The phone's menu has Tokens, Per turn, Change and Name.
+        val perTurnUp = MembersUsageSort(MembersUsageSortKey.PerTurn, descending = false)
+        assertEquals(perTurnUp, perTurnUp.forPhone())
+        assertEquals(MembersUsageSort(MembersUsageSortKey.Tokens, descending = false), MembersUsageSort(MembersUsageSortKey.Share, descending = false).forPhone())
+        assertEquals(MembersUsageSort.Default, MembersUsageSort(MembersUsageSortKey.Context, descending = false).forPhone())
+        assertEquals(MembersUsageSort.Default, MembersUsageSort.first(MembersUsageSortKey.Context).forPhone())
+    }
+
+    @Test
+    fun accessIsTheEditAgentsCapabilityOrAPersonsOwnAgent() {
+        val mine = member("a1", "Aspen", creator = "u-1")
+        val others = member("a2", "Birch", creator = "u-2")
+        // `editAgents`: owners and admins, whoever created the agents.
+        assertTrue(membersUsageAccess(listOf(others), viewerRole = "owner", currentUserId = "u-1"))
+        assertTrue(membersUsageAccess(listOf(others), viewerRole = " Admin ", currentUserId = null))
+        // Members and guests: only an agent they created.
+        assertFalse(membersUsageAccess(listOf(others), viewerRole = "member", currentUserId = "u-1"))
+        assertTrue(membersUsageAccess(listOf(others, mine), viewerRole = "guest", currentUserId = "u-1"))
+        assertFalse(membersUsageAccess(listOf(mine), viewerRole = "member", currentUserId = null))
+        // An agent another agent made never counts as the reader's, whatever id it carries.
+        val agentMade = mine.copy(agentCreatorType = "agent")
+        assertFalse(membersUsageAccess(listOf(agentMade), viewerRole = "member", currentUserId = "u-1"))
+        assertTrue(membersUsageAccess(listOf(mine.copy(agentCreatorType = "user")), viewerRole = "member", currentUserId = "u-1"))
+        // Humans in the list don't count.
+        val human = MemberProfile(id = MemberId("u-1"), displayName = "me", handle = "me", kind = MemberKind.Human)
+        assertFalse(membersUsageAccess(listOf(human), viewerRole = "owner", currentUserId = "u-1"))
+    }
+
+    @Test
+    fun nextUtcDayIsHowLongUntilMidnightUtc() {
+        // 2026-03-14T23:59:59.000Z: one second to go.
+        assertEquals(1_000L, agentUsageMillisUntilNextUtcDay(1_773_532_799_000L))
+        // Midnight itself waits a whole day.
+        assertEquals(86_400_000L, agentUsageMillisUntilNextUtcDay(1_773_532_800_000L))
+        assertEquals(43_200_000L, agentUsageMillisUntilNextUtcDay(1_773_489_600_000L))
+    }
 }

@@ -25,6 +25,7 @@ import build.raft.designsystem.components.RaftBannerSize
 import build.raft.designsystem.components.RaftBannerStatus
 import build.raft.designsystem.components.RaftButton
 import build.raft.app.data.MembersAgentsGrouping
+import build.raft.app.data.defaultNowMillis
 import build.raft.app.data.effectiveMembersAgentsGrouping
 import build.raft.app.data.membersAgentsGroupingOptions
 import build.raft.app.data.normalizeAgentCreatorType
@@ -413,7 +414,14 @@ internal fun MembersListContent(
             agentUsage != null && membersUsageAccess(allAgents, agentUsage.viewerRole, membersCurrentUserId)
         }
     val usageOffered = tab == MembersTab.Agents && usageAccess
-    val usageLoad = rememberMembersAgentUsageLoad(usageState, agentUsage, enabled = usageOffered && usageState.agentsView == MembersAgentsView.Usage)
+    val usageUtcToday = rememberAgentUsageUtcToday(agentUsage?.timeContext, agentUsage?.nowMillisProvider ?: ::defaultNowMillis)
+    val usageLoad =
+        rememberMembersAgentUsageLoad(
+            usageState,
+            agentUsage,
+            enabled = usageOffered && usageState.agentsView == MembersAgentsView.Usage,
+            today = usageUtcToday,
+        )
     val usageListed = remember(allAgents) { allAgents.map { it.id.value }.toSet() }
     val usageFigures =
         remember(usageLoad, usageListed, usageState.view, usageState.withCacheReads) {
@@ -423,7 +431,7 @@ internal fun MembersListContent(
         }
     val showUsageSwitch = usageOffered && usageFigures?.visible != 0
     val showUsage = showUsageSwitch && usageState.agentsView == MembersAgentsView.Usage
-    val usageToday = (usageLoad as? AgentUsageLoadState.Ready)?.response?.to ?: agentUsage?.fallbackToday().orEmpty()
+    val usageToday = (usageLoad as? AgentUsageLoadState.Ready)?.response?.to ?: usageUtcToday
 
     Column(
         modifier = Modifier
@@ -499,6 +507,15 @@ internal fun MembersListContent(
         ) {
         val lazyMaxWidth = maxWidth
         if (showUsage && agentUsage != null) {
+            // A pull reads the period again; the answer stays on screen while it does.
+            RaftPullToRefresh(
+                isRefreshing = usageState.refreshing,
+                onRefresh = usageState::pullToRefresh,
+                modifier = Modifier.fillMaxSize(),
+                // Not while the first answer loads (its skeleton shows).
+                enabled = usageLoad !is AgentUsageLoadState.Loading,
+                contentAlignment = Alignment.TopCenter,
+            ) {
             RaftDesignSystemTheme {
                 MembersAgentUsageBody(
                     state = usageState,
@@ -519,14 +536,11 @@ internal fun MembersListContent(
                     timeContext = agentUsage.timeContext,
                     width = minOf(lazyMaxWidth, MembersUsageContentMaxWidth),
                     onOpen = agentUsage.onOpenAgentUsage,
-                    onRetry = {
-                        usageState.cachedResponses.clear()
-                        usageState.settled = null
-                        usageState.attempt += 1
-                    },
+                    onRetry = usageState::retry,
                     memberAvatarResolver = memberAvatarResolver,
                     bottomContentPadding = bottomContentPadding,
                 )
+            }
             }
         } else {
         val pullMode = rememberRaftRealtimePagePullToRefreshMode()
