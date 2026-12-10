@@ -56,6 +56,8 @@ class RaftDesktopWebViewPolicy(
     /** [RaftWebViewConfig.frameHosts]: lowercase hostnames, each with its subdomains. */
     frameHosts: Set<String> = emptySet(),
     private val channelSecret: String = newChannelSecret(),
+    /** [RaftWebViewConfig.hostCapabilities]: `window.RaftHost.capabilities`. */
+    val hostCapabilities: List<String> = RAFT_HOST_DEFAULT_CAPABILITIES,
 ) {
     val frameHosts: Set<String> = frameHosts.map { it.trim().lowercase().removeSuffix(".") }.filter { it.isNotEmpty() }.toSet()
     val mainFrameOrigin: String? = mainFrameOrigin?.let(::raftWebOriginOf)
@@ -149,7 +151,7 @@ class RaftDesktopWebViewPolicy(
             if (hostEventsEnabled) {
                 append(
                     "Object.defineProperty(window,\"$RaftWebViewHostPortName\",{value:Object.freeze({postMessage:function(m){if(typeof m===\"string\")post('host',m);}}),writable:false,configurable:false});\n" +
-                        "Object.defineProperty(window,\"RaftHost\",{value:Object.freeze({version:\"raft-host-v1\",capabilities:[\"raft-feedback-v1\"]," +
+                        "Object.defineProperty(window,\"RaftHost\",{value:Object.freeze({version:\"raft-host-v1\",capabilities:${raftHostCapabilitiesJsArray(hostCapabilities)}," +
                         "emit:function(k,p){if(typeof k===\"string\")post('host',stringify({kind:k,payload:(p&&typeof p===\"object\"&&!Array.isArray(p))?p:{}}));}})," +
                         "writable:false,configurable:false});\n",
                 )

@@ -14,6 +14,7 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -154,6 +155,8 @@ internal fun raftArtifactViewerWebViewConfig(
     persistBackgroundAfterPaint: Boolean = true,
     androidInsetMode: WebContainerAndroidInsetMode = WebContainerAndroidInsetMode.HostHandled,
     keepAliveKeyOverride: String? = null,
+    /** [raftArtifactViewerHostCapabilities]: empty (no bridge) unless on a phone. */
+    hostCapabilities: List<String> = emptyList(),
 ): RaftWebViewConfig =
     RaftWebViewConfig(
         url = url,
@@ -165,8 +168,13 @@ internal fun raftArtifactViewerWebViewConfig(
         ephemeral = raftPlatformUsesEphemeralAuthWebView(),
         injectedJavaScript = injectedJavaScript,
         allowedNavigationSchemes = setOf("http", "https"),
-        // Rule 3: no bridge into the app, for the page or the content frame.
-        hostEventsEnabled = false,
+        // Rule 3: no bridge into the app for the content frame (agent-made content), ever. The one
+        // exception (#proj-workspace:#512): on a phone the top-level Raft web page (web origin,
+        // main frame only) gets `RaftHost` advertising only `viewport:orientation`, and the viewer
+        // drops every other kind it might post (RAFT_ARTIFACT_VIEWER_ACCEPTED_HOST_KINDS). Tablets
+        // and desktop: no bridge at all.
+        hostEventsEnabled = raftArtifactViewerHostEventsEnabled(hostCapabilities),
+        hostCapabilities = hostCapabilities,
         // Rule 2: top-level documents stay on the web origin.
         mainFrameOrigin = scope.webOrigin,
         frameHosts = setOf(ARTIFACT_CONTENT_DOMAIN),
@@ -594,6 +602,8 @@ internal fun RaftArtifactViewerPrewarmRuntime(
                     backgroundArgb = canvasBackgroundArgb,
                     persistBackgroundAfterPaint = true,
                     androidInsetMode = insetMode,
+                    // The same bridge as the page that takes this warm WebView over (no rebuild).
+                    hostCapabilities = raftArtifactViewerHostCapabilities(raftPlatformIsPhone()),
                 )
             }
         }
@@ -726,7 +736,12 @@ private fun RaftArtifactViewerScreen() {
     fun closePage() = pager.acquireModule<RouterModule>(RouterModule.MODULE_NAME).closePage()
     // In the wide layout's Artifact column the column's Back closes it (only while it is on screen): this one is off.
     val inColumn = LocalRaftArtifactViewerInColumn.current
-    RaftBackHandler(enabled = !inColumn, label = "artifact_viewer", blocksBackSwipe = false, onBack = ::closePage)
+    // System Back (#proj-workspace:#512): back in the page's own history first (its full-screen table,
+    // in-page switches), then close ([RaftArtifactViewerSystemBack]).
+    val systemBack = remember { RaftArtifactViewerSystemBack() }
+    RaftBackHandler(enabled = !inColumn, label = "artifact_viewer", blocksBackSwipe = false) {
+        if (!systemBack.goBackInPage()) closePage()
+    }
     // Desktop Mode: this device's choice, offered on a touch screen narrower than a desktop. In the Artifact column
     // (#189 step 6) the column's own choice, off until picked in its ⋯: the page lays out at the column's width.
     val desktopModePreference = remember(inColumn) { raftArtifactViewerDesktopModePreference(inColumn) }
@@ -1080,6 +1095,7 @@ private fun RaftArtifactViewerScreen() {
                 } else {
                     key(params.toString(), webRetry) {
                         RaftArtifactViewerWebBody(
+                            systemBack = systemBack,
                             host = host,
                             scope = scope,
                             target = bodyTarget,
@@ -1180,6 +1196,8 @@ private fun RaftArtifactViewerScreen() {
 
 @Composable
 private fun RaftArtifactViewerWebBody(
+    /** Kept current with this body's WebView for the page's system Back. */
+    systemBack: RaftArtifactViewerSystemBack,
     host: RaftArtifactViewerHost,
     scope: RaftArtifactViewerScope,
     /** The Artifact the viewer was opened on (what a new or kept document is routed to). */
@@ -1372,6 +1390,22 @@ private fun RaftArtifactViewerWebBody(
     // Artifact), being handled: the link (null: not one the App takes) and the fragment the address had before.
     var pendingOpenMessage by remember { mutableStateOf<Pair<String?, String>?>(null) }
     var hashBeforeHostRequest by remember { mutableStateOf("") }
+    // #proj-workspace:#512: the page's landscape request (phones only; RaftHost `viewport:orientation`).
+    val hostCapabilities = remember { raftArtifactViewerHostCapabilities(raftPlatformIsPhone()) }
+    val landscapeApplier = rememberRaftLandscapeLockApplier()
+    val orientation =
+        remember(landscapeApplier) {
+            val owner = Any()
+            RaftArtifactViewerOrientationState(
+                supported = RAFT_HOST_CAPABILITY_VIEWPORT_ORIENTATION in hostCapabilities,
+                lock = { landscape ->
+                    host.bridge.log("artifact_viewer_orientation landscape=$landscape")
+                    RaftLandscapeLock.set(owner, landscape, landscapeApplier)
+                },
+            )
+        }
+    // Restored whenever the viewer leaves composition (popped, closed, re-keyed): never stuck in landscape.
+    DisposableEffect(orientation) { onDispose { orientation.dispose() } }
     fun onAddress(url: String, fromPlatform: Boolean = true) {
         if (left || closingForHostBack) return
         if (staleHostCloseUrl != null) {
@@ -1424,6 +1458,8 @@ private fun RaftArtifactViewerWebBody(
                 raftArtifactViewerSlotKey(scope, switched, conversationId, documentHostHead, langTag, useMultiSlot)
             shownTarget = switched
             latestAddressedTarget = switched
+            // Another Artifact in the same document: it asks for its own orientation (B never keeps A's landscape).
+            orientation.onDocumentReset()
             if (previousSlotKey != nextSlotKey) {
                 RaftArtifactViewerMemory.cache.forgetSlotMetadataOnly(scope, previousSlotKey)
             }
@@ -1732,6 +1768,36 @@ private fun RaftArtifactViewerWebBody(
     val safeAreaPolicy = remember(raftWebViewNeedsHostBottomInsets) {
         raftArtifactViewerSafeAreaPolicy(hostPadsWebView = raftWebViewNeedsHostBottomInsets)
     }
+    // Whenever the pager's page disappears: covered by another page, or its host lifecycle below
+    // RESUMED (the App in the background, but also a pause while it stays on screen: a system
+    // dialog, multi-window focus elsewhere on Android, the App inactive on iOS). Auto then; landscape
+    // again once the page appears.
+    val orientationPageShown = rememberRaftPagerAppeared(host.pager)
+    LaunchedEffect(orientation, orientationPageShown) { orientation.onPageShownChanged(orientationPageShown) }
+    // The error view replaces the WebView: its document is gone.
+    LaunchedEffect(orientation, loadError) { if (loadError) orientation.onDocumentReset() }
+    // System Back: this body's own session (owner token), anchored at the WebView's history index
+    // ([RaftArtifactViewerSystemBack]); nothing is written during composition, so an old body's
+    // dispose after a re-key never clears the new body's values.
+    val systemBackOwner = remember { Any() }
+    DisposableEffect(systemBack, systemBackOwner) {
+        systemBack.attach(systemBackOwner)
+        onDispose { systemBack.detach(systemBackOwner) }
+    }
+    val systemBackPageReady = documentReady && armed && !loadError && !left
+    SideEffect {
+        systemBack.update(systemBackOwner, systemBackPageReady) {
+            controller.evaluateJavaScript(raftArtifactViewerHistoryBackScript(scope.webOrigin))
+        }
+    }
+    // The last navigation state, read again once the body arms (a kept document already on this
+    // Artifact may send no new state after that).
+    var lastNavigationState by remember { mutableStateOf<RaftWebViewNavigationState?>(null) }
+    fun noteHistory(state: RaftWebViewNavigationState) {
+        val sessionEntry = armed && raftArtifactViewerNavigation(state.url, scope.webOrigin, shownTarget.id) is RaftArtifactViewerNavigation.Stay
+        systemBack.onHistory(systemBackOwner, state.historyIndex, sessionEntry)
+    }
+    LaunchedEffect(armed) { if (armed) lastNavigationState?.let(::noteHistory) }
     // The page, and over it the App's splash while it covers the page (one loader at a time).
     Box(Modifier.fillMaxSize()) {
     Box(
@@ -1752,7 +1818,12 @@ private fun RaftArtifactViewerWebBody(
             cacheEnabled = true,
             ephemeral = raftPlatformUsesEphemeralAuthWebView(),
             injectedJavaScript = injected,
-            hostEventsEnabled = false,
+            // Rule 3 (see raftArtifactViewerWebViewConfig): phones only, the top-level web page only,
+            // `viewport:orientation` only; every other kind the page posts is dropped.
+            hostEventsEnabled = raftArtifactViewerHostEventsEnabled(hostCapabilities),
+            hostCapabilities = hostCapabilities,
+            hostAcceptedKinds = RAFT_ARTIFACT_VIEWER_ACCEPTED_HOST_KINDS,
+            onHostMessage = { kind, payload -> orientation.onHostMessage(kind, payload) },
             controller = controller,
             allowedNavigationSchemes = setOf("http", "https"),
             mainFrameOrigin = scope.webOrigin,
@@ -1773,6 +1844,10 @@ private fun RaftArtifactViewerWebBody(
             loadWatchdog = loadWatchdog,
             onLoadCommit = {
                 // A new document: it holds the token its injected session wrote.
+                orientation.onDocumentReset()
+                // Its history is anchored afresh on its next armed session entry.
+                lastNavigationState = null
+                systemBack.onDocumentReset(systemBackOwner)
                 platformLoadError = null
                 pageTokens.onDocumentLoaded(currentAppToken, build.raft.app.data.defaultNowMillis())
                 visible = true
@@ -1786,6 +1861,7 @@ private fun RaftArtifactViewerWebBody(
             },
             onLoadFailure = { reason ->
                 val normalized = reason.trim().ifBlank { "webview_load_failed" }
+                orientation.onDocumentReset()
                 visible = false
                 documentReady = false
                 platformLoadError = normalized
@@ -1796,9 +1872,16 @@ private fun RaftArtifactViewerWebBody(
             },
             onUrlChange = { onAddress(it) },
             onNavigationStateChange = { state ->
-                if (state.isLoading && state.progress == 0) RaftArtifactOpenTrace.mark("webview_page_started")
+                if (state.isLoading && state.progress == 0) {
+                    RaftArtifactOpenTrace.mark("webview_page_started")
+                    // A new document starts (Android has no commit event here): it asks again.
+                    orientation.onDocumentReset()
+                }
                 // iOS sees the web app's own history changes only here (its URL poll).
                 if (state.url.isNotBlank()) onAddress(state.url)
+                // After the address: the entry the state names is then known to be this session's or not.
+                lastNavigationState = state
+                noteHistory(state)
             },
             onNavigationBlocked = { blocked ->
                 // Rule 2: off the web origin never loads here; a new window the page asked for is
@@ -1865,6 +1948,11 @@ private fun RaftArtifactViewerWebBody(
             // as the blocked navigation above, the viewer staying, as on the web and iOS.
             routesMainFrameNavigation = { url -> raftArtifactViewerRoutesDocumentAsLink(url, scope.webOrigin, shownTarget.id) },
             onContentProcessGone = { reason ->
+                orientation.onDocumentReset()
+                // Android rebuilds the WebView (its back-forward list starts again at 0): the old
+                // anchor would point past the new history. Re-anchored on the next armed session entry.
+                lastNavigationState = null
+                systemBack.onDocumentReset(systemBackOwner)
                 documentReady = false
                 if (
                     !left &&
@@ -1923,6 +2011,89 @@ private fun RaftArtifactViewerWebBody(
             onGone = { splashEnded = true },
         )
     }
+    }
+}
+
+/**
+ * The viewer's system Back (#proj-workspace:#512): while the WebView's current back-forward entry is
+ * past the one this session started on ([anchorIndex]), Back goes back in the page (same-document
+ * `pushState` entries included, e.g. the page's full-screen table, which closes on `popstate`);
+ * otherwise it closes the viewer ([raftArtifactViewerSystemBackGoesBackInPage]).
+ *
+ * The anchor is the WebView's own history index ([RaftWebViewNavigationState.historyIndex]) on the
+ * first navigation state that shows this session's Artifact once the body is armed: a kept
+ * document's older entries (the warm route, an earlier Artifact) lie at or below it. Each body
+ * [attach]es with its own owner token and starts afresh; a call with another owner (an old body's
+ * late dispose or callback after a re-key) changes nothing.
+ */
+internal class RaftArtifactViewerSystemBack {
+    private var owner: Any? = null
+    private var pageReady: Boolean = false
+    private var askPage: () -> Boolean = { false }
+    private var historyIndex: Int = -1
+
+    /** The back-forward index this session started on; -1 until known (Back then closes). */
+    var anchorIndex: Int = -1
+        private set
+
+    /** [owner]'s body takes Back over: nothing of an earlier body's session carries over. */
+    fun attach(owner: Any) {
+        this.owner = owner
+        reset()
+    }
+
+    /** [owner]'s body leaves; a newer body's state is kept. */
+    fun detach(owner: Any) {
+        if (this.owner !== owner) return
+        this.owner = null
+        reset()
+    }
+
+    /** Whether the page may take Back now (up, routed, no error) and how it is asked. */
+    fun update(owner: Any, pageReady: Boolean, askPage: () -> Boolean) {
+        if (this.owner !== owner) return
+        this.pageReady = pageReady
+        this.askPage = askPage
+    }
+
+    /**
+     * The WebView's navigation state: its current [historyIndex], and whether that entry shows this
+     * session's Artifact in an armed body ([sessionEntry]); the first such entry is the anchor.
+     */
+    fun onHistory(owner: Any, historyIndex: Int, sessionEntry: Boolean) {
+        if (this.owner !== owner) return
+        this.historyIndex = historyIndex
+        if (anchorIndex < 0 && sessionEntry && historyIndex >= 0) anchorIndex = historyIndex
+    }
+
+    /**
+     * A new document in this body's WebView (load commit), or its renderer gone (Android rebuilds
+     * the WebView with a fresh back-forward list): the index and anchor no longer describe it. Back
+     * closes until the next session entry of an armed body ([onHistory]) anchors again.
+     */
+    fun onDocumentReset(owner: Any) {
+        if (this.owner !== owner) return
+        historyIndex = -1
+        anchorIndex = -1
+    }
+
+    /**
+     * True when the page took Back ([raftArtifactViewerHistoryBackScript]); false: close the viewer.
+     * The index steps back at once, before the page's next navigation state: a second Back in the
+     * meantime never asks the page past the anchor (at worst it closes one entry early).
+     */
+    fun goBackInPage(): Boolean {
+        if (!raftArtifactViewerSystemBackGoesBackInPage(historyIndex, anchorIndex, pageReady)) return false
+        if (!askPage()) return false
+        historyIndex -= 1
+        return true
+    }
+
+    private fun reset() {
+        pageReady = false
+        askPage = { false }
+        historyIndex = -1
+        anchorIndex = -1
     }
 }
 

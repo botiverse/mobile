@@ -322,6 +322,8 @@ data class WebNavigationState(
     val isLoading: Boolean = false,
     val progress: Int = 0,
     val loadGeneration: Int = 0,
+    /** Index of the current entry in the WebView's back-forward list; -1 where the engine does not tell. */
+    val historyIndex: Int = -1,
 )
 
 /** Who initiated a main-frame navigation chain. */

@@ -207,6 +207,8 @@ internal class RaftAndroidSandboxWebView(
     private var pendingRuntimeJavaScript: String = ""
     private var allowedNavigationSchemes: Set<String> = emptySet()
     private var hostEventsEnabled: Boolean = false
+    /** [RaftWebViewConfig.hostCapabilities]: `window.RaftHost.capabilities` of the next document. */
+    private var hostCapabilities: List<String> = RAFT_HOST_DEFAULT_CAPABILITIES
     /** [RaftWebViewConfig.mainFrameOrigin]: every top-level document stays on it. */
     private var mainFrameOrigin: String? = null
     /** [RaftWebViewConfig.raftHost]: `Raft-Host` header attached to scoped main-frame GET navigations. */
@@ -546,6 +548,7 @@ internal class RaftAndroidSandboxWebView(
         updateAllowPinchZoom(config.allowPinchZoom)
         updateUseWideViewPort(config.useWideViewPort)
         updateAllowedNavigationSchemes(config.allowedNavigationSchemes)
+        updateHostCapabilities(config.hostCapabilities)
         updateHostEventsEnabled(config.hostEventsEnabled)
         mainFrameOrigin = config.mainFrameOrigin?.let(::raftDocumentStartScriptOriginRule)
         val nextAudioOrigin = resolveEffectiveAudioCaptureOrigin(config)
@@ -1657,6 +1660,16 @@ internal class RaftAndroidSandboxWebView(
         if (src.isNotBlank()) installDocumentStartScript(src)
     }
 
+    /** Takes effect at the next document (the bridge script is installed per document start). */
+    private fun updateHostCapabilities(next: List<String>) {
+        if (hostCapabilities == next) return
+        hostCapabilities = next
+        if (hostEventsEnabled && webView != null && src.isNotBlank()) {
+            removeDocumentStartScript()
+            installDocumentStartScript(src)
+        }
+    }
+
     private fun updateHostEventsEnabled(next: Boolean) {
         if (hostEventsEnabled == next) return
         hostEventsEnabled = next
@@ -2371,6 +2384,7 @@ internal class RaftAndroidSandboxWebView(
                     isLoading = currentIsLoading,
                     progress = currentProgress.coerceIn(0, 100),
                     loadGeneration = loadGeneration,
+                    historyIndex = activeWebView?.copyBackForwardList()?.currentIndex ?: -1,
                 )
             },
             deliver = { state -> events.onNavigationStateChange(state) },
@@ -2441,6 +2455,8 @@ internal class RaftAndroidSandboxWebView(
                         replyProxy: JavaScriptReplyProxy
                     ) {
                         if (!isMainFrame || sourceOrigin.toString() != originRule) return
+                        // #proj-workspace:#512: the shared sender rule (main frame, document origin, origin lock).
+                        if (!raftHostBridgeAcceptsSender(isMainFrame, sourceOrigin.toString(), targetUrl, mainFrameOrigin)) return
                         // Same-origin history routes must not keep access to the native bridge.
                         val activeUrl = view.url.orEmpty()
                         if (!allowNavigation && !isAllowedMainDocumentUrl(activeUrl)) return
@@ -2752,9 +2768,11 @@ internal class RaftAndroidSandboxWebView(
         installFirstPaintScript(targetUrl)
         val authScript = injectedJavaScript.takeIf { allowScripts && domStorageEnabled && it.isNotBlank() } ?: ""
         val bridge =
-            HOST_BRIDGE_SCRIPT.takeIf {
-                hostEventsEnabled && WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
-            }.orEmpty()
+            if (hostEventsEnabled && WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+                raftAndroidHostBridgeScript(hostCapabilities)
+            } else {
+                ""
+            }
         val script = (bridge + "\n" + authScript).trim().takeIf { it.isNotBlank() } ?: return false
         val originRule = raftDocumentStartScriptOriginRule(targetUrl) ?: return false
         if (mainFrameOrigin != null && originRule != mainFrameOrigin) return false
@@ -2861,18 +2879,24 @@ internal class RaftAndroidSandboxWebView(
         const val PERSISTED_CONSOLE_MESSAGE_CHARS = 160
         const val MAX_NAV_CHAIN_HOPS = 32
         const val ABOUT_BLANK_URL = "about:blank"
-        const val HOST_BRIDGE_SCRIPT = """
-            (function(){'use strict';
-              var port = null;
-              try { port = window.raftHostPort; } catch (_) {}
-              Object.defineProperty(window, 'RaftHost', { value: Object.freeze({ version: 'raft-host-v1', capabilities: ['raft-feedback-v1'], emit: function(kind, payload) {
-                if (typeof kind !== 'string' || !port) return;
-                try { port.postMessage(JSON.stringify({kind: kind, payload: (payload && typeof payload === 'object' && !Array.isArray(payload)) ? payload : {}})); } catch (_) {}
-              } }), writable: false, configurable: false });
-            })();
-        """
     }
 }
+
+/**
+ * The document-start `window.RaftHost` of the Android sandbox WebView; `capabilities` is
+ * [RaftWebViewConfig.hostCapabilities] ([raftHostCapabilitiesJsArray]).
+ */
+internal fun raftAndroidHostBridgeScript(capabilities: List<String>): String =
+    """
+    (function(){'use strict';
+      var port = null;
+      try { port = window.raftHostPort; } catch (_) {}
+      Object.defineProperty(window, 'RaftHost', { value: Object.freeze({ version: 'raft-host-v1', capabilities: ${raftHostCapabilitiesJsArray(capabilities)}, emit: function(kind, payload) {
+        if (typeof kind !== 'string' || !port) return;
+        try { port.postMessage(JSON.stringify({kind: kind, payload: (payload && typeof payload === 'object' && !Array.isArray(payload)) ? payload : {}})); } catch (_) {}
+      } }), writable: false, configurable: false });
+    })();
+    """.trimIndent()
 
 /** Exact scheme/authority/path/query comparison used after same-origin history updates. */
 internal fun raftIsExactMainDocumentUrl(allowedUrl: String?, targetUrl: String): Boolean {

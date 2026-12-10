@@ -2931,6 +2931,7 @@ internal class WebContainerAndroidView(
                     isLoading = currentLoading,
                     progress = currentProgress.coerceIn(0, 100),
                     loadGeneration = loadGeneration,
+                    historyIndex = webView.copyBackForwardList().currentIndex,
                 )
             },
             deliver = { state -> events.onNavigationStateChange(state) },

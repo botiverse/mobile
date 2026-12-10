@@ -303,7 +303,7 @@ internal fun RaftWebViewConfig.toWebContainerConfig(
                 add(
                     WebDocumentStartScript(
                         id = "raft_legacy_host_shim",
-                        source = RAFT_LEGACY_HOST_SHIM_SCRIPT,
+                        source = raftLegacyHostShimScript(hostCapabilities),
                         allowedOrigins = scriptOrigins,
                         mainFrameOnly = true,
                     ),
@@ -462,6 +462,7 @@ internal fun WebNavigationState.toRaftWebViewNavigationState(): RaftWebViewNavig
         isLoading = isLoading,
         progress = progress,
         loadGeneration = loadGeneration,
+        historyIndex = historyIndex,
     )
 
 internal fun WebDownloadResult.toRaftWebViewDownload(): RaftWebViewDownload =
@@ -901,7 +902,10 @@ internal fun RaftWebContainerAdaptedHost(
  * Compatibility shim exposing legacy `window.RaftHost` (`raft-host-v1`) and `window.raftHostPort`
  * on top of `:web-container`'s pure Kotlin JSB runtime (`window.raftBridge`).
  */
-internal const val RAFT_LEGACY_HOST_SHIM_SCRIPT: String =
+internal val RAFT_LEGACY_HOST_SHIM_SCRIPT: String = raftLegacyHostShimScript(RAFT_HOST_DEFAULT_CAPABILITIES)
+
+/** [RAFT_LEGACY_HOST_SHIM_SCRIPT] with `RaftHost.capabilities` = [capabilities] ([RaftWebViewConfig.hostCapabilities]). */
+internal fun raftLegacyHostShimScript(capabilities: List<String>): String =
     "(function(){'use strict';" +
         "if(window.RaftHost)return;" +
         "function forward(kind,payload){" +
@@ -915,5 +919,5 @@ internal const val RAFT_LEGACY_HOST_SHIM_SCRIPT: String =
         "if(typeof raw!=='string')return;try{var m=JSON.parse(raw);if(m&&typeof m.kind==='string'&&m.payload&&typeof m.payload==='object'&&!Array.isArray(m.payload))forward(m.kind,m.payload);}catch(_){}" +
         "}}),writable:false,configurable:false});" +
         "}" +
-        "Object.defineProperty(window,'RaftHost',{value:Object.freeze({version:'raft-host-v1',capabilities:Object.freeze(['raft-feedback-v1']),emit:forward}),writable:false,configurable:false});" +
+        "Object.defineProperty(window,'RaftHost',{value:Object.freeze({version:'raft-host-v1',capabilities:Object.freeze(${raftHostCapabilitiesJsArray(capabilities)}),emit:forward}),writable:false,configurable:false});" +
         "})();"

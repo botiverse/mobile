@@ -1177,6 +1177,27 @@ internal fun raftArtifactViewerNavigateScript(
     )
 }
 
+/**
+ * System Back while the page has history of its own (#proj-workspace:#512, slock#18756: the page's
+ * full-screen table pushes an entry on open and closes on `popstate`): the page goes back one entry,
+ * same-document entries included. Asked only past the entry this session started on
+ * ([raftArtifactViewerSystemBackGoesBackInPage]).
+ */
+internal fun raftArtifactViewerHistoryBackScript(webOrigin: String): String =
+    raftArtifactViewerGuardedScript(webOrigin, "window.history.back();")
+
+/**
+ * Whether system Back goes back in the page ([raftArtifactViewerHistoryBackScript]) instead of
+ * closing the viewer: only while the page is up and routed ([pageReady]), and only while the
+ * WebView's current back-forward entry ([historyIndex], [build.raft.app.RaftWebViewNavigationState.historyIndex])
+ * is past the one this viewer session started on ([anchorIndex]). The anchor is the WebView's own
+ * index, not anything in the page's `history.state` (the web app's router rewrites that on its
+ * own replaces), so Back never walks into what a kept document showed before this session (the
+ * warm route, an earlier Artifact). Unknown index or anchor (-1): close.
+ */
+internal fun raftArtifactViewerSystemBackGoesBackInPage(historyIndex: Int, anchorIndex: Int, pageReady: Boolean): Boolean =
+    pageReady && anchorIndex >= 0 && historyIndex > anchorIndex
+
 internal sealed interface RaftArtifactViewerBlockedTarget {
     /** Off the web origin, or a web page that is not an Artifact or a message: the system browser. */
     data class SystemBrowser(val url: String) : RaftArtifactViewerBlockedTarget

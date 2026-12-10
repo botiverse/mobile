@@ -22,6 +22,10 @@ callable build.raft.app.RaftIosManagedImageBytes.*
 callable build.raft.app.RaftIosManagedImageBytes.Companion.*
 function build.raft.app.RaftIosManagedImageStore.readManagedImage
 callable build.raft.app.RaftIosManagedImageStore.Companion.*
+function build.raft.app.RaftIosOrientationApplier.applyLandscapeLock
+callable build.raft.app.RaftIosOrientationApplier.Companion.*
+callable build.raft.app.RaftIosOrientationHost.*
+callable build.raft.app.RaftIosOrientationHost.Companion.*
 callable build.raft.app.RaftIosPastedImage.*
 callable build.raft.app.RaftIosPastedImage.Companion.*
 function build.raft.app.RaftIosPastedImageReader.read

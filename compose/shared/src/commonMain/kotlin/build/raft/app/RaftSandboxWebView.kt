@@ -188,6 +188,13 @@ internal data class RaftWebViewConfig(
      * zero extra gutters unless a surface opts in.
      */
     val safeAreaPolicy: WebContainerSafeAreaPolicy = WebContainerSafeAreaPolicy.None,
+    /**
+     * `window.RaftHost.capabilities` when [hostEventsEnabled] (#proj-workspace:#512): what this
+     * host handles, so a page shows only what works here. Hosts list only what they handle: the
+     * Artifact viewer adds [RAFT_HOST_CAPABILITY_VIEWPORT_ORIENTATION] on phones
+     * ([raftArtifactViewerHostCapabilities]); everyone else keeps the default.
+     */
+    val hostCapabilities: List<String> = RAFT_HOST_DEFAULT_CAPABILITIES,
 ) {
     val effectiveStoragePartition: RaftWebViewStoragePartition
         get() =
@@ -256,15 +263,26 @@ internal class RaftWebViewEvents {
      */
     var onContentProcessGone: (String) -> Unit = {}
 
+    /**
+     * This host's own allowlist on top of the shared one ([raftDecodeWebViewHostMessage]): a kind
+     * outside it is dropped before [onHostMessage]. Null: every shared kind (the hosts that had
+     * the bridge before #proj-workspace:#512). The Artifact viewer sets only
+     * [RAFT_HOST_EVENT_VIEWPORT_ORIENTATION].
+     */
+    var acceptedHostKinds: Set<String>? = null
+
     /** Raw `raftHostPort` message from the page: validated and mapped to an accepted kind. */
     fun dispatchHostMessage(raw: String) {
-        val (kind, payload) = raftDecodeWebViewHostMessage(raw) ?: return
+        val (kind, payload) = raftDecodeWebViewHostMessage(raw, acceptedHostKinds) ?: return
         onHostMessage(kind, payload)
     }
 }
 
-/** The `hostMessage` contract of the Kuikly view event, unchanged. */
-internal fun raftDecodeWebViewHostMessage(raw: String): Pair<String, JSONObject>? {
+/**
+ * The `hostMessage` contract of the Kuikly view event; [acceptedKinds] narrows it per host
+ * ([RaftWebViewEvents.acceptedHostKinds]), null keeps the shared allowlist.
+ */
+internal fun raftDecodeWebViewHostMessage(raw: String, acceptedKinds: Set<String>? = null): Pair<String, JSONObject>? {
     if (raw.isBlank()) return null
     val parsed = runCatching { JSONObject(raw) }.getOrNull() ?: return null
     val kind = parsed.optString("kind", "").trim()
@@ -274,13 +292,59 @@ internal fun raftDecodeWebViewHostMessage(raw: String): Pair<String, JSONObject>
             "ready", "close", "auth-required", "integration-unavailable" -> kind
             // botiverse/slock `packages/web/src/embed/hostBridge.ts`: the user signed out on the page.
             RAFT_HOST_EVENT_SESSION_LOGOUT -> RAFT_HOST_EVENT_SESSION_LOGOUT
+            // #proj-workspace:#512: `{ orientation: "landscape" | "auto" }`; only the Artifact viewer acts on it.
+            RAFT_HOST_EVENT_VIEWPORT_ORIENTATION -> RAFT_HOST_EVENT_VIEWPORT_ORIENTATION
             else -> null
         } ?: return null
+    if (acceptedKinds != null && acceptedKind !in acceptedKinds) return null
     return acceptedKind to payload
+}
+
+/**
+ * Whether a `raftHostPort` message may reach the host (Android WebMessageListener, iOS
+ * WKScriptMessage): only from the top-level document, only from the origin of the document the
+ * host loaded ([documentUrl]), and with an origin lock ([RaftWebViewConfig.mainFrameOrigin]) only
+ * from that origin. A sub-frame (the Artifact content frame on its own domain) or any other origin
+ * never reaches [RaftWebViewEvents.dispatchHostMessage] (#proj-workspace:#512).
+ */
+internal fun raftHostBridgeAcceptsSender(
+    isMainFrame: Boolean,
+    senderOrigin: String?,
+    documentUrl: String,
+    mainFrameOrigin: String?,
+): Boolean {
+    if (!isMainFrame) return false
+    val sender = senderOrigin?.let(::raftWebOriginOf) ?: return false
+    if (sender != raftWebOriginOf(documentUrl)) return false
+    if (mainFrameOrigin != null && sender != raftWebOriginOf(mainFrameOrigin)) return false
+    return true
 }
 
 /** Web `emitHostEvent("session:logout")`: an explicit sign-out completed on the page (payload `{}`). */
 internal const val RAFT_HOST_EVENT_SESSION_LOGOUT = "session:logout"
+
+/** Web `RaftHost.emit("viewport:orientation", { orientation })` (#proj-workspace:#512). */
+internal const val RAFT_HOST_EVENT_VIEWPORT_ORIENTATION = "viewport:orientation"
+
+/** `RaftHost.capabilities` entry every host has advertised since `raft-host-v1`. */
+internal const val RAFT_HOST_CAPABILITY_FEEDBACK_V1 = "raft-feedback-v1"
+
+/** `RaftHost.capabilities` entry: the host acts on [RAFT_HOST_EVENT_VIEWPORT_ORIENTATION]. */
+internal const val RAFT_HOST_CAPABILITY_VIEWPORT_ORIENTATION = "viewport:orientation"
+
+/** [RaftWebViewConfig.hostCapabilities] of every host that does not say otherwise. */
+internal val RAFT_HOST_DEFAULT_CAPABILITIES: List<String> = listOf(RAFT_HOST_CAPABILITY_FEEDBACK_V1)
+
+/**
+ * [capabilities] as a JavaScript array literal for the injected `RaftHost` (single-quoted
+ * strings: the scripts sit inside Kotlin and Swift string literals). Only `[A-Za-z0-9:._-]`
+ * names are kept, so nothing can break out of the literal.
+ */
+internal fun raftHostCapabilitiesJsArray(capabilities: List<String>): String =
+    capabilities
+        .filter { it.isNotEmpty() && it.all { c -> c.isLetterOrDigit() && c.code < 128 || c in ":._-" } }
+        .distinct()
+        .joinToString(separator = ",", prefix = "[", postfix = "]") { "'$it'" }
 
 /** `window.RaftHost` bridge installed at document start when host events are enabled. */
 internal const val RaftWebViewHostPortName = "raftHostPort"

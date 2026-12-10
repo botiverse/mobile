@@ -834,6 +834,227 @@ enum RaftIosDesktopShortcutHost {
     }
 }
 
+/// The landscape lock the Artifact viewer asks for (#proj-workspace:#512, shared
+/// RaftScreenOrientation.kt): a real rotation of the viewer's scene, so the safe areas, the status
+/// bar and the edge-back gesture follow as for any rotation.
+///
+/// The lock is held by the controller hosting the app's pages in the key window (its root, or a
+/// presented navigation stack of app pages over it), never by a system controller presented over
+/// them: a re-lock while the in-app browser (SFSafariViewController), the share sheet or a picker
+/// is up still locks the viewer's page host, not that modal. Only while nothing is presented over
+/// the locked host is it held to landscape; in every other case, and in every other scene, the
+/// app's own set applies. Once a modal over it is dismissed the host is turned back to landscape
+/// ([watchCovering]). Unlock gives back the app's own set (Info.plist) and turns the interface to
+/// the device's current upright orientation (portrait when the device does not tell).
+enum RaftIosOrientationLock {
+    private final class Applier: NSObject, RaftIosOrientationApplier {
+        func applyLandscapeLock(landscape: Bool) {
+            if Thread.isMainThread {
+                RaftIosOrientationLock.apply(landscape)
+            } else {
+                DispatchQueue.main.async { RaftIosOrientationLock.apply(landscape) }
+            }
+        }
+    }
+
+    /// The window and the page host held to landscape.
+    private static weak var lockedWindow: UIWindow?
+    private static weak var lockedController: UIViewController?
+    /// While locked: whether something was presented over the locked host at the last check.
+    private static var covered = false
+    private static var coverTimer: Timer?
+
+    /// At launch (RaftIosAppDelegate).
+    static func install() {
+        RaftIosOrientationHost.shared.applier = Applier()
+    }
+
+    /// The app's own set: Info.plist `UISupportedInterfaceOrientations` (`~ipad` on iPad), as
+    /// before the delegate method existed.
+    static let appSupportedOrientations: UIInterfaceOrientationMask = {
+        let isPad = UIDevice.current.userInterfaceIdiom == .pad
+        let info = Bundle.main.infoDictionary ?? [:]
+        let names =
+            (isPad ? info["UISupportedInterfaceOrientations~ipad"] as? [String] : nil)
+            ?? info["UISupportedInterfaceOrientations"] as? [String]
+            ?? []
+        var mask: UIInterfaceOrientationMask = []
+        for name in names {
+            switch name {
+            case "UIInterfaceOrientationPortrait": mask.insert(.portrait)
+            case "UIInterfaceOrientationPortraitUpsideDown": mask.insert(.portraitUpsideDown)
+            case "UIInterfaceOrientationLandscapeLeft": mask.insert(.landscapeLeft)
+            case "UIInterfaceOrientationLandscapeRight": mask.insert(.landscapeRight)
+            default: break
+            }
+        }
+        if mask.isEmpty { return isPad ? .all : .allButUpsideDown }
+        return mask
+    }()
+
+    /// `application(_:supportedInterfaceOrientationsFor:)`: landscape only for the locked page
+    /// host while nothing is presented over it, the app's own set for everything else.
+    static func supportedOrientations(for window: UIWindow?) -> UIInterfaceOrientationMask {
+        guard
+            RaftIosOrientationHost.shared.landscapeLocked,
+            let lockedWindow,
+            let lockedController
+        else {
+            return appSupportedOrientations
+        }
+        if let window, window !== lockedWindow, window.windowScene !== lockedWindow.windowScene {
+            return appSupportedOrientations
+        }
+        return topPresented(lockedWindow.rootViewController) === lockedController ? .landscape : appSupportedOrientations
+    }
+
+    /// The controller presented on top of [root] (a modal being dismissed no longer counts).
+    private static func topPresented(_ root: UIViewController?) -> UIViewController? {
+        var current = root
+        while let presented = current?.presentedViewController, !presented.isBeingDismissed {
+            current = presented
+        }
+        return current
+    }
+
+    /// The controller hosting the app's pages in [root]'s window: the root itself, or the last of
+    /// a chain of presented page stacks over it (RaftPageRouter presents one when a page has no
+    /// navigation controller). The walk stops at the first presented controller that is not one
+    /// (the in-app browser, the share sheet, a picker, an alert): such a modal never takes the lock.
+    private static func pageHost(_ root: UIViewController?) -> UIViewController? {
+        var host = root
+        while let presented = host?.presentedViewController, !presented.isBeingDismissed, hostsAppPage(presented) {
+            host = presented
+        }
+        return host
+    }
+
+    private static func hostsAppPage(_ controller: UIViewController) -> Bool {
+        if controller is RaftPageViewController { return true }
+        guard let navigation = controller as? UINavigationController else { return false }
+        return navigation.viewControllers.contains { $0 is RaftPageViewController }
+    }
+
+    private static func lockWindow() -> UIWindow? {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let foreground = scenes.filter { $0.activationState == .foregroundActive }
+        for scene in foreground + scenes {
+            if let key = scene.windows.first(where: { $0.isKeyWindow }) { return key }
+        }
+        return foreground.first?.windows.first ?? scenes.first?.windows.first
+    }
+
+    /// The interface orientation matching the device held upright, within the app's set; portrait
+    /// when the device does not tell (unknown, face up / down) or its orientation is not allowed.
+    private static func uprightInterfaceOrientation() -> UIInterfaceOrientationMask {
+        let allowed = appSupportedOrientations
+        let mask: UIInterfaceOrientationMask
+        switch UIDevice.current.orientation {
+        case .portrait: mask = .portrait
+        // Device landscape left (home button / bottom on the right) is interface landscape right.
+        case .landscapeLeft: mask = .landscapeRight
+        case .landscapeRight: mask = .landscapeLeft
+        case .portraitUpsideDown: mask = .portraitUpsideDown
+        default: mask = .portrait
+        }
+        return allowed.contains(mask) ? mask : .portrait
+    }
+
+    /// Asks the scene to re-read the supported set and turn to [orientation].
+    private static func rotate(_ scene: UIWindowScene, to orientation: UIInterfaceOrientationMask, reason: String) {
+        if #available(iOS 16.0, *) {
+            for sceneWindow in scene.windows {
+                sceneWindow.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+            }
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations: orientation)) { error in
+                RaftIosDiagnosticsRecord(
+                    "warn",
+                    "RaftIosOrientationLock",
+                    "geometry_update_failed reason=\(reason) error=\(error.localizedDescription)"
+                )
+            }
+        } else {
+            let interface: UIInterfaceOrientation
+            switch orientation {
+            case .landscapeLeft: interface = .landscapeLeft
+            case .landscape, .landscapeRight: interface = .landscapeRight
+            case .portraitUpsideDown: interface = .portraitUpsideDown
+            default: interface = .portrait
+            }
+            UIDevice.current.setValue(interface.rawValue, forKey: "orientation")
+            UIViewController.attemptRotationToDeviceOrientation()
+        }
+    }
+
+    /// While locked, a modal over the locked host (the in-app browser, the share sheet) leaves the
+    /// app's own set in force; UIKit has no public callback for a modal someone else presented
+    /// going away, so the lock checks twice a second and turns the host back to landscape once it
+    /// is uncovered. Stopped on unlock.
+    private static func watchCovering() {
+        coverTimer?.invalidate()
+        covered = false
+        let timer = Timer(timeInterval: 0.5, repeats: true) { _ in checkCovering() }
+        RunLoop.main.add(timer, forMode: .common)
+        coverTimer = timer
+    }
+
+    private static func checkCovering() {
+        guard
+            RaftIosOrientationHost.shared.landscapeLocked,
+            let lockedWindow,
+            let lockedController,
+            let scene = lockedWindow.windowScene
+        else {
+            coverTimer?.invalidate()
+            coverTimer = nil
+            return
+        }
+        let nowCovered = topPresented(lockedWindow.rootViewController) !== lockedController
+        defer { covered = nowCovered }
+        guard covered, !nowCovered else { return }
+        rotate(scene, to: .landscape, reason: "uncovered")
+        RaftIosDiagnosticsRecord("info", "RaftIosOrientationLock", "uncovered relock")
+    }
+
+    fileprivate static func apply(_ landscape: Bool) {
+        let window: UIWindow?
+        if landscape {
+            window = lockWindow()
+            lockedWindow = window
+            lockedController = pageHost(window?.rootViewController)
+            watchCovering()
+        } else {
+            window = lockedWindow
+            lockedWindow = nil
+            lockedController = nil
+            coverTimer?.invalidate()
+            coverTimer = nil
+            covered = false
+        }
+        guard let scene = window?.windowScene else {
+            RaftIosDiagnosticsRecord("warn", "RaftIosOrientationLock", "no_window landscape=\(landscape)")
+            return
+        }
+        // Unlocked: the interface turns to how the device is held now (portrait when it lies flat
+        // or does not tell), then follows the device again within the app's set.
+        let target: UIInterfaceOrientationMask = landscape ? .landscape : uprightInterfaceOrientation()
+        let coveredNow = landscape && topPresented(window?.rootViewController) !== lockedController
+        // A re-lock under a modal: the modal keeps the app's set; the host turns once uncovered.
+        if !coveredNow {
+            rotate(scene, to: target, reason: "landscape=\(landscape)")
+        } else if #available(iOS 16.0, *) {
+            for sceneWindow in scene.windows {
+                sceneWindow.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+            }
+        }
+        RaftIosDiagnosticsRecord(
+            "info",
+            "RaftIosOrientationLock",
+            "applied landscape=\(landscape) covered=\(coveredNow) controller=\(lockedController.map { String(describing: type(of: $0)) } ?? "none")"
+        )
+    }
+}
+
 final class RaftIosAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     private let networkRequestLifetimeAdapter = RaftIosNetworkRequestLifetimeAdapter(
         notificationCenter: .default,
@@ -860,6 +1081,7 @@ final class RaftIosAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificat
         RaftIosNetworkPathMonitor.shared.start()
         RaftIosImagePaste.install()
         RaftIosStoreReview.install()
+        RaftIosOrientationLock.install()
         UNUserNotificationCenter.current().delegate = self
         RaftIosPushHost.registerNotificationCategories()
         // osPermission rides the push registration; a change in Settings re-registers on return.
@@ -903,6 +1125,16 @@ final class RaftIosAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificat
             }
         }
         return true
+    }
+
+    /// #proj-workspace:#512: landscape only for the Artifact viewer while its page holds the lock
+    /// and nothing is presented over it (RaftIosOrientationLock); otherwise the Info.plist set, as
+    /// before this method existed.
+    func application(
+        _ application: UIApplication,
+        supportedInterfaceOrientationsFor window: UIWindow?
+    ) -> UIInterfaceOrientationMask {
+        RaftIosOrientationLock.supportedOrientations(for: window)
     }
 
     // task #471: the scene manifest declares RaftIosSceneDelegate; URL opens

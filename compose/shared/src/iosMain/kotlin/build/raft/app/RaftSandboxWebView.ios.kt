@@ -153,10 +153,11 @@ private val RaftIosSafeAreaColorFinishDelaysSeconds = doubleArrayOf(0.12, 0.75)
 private val RaftIosSafeAreaColorSpaDelaysSeconds = doubleArrayOf(0.15, 0.60)
 private const val RaftIosFocusedInputScrollDelaySeconds = 0.12
 
-private const val RaftIosHostBridgeScript =
+/** The document-start `window.RaftHost`; `capabilities` is [RaftWebViewConfig.hostCapabilities]. */
+internal fun raftIosHostBridgeScript(capabilities: List<String>): String =
     "(function(){var h=window.webkit&&window.webkit.messageHandlers&&window.webkit.messageHandlers.raftHostPort;if(!h)return;" +
         "Object.defineProperty(window,\"raftHostPort\",{value:{postMessage:function(m){h.postMessage(m);}},writable:false,configurable:false});" +
-        "Object.defineProperty(window,\"RaftHost\",{value:Object.freeze({version:\"raft-host-v1\",capabilities:[\"raft-feedback-v1\"]," +
+        "Object.defineProperty(window,\"RaftHost\",{value:Object.freeze({version:\"raft-host-v1\",capabilities:${raftHostCapabilitiesJsArray(capabilities)}," +
         "emit:function(k,p){if(typeof k===\"string\")h.postMessage(JSON.stringify({kind:k,payload:(p&&typeof p===\"object\"&&!Array.isArray(p))?p:{}}));}})," +
         "writable:false,configurable:false});})();"
 
@@ -197,6 +198,8 @@ internal class RaftIosSandboxWebView(
     private var injectedJavaScript = ""
     private var allowedNavigationSchemes: Set<String> = emptySet()
     private var hostEventsEnabled = false
+    /** [RaftWebViewConfig.hostCapabilities]: `window.RaftHost.capabilities` ([raftIosHostBridgeScript]). */
+    private var hostCapabilities: List<String> = RAFT_HOST_DEFAULT_CAPABILITIES
     /** [RaftWebViewConfig.showsFormAccessoryBar], applied to every WKWebView this host shows ([RaftIosWebView]). */
     private var showsFormAccessoryBar = false
     /** [RaftWebViewConfig.allowsBackForwardNavigationGestures], wired to `WKWebView.allowsBackForwardNavigationGestures`. */
@@ -491,6 +494,7 @@ internal class RaftIosSandboxWebView(
                 domStorageEnabled != config.domStorageEnabled ||
                 storagePartition != nextPartition ||
                 hostEventsEnabled != config.hostEventsEnabled ||
+                (config.hostEventsEnabled && hostCapabilities != config.hostCapabilities) ||
                 mainFrameOrigin != config.mainFrameOrigin?.let(::raftWebOriginOf) ||
                 allowPinchZoom != config.allowPinchZoom ||
                 useWideViewPort != config.useWideViewPort
@@ -505,6 +509,7 @@ internal class RaftIosSandboxWebView(
         storagePartition = nextPartition
         injectedJavaScript = config.injectedJavaScript
         hostEventsEnabled = config.hostEventsEnabled
+        hostCapabilities = config.hostCapabilities
         mainFrameOrigin = config.mainFrameOrigin?.let(::raftWebOriginOf)
         val nextAudioOrigin = resolveEffectiveAudioCaptureOrigin(config)
         if (audioCaptureAllowedOrigin != nextAudioOrigin) {
@@ -725,7 +730,7 @@ internal class RaftIosSandboxWebView(
         if (hostEventsEnabled) {
             userContentController.addUserScript(
                 WKUserScript(
-                    source = RaftIosHostBridgeScript,
+                    source = raftIosHostBridgeScript(hostCapabilities),
                     injectionTime = WKUserScriptInjectionTime.WKUserScriptInjectionTimeAtDocumentStart,
                     forMainFrameOnly = true,
                 ),
@@ -1938,6 +1943,10 @@ internal class RaftIosSandboxWebView(
         ) {
             return
         }
+        // #proj-workspace:#512: the shared sender rule (main frame, document origin, origin lock).
+        val senderPort = origin.port.toLong().takeIf { it > 0L && it != defaultPort }?.let { ":$it" }.orEmpty()
+        val sender = "${origin.protocol.lowercase()}://${origin.host.lowercase()}$senderPort"
+        if (!raftHostBridgeAcceptsSender(message.frameInfo.mainFrame, sender, src, mainFrameOrigin)) return
         val activeURL = view.URL
         if (!allowNavigation && (activeURL == null || !isAllowedMainDocumentURL(activeURL))) return
         val body = message.body as? String ?: return
@@ -1973,6 +1982,7 @@ internal class RaftIosSandboxWebView(
                     isLoading = currentLoading,
                     progress = currentProgress.coerceIn(0, 100),
                     loadGeneration = loadGeneration,
+                    historyIndex = view?.let(::raftIosHistoryIndex) ?: -1,
                 )
             },
             deliver = { state -> events.onNavigationStateChange(state) },
@@ -2034,6 +2044,10 @@ internal class RaftIosSandboxWebView(
         val first = backList.firstOrNull() as? WKBackForwardListItem
         return !(backList.size == 1 && first?.URL?.absoluteString == RaftIosWebViewSpare.BLANK_URL)
     }
+
+    /** [RaftWebViewNavigationState.historyIndex]: the entries behind the current one; -1 before any. */
+    private fun raftIosHistoryIndex(view: WKWebView): Int =
+        if (view.backForwardList.currentItem == null) -1 else view.backForwardList.backList.size
 
     private fun isAllowedMainDocumentURL(targetURL: NSURL): Boolean {
         val allowed = allowedURL ?: return false
