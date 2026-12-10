@@ -76,6 +76,7 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import org.junit.Rule
 import org.junit.runner.RunWith
@@ -952,6 +953,109 @@ class AgentMigrationTargetListUiTest {
                 "Expected preselected row to remain centered after settling reorder (rowCenterY=$rowAfterCenterY, viewport=$viewportAfter)",
             )
         }
+
+    /**
+     * dm:@artin:#219 (feedback 3f745acd): while the list settles, each usage / eligibility reply
+     * reorders rows; the list must hold its scroll position through those replies (no one-frame-late
+     * re-center per reply) and center the selected row once more only when it settles.
+     */
+    @Test
+    fun settlingRepliesDoNotScrollTheListUntilItSettles() =
+        runRobolectricComposeUiTest {
+            var settled by mutableStateOf(false)
+            var targets by mutableStateOf(
+                (1..16).map { index ->
+                    AgentMigrationComputer(
+                        id = "m-$index",
+                        name = "Computer ${index.toString().padStart(2, '0')}",
+                        isComputer = true,
+                        online = true,
+                        mine = true,
+                        agentCount = index,
+                        runtimes = listOf("claude"),
+                    )
+                },
+            )
+
+            setContent {
+                MigrationFixtureHost {
+                    AgentMigrationTargetList(
+                        targets = targets,
+                        hostedOption = null,
+                        selected = "m-12",
+                        enabled = true,
+                        agentRuntime = "claude",
+                        agentName = "Atlas",
+                        usage = null,
+                        onSelect = {},
+                        sort = AgentMigrationTargetSort.Agents,
+                        runtimeFilter = listOf("claude"),
+                        runtimesAreDefault = true,
+                        listSettled = settled,
+                    )
+                }
+            }
+
+            waitForIdle()
+
+            fun firstRowTop(): Float =
+                onNodeWithTag(AgentMigrationTargetTestTags.row("m-1"), useUnmergedTree = true).fetchSemanticsNode().positionInRoot.y
+            fun selectedCenterOffset(): Float {
+                val viewport = onNodeWithTag(AgentMigrationTargetTestTags.ScrollList).fetchSemanticsNode().boundsInRoot
+                val row = onNodeWithTag(AgentMigrationTargetTestTags.row("m-12"), useUnmergedTree = true).fetchSemanticsNode()
+                return row.positionInRoot.y + row.size.height / 2f - (viewport.top + viewport.bottom) / 2f
+            }
+
+            assertTrue(abs(selectedCenterOffset()) <= 2f, "Expected m-12 centered on open (offset=${selectedCenterOffset()})")
+            val openTop = firstRowTop()
+
+            // Three replies arrive while settling, each moving m-12 to another place in the list.
+            listOf(2, 4, 9).forEach { rank ->
+                targets =
+                    targets.map { computer ->
+                        val idx = computer.id.removePrefix("m-").toInt()
+                        when {
+                            computer.id == "m-12" -> computer.copy(agentCount = rank)
+                            idx >= rank -> computer.copy(agentCount = idx + 1)
+                            else -> computer.copy(agentCount = idx)
+                        }
+                    }
+                waitForIdle()
+                assertTrue(
+                    abs(firstRowTop() - openTop) <= 1f,
+                    "A reply while settling must not scroll the list (rank=$rank, openTop=$openTop, now=${firstRowTop()})",
+                )
+            }
+
+            settled = true
+            waitForIdle()
+            assertTrue(
+                abs(selectedCenterOffset()) <= 2f,
+                "Expected m-12 centered once the list settles (offset=${selectedCenterOffset()})",
+            )
+            val settledTop = firstRowTop()
+
+            // After settling, later replies (an eligibility reload, a Computer going online) keep the position.
+            targets = targets.map { if (it.id == "m-12") it.copy(agentCount = 15) else it }
+            waitForIdle()
+            assertTrue(
+                abs(firstRowTop() - settledTop) <= 1f,
+                "A reply after settling must not scroll the list (settledTop=$settledTop, now=${firstRowTop()})",
+            )
+        }
+
+    @Test
+    fun autoCenterIsDueOnOpenAndOnSettleOnly() {
+        // Open: the first centering is due even before the list settles.
+        assertTrue(agentMigrationTargetAutoCenterDue(autoCenterDisabled = false, autoCenterComplete = false, openCenterDone = false, listSettled = false))
+        // Settling replies after the open's centering: nothing scrolls.
+        assertFalse(agentMigrationTargetAutoCenterDue(autoCenterDisabled = false, autoCenterComplete = false, openCenterDone = true, listSettled = false))
+        // Settled: one more centering.
+        assertTrue(agentMigrationTargetAutoCenterDue(autoCenterDisabled = false, autoCenterComplete = false, openCenterDone = true, listSettled = true))
+        // Done, or the person took over: never again.
+        assertFalse(agentMigrationTargetAutoCenterDue(autoCenterDisabled = false, autoCenterComplete = true, openCenterDone = true, listSettled = true))
+        assertFalse(agentMigrationTargetAutoCenterDue(autoCenterDisabled = true, autoCenterComplete = false, openCenterDone = false, listSettled = false))
+    }
 
     @Test
     fun manualSelectionDoesNotReCenterList() =

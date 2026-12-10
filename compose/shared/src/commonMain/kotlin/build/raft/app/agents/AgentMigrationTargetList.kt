@@ -859,6 +859,21 @@ internal fun agentMigrationTargetCenterScrollOffset(
     return targetPx.roundToInt().coerceIn(0, maxScrollPx)
 }
 
+/**
+ * Whether the target list should (re)center its selected row now: at most twice per open — once
+ * when the row first lays out, and once more when the list settles (eligibility + every usage
+ * read answered), unless the person already scrolled, searched, sorted or picked. While the list
+ * is still settling, each usage or eligibility reply reorders rows and changes their heights;
+ * chasing the row after each one scrolled the list one frame late every time, so it shook once
+ * per reply (dm:@artin:#219, feedback 3f745acd).
+ */
+internal fun agentMigrationTargetAutoCenterDue(
+    autoCenterDisabled: Boolean,
+    autoCenterComplete: Boolean,
+    openCenterDone: Boolean,
+    listSettled: Boolean,
+): Boolean = !autoCenterDisabled && !autoCenterComplete && (listSettled || !openCenterDone)
+
 private data class AgentMigrationRowVerticalBounds(
     val topPx: Float,
     val heightPx: Int,
@@ -914,6 +929,9 @@ private fun AgentMigrationGroupedTargetList(
     var selectedRowBounds by remember { mutableStateOf<AgentMigrationRowVerticalBounds?>(null) }
     var autoCenterDisabled by remember { mutableStateOf(initialQuery.isNotEmpty()) }
     var autoCenterComplete by remember { mutableStateOf(false) }
+    // The open's first centering happened; until the list settles nothing scrolls again
+    // (dm:@artin:#219: re-centering after every usage/eligibility reply jittered the list).
+    var openCenterDone by remember { mutableStateOf(false) }
     var programmaticScrollInProgress by remember { mutableStateOf(false) }
     val latestSelected by rememberUpdatedState(selected)
 
@@ -964,10 +982,14 @@ private fun AgentMigrationGroupedTargetList(
         listScrollState.maxValue,
         selectedRowBounds,
     ) {
-        if (autoCenterDisabled || autoCenterComplete) return@LaunchedEffect
+        if (!agentMigrationTargetAutoCenterDue(autoCenterDisabled, autoCenterComplete, openCenterDone, listSettled)) {
+            return@LaunchedEffect
+        }
         val currentSelected = selected ?: return@LaunchedEffect
         withFrameNanos { }
-        if (autoCenterDisabled || autoCenterComplete) return@LaunchedEffect
+        if (!agentMigrationTargetAutoCenterDue(autoCenterDisabled, autoCenterComplete, openCenterDone, listSettled)) {
+            return@LaunchedEffect
+        }
         val maxScroll = listScrollState.maxValue
         if (maxScroll == Int.MAX_VALUE) return@LaunchedEffect
         val viewport = viewportHeightPx
@@ -992,6 +1014,7 @@ private fun AgentMigrationGroupedTargetList(
                 programmaticScrollInProgress = false
             }
         }
+        openCenterDone = true
         if (listSettled) {
             autoCenterComplete = true
         }
