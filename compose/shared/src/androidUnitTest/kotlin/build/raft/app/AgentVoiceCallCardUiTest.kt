@@ -1,6 +1,11 @@
 package build.raft.app
 
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.SemanticsNodeInteractionsProvider
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -45,6 +50,10 @@ class AgentVoiceCallCardUiTest {
         StringDesc.localeType = previousLocale
     }
 
+    /** The toggle itself: the test tag sits on its tooltip wrapper, which carries no enabled state. */
+    private fun SemanticsNodeInteractionsProvider.toggle(tag: String): SemanticsNodeInteraction =
+        onNode(hasAnyAncestor(hasTestTag(tag)) and isToggleable())
+
     private val agent = AgentVoiceCallee(id = "agent-lagoon", name = "Lagoon")
 
     private fun live(
@@ -81,8 +90,8 @@ class AgentVoiceCallCardUiTest {
             onNodeWithTag("agent-voice-call-state").assertIsDisplayed()
             onNodeWithText("0:45").assertIsDisplayed()
             onNodeWithText("Working on the build.", substring = true).assertIsDisplayed()
-            onNodeWithTag("agent-voice-call-mute").assertIsEnabled()
-            onNodeWithTag("agent-voice-call-speaker").assertIsEnabled().performClick()
+            toggle("agent-voice-call-mute").assertIsEnabled()
+            toggle("agent-voice-call-speaker").assertIsEnabled().performClick()
             onNodeWithTag("agent-voice-call-hang-up").performClick()
             runOnIdle {
                 assertEquals(1, speakerToggles)
@@ -105,8 +114,8 @@ class AgentVoiceCallCardUiTest {
                     )
                 }
             }
-            onNodeWithTag("agent-voice-call-speaker").assertIsNotEnabled()
-            onNodeWithTag("agent-voice-call-mute").assertIsNotEnabled()
+            toggle("agent-voice-call-speaker").assertIsNotEnabled()
+            toggle("agent-voice-call-mute").assertIsNotEnabled()
             onNodeWithTag("agent-voice-call-mic").assertIsDisplayed()
         }
 
