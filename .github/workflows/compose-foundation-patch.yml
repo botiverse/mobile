@@ -1,8 +1,8 @@
 name: Compose foundation patch (androidx foundation-android 1.12.1)
 
 # Patches ONLY androidx.compose.foundation:foundation-android:1.12.1: the official AAR from Google
-# Maven gets two isAttached entry guards in its classes.jar (third_party/compose-foundation-1.12.1/
-# RaftAttachGuardPatch.java, a bytecode patch with ASM) and is staged as 1.12.1-raft.1. Every other
+# Maven gets four isAttached entry guards in its classes.jar (third_party/compose-foundation-1.12.1/
+# RaftAttachGuardPatch.java, a bytecode patch with ASM) and is staged as 1.12.1-raft.2. Every other
 # file of the AAR and every other class stays byte-identical, and everything else in the app keeps
 # resolving the official artifacts. See third_party/compose-foundation-1.12.1/README.md.
 # Manual only: never runs on push or pull_request.
@@ -27,7 +27,7 @@ env:
   MAVEN_GROUP: androidx.compose.foundation
   ARTIFACT: foundation-android
   UPSTREAM_VERSION: "1.12.1"
-  PATCHED_VERSION: 1.12.1-raft.1
+  PATCHED_VERSION: 1.12.1-raft.2
   PATCH_DIR: third_party/compose-foundation-1.12.1
   # SHA-256 of the official release files: the same values as Google Maven's .sha256 files and the
   # hashes in the official .module (which lists the two sources jars too).
@@ -43,6 +43,8 @@ env:
   PATCHED_CLASSES: >-
     androidx.compose.foundation.text.input.internal.TextFieldCoreModifierNode
     androidx.compose.foundation.text.modifiers.SelectableTextAnnotatedStringNode
+    androidx.compose.foundation.text.TextFieldSizeNode
+    androidx.compose.foundation.text.TextFieldSizeConstrainerNode
 
 jobs:
   build:
