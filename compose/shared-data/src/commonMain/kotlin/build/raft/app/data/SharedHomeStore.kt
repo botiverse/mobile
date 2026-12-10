@@ -8663,6 +8663,7 @@ private fun RealtimeEvent.homeRealtimeDirtyReason(): String =
         is build.raft.app.model.RuntimeAuthLoginResultPushed -> "runtime_auth_login_result"
         is build.raft.app.model.ScopeReadUpdated -> "scope_read_updated"
         is build.raft.app.model.AgentTypingUpdated -> "agent_typing"
+        is build.raft.app.model.AgentCodexRealtimeEventReceived -> "agent_codex_realtime_event"
         is build.raft.app.model.AgentTurnFailedUpdated -> "agent_turn_failed"
         is build.raft.app.model.AgentTurnFailedCleared -> "agent_turn_failed_cleared"
         is build.raft.app.model.ConversationWorkerStateUpdated -> "conversation_worker_state"

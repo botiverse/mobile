@@ -2382,7 +2382,9 @@ data class SettingsComputerSnapshot(
      * while the Computer is online, `agent_voice_worker_v1` is on, and its daemon advertises
      * `agent:voice-worker:v1`. Defaults to false when absent.
      */
-    val voiceWorker: Boolean = false
+    val voiceWorker: Boolean = false,
+    /** Codex Realtime voice calls on this Computer (`MachineCodexRealtimeVoiceFields`): live machine state, false when absent. */
+    val codexRealtimeVoice: Boolean = false
 )
 
 /**

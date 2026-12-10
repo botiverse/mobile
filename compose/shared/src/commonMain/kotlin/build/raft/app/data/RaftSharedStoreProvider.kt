@@ -198,6 +198,15 @@ private fun sharedInfoLogger(
         raftLogInfo(tag, if (prefix.isBlank()) message else "$prefix $message", hint)
     }
 
+/** One finished agent voice call to the client trace receiver ([AGENT_VOICE_CALL_ENDED_TRACE_EVENT]). */
+private fun emitAgentVoiceCallEnded(summary: AgentVoiceCallEndSummary) {
+    RaftClientTraceEvents.sender.emit(
+        serverId = summary.serverId,
+        name = AGENT_VOICE_CALL_ENDED_TRACE_EVENT,
+        attrs = agentVoiceCallEndedTraceAttrs(summary),
+    )
+}
+
 /** Warn, except routine request start/finish lines, which are info ([raftNetworkLogLevel]). */
 private fun sharedNetworkLogger(tag: String, prefix: String): (String) -> Unit =
     { message ->
@@ -3350,6 +3359,41 @@ internal class RaftSharedStoreProvider private constructor(
             }
         }
     }
+
+    /**
+     * The app's one agent voice call (Codex Realtime, `codex_realtime_voice_v0`, #wg-mobile-sync:#480), kept
+     * across shell tabs, pushed pages and server switches until hung up or closed; signing out ends it. Each
+     * call takes its `agent:codex_realtime:event` frames from the shell that started it
+     * ([agentVoiceCallEventSource]). Its ICE (TURN) servers are asked for right before each call
+     * (`…/codex-realtime/ice-servers`, #proj-mobile:#611); no answer or a 404 means direct.
+     */
+    val agentVoiceCallStore: SharedAgentVoiceCallStore by lazy {
+        val log = sharedInfoLogger("RaftAgentVoiceCall")
+        SharedAgentVoiceCallStore(
+            api = RaftAgentCodexRealtimeNetworkApi(networkClient),
+            scope = threadSendScope,
+            iceServerProvider = RaftCodexRealtimeIceServerNetworkProvider(networkClient, log),
+            onEnded = ::emitAgentVoiceCallEnded,
+            log = log,
+        ).also { store ->
+            threadSendScope.launch {
+                authStore.authSessionEvents.collect { event ->
+                    if (event is AuthSessionEvent.Cleared) {
+                        store.resetOnSignOut()
+                    }
+                }
+            }
+        }
+    }
+
+    /** The `agent:codex_realtime:event` frames [scope]'s realtime owner accepts, for one call at a time. */
+    fun agentVoiceCallEventSource(scope: RaftShellStoreScope): AgentVoiceCallEventSource =
+        AgentVoiceCallEventSource { sink ->
+            val owner = realtimeDomainEventOwner(scope)
+            val registered = RealtimeGuardedActiveThreadSink { _, event -> sink(event) }
+            owner.registerGuardedActiveThreadSink(registered)
+            ({ owner.unregisterGuardedActiveThreadSink(registered) })
+        }
 
     /**
      * The account's personal dictation dictionary (#wg-live:#47, slock #17788): Settings › Voice

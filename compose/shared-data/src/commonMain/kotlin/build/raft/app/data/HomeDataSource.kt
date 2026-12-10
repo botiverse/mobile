@@ -356,6 +356,8 @@ class SharedHomeDataSource(
         is build.raft.app.model.ScopeReadUpdated -> false
         // Agent typing line: who is about to post only decorates the open conversation.
         is build.raft.app.model.AgentTypingUpdated -> false
+        // Codex Realtime voice call sideband: only the caller's call card reads it.
+        is build.raft.app.model.AgentCodexRealtimeEventReceived -> false
         // Agent failed-turn notice: active failed turns only decorate the open conversation.
         is build.raft.app.model.AgentTurnFailedUpdated,
         is build.raft.app.model.AgentTurnFailedCleared -> false

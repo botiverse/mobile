@@ -69,6 +69,7 @@
     "agentTyping": "agent:typing",
     "agentTurnFailed": "agent:turn_failed",
     "agentTurnFailedCleared": "agent:turn_failed_cleared",
+    "agentCodexRealtimeEvent": "agent:codex_realtime:event",
     "conversationWorkerState": "conversation:worker:state",
     "agentSession": "agent:session",
     "agentCreated": "agent:created",
@@ -150,6 +151,7 @@
     "agentTyping",
     "agentTurnFailed",
     "agentTurnFailedCleared",
+    "agentCodexRealtimeEvent",
     "conversationWorkerState",
     "agentSession",
     "agentCreated",
@@ -261,7 +263,6 @@
   },
   "unconsumedSlockEvents": {
     "agent:archive:updated": "Agent archive view is web-only; mobile has no consumer yet.",
-    "agent:codex_realtime:event": "Experimental Codex Realtime WebRTC voice calls (web only, #oar-raft:#97): caller-scoped caption/close events for a call started from the browser. The app has no Codex Realtime call client yet.",
     "computer.upgrade.prefetch": "Daemon-only diagnostic event for Computer upgrade prefetching; not a realtime UI event consumed by mobile.",
     "desktop:input-presence": "Raft Desktop only (client-emitted input presence).",
     "notification:desktop": "Platform-scoped to clientKind desktop sockets and sent with an ack (emitDesktopNotificationWithAck); the desktop client adopts it in realtime unification phase 2.",

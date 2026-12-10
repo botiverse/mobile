@@ -829,6 +829,39 @@ class ComputersApiTest {
         assertEquals(false, syncAbsent.voiceWorker)
     }
 
+    /**
+     * Codex Realtime voice calls (slock 32f0adc04 `routes/servers.ts` buildMachineList: `voiceWorker: false`,
+     * `codexRealtimeVoice: codexRealtimeOn && online && codexRealtimeCapable`): only an explicit `true` offers calls.
+     */
+    @Test
+    fun codexRealtimeVoiceFieldDecodesLiveValueAndDefaultsFalse() = runPortableCoroutineTest {
+        val listBody =
+            """
+            {"machines":[
+              {"id":"m-legacy","name":"Older Server","status":"online","isComputer":true,"runtimes":["codex"]},
+              {"id":"m-off","name":"Flag Off","status":"online","isComputer":true,"runtimes":["codex"],"voiceWorker":false,"codexRealtimeVoice":false},
+              {"id":"m-on","name":"Codex Voice","status":"online","isComputer":true,"runtimes":["codex"],"voiceWorker":false,"codexRealtimeVoice":true}
+            ]}
+            """.trimIndent()
+        val listed =
+            assertIs<DataResult.Content<ComputerListSummary>>(
+                RaftComputersApiClient(RecordingComputersApi(machinesBody = listBody)).machines(ServerId("server-1"))
+            ).data.machines.associateBy { it.id }
+
+        assertEquals(false, listed.getValue("m-legacy").codexRealtimeVoice)
+        assertEquals(false, listed.getValue("m-off").codexRealtimeVoice)
+        assertEquals(true, listed.getValue("m-on").codexRealtimeVoice)
+        assertEquals(true, listed.getValue("m-on").toSettingsComputerSnapshot().codexRealtimeVoice)
+
+        val syncOn =
+            parseSyncedComputerRow(
+                kotlinx.serialization.json.Json.parseToJsonElement(
+                    """{"id":"m-sync-on","name":"Sync On","status":"online","runtimes":["codex"],"codexRealtimeVoice":true}"""
+                ) as kotlinx.serialization.json.JsonObject
+            )!!
+        assertEquals(true, syncOn.codexRealtimeVoice)
+    }
+
     // Shared with ComputerControllerPermissionsTest.
     internal class RecordingComputersApi(
         private val machinesBody: String =

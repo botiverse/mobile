@@ -89,6 +89,12 @@ object RealtimeSocketEvents {
     const val AgentTurnFailed = GeneratedRealtimeContract.SocketEvent.AgentTurnFailed
     /** Failed turn notice cleared (`failed_turn_notice`, slock `packages/shared/src/failedTurnNotice.ts`). */
     const val AgentTurnFailedCleared = GeneratedRealtimeContract.SocketEvent.AgentTurnFailedCleared
+    /**
+     * Codex Realtime voice call sideband (`codex_realtime_voice_v0`, slock `packages/shared/src/agentCodexRealtime.ts`
+     * `AGENT_CODEX_REALTIME_SOCKET_EVENT`), emitted to `user:<callerId>` only: captions, error or close of a call this
+     * person started.
+     */
+    const val AgentCodexRealtimeEvent = GeneratedRealtimeContract.SocketEvent.AgentCodexRealtimeEvent
     /** Conversation Worker status line (worker_v1, slock `packages/shared/src/workerEvents.ts`): Worker state for a thread/task in `channel:<channelId>`. */
     const val ConversationWorkerState = GeneratedRealtimeContract.SocketEvent.ConversationWorkerState
     const val AgentSession = GeneratedRealtimeContract.SocketEvent.AgentSession
