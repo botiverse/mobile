@@ -99,7 +99,8 @@ private fun ActivityRowStep.toEvent(): ActivityRowEvent =
         is ActivityRowStep.LeftOut -> error("leftOut is not a reducer event (activityRowLeftOut)")
         is ActivityRowStep.ReadState,
         ActivityRowStep.ReadStateGone -> error("read_state_fold is driven by the store + ledger, not the pure reducer")
-        is ActivityRowStep.LocalRead,
+        // The pure reducer has no local hold: a loader without one applies the read (README "Acts").
+        is ActivityRowStep.LocalRead -> ActivityRowEvent.Read(seq)
         is ActivityRowStep.Wait -> error("joint_live is driven by the store, not the position reducer")
     }
 

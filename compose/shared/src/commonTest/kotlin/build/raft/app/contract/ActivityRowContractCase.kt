@@ -169,7 +169,7 @@ internal sealed interface ActivityRowStep {
     @SerialName("readStateGone")
     data object ReadStateGone : ActivityRowStep
 
-    /** `joint_live` here (position cases with it are read only once the app drives a local read hold): a read made here. */
+    /** A read made here, not yet persisted (position: a local read hold through `seq`; `joint_live`: held by `messageId`). */
     @Serializable
     @SerialName("localRead")
     data class LocalRead(val seq: String, val messageId: String? = null) : ActivityRowStep
@@ -248,9 +248,9 @@ internal val ActivityRowStateKeys = setOf("unreadCount", "hasMention", "position
 /** `joint_live` also asserts the row's latest message and a thread's reply count (README "The row"). */
 internal val ActivityRowJointStateKeys = ActivityRowStateKeys + setOf("messageId", "messageAt", "replyCount")
 
-private val ActivityRowActs = setOf("liveMessage", "answer", "read", "markUnread", "syncDelete", "readState", "readStateGone", "leftOut")
+private val ActivityRowActs = setOf("liveMessage", "answer", "read", "markUnread", "syncDelete", "readState", "readStateGone", "leftOut", "localRead")
 
-/** `joint_live` acts beyond [ActivityRowActs]. A position case with `localRead` stays unread here until the app's driver runs it. */
+/** `joint_live` acts beyond [ActivityRowActs] (`localRead` is also a position act, README "Acts"). */
 private val ActivityRowJointActs = setOf("liveMessage", "answer", "localRead", "wait")
 
 private val ActivityRowRules = setOf("position", "predicate", "sync_inbox_row", "read_state_fold", "left_out", "joint_live")
