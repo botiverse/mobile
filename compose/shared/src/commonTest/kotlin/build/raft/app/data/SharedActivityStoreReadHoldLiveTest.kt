@@ -2,6 +2,7 @@ package build.raft.app.data
 
 import build.raft.app.data.realtime.PerReceiverStateVersionStore
 import build.raft.app.model.ChannelId
+import build.raft.app.model.ConversationKind
 import build.raft.app.model.MemberId
 import build.raft.app.model.MessageId
 import build.raft.app.model.MessageNew
@@ -221,8 +222,8 @@ class SharedActivityStoreReadHoldLiveTest {
         }
     }
 
-    private fun TestScope.gatedStore(): Pair<SharedActivityStore, GatedInbox> {
-        val inbox = GatedInbox(snapshot(listOf(rowAt10(unread = 0))))
+    private fun TestScope.gatedStore(initial: InboxItem = rowAt10(unread = 0)): Pair<SharedActivityStore, GatedInbox> {
+        val inbox = GatedInbox(snapshot(listOf(initial)))
         val store =
             activityStore(
                 scope = backgroundScope,
@@ -297,6 +298,40 @@ class SharedActivityStoreReadHoldLiveTest {
         runCurrent()
         assertEquals(1 to "11", store.shown(), "sync row")
     }
+
+    private val jointChannelRow = rowAt10(unread = 0).copy(channelKind = ConversationKind.Joint, channelType = "joint")
+    private val jointThreadRow =
+        threadItem("thread-1").copy(parentChannelType = "joint", replyCount = 2, latestActivitySeq = "20", readStateLatestActivitySeq = "20")
+
+    @Test
+    fun aJointChannelRowsLivePatchSurvivesAnOlderListReadInFlight() = runTest {
+        // Scout's web cause (#67 1680c2a7): the per-row rule does not take a joint row's live message. Here it is
+        // patched the earlier way and held by its realtime high-water against an answer that lacks it.
+        val (store, inbox) = gatedStore(jointChannelRow)
+        store.dispatch(SharedActivityIntent.Refresh)
+        runCurrent()
+        store.dispatch(live("m-11", seq = 11L))
+        runCurrent()
+        assertEquals(1 to "11", store.shown())
+        inbox.listAnswer!!.complete(DataResult.Content(snapshot(listOf(jointChannelRow))))
+        runCurrent()
+        assertEquals(1 to "11", store.shown(), "joint channel row")
+    }
+
+    @Test
+    fun aJointThreadRowsLivePatchSurvivesAnOlderListReadInFlight() = runTest {
+        val (store, inbox) = gatedStore(jointThreadRow)
+        store.dispatch(SharedActivityIntent.Refresh)
+        runCurrent()
+        store.dispatch(SharedActivityIntent.ApplyRealtimeEvent(MessageNew(message("r-21", channelId = "thread-1", seq = 21L))))
+        runCurrent()
+        fun shownThread() = store.state.value.items.first { it.key == jointThreadRow.key }.let { it.unreadCount to it.latestActivityMessageId }
+        assertEquals(1 to MessageId("r-21"), shownThread())
+        inbox.listAnswer!!.complete(DataResult.Content(snapshot(listOf(jointThreadRow))))
+        runCurrent()
+        assertEquals(1 to MessageId("r-21"), shownThread(), "joint thread row")
+    }
+
 
     @Test
     fun aReadHoldReachesThroughTheHigherOfItsMarkerAndTheAppliedSeqs() {
