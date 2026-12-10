@@ -1363,6 +1363,7 @@
     <string name="thread_image_preview_photos_unsupported">Este anexo não é uma imagem compatível.</string>
     <string name="thread_image_preview_photos_save_failed">Não foi possível salvar esta imagem em Fotos. Tente novamente.</string>
     <string name="thread_image_preview_unavailable">Imagem indisponível</string>
+    <string name="thread_image_tap_to_load">Toque para carregar</string>
     <string name="image_lightbox_counter">%1$d de %2$d</string>
     <string name="image_lightbox_previous">Imagem anterior</string>
     <string name="image_lightbox_next">Próxima imagem</string>

@@ -314,7 +314,19 @@ internal fun ThreadImageAttachmentContent(
     val localModelFlow = remember(attachment.id) { sentImages.localModelFlow(attachment.id) }
     val localModel by localModelFlow.collectAsState(initial = sentImages.localModel(attachment.id))
     val mayAnimate = raftImageMayBeAnimated(attachment.mimeType, attachment.name)
-    val sourcePlan =
+    // slock#18750: no thumbnail and a large original -> a file-style tile; the original loads on
+    // a tap. The URL resolution still runs (it may find a thumbnail); only the original waits.
+    var originalLoadRequested by remember(attachment.id) { mutableStateOf(false) }
+    val defersOriginal =
+        !originalLoadRequested &&
+            threadInlineImageDefersLargeOriginal(
+                sizeBytes = attachment.sizeBytes,
+                hasThumbnail = attachment.hasThumbnail,
+                localModel = localModel,
+                thumbnailUrl = effectiveThumbnailUrl,
+                rasterPreviewUrl = effectiveRasterPreviewUrl,
+            )
+    val plannedSources =
         threadInlineImageSourcePlan(
             thumbnailUrl = effectiveThumbnailUrl,
             fallbackUrl = fallbackUrl,
@@ -322,6 +334,7 @@ internal fun ThreadImageAttachmentContent(
             mayAnimate = mayAnimate,
             rasterPreviewUrl = effectiveRasterPreviewUrl,
         )
+    val sourcePlan = if (defersOriginal) plannedSources.copy(fallbackSource = null) else plannedSources
     val fallbackHostAvailable = fallbackHost != null
     val shouldRequestRemoteFallback = sourcePlan.requestRemoteFallback && !fallbackFailed && !fallbackRefreshing
     LaunchedEffect(attachment.id, shouldRequestRemoteFallback, fallbackHostAvailable) {
@@ -345,6 +358,14 @@ internal fun ThreadImageAttachmentContent(
         if (fallbackHost != null && shouldUpgradeToThumbnail) {
             fallbackHost.upgradeToThumbnail?.invoke(attachment.id)
         }
+    }
+    // Until the URL resolution answers, the frame keeps its loading look (a thumbnail may come).
+    if (defersOriginal && (resolvedTarget != null || fallbackFailed || fallbackHost == null)) {
+        ThreadImageAttachmentOriginalOnTapTile(
+            attachment = attachment,
+            onLoad = { originalLoadRequested = true },
+        )
+        return
     }
     // Every source the surface will try (it moves to the fallback after the first fails); the
     // image has failed once each has errored.
@@ -482,6 +503,57 @@ internal fun threadInlineImageShowsFailure(sourceCount: Int, failedSources: Int,
     }
 
 internal const val ThreadInlineImageFailedPlaceholderTestTag = "thread-inline-image-failed-placeholder"
+internal const val ThreadInlineImageOriginalOnTapTestTag = "thread-inline-image-original-on-tap"
+
+/**
+ * slock#18750: an image with no thumbnail and a large original keeps its frame as a file-style
+ * tile (image glyph, name, size, "Tap to load"); a tap loads the original inline, after which the
+ * frame opens the viewer as any image does.
+ */
+@Composable
+private fun ThreadImageAttachmentOriginalOnTapTile(
+    attachment: RaftThreadAttachmentItem,
+    onLoad: () -> Unit,
+) {
+    val tapToLoadLabel = stringResource(Res.string.thread_image_tap_to_load)
+    val meta = listOf(attachment.displaySizeLabel(), tapToLoadLabel).filter(String::isNotBlank).joinToString(" · ")
+    Box(
+        modifier =
+            Modifier
+                .fillMaxSize()
+                .testTag(ThreadInlineImageOriginalOnTapTestTag)
+                .background(RaftColor.FillMuted)
+                .raftClickable(onClick = onLoad, role = Role.Button, tier = RaftHoverTier.Subtle)
+                .semantics { contentDescription = "${attachment.name}, $tapToLoadLabel" }
+                .padding(RaftAppSpacing.Sm),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            RaftLucideIcon(
+                RaftLucideIconName.Image,
+                modifier = Modifier.size(20.dp),
+                color = raftArgbHex(RaftColor.ForegroundHint)
+            )
+            Text(
+                text = attachment.name,
+                style = RaftType.Caption.copy(color = RaftColor.TextBlack),
+                color = RaftColor.TextBlack,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = meta,
+                style = RaftType.Caption.copy(color = RaftColor.TextMutedGray),
+                color = RaftColor.TextMutedGray,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
 
 /**
  * Web GalleryImageItem `gallery-image-placeholder`: an image that fails to load keeps its tile,

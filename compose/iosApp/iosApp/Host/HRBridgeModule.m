@@ -41,6 +41,14 @@
 static NSString *const RaftBridgeDefaultLogTag = @"SlockKuikly";
 static NSUInteger const RaftThreadAttachmentImageMaxEdge = 2048;
 static CGFloat const RaftThreadAttachmentImageJPEGQuality = 0.82;
+// slock#18750: the server no longer decodes HEIC/HEIF, so shared code converts every HEIC upload
+// (share-in, File picks, original-image picks) to JPEG first.  That conversion keeps the photo's
+// own size up to this edge (a 12 MP photo's 4032 px) instead of the 2048 px compressed-image cap.
+static NSUInteger const RaftThreadAttachmentHeicConversionMaxEdge = 4096;
+// Share extension handoff (RaftExternalShareContract.appGroupIdentifier / rootDirectoryName): a
+// shared HEIC is converted straight from its inbox copy.
+static NSString *const RaftExternalShareAppGroupIdentifier = @"group.build.raft.app.external-share";
+static NSString *const RaftExternalShareInboxDirectoryName = @"ExternalShareInbox";
 static NSString *const RaftThreadAttachmentImageCompressionErrorDomain =
     @"build.raft.app.thread-attachment-image-compression";
 static NSString *const RaftThreadImageCompressionSource = @"composer_image_compressor";
@@ -3206,9 +3214,10 @@ static BOOL RaftWriteJPEGFromCGImage(CGImageRef image,
     return YES;
 }
 
-static BOOL RaftWriteCompressedPickedImage(NSURL *sourceURL,
-                                            NSURL *targetURL,
-                                            NSError **error) {
+static BOOL RaftWriteJPEGPickedImage(NSURL *sourceURL,
+                                      NSURL *targetURL,
+                                      NSUInteger maxEdge,
+                                      NSError **error) {
     // Encode into a sibling part first.  A picker/bridge cancellation or encoder failure must
     // never leave a path that looks like a complete JPEG; the final name is published only by
     // same-directory rename after ImageIO has finalized and size-checked the part.
@@ -3223,7 +3232,7 @@ static BOOL RaftWriteCompressedPickedImage(NSURL *sourceURL,
     NSDictionary *thumbnailOptions = @{
         (NSString *)kCGImageSourceCreateThumbnailFromImageAlways : @YES,
         (NSString *)kCGImageSourceCreateThumbnailWithTransform : @YES,
-        (NSString *)kCGImageSourceThumbnailMaxPixelSize : @(RaftThreadAttachmentImageMaxEdge),
+        (NSString *)kCGImageSourceThumbnailMaxPixelSize : @(maxEdge),
         (NSString *)kCGImageSourceShouldCacheImmediately : @NO
     };
     CGImageRef thumbnail = CGImageSourceCreateThumbnailAtIndex(
@@ -3247,6 +3256,12 @@ static BOOL RaftWriteCompressedPickedImage(NSURL *sourceURL,
         return NO;
     }
     return result;
+}
+
+static BOOL RaftWriteCompressedPickedImage(NSURL *sourceURL,
+                                            NSURL *targetURL,
+                                            NSError **error) {
+    return RaftWriteJPEGPickedImage(sourceURL, targetURL, RaftThreadAttachmentImageMaxEdge, error);
 }
 
 static BOOL RaftWriteCompressedCameraImage(UIImage *image,
@@ -4872,6 +4887,10 @@ static NSDictionary *RaftFeedbackDiagnosticsBindingPayload(NSDictionary *binding
     NSString *fileName = RaftBridgeString(params[@"fileName"]);
     NSString *mimeType = RaftThreadImageCompressionMimeType(RaftBridgeString(params[@"mimeType"]));
     NSString *fileRef = RaftBridgeRawString(params[@"fileRef"]);
+    // keepDimensions: a HEIC-to-JPEG conversion (slock#18750), not the 2048 px compression.
+    NSUInteger maxEdge = RaftBridgeBool(params[@"keepDimensions"])
+        ? RaftThreadAttachmentHeicConversionMaxEdge
+        : RaftThreadAttachmentImageMaxEdge;
     BOOL validRequest = requestId.length > 0 &&
         requestId.length <= RaftThreadImageCompressionMaxRequestIdLength &&
         [requestId rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location == NSNotFound &&
@@ -4887,11 +4906,17 @@ static NSDictionary *RaftFeedbackDiagnosticsBindingPayload(NSDictionary *binding
     RaftThreadImageCompressionOperation *operation = [[RaftThreadImageCompressionOperation alloc] init];
     operation.requestId = requestId;
     operation.callback = callback;
-    NSArray<NSURL *> *roots = @[
+    NSMutableArray<NSURL *> *roots = [@[
         [NSURL fileURLWithPath:NSTemporaryDirectory() ?: @"" isDirectory:YES],
         [NSURL fileURLWithPath:NSSearchPathForDirectoriesInDomains(
             NSCachesDirectory, NSUserDomainMask, YES).firstObject ?: @"" isDirectory:YES]
-    ];
+    ] mutableCopy];
+    NSURL *externalShareGroup = [NSFileManager.defaultManager
+        containerURLForSecurityApplicationGroupIdentifier:RaftExternalShareAppGroupIdentifier];
+    if (externalShareGroup) {
+        [roots addObject:[externalShareGroup URLByAppendingPathComponent:RaftExternalShareInboxDirectoryName
+                                                              isDirectory:YES]];
+    }
     NSString *cacheRootPath = NSSearchPathForDirectoriesInDomains(
         NSCachesDirectory, NSUserDomainMask, YES).firstObject;
     NSURL *cacheDirectory = cacheRootPath.length > 0
@@ -4960,7 +4985,7 @@ static NSDictionary *RaftFeedbackDiagnosticsBindingPayload(NSDictionary *binding
                 BOOL encoded = NO;
                 [operation.outputLock lock];
                 @try {
-                    encoded = RaftWriteCompressedPickedImage(sourceURL, operation.outputURL, &error);
+                    encoded = RaftWriteJPEGPickedImage(sourceURL, operation.outputURL, maxEdge, &error);
                     if (encoded) {
                         attributes = [fileManager attributesOfItemAtPath:operation.outputURL.path error:&error];
                     }

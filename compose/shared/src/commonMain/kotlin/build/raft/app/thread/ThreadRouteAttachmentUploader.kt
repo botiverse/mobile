@@ -176,11 +176,57 @@ internal class ThreadRouteAttachmentUploader(
         }
         return sizeDecision.accepted
     }
+    /**
+     * slock#18750: every HEIC/HEIF image becomes a JPEG (own size, EXIF orientation applied, no
+     * GPS) before admission, whichever path brought it (share-in, File pick, drop, paste, an
+     * original-image pick). Runs once per upload call; a converted file is a JPEG on retry.
+     */
+    suspend fun normalizeHeicComposerAttachmentFiles(files: List<PlatformFile>): List<PlatformFile> =
+        threadAttachmentNormalizeHeicImages(
+            files = files,
+            convert = { file ->
+                val response =
+                    bridge.compressThreadImage(
+                        fileRef = file.fileRef.orEmpty(),
+                        fileName = file.fileName.ifBlank { "image.heic" },
+                        mimeType = threadAttachmentHeicConversionMimeType(file.mimeType),
+                        keepDimensions = true,
+                    )
+                (build.raft.app.parseRaftFilePreviewCompressedImageResult(response)
+                    as? build.raft.app.RaftFilePreviewCompressedImageResult.Success)?.file
+            },
+            log = bridge::log,
+        )
+
     suspend fun uploadComposerAttachmentFiles(
         files: List<PlatformFile>,
         replaceAttachmentId: String? = null,
         requireAllFiles: Boolean = false,
         replaceAttachmentIdsByLocalId: Map<String, String> = emptyMap()
+    ): Boolean {
+        if (files.none { threadAttachmentIsHeicImage(it.fileName, it.mimeType) }) {
+            return uploadNormalizedComposerAttachmentFiles(
+                files, replaceAttachmentId, requireAllFiles, replaceAttachmentIdsByLocalId
+            )
+        }
+        // The conversion takes a moment: the files still belong to the draft they were picked in.
+        val pickedDraftKey = normalizeThreadAttachmentUploadDraftKey(composerDraftViewModel.state.value.draftKey)
+            ?: return false
+        val normalized = normalizeHeicComposerAttachmentFiles(files)
+        if (normalizeThreadAttachmentUploadDraftKey(composerDraftViewModel.state.value.draftKey) != pickedDraftKey) {
+            bridge.logWarn("thread_attachment_heic_convert_dropped reason=draft_changed count=${files.size}")
+            return false
+        }
+        return uploadNormalizedComposerAttachmentFiles(
+            normalized, replaceAttachmentId, requireAllFiles, replaceAttachmentIdsByLocalId
+        )
+    }
+
+    private suspend fun uploadNormalizedComposerAttachmentFiles(
+        files: List<PlatformFile>,
+        replaceAttachmentId: String?,
+        requireAllFiles: Boolean,
+        replaceAttachmentIdsByLocalId: Map<String, String>,
     ): Boolean {
         // slock.attachment.upload_finished: the clock of each upload starts as the picked files arrive.
         val uploadPickedAt = TimeSource.Monotonic.markNow()
