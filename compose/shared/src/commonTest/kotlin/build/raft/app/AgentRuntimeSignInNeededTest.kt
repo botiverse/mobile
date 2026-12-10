@@ -60,6 +60,7 @@ class AgentRuntimeSignInNeededTest {
         assertNull(signInRuntimeFor("qwen"))
         assertNull(signInRuntimeFor("dsh"))
         assertNull(signInRuntimeFor("bottega"))
+        assertNull(signInRuntimeFor("devin"))
         assertNull(signInRuntimeFor("builtin"))
         assertNull(signInRuntimeFor("kimi"))
         assertNull(signInRuntimeFor(null))

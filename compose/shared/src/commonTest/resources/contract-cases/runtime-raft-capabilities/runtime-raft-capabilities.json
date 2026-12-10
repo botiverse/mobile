@@ -93,6 +93,11 @@
       "midTurnSteering": true,
       "subagents": true,
       "compactionReported": false
+    },
+    "devin": {
+      "midTurnSteering": true,
+      "subagents": false,
+      "compactionReported": false
     }
   }
 }

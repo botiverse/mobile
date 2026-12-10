@@ -347,6 +347,13 @@ const val TAB_BAR_APPS_V1_FEATURE_FLAG_KEY: String = "tab_bar_apps_v1"
 @RaftCoreInternalApi const val AGENT_RUNTIME_OAR_MUSE_FEATURE_FLAG_KEY: String = "agent_runtime_oar_muse"
 
 /**
+ * Devin CLI OAR runtime (`#oar-raft:#105`, botiverse/slock #18803
+ * `AGENT_RUNTIME_OAR_DEVIN_FEATURE_FLAG_KEY`): per server, default OFF (unresolved or missing
+ * evaluates false, fail-closed). Admits the `devin` runtime for new agents and switches.
+ */
+@RaftCoreInternalApi const val AGENT_RUNTIME_OAR_DEVIN_FEATURE_FLAG_KEY: String = "agent_runtime_oar_devin"
+
+/**
  * DMs without threads, a Lab (botiverse/slock #16664 `packages/shared/src/featureFlags.ts`
  * `DM_MAIN_TIMELINE_LAB_FEATURE_FLAG_KEY`, web `serverFeatureFlags.ts` `dmMainTimelineLab`,
  * `#wg-mobile-sync:#305`): per server, default OFF (unresolved or missing evaluates false).
@@ -689,6 +696,8 @@ val REGISTERED_SERVER_FEATURE_FLAG_KEYS: List<String> = listOf(
     AGENT_RUNTIME_OAR_BOTTEGA_FEATURE_FLAG_KEY,
     // Meta Muse Code OAR runtime (botiverse/slock #18622, default OFF).
     AGENT_RUNTIME_OAR_MUSE_FEATURE_FLAG_KEY,
+    // Devin CLI OAR runtime (botiverse/slock #18803, default OFF).
+    AGENT_RUNTIME_OAR_DEVIN_FEATURE_FLAG_KEY,
     // Unified Message Sync Engine (#proj-mobile:#538, RFC v2, default OFF).
     MOBILE_UNIFIED_MESSAGE_STORE_V0_FEATURE_FLAG_KEY,
     // Thread open gap hold (#proj-mobile:#601, default OFF; FFA rule for internal servers).
@@ -1381,6 +1390,13 @@ class SharedServerFeatureFlags(
      */
     @RaftCoreInternalApi fun isMuseRuntimeEnabled(serverId: ServerId?): Boolean =
         isEnabled(serverId, AGENT_RUNTIME_OAR_MUSE_FEATURE_FLAG_KEY)
+
+    /**
+     * Devin CLI OAR runtime gate (`#oar-raft:#105`, botiverse/slock #18803
+     * `AGENT_RUNTIME_OAR_DEVIN_FEATURE_FLAG_KEY`): per server, default OFF.
+     */
+    @RaftCoreInternalApi fun isDevinRuntimeEnabled(serverId: ServerId?): Boolean =
+        isEnabled(serverId, AGENT_RUNTIME_OAR_DEVIN_FEATURE_FLAG_KEY)
 
     /**
      * DMs without threads Lab gate (`#wg-mobile-sync:#305`, botiverse/slock #16664

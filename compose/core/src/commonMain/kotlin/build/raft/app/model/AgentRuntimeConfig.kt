@@ -238,11 +238,14 @@ val RUNTIMES: List<RuntimeInfo> = listOf(
     RuntimeInfo(id = "bottega", displayName = "Bottega", abbreviation = "BG", binary = "bottega", supported = true, experimental = true, flagGated = true),
     // Meta Muse Code (OAR `muse`, native MSP `muse serve`; slock #18622): admitted only behind
     // default-off server feature flag `agent_runtime_oar_muse`.
-    RuntimeInfo(id = "muse", displayName = "Muse Code", abbreviation = "MS", binary = "muse", supported = true, experimental = true, flagGated = true)
+    RuntimeInfo(id = "muse", displayName = "Muse Code", abbreviation = "MS", binary = "muse", supported = true, experimental = true, flagGated = true),
+    // Devin CLI (OAR `devin`, `devin acp`; slock #18803, #oar-raft:#105): admitted only behind
+    // default-off server feature flag `agent_runtime_oar_devin`. Signs in natively on the Computer.
+    RuntimeInfo(id = "devin", displayName = "Devin CLI", abbreviation = "DV", binary = "devin", supported = true, experimental = true, flagGated = true)
 )
 
-/** Shared `OAR_ONLY_RUNTIME_IDS` (slock #17417, #18622): runtimes that only run through OAR. */
-val OAR_ONLY_RUNTIME_IDS: List<String> = listOf("qwen", "qoder", "dsh", "bottega", "muse")
+/** Shared `OAR_ONLY_RUNTIME_IDS` (slock #17417, #18622, #18803): runtimes that only run through OAR. */
+val OAR_ONLY_RUNTIME_IDS: List<String> = listOf("qwen", "qoder", "dsh", "bottega", "muse", "devin")
 
 /** The bundled table's name for [id], else [id] itself. Shared code goes through the catalog first. */
 fun getRuntimeDisplayName(id: String): String =
@@ -295,7 +298,7 @@ fun retiredRuntimeNeedsComputerUpdate(runtimeId: String?, machineRuntimeIds: Lis
  * Bottega's follow their model's reasoning effort, each offered only for a model whose levels the
  * Computer lists (slock #14619, #15549, #17417).
  */
-val REASONING_EFFORT_RUNTIMES: Set<String> = setOf("builtin", "claude", "codex", "grok", "antigravity", "copilot", "pi", "pi-sdk", "dsh", "bottega", "muse")
+val REASONING_EFFORT_RUNTIMES: Set<String> = setOf("builtin", "claude", "codex", "grok", "antigravity", "copilot", "pi", "pi-sdk", "dsh", "bottega", "muse", "devin")
 val RUNTIME_FAST_MODE_RUNTIMES: Set<String> = setOf("claude", "codex")
 
 // ── Runtime models ──
@@ -480,6 +483,12 @@ val RUNTIME_MODELS: Map<String, List<RuntimeModelInfo>> = mapOf(
     // models and effort levels come from the Computer's `muse serve`. "default" passes no model
     // so Muse starts on its own configured default.
     "muse" to listOf(
+        RuntimeModelInfo("default", "Configured Default / Auto", verified = "suggestion_only")
+    ),
+    // Devin CLI (OAR-only, flag-gated behind agent_runtime_oar_devin; slock #18803): live
+    // models and optional effort levels come from the Computer's `devin acp`. "default" passes no
+    // model so Devin starts on its own configured default.
+    "devin" to listOf(
         RuntimeModelInfo("default", "Configured Default / Auto", verified = "suggestion_only")
     )
 )

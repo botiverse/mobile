@@ -93,7 +93,14 @@ import kotlinx.serialization.json.intOrNull
      * Meta Muse Code (slock #18622, OAR-only, behind `agent_runtime_oar_muse`): OAuth device code
      * sign-in and sign-out on the Computer's own Muse config (`$XDG_CONFIG_HOME/muse`).
      */
-    Muse("muse", setOf(RuntimeAuthAction.Login, RuntimeAuthAction.Logout));
+    Muse("muse", setOf(RuntimeAuthAction.Login, RuntimeAuthAction.Logout)),
+
+    /**
+     * Devin CLI (slock #18803, OAR-only, behind `agent_runtime_oar_devin`): status-only Computer
+     * runtime card (`devin auth status`) and Install on macOS/Linux; users sign in natively
+     * (`devin auth login` or `WINDSURF_API_KEY`).
+     */
+    Devin("devin", emptySet());
 
     /** slock `runtimeAuthLiteralApiKeyFits`: the key-content rule of a per-provider runtime. */
     fun literalApiKeyFits(apiKey: String): Boolean =
@@ -137,6 +144,7 @@ import kotlinx.serialization.json.intOrNull
                 "dsh" -> Dsh
                 "bottega" -> Bottega
                 "muse" -> Muse
+                "devin" -> Devin
                 else -> null
             }
     }
@@ -160,6 +168,7 @@ import kotlinx.serialization.json.intOrNull
         "dsh" to "npm install -g @deepseek-ai/dsh",
         "bottega" to "npm install -g @botiverse/bottega",
         "muse" to "curl -fsSL https://dev.meta.ai/install.sh | bash",
+        "devin" to "curl -fsSL https://cli.devin.ai/install.sh | bash",
         "cursor" to "curl https://cursor.com/install -fsS | bash",
     )
 
