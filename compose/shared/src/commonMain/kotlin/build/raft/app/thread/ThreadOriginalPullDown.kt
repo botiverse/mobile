@@ -128,6 +128,8 @@ internal data class ThreadTaskSummary(
     val total: Int,
     /** Open tasks waiting on the viewer (Todo / InProgress / InReview), only when `task_waiting_on_you_v0` is on. */
     val waitingOnYou: Int,
+    /** Ids of those waiting tasks, in list order: the waiting label opens the one, or the pull-down for several. */
+    val waitingTaskIds: List<String> = emptyList(),
 )
 
 /** Localized subtitle pieces after the reply count (web `threadTaskSummaryParts`). */
@@ -149,15 +151,15 @@ internal fun summarizeThreadTasks(
     waitingShown: Boolean,
 ): ThreadTaskSummary {
     var open = 0
-    var waitingOnYou = 0
+    val waitingTaskIds = mutableListOf<String>()
     tasks.forEach { task ->
         if (isThreadTaskCompleted(task.status)) return@forEach
         open += 1
         if (waitingShown && task.assigneeIsViewer && task.status in ThreadTaskWaitingStatuses) {
-            waitingOnYou += 1
+            waitingTaskIds += task.taskId
         }
     }
-    return ThreadTaskSummary(open = open, total = tasks.size, waitingOnYou = waitingOnYou)
+    return ThreadTaskSummary(open = open, total = tasks.size, waitingOnYou = waitingTaskIds.size, waitingTaskIds = waitingTaskIds)
 }
 
 /**
@@ -223,6 +225,8 @@ internal data class ThreadHeaderOriginalPullChrome(
     val summary: ThreadTaskSummary,
     val open: Boolean,
     val onToggle: () -> Unit,
+    /** Taps on the waiting-on-you label (see [ThreadHeaderTaskSummaryText]). */
+    val onOpenWaiting: () -> Unit = {},
 )
 
 /**
@@ -235,6 +239,8 @@ internal fun ThreadHeaderTaskSummaryText(
     leadingSeparator: Boolean,
     style: TextStyle,
     modifier: Modifier = Modifier,
+    /** Makes the waiting label a button (web `TextLink`): one waiting task opens it, several open the pull-down. */
+    onOpenWaiting: (() -> Unit)? = null,
 ) {
     val tasksText = parts.tasks?.takeIf { it.isNotBlank() } ?: return
     val colors = RaftTheme.colors
@@ -260,7 +266,20 @@ internal fun ThreadHeaderTaskSummaryText(
             )
             Text(
                 text = waiting,
-                modifier = Modifier.testTag(ThreadHeaderTaskWaitingTestTag),
+                modifier =
+                    Modifier
+                        .testTag(ThreadHeaderTaskWaitingTestTag)
+                        .then(
+                            if (onOpenWaiting != null) {
+                                Modifier.raftClickable(
+                                    onClick = onOpenWaiting,
+                                    onClickLabel = waiting,
+                                    tier = RaftHoverTier.Subtle,
+                                )
+                            } else {
+                                Modifier
+                            },
+                        ),
                 style = style.withRaftFontWeight(FontWeight.SemiBold),
                 color = colors.attentionStrong,
                 maxLines = 1,
@@ -445,6 +464,19 @@ internal class ThreadOriginalPullController(
     val isOpen: Boolean get() = state.isOpen
 }
 
+/**
+ * A tap on the "N waiting on you" label (web #18812): one waiting task opens its conversation; several open the
+ * pull-down, whose folded list holds the message's tasks (the app has no list of only the waiting ones).
+ */
+internal fun openThreadWaitingTasks(
+    summary: ThreadTaskSummary,
+    state: ThreadOriginalPullState,
+    onOpenTask: (String) -> Unit,
+) {
+    val ids = summary.waitingTaskIds
+    if (ids.size == 1) onOpenTask(ids.single()) else if (ids.size > 1) state.setOpen(true)
+}
+
 @Composable
 internal fun rememberThreadOriginalPullController(
     threadInstanceKey: String,
@@ -453,6 +485,7 @@ internal fun rememberThreadOriginalPullController(
     timelineSlice: ThreadTimelineSlice,
     linkedTasksProjection: ThreadLinkedTasksProjection,
     keyboardUp: Boolean,
+    onOpenTask: (String) -> Unit = {},
 ): ThreadOriginalPullController {
     val state = remember(threadInstanceKey) { ThreadOriginalPullState() }
     val headerOriginal = LocalThreadHeaderOriginalState.current
@@ -483,6 +516,7 @@ internal fun rememberThreadOriginalPullController(
                 summary = summary,
                 open = state.isOpen,
                 onToggle = state::toggle,
+                onOpenWaiting = { openThreadWaitingTasks(summary, state, onOpenTask) },
             )
         } else {
             null

@@ -20,7 +20,12 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertContentDescriptionEquals
+import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -51,6 +56,7 @@ import build.raft.app.shell.RaftNativeTabBarAvatar
 import build.raft.app.thread.LocalTaskWaitingOnYouEnabled
 import build.raft.app.thread.LocalThreadHeaderMenuEventBus
 import build.raft.app.thread.LocalThreadHeaderOriginalState
+import build.raft.app.thread.openThreadWaitingTasks
 import build.raft.app.thread.RaftThreadMessageItem
 import build.raft.app.thread.RaftThreadScreenPayload
 import build.raft.app.thread.ThreadHeaderDisplayModel
@@ -231,6 +237,7 @@ class ThreadOriginalPullDownUiTest {
                     summary = summary,
                     open = pullState.isOpen,
                     onToggle = pullState::toggle,
+                    onOpenWaiting = { openThreadWaitingTasks(summary, pullState, onOpenTask) },
                 )
             CompositionLocalProvider(
                 LocalActivity provides RaftPageActivity(pager),
@@ -335,6 +342,46 @@ class ThreadOriginalPullDownUiTest {
             waitForIdle()
             onNodeWithTag(ThreadHeaderTaskSummaryTestTag, useUnmergedTree = true).assertDoesNotExist()
             onNodeWithTag(ThreadHeaderTitleChevronTestTag, useUnmergedTree = true).assertDoesNotExist()
+        }
+
+    @Test
+    fun tappingOneWaitingTaskOpensThatTaskAndLeavesPullDownClosed() =
+        runRobolectricComposeUiTest {
+            val headerState = ThreadHeaderOriginalState()
+            val pullState = ThreadOriginalPullState()
+            val opened = mutableListOf<String>()
+            showThread(headerState, pullState, onOpenTask = { opened += it })
+            onNodeWithTag(ListTag).performScrollToIndex(10)
+            waitForIdle()
+
+            onNodeWithTag(ThreadHeaderTaskWaitingTestTag, useUnmergedTree = true)
+                .assertHasClickAction()
+                .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
+                .performClick()
+            waitForIdle()
+
+            assertEquals(listOf("t1"), opened)
+            assertFalse(pullState.isOpen)
+        }
+
+    @Test
+    fun tappingSeveralWaitingTasksOpensPullDownWithTheirList() =
+        runRobolectricComposeUiTest {
+            val headerState = ThreadHeaderOriginalState()
+            val pullState = ThreadOriginalPullState()
+            val opened = mutableListOf<String>()
+            val tasks = mixedTasks.map { if (it.taskId == "t2") it.copy(assigneeIsViewer = true) else it }
+            showThread(headerState, pullState, tasks = tasks, onOpenTask = { opened += it })
+            onNodeWithTag(ListTag).performScrollToIndex(10)
+            waitForIdle()
+
+            onNodeWithText("2 waiting on you").performClick()
+            waitForIdle()
+
+            assertTrue(opened.isEmpty())
+            assertTrue(pullState.isOpen)
+            onNodeWithText("Ship build", useUnmergedTree = true).assertExists()
+            onNodeWithText("Verify rollout", useUnmergedTree = true).assertExists()
         }
 
     @Test
