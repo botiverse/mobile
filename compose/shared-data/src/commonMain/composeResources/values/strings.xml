@@ -4605,6 +4605,7 @@
     <string name="runtime_suffix_deprecated">&#160;(deprecated)</string>
     <string name="member_runtime_deprecated_warning">This agent uses a deprecated runtime. It can keep running, but new agents cannot select this runtime.</string>
     <string name="member_runtime_pi_sdk_warning">This agent uses the old Pi (Legacy SDK). It still runs as before. To move off it, switch to Built-in Pi (set an API key in Raft), or install the pi CLI (v1.4.0 or later) on this Computer and switch to Pi. It keeps its memory and files, but not the conversation in progress.</string>
+    <string name="member_runtime_deprecated_info">About this deprecated runtime</string>
     <string name="runtime_picker_recommended">Recommended</string>
     <string name="runtime_picker_limited">Limited</string>
     <string name="runtime_capability_hint_no_subagents">Slower on complex tasks.</string>

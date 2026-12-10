@@ -29,6 +29,7 @@ import build.raft.app.data.AgentDetailSnapshot
 import build.raft.app.data.AgentDetailSummary
 import build.raft.app.data.AgentProfileUpdateRequest
 import build.raft.app.data.DataResult
+import build.raft.app.data.observeRuntimeCatalogIsDeprecated
 import build.raft.app.data.PROFILE_DESCRIPTION_INVALID_CODE
 import build.raft.app.data.PROFILE_DESCRIPTION_MAX_LENGTH
 import build.raft.app.data.profileDescriptionTooLong
@@ -640,13 +641,28 @@ internal fun MembersAgentProfileHeader(
                         MemberKindBadge(member.kind)
                     }
                     if (runtimeId != null && appBot == null) {
-                        // Web `agent-profile-runtime-chip`: the DS runtime chip led by Lucide `square-terminal`.
+                        // Web `agent-profile-runtime-chip` (`botiverse/slock#18833`): the DS runtime
+                        // chip led by Lucide `square-terminal`, with ⓘ beside it when deprecated (not retired).
                         val runtimeLabel = runtimeLabelWithStatus(runtimeId, member.serverId?.value)
-                        RaftRuntimeChip(
-                            text = runtimeLabel,
-                            modifier = Modifier.raftCopyable(runtimeLabel),
-                            leadingGlyph = RaftGlyph.SquareTerminal
-                        )
+                        val runtimeDeprecated = observeRuntimeCatalogIsDeprecated(runtimeId, member.serverId?.value)
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(Modifier.weight(1f, fill = false)) {
+                                RaftRuntimeChip(
+                                    text = runtimeLabel,
+                                    modifier = Modifier.raftCopyable(runtimeLabel),
+                                    leadingGlyph = RaftGlyph.SquareTerminal
+                                )
+                            }
+                            if (runtimeDeprecated && !build.raft.app.model.isRuntimeRetired(runtimeId)) {
+                                MembersDeprecatedRuntimeInfo(
+                                    runtimeId = runtimeId,
+                                    testTag = MEMBERS_PROFILE_RUNTIME_DEPRECATED_INFO_TAG,
+                                )
+                            }
+                        }
                     }
                 }
                 if (showStatus) {

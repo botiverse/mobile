@@ -37,7 +37,8 @@ import build.raft.app.data.RuntimeAuthView
 import build.raft.app.data.SharedAppLoginsIntent
 import build.raft.app.data.SharedAppLoginsState
 import build.raft.app.data.stringDescLocaleType
-import build.raft.app.members.MEMBERS_RUNTIME_DEPRECATED_BANNER_TAG
+import build.raft.app.members.MEMBERS_RUNTIME_CONFIG_DEPRECATED_INFO_TAG
+import build.raft.app.members.MEMBERS_RUNTIME_DEPRECATED_INFO_DIALOG_TAG
 import build.raft.app.members.MembersAgentRuntimeConfigResolution
 import build.raft.app.members.MembersAgentRuntimeConfigRows
 import build.raft.app.model.RaftTimeContext
@@ -314,7 +315,9 @@ class WebParityPolish132UiTest {
             waitForIdle()
 
             onNodeWithText("Pi (Legacy SDK)\u00A0(deprecated)").assertIsDisplayed()
-            onNodeWithTag(MEMBERS_RUNTIME_DEPRECATED_BANNER_TAG).assertIsDisplayed()
+            onNodeWithText("This agent uses the old Pi (Legacy SDK).", substring = true).assertDoesNotExist()
+            onNodeWithTag(MEMBERS_RUNTIME_CONFIG_DEPRECATED_INFO_TAG).assertIsDisplayed()
+            onNodeWithTag(MEMBERS_RUNTIME_DEPRECATED_INFO_DIALOG_TAG).assertDoesNotExist()
             onNodeWithText("Reasoning").assertIsDisplayed()
             onNodeWithText("No reasoning").assertIsDisplayed()
             onNodeWithText("Provider").assertIsDisplayed()
