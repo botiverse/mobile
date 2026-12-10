@@ -1,10 +1,15 @@
 /*
  * Patches the classes.jar of the official androidx.compose.foundation:foundation-android:1.12.1 AAR:
- * two private methods get an entry guard, every other entry and every other class stays as it is.
+ * four methods get an entry guard, every other entry and every other class stays as it is.
  * See README.md in this directory.
  *
  *   TextFieldCoreModifierNode.startCursorJob()V                          if (!isAttached) return
  *   SelectableTextAnnotatedStringNode.retrievePinnableContainer()        if (!isAttached) return null
+ *   TextFieldSizeNode.update(TextStyle)V                                 if (!isAttached) return
+ *   TextFieldSizeConstrainerNode.update(TextStyle, int, int, boolean, HeightForSingleLineFieldProvider)V
+ *       if (!isAttached) { this.textStyle = textStyle; this.minLines = minLines;
+ *           this.maxLines = maxLines; this.singleLine = singleLine;
+ *           this.singleLineHeightProvider = singleLineHeightProvider; return }
  *
  * Usage (JDK 21 single-file source launcher, org.ow2.asm:asm 9.x on the class path):
  *
@@ -16,11 +21,15 @@
  *   aload_0; invokevirtual <this class>.isAttached()Z; ifne BODY; return   (aconst_null; areturn)
  *   BODY: same_frame
  *
+ * A guard that keeps the arguments first stores each of them in its field with
+ * `aload_0; <x>load N; putfield <this class>.<field>` (the field references are already in the
+ * constant pool), then returns.
+ *
  * Stack map frames: the ClassWriter computes nothing (flags 0). It is built from the ClassReader, so
  * the constant pool is copied as is (the isAttached reference is appended) and every other method is
  * copied byte for byte. In the patched method the original frames are passed through, and the
- * guard adds one explicit F_SAME frame at BODY: there the locals are just `this` and the stack is
- * empty, as at method entry, which is what F_SAME means for the first frame. COMPUTE_FRAMES would
+ * guard adds one explicit F_SAME frame at BODY: there the locals are `this` and the arguments and
+ * the stack is empty, as at method entry, which is what F_SAME means for the first frame. COMPUTE_FRAMES would
  * recompute the frames of the whole method, and merging reference types needs the class hierarchy
  * (Compose UI, coroutines, the Android SDK) or a getCommonSuperClass guess that can produce frames
  * the verifier rejects; this ClassWriter fails if it is ever asked for a common super class.
@@ -64,8 +73,18 @@ public final class RaftAttachGuardPatch {
     private static final String GUARD_NAME = "isAttached";
     private static final String GUARD_DESCRIPTOR = "()Z";
 
-    /** A private instance method of {@code owner} that gets the guard; {@code owner} is also the call's owner. */
-    private record Target(String owner, String method, String descriptor) {
+    /** An argument the guard stores in a field before it returns: {@code aload_0; <load> slot; putfield}. */
+    private record Store(int load, int slot, String field, String fieldDescriptor) {}
+
+    /**
+     * An instance method of {@code owner} that gets the guard; {@code owner} is also the call's owner.
+     * {@code stores}: the arguments the guard keeps in their fields before it returns (void only).
+     */
+    private record Target(String owner, String method, String descriptor, List<Store> stores) {
+        Target(String owner, String method, String descriptor) {
+            this(owner, method, descriptor, List.of());
+        }
+
         String entry() {
             return owner + ".class";
         }
@@ -87,7 +106,19 @@ public final class RaftAttachGuardPatch {
             new Target("androidx/compose/foundation/text/input/internal/TextFieldCoreModifierNode",
                     "startCursorJob", "()V"),
             new Target("androidx/compose/foundation/text/modifiers/SelectableTextAnnotatedStringNode",
-                    "retrievePinnableContainer", "()Landroidx/compose/ui/layout/PinnableContainer;"));
+                    "retrievePinnableContainer", "()Landroidx/compose/ui/layout/PinnableContainer;"),
+            new Target("androidx/compose/foundation/text/TextFieldSizeNode",
+                    "update", "(Landroidx/compose/ui/text/TextStyle;)V"),
+            new Target("androidx/compose/foundation/text/TextFieldSizeConstrainerNode",
+                    "update", "(Landroidx/compose/ui/text/TextStyle;IIZ"
+                            + "Landroidx/compose/foundation/text/input/internal/HeightForSingleLineFieldProvider;)V",
+                    List.of(
+                            new Store(Opcodes.ALOAD, 1, "textStyle", "Landroidx/compose/ui/text/TextStyle;"),
+                            new Store(Opcodes.ILOAD, 2, "minLines", "I"),
+                            new Store(Opcodes.ILOAD, 3, "maxLines", "I"),
+                            new Store(Opcodes.ILOAD, 4, "singleLine", "Z"),
+                            new Store(Opcodes.ALOAD, 5, "singleLineHeightProvider",
+                                    "Landroidx/compose/foundation/text/input/internal/HeightForSingleLineFieldProvider;"))));
 
     private static final class PatchException extends RuntimeException {
         PatchException(String message) {
@@ -241,6 +272,11 @@ public final class RaftAttachGuardPatch {
             super.visitVarInsn(Opcodes.ALOAD, 0);
             super.visitMethodInsn(Opcodes.INVOKEVIRTUAL, target.owner(), GUARD_NAME, GUARD_DESCRIPTOR, false);
             super.visitJumpInsn(Opcodes.IFNE, body);
+            for (Store store : target.stores()) {
+                super.visitVarInsn(Opcodes.ALOAD, 0);
+                super.visitVarInsn(store.load(), store.slot());
+                super.visitFieldInsn(Opcodes.PUTFIELD, target.owner(), store.field(), store.fieldDescriptor());
+            }
             if (target.returnsVoid()) {
                 super.visitInsn(Opcodes.RETURN);
             } else {
@@ -248,7 +284,7 @@ public final class RaftAttachGuardPatch {
                 super.visitInsn(Opcodes.ARETURN);
             }
             super.visitLabel(body);
-            // Locals [this], empty stack: the same as the implicit frame at method entry.
+            // Locals [this, arguments], empty stack: the same as the implicit frame at method entry.
             super.visitFrame(Opcodes.F_SAME, 0, null, 0, null);
         }
 
@@ -344,16 +380,18 @@ public final class RaftAttachGuardPatch {
             if (!emitted) {
                 throw new PatchException(target.label() + ": method has no instructions");
             }
-            // The guard needs one stack slot; max_locals is unchanged (it only reads local 0).
-            super.visitMaxs(Math.max(maxStack, 1), maxLocals);
+            // The guard needs one stack slot, two with stores; max_locals is unchanged (it reads only
+            // `this` and the arguments).
+            super.visitMaxs(Math.max(maxStack, target.stores().isEmpty() ? 1 : 2), maxLocals);
         }
     }
 
     /** The first instructions and frames of the target method, and what sits at its offset 0. */
     private static final class EntryShape extends ClassVisitor {
-        private static final int HEAD = 6;
+        private static final int HEAD = 32;
         private final Target target;
         private final List<String> head = new ArrayList<>();
+        private final Map<String, Integer> fields = new LinkedHashMap<>();
         private int found;
         private int access;
         private boolean frameAtEntry;
@@ -368,6 +406,13 @@ public final class RaftAttachGuardPatch {
             EntryShape shape = new EntryShape(target);
             reader.accept(shape, 0);
             return shape;
+        }
+
+        @Override
+        public org.objectweb.asm.FieldVisitor visitField(
+                int access, String name, String descriptor, String signature, Object value) {
+            fields.put(name + ":" + descriptor, access);
+            return null;
         }
 
         @Override
@@ -502,6 +547,16 @@ public final class RaftAttachGuardPatch {
             if (!target.returnsVoid() && !target.returnType().startsWith("L") && !target.returnType().startsWith("[")) {
                 throw new PatchException(what + " returns a primitive: the guard can only return nothing or null");
             }
+            if (!target.stores().isEmpty() && !target.returnsVoid()) {
+                throw new PatchException(what + ": a guard with stores must return nothing");
+            }
+            for (Store store : target.stores()) {
+                Integer fieldAccess = fields.get(store.field() + ":" + store.fieldDescriptor());
+                if (fieldAccess == null || (fieldAccess & (Opcodes.ACC_STATIC | Opcodes.ACC_FINAL)) != 0) {
+                    throw new PatchException(what + ": " + target.owner() + " has no non-final instance field "
+                            + store.field() + ":" + store.fieldDescriptor());
+                }
+            }
             if (head.size() >= 2
                     && head.get(0).equals("VAR " + Opcodes.ALOAD + " 0")
                     && head.get(1).startsWith("METHOD " + Opcodes.INVOKEVIRTUAL + " ")
@@ -521,6 +576,12 @@ public final class RaftAttachGuardPatch {
                     "VAR " + Opcodes.ALOAD + " 0",
                     "METHOD " + Opcodes.INVOKEVIRTUAL + " " + target.owner() + "." + GUARD_NAME + GUARD_DESCRIPTOR,
                     "JUMP " + Opcodes.IFNE));
+            for (Store store : target.stores()) {
+                expected.add("VAR " + Opcodes.ALOAD + " 0");
+                expected.add("VAR " + store.load() + " " + store.slot());
+                expected.add("FIELD " + Opcodes.PUTFIELD + " " + target.owner() + "." + store.field() + ":"
+                        + store.fieldDescriptor());
+            }
             if (target.returnsVoid()) {
                 expected.add("INSN " + Opcodes.RETURN);
             } else {

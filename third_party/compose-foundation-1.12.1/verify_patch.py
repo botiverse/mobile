@@ -5,7 +5,7 @@ Fails unless, compared with the official files:
   * the AAR has the same entries in the same order, with the same bytes, compression method and
     timestamp, except the content of classes.jar;
   * classes.jar has the same entries in the same order, with the same bytes, compression method and
-    timestamp, except the two patched classes (TARGETS);
+    timestamp, except the four patched classes (TARGETS);
   * in each patched class file only these parts differ:
       - constant-pool entries appended for `<this class>.isAttached:()Z` (nothing else is appended,
         and the original entries keep their bytes and indices);
@@ -13,14 +13,18 @@ Fails unless, compared with the official files:
         bytecode, byte for byte; line numbers, local variables and exception ranges move by the
         guard's length (those that start at offset 0 keep covering the guard); the stack map table
         is the original one plus one same_frame right after the guard; max_stack is unchanged
-        (the guard needs one slot);
+        (the guard needs one slot, two when it stores arguments);
     every other method, every field and every class attribute is byte-identical;
-  * the `javap -c -p` listings of the two classes (written by the workflow) are identical outside
+  * the `javap -c -p` listings of the four classes (written by the workflow) are identical outside
     the target method, and the target method lists the guard and then the original instructions,
     moved by the guard's length.
 
 The guard is what kotlinc emits for `if (!isAttached) return` (`return null` for an object result):
     aload_0; invokevirtual <this class>.isAttached:()Z; ifne <body>; return | aconst_null, areturn
+A target with stores keeps those arguments in their fields before it returns
+(`if (!isAttached) { this.a = a; ...; return }`), each with `aload_0; <x>load <slot>; putfield` through
+a Fieldref the official class already has:
+    aload_0; invokevirtual isAttached:()Z; ifne <body>; (aload_0; xload N; putfield #F)...; return
 
 Usage: verify_patch.py OFFICIAL_AAR PATCHED_AAR JAVAP_DIR
          JAVAP_DIR holds <class>.official.txt and <class>.patched.txt (`javap -c -p <class>`)
@@ -43,15 +47,27 @@ from collections import Counter
 from pathlib import Path
 
 CLASSES_JAR = "classes.jar"
-# class file entry -> (method name, descriptor); the guard's result is `return` for ()V, else null.
+HEIGHT_PROVIDER = "Landroidx/compose/foundation/text/input/internal/HeightForSingleLineFieldProvider;"
+# class file entry -> (method name, descriptor, stores); the guard's result is `return` for a void
+# method, else null. stores: (load kind "a" | "i", local slot, field name, field descriptor), in order.
 TARGETS = {
     "androidx/compose/foundation/text/input/internal/TextFieldCoreModifierNode.class":
-        ("startCursorJob", "()V"),
+        ("startCursorJob", "()V", ()),
     "androidx/compose/foundation/text/modifiers/SelectableTextAnnotatedStringNode.class":
-        ("retrievePinnableContainer", "()Landroidx/compose/ui/layout/PinnableContainer;"),
+        ("retrievePinnableContainer", "()Landroidx/compose/ui/layout/PinnableContainer;", ()),
+    "androidx/compose/foundation/text/TextFieldSizeNode.class":
+        ("update", "(Landroidx/compose/ui/text/TextStyle;)V", ()),
+    "androidx/compose/foundation/text/TextFieldSizeConstrainerNode.class":
+        ("update", f"(Landroidx/compose/ui/text/TextStyle;IIZ{HEIGHT_PROVIDER})V", (
+            ("a", 1, "textStyle", "Landroidx/compose/ui/text/TextStyle;"),
+            ("i", 2, "minLines", "I"),
+            ("i", 3, "maxLines", "I"),
+            ("i", 4, "singleLine", "Z"),
+            ("a", 5, "singleLineHeightProvider", HEIGHT_PROVIDER),
+        )),
 }
 GUARD_NAME, GUARD_DESCRIPTOR = "isAttached", "()Z"
-UTF8, CLASS, METHODREF, NAME_AND_TYPE = 1, 7, 10, 12
+UTF8, CLASS, FIELDREF, METHODREF, NAME_AND_TYPE = 1, 7, 9, 10, 12
 BRANCHES = {"ifeq", "ifne", "iflt", "ifge", "ifgt", "ifle", "if_icmpeq", "if_icmpne", "if_icmplt",
             "if_icmpge", "if_icmpgt", "if_icmple", "if_acmpeq", "if_acmpne", "goto", "jsr", "ifnull",
             "ifnonnull", "goto_w", "jsr_w"}
@@ -61,10 +77,35 @@ class Mismatch(Exception):
     pass
 
 
-def guard_bytes(methodref: int, returns_void: bool, jump: int = 0x9A) -> bytes:
-    """aload_0; invokevirtual #methodref; ifne +4|+5; return | aconst_null, areturn."""
-    head = bytes([0x2A, 0xB6, methodref >> 8, methodref & 0xFF, jump])
-    return head + (bytes([0x00, 0x04, 0xB1]) if returns_void else bytes([0x00, 0x05, 0x01, 0xB0]))
+def load_insn(kind: str, slot: int) -> tuple[bytes, str, str]:
+    """The shortest load of a local, as ASM writes it: (bytes, javap mnemonic, javap operand)."""
+    if slot < 4:
+        return bytes([{"a": 0x2A, "i": 0x1A}[kind] + slot]), f"{kind}load_{slot}", ""
+    return bytes([{"a": 0x19, "i": 0x15}[kind], slot]), f"{kind}load", str(slot)
+
+
+def guard_bytes(methodref: int, returns_void: bool, jump: int = 0x9A,
+                stores: tuple = (), fieldrefs: list[int] | tuple = ()) -> bytes:
+    """aload_0; invokevirtual #methodref; ifne BODY; (aload_0; xload; putfield)...; return | aconst_null, areturn."""
+    tail = b"".join(bytes([0x2A]) + load_insn(kind, slot)[0] + bytes([0xB5, ref >> 8, ref & 0xFF])
+                    for (kind, slot, _, _), ref in zip(stores, fieldrefs))
+    tail += bytes([0xB1]) if returns_void else bytes([0x01, 0xB0])
+    offset = 3 + len(tail)  # from the ifne at 4 to BODY
+    return bytes([0x2A, 0xB6, methodref >> 8, methodref & 0xFF, jump, offset >> 8, offset & 0xFF]) + tail
+
+
+def field_refs(cf: "ClassFile", stores: tuple) -> list[int]:
+    """The official Fieldref of each stored field (this class, name, descriptor; a declared field)."""
+    this = cf.class_name()
+    refs = []
+    for _, _, name, descriptor in stores:
+        hits = [i for i in range(1, len(cf.pool)) if cf.describe(i) == ("Fieldref", this, name, descriptor)]
+        if len(hits) != 1:
+            raise Mismatch(f"{len(hits)} Fieldref entries for {this}.{name}:{descriptor} in the official class")
+        if (name, descriptor) not in cf.fields:
+            raise Mismatch(f"{this} declares no field {name}:{descriptor}")
+        refs.append(hits[0])
+    return refs
 
 
 # ---------------------------------------------------------------- class files
@@ -123,8 +164,10 @@ class ClassFile:
         r.take(6)  # access_flags, this_class, super_class
         self.this_class = struct.unpack_from(">H", data, self.pool_end + 2)[0]
         r.take(2 * r.u2())  # interfaces
+        self.fields: set[tuple[str, str]] = set()
         for _ in range(r.u2()):  # fields
-            r.take(6)
+            r.take(2)
+            self.fields.add((self.utf8(r.u2()), self.utf8(r.u2())))
             self._attributes(r)
         self.methods_start = r.pos
         self.methods: list[tuple[str, str, bytes, list[tuple[str, bytes]]]] = []
@@ -164,9 +207,9 @@ class ClassFile:
         if tag == NAME_AND_TYPE:
             name, descriptor = struct.unpack_from(">HH", raw, 1)
             return ("NameAndType", self.utf8(name), self.utf8(descriptor))
-        if tag == METHODREF:
+        if tag in (FIELDREF, METHODREF):
             owner, nat = struct.unpack_from(">HH", raw, 1)
-            return ("Methodref", self.describe(owner)[1], *self.describe(nat)[1:])
+            return ("Fieldref" if tag == FIELDREF else "Methodref", self.describe(owner)[1], *self.describe(nat)[1:])
         return (f"tag {tag}", raw.hex())
 
     def class_name(self) -> str:
@@ -234,8 +277,9 @@ def shift_items(items, move):
     return items
 
 
-def compare_class(official: bytes, patched: bytes, method: str, descriptor: str) -> tuple[int, int, int]:
-    """Returns (guard methodref index, guard length, original instruction bytes)."""
+def compare_class(official: bytes, patched: bytes, method: str, descriptor: str,
+                  stores: tuple = ()) -> tuple[int, int, int, list[int]]:
+    """Returns (guard methodref index, guard length, original instruction bytes, store fieldrefs)."""
     o, p = ClassFile(official), ClassFile(patched)
     if official[4:8] != patched[4:8]:
         raise Mismatch("class file version differs")
@@ -279,7 +323,10 @@ def compare_class(official: bytes, patched: bytes, method: str, descriptor: str)
     ref = struct.unpack_from(">H", p_code, 2)[0]
     if p.describe(ref) != ("Methodref", this, GUARD_NAME, GUARD_DESCRIPTOR):
         raise Mismatch(f"{method}: the guard calls #{ref} {p.describe(ref)}, not {this}.isAttached:()Z")
-    guard = guard_bytes(ref, returns_void)
+    if stores and not returns_void:
+        raise Mismatch(f"{method}: a guard with stores must return nothing")
+    fieldrefs = field_refs(o, stores)
+    guard = guard_bytes(ref, returns_void, stores=stores, fieldrefs=fieldrefs)
     if p_code != guard + o_code:
         raise Mismatch(f"{method}: bytecode is not the guard {guard.hex()} followed by the original bytecode")
     g = len(guard)
@@ -287,8 +334,9 @@ def compare_class(official: bytes, patched: bytes, method: str, descriptor: str)
     def move(offset: int) -> int:
         return offset if offset == 0 else offset + g
 
-    if (p_stack, p_locals) != (max(o_stack, 1), o_locals):
-        raise Mismatch(f"{method}: max_stack/max_locals {p_stack}/{p_locals}, expected {max(o_stack, 1)}/{o_locals}")
+    need = 2 if stores else 1
+    if (p_stack, p_locals) != (max(o_stack, need), o_locals):
+        raise Mismatch(f"{method}: max_stack/max_locals {p_stack}/{p_locals}, expected {max(o_stack, need)}/{o_locals}")
     if p_handlers != [(move(s), move(e), move(h), t) for s, e, h, t in o_handlers]:
         raise Mismatch(f"{method}: exception table does not match the original moved by {g}")
     o_names = [n for n, _ in o_sub if n != "StackMapTable"]
@@ -314,7 +362,7 @@ def compare_class(official: bytes, patched: bytes, method: str, descriptor: str)
             raise Mismatch(f"{method}: Code attribute {name} is not supported by this check")
         if p_info != want:
             raise Mismatch(f"{method}: {name} does not match the original moved by {g}")
-    return ref, g, len(o_code)
+    return ref, g, len(o_code), fieldrefs
 
 
 # ---------------------------------------------------------------- javap listings
@@ -323,11 +371,31 @@ JAVAP_INSN = re.compile(r"^\s+(\d+): (\S+)(?: +(.*))?$")
 JAVAP_HANDLER = re.compile(r"^(\d+)\s+(\d+)\s+(\d+)\s+(.+)$")
 
 
-def javap_block(lines: list[str], method: str) -> tuple[int, int]:
-    signature = re.compile(r"^  \S.* " + re.escape(method) + r"\(\);$")
+PRIMITIVES = {"Z": "boolean", "B": "byte", "C": "char", "S": "short", "I": "int", "J": "long", "F": "float",
+              "D": "double"}
+
+
+def javap_parameters(descriptor: str) -> str:
+    """(Lfoo/Bar;IZ)V -> foo.Bar, int, boolean: the parameter list as `javap` prints it."""
+    params, i, inner = [], 0, descriptor[1:descriptor.index(")")]
+    while i < len(inner):
+        dims = 0
+        while inner[i] == "[":
+            dims, i = dims + 1, i + 1
+        if inner[i] == "L":
+            end = inner.index(";", i)
+            name, i = inner[i + 1:end].replace("/", "."), end + 1
+        else:
+            name, i = PRIMITIVES[inner[i]], i + 1
+        params.append(name + "[]" * dims)
+    return ", ".join(params)
+
+
+def javap_block(lines: list[str], method: str, descriptor: str = "()") -> tuple[int, int]:
+    signature = re.compile(r"^  \S.* " + re.escape(method) + r"\(" + re.escape(javap_parameters(descriptor)) + r"\);$")
     hits = [i for i, line in enumerate(lines) if signature.match(line)]
     if len(hits) != 1:
-        raise Mismatch(f"javap: {len(hits)} listings of {method}()")
+        raise Mismatch(f"javap: {len(hits)} listings of {method}({javap_parameters(descriptor)})")
     end = hits[0] + 1
     while end < len(lines) and lines[end].strip() and lines[end] != "}":
         end += 1
@@ -358,10 +426,11 @@ def javap_code(block: list[str]) -> tuple[list[tuple[int, str, str]], list[tuple
     return instructions, handlers
 
 
-def compare_javap(official: str, patched: str, method: str, ref: int, g: int, returns_void: bool) -> int:
+def compare_javap(official: str, patched: str, method: str, ref: int, g: int, returns_void: bool,
+                  descriptor: str = "()", stores: tuple = (), fieldrefs: list[int] | tuple = ()) -> int:
     o_lines, p_lines = official.splitlines(), patched.splitlines()
-    o_start, o_end = javap_block(o_lines, method)
-    p_start, p_end = javap_block(p_lines, method)
+    o_start, o_end = javap_block(o_lines, method, descriptor)
+    p_start, p_end = javap_block(p_lines, method, descriptor)
     if o_lines[:o_start] != p_lines[:p_start] or o_lines[o_end:] != p_lines[p_end:]:
         raise Mismatch(f"javap: the listing differs outside {method}()")
     if o_lines[o_start] != p_lines[p_start]:
@@ -370,7 +439,13 @@ def compare_javap(official: str, patched: str, method: str, ref: int, g: int, re
     p_insns, p_handlers = javap_code(p_lines[p_start:p_end])
     guard = [(0, "aload_0", ""), (1, "invokevirtual", f"#{ref} // Method {GUARD_NAME}:{GUARD_DESCRIPTOR}"),
              (4, "ifne", str(g))]
-    guard += [(7, "return", "")] if returns_void else [(7, "aconst_null", ""), (8, "areturn", "")]
+    pc = 7
+    for (kind, slot, name, field_descriptor), field in zip(stores, fieldrefs):
+        load, mnemonic, operand = load_insn(kind, slot)
+        guard += [(pc, "aload_0", ""), (pc + 1, mnemonic, operand),
+                  (pc + 1 + len(load), "putfield", f"#{field} // Field {name}:{field_descriptor}")]
+        pc += 4 + len(load)
+    guard += [(pc, "return", "")] if returns_void else [(pc, "aconst_null", ""), (pc + 1, "areturn", "")]
 
     def move(offset: int) -> int:
         return offset if offset == 0 else offset + g
@@ -439,13 +514,15 @@ def verify(official_aar: bytes, patched_aar: bytes, javap: dict[str, tuple[str, 
     except (Mismatch, zipfile.BadZipFile) as error:
         return [str(error)]
     errors = []
-    for entry, (method, descriptor) in TARGETS.items():
+    for entry, (method, descriptor, stores) in TARGETS.items():
         try:
-            ref, g, size = compare_class(*classes[entry], method, descriptor)
-            print(f"[ok  ] {entry}: {method}{descriptor} = {g}-byte guard (isAttached via #{ref}) + the "
+            ref, g, size, fieldrefs = compare_class(*classes[entry], method, descriptor, stores)
+            kept = f", keeping {', '.join(s[2] for s in stores)}" if stores else ""
+            print(f"[ok  ] {entry}: {method}{descriptor} = {g}-byte guard (isAttached via #{ref}{kept}) + the "
                   f"original {size} bytes; frames, line numbers and locals moved by {g}; rest byte-identical")
             if javap is not None:
-                count = compare_javap(*javap[entry], method, ref, g, descriptor.endswith(")V"))
+                count = compare_javap(*javap[entry], method, ref, g, descriptor.endswith(")V"), descriptor,
+                                      stores, fieldrefs)
                 print(f"[ok  ] javap {entry}: only {method}() changed: the guard, then the original "
                       f"{count} instructions moved by {g}")
         except (Mismatch, KeyError, IndexError, ValueError, struct.error) as error:
@@ -477,15 +554,16 @@ def main(argv: list[str]) -> int:
         print(f"FAIL {error}", file=sys.stderr)
     if errors:
         return 1
-    print("OK: the patched AAR is the official one plus the two isAttached guards")
+    print(f"OK: the patched AAR is the official one plus the {len(TARGETS)} isAttached guards")
     return 0
 
 
 # ---------------------------------------------------------------- self-test
 
 
-def reference_patch(official: bytes, method: str, descriptor: str, *, jump: int = 0x9A, frame: bool = True,
-                    frame_at: int = 0, move_debug: bool = True, extra_utf8: bytes = b"") -> bytes:
+def reference_patch(official: bytes, method: str, descriptor: str, stores: tuple = (), *, jump: int = 0x9A,
+                    frame: bool = True, frame_at: int = 0, move_debug: bool = True, extra_utf8: bytes = b"",
+                    drop_store: bool = False) -> bytes:
     """What RaftAttachGuardPatch.java writes (ASM ClassWriter(reader, 0)), plus knobs to break it."""
     cf = ClassFile(official)
     pool = list(cf.pool)
@@ -510,7 +588,8 @@ def reference_patch(official: bytes, method: str, descriptor: str, *, jump: int 
     _, _, raw, attributes = cf.methods[index]
     code_info = dict(attributes)["Code"]
     max_stack, max_locals, code, handlers, sub = parse_code(cf, code_info)
-    guard = guard_bytes(ref, descriptor.endswith(")V"), jump)
+    kept = stores[:-1] if drop_store else stores
+    guard = guard_bytes(ref, descriptor.endswith(")V"), jump, kept, field_refs(cf, kept))
     g = len(guard)
 
     def move(offset: int) -> int:
@@ -551,7 +630,7 @@ def reference_patch(official: bytes, method: str, descriptor: str, *, jump: int 
     if extra_utf8:
         find_or_add(bytes([UTF8]) + struct.pack(">H", len(extra_utf8)) + extra_utf8)
     new_code = guard + code
-    code_out = struct.pack(">HHI", max(max_stack, 1), max_locals, len(new_code)) + new_code
+    code_out = struct.pack(">HHI", max(max_stack, 2 if kept else 1), max_locals, len(new_code)) + new_code
     code_out += struct.pack(">H", len(handlers)) + b"".join(
         struct.pack(">HHHH", move(s), move(e), move(h), t) for s, e, h, t in handlers)
     code_out += struct.pack(">H", len(out_sub)) + b"".join(struct.pack(">HI", n, len(i)) + i for n, i in out_sub)
@@ -616,6 +695,7 @@ def self_test(official_aar: bytes) -> int:
 
     first = next(iter(TARGETS))
     second = list(TARGETS)[1]
+    storing = next(entry for entry, target in TARGETS.items() if target[2])
     other_class = next(n for n in names if n.endswith(".class") and n not in TARGETS)
     with zipfile.ZipFile(io.BytesIO(jar)) as z:
         other_bytes = z.read(other_class)
@@ -624,7 +704,7 @@ def self_test(official_aar: bytes) -> int:
     tweaked_method = bytearray(official[first])
     # Flip the last byte of the first method's first instruction stream (a different, untouched method).
     cf = ClassFile(official[first])
-    target_index = next(i for i, m in enumerate(cf.methods) if m[:2] == TARGETS[first])
+    target_index = next(i for i, m in enumerate(cf.methods) if m[:2] == TARGETS[first][:2])
     other_index = 0 if target_index != 0 else 1
     method_offset = cf.methods_start + 2 + sum(len(m[2]) for m in cf.methods[:other_index])
     code_offset = official[first].index(dict(cf.methods[other_index][3])["Code"], method_offset)
@@ -637,6 +717,8 @@ def self_test(official_aar: bytes) -> int:
         ("stack map frame one byte late", build({"frame_at": 1}, broken=first), False),
         ("line numbers and locals not moved", build({"move_debug": False}, broken=first), False),
         ("unrelated constant appended", build({"extra_utf8": b"raft"}, broken=second), False),
+        ("guard keeps one argument fewer", build({"drop_store": True}, broken=storing), False),
+        ("stores' guard jumps with ifeq", build({"jump": 0x99}, broken=storing), False),
         ("another method changed", build(jar_replace={first: reference_patch(bytes(tweaked_method), *TARGETS[first])}), False),
         ("another class changed", build(jar_replace={other_class: other_bytes + b"\0"}), False),
         ("a target class left unpatched", build(jar_replace={second: official[second]}), False),
@@ -654,7 +736,7 @@ def self_test(official_aar: bytes) -> int:
         javap = listings(good)
         o_text, p_text = javap[first]
         lines = p_text.splitlines()
-        start, _ = javap_block(lines, TARGETS[first][0])
+        start, _ = javap_block(lines, *TARGETS[first][:2])
         lines[start + 4] = lines[start + 4].replace("ifne", "ifeq")  # signature, Code:, aload_0, invokevirtual, ifne
         broken = {**javap, first: (o_text, "\n".join(lines) + "\n")}
         broken_outside = {**javap, second: (javap[second][0], javap[second][1] + "// extra line\n")}
