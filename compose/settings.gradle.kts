@@ -158,7 +158,7 @@ dependencyResolutionManagement {
         }
     }
 
-    // Android only: the patched androidx Compose foundation AAR, two isAttached guards for the
+    // Android only: the patched androidx Compose foundation AAR, four isAttached guards for the
     // detached-node crash (third_party/compose-foundation-1.12.1/README.md). Only this module at the
     // patched version comes from here; foundation-android at any other version and every other
     // androidx artifact stay on Google Maven. The version is raft.composeFoundationPatch.version in

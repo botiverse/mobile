@@ -60,7 +60,9 @@ reaches the moved, detached node. Four foundation nodes then read a CompositionL
 `ThreadSelectableTextStackMoveUiTest` (`compose/shared/src/androidUnitTest`) reproduced the selection
 crash on the official foundation 1.12.1 (a plain `SelectionContainer` in a lazy list row, pushed
 over while the row changes on every frame); it runs against the patched AAR now and checks that the
-move completes.
+move completes. `ThreadTextFieldStackMoveUiTest` does the same for a text field whose text style
+changes in the frame of the push (`BasicTextField(value)` and `BasicTextField(state)`); it threw from
+`TextFieldSizeNode.update` on `-raft.1`.
 
 ### What the patch changes
 
@@ -192,18 +194,18 @@ Android only; iOS and desktop keep the official JetBrains foundation (`org.jetbr
 never requests `androidx.compose.foundation:foundation-android`).
 
 - `compose/gradle.properties`: `raft.composeFoundationPatch.composeMultiplatform=1.12.2` (the Compose
-  Multiplatform version whose Android foundation is `base`), `base=1.12.1`, `version=1.12.1-raft.1`
+  Multiplatform version whose Android foundation is `base`), `base=1.12.1`, `version=1.12.1-raft.2`
   and `sha256.foundation-android`, the SHA-256 of the published `.aar`
-  (`e8bc23becabe5f12f068f7892d3ec197be3728bbbea42cbea4bb469dfe0bf61b`, publish run 44880491311).
+  (`2a34a0fe175edd7594f0b93146b523c5216f4ed3c817b0a67a13ab53e69a812a`, publish run 48594089347; `-raft.1` was `e8bc23be…f61b`, publish run 44880491311).
 - `compose/settings.gradle.kts`: the repository `RaftArtifactsComposeFoundationPatch`, exclusive for
   `foundation-android` at exactly the patched version; every other version and artifact stays on
   Google Maven.
 - `compose/build.gradle.kts`: every configuration of every project that asks for
-  `foundation-android:1.12.1` gets `1.12.1-raft.1`: the root `foundation` module's `available-at`
+  `foundation-android:1.12.1` gets `1.12.1-raft.2`: the root `foundation` module's `available-at`
   redirect, the androidx Compose BOM's constraint and any direct request alike.
   `verifyComposeFoundationPatch` resolves the Android runtime classpaths of `:androidApp` (all of
   them: they hold every module's dependencies) and `:shared` (its Robolectric tests'), and fails
-  unless `foundation-android` resolves at `1.12.1-raft.1` with that SHA-256. Any other version means
+  unless `foundation-android` resolves at `1.12.1-raft.2` with that SHA-256. Any other version means
   a Compose upgrade left the patch behind, and the build fails saying to re-make the patch for that
   version or remove the pin. Every `preBuild` of those projects depends on it, and test.yml,
   android-release.yml and android-alpha.yml also call `:verifyComposeFoundationPatch`.
@@ -214,4 +216,6 @@ The workflow proves that the published AAR is Google's 1.12.1 plus exactly the f
 stack map frames that match the bytecode. It does not run the patched code. The app pin does: the
 Android CI builds compile and dex these classes, `verifyComposeFoundationPatch` checks that the
 classpaths carry the published bytes, and `ThreadSelectableTextStackMoveUiTest`, whose plain
-`SelectionContainer` case threw on the official foundation, checks that the stack move completes.
+`SelectionContainer` case threw on the official foundation, checks that the stack move completes;
+`ThreadTextFieldStackMoveUiTest`, which threw from `TextFieldSizeNode.update` on `-raft.1`, checks the
+same for text fields whose style changes during the move.
