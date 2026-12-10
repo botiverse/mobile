@@ -1,5 +1,6 @@
 #import <XCTest/XCTest.h>
 #import "../iosApp/FDFullscreenPopGesture/UINavigationController+FDFullscreenPopGesture.h"
+#import <objc/runtime.h>
 
 // Supply deterministic touch/motion input to the real navigation delegate.
 // Recognition ordering is asserted through UIKit's delegate contract; these
@@ -127,6 +128,43 @@
     XCTAssertFalse([self receiveTouchInView:field x:10]);
     XCTAssertFalse([self.popDelegate gestureRecognizerShouldBegin:self.pan]);
     XCTAssertFalse([self contentPanWaitsForPop:list.panGestureRecognizer]);
+}
+
+/// A view that adopts UITextInput for selection only, like WKWebView's content view or PDFKit's
+/// page views (the protocol is added at runtime: only the conformance check is exercised).
+static Class RaftInteractivePopSelectionOnlyTextInputViewClass(void) {
+    static Class cls;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        cls = objc_allocateClassPair(UIView.class, "RaftInteractivePopSelectionOnlyTextInputView", 0);
+        class_addProtocol(cls, @protocol(UITextInput));
+        objc_registerClassPair(cls);
+    });
+    return cls;
+}
+
+- (void)testUnfocusedSelectionOnlyTextInputKeepsTheBackSwipe {
+    // #wg-mobile-sync:#503: a PDF (PDFKit) or a web page (WKWebView) under the finger is content,
+    // not a text field: the back swipe starts over it, and the content's scroll pan waits for it.
+    UIScrollView *scroll = [self addScrollViewWithContentSize:CGSizeMake(402, 4000) toView:self.page.view];
+    UIView *content = [[RaftInteractivePopSelectionOnlyTextInputViewClass() alloc] initWithFrame:CGRectMake(0, 0, 402, 4000)];
+    XCTAssertTrue([content conformsToProtocol:@protocol(UITextInput)]);
+    [scroll addSubview:content];
+    const CGFloat starts[] = {10, 100};
+    for (NSUInteger i = 0; i < 2; i++) {
+        XCTAssertTrue([self receiveTouchInView:content x:starts[i]]);
+        XCTAssertTrue([self.popDelegate gestureRecognizerShouldBegin:self.pan]);
+        XCTAssertTrue([self contentPanWaitsForPop:scroll.panGestureRecognizer]);
+    }
+}
+
+- (void)testUIKitTextViewsKeepTheirGesturesEvenUnfocused {
+    UITextView *text = [[UITextView alloc] initWithFrame:CGRectMake(0, 0, 402, 200)];
+    text.editable = NO;
+    [self.page.view addSubview:text];
+    XCTAssertFalse(text.isFirstResponder);
+    XCTAssertFalse([self receiveTouchInView:text x:100]);
+    XCTAssertFalse([self.popDelegate gestureRecognizerShouldBegin:self.pan]);
 }
 
 - (void)testScrollableHorizontalContentKeepsRightwardMotionUntilLeadingBoundary {
