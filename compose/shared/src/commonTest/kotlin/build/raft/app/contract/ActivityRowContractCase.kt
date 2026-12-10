@@ -71,6 +71,12 @@ internal data class ActivityRowServed(
     val position: String?,
     val mentionOnly: Boolean,
     val readSeq: String? = null,
+    /** `joint_live` only: the row's latest message (a thread's `latestActivityMessageId`, a channel's `lastMessageId`). */
+    val messageId: String? = null,
+    /** `joint_live` only: that message's server-stored createdAt; null: unknown. */
+    val messageAt: String? = null,
+    /** `joint_live` only: a thread row's reply count; absent: a channel or DM row. */
+    val replyCount: Int? = null,
 )
 
 @Serializable
@@ -126,6 +132,9 @@ internal sealed interface ActivityRowStep {
         val mentionsViewer: Boolean,
         /** The predicate's `moves` (absent = true); false: past a channel or DM mute. */
         val moves: Boolean = true,
+        /** `joint_live` only: the message's id and server-stored createdAt (null: the event has none). */
+        val messageId: String? = null,
+        val createdAt: String? = null,
     ) : ActivityRowStep
 
     @Serializable
@@ -159,6 +168,16 @@ internal sealed interface ActivityRowStep {
     @Serializable
     @SerialName("readStateGone")
     data object ReadStateGone : ActivityRowStep
+
+    /** `joint_live` here (position cases with it are read only once the app drives a local read hold): a read made here. */
+    @Serializable
+    @SerialName("localRead")
+    data class LocalRead(val seq: String, val messageId: String? = null) : ActivityRowStep
+
+    /** `joint_live` here: time passes with nothing else happening (the cases' only clock). */
+    @Serializable
+    @SerialName("wait")
+    data class Wait(val ms: Long) : ActivityRowStep
 
     /** `left_out` only: an answer that leaves the row out arrives (`firstWindow` or decisive `rowRead`). */
     @Serializable
@@ -226,9 +245,15 @@ internal data class ActivityRowDecision(
 /** The `row` expectation keys of formatVersion 1 (README "Expectations"). */
 internal val ActivityRowStateKeys = setOf("unreadCount", "hasMention", "position", "mentionOnly", "readSeq", "readSeqCeiling")
 
+/** `joint_live` also asserts the row's latest message and a thread's reply count (README "The row"). */
+internal val ActivityRowJointStateKeys = ActivityRowStateKeys + setOf("messageId", "messageAt", "replyCount")
+
 private val ActivityRowActs = setOf("liveMessage", "answer", "read", "markUnread", "syncDelete", "readState", "readStateGone", "leftOut")
 
-private val ActivityRowRules = setOf("position", "predicate", "sync_inbox_row", "read_state_fold", "left_out")
+/** `joint_live` acts beyond [ActivityRowActs]. A position case with `localRead` stays unread here until the app's driver runs it. */
+private val ActivityRowJointActs = setOf("liveMessage", "answer", "localRead", "wait")
+
+private val ActivityRowRules = setOf("position", "predicate", "sync_inbox_row", "read_state_fold", "left_out", "joint_live")
 
 private val ActivityRowFoldEventNames = setOf("markUnread", "read")
 
@@ -272,7 +297,8 @@ internal fun decodeActivityRowContractCase(fileId: String, text: String): Activi
     val acts =
         runCatching { root["steps"]?.jsonArray?.map { it.jsonObject["act"]?.jsonPrimitive?.contentOrNull } }.getOrNull()
             ?: return ActivityRowCaseDecoding.Unreadable(fileId, "steps is not a list of acts")
-    acts.firstOrNull { it !in ActivityRowActs }?.let { act ->
+    val knownActs = if (rule == "joint_live") ActivityRowJointActs else ActivityRowActs
+    acts.firstOrNull { it !in knownActs }?.let { act ->
         return ActivityRowCaseDecoding.Unreadable(fileId, "unknown act '$act' (the vendored copy is newer than this loader)")
     }
     val candidateObjects =
@@ -292,7 +318,8 @@ internal fun decodeActivityRowContractCase(fileId: String, text: String): Activi
             candidateObjects.forEach { candidate -> (candidate["expect"] as? JsonObject)?.let { add(it["row"]) } }
             allCheckpoints.forEach { add(it["row"]) }
         }.filterIsInstance<JsonObject>().flatMap { it.keys }
-    rowKeys.firstOrNull { it !in ActivityRowStateKeys }?.let { key ->
+    val knownRowKeys = if (rule == "joint_live") ActivityRowJointStateKeys else ActivityRowStateKeys
+    rowKeys.firstOrNull { it !in knownRowKeys }?.let { key ->
         return ActivityRowCaseDecoding.Unreadable(fileId, "unknown row key '$key' (the vendored copy is newer than this loader)")
     }
     allCheckpoints.mapNotNull { it["events"] }.firstOrNull { !isKnownFoldEvents(it) }?.let { bad ->

@@ -15,6 +15,8 @@ import build.raft.app.data.InboxRepository
 import build.raft.app.data.InboxSnapshot
 import build.raft.app.data.InboxTaskConversation
 import build.raft.app.data.ReadReceiptOwner
+import build.raft.app.data.ReadReceiptPrediction
+import build.raft.app.data.ReadReceiptTarget
 import build.raft.app.data.ReadReceiptRequest
 import build.raft.app.data.SharedActivityIntent
 import build.raft.app.data.SharedActivityStore
@@ -25,6 +27,7 @@ import build.raft.app.data.sampleSession
 import build.raft.app.data.snapshot
 import build.raft.app.data.threadItem
 import build.raft.app.model.ChannelId
+import build.raft.app.model.ConversationKind
 import build.raft.app.model.InboxItemKind
 import build.raft.app.model.MemberId
 import build.raft.app.model.MemberKind
@@ -95,7 +98,7 @@ internal sealed interface ActivityRowCasePlan {
 }
 
 internal val ActivityRowCaseDrivers: List<ActivityRowCaseDriver> =
-    listOf(positionDriver(), syncInboxRowDriver(), leftOutDriver(), readStateFoldDriver(), predicateDriver())
+    listOf(positionDriver(), syncInboxRowDriver(), leftOutDriver(), readStateFoldDriver(), predicateDriver(), jointLiveDriver())
 
 internal fun planActivityRowCase(case: ActivityRowContractCase): ActivityRowCasePlan {
     if (case.status == "pending-product-decision") {
@@ -457,6 +460,8 @@ private fun TestScope.runPositionCase(case: ActivityRowContractCase): List<Strin
             ActivityRowStep.MarkUnread -> return listOf("step ${index + 1}: markUnread is not driven by the store harness")
             is ActivityRowStep.ReadState,
             ActivityRowStep.ReadStateGone -> return listOf("step ${index + 1}: read_state_fold act in non-fold case")
+            is ActivityRowStep.LocalRead,
+            is ActivityRowStep.Wait -> return listOf("step ${index + 1}: ${step::class.simpleName} is a joint_live act here")
         }
         settle()
         case.checkpoints.filter { it.afterStep == index + 1 }.forEach { checkpoint ->
@@ -579,7 +584,9 @@ internal fun TestScope.runReadStateFoldCase(
                 h.store.dispatch(SharedActivityIntent.MarkUnread(row))
             }
             is ActivityRowStep.SyncDelete,
-            is ActivityRowStep.LeftOut -> return listOf("step ${index + 1}: ${step::class.simpleName} is not a read_state_fold act")
+            is ActivityRowStep.LeftOut,
+            is ActivityRowStep.LocalRead,
+            is ActivityRowStep.Wait -> return listOf("step ${index + 1}: ${step::class.simpleName} is not a read_state_fold act")
         }
         settle()
         checkpoints.filter { it.afterStep == index + 1 }.forEach { checkpoint ->
@@ -732,4 +739,155 @@ private fun TestScope.runPredicateCase(case: ActivityRowContractCase): List<Stri
     val expected = case.expect!!.verdict!!
     val actual = ActivityRowVerdict(counts = counts, mention = after.hasMention, moves = (!stayedUnmoved).takeIf { expected.moves != null })
     return if (actual == expected) emptyList() else listOf("verdict: expected $expected, got $actual")
+}
+
+// ---- joint_live ----------------------------------------------------------------------------------
+
+private const val JointChannel = "joint-1"
+
+/**
+ * `joint_live` (#raft-architecture:#67, slock #18851): the real store with a joint row (a joint channel, or with
+ * `replyCount` a thread of a joint channel). A live message is `message:new` with the case's id and createdAt (its
+ * `timestampLabel`); an answer is a list answer; `localRead` the open conversation's read (the prediction, then its
+ * confirmed write: the hold starts there); `wait` moves the clock. `reread` (README): a live message the store did
+ * not place on the row (another id, the row not moved to it) and left to a list read.
+ */
+private fun jointLiveDriver() =
+    ActivityRowCaseDriver(
+        name = "joint_live",
+        decline = { case ->
+            when {
+                case.rule != "joint_live" -> "not a joint_live case"
+                case.given.row?.messageId == null -> "no given.row with messageId"
+                case.expect?.row == null -> "no expected row"
+                case.checkpoints.any { it.afterStep !in 1..case.steps.size } -> "a checkpoint is out of range"
+                else -> null
+            }
+        },
+        run = { case -> runJointLiveCase(case) },
+    )
+
+private fun ActivityRowServed.toJointRow(): InboxItem {
+    val seq = position
+    return if (replyCount != null) {
+        threadItem(JointChannel, unreadCount = unreadCount).copy(
+            parentChannelType = "joint",
+            parentChannelKind = ConversationKind.Joint,
+            hasMention = hasMention,
+            firstMentionMessageId = if (hasMention) MessageId("mention-$messageId") else null,
+            replyCount = replyCount,
+            latestActivityMessageId = messageId?.let(::MessageId),
+            latestActivityAt = messageAt,
+            latestActivitySeq = seq,
+            readStateLatestActivitySeq = seq,
+        )
+    } else {
+        activityItem(JointChannel, unreadCount = unreadCount).copy(
+            channelKind = ConversationKind.Joint,
+            channelType = "joint",
+            hasMention = hasMention,
+            firstMentionMessageId = if (hasMention) MessageId("mention-$messageId") else null,
+            lastMessageId = messageId?.let(::MessageId),
+            lastMessageAt = messageAt,
+            latestActivitySeq = seq,
+            readStateLatestActivitySeq = seq,
+        )
+    }
+}
+
+private fun InboxItem.jointMessageId(): String? =
+    (if (kind == InboxItemKind.Thread) latestActivityMessageId else lastMessageId)?.value
+
+private fun InboxItem.jointObserved(): Map<String, JsonElement> =
+    mapOf(
+        "unreadCount" to JsonPrimitive(unreadCount),
+        "hasMention" to JsonPrimitive(hasMention),
+        "mentionOnly" to JsonPrimitive(unreadCount == 0 && hasMention),
+        "position" to JsonPrimitive(latestActivitySeq),
+        "messageId" to JsonPrimitive(jointMessageId()),
+        "messageAt" to JsonPrimitive(if (kind == InboxItemKind.Thread) latestActivityAt else lastMessageAt),
+        "replyCount" to if (kind == InboxItemKind.Thread) JsonPrimitive(replyCount) else JsonNull,
+    )
+
+@OptIn(ExperimentalCoroutinesApi::class)
+private fun TestScope.runJointLiveCase(case: ActivityRowContractCase): List<String> {
+    val failures = mutableListOf<String>()
+    val given = case.given.row!!
+    val h = loadedHarness(given.toJointRow())
+    var reread = false
+    val readOwner = ReadReceiptOwner("production", ViewerId, ServerIdValue)
+
+    fun check(where: String, row: JsonObject?, expectedReread: Boolean?) {
+        val shown = h.row()
+        if (row != null) {
+            if (shown == null) {
+                failures += "$where: the row is not shown (expected $row)"
+            } else {
+                val observed = shown.jointObserved()
+                row.forEach { (key, value) ->
+                    val actual = observed[key] ?: JsonNull
+                    if (actual != value) failures += "$where: $key: expected $value, got $actual"
+                }
+            }
+        }
+        if (expectedReread != null && expectedReread != reread) failures += "$where: reread: expected $expectedReread, got $reread"
+    }
+
+    case.steps.forEachIndexed { index, step ->
+        when (step) {
+            is ActivityRowStep.LiveMessage -> {
+                val seq = step.seq.toLongOrNull() ?: return listOf("step ${index + 1}: seq ${step.seq} is not a 64-bit seq")
+                val id = step.messageId ?: return listOf("step ${index + 1}: no messageId")
+                val before = h.row()?.jointMessageId()
+                val readsBefore = h.inbox.reads.size
+                val mentions = if (step.mentionsViewer) listOf(MessageMention(type = "user", id = ViewerId)) else emptyList()
+                val author = if (step.counts == false) ViewerId else "user-2"
+                h.store.dispatch(
+                    SharedActivityIntent.ApplyRealtimeEvent(
+                        MessageNew(message(id, channelId = JointChannel, authorId = author, timestamp = step.createdAt ?: "", seq = seq).copy(mentions = mentions))
+                    )
+                )
+                settle()
+                val placed = h.row()?.jointMessageId() == id
+                val readAsked = h.inbox.reads.size > readsBefore || h.inbox.pending != null
+                if (!placed && before != id && readAsked) reread = true
+            }
+            is ActivityRowStep.Answer -> {
+                if (h.inbox.pending == null) {
+                    h.inbox.harnessAsking = true
+                    h.store.dispatch(SharedActivityIntent.Refresh)
+                    runCurrent()
+                }
+                val pending = h.inbox.pending ?: return listOf("step ${index + 1}: the store started no read to answer")
+                pending.complete(snapshot(listOf(step.row.toJointRow()), serverId = ServerIdValue))
+                settle()
+            }
+            is ActivityRowStep.LocalRead -> {
+                val revision = index + 1L
+                h.store.dispatch(
+                    SharedActivityIntent.ApplyReadReceiptPrediction(
+                        ReadReceiptPrediction(readOwner, ChannelId(JointChannel), revision, ReadReceiptTarget.All)
+                    )
+                )
+                runCurrent()
+                h.store.dispatch(
+                    SharedActivityIntent.ApplyReadReceiptResult(
+                        request = ReadReceiptRequest.All(ChannelId(JointChannel), readOwner, revision = revision),
+                        succeeded = true,
+                    )
+                )
+                runCurrent()
+            }
+            is ActivityRowStep.Wait -> {
+                advanceTimeBy(step.ms)
+                runCurrent()
+            }
+            else -> return listOf("step ${index + 1}: ${step::class.simpleName} is not a joint_live act")
+        }
+        case.checkpoints.filter { it.afterStep == index + 1 }.forEach { checkpoint ->
+            check("after step ${index + 1}", checkpoint.row, checkpoint.reread)
+        }
+    }
+    check("at the end", case.expect!!.row, case.expect.reread)
+    return failures
 }
