@@ -67,8 +67,8 @@ enum class ComputerPairingPhase(val wireName: String) {
     Unknown(""),
 }
 
-/** The machine already attached to the pairing's server that ran the command (#171). */
-data class ComputerPairingMachine(val id: String, val name: String)
+/** The machine already attached to the pairing's server that ran the command (#171); [name] null when it has none (web's unnamed text). */
+data class ComputerPairingMachine(val id: String, val name: String? = null)
 
 /**
  * What status answers. [request]: the linked request as describe shows it (its grant without
@@ -132,7 +132,7 @@ private data class ComputerPairingCreatedDto(val pairingId: String? = null, val 
     val machine =
         (root["machine"] as? JsonObject)?.let { wire ->
             val id = wire.string("id")?.takeIf { it.isNotBlank() } ?: return@let null
-            ComputerPairingMachine(id, wire.string("name")?.takeIf { it.isNotBlank() } ?: id)
+            ComputerPairingMachine(id, wire.string("name")?.trim()?.takeIf { it.isNotBlank() })
         }
     return ComputerPairingStatus(ref, phase, request, machine)
 }

@@ -2586,8 +2586,31 @@ class SharedSettingsStore(
         RaftAppUpdates.coordinator.state.value.snapshot
     },
 ) {
-    private val _state = MutableStateFlow(initialState)
-    val state: StateFlow<SharedSettingsState> = _state.asStateFlow()
+    // Add Computer's pairing (AddComputerPairing.kt): declared before the state, whose every write reads them.
+    /** Holds the sheet's pairing: create, then renew until cancelled (closed, left the command, replaced). */
+    private var addComputerPairingJob: Job? = null
+    /** A pairing was asked for this showing of the command (a refused create is not asked again until it leaves). */
+    private var addComputerPairingHeld = false
+    private var addComputerPairingStatusJob: Job? = null
+    private var addComputerPairingStatusPending = false
+
+    /**
+     * The store's state. Every write goes through [SettingsStateCell.value], so the Add Computer
+     * pairing's hold follows the sheet wherever it changes: an intent, a server switch clearing the
+     * page, a computers load advancing it to Connected.
+     */
+    private inner class SettingsStateCell(initial: SharedSettingsState) {
+        val flow = MutableStateFlow(initial)
+        var value: SharedSettingsState
+            get() = flow.value
+            set(next) {
+                flow.value = next
+                syncAddComputerPairing()
+            }
+    }
+
+    private val _state = SettingsStateCell(initialState)
+    val state: StateFlow<SharedSettingsState> = _state.flow.asStateFlow()
 
     private val secondFactorStepUp =
         SecondFactorStepUpCoordinator(
@@ -2727,6 +2750,8 @@ class SharedSettingsStore(
         serverScopeObservationJob?.cancel()
         serverScopeObservationJob = null
         retireServerNotificationModeMutation()
+        // The screen went with the sheet open: its pairing is let go (the cancel survives the scope).
+        stopAddComputerPairing()
     }
 
     private suspend fun drainPendingCatchUpComputers() {
@@ -2887,12 +2912,7 @@ class SharedSettingsStore(
     }
 
     suspend fun accept(intent: SharedSettingsIntent) {
-        val change =
-            intent.appSettingChange() ?: run {
-                acceptIntent(intent)
-                syncAddComputerPairing()
-                return
-            }
+        val change = intent.appSettingChange() ?: return acceptIntent(intent)
         val before = (_state.value.mobile as? ScreenLoadState.Content)?.data?.appSettingValue(change.first)
         acceptIntent(intent)
         val after = (_state.value.mobile as? ScreenLoadState.Content)?.data?.appSettingValue(change.first)
@@ -4094,7 +4114,12 @@ class SharedSettingsStore(
         val pairingRef = review.pairingRef
         val pairing =
             if (pairingRef != null) {
-                _state.value.addComputerDialog?.pairing?.current?.takeIf { it.pairingRef == pairingRef } ?: return
+                // Its pairing ended meanwhile (replaced by a new command): the stale screen goes, not a silent tap.
+                _state.value.addComputerDialog?.pairing?.current?.takeIf { it.pairingRef == pairingRef } ?: run {
+                    val dialog = _state.value.addComputerDialog ?: return
+                    _state.value = _state.value.copy(addComputerDialog = dialog.withoutStalePairingReview(pairingRef))
+                    return
+                }
             } else {
                 null
             }
@@ -4112,7 +4137,7 @@ class SharedSettingsStore(
                 pairing != null -> dataSource.resolveComputerPairing(pairing.pairingId, approve = false, approvalTicket = null)
                 else -> dataSource.denyDeviceLogin(review.request)
             }
-        applyAddComputerCode(token) { it.resolved(result, approve, review.request, target) }
+        applyAddComputerCode(token) { it.resolved(result, approve, review.request, target, paired = pairing != null) }
         val refusal = (result as? DataResult.Error)?.error?.serverCode
         if (pairingRef != null && refusal != null && _state.value.addComputerDialog?.code?.token == token) {
             applyAddComputerPairingUpdate { it.computerPairingApprovalRefused(pairingRef, refusal) }
@@ -4121,16 +4146,9 @@ class SharedSettingsStore(
 
     // region Add Computer pairing (AddComputerPairing.kt, ComputerPairingApi.kt)
 
-    /** Holds the sheet's pairing: create, then renew until cancelled (closed, left the command, replaced). */
-    private var addComputerPairingJob: Job? = null
-    /** A pairing was asked for this showing of the command (a refused create is not asked again until it leaves). */
-    private var addComputerPairingHeld = false
-    private var addComputerPairingStatusJob: Job? = null
-    private var addComputerPairingStatusPending = false
-
     /**
-     * After every intent: a pairing while the sheet shows the command, none otherwise (web: created
-     * on open, cancelled on close or leaving the command; a server change closes the sheet).
+     * After every state write: a pairing while the sheet shows the command, none otherwise (web:
+     * created on open, cancelled on close or leaving the command; a server change closes the sheet).
      */
     private fun syncAddComputerPairing() {
         val live = _state.value.addComputerDialog?.pairingLive == true
@@ -4139,22 +4157,27 @@ class SharedSettingsStore(
     }
 
     private fun stopAddComputerPairing() {
+        // Cleared before cancelling: a cancel that runs the job's `finally` at once writes the state,
+        // and the sync that write runs may start the next pairing, which must stay.
+        val job = addComputerPairingJob
+        val statusJob = addComputerPairingStatusJob
         addComputerPairingHeld = false
-        addComputerPairingJob?.cancel()
         addComputerPairingJob = null
-        addComputerPairingStatusJob?.cancel()
         addComputerPairingStatusJob = null
         addComputerPairingStatusPending = false
+        job?.cancel()
+        statusJob?.cancel()
     }
 
     /** A new command: the current pairing cancelled, a new one made (web `replace`). */
     private fun replaceAddComputerPairing() {
         stopAddComputerPairing()
-        if (_state.value.addComputerDialog?.pairingLive == true) startAddComputerPairing()
+        syncAddComputerPairing()
     }
 
     private fun startAddComputerPairing() {
         val dialog = _state.value.addComputerDialog ?: return
+        if (addComputerPairingHeld) return
         addComputerPairingHeld = true
         addComputerPairingJob =
             scope.launch {
@@ -4168,10 +4191,11 @@ class SharedSettingsStore(
                 val pairing = (created as? DataResult.Content)?.data ?: return@launch
                 val sheet = _state.value.addComputerDialog
                 if (!isActive || sheet == null || !sheet.pairingLive) {
-                    scope.launch { dataSource.cancelComputerPairing(pairing.pairingId) }
+                    withContext(NonCancellable) { dataSource.cancelComputerPairing(pairing.pairingId) }
                     return@launch
                 }
-                _state.value = _state.value.copy(addComputerDialog = sheet.withComputerPairing(pairing))
+                // The server it was made for is the one its confirm screen names and approves for.
+                _state.value = _state.value.copy(addComputerDialog = sheet.withComputerPairing(pairing, server))
                 diagnosticsLogger("settings_add_computer_pairing_created ref=${pairing.pairingRef}")
                 try {
                     while (true) {
@@ -4185,7 +4209,8 @@ class SharedSettingsStore(
                         val next = open.withoutComputerPairing(pairing)
                         if (next != open) _state.value = _state.value.copy(addComputerDialog = next)
                     }
-                    scope.launch { dataSource.cancelComputerPairing(pairing.pairingId) }
+                    // Also when the store's scope itself ended (the screen went with the sheet open).
+                    withContext(NonCancellable) { dataSource.cancelComputerPairing(pairing.pairingId) }
                 }
             }
     }
@@ -4200,25 +4225,25 @@ class SharedSettingsStore(
 
     /** Read the pairing's status; one read at a time, a request meanwhile reads once more after it. */
     private fun readAddComputerPairingStatus() {
-        val pairing = _state.value.addComputerDialog?.pairing?.current ?: return
+        if (_state.value.addComputerDialog?.pairing?.current == null) return
         if (addComputerPairingStatusJob?.isActive == true) {
             addComputerPairingStatusPending = true
             return
         }
         addComputerPairingStatusJob =
             scope.launch {
-                val server = dataSource.addComputerPairingServer() ?: return@launch
-                var current: ComputerPairing? = pairing
-                while (current != null) {
+                do {
                     addComputerPairingStatusPending = false
-                    val read = current
+                    val sheetPairing = _state.value.addComputerDialog?.pairing ?: break
+                    val read = sheetPairing.current ?: break
+                    // The server the pairing was made for, not the one selected now.
+                    val server = sheetPairing.server ?: break
                     when (val result = dataSource.computerPairingStatus(read.pairingId)) {
                         is DataResult.Content -> applyAddComputerPairingUpdate { it.computerPairingStatusApplied(read, result.data, server) }
                         is DataResult.Error -> applyAddComputerPairingUpdate { it.computerPairingRefused(read, result.error.serverCode) }
                         else -> Unit
                     }
-                    current = if (addComputerPairingStatusPending) _state.value.addComputerDialog?.pairing?.current else null
-                }
+                } while (addComputerPairingStatusPending)
             }
     }
 

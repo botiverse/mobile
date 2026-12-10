@@ -2,6 +2,12 @@ package build.raft.app.data
 
 import build.raft.app.model.ComputerPairingChangeKind
 import build.raft.app.model.ComputerPairingChanged
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -257,6 +263,132 @@ class SharedSettingsAddComputerPairingTest {
         assertFalse(store.sheet.showsPairingConflict)
     }
 
+    @Test
+    fun aServerSwitchClosesTheSheetLetsItsPairingGoAndTheNextSheetPairsAgain() = runTest {
+        val network =
+            scripted {
+                respond("POST", COMPUTER_PAIRING_RENEW_PATH, 200, """{"expiresAt":"x"}""")
+                respond("POST", COMPUTER_PAIRING_CANCEL_PATH, 200, """{"ok":true}""")
+                respond("GET", "servers/server-2/machines", 200, """{"machines":[]}""")
+                respond("POST", computerPairingCreatePath("server-2"), 201, """{"pairingId":"pair_second","pairingRef":"pairing-row-2","serverId":"server-2","expiresAt":"x"}""")
+            }
+        val auth = SwitchingAuthStore(twoServerSession())
+        val store = openSheet(network, sessionStore = auth)
+
+        auth.switchServer("server-2")
+        runCurrent()
+
+        assertNull(store.state.value.addComputerDialog, "the switch clears the page and its sheet")
+        assertEquals(PAIRING_ID, network.posts(COMPUTER_PAIRING_CANCEL_PATH).single().json().getValue("pairingId").jsonPrimitive.content)
+        advanceTimeBy(COMPUTER_PAIRING_RENEW_MS * 2)
+        runCurrent()
+        assertTrue(network.posts(COMPUTER_PAIRING_RENEW_PATH).isEmpty(), "no renewal of the let-go pairing")
+
+        store.accept(SharedSettingsIntent.ShowAddComputerDialog)
+        store.accept(SharedSettingsIntent.SetAddComputerStep(AddComputerStep.Waiting))
+        runCurrent()
+        assertEquals(1, network.posts(computerPairingCreatePath("server-2")).size, "the next sheet makes its own pairing")
+        assertEquals("pair_second", store.sheet.commandPairingId)
+    }
+
+    @Test
+    fun aConfirmScreenShowsTheServerThePairingWasMadeForEvenAfterASwitch() = runTest {
+        val network = scripted { respond("POST", COMPUTER_PAIRING_STATUS_PATH, 200, requestedStatus()) }
+        val auth = SwitchingAuthStore(twoServerSession())
+        val store = openSheet(network, sessionStore = auth)
+        // The selection moves without the page clearing (not a server-scoped page any more).
+        auth.selectWithoutEvent("server-2")
+
+        event(store, ComputerPairingChangeKind.Requested)
+
+        val confirm = assertIs<AddComputerCodeStep.Confirm>(store.code.step)
+        assertEquals(DeviceLoginServer("server-1", "slock", "Slock Community"), confirm.target)
+    }
+
+    @Test
+    fun aRenewRefusedAsEndedDropsItsConfirmScreenAndMakesANewCommand() = runTest {
+        val network =
+            scripted {
+                respond("POST", COMPUTER_PAIRING_STATUS_PATH, 200, requestedStatus())
+                respond("POST", COMPUTER_PAIRING_RENEW_PATH, 404, """{"error":"Not found.","code":"computer_pairing_not_found"}""")
+                respond("POST", COMPUTER_PAIRING_CANCEL_PATH, 200, """{"ok":true}""")
+            }
+        network.respond("POST", createPath, 201, """{"pairingId":"pair_second","pairingRef":"pairing-row-2","serverId":"server-1","expiresAt":"x"}""")
+        val store = openSheet(network)
+        event(store, ComputerPairingChangeKind.Requested)
+        assertIs<AddComputerCodeStep.Confirm>(store.code.step)
+
+        advanceTimeBy(COMPUTER_PAIRING_RENEW_MS + 1)
+        runCurrent()
+
+        assertEquals(AddComputerCodeStep.Enter, store.code.step, "no Approve left that can't go through")
+        assertEquals("pair_second", store.sheet.commandPairingId)
+        store.accept(SharedSettingsIntent.ApproveAddComputerCode)
+        runCurrent()
+        assertTrue(network.posts(COMPUTER_PAIRING_APPROVE_PATH).isEmpty())
+    }
+
+    @Test
+    fun theScreenGoingWithTheSheetOpenStillCancelsItsPairing() = runTest {
+        val network = scripted { respond("POST", COMPUTER_PAIRING_CANCEL_PATH, 200, """{"ok":true}""") }
+        val storeScope = CoroutineScope(backgroundScope.coroutineContext + Job(backgroundScope.coroutineContext[Job]))
+        val store = openSheet(network, scope = storeScope)
+
+        // The ViewModel is cleared: its scope ends, then the store is cleared.
+        storeScope.cancel()
+        store.clear()
+        runCurrent()
+
+        assertEquals(PAIRING_ID, network.posts(COMPUTER_PAIRING_CANCEL_PATH).single().json().getValue("pairingId").jsonPrimitive.content)
+        advanceTimeBy(COMPUTER_PAIRING_RENEW_MS * 2)
+        runCurrent()
+        assertTrue(network.posts(COMPUTER_PAIRING_RENEW_PATH).isEmpty())
+    }
+
+    @Test
+    fun aComputerConnectingWhileTheSheetWaitsLetsThePairingGo() = runTest {
+        val network =
+            scripted {
+                respond("GET", "servers/server-1/machines", 200, """{"machines":[{"id":"machine-9","name":"mac-mini","hostname":"mac-mini","status":"online","isComputer":true,"computerAttachedByCurrentUser":true,"daemonVersion":"0.51.1","runtimes":["claude"]}]}""")
+                respond("POST", COMPUTER_PAIRING_RENEW_PATH, 200, """{"expiresAt":"x"}""")
+                respond("POST", COMPUTER_PAIRING_CANCEL_PATH, 200, """{"ok":true}""")
+            }
+        val store = openSheet(network)
+
+        store.accept(SharedSettingsIntent.PollAddComputerMachineStatus())
+        runCurrent()
+
+        assertEquals(AddComputerStep.Connected, store.sheet.step)
+        assertEquals(PAIRING_ID, network.posts(COMPUTER_PAIRING_CANCEL_PATH).single().json().getValue("pairingId").jsonPrimitive.content)
+        advanceTimeBy(COMPUTER_PAIRING_RENEW_MS * 2)
+        runCurrent()
+        assertTrue(network.posts(COMPUTER_PAIRING_RENEW_PATH).isEmpty(), "no renewal once connected")
+    }
+
+    private fun twoServerSession(): StoredAuthSession =
+        settingsStoreSampleSession().let { session ->
+            session.copy(servers = session.servers + StoredAuthServer(id = "server-2", name = "Raft", slug = "raft", role = "owner", plan = "team"))
+        }
+
+    /** Mirrors the shell auth store: a server selection emits [AuthSessionEvent.BindingMetadataChanged]. */
+    private class SwitchingAuthStore(
+        initial: StoredAuthSession,
+        private val inner: InMemoryRaftAuthSessionStore = InMemoryRaftAuthSessionStore(initial),
+    ) : RaftAuthSessionStore by inner, RaftAuthSessionEventSource {
+        private val events = MutableSharedFlow<AuthSessionEvent>(extraBufferCapacity = 8)
+        private var generation = 0L
+        override val authSessionEvents: SharedFlow<AuthSessionEvent> = events.asSharedFlow()
+
+        suspend fun switchServer(serverId: String) {
+            inner.updateSelectedServer(serverId, null)
+            events.emit(AuthSessionEvent.BindingMetadataChanged(++generation))
+        }
+
+        suspend fun selectWithoutEvent(serverId: String) {
+            inner.updateSelectedServer(serverId, null)
+        }
+    }
+
     private fun scripted(script: ScriptedAgentControlsNetworkClient.() -> Unit): ScriptedAgentControlsNetworkClient =
         ScriptedAgentControlsNetworkClient().apply {
             respond("GET", "servers/server-1/machines", 200, """{"machines":[]}""")
@@ -265,13 +397,18 @@ class SharedSettingsAddComputerPairingTest {
         }
 
     /** The Computers page with Add Computer on its command, its pairing made. */
-    private suspend fun TestScope.openSheet(network: RaftNetworkClient, created: Boolean = true): SharedSettingsStore {
-        val sessionStore = InMemoryRaftAuthSessionStore(settingsStoreSampleSession())
+    private suspend fun TestScope.openSheet(
+        network: RaftNetworkClient,
+        created: Boolean = true,
+        sessionStore: RaftAuthSessionStore = InMemoryRaftAuthSessionStore(settingsStoreSampleSession()),
+        scope: CoroutineScope = backgroundScope,
+    ): SharedSettingsStore {
         val store =
             SharedSettingsStore(
                 dataSource = SharedSettingsDataSource(sessionStore = sessionStore, settingsRepository = RealSettingsRepository(sessionStore, network)),
-                scope = backgroundScope,
+                scope = scope,
             )
+        runCurrent()
         store.accept(SharedSettingsIntent.LoadPageContent(SharedSettingsDestination.Computers))
         store.accept(SharedSettingsIntent.ShowAddComputerDialog)
         store.accept(SharedSettingsIntent.SetAddComputerStep(AddComputerStep.Waiting))

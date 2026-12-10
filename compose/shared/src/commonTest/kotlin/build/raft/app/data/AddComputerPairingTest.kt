@@ -39,6 +39,9 @@ class AddComputerPairingTest {
         assertEquals(ComputerPairingMachine("machine-1", "mac-mini"), attached.machine)
         assertEquals(ComputerPairingPhase.Unknown, parseComputerPairingStatus(statusBody("paused"))?.phase)
         assertNull(parseComputerPairingStatus("""{"state":"waiting"}"""))
+        // No name: the web's unnamed words, never the machine's id in its place.
+        val unnamed = assertNotNull(parseComputerPairingStatus(statusBody("already_attached", machine = """{"id":"machine-1","name":"  "}""")))
+        assertEquals(ComputerPairingMachine("machine-1", null), unnamed.machine)
     }
 
     @Test
@@ -120,7 +123,7 @@ class AddComputerPairingTest {
         assertEquals(update, showing.computerPairingVoidedByConflict(PAIRING_REF))
         // The next request clears the notice.
         val next = ComputerPairing("pair_second", "pairing-row-2")
-        val renewed = update.dialog.withComputerPairing(next).computerPairingStatusApplied(next, requested(), server).dialog
+        val renewed = update.dialog.withComputerPairing(next, server).computerPairingStatusApplied(next, requested(), server).dialog
         assertFalse(renewed.showsPairingConflict)
     }
 
@@ -169,6 +172,13 @@ class AddComputerPairingTest {
         assertTrue(waiting.computerPairingRefused(pairing, COMPUTER_PAIRING_CONFLICT).dialog.showsPairingConflict)
         assertTrue(waiting.computerPairingRefused(pairing, COMPUTER_PAIRING_ENDED).replace)
         assertTrue(waiting.computerPairingRefused(pairing, COMPUTER_PAIRING_NOT_FOUND).replace)
+        // Its confirm screen goes with it: Approve/Deny can't go through an ended pairing.
+        val showing = waiting.computerPairingStatusApplied(pairing, requested(), server).dialog
+        listOf(COMPUTER_PAIRING_ENDED, COMPUTER_PAIRING_NOT_FOUND).forEach { code ->
+            val ended = showing.computerPairingRefused(pairing, code)
+            assertTrue(ended.replace, code)
+            assertEquals(AddComputerCodeStep.Enter, ended.dialog.code.step, code)
+        }
         assertEquals(AddComputerPairingUpdate(waiting), waiting.computerPairingRefused(pairing, null), "offline: kept, tried again")
     }
 
@@ -193,6 +203,25 @@ class AddComputerPairingTest {
 
         // Anything else keeps the field's words (shown with the field closed).
         assertEquals(AddComputerPairingUpdate(back), back.computerPairingApprovalRefused(PAIRING_REF, "already_resolved"))
+    }
+
+    @Test
+    fun aConfirmScreenWhosePairingIsNoLongerTheSheetsGoes() {
+        val showing = waiting.computerPairingStatusApplied(pairing, requested(), server).dialog
+        assertEquals(showing, showing.withoutStalePairingReview(PAIRING_REF), "still the sheet's pairing: kept")
+        val replaced = showing.copy(pairing = showing.pairing.copy(current = ComputerPairing("pair_second", "pairing-row-2")))
+        assertEquals(AddComputerCodeStep.Enter, replaced.withoutStalePairingReview(PAIRING_REF).code.step)
+        val gone = showing.withoutComputerPairing(pairing)
+        assertEquals(AddComputerCodeStep.Enter, gone.withoutStalePairingReview(PAIRING_REF).code.step)
+    }
+
+    @Test
+    fun aPairedRefusalIsMarkedSoItShowsWithTheFieldClosedATypedOneIsNot() {
+        val confirm = assertIs<AddComputerCodeStep.Confirm>(waiting.computerPairingStatusApplied(pairing, requested(), server).dialog.code.step)
+        val refused = DataResult.Error(ScreenError("http_409", retryable = false, serverCode = "already_resolved"))
+        val code = AddComputerCodeState(step = confirm)
+        assertTrue(assertNotNull(code.resolved(refused, approve = true, confirm.request, server, paired = true).error).paired)
+        assertFalse(assertNotNull(code.resolved(refused, approve = true, confirm.request, server).error).paired)
     }
 
     private fun requested(): ComputerPairingStatus = assertNotNull(parseComputerPairingStatus(requestedStatus()))

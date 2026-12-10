@@ -103,7 +103,8 @@ private fun AddComputerCodeField(code: AddComputerCodeState, onIntent: (SharedSe
         )
         if (!code.open) {
             // A request the sheet's pairing showed, refused on approve: why, with the field closed.
-            code.error?.let { AddComputerCodeErrorBanner(it, onIntent) }
+            // A typed code's error stays with its field (shown when it opens again).
+            code.error?.takeIf { it.paired }?.let { AddComputerCodeErrorBanner(it, onIntent) }
             return@Column
         }
         // A section that submits on its own: its button under its field, at the start (DS › Forms).

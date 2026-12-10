@@ -97,13 +97,16 @@ enum class AddComputerCodeProblem {
 
 /**
  * [problem] with the server's code ([serverCode], web `errorCode`: some offer the device login
- * page), its words and the refusing response's trace id (null for a local refusal).
+ * page), its words and the refusing response's trace id (null for a local refusal). [paired]:
+ * refused for a request the sheet's pairing showed (no code typed), so it is told even with the
+ * code field closed.
  */
 data class AddComputerCodeError(
     val problem: AddComputerCodeProblem,
     val serverCode: String? = null,
     val serverMessage: String? = null,
     val traceId: String? = null,
+    val paired: Boolean = false,
 ) {
     val offersDevicePage: Boolean
         get() = addComputerCodeOffersDevicePage(serverCode)
@@ -168,12 +171,16 @@ data class AddComputerCodeState(
 /** "Verify it's you" was closed: the confirm screen it came from, nothing approved (web `cancelStepUp`). */
 @RaftCoreInternalApi fun AddComputerCodeState.stepUpClosed(): AddComputerCodeState = copy(submitting = null)
 
-/** approve's (or deny's) answer for [request] on the sheet's server [target] (web `resolve`). */
+/**
+ * approve's (or deny's) answer for [request] on the sheet's server [target] (web `resolve`);
+ * [paired]: the request came through the sheet's pairing, not a typed code.
+ */
 @RaftCoreInternalApi fun AddComputerCodeState.resolved(
     result: DataResult<Unit>,
     approve: Boolean,
     request: DeviceLoginRequest,
     target: DeviceLoginServer,
+    paired: Boolean = false,
 ): AddComputerCodeState {
     if (result is DataResult.Content) {
         val step =
@@ -197,13 +204,13 @@ data class AddComputerCodeState(
         }
     if (pending != null) {
         // The code is still pending: the confirm screen stays, with why.
-        return copy(submitting = null, error = AddComputerCodeError(pending, error?.serverCode, error?.serverMessage, error?.traceId))
+        return copy(submitting = null, error = AddComputerCodeError(pending, error?.serverCode, error?.serverMessage, error?.traceId, paired = paired))
     }
     // The code can't be approved any more (expired, used): back to typing one.
     return copy(
         step = AddComputerCodeStep.Enter,
         submitting = null,
-        error = result.addComputerCodeError(if (approve) AddComputerCodeProblem.ApproveFailed else AddComputerCodeProblem.DenyFailed),
+        error = result.addComputerCodeError(if (approve) AddComputerCodeProblem.ApproveFailed else AddComputerCodeProblem.DenyFailed).copy(paired = paired),
     )
 }
 

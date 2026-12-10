@@ -29,10 +29,13 @@ data class AddComputerAlreadyAttached(val machine: ComputerPairingMachine?)
 /**
  * The sheet's pairing. [current]: the one the command carries (null: none, the command goes
  * without `--pair`); [conflict]: the last one was voided because its command was used more than
- * once; [done]: nothing more to pair (its request was approved, or [alreadyAttached]).
+ * once; [done]: nothing more to pair (its request was approved, or [alreadyAttached]); [server]:
+ * the server [current] was made for, the only one its confirm screen approves for (a server
+ * switch after it was made doesn't change it).
  */
 data class AddComputerPairingState(
     val current: ComputerPairing? = null,
+    val server: DeviceLoginServer? = null,
     val conflict: Boolean = false,
     val done: Boolean = false,
     val alreadyAttached: AddComputerAlreadyAttached? = null,
@@ -57,12 +60,12 @@ val AddComputerDialogState.showsPairingConflict: Boolean
 val AddComputerDialogState.alreadyAttached: AddComputerAlreadyAttached?
     get() = pairing.alreadyAttached?.takeIf { step == AddComputerStep.Waiting && code.review == null }
 
-@RaftCoreInternalApi fun AddComputerDialogState.withComputerPairing(created: ComputerPairing): AddComputerDialogState =
-    copy(pairing = pairing.copy(current = created))
+@RaftCoreInternalApi fun AddComputerDialogState.withComputerPairing(created: ComputerPairing, server: DeviceLoginServer): AddComputerDialogState =
+    copy(pairing = pairing.copy(current = created, server = server))
 
 /** [ended] is no longer the sheet's (cancelled, replaced); a newer one stays. */
 @RaftCoreInternalApi fun AddComputerDialogState.withoutComputerPairing(ended: ComputerPairing): AddComputerDialogState =
-    if (pairing.current == ended) copy(pairing = pairing.copy(current = null)) else this
+    if (pairing.current == ended) copy(pairing = pairing.copy(current = null, server = null)) else this
 
 private fun AddComputerDialogState.showsPairing(pairingRef: String): Boolean =
     (code.step as? AddComputerCodeStep.Confirm)?.pairingRef == pairingRef
@@ -70,6 +73,14 @@ private fun AddComputerDialogState.showsPairing(pairingRef: String): Boolean =
 /** The confirm screen of [pairingRef] goes; back to the command (web `approval.reset`). */
 private fun AddComputerDialogState.droppingPairingReview(pairingRef: String): AddComputerDialogState =
     if (showsPairing(pairingRef)) copy(code = code.copy(step = AddComputerCodeStep.Enter, error = null)) else this
+
+/**
+ * Approve or Deny on the confirm screen of [pairingRef], which is no longer the sheet's pairing
+ * (ended and replaced meanwhile): the screen goes, back to the command, rather than a tap doing
+ * nothing.
+ */
+@RaftCoreInternalApi fun AddComputerDialogState.withoutStalePairingReview(pairingRef: String): AddComputerDialogState =
+    if (pairing.current?.pairingRef == pairingRef) this else droppingPairingReview(pairingRef)
 
 /** A second machine used the command: neither request is approvable here; a new command (web `voidedByConflict`). */
 @RaftCoreInternalApi fun AddComputerDialogState.computerPairingVoidedByConflict(pairingRef: String): AddComputerPairingUpdate =
@@ -120,7 +131,8 @@ private fun AddComputerDialogState.droppingPairingReview(pairingRef: String): Ad
     if (pairing.current != current) return AddComputerPairingUpdate(this)
     return when (serverCode) {
         COMPUTER_PAIRING_CONFLICT -> computerPairingVoidedByConflict(current.pairingRef)
-        COMPUTER_PAIRING_ENDED, COMPUTER_PAIRING_NOT_FOUND -> AddComputerPairingUpdate(this, replace = true)
+        // Its confirm screen goes too: Approve/Deny can't go through an ended pairing.
+        COMPUTER_PAIRING_ENDED, COMPUTER_PAIRING_NOT_FOUND -> AddComputerPairingUpdate(droppingPairingReview(current.pairingRef), replace = true)
         // Offline, rate limited, a server error: keep it; the next renew or read tries again.
         else -> AddComputerPairingUpdate(this)
     }
