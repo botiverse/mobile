@@ -2,7 +2,9 @@ package build.raft.app
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class RaftVideoPlaybackSpeedTest {
     @Test
@@ -85,5 +87,36 @@ class RaftVideoPlaybackSpeedTest {
         assertEquals("2x speed", raftVideoSpeedBadgeText(texts, 2.0f))
         assertEquals("3x speed", raftVideoSpeedBadgeText(texts, 3.004f))
         assertEquals("1.5x", raftVideoSpeedBadgeText(texts, 1.5f))
+    }
+
+    @Test
+    fun holdPlaysAt2xAndRestoresTheSessionSpeed() {
+        val hold = RaftVideoHoldSpeed()
+        assertNull(hold.end(), "no hold, nothing to restore")
+        assertEquals(2.0f, hold.begin(1.25f))
+        assertTrue(hold.holding)
+        assertNull(hold.begin(1.25f), "a second begin while holding changes nothing")
+        assertEquals(1.25f, hold.end())
+        assertFalse(hold.holding)
+        assertNull(hold.end())
+        // A picked speed faster than 2x is kept while holding.
+        assertEquals(3.0f, hold.begin(3.0f))
+        assertEquals(3.0f, hold.end())
+    }
+
+    @Test
+    fun speedPickedWhileHoldingEndsTheHoldAndWinsAfterRelease() {
+        val hold = RaftVideoHoldSpeed()
+        hold.begin(1.0f)
+        assertTrue(hold.pick(1.5f), "a pick during a hold ends it (the 2x pill goes away)")
+        assertFalse(hold.holding)
+        assertEquals(1.5f, hold.baseRate)
+        // The finger lifts afterwards: nothing to restore, the picked 1.5x keeps playing.
+        assertNull(hold.end())
+        assertEquals(1.5f, hold.baseRate)
+        // A pick with no hold on reports no hold ended.
+        assertFalse(hold.pick(2.0f))
+        assertEquals(2.0f, hold.begin(2.0f))
+        assertEquals(2.0f, hold.end())
     }
 }

@@ -128,9 +128,8 @@ private final class RaftIosVlcKitPlayer: NSObject, RaftIosVlcVideoPlayer {
     func applyRate(rate: Float) {
         baseRate = rate > 0 ? rate : 1
         chrome.setSpeed(baseRate)
-        if !holdingSpeed {
-            engine?.rate = baseRate
-        }
+        cancelHoldSpeed()
+        engine?.rate = baseRate
     }
 
     func dispose() {
@@ -221,10 +220,17 @@ private final class RaftIosVlcKitPlayer: NSObject, RaftIosVlcVideoPlayer {
         guard !disposed, rate > 0 else { return }
         baseRate = rate
         chrome.setSpeed(rate)
-        if !holdingSpeed {
-            engine?.rate = rate
-        }
+        cancelHoldSpeed()
+        engine?.rate = rate
         events?.onRateChanged(rate: rate)
+    }
+
+    /// A speed picked while holding ends the hold at once (its pill goes away): the pick plays now
+    /// and after the finger lifts (`endHoldSpeed` then has nothing to restore).
+    private func cancelHoldSpeed() {
+        guard holdingSpeed else { return }
+        holdingSpeed = false
+        chrome.hideSpeedBadge()
     }
 
     /// Long-press on the right half while playing: 2x (or the picked speed when faster) until the

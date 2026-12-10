@@ -79,7 +79,9 @@ import platform.UIKit.UILongPressGestureRecognizer
 import platform.UIKit.UIStackView
 import platform.UIKit.UIStackViewAlignmentCenter
 import platform.UIKit.UITouch
+import platform.UIKit.UITransitionContextToViewControllerKey
 import platform.UIKit.UIView
+import platform.UIKit.UIViewController
 import platform.UIKit.UIViewControllerTransitionCoordinatorProtocol
 import platform.darwin.NSObject
 import platform.darwin.NSObjectProtocol
@@ -323,6 +325,7 @@ private const val RAFT_IOS_VIDEO_TICK_MS = 500L
 @OptIn(ExperimentalForeignApi::class)
 private class RaftIosAvPlayerFullscreenDelegate(
     private val onFullscreenChanged: (Boolean) -> Unit,
+    private val onFullscreenPresented: (UIViewController?) -> Unit,
 ) : NSObject(), AVPlayerViewControllerDelegateProtocol {
     @ObjCSignatureOverride
     override fun playerViewController(
@@ -335,6 +338,11 @@ private class RaftIosAvPlayerFullscreenDelegate(
             completion = { context ->
                 if (context?.isCancelled() == true) {
                     onFullscreenChanged(false)
+                } else {
+                    onFullscreenPresented(
+                        context?.viewControllerForKey(UITransitionContextToViewControllerKey)
+                            ?: playerViewController.presentedViewController,
+                    )
                 }
             },
         )
@@ -399,10 +407,11 @@ private class RaftIosVideoController(
     private var lastSeenDefaultRate: Float = 0f
     private var longPressHandler: RaftIosVideoLongPressHandler? = null
     private var longPressRecognizer: UILongPressGestureRecognizer? = null
+    private var fullscreenLongPressHandler: RaftIosVideoLongPressHandler? = null
+    private var fullscreenLongPressRecognizer: UILongPressGestureRecognizer? = null
     private var speedBadge: UIView? = null
     private var speedBadgeLabel: UILabel? = null
-    private var holdingSpeed = false
-    private var holdBaseRate: Float = 1f
+    private val holdSpeed = RaftVideoHoldSpeed()
 
     val isReleased: Boolean
         get() = released
@@ -417,7 +426,7 @@ private class RaftIosVideoController(
                 fullscreen = false,
                 onEvict = { scheduleEvictToDormant(unregisterFromBudget = false) },
             )
-        val builtDelegate = RaftIosAvPlayerFullscreenDelegate(::onFullscreenChanged)
+        val builtDelegate = RaftIosAvPlayerFullscreenDelegate(::onFullscreenChanged, ::onFullscreenPresented)
         val builtItem: AVPlayerItem?
         val builtPlayer: AVPlayer
         val builtViewController: AVPlayerViewController
@@ -463,7 +472,12 @@ private class RaftIosVideoController(
             player.defaultRate = preferredRate
             lastSeenDefaultRate = preferredRate
         }
-        if (!audioOnly) installLongPressSpeed()
+        if (!audioOnly) {
+            installLongPressSpeed(viewController.view, inFullscreen = false).let { (handler, recognizer) ->
+                longPressHandler = handler
+                longPressRecognizer = recognizer
+            }
+        }
 
         raftIosConfigureMediaPlaybackAudioSession()
         // Playback must not continue in the background (the Playback category would allow it):
@@ -486,8 +500,10 @@ private class RaftIosVideoController(
             val center = NSNotificationCenter.defaultCenter
             observers +=
                 center.addObserverForName(AVPlayerItemDidPlayToEndTimeNotification, item, NSOperationQueue.mainQueue) { _ ->
-                    endLongPressSpeed()
                     ended = true
+                    // After `ended`: the hold's pill goes, without putting the stopped player back to
+                    // a playing rate.
+                    endLongPressSpeed()
                     lastKnownPositionMs = 0L
                     budget.markActivity(budgetToken, playing = false, touch = false)
                     reportState(PlayState.PLAY_END)
@@ -520,11 +536,31 @@ private class RaftIosVideoController(
     private fun onFullscreenChanged(active: Boolean) {
         if (released) return
         endLongPressSpeed()
+        if (!active) removeFullscreenLongPressSpeed()
         fullscreen = active
         budget.markActivity(budgetToken, fullscreen = active, touch = active)
         if (!active && releaseDeferred) {
             releaseInternal(unregisterFromBudget = true)
         }
+    }
+
+    /**
+     * AVKit's full screen is its own view controller, outside [viewController]'s view: the hold for
+     * 2x gets a recognizer of its own on that view for as long as full screen lasts.
+     */
+    private fun onFullscreenPresented(fullscreenController: UIViewController?) {
+        if (released || audioOnly || !fullscreen) return
+        removeFullscreenLongPressSpeed()
+        val view = fullscreenController?.view ?: return
+        val (handler, recognizer) = installLongPressSpeed(view, inFullscreen = true)
+        fullscreenLongPressHandler = handler
+        fullscreenLongPressRecognizer = recognizer
+    }
+
+    private fun removeFullscreenLongPressSpeed() {
+        fullscreenLongPressRecognizer?.let(::detachRecognizer)
+        fullscreenLongPressRecognizer = null
+        fullscreenLongPressHandler = null
     }
 
     fun tick() {
@@ -604,9 +640,8 @@ private class RaftIosVideoController(
             player.defaultRate = preferredRate
             lastSeenDefaultRate = preferredRate
         }
-        if (holdingSpeed) {
-            holdBaseRate = preferredRate
-        } else if (player.rate > 0f && player.rate != preferredRate) {
+        if (holdSpeed.pick(preferredRate)) speedBadge?.hidden = true
+        if (player.rate > 0f && player.rate != preferredRate) {
             player.rate = preferredRate
         }
     }
@@ -619,7 +654,12 @@ private class RaftIosVideoController(
             lastSeenDefaultRate = defaultRate
             preferredRate = raftVideoNormalizedRate(defaultRate)
             speedMemory.remember(preferredRate)
-            if (holdingSpeed) holdBaseRate = preferredRate
+            // Picked in the menu while holding: the hold ends here (its 2x pill too) and the pick
+            // plays now and after the finger lifts.
+            if (holdSpeed.pick(preferredRate)) {
+                speedBadge?.hidden = true
+                if (!ended && player.rate > 0f && player.rate != preferredRate) player.rate = preferredRate
+            }
         }
     }
 
@@ -704,12 +744,10 @@ private class RaftIosVideoController(
         val center = NSNotificationCenter.defaultCenter
         observers.forEach { center.removeObserver(it) }
         observers.clear()
-        longPressRecognizer?.let { recognizer ->
-            recognizer.delegate = null
-            recognizer.view?.removeGestureRecognizer(recognizer)
-        }
+        longPressRecognizer?.let(::detachRecognizer)
         longPressRecognizer = null
         longPressHandler = null
+        removeFullscreenLongPressSpeed()
         speedBadge?.removeFromSuperview()
         speedBadge = null
         speedBadgeLabel = null
@@ -734,14 +772,18 @@ private class RaftIosVideoController(
     private fun millis(seconds: Double): Int =
         if (seconds.isNaN() || seconds.isInfinite() || seconds <= 0.0) 0 else (seconds * 1000.0).roundToLong().toInt()
 
-    // Long-press speed (inline): holding the right half of the playing video plays at 2x (or the
-    // picked speed when faster) until the finger lifts, with a top-centre speed pill, like Android.
-    // System full screen is AVKit's own view hierarchy, so the hold works inline only there.
+    // Long-press speed (inline and AVKit full screen): holding the right half of the playing video
+    // plays at 2x (or the picked speed when faster) until the finger lifts, with a top-centre speed
+    // pill, like Android. Full screen is AVKit's own view controller, so it gets its own recognizer
+    // ([onFullscreenPresented]); each one only starts in its own mode.
 
-    private fun installLongPressSpeed() {
+    private fun installLongPressSpeed(
+        view: UIView,
+        inFullscreen: Boolean,
+    ): Pair<RaftIosVideoLongPressHandler, UILongPressGestureRecognizer> {
         val handler =
             RaftIosVideoLongPressHandler(
-                canBegin = { xFraction -> canBeginLongPressSpeed(xFraction) },
+                canBegin = { xFraction -> canBeginLongPressSpeed(xFraction, inFullscreen) },
                 onBegan = { beginLongPressSpeed() },
                 onEnded = { endLongPressSpeed() },
             )
@@ -750,33 +792,37 @@ private class RaftIosVideoController(
                 it.minimumPressDuration = RAFT_IOS_VIDEO_LONG_PRESS_SECONDS
                 it.delegate = handler
             }
-        viewController.view.addGestureRecognizer(recognizer)
-        longPressHandler = handler
-        longPressRecognizer = recognizer
+        view.addGestureRecognizer(recognizer)
+        return handler to recognizer
     }
 
-    private fun canBeginLongPressSpeed(xFraction: Double): Boolean =
+    private fun detachRecognizer(recognizer: UILongPressGestureRecognizer) {
+        recognizer.delegate = null
+        recognizer.view?.removeGestureRecognizer(recognizer)
+    }
+
+    private fun canBeginLongPressSpeed(
+        xFraction: Double,
+        inFullscreen: Boolean,
+    ): Boolean =
         !released &&
-            !fullscreen &&
+            fullscreen == inFullscreen &&
             !ended &&
             player.rate > 0f &&
             lastReportedState != PlayState.ERROR &&
             xFraction >= RAFT_IOS_VIDEO_LONG_PRESS_ZONE_START_FRACTION
 
     private fun beginLongPressSpeed() {
-        if (released || holdingSpeed || player.rate <= 0f) return
-        holdBaseRate = sessionRate()
-        val target = raftVideoLongPressTargetRate(holdBaseRate)
-        holdingSpeed = true
+        if (released || holdSpeed.holding || player.rate <= 0f) return
+        val target = holdSpeed.begin(sessionRate()) ?: return
         player.rate = target
         showSpeedBadge(speedBadgeText(target))
     }
 
     private fun endLongPressSpeed() {
-        if (!holdingSpeed) return
-        holdingSpeed = false
+        val restore = holdSpeed.end() ?: return
         speedBadge?.hidden = true
-        if (!released && !ended && player.rate > 0f) player.rate = holdBaseRate
+        if (!released && !ended && player.rate > 0f) player.rate = restore
     }
 
     private fun showSpeedBadge(text: String) {
