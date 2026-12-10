@@ -78,9 +78,6 @@ internal val AppActivityRowKnownGaps: Map<String, String> =
     mapOf(
         "mark_unread_then_late_read_ack" to
             "store harness: its read act is a newer read state, not a stale read ack (reducer and ledger tests cover it)",
-        // #raft-architecture:#67 class A (slock #18850; the README's app gap until botiverse/mobile#6703).
-        "read_then_newer_live_answer_at_old_position_keeps_it" to
-            "class A (#67): a read here still covers a live message after it on an answer at the old position, until botiverse/mobile#6703",
     )
 
 /** One way the app can run a case: [decline] says why it cannot (null = it can). */

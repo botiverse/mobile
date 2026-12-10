@@ -299,9 +299,18 @@ class SharedActivityStoreReadHoldLiveTest {
         assertEquals(1 to "11", store.shown(), "sync row")
     }
 
-    private val jointChannelRow = rowAt10(unread = 0).copy(channelKind = ConversationKind.Joint, channelType = "joint")
+    // A joint row takes a live message created after its latest message as served (#67, Tenny 9959d843); live
+    // messages here are created at message()'s default, 2026-07-13T03:00:00Z.
+    private val jointChannelRow =
+        rowAt10(unread = 0).copy(channelKind = ConversationKind.Joint, channelType = "joint", lastMessageAt = "2026-07-13T02:00:00Z")
     private val jointThreadRow =
-        threadItem("thread-1").copy(parentChannelType = "joint", replyCount = 2, latestActivitySeq = "20", readStateLatestActivitySeq = "20")
+        threadItem("thread-1").copy(
+            parentChannelType = "joint",
+            replyCount = 2,
+            latestActivitySeq = "20",
+            readStateLatestActivitySeq = "20",
+            latestActivityAt = "2026-07-13T02:00:00Z",
+        )
 
     @Test
     fun aJointChannelRowsLivePatchSurvivesAnOlderListReadInFlight() = runTest {
