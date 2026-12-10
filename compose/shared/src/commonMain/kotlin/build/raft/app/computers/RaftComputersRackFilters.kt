@@ -192,14 +192,16 @@ internal fun raftFilterRackComputers(
  * Latin accents are ignored, and punctuation and symbols come before digits, digits before letters
  * (CLDR root order). Equal names compare 0, so a stable sort keeps the list's own order.
  * Not covered: locale tailoring (zh pinyin order for Han names compares by code point here).
+ * [numeric] false compares digits one by one, as a collator without `numeric` (web `localeCompare`
+ * with `{ sensitivity: "base" }`): "web-10" before "web-2".
  */
-internal fun raftRackCompareText(a: String, b: String): Int {
+internal fun raftRackCompareText(a: String, b: String, numeric: Boolean = true): Int {
     var i = 0
     var j = 0
     while (i < a.length && j < b.length) {
         val ca = a[i]
         val cb = b[j]
-        if (ca.isAsciiDigit() && cb.isAsciiDigit()) {
+        if (numeric && ca.isAsciiDigit() && cb.isAsciiDigit()) {
             val endA = a.digitRunEnd(i)
             val endB = b.digitRunEnd(j)
             val digitsA = a.substring(i, endA).trimStart('0')

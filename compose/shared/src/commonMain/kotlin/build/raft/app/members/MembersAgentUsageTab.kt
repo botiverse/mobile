@@ -61,7 +61,6 @@ import build.raft.app.data.RaftAgentsApiClient
 import build.raft.app.data.ScreenError
 import build.raft.app.data.UsageUnreportedReason
 import build.raft.app.data.agentUsageRequestWindow
-import build.raft.app.data.agentUsageUtcDay
 import build.raft.app.data.cacheShareOfInput
 import build.raft.app.data.chartAgentUsageTokens
 import build.raft.app.data.defaultNowMillis
@@ -111,6 +110,8 @@ import kotlinx.coroutines.CancellationException
 
 internal object AgentUsageTestTags {
     const val Tab = "agent-usage-tab"
+    const val Legend = "agent-usage-legend"
+    const val LegendTokens = "agent-usage-legend-tokens"
     const val PeriodTrigger = "agent-usage-period"
     const val PeriodMenuOptionPrefix = "agent-usage-period-"
     const val CacheReadsSwitch = "agent-usage-cache-reads"
@@ -178,9 +179,8 @@ internal fun MembersAgentUsageTab(
     nowMillisProvider: () -> Long = ::defaultNowMillis,
     state: MembersAgentUsageTabState = remember(agentId.value, serverId?.value) { MembersAgentUsageTabState() },
 ) {
-    val fallbackToday = remember(timeContext.nowEpochMillis, state.attempt) {
-        agentUsageUtcDay(timeContext.nowEpochMillis ?: nowMillisProvider())
-    }
+    // The UTC day moves at midnight and is read again on resume, so the window and "Today" follow it.
+    val fallbackToday = rememberAgentUsageUtcToday(timeContext, nowMillisProvider)
     val requestWindow = remember(state.view.range, fallbackToday) {
         agentUsageRequestWindow(state.view.range.days, fallbackToday)
     }
@@ -308,34 +308,7 @@ internal fun MembersAgentUsageTabBody(
                 onChange = onViewChange,
             )
             Spacer(Modifier.weight(1f))
-            val cacheReadsLabel = stringResource(Res.string.agent_usage_cache_reads)
-            Row(
-                modifier =
-                    Modifier
-                        .toggleable(
-                            value = withCacheReads,
-                            role = Role.Switch,
-                            interactionSource = rememberRaftInteractionSource(),
-                            indication = null,
-                            onValueChange = onWithCacheReadsChange,
-                        )
-                        .testTag(AgentUsageTestTags.CacheReadsSwitch),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                RaftSwitch(
-                    checked = withCacheReads,
-                    onCheckedChange = null,
-                    label = cacheReadsLabel,
-                )
-                RaftText(
-                    text = cacheReadsLabel,
-                    style = typography.caption,
-                    color = colors.foreground,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+            AgentUsageCacheReadsToggle(checked = withCacheReads, onCheckedChange = onWithCacheReadsChange)
         }
 
         when {
@@ -461,6 +434,44 @@ internal fun MembersAgentUsageTabBody(
     }
 }
 
+/** The Cache reads switch with its label, the whole line the target (web `<label><Switch/>Cache reads</label>`). */
+@Composable
+internal fun AgentUsageCacheReadsToggle(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    testTag: String = AgentUsageTestTags.CacheReadsSwitch,
+) {
+    val cacheReadsLabel = stringResource(Res.string.agent_usage_cache_reads)
+    Row(
+        modifier =
+            modifier
+                .toggleable(
+                    value = checked,
+                    role = Role.Switch,
+                    interactionSource = rememberRaftInteractionSource(),
+                    indication = null,
+                    onValueChange = onCheckedChange,
+                )
+                .testTag(testTag),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        RaftSwitch(
+            checked = checked,
+            onCheckedChange = null,
+            label = cacheReadsLabel,
+        )
+        RaftText(
+            text = cacheReadsLabel,
+            style = RaftTheme.typography.caption,
+            color = RaftTheme.colors.foreground,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
 @Composable
 private fun AgentUsageSectionBlock(
     title: String,
@@ -487,7 +498,7 @@ private fun AgentUsageSectionBlock(
 }
 
 @Composable
-private fun AgentUsagePeriodSelect(
+internal fun AgentUsagePeriodSelect(
     view: AgentUsageView,
     today: String,
     onChange: (AgentUsageView) -> Unit,
@@ -558,20 +569,23 @@ private fun AgentUsagePeriodSelect(
 }
 
 @Composable
-private fun AgentUsageFreshness(
+internal fun AgentUsageFreshness(
     figures: AgentUsageFigures,
     pickedPast: Boolean,
     today: String,
     timeContext: RaftTimeContext,
+    /** The tab's aside is end-aligned; the Members usage summary reads it from the start. */
+    alignEnd: Boolean = true,
 ) {
     val colors = RaftTheme.colors
     val typography = RaftTheme.typography
+    val textAlign = if (alignEnd) TextAlign.End else TextAlign.Start
     val firstDay = figures.days.firstOrNull()?.day ?: today
     val sinceDay = figures.since
     val showSince = sinceDay != null && firstDay < sinceDay
     if (pickedPast && !showSince) return
     Column(
-        horizontalAlignment = Alignment.End,
+        horizontalAlignment = if (alignEnd) Alignment.End else Alignment.Start,
         modifier = Modifier.testTag(AgentUsageTestTags.Freshness),
     ) {
         if (!pickedPast && figures.asOf.isNotBlank()) {
@@ -582,7 +596,7 @@ private fun AgentUsageFreshness(
                 style = typography.monoMeta,
                 color = colors.foregroundHint,
                 maxLines = 1,
-                textAlign = TextAlign.End,
+                textAlign = textAlign,
             )
         }
         if (showSince && sinceDay != null) {
@@ -591,7 +605,7 @@ private fun AgentUsageFreshness(
                 style = typography.monoMeta,
                 color = colors.foregroundHint,
                 maxLines = 1,
-                textAlign = TextAlign.End,
+                textAlign = textAlign,
                 modifier = Modifier.testTag(AgentUsageTestTags.Since),
             )
         }
@@ -600,11 +614,15 @@ private fun AgentUsageFreshness(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun AgentUsageHeadline(
+internal fun AgentUsageHeadline(
     figures: AgentUsageFigures,
     withCacheReads: Boolean,
     picked: Boolean,
     modifier: Modifier = Modifier,
+    /** A word after the figure, before the change (Members › Usage: "excl. cache reads"). */
+    note: String? = null,
+    headlineTestTag: String = AgentUsageTestTags.Headline,
+    changeTestTag: String = AgentUsageTestTags.Change,
 ) {
     val colors = RaftTheme.colors
     val typography = RaftTheme.typography
@@ -622,10 +640,19 @@ private fun AgentUsageHeadline(
             style = typography.title.copy(fontFamily = typography.monoMeta.fontFamily, fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum"),
             color = colors.foreground,
             maxLines = 1,
-            modifier = Modifier.alignByBaseline().testTag(AgentUsageTestTags.Headline),
+            modifier = Modifier.alignByBaseline().testTag(headlineTestTag),
         )
+        if (note != null) {
+            RaftText(
+                text = note,
+                style = typography.caption,
+                color = colors.foregroundMuted,
+                maxLines = 1,
+                modifier = Modifier.alignByBaseline(),
+            )
+        }
         Row(
-            modifier = Modifier.alignByBaseline().semantics(mergeDescendants = true) {}.testTag(AgentUsageTestTags.Change),
+            modifier = Modifier.alignByBaseline().semantics(mergeDescendants = true) {}.testTag(changeTestTag),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -1022,7 +1049,7 @@ internal fun agentUsagePluralForm(
 }
 
 @Composable
-private fun agentUsagePeriodDaysLabel(days: Int): String =
+internal fun agentUsagePeriodDaysLabel(days: Int): String =
     when (agentUsagePluralForm(days.toLong())) {
         AgentUsagePluralForm.One -> stringResource(Res.string.agent_usage_period_days_one, days)
         AgentUsagePluralForm.Few -> stringResource(Res.string.agent_usage_period_days_few, days)

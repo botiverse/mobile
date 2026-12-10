@@ -133,6 +133,7 @@ internal fun MembersAgentUsageDayBars(
     selectedDay: String?,
     onSelectDay: (String?) -> Unit,
     modifier: Modifier = Modifier,
+    figuresInLegend: Boolean = false,
 ) {
     val colors = RaftTheme.colors
     val typography = RaftTheme.typography
@@ -208,7 +209,7 @@ internal fun MembersAgentUsageDayBars(
         modifier = modifier.fillMaxWidth().testTag(AgentUsageTestTags.Chart),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        RaftText(
+        if (!figuresInLegend) RaftText(
             text = readoutText,
             style = typography.monoMeta,
             color = colors.foregroundMuted,
@@ -359,6 +360,16 @@ internal fun MembersAgentUsageDayBars(
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
+                modifier =
+                    Modifier
+                        .testTag(AgentUsageTestTags.Legend)
+                        .then(
+                            if (figuresInLegend) {
+                                Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+                            } else {
+                                Modifier
+                            },
+                        ),
             ) {
                 kinds.asReversed().forEach { kind ->
                     Row(
@@ -369,9 +380,24 @@ internal fun MembersAgentUsageDayBars(
                         RaftText(
                             text = kindLabels.getValue(kind),
                             style = typography.caption,
-                            color = colors.foreground,
+                            color = if (figuresInLegend) colors.foregroundMuted else colors.foreground,
                             maxLines = 1,
                         )
+                        if (figuresInLegend) {
+                            val amount =
+                                when {
+                                    shownDay?.noData == true -> dash
+                                    shownDay != null -> formatAgentUsageTokens(shownDay.sums.seriesValue(kind))
+                                    else -> formatAgentUsageTokens(days.sumOf { day -> day.sums.seriesValue(kind) })
+                                }
+                            RaftText(
+                                text = amount,
+                                style = typography.monoMeta,
+                                color = colors.foreground,
+                                maxLines = 1,
+                                modifier = Modifier.testTag(AgentUsageTestTags.LegendTokens),
+                            )
+                        }
                     }
                 }
                 if (hasPartial) {

@@ -660,7 +660,12 @@ internal fun MembersPageContent(
     // above), separate from ChannelMembersCreateAgentDialog used by the thread member panel.
     // #3132/#3140 only fixed the thread panel, so creating here still landed on the list.
     // Defined here so both the row tap and the post-create path share one navigation.
-    fun openMemberDetail(member: MemberProfile, openRuntimeEditor: Boolean = false) {
+    fun openMemberDetail(
+        member: MemberProfile,
+        openRuntimeEditor: Boolean = false,
+        /** The agent tab to open on (Members › Usage: the agent's Usage tab); null: the usual first tab. */
+        initialAgentTab: MembersAgentDetailTab? = null,
+    ) {
         scope.launch {
             val identity = MemberDetailIdentity(member.id, member.kind, member.serverId)
             val accessMode = identity.memberDetailAccessMode(serverId)
@@ -684,7 +689,9 @@ internal fun MembersPageContent(
                 } else {
                     membersPayload
                 }
-            val pageData = launchPayload.toMemberDetailPageData(identity, openRuntimeEditor)
+            val pageData =
+                (initialAgentTab?.let { launchPayload.copy(initialAgentTab = it.serverOrderKey) } ?: launchPayload)
+                    .toMemberDetailPageData(identity, openRuntimeEditor)
             if (pageData == null) {
                 bridge.toast(openProfileFailed)
                 bridge.log("members_detail_open_skip reason=missing_member_id instanceId=${payload.instanceId}")
@@ -797,7 +804,16 @@ internal fun MembersPageContent(
         agentGroupCollapseStore = membersAgentGroupCollapseStore,
         // #89: pass agentsApiClient so Permissions tab can call
         // `agentScopes` / `updateAgentScopes` / `resetAgentScopes` directly.
-        agentsApiClient = agentsApiClient
+        agentsApiClient = agentsApiClient,
+        // Members › Agents › Usage: one aggregate read; a row opens the agent on its Usage tab.
+        agentUsage =
+            MembersAgentUsageInputs(
+                agentsApiClient = agentsApiClient,
+                serverId = serverId.trim().takeIf { it.isNotEmpty() }?.let(::ServerId),
+                viewerRole = serverMembersEntry.server?.role,
+                timeContext = effectiveTimeContext,
+                onOpenAgentUsage = { openMemberDetail(it, initialAgentTab = MembersAgentDetailTab.Usage) },
+            ),
     )
     }
     // MEMBERS_COMPUTERS_ERROR_RETRY_WIRING_END

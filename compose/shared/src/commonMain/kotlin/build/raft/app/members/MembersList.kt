@@ -25,6 +25,7 @@ import build.raft.designsystem.components.RaftBannerSize
 import build.raft.designsystem.components.RaftBannerStatus
 import build.raft.designsystem.components.RaftButton
 import build.raft.app.data.MembersAgentsGrouping
+import build.raft.app.data.defaultNowMillis
 import build.raft.app.data.effectiveMembersAgentsGrouping
 import build.raft.app.data.membersAgentsGroupingOptions
 import build.raft.app.data.normalizeAgentCreatorType
@@ -193,9 +194,12 @@ internal fun MembersRouteContent(
     rowActions: MembersRowActions? = null,
     onRefresh: () -> Unit = {},
     onSilentRefresh: () -> Unit = {},
+    /** The Agents tab's Usage view (web Members › Agents › Usage); null: Details only. */
+    agentUsage: MembersAgentUsageInputs? = null,
 ) {
     MembersListContent(
         payload = payload,
+        agentUsage = agentUsage,
         rowActions = rowActions,
         selectedIdentity = selectedIdentity,
         selectedLocalServerId = selectedLocalServerId,
@@ -248,6 +252,10 @@ internal fun MembersListContent(
     initialTab: MembersTab = MembersTab.All,
     /** The rows' menus and Edit agent buttons (web MemberActions); null: a row only opens the profile. */
     rowActions: MembersRowActions? = null,
+    /** The Agents tab's Usage view (web Members › Agents › Usage); null: Details only. */
+    agentUsage: MembersAgentUsageInputs? = null,
+    /** The Agents tab's view the page opens on (screenshots); the reader's switch moves it. */
+    initialAgentsView: MembersAgentsView = MembersAgentsView.Details,
 ) {
     val rowDialogs = remember { MembersRowDialogState() }
     val createAgentSubmit = createAgent.createAgentSubmit
@@ -397,6 +405,33 @@ internal fun MembersListContent(
         }
     }
     val pullRefreshing = refreshing && pullRefreshActive
+    // Members › Agents › Usage (web `usageOffered`): on the Agents tab, for a reader who may
+    // inspect at least one listed agent; one read per period while it shows. Its switch goes
+    // when the answer says the reader may inspect none of them (web `usage.none`).
+    val usageState = remember(payload.instanceId) { MembersAgentUsageListState(initialAgentsView) }
+    val usageAccess =
+        remember(allAgents, agentUsage?.viewerRole, membersCurrentUserId) {
+            agentUsage != null && membersUsageAccess(allAgents, agentUsage.viewerRole, membersCurrentUserId)
+        }
+    val usageOffered = tab == MembersTab.Agents && usageAccess
+    val usageUtcToday = rememberAgentUsageUtcToday(agentUsage?.timeContext, agentUsage?.nowMillisProvider ?: ::defaultNowMillis)
+    val usageLoad =
+        rememberMembersAgentUsageLoad(
+            usageState,
+            agentUsage,
+            enabled = usageOffered && usageState.agentsView == MembersAgentsView.Usage,
+            today = usageUtcToday,
+        )
+    val usageListed = remember(allAgents) { allAgents.map { it.id.value }.toSet() }
+    val usageFigures =
+        remember(usageLoad, usageListed, usageState.view, usageState.withCacheReads) {
+            (usageLoad as? AgentUsageLoadState.Ready)?.let { ready ->
+                summarizeMembersUsage(ready.response, usageListed, usageState.view, usageState.withCacheReads)
+            }
+        }
+    val showUsageSwitch = usageOffered && usageFigures?.visible != 0
+    val showUsage = showUsageSwitch && usageState.agentsView == MembersAgentsView.Usage
+    val usageToday = (usageLoad as? AgentUsageLoadState.Ready)?.response?.to ?: usageUtcToday
 
     Column(
         modifier = Modifier
@@ -462,12 +497,44 @@ internal fun MembersListContent(
                         null
                     },
             )
+            if (showUsageSwitch) {
+                MembersAgentsViewBar(state = usageState, today = usageToday)
+            }
         }
         BoxWithConstraints(
             modifier = Modifier.weight(1f).fillMaxWidth(),
             contentAlignment = Alignment.TopCenter,
         ) {
         val lazyMaxWidth = maxWidth
+        if (showUsage && agentUsage != null) {
+            MembersAgentUsagePullToRefresh(state = usageState, loadState = usageLoad) {
+            RaftDesignSystemTheme {
+                MembersAgentUsageBody(
+                    state = usageState,
+                    loadState = usageLoad,
+                    figures =
+                        // A phone has no cache-reads switch and counts none (web #18762).
+                        if (usageState.withCacheReads && minOf(lazyMaxWidth, MembersUsageContentMaxWidth) < MembersUsageTableMinWidth) {
+                            remember(usageLoad, usageListed, usageState.view) {
+                                (usageLoad as? AgentUsageLoadState.Ready)?.let { ready ->
+                                    summarizeMembersUsage(ready.response, usageListed, usageState.view, withCacheReads = false)
+                                }
+                            }
+                        } else {
+                            usageFigures
+                        },
+                    agents = agents,
+                    today = usageToday,
+                    timeContext = agentUsage.timeContext,
+                    width = minOf(lazyMaxWidth, MembersUsageContentMaxWidth),
+                    onOpen = agentUsage.onOpenAgentUsage,
+                    onRetry = usageState::retry,
+                    memberAvatarResolver = memberAvatarResolver,
+                    bottomContentPadding = bottomContentPadding,
+                )
+            }
+            }
+        } else {
         val pullMode = rememberRaftRealtimePagePullToRefreshMode()
         RaftPullToRefresh(
             isRefreshing = pullRefreshing,
@@ -650,6 +717,7 @@ internal fun MembersListContent(
                 }
             }
             }
+        }
         }
         }
     }
@@ -1369,7 +1437,7 @@ private fun MembersListRowAvatar(
 }
 
 @Composable
-private fun MembersAvatar(
+internal fun MembersAvatar(
     member: MemberProfile,
     avatarSize: Dp = MembersListAvatarSize,
     statusDisplayState: MembersAgentStatusDisplayState = MembersUnknownAgentStatusDisplayState,

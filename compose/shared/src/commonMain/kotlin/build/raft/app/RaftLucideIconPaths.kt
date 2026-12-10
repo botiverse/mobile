@@ -133,6 +133,17 @@ internal object RaftLucideIconPaths {
                         RaftLucidePathSpec("M17 4v16"),
                     ),
                 )
+            RaftLucideIconName.ArrowDownWideNarrow ->
+                RaftLucideIconSpec(
+                    "arrow-down-wide-narrow",
+                    listOf(
+                        RaftLucidePathSpec("m3 16 4 4 4-4"),
+                        RaftLucidePathSpec("M7 20V4"),
+                        RaftLucidePathSpec("M11 4h10"),
+                        RaftLucidePathSpec("M11 8h7"),
+                        RaftLucidePathSpec("M11 12h4"),
+                    ),
+                )
             RaftLucideIconName.ArrowLeft ->
                 RaftLucideIconSpec(
                     "arrow-left",
@@ -185,6 +196,17 @@ internal object RaftLucideIconPaths {
                         RaftLucidePathSpec("M17 20V4"),
                         RaftLucidePathSpec("m3 8 4-4 4 4"),
                         RaftLucidePathSpec("M7 4v16"),
+                    ),
+                )
+            RaftLucideIconName.ArrowUpNarrowWide ->
+                RaftLucideIconSpec(
+                    "arrow-up-narrow-wide",
+                    listOf(
+                        RaftLucidePathSpec("m3 8 4-4 4 4"),
+                        RaftLucidePathSpec("M7 4v16"),
+                        RaftLucidePathSpec("M11 12h4"),
+                        RaftLucidePathSpec("M11 16h7"),
+                        RaftLucidePathSpec("M11 20h10"),
                     ),
                 )
             RaftLucideIconName.ArrowUpRight ->
