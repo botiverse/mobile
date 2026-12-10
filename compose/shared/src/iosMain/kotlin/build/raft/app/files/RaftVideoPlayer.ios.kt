@@ -14,6 +14,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -37,8 +38,12 @@ import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.ObjCAction
 import kotlinx.cinterop.ObjCSignatureOverride
 import kotlinx.cinterop.useContents
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.IO
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
 import platform.AVFAudio.AVAudioSession
 import platform.AVFAudio.AVAudioSessionCategoryPlayback
 import platform.AVFAudio.AVAudioSessionModeDefault
@@ -106,12 +111,48 @@ internal fun raftIosVideoSourceUrl(src: String): NSURL? {
 
 private class RaftIosCompositionActiveFlag(var active: Boolean = true)
 
-/** The long-press pill text for every pickable speed, in the app language. */
+/**
+ * The badge texts last resolved, with the UI language they are in. Read and written on the main
+ * thread only (composition and its effects).
+ */
+private var raftIosResolvedSpeedBadgeTexts: Pair<String, Map<Float, String>>? = null
+
+/**
+ * The long-press pill text for every pickable speed, in the app language.
+ *
+ * Resolved off the main thread, not with [stringResource]: the formatted lookup has no resolved
+ * string cache, so every first composition of a player ran `runBlocking { getString(...) }` on the
+ * main thread four times. In shared iosTest (no compose-resources catalog in the test binary, and
+ * composition nested in the UI test harness's own `runBlocking`) that failing lookup never returned
+ * and hung the suite. Until the texts arrive (the first player in a language only; later ones read
+ * the cache), or if the catalog cannot be read, the pill shows the bare
+ * speed label, as [raftVideoSpeedBadgeText] does for an unknown rate; nobody can long-press a
+ * player in the few milliseconds that takes.
+ */
 @Composable
-private fun raftIosSpeedBadgeTexts(): Map<Float, String> =
-    RaftVideoPlaybackSpeedOptions.associateWith { rate ->
-        stringResource(Res.string.video_player_long_press_speed_badge, raftVideoSpeedLabel(rate))
+private fun raftIosSpeedBadgeTexts(): Map<Float, String> {
+    val localeTag = rememberRaftUiLocaleTag()
+    val cached = raftIosResolvedSpeedBadgeTexts?.takeIf { it.first == localeTag }?.second
+    val texts by produceState(initialValue = cached ?: emptyMap(), localeTag) {
+        value = raftIosResolvedSpeedBadgeTexts?.takeIf { it.first == localeTag }?.second
+            ?: withContext(Dispatchers.IO) {
+                try {
+                    RaftVideoPlaybackSpeedOptions.associateWith { rate ->
+                        Res.string.video_player_long_press_speed_badge.format(raftVideoSpeedLabel(rate)).resolve()
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // A catalog that cannot be read (no compose-resources in the iosTest binary)
+                    // must not take the player down: keep the bare speed labels.
+                    NSLog("[RaftMedia] speed badge texts unavailable: ${e::class.simpleName}")
+                    null
+                }
+            }?.also { raftIosResolvedSpeedBadgeTexts = localeTag to it }
+            ?: emptyMap()
     }
+    return cached ?: texts
+}
 
 @OptIn(ExperimentalForeignApi::class)
 @Composable
