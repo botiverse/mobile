@@ -987,7 +987,11 @@ final class RaftIosRealtimeHost: NSObject {
         )
         // willResignActive hides the shell only; the socket closes on didEnterBackground
         // (see RaftIosRealtimeLifecyclePolicy).
-        let policy = RaftIosRealtimeLifecyclePolicy(notificationCenter: .default, target: self)
+        let policy = RaftIosRealtimeLifecyclePolicy(
+            notificationCenter: .default,
+            target: self,
+            keepConnectedInBackground: { RaftIosCodexRealtimeTransport.shared.hasActiveCall }
+        )
         policy.install()
         lifecyclePolicy = policy
     }

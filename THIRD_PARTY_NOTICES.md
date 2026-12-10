@@ -57,6 +57,7 @@ published package metadata (Maven POM `<licenses>`, npm registry `license`, Coco
 | Hands (oranix-io/hands, tag ios-v0.2.3) | 0.2.3 | MIT |
 | MMKV / MMKVCore | 2.4.3 | BSD-3-Clause |
 | MobileVLCKit (VLCKit + libVLC; in-app playback of WebM / MKV / MPEG-TS/PS / FLV; size-trimmed dynamic framework rebuilt from upstream VLCKit 3.7.5 / libvlc 3.0.x via `third_party/mobilevlckit-3.7.5`, sha256 pinned in `compose/iosApp/MobileVLCKit.podspec`) | 3.7.5-raft.1 | **LGPL-2.1-or-later** (VLCKit `COPYING.txt`; libVLC and its bundled codec/demux libraries under LGPL-2.1-or-later or compatible permissive licenses) — https://code.videolan.org/videolan/VLCKit |
+| WebRTC-SDK (prebuilt libwebrtc M150 framework; agent voice call over WebRTC) | 150.7871.09 | BSD-3-Clause (WebRTC `LICENSE` and `PATENTS` grant; the framework statically links permissive third-party code such as BoringSSL, Opus, libsrtp and Abseil) — https://github.com/webrtc-sdk/Specs |
 | SDWebImage | 5.21.7 | MIT |
 | SDWebImageSVGCoder | 1.8.0 | MIT |
 
