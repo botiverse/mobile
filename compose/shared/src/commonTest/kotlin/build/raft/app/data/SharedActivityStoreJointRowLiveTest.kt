@@ -8,6 +8,7 @@ import build.raft.app.model.ServerId
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
@@ -23,7 +24,7 @@ import kotlin.test.assertEquals
 class SharedActivityStoreJointRowLiveTest {
     /** The first list read answers at once; each later one waits for [listAnswer] (a read in flight). */
     private class GatedInbox(private val initial: InboxSnapshot) : InboxRepository by FakeInboxRepository(listOf(initial)) {
-        private var listReads = 0
+        var listReads = 0
         var listAnswer: CompletableDeferred<DataResult<InboxSnapshot>>? = null
 
         override suspend fun loadInitial(serverId: ServerId, filter: InboxFilter, limit: Int): DataResult<InboxSnapshot> {
@@ -136,6 +137,32 @@ class SharedActivityStoreJointRowLiveTest {
         answer(store, inbox, jointChannel.copy(latestActivitySeq = "52", readStateLatestActivitySeq = "52", lastMessageId = MessageId("m-13"), unreadCount = 1))
         assertEquals(1, store.row(jointChannel.key).unreadCount, "newer activity")
     }
+
+    @Test
+    fun aJointRowLiveMessageTheServedSeqNumericallyPassesIsReReadNotDropped() = runTest {
+        // The legacy patch gate dropped a live message whose socket seq was not above the served (storage) seq, with
+        // no re-read. On a joint row another message than the one shown now asks for the list read; the same message
+        // (a duplicate) is dropped; an ordinary row keeps today's gate.
+        for ((label, row, live) in listOf(
+            Triple("joint channel", jointChannel.copy(latestActivitySeq = "100", readStateLatestActivitySeq = "100"), liveChannel()),
+            Triple("joint thread", jointThread.copy(latestActivitySeq = "100", readStateLatestActivitySeq = "100"), liveReply()),
+        )) {
+            val (store, inbox) = gatedStore(row)
+            store.dispatch(live)
+            advanceTimeBy(ActivityRealtimeBackgroundRefreshIntervalMillis + 1L)
+            runCurrent()
+            assertEquals(0 to "100", store.row(row.key).let { it.unreadCount to it.latestActivitySeq }, label)
+            assertEquals(2, inbox.listReads, "$label: the answer decides")
+        }
+
+        val duplicate = jointChannel.copy(latestActivitySeq = "100", lastMessageId = MessageId("m-11"))
+        val (dupStore, dupInbox) = gatedStore(duplicate)
+        dupStore.dispatch(liveChannel())
+        advanceTimeBy(ActivityRealtimeBackgroundRefreshIntervalMillis + 1L)
+        runCurrent()
+        assertEquals(1, dupInbox.listReads, "the same message: nothing to read")
+    }
+
 
     @Test
     fun aJointRowsReadMarkerStaysOnTheServedSequenceAndKnowsTheLiveMessageById() {

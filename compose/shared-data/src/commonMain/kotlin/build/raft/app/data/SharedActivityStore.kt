@@ -2486,7 +2486,9 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         // the server owns it and the scheduled reconcile brings it.
         val incomingSeq = message.seq?.takeIf { it >= 0L }?.toString()
         if (existing.latestActivitySeq != null && compareActivitySeq(incomingSeq, existing.latestActivitySeq) <= 0) {
-            return if (incomingSeq == null) RealtimeRowPatch.NeedsRead else RealtimeRowPatch.Unchanged
+            // #raft-architecture:#67: a joint row's served seq is another sequence than the socket's, so "not newer"
+            // says nothing of another message (the same one returned above): the answer decides, not a count here.
+            return if (incomingSeq == null || existing.isJointActivityRow()) RealtimeRowPatch.NeedsRead else RealtimeRowPatch.Unchanged
         }
         // In place: a thread row or reply without a seq is left to the re-read (web
         // liveUnreadFields: its recency guard is by message id only, so a late older reply would
@@ -2558,7 +2560,11 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         // Fail closed when either side has no seq: the re-read supplies the row.
         val incomingSeq = message.seq?.takeIf { it >= 0L }?.toString() ?: return RealtimeRowPatch.NeedsRead
         if (existing.latestActivitySeq == null) return RealtimeRowPatch.NeedsRead
-        if (compareActivitySeq(incomingSeq, existing.latestActivitySeq) <= 0) return RealtimeRowPatch.Unchanged
+        if (compareActivitySeq(incomingSeq, existing.latestActivitySeq) <= 0) {
+            // #raft-architecture:#67: on a joint row the two seqs are different sequences; another message than the
+            // one shown (the same one returned above) is re-read, not counted blindly (a late replay) nor dropped.
+            return if (existing.isJointActivityRow() && existing.latestActivityMessageId != message.id) RealtimeRowPatch.NeedsRead else RealtimeRowPatch.Unchanged
+        }
         val unread = inPlace?.unreadFor(existing, message, snapshot, (intent.event as? MessageNew)?.systemProvenance)
         val patched =
             existing.copy(
