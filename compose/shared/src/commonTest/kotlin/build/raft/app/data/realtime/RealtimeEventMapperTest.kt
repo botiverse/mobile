@@ -932,6 +932,26 @@ class RealtimeEventMapperTest {
     }
 
     @Test
+    fun feedbackReportSessionRecordMapsTheComputersAnswer() {
+        // botiverse/slock packages/shared/src/feedbackReportSessionRecord.ts, routes/servers.ts emit.
+        assertTrue(RealtimeSocketEvents.FeedbackReportSessionRecord in RealtimeSocketEvents.ServerWireEvents)
+        val mapper = RealtimeEventMapper()
+        assertEquals(
+            build.raft.app.model.FeedbackReportSessionRecord(feedbackReportId = "report-1", attached = true),
+            mapper.map("feedback_report:session_record", """{"feedbackReportId":"report-1","sessionRecord":"attached"}"""),
+        )
+        assertEquals(
+            build.raft.app.model.FeedbackReportSessionRecord(feedbackReportId = "report-2", attached = false),
+            mapper.map("feedback_report:session_record", """{"feedbackReportId":"report-2","sessionRecord":"not_attached"}"""),
+        )
+        // Not one of the known answers (web sessionRecordAnswerFor): no answer.
+        listOf(
+            """{"feedbackReportId":"report-3","sessionRecord":"maybe"}""",
+            """{"feedbackReportId":" ","sessionRecord":"attached"}""",
+        ).forEach { payload -> assertNull(mapper.map("feedback_report:session_record", payload), payload) }
+    }
+
+    @Test
     fun actorUpdatedMapsAnAgentsExternalProjection() {
         // botiverse/slock actorResolveContract.ts actorUpdatedEventSchema.
         assertTrue(RealtimeSocketEvents.ActorUpdated in RealtimeSocketEvents.ServerWireEvents)

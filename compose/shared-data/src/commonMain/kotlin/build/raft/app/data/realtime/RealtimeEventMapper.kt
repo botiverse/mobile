@@ -129,6 +129,7 @@ import build.raft.app.model.ActorUpdated
 import build.raft.app.model.AgentWorkersChanged
 import build.raft.app.model.MessageDisplayPrefsChanged
 import build.raft.app.model.ProductFeedbackUnreadUpdated
+import build.raft.app.model.FeedbackReportSessionRecord
 import build.raft.app.model.ServerId
 import build.raft.app.model.ServerMembershipRemoved
 import build.raft.app.model.SyncResumeResponse
@@ -469,6 +470,8 @@ class RealtimeEventMapper(
                 decodeOrNull(ProductFeedbackUnreadDto.serializer(), element)?.toDomain()
             RealtimeSocketEvents.ProductFeedbackAppUnread ->
                 decodeOrNull(ProductFeedbackAppUnreadDto.serializer(), element)?.toDomain()
+            RealtimeSocketEvents.FeedbackReportSessionRecord ->
+                decodeOrNull(FeedbackReportSessionRecordDto.serializer(), element)?.toDomain()
             RealtimeSocketEvents.LinkCardOperationChanged ->
                 decodeOrNull(LinkCardOperationChangedDto.serializer(), element)?.toDomain()
             RealtimeSocketEvents.LinkCardChanged ->
@@ -1642,6 +1645,31 @@ private data class ProductFeedbackAppUnreadDto(
         val app = source.trim().takeIf { it.isNotEmpty() && it != ProductFeedbackUnreadUpdated.WebSource } ?: return null
         if (unreadTotal < 0) return null
         return ProductFeedbackUnreadUpdated(app, userId = null, unreadTotal = unreadTotal)
+    }
+}
+
+/**
+ * `feedback_report:session_record` (botiverse/slock `FeedbackReportSessionRecordEvent`):
+ * `{ feedbackReportId, sessionRecord: "attached" | "not_attached" }`. Another answer is no answer
+ * (web `sessionRecordAnswerFor`), logged and dropped.
+ */
+@Serializable
+private data class FeedbackReportSessionRecordDto(
+    val feedbackReportId: String,
+    val sessionRecord: String,
+) {
+    fun toDomain(): FeedbackReportSessionRecord? {
+        val reportId = feedbackReportId.trim().takeIf { it.isNotEmpty() } ?: return null
+        val attached =
+            when (sessionRecord) {
+                "attached" -> true
+                "not_attached" -> false
+                else -> {
+                    reportUnknownTypeDropped("feedback_report_session_record", "sessionRecord", sessionRecord)
+                    return null
+                }
+            }
+        return FeedbackReportSessionRecord(reportId, attached)
     }
 }
 

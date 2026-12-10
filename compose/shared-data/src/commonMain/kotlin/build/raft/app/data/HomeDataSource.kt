@@ -392,6 +392,8 @@ class SharedHomeDataSource(
         is build.raft.app.model.UserProfileUpdated -> false
         // The feedback unread total lights the Settings / Feedback dots (RaftFeedbackUnreadStore); no Home row.
         is build.raft.app.model.ProductFeedbackUnreadUpdated -> false
+        // A report's session-record answer is for the open report receipt only; no Home row.
+        is build.raft.app.model.FeedbackReportSessionRecord -> false
         // A link card receipt hint: the card following that operation reads its status; no Home row.
         is build.raft.app.model.LinkCardOperationChanged -> false
         is build.raft.app.model.LinkCardChanged -> false

@@ -176,6 +176,21 @@ enum class RaftBridgeSyncReason {
     FeishuOther,
     FeishuWaiting,
     FeishuStalled,
+    /**
+     * Raft messages held for Slack (`bridge.outbound.status == "waiting"`), with why (web
+     * `slackPairWaitingReasonId`, botiverse/slock #12616): the hold's `reason`, or
+     * [SlackWaitingConfirming] whenever it carries a `detail` (Raft can't confirm yet that an
+     * earlier message reached Slack). [SlackWaiting] is a reason the app does not know.
+     */
+    SlackWaiting,
+    SlackWaitingConnection,
+    SlackWaitingCredentials,
+    SlackWaitingConfiguration,
+    SlackWaitingInviteApp,
+    SlackWaitingReauthorize,
+    SlackWaitingUnarchive,
+    SlackWaitingCheckChannel,
+    SlackWaitingConfirming,
 }
 
 /**
@@ -2252,6 +2267,20 @@ data class ProductFeedbackUnreadUpdated(
         const val WebSource = "web"
     }
 }
+
+/**
+ * `feedback_report:session_record` (botiverse/slock `packages/shared/src/feedbackReportSessionRecord.ts`
+ * `FeedbackReportSessionRecordEvent`, sent by `routes/servers.ts` to the reporter's own `user:<id>`
+ * room): what the agent's Computer answered about the session record of the report
+ * [feedbackReportId], once and only when it gave a typed answer. [attached] is true for
+ * `attached`, false for `not_attached`; any other answer is dropped by the mapper. No event means
+ * nothing is known.
+ */
+@Serializable
+data class FeedbackReportSessionRecord(
+    val feedbackReportId: String,
+    val attached: Boolean,
+) : RealtimeEvent
 
 /**
  * `server:features-changed` (botiverse/slock `packages/shared/src/featuresChanged.ts`

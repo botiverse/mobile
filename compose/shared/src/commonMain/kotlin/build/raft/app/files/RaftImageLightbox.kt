@@ -111,6 +111,8 @@ internal data class RaftImageLightboxItem(
     val timeLabel: String = "",
     /** Inline image URL already displayed in the message list when [attachment.thumbnailUrl] is absent (#proj-mobile:#293). */
     val inlinePlaceholderUrl: String? = null,
+    /** Play the full image if it is an animated GIF / WebP even when its type and name don't say so (an announcement's picture). */
+    val mayBeAnimated: Boolean = false,
 )
 
 internal data class RaftImageLightboxRequest(
@@ -227,7 +229,8 @@ internal fun RaftImageLightbox(
     request: RaftImageLightboxRequest,
     resolveFullUrl: suspend (attachmentId: String) -> String?,
     onDismiss: () -> Unit,
-    onDownload: (RaftThreadAttachmentItem) -> Unit,
+    /** Null hides Download (an image that is not an attachment, e.g. an announcement's picture). */
+    onDownload: ((RaftThreadAttachmentItem) -> Unit)?,
     onOpenWith: ((RaftThreadAttachmentItem) -> Unit)?,
     onShare: ((RaftThreadAttachmentItem) -> Unit)? = null,
     onEdit: ((RaftThreadAttachmentItem) -> Unit)? = null,
@@ -262,7 +265,8 @@ internal fun RaftImageLightboxContent(
     request: RaftImageLightboxRequest,
     resolveFullUrl: suspend (attachmentId: String) -> String?,
     onDismiss: () -> Unit,
-    onDownload: (RaftThreadAttachmentItem) -> Unit,
+    /** Null hides Download (an image that is not an attachment, e.g. an announcement's picture). */
+    onDownload: ((RaftThreadAttachmentItem) -> Unit)?,
     onOpenWith: ((RaftThreadAttachmentItem) -> Unit)?,
     modifier: Modifier = Modifier,
     topSafeArea: Dp = 0.dp,
@@ -404,7 +408,7 @@ internal fun RaftImageLightboxContent(
                 item = current,
                 position = pagerState.currentPage + 1,
                 count = items.size,
-                onDownload = { onDownload(current.attachment) },
+                onDownload = onDownload?.let { download -> { download(current.attachment) } },
                 onShare = onShare?.let { share -> { share(current.attachment) } },
                 onOpenWith = onOpenWith?.let { open -> { open(current.attachment) } },
                 onEdit = onEdit?.let { edit -> { edit(current.attachment) } },
@@ -540,7 +544,7 @@ private fun RaftImageLightboxRemoteImage(
             contentDescription = item.attachment.name,
             contentScale = ContentScale.Fit,
             modifier = Modifier.fillMaxSize(),
-            animated = build.raft.app.image.raftImageMayBeAnimated(item.attachment.mimeType, item.attachment.name),
+            animated = item.mayBeAnimated || build.raft.app.image.raftImageMayBeAnimated(item.attachment.mimeType, item.attachment.name),
             cacheKey = originalCacheKey,
             onImageStateChange = { state ->
                 report(state)
@@ -569,7 +573,7 @@ private fun RaftImageLightboxTopBar(
     item: RaftImageLightboxItem,
     position: Int,
     count: Int,
-    onDownload: () -> Unit,
+    onDownload: (() -> Unit)?,
     onShare: (() -> Unit)?,
     onOpenWith: (() -> Unit)?,
     onClose: () -> Unit,
@@ -645,12 +649,14 @@ private fun RaftImageLightboxTopBar(
                     size = RaftIconButtonSize.Lg
                 ) { RaftSlotIcon(RaftLucideIconName.Save) }
             }
-            RaftIconButton(
-                onClick = onDownload,
-                tooltip = stringResource(Res.string.file_preview_action_download),
-                variant = RaftButtonVariant.Ghost,
-                size = RaftIconButtonSize.Lg
-            ) { RaftSlotIcon(RaftLucideIconName.Download) }
+            if (onDownload != null) {
+                RaftIconButton(
+                    onClick = onDownload,
+                    tooltip = stringResource(Res.string.file_preview_action_download),
+                    variant = RaftButtonVariant.Ghost,
+                    size = RaftIconButtonSize.Lg
+                ) { RaftSlotIcon(RaftLucideIconName.Download) }
+            }
             if (onShare != null) {
                 RaftIconButton(
                     onClick = onShare,

@@ -1746,6 +1746,8 @@
     <string name="member_report_issue_transcript_requested">如果電腦上有它的工作記錄，會一併附上。</string>
     <string name="member_report_issue_transcript_request_failed">工作階段記錄要求失敗。</string>
     <string name="member_report_issue_transcript_request_unconfirmed">無法確認工作階段記錄要求是否已送達伺服器。</string>
+    <string name="member_report_issue_transcript_attached">工作階段記錄已附上。</string>
+    <string name="member_report_issue_transcript_not_attached">這份回報沒有附上工作階段記錄：Agent 所在的電腦沒有提供。</string>
     <string name="member_action_switch_runtime_config">切換執行環境設定</string>
     <string name="member_action_start_agent">啟動 Agent</string>
     <string name="member_action_stop_agent">停止 Agent</string>
@@ -2927,6 +2929,7 @@
     <string name="pagination_next">下一步</string>
     <string name="announcement_action_got_it">知道了</string>
     <string name="announcement_whats_new">新功能</string>
+    <string name="announcement_image_open">預覽圖片</string>
     <string name="tasks_label_new_tasks">新任務</string>
     <string name="tasks_create_multiple_hint">新增一個或多個任務標題。空白列將被忽略。</string>
     <string name="tasks_create_action">建立</string>
@@ -4437,6 +4440,15 @@
     <string name="channel_slack_sync_paused">同步已暫停</string>
     <string name="channel_slack_sync_waiting">同步等待中</string>
     <string name="channel_slack_sync_stalled">同步受阻</string>
+    <string name="channel_slack_sync_waiting_tooltip">傳往 Slack 的訊息已依序保留，問題解決後會自動繼續傳送。%1$s</string>
+    <string name="channel_slack_sync_waiting_reason_connection">等待連線或頻道配對恢復</string>
+    <string name="channel_slack_sync_waiting_reason_credentials">等待 Slack 存取權限恢復</string>
+    <string name="channel_slack_sync_waiting_reason_configuration">等待頻道設定恢復</string>
+    <string name="channel_slack_sync_waiting_reason_invite_app">請將 Raft 應用程式重新邀請至 Slack 頻道。</string>
+    <string name="channel_slack_sync_waiting_reason_reauthorize">請重新授權 Slack 應用程式以恢復所需權限。</string>
+    <string name="channel_slack_sync_waiting_reason_unarchive">Slack 頻道已封存，取消封存後會自動恢復。</string>
+    <string name="channel_slack_sync_waiting_reason_check_channel">找不到 Slack 頻道，請確認頻道是否已刪除或改為私人。</string>
+    <string name="channel_slack_sync_waiting_reason_confirming">Raft 還沒能確認上一則訊息是否已傳到 Slack，新訊息先暫緩傳送。如果一直沒有恢復，請聯絡 Raft 支援。</string>
     <string name="channel_feishu_connected">已連接飛書</string>
     <string name="channel_feishu_connected_private">已連接飛書 · 私人</string>
     <string name="channel_feishu_sync_paused_manager_paused">飛書同步已由擁有者或管理員暫停，可以在 設定 → IM Bridges → Raft for 飛書 恢復。</string>

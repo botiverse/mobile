@@ -136,6 +136,12 @@ object RealtimeSocketEvents {
      */
     const val ProductFeedbackUnread = GeneratedRealtimeContract.SocketEvent.ProductFeedbackUnread
     const val ProductFeedbackAppUnread = GeneratedRealtimeContract.SocketEvent.ProductFeedbackAppUnread
+    /**
+     * `feedback_report:session_record` `{ feedbackReportId, sessionRecord }`: what the agent's
+     * Computer answered about a report's session record, sent to the reporter's own user room
+     * (RaftFeedbackSessionRecordAnswers).
+     */
+    const val FeedbackReportSessionRecord = GeneratedRealtimeContract.SocketEvent.FeedbackReportSessionRecord
     const val ActivityChanged = GeneratedRealtimeContract.SocketEvent.ActivityChanged
     /**
      * `activity_done:updated` (botiverse/slock #16816 `packages/shared/src/activityDoneEvent.ts`):

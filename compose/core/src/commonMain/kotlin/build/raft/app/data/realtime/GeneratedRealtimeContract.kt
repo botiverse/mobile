@@ -121,6 +121,7 @@ object GeneratedRealtimeContract {
         const val UserProfileUpdated = "user:profile-updated"
         const val ProductFeedbackUnread = "product_feedback:unread"
         const val ProductFeedbackAppUnread = "product_feedback:app_unread"
+        const val FeedbackReportSessionRecord = "feedback_report:session_record"
         const val ActivityChanged = "activity:changed"
         const val ActivityDoneUpdated = "activity_done:updated"
         const val ToAnswerChanged = "to-answer:changed"
@@ -198,6 +199,7 @@ object GeneratedRealtimeContract {
             UserProfileUpdated,
             ProductFeedbackUnread,
             ProductFeedbackAppUnread,
+            FeedbackReportSessionRecord,
             ActivityChanged,
             ActivityDoneUpdated,
             ToAnswerChanged,

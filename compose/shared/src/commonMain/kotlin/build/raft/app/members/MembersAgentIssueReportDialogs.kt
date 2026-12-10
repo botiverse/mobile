@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -43,6 +44,8 @@ import build.raft.app.data.AGENT_ISSUE_REPORT_PRIVACY_MODE_ON
 import build.raft.app.data.AGENT_ISSUE_REPORT_PRIVACY_MODE_UNKNOWN
 import build.raft.app.data.AGENT_ISSUE_REPORT_UNCONFIGURED
 import build.raft.app.data.AgentIssueTranscriptRequestState
+import build.raft.app.data.RaftFeedbackSessionRecordAnswers
+import build.raft.app.data.agentIssueTranscriptShownState
 import build.raft.app.data.RaftPrivacyMode
 import build.raft.app.data.ScreenError
 import build.raft.app.fill
@@ -576,7 +579,10 @@ internal fun MembersAgentIssueReportReceiptDialog(
                 }
             }
             if (receipt.transcriptRequested) {
-                receipt.transcriptRequestState?.let { state ->
+                // The Computer's answer (`feedback_report:session_record`) replaces what our own
+                // request learned once it comes, possibly before this receipt opened.
+                val sessionRecordAnswers by RaftFeedbackSessionRecordAnswers.answers.collectAsState()
+                agentIssueTranscriptShownState(receipt.transcriptRequestState, sessionRecordAnswers, receipt.reportId)?.let { state ->
                     RaftText(
                         text = stringResource(state.copyResource()),
                         style = typography.caption,
@@ -610,4 +616,6 @@ private fun AgentIssueTranscriptRequestState.copyResource() =
         AgentIssueTranscriptRequestState.Requested -> Res.string.member_report_issue_transcript_requested
         AgentIssueTranscriptRequestState.RequestFailed -> Res.string.member_report_issue_transcript_request_failed
         AgentIssueTranscriptRequestState.RequestUnconfirmed -> Res.string.member_report_issue_transcript_request_unconfirmed
+        AgentIssueTranscriptRequestState.Attached -> Res.string.member_report_issue_transcript_attached
+        AgentIssueTranscriptRequestState.NotAttached -> Res.string.member_report_issue_transcript_not_attached
     }

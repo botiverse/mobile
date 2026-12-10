@@ -1,6 +1,7 @@
 package build.raft.app.data
 
 import build.raft.app.model.ChannelId
+import build.raft.app.model.FeedbackReportSessionRecord
 import build.raft.app.model.MemberId
 import build.raft.app.model.MemberKind
 import build.raft.app.model.MemberProfile
@@ -77,6 +78,20 @@ class SharedRealtimeDomainEventOwnerMainDeliveryTest {
 
             assertTrue(ingressJob.isCompleted)
             assertEquals(emptyList(), delivered, "a disposed UI sink must not get the event")
+        }
+
+    @Test
+    fun anAcceptedSessionRecordAnswerReachesTheReportReceiptAnswers() =
+        runTest {
+            RaftFeedbackSessionRecordAnswers.resetForTest()
+            try {
+                // The user-room events ride the process transport entry (acceptProcessMutation).
+                owner().acceptProcessMutation(Grant, FeedbackReportSessionRecord("owner-wiring-report", attached = true), source = "test")
+
+                assertEquals(true, RaftFeedbackSessionRecordAnswers.answers.value["owner-wiring-report"])
+            } finally {
+                RaftFeedbackSessionRecordAnswers.resetForTest()
+            }
         }
 
     private fun withTestMain(body: suspend TestScope.() -> Unit) =

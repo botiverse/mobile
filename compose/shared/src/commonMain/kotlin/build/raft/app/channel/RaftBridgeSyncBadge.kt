@@ -121,6 +121,16 @@ internal fun RaftBridgeSyncReason.tooltipResource(audience: RaftBridgeSyncAudien
                 Res.string.channel_feishu_sync_paused_member_other
             }
         RaftBridgeSyncReason.FeishuWaiting -> Res.string.channel_feishu_sync_waiting_tooltip
+        // Slack's held messages: the shared sentence, with the reason after it (slackWaitingReasonResource).
+        RaftBridgeSyncReason.SlackWaiting,
+        RaftBridgeSyncReason.SlackWaitingConnection,
+        RaftBridgeSyncReason.SlackWaitingCredentials,
+        RaftBridgeSyncReason.SlackWaitingConfiguration,
+        RaftBridgeSyncReason.SlackWaitingInviteApp,
+        RaftBridgeSyncReason.SlackWaitingReauthorize,
+        RaftBridgeSyncReason.SlackWaitingUnarchive,
+        RaftBridgeSyncReason.SlackWaitingCheckChannel,
+        RaftBridgeSyncReason.SlackWaitingConfirming -> Res.string.channel_slack_sync_waiting_tooltip
         RaftBridgeSyncReason.FeishuStalled ->
             if (audience == RaftBridgeSyncAudience.Manager) {
                 Res.string.channel_feishu_sync_stalled_tooltip
@@ -128,6 +138,33 @@ internal fun RaftBridgeSyncReason.tooltipResource(audience: RaftBridgeSyncAudien
                 Res.string.channel_feishu_sync_stalled_member_tooltip
             }
     }
+
+/**
+ * Why Slack's messages wait, the `{reason}` of [Res.string.channel_slack_sync_waiting_tooltip] (web
+ * `settings.slackBridge.pairWaiting.*`, botiverse/slock #12616 `slackPairWaitingReasonId`). Null
+ * for a reason the app does not know (the sentence alone) and for every other provider's reason.
+ */
+internal fun RaftBridgeSyncReason.slackWaitingReasonResource(): StringResource? =
+    when (this) {
+        RaftBridgeSyncReason.SlackWaitingConnection -> Res.string.channel_slack_sync_waiting_reason_connection
+        RaftBridgeSyncReason.SlackWaitingCredentials -> Res.string.channel_slack_sync_waiting_reason_credentials
+        RaftBridgeSyncReason.SlackWaitingConfiguration -> Res.string.channel_slack_sync_waiting_reason_configuration
+        RaftBridgeSyncReason.SlackWaitingInviteApp -> Res.string.channel_slack_sync_waiting_reason_invite_app
+        RaftBridgeSyncReason.SlackWaitingReauthorize -> Res.string.channel_slack_sync_waiting_reason_reauthorize
+        RaftBridgeSyncReason.SlackWaitingUnarchive -> Res.string.channel_slack_sync_waiting_reason_unarchive
+        RaftBridgeSyncReason.SlackWaitingCheckChannel -> Res.string.channel_slack_sync_waiting_reason_check_channel
+        RaftBridgeSyncReason.SlackWaitingConfirming -> Res.string.channel_slack_sync_waiting_reason_confirming
+        else -> null
+    }
+
+/** The tooltip's words for [reason] (web `ChannelBridgeSyncBadge` `tooltip`). */
+@Composable
+internal fun raftBridgeSyncTooltipText(reason: RaftBridgeSyncReason, audience: RaftBridgeSyncAudience): String {
+    val tooltip = reason.tooltipResource(audience)
+    if (tooltip != Res.string.channel_slack_sync_waiting_tooltip) return stringResource(tooltip)
+    val why = reason.slackWaitingReasonResource()?.let { stringResource(it) }.orEmpty()
+    return stringResource(tooltip, why).trim()
+}
 
 /**
  * Current server viewer's bridge-sync tooltip audience ([RaftBridgeSyncAudience.Manager] for
@@ -200,7 +237,7 @@ internal fun RaftBridgeSyncBadge(
         return
     }
     val tag = problem.badgeTestTag(bridgeProvider)
-    val tooltip = reason?.let { stringResource(it.tooltipResource(audience)) }
+    val tooltip = reason?.let { raftBridgeSyncTooltipText(it, audience) }
     val content: @Composable (Modifier) -> Unit = { badgeModifier ->
         if (compact) {
             Box(

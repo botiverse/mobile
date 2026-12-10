@@ -131,6 +131,25 @@ class RaftSlackChannelBridgeTest {
     }
 
     @Test
+    fun heldForSlackSaysWhyLikeTheWeb() {
+        // botiverse/slock #12616 slackPairWaitingReasonId: a hold with a `detail` is one Raft can't confirm
+        // yet, whatever its `reason` (still "configuration" for older clients); otherwise the reason.
+        val slack = HomeChannelBridgeWireDto(provider = "slack", providerConversationId = "C1", state = "active")
+        fun held(reason: String?, detail: String? = null) =
+            slack.copy(outbound = HomeChannelBridgeOutboundWireDto(status = "waiting", reason = reason, detail = detail))
+                .bridgeSyncStateOrNull()
+        assertEquals(
+            RaftBridgeSyncState(RaftBridgeSyncProblem.Waiting, RaftBridgeSyncReason.SlackWaitingConfirming),
+            held("configuration", detail = "history_limited"),
+        )
+        assertEquals(RaftBridgeSyncReason.SlackWaitingConfirming, held("configuration", detail = "marker_unconfirmed")?.reason)
+        assertEquals(RaftBridgeSyncReason.SlackWaitingConfiguration, held("configuration")?.reason)
+        assertEquals(RaftBridgeSyncReason.SlackWaitingInviteApp, held("invite_app")?.reason)
+        // A reason the app does not know keeps the badge and the generic tooltip.
+        assertEquals(RaftBridgeSyncState(RaftBridgeSyncProblem.Waiting, RaftBridgeSyncReason.SlackWaiting), held("new_reason"))
+    }
+
+    @Test
     fun feishuSyncBadgeMatchesWebHeaderStateAndQueueSummary() {
         // botiverse/slock #17858 tests/externalBridgeProvider.test.ts: every Feishu pair reason,
         // outbound hold summary, quarantined, and never-synced provisioning_* exclusion.

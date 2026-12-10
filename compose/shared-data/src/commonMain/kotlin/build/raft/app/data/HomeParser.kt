@@ -143,11 +143,36 @@ data class HomeChannelBridgeOutboundWireDto(
     }
     return when (val status = bridge.outbound?.status) {
         null -> null
-        "waiting" -> RaftBridgeSyncState(RaftBridgeSyncProblem.Waiting)
+        "waiting" -> RaftBridgeSyncState(RaftBridgeSyncProblem.Waiting, bridge.outbound?.slackWaitingReason())
         "stalled" -> RaftBridgeSyncState(RaftBridgeSyncProblem.Stalled)
         else -> {
             reportUnknownTypeDropped("home_channel_bridge", "outbound_status", status, fallback = "no_sync_badge")
             null
+        }
+    }
+}
+
+/**
+ * Why Raft messages wait for Slack (web `slackPairWaitingReasonId`, botiverse/slock #12616): a hold
+ * with a `detail` (`history_limited`, `metadata_missing`, `marker_unconfirmed`) is one Raft can't
+ * confirm yet, whatever its `reason` (still `configuration` for older clients); otherwise the
+ * `reason`. A reason the app does not know keeps the generic tooltip and is logged.
+ */
+private fun HomeChannelBridgeOutboundWireDto.slackWaitingReason(): RaftBridgeSyncReason {
+    if (!detail.isNullOrEmpty()) return RaftBridgeSyncReason.SlackWaitingConfirming
+    // No reason and no detail is a plain hold, not an unknown wire value: nothing to report.
+    val wire = reason ?: return RaftBridgeSyncReason.SlackWaiting
+    return when (wire) {
+        "connection" -> RaftBridgeSyncReason.SlackWaitingConnection
+        "credentials" -> RaftBridgeSyncReason.SlackWaitingCredentials
+        "configuration" -> RaftBridgeSyncReason.SlackWaitingConfiguration
+        "invite_app" -> RaftBridgeSyncReason.SlackWaitingInviteApp
+        "reauthorize" -> RaftBridgeSyncReason.SlackWaitingReauthorize
+        "unarchive" -> RaftBridgeSyncReason.SlackWaitingUnarchive
+        "check_channel" -> RaftBridgeSyncReason.SlackWaitingCheckChannel
+        else -> {
+            reportUnknownTypeDropped("home_channel_bridge", "outbound_reason", wire, fallback = "generic_waiting_tooltip")
+            RaftBridgeSyncReason.SlackWaiting
         }
     }
 }
